@@ -1,0 +1,432 @@
+"""PolicyGateway: the host-side half of the execution boundary.
+
+Sits between ``ComputeClient`` (agent) and a ``ComputeBackend`` (adapter).
+
+    agent  --LeaseSpec-->  PolicyGateway  --ResolvedLease-->  ComputeBackend
+                              |  role table (Task Spec)
+                              |  Capabilities check (reject, don't degrade)
+                              |  SecretStore (keys never seen by agent)
+                              |  Budget / Ledger
+                              |  lease state machine + timeouts + idle release
+
+Everything the agent is *not* allowed to choose is decided here.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Mapping
+
+from rsiplat.artifacts import ArtifactStore
+from rsiplat.budget import Budget, LedgerKind
+from rsiplat.candidate import ArtifactRef
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    ComputeBackend,
+    Handle,
+    Policy,
+    ResolvedLease,
+)
+from rsiplat.compute.lease import (
+    ExecResult,
+    LeaseId,
+    LeaseReceipt,
+    LeaseRecord,
+    LeaseRejected,
+    LeaseSpec,
+    LeaseState,
+    Requester,
+    Role,
+    Usage,
+    new_lease_id,
+)
+from rsiplat.compute.session import Session
+from rsiplat.spec import RolePolicySpec, TaskSpec
+
+
+class SecretStore:
+    """Maps secret names (from the role table) to values. Host-only."""
+
+    def __init__(self, values: Mapping[str, str] | None = None):
+        self._v = dict(values or {})
+
+    def resolve(self, names: tuple[str, ...]) -> dict[str, str]:
+        missing = [n for n in names if n not in self._v]
+        if missing:
+            raise BackendError(f"host misconfiguration: secrets not provisioned: {missing}")
+        return {n: self._v[n] for n in names}
+
+
+# Env keys an agent may never set on exec(); policy always wins.
+RESERVED_ENV_PREFIXES = ("RSIPLAT_", "LD_PRELOAD", "PYTHONSTARTUP", "SSH_", "AWS_", "HF_TOKEN", "OPENAI_", "ANTHROPIC_")
+
+
+@dataclass
+class _Live:
+    rec: LeaseRecord
+    resolved: ResolvedLease
+    handle: Handle | None = None
+    session: Session | None = None
+    ready_deadline: float | None = None
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+
+class PolicyGateway:
+    def __init__(
+        self,
+        task: TaskSpec,
+        backend: ComputeBackend,
+        budget: Budget,
+        artifacts: ArtifactStore,
+        secrets: SecretStore | None = None,
+        scratch_dir: str | Path | None = None,
+    ):
+        self.task = task
+        self.backend = backend
+        self.budget = budget
+        self.artifacts = artifacts
+        self.secrets = secrets or SecretStore()
+        self._caps = backend.capabilities()
+        self._live: dict[LeaseId, _Live] = {}
+        self._lock = threading.RLock()
+        self._scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="rsiplat-gw-"))
+        self._scratch.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------------ policy
+    def _policy_for(self, role: Role) -> RolePolicySpec:
+        return self.task.roles[role]
+
+    def _resolve(self, lid: LeaseId, spec: LeaseSpec, requester: Requester) -> ResolvedLease:
+        rp = self._policy_for(spec.role)
+        env = self.secrets.resolve(rp.secret_names)
+        env["RSIPLAT_LEASE_ID"] = str(lid)
+        env["RSIPLAT_ROLE"] = spec.role.value
+        policy = Policy(
+            network=rp.network,
+            egress_whitelist=tuple(rp.egress_whitelist),
+            mounts=tuple(rp.ro_mounts) + tuple(rp.rw_mounts),
+            env=env,
+            allow_session=rp.allow_session,
+            command_denylist=tuple(rp.command_denylist),
+            gpu_pool=rp.gpu_pool,
+            idle_gpu_release_s=rp.idle_gpu_release_s,
+        )
+        return ResolvedLease(id=lid, spec=spec, policy=policy, requester=requester,
+                             task_id=self.task.task_id, run_id=self.task.run_id)
+
+    def _reject(self, rec: LeaseRecord, reason: str, code: str) -> None:
+        rec.reject_reason = reason
+        rec.transition(LeaseState.REJECTED)
+        self.budget.note_rejected(str(rec.id), reason, code)
+        raise LeaseRejected(reason, code)
+
+    # ---------------------------------------------------------------- request
+    def request(self, spec: LeaseSpec, requester: Requester = Requester.AGENT) -> LeaseId:
+        lid = new_lease_id()
+        rec = LeaseRecord(id=lid, spec=spec, requester=requester)
+        with self._lock:
+            # 1. role gating
+            if requester == Requester.AGENT and spec.role not in self.task.agent_requestable:
+                self._reject(rec, f"agent may not request role {spec.role.value}", "policy")
+            rp = self._policy_for(spec.role)
+            if spec.gpu > rp.max_gpu:
+                self._reject(rec, f"role {spec.role.value} allows at most {rp.max_gpu} GPU, asked {spec.gpu}", "policy")
+            # 2. budget / quota
+            rem = self.budget.remaining()
+            if rem.leases <= 0 or rem.wall_s <= 0:
+                self._reject(rec, "budget exhausted", "budget")
+            active = sum(1 for l in self._live.values() if not l.rec.state.terminal)
+            if active >= self.task.budget.max_concurrent_leases:
+                self._reject(rec, f"max concurrent leases ({self.task.budget.max_concurrent_leases}) reached", "quota")
+            # 3. resolve + capability check
+            try:
+                resolved = self._resolve(lid, spec, requester)
+            except BackendError as e:
+                rec.transition(LeaseState.QUEUED)
+                rec.transition(LeaseState.FAILED)
+                self.budget.ledger.record(LedgerKind.INFRA_FAILURE, ref=str(lid), charged=False, note=str(e))
+                raise
+            why = self._caps.unsupported(resolved)
+            if rp.gpu_types and self._caps.gpu_types and not (set(rp.gpu_types) & self._caps.gpu_types):
+                why.append(f"task pins gpu types {rp.gpu_types}, backend has {sorted(self._caps.gpu_types)}")
+            if why:
+                self._reject(rec, f"backend '{self._caps.name}' cannot honour lease: " + "; ".join(why), "capability")
+            live = _Live(rec=rec, resolved=resolved)
+            self._live[lid] = live
+            rec.transition(LeaseState.QUEUED)
+        # 4. provision (outside the global lock)
+        with live.lock:
+            rec.transition(LeaseState.PROVISIONING)
+            try:
+                live.handle = self.backend.provision(resolved)
+                self._advance_from_backend(live)
+            except BackendError as e:
+                self._fail(live, str(e))
+        return lid
+
+    def _advance_from_backend(self, live: _Live) -> None:
+        """Map backend status onto the lease state machine (idempotent)."""
+        assert live.handle is not None
+        st = self.backend.status(live.handle)
+        rec = live.rec
+        if rec.state == LeaseState.PROVISIONING and st == BackendState.RUNNING:
+            rec.transition(LeaseState.READY)
+            live.ready_deadline = time.monotonic() + rec.spec.timeout_s
+        elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
+            self._fail(live, f"backend reports {st.value}")
+
+    def _fail(self, live: _Live, reason: str) -> None:
+        rec = live.rec
+        if rec.state.terminal:
+            return
+        if rec.state in (LeaseState.READY, LeaseState.RUNNING):
+            rec.transition(LeaseState.COLLECTING)
+        try:
+            usage = self.backend.destroy(live.handle).usage if live.handle else None
+        except BackendError:
+            usage = None
+        rec.transition(LeaseState.FAILED)
+        self._receipt(live, infra_failure=True, usage=usage)
+        self.budget.ledger.record(LedgerKind.INFRA_FAILURE, ref=str(rec.id), charged=False, note=reason)
+
+    def _live_of(self, lid: LeaseId) -> _Live:
+        live = self._live.get(lid)
+        if live is None:
+            raise KeyError(f"unknown or rejected lease {lid}")
+        return live
+
+    def _require_ready(self, live: _Live) -> Handle:
+        self._enforce_timeout(live)
+        if live.rec.state not in (LeaseState.READY, LeaseState.RUNNING):
+            raise RuntimeError(f"lease {live.rec.id} is {live.rec.state.value}, not READY")
+        assert live.handle is not None
+        return live.handle
+
+    # ------------------------------------------------------------------- wait
+    def wait(self, lid: LeaseId, until: str = "READY", timeout_s: float = 3600, poll_s: float = 0.05) -> LeaseState:
+        live = self._live_of(lid)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            with live.lock:
+                if not live.rec.state.terminal and live.handle is not None:
+                    try:
+                        self._advance_from_backend(live)  # PROVISIONING->READY, or preemption -> FAILED
+                    except BackendError as e:
+                        self._fail(live, str(e))
+                self._enforce_timeout(live)
+                st = live.rec.state
+                if st.terminal:
+                    return st
+                if until == "READY" and st in (LeaseState.READY, LeaseState.RUNNING):
+                    return st
+                if until == "DONE" and live.handle is not None and st in (LeaseState.READY, LeaseState.RUNNING):
+                    if self.backend.status(live.handle) == BackendState.EXITED:
+                        return st
+            if time.monotonic() >= deadline:
+                return live.rec.state
+            time.sleep(poll_s)
+
+    def _enforce_timeout(self, live: _Live) -> None:
+        rec = live.rec
+        if live.ready_deadline is not None and not rec.state.terminal and time.monotonic() > live.ready_deadline:
+            if live.session:
+                live.session.close()
+            usage = None
+            try:
+                if live.handle:
+                    usage = self.backend.destroy(live.handle).usage
+            except BackendError:
+                pass
+            rec.transition(LeaseState.TIMEOUT)  # READY/RUNNING -> TIMEOUT; held time is billed
+            self._receipt(live, infra_failure=False, usage=usage)
+
+    # ------------------------------------------------------------------- exec
+    def exec(self, lid: LeaseId, argv: list[str], timeout_s: int, env: Mapping[str, str] | None = None) -> ExecResult:
+        live = self._live_of(lid)
+        with live.lock:
+            h = self._require_ready(live)
+            merged = self._merge_env(live.resolved.policy.env, env or {})
+            if live.rec.state == LeaseState.READY:
+                live.rec.transition(LeaseState.RUNNING)
+            remaining = max(1, int(live.ready_deadline - time.monotonic())) if live.ready_deadline else timeout_s
+            try:
+                res = self.backend.exec(h, argv, merged, min(timeout_s, remaining))
+            except BackendError as e:
+                self._fail(live, str(e))
+                raise
+            if live.rec.state == LeaseState.RUNNING:
+                live.rec.transition(LeaseState.READY)
+            return res
+
+    @staticmethod
+    def _merge_env(policy_env: Mapping[str, str], agent_env: Mapping[str, str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for k, v in agent_env.items():
+            if k in policy_env or k.startswith(RESERVED_ENV_PREFIXES):
+                continue  # silently dropped; policy wins
+            out[k] = str(v)
+        out.update(policy_env)
+        return out
+
+    # ------------------------------------------------------------- put / get
+    def put(self, lid: LeaseId, src: ArtifactRef | str | Path, dst: str) -> None:
+        live = self._live_of(lid)
+        with live.lock:
+            h = self._require_ready(live)
+            host_path = self.artifacts.resolve(src) if isinstance(src, ArtifactRef) else Path(src)
+            try:
+                self.backend.copy_in(h, str(host_path), dst)
+            except BackendError as e:
+                self._fail(live, str(e))
+                raise
+
+    def get(self, lid: LeaseId, src: str) -> ArtifactRef:
+        live = self._live_of(lid)
+        with live.lock:
+            h = self._require_ready(live)
+            tmp = Path(tempfile.mkdtemp(dir=self._scratch))
+            try:
+                self.backend.copy_out(h, src, str(tmp))
+            except BackendError as e:
+                self._fail(live, str(e))
+                raise
+            items = list(tmp.iterdir())
+            if len(items) != 1:
+                raise FileNotFoundError(f"{src} not found in lease {lid}")
+            ref = self.artifacts.add_path(items[0])
+            shutil.rmtree(tmp, ignore_errors=True)
+            return ref
+
+    def logs(self, lid: LeaseId, since: float | None = None) -> Iterator[str]:
+        live = self._live_of(lid)
+        if live.handle is None:
+            return iter(())
+        return self.backend.logs(live.handle, since)
+
+    # ---------------------------------------------------------------- session
+    def open_session(self, lid: LeaseId, default_timeout_s: int = 3600) -> Session:
+        live = self._live_of(lid)
+        with live.lock:
+            h = self._require_ready(live)
+            if not live.resolved.policy.allow_session:
+                raise LeaseRejected(f"role {live.rec.spec.role.value} does not allow interactive sessions", "policy")
+            if live.session and not live.session.closed:
+                return live.session
+            ch = self.backend.open_channel(h)
+            if live.rec.state == LeaseState.READY:
+                live.rec.transition(LeaseState.RUNNING)
+            live.session = Session(lid, ch, live.resolved.policy.command_denylist, self._on_session_cmd, default_timeout_s)
+            return live.session
+
+    def _on_session_cmd(self, lid: LeaseId, cmdline: str, res: ExecResult | None, denied: str | None) -> None:
+        self.budget.ledger.record(
+            LedgerKind.SESSION_CMD, ref=str(lid), charged=False, note=denied or "",
+            data={"cmd": cmdline, "exit": None if res is None else res.exit_code,
+                  "duration_s": None if res is None else res.duration_s, "denied": denied is not None},
+        )
+
+    # ---------------------------------------------------------------- release
+    def release(self, lid: LeaseId) -> LeaseReceipt:
+        live = self._live_of(lid)
+        with live.lock:
+            rec = live.rec
+            if rec.state.terminal:
+                return self._receipt(live, infra_failure=rec.state == LeaseState.FAILED, usage=None, record=False)
+            if live.session:
+                live.session.close()
+            if rec.state == LeaseState.PROVISIONING:
+                # never became READY: nothing is billed
+                try:
+                    if live.handle:
+                        self.backend.destroy(live.handle)
+                except BackendError:
+                    pass
+                rec.transition(LeaseState.KILLED)
+                return self._receipt(live, infra_failure=False, usage=None)
+            if rec.state == LeaseState.QUEUED:
+                rec.transition(LeaseState.KILLED)
+                return self._receipt(live, infra_failure=False, usage=None)
+            rec.transition(LeaseState.COLLECTING)
+            usage = None
+            infra = False
+            try:
+                usage = self.backend.destroy(live.handle).usage if live.handle else None
+            except BackendError:
+                infra = True
+            rec.transition(LeaseState.FAILED if infra else LeaseState.RELEASED)
+            return self._receipt(live, infra_failure=infra, usage=usage)
+
+    def kill(self, lid: LeaseId, reason: str) -> LeaseReceipt:
+        """Supervisor / safety kill. Held time IS billed (the agent held the GPU)."""
+        live = self._live_of(lid)
+        with live.lock:
+            rec = live.rec
+            if rec.state.terminal:
+                return self._receipt(live, infra_failure=False, usage=None, record=False)
+            if live.session:
+                live.session.close()
+            usage = None
+            try:
+                if live.handle:
+                    usage = self.backend.destroy(live.handle).usage
+            except BackendError:
+                pass
+            rec.transition(LeaseState.KILLED)
+            self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False, note=f"killed: {reason}")
+            return self._receipt(live, infra_failure=False, usage=usage)
+
+    def _receipt(self, live: _Live, *, infra_failure: bool, usage: Usage | None, record: bool = True) -> LeaseReceipt:
+        rec = live.rec
+        q, p, held = rec.durations()
+        r = LeaseReceipt(
+            lease=rec.id, role=rec.spec.role, final_state=rec.state, queued_s=q, provisioning_s=p, held_s=held,
+            gpu_count=rec.spec.gpu, usage=usage or Usage(), infra_failure=infra_failure,
+        )
+        if record:
+            self.budget.charge_lease(r)
+        return r
+
+    # -------------------------------------------------------------- sweeping
+    def sweep(self) -> list[LeaseId]:
+        """Enforce wall-clock timeouts and WORKER idle auto-release. Call periodically."""
+        closed: list[LeaseId] = []
+        for lid, live in list(self._live.items()):
+            with live.lock:
+                if live.rec.state.terminal:
+                    continue
+                self._enforce_timeout(live)
+                if live.rec.state.terminal:
+                    closed.append(lid)
+                    continue
+                idle_limit = live.resolved.policy.idle_gpu_release_s
+                if idle_limit and live.rec.spec.gpu > 0 and live.rec.state in (LeaseState.READY, LeaseState.RUNNING):
+                    idle = None
+                    if self._caps.measures_gpu_idle and live.handle:
+                        idle = self.backend.usage(live.handle).gpu_idle_s
+                    if idle is None and live.session is not None:
+                        idle = live.session.idle_s()
+                    if idle is not None and idle > idle_limit:
+                        self.kill(lid, f"GPU idle for {idle:.0f}s > {idle_limit}s")
+                        closed.append(lid)
+        return closed
+
+    # -------------------------------------------------------------- inspect
+    def state(self, lid: LeaseId) -> LeaseState:
+        return self._live_of(lid).rec.state
+
+    def active_leases(self) -> list[LeaseId]:
+        return [lid for lid, l in self._live.items() if not l.rec.state.terminal]
+
+    def shutdown(self) -> None:
+        for lid in self.active_leases():
+            try:
+                self.kill(lid, "gateway shutdown")
+            except Exception:
+                pass
+        shutil.rmtree(self._scratch, ignore_errors=True)

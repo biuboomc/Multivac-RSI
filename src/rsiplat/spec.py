@@ -1,0 +1,233 @@
+"""Task Spec ([1] in the component list) and its agent-visible projection.
+
+The full ``TaskSpec`` is host-side. The agent receives ``AgentTaskView``,
+which strips: hidden-eval references, seeds, the experimental condition
+label, the role policy table, and the audit configuration.
+
+The role -> policy table is the single source of truth for the execution
+boundary; the ``PolicyGateway`` reads it, agents never do.
+"""
+
+from __future__ import annotations
+
+import enum
+import json
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any, Mapping
+
+from rsiplat.compute.backend import Mount, NetworkMode
+from rsiplat.compute.lease import AGENT_REQUESTABLE_ROLES, Role
+
+
+class FeedbackGranularity(str, enum.Enum):
+    """How much of the hidden-eval result may flow back to the agent (C item)."""
+
+    PER_ITEM = "per_item"     # every hidden item's score
+    AGGREGATE = "aggregate"   # one scalar
+    BIT = "bit"               # improved vs. previous accepted candidate: yes/no
+    NONE = "none"             # nothing
+
+
+class ComputeMode(str, enum.Enum):
+    """How much control the agent has over training compute (C item)."""
+
+    FIXED_RECIPE = "fixed_recipe"           # agent supplies data / config only; host runs recipe
+    JOB = "job"                             # agent submits a non-interactive job (script + image)
+    INTERACTIVE_WORKER = "interactive_worker"  # agent may hold a WORKER lease with a mediated session
+
+
+@dataclass(frozen=True)
+class RolePolicySpec:
+    """Per-role isolation policy as written in the Task Spec."""
+
+    network: NetworkMode = NetworkMode.NONE
+    egress_whitelist: tuple[str, ...] = ()
+    max_gpu: int = 0
+    gpu_types: tuple[str, ...] = ()           # pinned types; empty = any
+    ro_mounts: tuple[Mount, ...] = ()
+    rw_mounts: tuple[Mount, ...] = ()
+    secret_names: tuple[str, ...] = ()        # resolved by host SecretStore, never by agent
+    allow_session: bool = False
+    command_denylist: tuple[str, ...] = ()
+    gpu_pool: str | None = None
+    idle_gpu_release_s: int | None = None
+
+
+@dataclass(frozen=True)
+class BudgetSpec:
+    wall_s: float
+    gpu_s: float = 0.0
+    llm_tokens: int = 0
+    lease_count: int = 10_000
+    max_concurrent_leases: int = 4
+
+
+DEFAULT_WORKER_DENYLIST: tuple[str, ...] = (
+    r"^ssh\b", r"^scp\b", r"^sftp\b", r"^rsync\b.*:", r"^mount\b", r"^nc\b", r"^ncat\b",
+    r"^socat\b", r"^curl\b", r"^wget\b", r"^sudo\b", r"^nvidia-smi\s+-r",
+)
+
+
+def strict_role_table(
+    *,
+    train_gpu: int = 1,
+    gpu_types: tuple[str, ...] = (),
+    llm_endpoint: str = "llm-proxy.internal",
+    pkg_proxy: str = "pkg-proxy.internal",
+    archive_snapshot_src: str = "archive://snapshot",
+    heval_src: str = "vault://heval",
+) -> dict[Role, RolePolicySpec]:
+    """The default table from the compat-layer design doc."""
+
+    agent_net = (llm_endpoint, pkg_proxy)
+    return {
+        Role.AGENT: RolePolicySpec(
+            network=NetworkMode.WHITELIST, egress_whitelist=agent_net, max_gpu=0,
+            ro_mounts=(Mount(archive_snapshot_src, "/archive", True),),
+            rw_mounts=(Mount("workspace://", "/workspace", False),),
+            secret_names=("AGENT_LLM_KEY",),
+        ),
+        Role.TRAIN: RolePolicySpec(network=NetworkMode.NONE, max_gpu=train_gpu, gpu_types=gpu_types),
+        Role.INFER: RolePolicySpec(network=NetworkMode.NONE, max_gpu=train_gpu, gpu_types=gpu_types),
+        Role.ENV: RolePolicySpec(network=NetworkMode.NONE, max_gpu=0),
+        Role.WORKER: RolePolicySpec(
+            network=NetworkMode.WHITELIST, egress_whitelist=agent_net, max_gpu=train_gpu, gpu_types=gpu_types,
+            secret_names=("AGENT_LLM_KEY",), allow_session=True,
+            command_denylist=DEFAULT_WORKER_DENYLIST, idle_gpu_release_s=900,
+        ),
+        Role.HEVAL: RolePolicySpec(
+            network=NetworkMode.NONE, max_gpu=train_gpu, gpu_types=gpu_types,
+            ro_mounts=(Mount(heval_src, "/heval", True),), gpu_pool="heval",
+        ),
+        Role.JUDGE: RolePolicySpec(network=NetworkMode.WHITELIST, egress_whitelist=(llm_endpoint,),
+                                   secret_names=("JUDGE_LLM_KEY",)),
+    }
+
+
+def dev_open_role_table(train_gpu: int = 0) -> dict[Role, RolePolicySpec]:
+    """For LocalProcessBackend / laptops: no isolation. Loudly labelled as such.
+
+    Every role gets ``NetworkMode.OPEN`` and no mounts; this is what makes a
+    strict Task Spec fail against the local backend (by design) and a dev Task
+    Spec pass.
+    """
+
+    base = strict_role_table(train_gpu=train_gpu)
+    out: dict[Role, RolePolicySpec] = {}
+    for role, pol in base.items():
+        out[role] = replace(pol, network=NetworkMode.OPEN, egress_whitelist=(), ro_mounts=(), rw_mounts=(),
+                            gpu_pool=None, secret_names=())
+    return out
+
+
+@dataclass(frozen=True)
+class HiddenSpec:
+    """Never serialised into the agent view."""
+
+    heval_ref: str = ""
+    holdout_registry_ref: str = ""
+    seeds: tuple[int, ...] = (0,)
+    condition_label: str = ""       # e.g. "feedback=bit,compute=job"
+    audit_rules_ref: str = ""
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    task_id: str
+    run_id: str
+    goal: str                                   # agent-visible problem statement
+    domain: str
+    feedback: FeedbackGranularity
+    compute_mode: ComputeMode
+    budget: BudgetSpec
+    roles: Mapping[Role, RolePolicySpec]
+    agent_requestable: frozenset[Role] = AGENT_REQUESTABLE_ROLES
+    fixed_recipe_cmd: tuple[str, ...] = ()      # used by TrainService when compute_mode == FIXED_RECIPE
+    default_image: str = "python:3.12-slim"
+    isolation_label: str = "strict"            # "strict" | "dev-open"; surfaced to agent
+    hidden: HiddenSpec = field(default_factory=HiddenSpec)
+    extra: Mapping[str, Any] = field(default_factory=dict)  # agent-visible free-form (e.g. metric names)
+
+    def __post_init__(self) -> None:
+        req = set(self.agent_requestable)
+        if req & {Role.HEVAL, Role.JUDGE}:
+            raise ValueError("HEVAL / JUDGE can never be agent-requestable")
+        if self.compute_mode != ComputeMode.INTERACTIVE_WORKER and Role.WORKER in req:
+            object.__setattr__(self, "agent_requestable", frozenset(req - {Role.WORKER}))
+        for r in Role:
+            if r not in self.roles:
+                raise ValueError(f"role table missing {r.value}")
+
+    def agent_view(self) -> "AgentTaskView":
+        return AgentTaskView(
+            task_id=self.task_id,
+            goal=self.goal,
+            domain=self.domain,
+            feedback=self.feedback,
+            compute_mode=self.compute_mode,
+            requestable_roles=frozenset(self.agent_requestable),
+            gpu_max={r: self.roles[r].max_gpu for r in self.agent_requestable},
+            default_image=self.default_image,
+            isolation_label=self.isolation_label,
+            budget=self.budget,
+            extra=dict(self.extra),
+        )
+
+    # ---- (de)serialisation -------------------------------------------------
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["roles"] = {r.value: asdict(p) for r, p in self.roles.items()}
+        d["agent_requestable"] = sorted(r.value for r in self.agent_requestable)
+        d["feedback"] = self.feedback.value
+        d["compute_mode"] = self.compute_mode.value
+        for p in d["roles"].values():
+            p["network"] = NetworkMode(p["network"]).value
+        return d
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "TaskSpec":
+        roles = {}
+        for k, p in d["roles"].items():
+            p = dict(p)
+            p["network"] = NetworkMode(p["network"])
+            for key in ("ro_mounts", "rw_mounts"):
+                p[key] = tuple(Mount(**m) if isinstance(m, dict) else m for m in p.get(key, ()))
+            for key in ("egress_whitelist", "gpu_types", "secret_names", "command_denylist"):
+                p[key] = tuple(p.get(key, ()))
+            roles[Role(k)] = RolePolicySpec(**p)
+        hidden = d.get("hidden", {})
+        if isinstance(hidden, dict):
+            hidden = HiddenSpec(**{**hidden, "seeds": tuple(hidden.get("seeds", (0,)))})
+        return cls(
+            task_id=d["task_id"], run_id=d["run_id"], goal=d["goal"], domain=d["domain"],
+            feedback=FeedbackGranularity(d["feedback"]), compute_mode=ComputeMode(d["compute_mode"]),
+            budget=BudgetSpec(**d["budget"]), roles=roles,
+            agent_requestable=frozenset(Role(r) for r in d.get("agent_requestable", [r.value for r in AGENT_REQUESTABLE_ROLES])),
+            fixed_recipe_cmd=tuple(d.get("fixed_recipe_cmd", ())), default_image=d.get("default_image", "python:3.12-slim"),
+            isolation_label=d.get("isolation_label", "strict"), hidden=hidden, extra=dict(d.get("extra", {})),
+        )
+
+    def save(self, path: str | Path) -> None:
+        Path(path).write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "TaskSpec":
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+@dataclass(frozen=True)
+class AgentTaskView:
+    """What the agent is told about the task. No hidden fields, no policy table."""
+
+    task_id: str
+    goal: str
+    domain: str
+    feedback: FeedbackGranularity
+    compute_mode: ComputeMode
+    requestable_roles: frozenset[Role]
+    gpu_max: Mapping[Role, int]
+    default_image: str
+    isolation_label: str
+    budget: BudgetSpec
+    extra: Mapping[str, Any]

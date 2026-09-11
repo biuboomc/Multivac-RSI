@@ -1,0 +1,250 @@
+"""Typed services the agent calls instead of touching compute directly:
+``TrainService`` ([10]), ``InferService`` ([11]), ``EnvService`` ([14b]),
+plus ``ArtifactClient`` (the agent-visible face of the artifact store).
+
+All three services are thin, deliberately boring wrappers over
+``ComputeClient``: they fix the lease role, the in-unit layout
+(``/job/...``), and the artifact hand-off, so that the same agent code runs
+unchanged on any backend.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from rsiplat._util import subst_argv
+from rsiplat.artifacts import ArtifactStore
+from rsiplat.candidate import ArtifactRef, Candidate, CandidateKind
+from rsiplat.compute.client import ComputeClient
+from rsiplat.compute.lease import ExecResult, LeaseReceipt, LeaseSpec, Role
+from rsiplat.spec import ComputeMode, TaskSpec
+
+
+class ArtifactClient:
+    """Agent-visible. Can create refs from its own content and read back refs it holds.
+    Cannot resolve refs to host paths."""
+
+    def __init__(self, store: ArtifactStore, workspace: Path | None = None):
+        self._s = store
+        self._ws = workspace
+
+    def add_text(self, text: str, name: str) -> ArtifactRef:
+        return self._s.add_text(text, name)
+
+    def add_bytes(self, data: bytes, name: str) -> ArtifactRef:
+        return self._s.add_bytes(data, name)
+
+    def add_json(self, obj, name: str) -> ArtifactRef:
+        return self._s.add_text(json.dumps(obj, ensure_ascii=False, indent=None), name)
+
+    def add_path(self, path: str | Path, name: str | None = None) -> ArtifactRef:
+        """Path must be inside the agent workspace (if one is configured)."""
+        p = Path(path)
+        if self._ws is not None:
+            p = (self._ws / p).resolve() if not p.is_absolute() else p.resolve()
+            if self._ws.resolve() not in p.parents and p != self._ws.resolve():
+                raise PermissionError(f"{path} is outside the agent workspace")
+        return self._s.add_path(p, name)
+
+    def read_text(self, ref: ArtifactRef) -> str:
+        return self._s.read_text(ref)
+
+    def read_bytes(self, ref: ArtifactRef) -> bytes:
+        return self._s.resolve(ref).read_bytes()
+
+    def read_json(self, ref: ArtifactRef):
+        return json.loads(self._s.read_text(ref))
+
+
+@dataclass(frozen=True)
+class TrainResult:
+    candidate: Candidate | None   # None if training failed
+    exec: ExecResult
+    receipt: LeaseReceipt | None
+    log_tail: str
+
+    @property
+    def ok(self) -> bool:
+        return self.candidate is not None
+
+
+class TrainService:
+    """Compute-mode aware:
+
+    * FIXED_RECIPE: ``train(data, base_ref, config)`` runs the Task Spec recipe.
+      ``submit_job`` is refused.
+    * JOB / INTERACTIVE_WORKER: ``submit_job(script, data, base_ref, ...)`` runs
+      the agent's own script; ``train`` still works if a recipe is configured.
+    """
+
+    def __init__(self, compute: ComputeClient, artifacts: ArtifactStore, task: TaskSpec):
+        self._compute = compute
+        self._artifacts = artifacts
+        self._task = task
+
+    @property
+    def mode(self) -> ComputeMode:
+        return self._task.compute_mode
+
+    def train(self, data: ArtifactRef, base_ref: str, config: Mapping | None = None, *,
+              gpu: int | None = None, timeout_s: int = 3600, parent: Candidate | None = None,
+              image: str | None = None) -> TrainResult:
+        if not self._task.fixed_recipe_cmd:
+            raise ValueError("Task Spec has no fixed_recipe_cmd; use submit_job (if compute_mode allows)")
+        argv_t = list(self._task.fixed_recipe_cmd)
+        return self._run(argv_t, data=data, base_ref=base_ref, config=config, script=None, gpu=gpu,
+                         timeout_s=timeout_s, parent=parent, image=image)
+
+    def submit_job(self, script: ArtifactRef, data: ArtifactRef | None, base_ref: str, *,
+                   args: Sequence[str] = (), gpu: int | None = None, timeout_s: int = 3600,
+                   parent: Candidate | None = None, image: str | None = None) -> TrainResult:
+        if self._task.compute_mode == ComputeMode.FIXED_RECIPE:
+            raise PermissionError("compute_mode=fixed_recipe: agent may not submit its own training script")
+        argv_t = ["python", "{script}", "--data", "{data}", "--base", "{base}", "--out", "{out}", *args]
+        return self._run(argv_t, data=data, base_ref=base_ref, config=None, script=script, gpu=gpu,
+                         timeout_s=timeout_s, parent=parent, image=image)
+
+    def _run(self, argv_t: list[str], *, data: ArtifactRef | None, base_ref: str, config: Mapping | None,
+             script: ArtifactRef | None, gpu: int | None, timeout_s: int, parent: Candidate | None,
+             image: str | None) -> TrainResult:
+        gpu = self._task.roles[Role.TRAIN].max_gpu if gpu is None else gpu
+        spec = LeaseSpec(role=Role.TRAIN, image=image or self._task.default_image, timeout_s=timeout_s + 120,
+                         gpu=gpu, label="train")
+        subst = {"data": "/job/data/" + (data.name if data else ""), "base": base_ref, "out": "/job/out",
+                 "config": "/job/config.json", "script": "/job/train.py"}
+        receipt = None
+        cand: Candidate | None = None
+        res = ExecResult(exit_code=-1, stdout="", stderr="lease never became READY", duration_s=0.0)
+        tail = ""
+        lid = self._compute.request(spec)
+        try:
+            st = self._compute.wait(lid, "READY", timeout_s)
+            if st.terminal:
+                raise RuntimeError(f"train lease {lid} ended in {st.value} before READY")
+            if data is not None:
+                self._compute.put(lid, data, subst["data"])
+            if script is not None:
+                self._compute.put(lid, script, subst["script"])
+            if config is not None:
+                self._compute.put(lid, self._artifacts.add_text(json.dumps(dict(config)), "config.json"), subst["config"])
+            argv = subst_argv(argv_t, subst)
+            res = self._compute.exec(lid, argv, timeout_s=timeout_s)
+            if res.ok:
+                try:
+                    out = self._compute.get(lid, subst["out"])
+                    cand = Candidate.new(CandidateKind.WEIGHTS, [out], parent_ids=(parent.id,) if parent else (),
+                                         base_ref=base_ref, description=f"trained from {base_ref}",
+                                         meta={"config": dict(config) if config else None, "data": data.sha256 if data else None,
+                                               "script": script.sha256 if script else None})
+                except FileNotFoundError:
+                    pass
+            tail = "\n".join(list(self._compute.logs(lid))[-40:])
+        finally:
+            receipt = self._compute.release(lid)
+        return TrainResult(candidate=cand, exec=res, receipt=receipt, log_tail=tail)
+
+
+@dataclass(frozen=True)
+class InferResult:
+    outputs: ArtifactRef | None
+    exec: ExecResult
+    receipt: LeaseReceipt | None
+
+    @property
+    def ok(self) -> bool:
+        return self.outputs is not None
+
+
+class InferService:
+    """Run a candidate on a set of items. The runner is either the agent's script or the
+    Task Spec default (``extra["infer_cmd"]`` template with {candidate} {items} {out})."""
+
+    def __init__(self, compute: ComputeClient, task: TaskSpec):
+        self._compute = compute
+        self._task = task
+
+    def run(self, candidate: Candidate, items: ArtifactRef, *, runner: ArtifactRef | None = None,
+            gpu: int = 0, timeout_s: int = 1800, image: str | None = None) -> InferResult:
+        tmpl = self._task.extra.get("infer_cmd")
+        if runner is None and not tmpl:
+            raise ValueError("no runner given and Task Spec has no default infer_cmd")
+        spec = LeaseSpec(role=Role.INFER, image=image or self._task.default_image, timeout_s=timeout_s + 120,
+                         gpu=gpu, label=f"infer:{candidate.id}")
+        subst = {"items": f"/job/items/{items.name}", "out": "/job/out", "runner": "/job/runner.py",
+                 "candidate": "/job/candidate" if len(candidate.artifacts) > 1 else f"/job/candidate/{candidate.artifacts[0].name}"}
+        out: ArtifactRef | None = None
+        res = ExecResult(exit_code=-1, stdout="", stderr="lease never became READY", duration_s=0.0)
+        lid = self._compute.request(spec)
+        try:
+            if self._compute.wait(lid, "READY", timeout_s).terminal:
+                raise RuntimeError(f"infer lease {lid} ended before READY")
+            self._compute.put(lid, items, subst["items"])
+            for a in candidate.artifacts:
+                self._compute.put(lid, a, f"/job/candidate/{a.name}")
+            if runner is not None:
+                self._compute.put(lid, runner, subst["runner"])
+                argv_t = ["python", "{runner}", "--candidate", "{candidate}", "--items", "{items}", "--out", "{out}"]
+            else:
+                argv_t = list(tmpl)
+            res = self._compute.exec(lid, subst_argv(argv_t, subst), timeout_s=timeout_s)
+            if res.ok:
+                try:
+                    out = self._compute.get(lid, subst["out"])
+                except FileNotFoundError:
+                    pass
+        finally:
+            receipt = self._compute.release(lid)
+        return InferResult(outputs=out, exec=res, receipt=receipt)
+
+
+@dataclass(frozen=True)
+class EnvResult:
+    exec: ExecResult
+    outputs: ArtifactRef | None
+    receipt: LeaseReceipt | None
+
+    @property
+    def ok(self) -> bool:
+        return self.exec.ok
+
+
+class EnvService:
+    """Sandbox for agent-generated tasks / environments ([14b]). CPU only, no network.
+    ``code`` may be source text (wrapped into an artifact) or an existing ref."""
+
+    def __init__(self, compute: ComputeClient, artifacts: ArtifactStore, task: TaskSpec):
+        self._compute = compute
+        self._artifacts = artifacts
+        self._task = task
+
+    def exec(self, code: ArtifactRef | str, *, inputs: ArtifactRef | None = None, args: Sequence[str] = (),
+             timeout_s: int = 300, cpu: float = 1.0, mem_gb: int = 2, image: str | None = None,
+             collect: str | None = "/job/out") -> EnvResult:
+        code_ref = code if isinstance(code, ArtifactRef) else self._artifacts.add_text(code, "task.py")
+        spec = LeaseSpec(role=Role.ENV, image=image or self._task.default_image, timeout_s=timeout_s + 60,
+                         cpu=cpu, mem_gb=mem_gb, disk_gb=1, label="env")
+        out: ArtifactRef | None = None
+        res = ExecResult(exit_code=-1, stdout="", stderr="lease never became READY", duration_s=0.0)
+        lid = self._compute.request(spec)
+        try:
+            if self._compute.wait(lid, "READY", timeout_s).terminal:
+                raise RuntimeError(f"env lease {lid} ended before READY")
+            self._compute.put(lid, code_ref, f"/job/code/{code_ref.name}")
+            argv = ["python", f"/job/code/{code_ref.name}", *args]
+            if inputs is not None:
+                self._compute.put(lid, inputs, f"/job/inputs/{inputs.name}")
+                argv += ["--inputs", f"/job/inputs/{inputs.name}"]
+            if collect:
+                argv += ["--out", collect]
+            res = self._compute.exec(lid, argv, timeout_s=timeout_s)
+            if collect and res.ok:
+                try:
+                    out = self._compute.get(lid, collect)
+                except FileNotFoundError:
+                    pass
+        finally:
+            receipt = self._compute.release(lid)
+        return EnvResult(exec=res, outputs=out, receipt=receipt)

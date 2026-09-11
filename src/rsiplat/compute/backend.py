@@ -1,0 +1,190 @@
+"""Compatibility-layer interface: what a scheduler / container adapter must implement.
+
+This is the **only** module a new hardware or environment-scheduling adapter
+needs to satisfy. Nothing above it (gateway, client, services, loop) knows
+whether the lease is a Docker sibling container, an Apptainer job under
+Slurm, an rjob/rlaunch pod, a k8s Pod, a Harbor/E2B/Modal sandbox, or a
+training-API call with no container at all.
+
+Contract summary
+----------------
+* ``capabilities()`` is declarative and honest. The gateway compares the
+  resolved policy against it and **rejects** requests the backend cannot
+  honour (e.g. policy needs ``NetworkMode.NONE`` but backend only offers
+  ``OPEN``). It never silently degrades.
+* ``provision`` receives a ``ResolvedLease`` (spec + policy already merged by
+  the gateway). The adapter must apply *all* policy fields it declares
+  support for; it must not invent extra mounts / network / env.
+* Every method may raise ``BackendError`` (infra) -> lease goes to FAILED
+  and is not charged to the agent.
+* ``usage()`` returns ``None`` for anything not measured; never 0.
+* Interactive sessions are optional (``Capabilities.sessions``). If offered,
+  ``open_channel`` returns a ``SessionChannel``; the gateway wraps it in
+  ``rsiplat.compute.session.Session`` which logs each command and enforces
+  the command policy. Credentials for the channel (ssh keys, tokens) never
+  leave the adapter.
+
+Adapters ship in ``rsiplat.compute.backends``; ``LocalProcessBackend`` is the
+reference implementation and is what the test suite and toy example use.
+A conformance suite for third-party adapters lives in
+``tests/conformance/``.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, field
+from typing import Iterator, Mapping, NewType, Protocol, runtime_checkable
+
+from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, Requester, Usage
+
+
+Handle = NewType("Handle", str)
+"""Opaque backend-specific identifier (container id, job id, pod name, ...)."""
+
+
+class BackendError(RuntimeError):
+    """Infrastructure failure. Not attributable to the agent; not billed."""
+
+
+class NetworkMode(str, enum.Enum):
+    NONE = "none"            # no egress at all
+    WHITELIST = "whitelist"  # egress only to declared hosts via proxy
+    OPEN = "open"            # unrestricted (dev only; must be declared in Task Spec)
+
+    def at_least_as_strict_as(self, required: "NetworkMode") -> bool:
+        return _STRICTNESS[self] >= _STRICTNESS[required]
+
+
+_STRICTNESS = {NetworkMode.OPEN: 0, NetworkMode.WHITELIST: 1, NetworkMode.NONE: 2}
+
+
+class BackendState(str, enum.Enum):
+    PENDING = "pending"      # accepted by scheduler, not yet running (queue)
+    STARTING = "starting"    # image pull / container create
+    RUNNING = "running"
+    EXITED = "exited"
+    GONE = "gone"            # destroyed or unknown to backend
+    PREEMPTED = "preempted"  # scheduler took the resource back -> infra failure
+
+
+@dataclass(frozen=True)
+class Mount:
+    src: str          # host-side artifact ref or path; interpretation is adapter-specific
+    dst: str
+    read_only: bool = True
+
+
+@dataclass(frozen=True)
+class Policy:
+    """Everything an agent is *not* allowed to choose. Produced by the gateway."""
+
+    network: NetworkMode
+    egress_whitelist: tuple[str, ...] = ()
+    mounts: tuple[Mount, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)     # injected secrets / endpoints
+    allow_session: bool = False
+    command_denylist: tuple[str, ...] = ()                    # regexes, enforced by Session
+    gpu_pool: str | None = None                               # e.g. "heval" pool must differ from agent pool
+    idle_gpu_release_s: int | None = None                     # WORKER role: auto-release when GPU idle
+
+
+@dataclass(frozen=True)
+class ResolvedLease:
+    id: LeaseId
+    spec: LeaseSpec
+    policy: Policy
+    requester: Requester
+    task_id: str
+    run_id: str
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """Declared by an adapter. Checked by the gateway before provisioning."""
+
+    name: str
+    max_gpu_per_lease: int = 0
+    gpu_types: frozenset[str] = frozenset()
+    network_modes: frozenset[NetworkMode] = frozenset({NetworkMode.OPEN})
+    read_only_mounts: bool = False
+    read_write_mounts: bool = False
+    env_injection: bool = True
+    sessions: bool = False
+    exclusive: bool = True           # can guarantee no co-tenancy on the GPU
+    measures_gpu_time: bool = False
+    measures_gpu_idle: bool = False
+    may_queue: bool = False          # provision() may return with state PENDING
+    may_preempt: bool = False
+    supports_pools: bool = False
+    notes: str = ""
+
+    def unsupported(self, resolved: ResolvedLease) -> list[str]:
+        """Return human-readable reasons this backend cannot honour the lease."""
+        why: list[str] = []
+        spec, pol = resolved.spec, resolved.policy
+        if spec.gpu > self.max_gpu_per_lease:
+            why.append(f"needs {spec.gpu} GPU, backend max {self.max_gpu_per_lease}")
+        if pol.network not in self.network_modes:
+            why.append(f"needs network={pol.network.value}, backend offers {sorted(m.value for m in self.network_modes)}")
+        if any(m.read_only for m in pol.mounts) and not self.read_only_mounts:
+            why.append("needs read-only mounts")
+        if any(not m.read_only for m in pol.mounts) and not self.read_write_mounts:
+            why.append("needs read-write mounts")
+        if pol.env and not self.env_injection:
+            why.append("needs env injection")
+        if pol.allow_session and not self.sessions:
+            why.append("needs interactive sessions")
+        if spec.exclusive and not self.exclusive:
+            why.append("needs exclusive GPU, backend cannot guarantee")
+        if pol.gpu_pool and not self.supports_pools:
+            why.append(f"needs gpu pool '{pol.gpu_pool}'")
+        return why
+
+
+@dataclass(frozen=True)
+class DestroyReport:
+    handle: Handle
+    usage: Usage
+    final_state: BackendState
+
+
+@runtime_checkable
+class SessionChannel(Protocol):
+    """Raw interactive channel. Wrapped by ``Session``; never given to the agent."""
+
+    def run(self, argv: list[str], timeout_s: int) -> ExecResult: ...
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class ComputeBackend(Protocol):
+    def capabilities(self) -> Capabilities: ...
+
+    def provision(self, req: ResolvedLease) -> Handle:
+        """Create the compute unit. May return before it is RUNNING (see ``status``)."""
+        ...
+
+    def status(self, h: Handle) -> BackendState: ...
+
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult: ...
+
+    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+        """``src`` is a host path; ``dst`` is a path inside the unit."""
+        ...
+
+    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+        """``src`` is a path inside the unit; ``dst`` a host *directory* that receives
+        ``basename(src)``. Raise ``FileNotFoundError`` if ``src`` does not exist (that is
+        the agent's fault) and ``BackendError`` only for infrastructure problems."""
+        ...
+
+    def logs(self, h: Handle, since: float | None = None) -> Iterator[str]: ...
+
+    def usage(self, h: Handle) -> Usage: ...
+
+    def destroy(self, h: Handle) -> DestroyReport: ...
+
+    def open_channel(self, h: Handle) -> SessionChannel:
+        """Only required when ``capabilities().sessions`` is True."""
+        ...

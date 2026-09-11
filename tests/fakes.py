@@ -1,0 +1,142 @@
+"""In-memory fake backend with GPUs, queueing, preemption and sessions, so the
+gateway's scheduling-related paths can be tested without any infrastructure."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Iterator, Mapping
+
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    Capabilities,
+    DestroyReport,
+    Handle,
+    NetworkMode,
+    ResolvedLease,
+    SessionChannel,
+)
+from rsiplat.compute.lease import ExecResult, Usage
+
+
+@dataclass
+class _Unit:
+    req: ResolvedLease
+    state: BackendState
+    files: dict[str, bytes] = field(default_factory=dict)
+    logs: list[str] = field(default_factory=list)
+    created: float = field(default_factory=time.monotonic)
+    gpu_idle_s: float | None = None
+
+
+class FakeGpuBackend:
+    """Every exec returns exit 0 and echoes argv. ``queue_polls`` controls how many
+    ``status()`` calls a unit stays PENDING before RUNNING."""
+
+    def __init__(self, queue_polls: int = 0, max_gpu: int = 8, sessions: bool = True,
+                 network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN})):
+        self.queue_polls = queue_polls
+        self.max_gpu = max_gpu
+        self._sessions = sessions
+        self._network_modes = frozenset(network_modes)
+        self.units: dict[Handle, _Unit] = {}
+        self._polls: dict[Handle, int] = {}
+        self.provisioned: list[ResolvedLease] = []
+        self.fail_next_provision = False
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            name="fake-gpu", max_gpu_per_lease=self.max_gpu, gpu_types=frozenset({"A100-80G"}),
+            network_modes=self._network_modes, read_only_mounts=True, read_write_mounts=True,
+            env_injection=True, sessions=self._sessions, exclusive=True, measures_gpu_time=True,
+            measures_gpu_idle=True, may_queue=self.queue_polls > 0, may_preempt=True, supports_pools=True,
+        )
+
+    def _u(self, h: Handle) -> _Unit:
+        u = self.units.get(h)
+        if u is None or u.state == BackendState.GONE:
+            raise BackendError(f"no unit {h}")
+        return u
+
+    def provision(self, req: ResolvedLease) -> Handle:
+        if self.fail_next_provision:
+            self.fail_next_provision = False
+            raise BackendError("scheduler unavailable")
+        h = Handle("fake-" + uuid.uuid4().hex[:8])
+        self.units[h] = _Unit(req=req, state=BackendState.PENDING if self.queue_polls else BackendState.RUNNING)
+        self._polls[h] = 0
+        self.provisioned.append(req)
+        return h
+
+    def status(self, h: Handle) -> BackendState:
+        u = self.units.get(h)
+        if u is None:
+            return BackendState.GONE
+        if u.state == BackendState.PENDING:
+            self._polls[h] += 1
+            if self._polls[h] >= self.queue_polls:
+                u.state = BackendState.RUNNING
+        return u.state
+
+    def preempt(self, h: Handle) -> None:
+        self.units[h].state = BackendState.PREEMPTED
+
+    def set_gpu_idle(self, h: Handle, idle_s: float) -> None:
+        self.units[h].gpu_idle_s = idle_s
+
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+        u = self._u(h)
+        if u.state != BackendState.RUNNING:
+            raise BackendError("unit not running")
+        u.logs.append(" ".join(argv))
+        out = " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
+        return ExecResult(exit_code=0, stdout=out, stderr="", duration_s=0.001)
+
+    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+        from pathlib import Path
+        self._u(h).files[dst] = Path(src).read_bytes()
+
+    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+        from pathlib import Path
+        u = self._u(h)
+        if src not in u.files:
+            raise FileNotFoundError(src)
+        d = Path(dst)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / Path(src).name).write_bytes(u.files[src])
+
+    def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        return iter(list(self.units[h].logs)) if h in self.units else iter(())
+
+    def usage(self, h: Handle) -> Usage:
+        u = self.units.get(h)
+        if u is None:
+            return Usage()
+        return Usage(wall_s=time.monotonic() - u.created, gpu_s=(time.monotonic() - u.created) * u.req.spec.gpu,
+                     gpu_idle_s=u.gpu_idle_s)
+
+    def destroy(self, h: Handle) -> DestroyReport:
+        u = self.units.get(h)
+        if u is None:
+            return DestroyReport(h, Usage(), BackendState.GONE)
+        usage = self.usage(h)
+        u.state = BackendState.GONE
+        return DestroyReport(h, usage, BackendState.GONE)
+
+    def open_channel(self, h: Handle) -> SessionChannel:
+        if not self._sessions:
+            raise BackendError("sessions unsupported")
+        backend, unit = self, self._u(h)
+
+        class _Ch:
+            closed = False
+
+            def run(self, argv: list[str], timeout_s: int) -> ExecResult:
+                return backend.exec(h, argv, unit.req.policy.env, timeout_s)
+
+            def close(self) -> None:
+                self.closed = True
+
+        return _Ch()

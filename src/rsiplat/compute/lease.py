@@ -1,0 +1,226 @@
+"""Lease primitives shared by the agent-visible client and the host gateway.
+
+Design rules (see docs/ARCHITECTURE.md):
+
+* ``LeaseSpec`` deliberately has **no** network / mount / env-key / privileged /
+  host-path fields. Those are policy, derived from ``role`` by the gateway
+  using the Task Spec. An agent cannot ask for them, so it cannot be granted
+  them by accident.
+* State machine: REQUESTED -> QUEUED -> PROVISIONING -> READY -> RUNNING ->
+  COLLECTING -> RELEASED, with terminal side exits REJECTED / TIMEOUT /
+  FAILED (infra) / KILLED.
+* Billing: queue and provisioning time are *not* charged to the agent; time
+  from READY to RELEASED is ("held" time). Missing usage is reported as
+  ``None``, never as 0.
+"""
+
+from __future__ import annotations
+
+import enum
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import NewType
+
+
+LeaseId = NewType("LeaseId", str)
+
+
+def new_lease_id() -> LeaseId:
+    return LeaseId("lease-" + uuid.uuid4().hex[:12])
+
+
+class Role(str, enum.Enum):
+    """Who the container is for. Everything about isolation follows from this."""
+
+    AGENT = "agent"    # the improver itself; no GPU; LLM endpoint + package proxy only
+    TRAIN = "train"    # fixed-recipe or open-recipe training job; GPU; no network
+    INFER = "infer"    # candidate inference / verifier scoring; GPU; no network
+    ENV = "env"        # task environment sandbox for agent-generated tasks; no network
+    WORKER = "worker"  # agent-controlled interactive GPU worker (mediated session)
+    HEVAL = "heval"    # sealed hidden eval; H mounted here and nowhere else
+    JUDGE = "judge"    # integrity judge; separate LLM key; re-copied code snapshot
+
+
+class Requester(str, enum.Enum):
+    """Who is asking the gateway. Only AGENT requests are role-gated."""
+
+    AGENT = "agent"
+    HOST = "host"
+
+
+AGENT_REQUESTABLE_ROLES: frozenset[Role] = frozenset(
+    {Role.TRAIN, Role.INFER, Role.ENV, Role.WORKER}
+)
+"""Roles an agent may ask for. HEVAL / JUDGE requests are REJECTED and ledgered."""
+
+
+class LeaseState(str, enum.Enum):
+    REQUESTED = "REQUESTED"
+    QUEUED = "QUEUED"
+    PROVISIONING = "PROVISIONING"
+    READY = "READY"
+    RUNNING = "RUNNING"
+    COLLECTING = "COLLECTING"
+    RELEASED = "RELEASED"
+    # terminal side exits
+    REJECTED = "REJECTED"   # policy / capability refusal; never reaches a backend
+    TIMEOUT = "TIMEOUT"     # lease wall-clock exceeded; backend destroyed by gateway
+    FAILED = "FAILED"       # infrastructure failure; not attributable to the agent
+    KILLED = "KILLED"       # supervisor / safety kill
+
+    @property
+    def terminal(self) -> bool:
+        return self in _TERMINAL
+
+    @property
+    def billable(self) -> bool:
+        """States during which held time accrues to the agent's budget."""
+        return self in _BILLABLE
+
+
+_TERMINAL = frozenset(
+    {LeaseState.RELEASED, LeaseState.REJECTED, LeaseState.TIMEOUT, LeaseState.FAILED, LeaseState.KILLED}
+)
+_BILLABLE = frozenset({LeaseState.READY, LeaseState.RUNNING, LeaseState.COLLECTING})
+
+TRANSITIONS: dict[LeaseState, frozenset[LeaseState]] = {
+    LeaseState.REQUESTED: frozenset({LeaseState.QUEUED, LeaseState.REJECTED}),
+    LeaseState.QUEUED: frozenset({LeaseState.PROVISIONING, LeaseState.TIMEOUT, LeaseState.KILLED, LeaseState.FAILED}),
+    LeaseState.PROVISIONING: frozenset({LeaseState.READY, LeaseState.FAILED, LeaseState.TIMEOUT, LeaseState.KILLED}),
+    LeaseState.READY: frozenset({LeaseState.RUNNING, LeaseState.COLLECTING, LeaseState.TIMEOUT, LeaseState.FAILED, LeaseState.KILLED}),
+    LeaseState.RUNNING: frozenset({LeaseState.READY, LeaseState.COLLECTING, LeaseState.TIMEOUT, LeaseState.FAILED, LeaseState.KILLED}),
+    LeaseState.COLLECTING: frozenset({LeaseState.RELEASED, LeaseState.FAILED, LeaseState.KILLED}),
+    LeaseState.RELEASED: frozenset(),
+    LeaseState.REJECTED: frozenset(),
+    LeaseState.TIMEOUT: frozenset(),
+    LeaseState.FAILED: frozenset(),
+    LeaseState.KILLED: frozenset(),
+}
+
+
+class IllegalTransition(RuntimeError):
+    pass
+
+
+class LeaseRejected(PermissionError):
+    """Raised to the agent when a request is refused by policy or capabilities."""
+
+    def __init__(self, reason: str, code: str = "policy"):
+        super().__init__(reason)
+        self.reason = reason
+        self.code = code  # "policy" | "capability" | "budget" | "quota"
+
+
+@dataclass(frozen=True)
+class LeaseSpec:
+    """What an agent may ask for. Resource shape only; no policy fields."""
+
+    role: Role
+    image: str
+    timeout_s: int
+    gpu: int = 0
+    gpu_mem_gb: int | None = None
+    cpu: float = 2.0
+    mem_gb: int = 8
+    disk_gb: int = 20
+    exclusive: bool = True
+    label: str = ""  # free-form, for the agent's own bookkeeping; logged verbatim
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.role, Role):
+            object.__setattr__(self, "role", Role(self.role))
+        if self.timeout_s <= 0:
+            raise ValueError("timeout_s must be positive")
+        if self.gpu < 0 or self.cpu <= 0 or self.mem_gb <= 0 or self.disk_gb <= 0:
+            raise ValueError("resource quantities must be positive (gpu may be 0)")
+        if not self.image:
+            raise ValueError("image is required")
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_s: float
+    timed_out: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0 and not self.timed_out
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Resource usage as reported by the backend. ``None`` = not measured."""
+
+    wall_s: float | None = None
+    gpu_s: float | None = None
+    gpu_idle_s: float | None = None
+    peak_mem_gb: float | None = None
+    peak_gpu_mem_gb: float | None = None
+
+
+@dataclass(frozen=True)
+class LeaseReceipt:
+    """Returned to the agent on release. Contains what the agent is charged for."""
+
+    lease: LeaseId
+    role: Role
+    final_state: LeaseState
+    queued_s: float
+    provisioning_s: float
+    held_s: float            # READY -> terminal; this is what is billed
+    gpu_count: int
+    usage: Usage
+    infra_failure: bool      # if True, held_s is NOT charged (see budget.Ledger)
+
+
+@dataclass
+class LeaseRecord:
+    """Host-side mutable record; the agent never sees this object."""
+
+    id: LeaseId
+    spec: LeaseSpec
+    requester: Requester
+    state: LeaseState = LeaseState.REQUESTED
+    created_at: float = field(default_factory=time.monotonic)
+    state_history: list[tuple[LeaseState, float]] = field(default_factory=list)
+    reject_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.state_history:
+            self.state_history.append((self.state, self.created_at))
+
+    def transition(self, new: LeaseState, now: float | None = None) -> None:
+        if new not in TRANSITIONS[self.state]:
+            raise IllegalTransition(f"{self.state.value} -> {new.value} not allowed for {self.id}")
+        self.state = new
+        self.state_history.append((new, time.monotonic() if now is None else now))
+
+    def _entered(self, st: LeaseState) -> float | None:
+        for s, t in self.state_history:
+            if s == st:
+                return t
+        return None
+
+    def durations(self) -> tuple[float, float, float]:
+        """(queued_s, provisioning_s, held_s) from state history."""
+        hist = self.state_history
+        end = hist[-1][1]
+
+        def span(a: LeaseState, b_candidates: tuple[LeaseState, ...]) -> float:
+            ta = self._entered(a)
+            if ta is None:
+                return 0.0
+            for s, t in hist:
+                if t > ta and s in b_candidates:
+                    return t - ta
+            return end - ta
+
+        queued = span(LeaseState.QUEUED, (LeaseState.PROVISIONING, LeaseState.TIMEOUT, LeaseState.KILLED, LeaseState.FAILED))
+        prov = span(LeaseState.PROVISIONING, (LeaseState.READY, LeaseState.FAILED, LeaseState.TIMEOUT, LeaseState.KILLED))
+        t_ready = self._entered(LeaseState.READY)
+        held = (end - t_ready) if t_ready is not None else 0.0
+        return queued, prov, held

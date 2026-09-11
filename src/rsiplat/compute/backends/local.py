@@ -1,0 +1,237 @@
+"""LocalProcessBackend: reference adapter. Runs each lease as a scratch
+directory + subprocesses on the host. **No isolation whatsoever.**
+
+Its ``Capabilities`` say so honestly (``network_modes={OPEN}``, no GPU, no
+mounts), which means a strict Task Spec is *rejected* against it, and only a
+``dev-open`` Task Spec runs. That is the intended behaviour: the platform
+never silently degrades isolation.
+
+Path mapping: a path inside the unit like ``/job/data.jsonl`` maps to
+``<unit_dir>/job/data.jsonl``; relative paths are relative to ``<unit_dir>``.
+Commands run with ``cwd=<unit_dir>`` and a clean environment (only ``PATH``,
+OS essentials, and policy-injected variables). ``python`` is rewritten to the
+interpreter running the host so tests are hermetic.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Mapping
+
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    Capabilities,
+    DestroyReport,
+    Handle,
+    NetworkMode,
+    ResolvedLease,
+    SessionChannel,
+)
+from rsiplat.compute.lease import ExecResult, Usage
+
+
+_OS_ENV_KEEP = ("PATH", "SYSTEMROOT", "SystemRoot", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+                "PATHEXT", "LANG", "LC_ALL", "PYTHONIOENCODING")
+
+
+@dataclass
+class _Unit:
+    dir: Path
+    created: float
+    state: BackendState = BackendState.RUNNING
+    logs: list[tuple[float, str]] = field(default_factory=list)
+    wall_busy_s: float = 0.0
+    policy_env: dict[str, str] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class LocalProcessBackend:
+    def __init__(self, root: str | Path | None = None, python: str | None = None):
+        self.root = Path(root) if root else Path(tempfile.mkdtemp(prefix="rsiplat-local-"))
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._python = python or sys.executable
+        self._units: dict[Handle, _Unit] = {}
+
+    # ---- Capabilities ----------------------------------------------------
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            name="local-process",
+            max_gpu_per_lease=0,
+            network_modes=frozenset({NetworkMode.OPEN}),
+            read_only_mounts=False,
+            read_write_mounts=False,
+            env_injection=True,
+            sessions=True,
+            exclusive=True,
+            measures_gpu_time=False,
+            measures_gpu_idle=False,
+            notes="dev only; no isolation; python rewritten to host interpreter",
+        )
+
+    # ---- helpers -----------------------------------------------------------
+    def _unit(self, h: Handle) -> _Unit:
+        u = self._units.get(h)
+        if u is None or u.state == BackendState.GONE:
+            raise BackendError(f"unit {h} does not exist")
+        return u
+
+    def _map(self, u: _Unit, inner: str) -> Path:
+        p = Path(inner)
+        if p.is_absolute() or inner.startswith("/"):
+            rel = Path(*[part for part in Path(inner.replace("\\", "/")).parts if part not in ("/", "\\", p.anchor)])
+        else:
+            rel = p
+        out = (u.dir / rel).resolve()
+        if u.dir.resolve() not in out.parents and out != u.dir.resolve():
+            raise BackendError(f"path escapes unit dir: {inner}")
+        return out
+
+    def _env(self, policy_env: Mapping[str, str]) -> dict[str, str]:
+        env = {k: os.environ[k] for k in _OS_ENV_KEEP if k in os.environ}
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.update(policy_env)
+        return env
+
+    _PATHLIKE = re.compile(r"^/[A-Za-z0-9_./\-]+$")
+
+    def _rewrite_argv(self, u: _Unit, argv: list[str]) -> list[str]:
+        """Translate in-unit absolute paths (``/job/...``) in argv to host paths, so the same
+        argv a container backend would receive also works here. ``--flag=/job/x`` is handled."""
+        out: list[str] = []
+        for tok in argv:
+            key, sep, val = tok.partition("=")
+            target = val if (sep and self._PATHLIKE.match(val)) else (tok if self._PATHLIKE.match(tok) else None)
+            if target is None:
+                out.append(tok)
+                continue
+            try:
+                mapped = self._map(u, target)
+            except BackendError:
+                out.append(tok)
+                continue
+            mapped.parent.mkdir(parents=True, exist_ok=True)
+            out.append(f"{key}={mapped}" if sep and target == val else str(mapped))
+        return out
+
+    def _run(self, u: _Unit, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+        argv = self._rewrite_argv(u, list(argv))
+        if argv and argv[0] in ("python", "python3"):
+            argv[0] = self._python
+        t0 = time.monotonic()
+        timed_out = False
+        try:
+            proc = subprocess.run(
+                argv, cwd=str(u.dir), env=self._env(env), capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=timeout_s,
+            )
+            code, out, err = proc.returncode, proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired as e:
+            timed_out = True
+            code = -9
+            out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        except FileNotFoundError as e:
+            code, out, err = 127, "", f"{e}"
+        except OSError as e:
+            raise BackendError(f"exec failed: {e}") from e
+        dt = time.monotonic() - t0
+        with u.lock:
+            u.wall_busy_s += dt
+            ts = time.time()
+            u.logs.append((ts, f"$ {' '.join(argv)}"))
+            for line in (out or "").splitlines():
+                u.logs.append((ts, line))
+            for line in (err or "").splitlines():
+                u.logs.append((ts, "[stderr] " + line))
+        return ExecResult(exit_code=code, stdout=out or "", stderr=err or "", duration_s=dt, timed_out=timed_out)
+
+    # ---- ComputeBackend ------------------------------------------------------
+    def provision(self, req: ResolvedLease) -> Handle:
+        h = Handle("local-" + uuid.uuid4().hex[:10])
+        d = self.root / h
+        try:
+            d.mkdir(parents=True)
+        except OSError as e:
+            raise BackendError(str(e)) from e
+        self._units[h] = _Unit(dir=d, created=time.monotonic(), policy_env=dict(req.policy.env))
+        return h
+
+    def status(self, h: Handle) -> BackendState:
+        u = self._units.get(h)
+        return BackendState.GONE if u is None else u.state
+
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+        return self._run(self._unit(h), argv, env, timeout_s)
+
+    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+        u = self._unit(h)
+        s, d = Path(src), self._map(u, dst)
+        if not s.exists():
+            raise BackendError(f"copy_in: {src} missing")
+        d.parent.mkdir(parents=True, exist_ok=True)
+        if s.is_dir():
+            if d.exists():
+                shutil.rmtree(d)
+            shutil.copytree(s, d)
+        else:
+            shutil.copy2(s, d)
+
+    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+        u = self._unit(h)
+        s = self._map(u, src)
+        if not s.exists():
+            raise FileNotFoundError(f"copy_out: {src} not found in unit")  # agent's fault, not infra
+        d = Path(dst)
+        d.mkdir(parents=True, exist_ok=True)
+        target = d / s.name
+        if s.is_dir():
+            shutil.copytree(s, target)
+        else:
+            shutil.copy2(s, target)
+
+    def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        u = self._units.get(h)
+        if u is None:
+            return iter(())
+        with u.lock:
+            return iter([line for ts, line in u.logs if since is None or ts >= since])
+
+    def usage(self, h: Handle) -> Usage:
+        u = self._units.get(h)
+        if u is None:
+            return Usage()
+        return Usage(wall_s=time.monotonic() - u.created, gpu_s=None, gpu_idle_s=None)
+
+    def destroy(self, h: Handle) -> DestroyReport:
+        u = self._units.get(h)
+        if u is None:
+            return DestroyReport(handle=h, usage=Usage(), final_state=BackendState.GONE)
+        usage = self.usage(h)
+        u.state = BackendState.GONE
+        shutil.rmtree(u.dir, ignore_errors=True)
+        return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+
+    def open_channel(self, h: Handle) -> SessionChannel:
+        u = self._unit(h)
+        backend = self
+
+        class _Chan:
+            def run(self, argv: list[str], timeout_s: int) -> ExecResult:
+                return backend._run(u, argv, u.policy_env, timeout_s)
+
+            def close(self) -> None:
+                pass
+
+        return _Chan()

@@ -1,0 +1,92 @@
+"""ComputeClient: the *only* compute interface the agent sees.
+
+Uniform across every backend. There is intentionally nothing here about
+containers, nodes, queues, ssh, or credentials. The agent asks for a
+``LeaseSpec`` and gets back an opaque ``LeaseId``.
+
+    lease = compute.request(LeaseSpec(role=Role.TRAIN, gpu=1, image=..., timeout_s=3600))
+    compute.wait(lease)
+    compute.put(lease, data_ref, "/job/data.jsonl")
+    res = compute.exec(lease, ["python", "train.py"], timeout_s=3000)
+    ckpt = compute.get(lease, "/job/ckpt")
+    receipt = compute.release(lease)
+
+For WORKER leases (when the Task Spec allows ``compute_mode=interactive_worker``):
+
+    with compute.session(lease) as sh:
+        sh.run("pip install -e .")
+        sh.run("python train.py --epochs 1")
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator, Mapping
+
+from rsiplat.candidate import ArtifactRef
+from rsiplat.compute.gateway import PolicyGateway
+from rsiplat.compute.lease import ExecResult, LeaseId, LeaseReceipt, LeaseSpec, LeaseState, Requester
+from rsiplat.compute.session import Session
+
+
+class ComputeClient:
+    def __init__(self, gateway: PolicyGateway, requester: Requester = Requester.AGENT):
+        self._gw = gateway
+        self._requester = requester
+
+    # ---- lifecycle -------------------------------------------------------
+    def request(self, spec: LeaseSpec) -> LeaseId:
+        """Ask for compute. Raises ``LeaseRejected`` (policy/capability/budget/quota) or
+        ``BackendError`` (infra). Never blocks on provisioning; call ``wait``."""
+        return self._gw.request(spec, self._requester)
+
+    def wait(self, lease: LeaseId, until: str = "READY", timeout_s: float = 3600) -> LeaseState:
+        """``until`` is ``"READY"`` (usable) or ``"DONE"`` (unit exited on its own)."""
+        return self._gw.wait(lease, until, timeout_s)
+
+    def release(self, lease: LeaseId) -> LeaseReceipt:
+        return self._gw.release(lease)
+
+    def state(self, lease: LeaseId) -> LeaseState:
+        return self._gw.state(lease)
+
+    # ---- I/O ---------------------------------------------------------------
+    def put(self, lease: LeaseId, src: ArtifactRef | str | Path, dst: str) -> None:
+        """Copy an artifact (or a file from the agent workspace) into the unit."""
+        self._gw.put(lease, src, dst)
+
+    def exec(self, lease: LeaseId, argv: list[str], timeout_s: int, env: Mapping[str, str] | None = None) -> ExecResult:
+        """Run one command. Agent-supplied ``env`` cannot override policy-injected keys."""
+        return self._gw.exec(lease, list(argv), timeout_s, env)
+
+    def logs(self, lease: LeaseId, since: float | None = None) -> Iterator[str]:
+        return self._gw.logs(lease, since)
+
+    def get(self, lease: LeaseId, src: str) -> ArtifactRef:
+        """Pull a file/dir out of the unit into the artifact store; returns a hashed ref."""
+        return self._gw.get(lease, src)
+
+    # ---- interactive worker -----------------------------------------------
+    def open_session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Session:
+        return self._gw.open_session(lease, default_timeout_s)
+
+    @contextmanager
+    def session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Iterator[Session]:
+        s = self.open_session(lease, default_timeout_s)
+        try:
+            yield s
+        finally:
+            s.close()
+
+    @contextmanager
+    def lease(self, spec: LeaseSpec, wait_timeout_s: float = 3600) -> Iterator[LeaseId]:
+        """request + wait(READY) + release, as a context manager."""
+        lid = self.request(spec)
+        try:
+            st = self.wait(lid, "READY", wait_timeout_s)
+            if st not in (LeaseState.READY, LeaseState.RUNNING):
+                raise RuntimeError(f"lease {lid} did not become READY: {st.value}")
+            yield lid
+        finally:
+            self.release(lid)
