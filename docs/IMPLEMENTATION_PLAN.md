@@ -58,6 +58,8 @@ FeedbackChannel / Budget / Ledger
 
 ## 后续实现阶段
 
+镜像族与构建里程碑见 [IMAGE_PLAN.md](IMAGE_PLAN.md)。
+
 ### Phase 1：真正的 Agent Runner
 
 将 agent 进程本身放入 `WorkContainer`，而不只是把工作容器作为工具提供给

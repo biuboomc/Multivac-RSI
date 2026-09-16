@@ -1,5 +1,7 @@
 # Agent Runner 镜像
 
+完整镜像族规划见 [IMAGE_PLAN.md](IMAGE_PLAN.md)。
+
 镜像名建议：`rsiplat-agent-runner:<tag>`。
 
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
