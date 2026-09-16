@@ -116,6 +116,17 @@ Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）
 
 平台只检查初始化是否能够开始一轮循环，不检查 agent 采用了哪种内部实现。
 
+**Iteration 4（workplace initializer，已接线）：**
+- 默认 `WorkplaceInitializer` / `default_workplace_initializer()`：写入
+  `.rsi/inventory.json`（兼容层 targets/features/backend 短清单，无 host secrets）、
+  若缺失则种子 `.rsi/checks.json`（默认 `python -m compileall`）、确保 `.rsi/`
+  与空的 `cycles.jsonl`（**不**清空已有 cycle 历史）、写出
+  `.rsi/initial_plan.json` 与 `InitializationResult.state["plan_prompt"]`。
+- `KernelCycleImprover(seed_from_workplace=True)` 首轮 execute 从
+  `.rsi/initial_plan.json` 取 prompt；`Host.bootstrap_workplace()` 为薄封装。
+- 用法：`InnerLoop(host, KernelCycleImprover("stub"), initializer=WorkplaceInitializer())`。
+- `NoopInitializer` 仍可用；不请求 HEVAL。
+
 ### Phase 3：目标发现与开放模式
 
 扩展 `TargetDescriptor`，但只增加真实需要的能力描述：
@@ -144,8 +155,9 @@ Execute
 `WorkspaceObserver` + `TemplatePlanImprover`，块之间用 `Observation` /
 `ImprovementPlan` 衔接；实现仍可替换。内核不规定具体测试框架或模型厂商。
 
-**部分完成（iteration 2–3）：** work-container execute / checks 已接线；control-host
-`:full` smoke 已通过；cycle 历史持久化到 `.rsi/cycles.jsonl` 供多轮 inspect。
+**部分完成（iteration 2–4）：** work-container execute / checks 已接线；control-host
+`:full` smoke 已通过；cycle 历史持久化到 `.rsi/cycles.jsonl` 供多轮 inspect；
+默认 `WorkplaceInitializer` 搭建 agent workplace 并产出首轮 plan。
 
 剩余：在隔离 work-container / control-host `:full` 中跑非 stub 执行器的端到端改进闭环。
 
