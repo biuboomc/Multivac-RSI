@@ -86,7 +86,12 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 - 默认 `WorkspaceObserver`：工作区内 `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` 跑内部检查，产出 typed `Observation`；不请求 HEVAL。
 - 默认 `TemplatePlanImprover`：确定性下一轮 `ImprovementPlan`（可换 `PlannerStrategy` / `ExecutorPlanImprover`）。
 - `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
-- 下一迭代重点：work-container / `:full` 镜像内真实引擎执行与隔离生命周期。
+
+**Iteration 2（work-container execute，已接线）：**
+- `ctx.work` 就绪时，`HarnessExecutor` 经 `WorkContainer.exec` 调用
+  `python -m rsiplat.runner.main`，解析 JSON 为 `HarnessTurnResult`；无容器则回退 in-process。
+- 可选：`WorkspaceObserver` 在容器内跑 checks；超时 / exec 失败映射为 `status=error` 并由 loop 安全停止。
+- 不请求 HEVAL、不向 exec 转发 host secrets。LocalProcessBackend 单测覆盖；真实 `:full` 镜像隔离仍待 control-host smoke。
 
 ### Phase 2：Agent-Owned Workplace
 
