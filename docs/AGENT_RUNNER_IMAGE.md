@@ -72,6 +72,31 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 
 Mac 上可从 npm / PyPI 下载后经 SSH 同步到 h-dev 再 `docker build --target full`。
 
+
+## 外网：经 h-dev mihomo 代理
+
+h-dev 上 mihomo 默认只听本机：
+
+- HTTP mixed：`http://127.0.0.1:17890`
+- SOCKS：`socks5h://127.0.0.1:17891`
+- 助手：`source ~/.config/mihomo/mihomo_helpers.bash && mihomo_proxy_on`
+
+容器默认网络进不去宿主机 `127.0.0.1`。需要外网时用 **host 网络**（推荐）并把代理环境变量打进容器：
+
+```bash
+source ~/.config/mihomo/mihomo_helpers.bash && mihomo_proxy_on
+sudo docker run --rm --network=host \
+  -e HTTP_PROXY=http://127.0.0.1:17890 \
+  -e HTTPS_PROXY=http://127.0.0.1:17890 \
+  -e http_proxy=http://127.0.0.1:17890 \
+  -e https_proxy=http://127.0.0.1:17890 \
+  -e NO_PROXY=127.0.0.1,localhost,.pjlab.org.cn \
+  -e RSI_HARNESS=codex \
+  rsiplat-agent-runner:full --prompt "ping"
+```
+
+`docker build` 若要拉外网（非离线 vendor 路径），同样加 `--network=host` 与上述 `HTTP_PROXY`/`HTTPS_PROXY` build-arg/环境变量。不要轻易把 mihomo 改成 `allow-lan`，除非明确要给桥接网段暴露代理。
+
 ## 隔离约定
 
 - 不挂载宿主机 Docker socket（entrypoint 检测到 `/var/run/docker.sock` 会直接退出）。
