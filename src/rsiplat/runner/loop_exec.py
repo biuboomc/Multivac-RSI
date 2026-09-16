@@ -11,6 +11,10 @@ strategy injection. They never request hidden HEVAL.
 When ``AgentContext.work`` is set, execute (and optional internal checks) run
 via ``WorkContainer.exec`` inside that container; otherwise the in-process
 stub/harness path is kept for host-local tests.
+
+Completed cycles are appended to agent-visible ``.rsi/cycles.jsonl`` (and
+``.rsi/last_cycle.json``) so multi-round InnerLoop history is durable and
+inspectable without touching the host ledger or HEVAL.
 """
 
 from __future__ import annotations
@@ -25,6 +29,11 @@ from typing import Any, Mapping, Protocol, Sequence
 from rsiplat.agent import AgentContext
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.runner.engines import ENGINE_CLASSES
+from rsiplat.runner.cycle_history import (
+    format_history_for_prompt,
+    persist_cycle,
+    read_cycles,
+)
 from rsiplat.runner.harness import AgentHarness, HarnessMessage, HarnessTurnResult
 
 # ---------------------------------------------------------------------------
@@ -310,7 +319,11 @@ def run_check(spec: CheckSpec, workspace: Path, work: Any | None = None) -> Chec
         return CheckResult(name=spec.name, ok=False, error=str(e))
 
 
-def _default_next_prompt(observation: Observation) -> str:
+def _default_next_prompt(
+    observation: Observation,
+    *,
+    history_block: str = "",
+) -> str:
     lines: list[str] = []
     if observation.ok:
         lines.append("Previous cycle succeeded.")
@@ -337,6 +350,8 @@ def _default_next_prompt(observation: Observation) -> str:
         if execution.messages:
             last = execution.messages[-1].content
             lines.append(f"Last executor output:\n{last[:800]}")
+    if history_block.strip():
+        lines.append(history_block.strip())
     lines.append("Produce the next concrete improvement and apply it in the workspace.")
     return "\n".join(lines)
 
@@ -548,7 +563,16 @@ class NextPlanImprover:
 
 
 class TemplatePlanImprover:
-    """Deterministic next-prompt from an Observation (no model vendor)."""
+    """Deterministic next-prompt from an Observation (no model vendor).
+
+    When ``use_history`` is true (default), recent lines from
+    ``<workspace>/.rsi/cycles.jsonl`` enrich the prompt so multi-round
+    InnerLoop can refer to prior pass/fail without an LLM.
+    """
+
+    def __init__(self, *, use_history: bool = True, history_limit: int = 5) -> None:
+        self.use_history = use_history
+        self.history_limit = max(0, int(history_limit))
 
     def reflect_improve(self, ctx: AgentContext, observation: Any) -> ImprovementPlan:
         if not isinstance(observation, Observation):
@@ -558,13 +582,24 @@ class TemplatePlanImprover:
                 summary=_summarize(observation, ()),
                 ok=_execution_ok(observation),
             )
+        history_block = ""
+        n_history = 0
+        if self.use_history and self.history_limit > 0:
+            prior = read_cycles(_workspace_of(ctx), limit=self.history_limit)
+            n_history = len(prior)
+            history_block = format_history_for_prompt(prior, max_cycles=self.history_limit)
         plan = ImprovementPlan(
-            prompt=_default_next_prompt(observation),
+            prompt=_default_next_prompt(observation, history_block=history_block),
             rationale=observation.summary,
             based_on_ok=observation.ok,
-            meta={"planner": "template"},
+            meta={"planner": "template", "history_cycles": n_history},
         )
-        ctx.log("improve", planner="template", based_on_ok=plan.based_on_ok)
+        ctx.log(
+            "improve",
+            planner="template",
+            based_on_ok=plan.based_on_ok,
+            history_cycles=plan.meta.get("history_cycles", 0),
+        )
         return plan
 
 
@@ -625,10 +660,12 @@ class KernelCycleImprover:
 
     Defaults:
     * observe = ``WorkspaceObserver`` (workspace checks; no HEVAL)
-    * improve = ``TemplatePlanImprover`` (deterministic next prompt)
+    * improve = ``TemplatePlanImprover`` (deterministic next prompt + history)
+    * persist = append ``.rsi/cycles.jsonl`` after each completed cycle
 
     Set ``planner_via_executor=True`` to refine the next prompt with one
     extra turn on the same harness (still no nested cycle / double-start).
+    Set ``persist_cycles=False`` to disable workplace JSONL writes.
     """
 
     def __init__(
@@ -640,6 +677,7 @@ class KernelCycleImprover:
         stop_on_executor_error: bool = True,
         planner_via_executor: bool = False,
         checks: Sequence[CheckSpec] | None = None,
+        persist_cycles: bool = True,
     ) -> None:
         self.executor = HarnessExecutor(engine_id)
         if tester is None:
@@ -651,12 +689,23 @@ class KernelCycleImprover:
                 improver = TemplatePlanImprover()
         self.kernel = ThreeBlockKernel(self.executor, tester, improver)
         self.stop_on_executor_error = stop_on_executor_error
+        self.persist_cycles = persist_cycles
         self.last: CycleResult | None = None
         self._next_plan: Any = None
 
     def step(self, ctx: AgentContext, i: int) -> bool:
         self.last = self.kernel.run_once(ctx, self._next_plan)
         self._next_plan = self.last.improvement
+        if self.persist_cycles:
+            workspace = _workspace_of(ctx)
+            persist_cycle(
+                workspace,
+                cycle=i,
+                observation=self.last.observation,
+                improvement=self.last.improvement,
+                execution=self.last.execution,
+            )
+            ctx.log("cycle_persist", cycle=i, path=str(workspace / ".rsi" / "cycles.jsonl"))
         execution = self.last.execution
         if self.stop_on_executor_error and isinstance(execution, HarnessTurnResult):
             if execution.status != "ok":
@@ -683,5 +732,8 @@ __all__ = [
     "TemplatePlanImprover",
     "WorkspaceObserver",
     "discover_checks",
+    "format_history_for_prompt",
+    "persist_cycle",
+    "read_cycles",
     "run_check",
 ]
