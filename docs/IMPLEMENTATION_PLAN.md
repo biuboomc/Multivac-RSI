@@ -83,6 +83,8 @@ host-side improver。需要解决：
 
 ### Phase 2：Agent-Owned Workplace
 
+Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）见 [HARNESS_SELF_IMPROVEMENT.md](HARNESS_SELF_IMPROVEMENT.md)。
+
 让初始化阶段真正承担工作环境搭建：
 
 - 发现兼容层的工具和资源；
