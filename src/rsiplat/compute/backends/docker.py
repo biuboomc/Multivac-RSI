@@ -1,0 +1,607 @@
+"""DockerSiblingBackend: host-side sibling containers via the Docker CLI.
+
+Host-vs-agent boundary (read this before changing isolation flags)
+-----------------------------------------------------------------
+* This adapter runs on the **host** (or the orchestrator process that already
+  holds Docker privileges). It drives *sibling* containers with ``docker`` /
+  ``sudo -n docker``. The agent process **never** sees the Docker socket and
+  **never** receives a privileged capability to create containers itself.
+* Do **not** mount ``/var/run/docker.sock`` into the agent work container. The
+  agent-runner entrypoint refuses to start if that socket is present.
+* Do **not** use ``--privileged`` or ``--network=host``. Cap-drop and
+  no-new-privileges are the default. Egress for WHITELIST/OPEN uses the
+  ordinary bridge network; the agent-runner image already bakes a proxy toward
+  the host mihomo instance, so host-network is unnecessary.
+* HEVAL mounts, registry credentials, and host secrets stay on this side of
+  the PolicyGateway. Only ``policy.env`` (already filtered) and filesystem
+  copies via ``copy_in`` / ``copy_out`` cross into the unit.
+
+Thin by design: GPU stats / idle sampling are not implemented yet
+(``usage().gpu_*`` stays ``None``; ``Capabilities.measures_gpu_*`` is False).
+GPU count > 0 still passes ``--gpus`` when requested so a GPU node can run
+leases, but metering remains honest about what we do not measure.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator, Mapping, Sequence
+
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    Capabilities,
+    DestroyReport,
+    Handle,
+    Mount,
+    NetworkMode,
+    ResolvedLease,
+    SessionChannel,
+)
+from rsiplat.compute.lease import ExecResult, Usage
+
+
+DEFAULT_RUNNER_IMAGE = "rsiplat-agent-runner:full"
+"""Fallback image when neither LeaseSpec.image nor RSI_RUNNER_IMAGE is useful."""
+
+_ENV_RUNNER_IMAGE = "RSI_RUNNER_IMAGE"
+
+
+def default_runner_image() -> str:
+    """Host-side default for sibling agent-runner containers."""
+    return os.environ.get(_ENV_RUNNER_IMAGE, DEFAULT_RUNNER_IMAGE)
+
+
+def detect_docker_argv() -> list[str]:
+    """Return the argv prefix that can talk to the local Docker daemon.
+
+    Tries ``docker`` then ``sudo -n docker`` (passwordless). Raises
+    ``BackendError`` if neither works — callers that only need argv
+    construction in unit tests can inject ``docker_bin`` instead.
+    """
+    candidates = (["docker"], ["sudo", "-n", "docker"])
+    errors: list[str] = []
+    for prefix in candidates:
+        try:
+            proc = subprocess.run(
+                [*prefix, "version", "--format", "{{.Server.Version}}"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except FileNotFoundError as e:
+            errors.append(f"{prefix[0]}: {e}")
+            continue
+        except subprocess.TimeoutExpired:
+            errors.append(f"{' '.join(prefix)}: timed out")
+            continue
+        if proc.returncode == 0:
+            return list(prefix)
+        err = (proc.stderr or proc.stdout or "").strip()
+        errors.append(f"{' '.join(prefix)}: exit {proc.returncode} {err[:200]}")
+    raise BackendError(
+        "docker CLI not available on host (tried docker and sudo -n docker): "
+        + "; ".join(errors)
+    )
+
+
+def docker_available() -> bool:
+    """True when a usable Docker CLI+daemon is reachable from this process."""
+    try:
+        detect_docker_argv()
+        return True
+    except BackendError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Argv builders (pure; unit-tested without a daemon)
+# ---------------------------------------------------------------------------
+
+def build_run_argv(
+    *,
+    docker_bin: Sequence[str],
+    name: str,
+    image: str,
+    mem_gb: int,
+    cpu: float,
+    network: NetworkMode,
+    env: Mapping[str, str],
+    mounts: Sequence[Mount] = (),
+    gpu: int = 0,
+    workdir: str = "/workspace",
+) -> list[str]:
+    """Construct ``docker run -d ...`` argv for a long-lived work unit.
+
+    Entrypoint is overridden to ``sleep infinity`` so the agent-runner image
+    stays alive for subsequent ``docker exec`` calls (its default entrypoint
+    would otherwise run a one-shot harness turn and exit).
+    """
+    argv: list[str] = [
+        *docker_bin,
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--entrypoint",
+        "sleep",
+        "--workdir",
+        workdir,
+        "--memory",
+        f"{int(mem_gb)}g",
+        "--cpus",
+        str(cpu),
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        # Explicitly refuse privileged / host-network — documented invariants.
+        # (We never pass --privileged or --network=host.)
+    ]
+    if network == NetworkMode.NONE:
+        argv.extend(["--network", "none"])
+    # WHITELIST / OPEN: default bridge. Image-baked proxy reaches host mihomo;
+    # no host-network required. True domain filtering is a future sidecar job.
+
+    if gpu > 0:
+        # Best-effort; daemon without the nvidia runtime will fail at provision.
+        argv.extend(["--gpus", str(gpu)])
+
+    for key, val in env.items():
+        argv.extend(["-e", f"{key}={val}"])
+
+    for m in mounts:
+        if not _is_host_path_mount(m.src):
+            # URI-like policy mounts (archive://, vault://, workspace://) are
+            # resolved by higher layers or skipped here — never invent host binds.
+            continue
+        mode = "ro" if m.read_only else "rw"
+        argv.extend(["-v", f"{m.src}:{m.dst}:{mode}"])
+
+    argv.extend([image, "infinity"])
+    return argv
+
+
+def build_exec_argv(
+    *,
+    docker_bin: Sequence[str],
+    container_id: str,
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    workdir: str | None = "/workspace",
+) -> list[str]:
+    out: list[str] = [*docker_bin, "exec"]
+    if workdir:
+        out.extend(["-w", workdir])
+    for key, val in env.items():
+        out.extend(["-e", f"{key}={val}"])
+    out.append(container_id)
+    out.extend(argv)
+    return out
+
+
+def build_cp_in_argv(
+    *, docker_bin: Sequence[str], container_id: str, src: str, dst: str
+) -> list[str]:
+    return [*docker_bin, "cp", src, f"{container_id}:{dst}"]
+
+
+def build_cp_out_argv(
+    *, docker_bin: Sequence[str], container_id: str, src: str, dst: str
+) -> list[str]:
+    return [*docker_bin, "cp", f"{container_id}:{src}", dst]
+
+
+def build_rm_argv(*, docker_bin: Sequence[str], container_id: str) -> list[str]:
+    return [*docker_bin, "rm", "-f", container_id]
+
+
+def build_inspect_status_argv(*, docker_bin: Sequence[str], container_id: str) -> list[str]:
+    return [
+        *docker_bin,
+        "inspect",
+        "-f",
+        "{{.State.Status}}",
+        container_id,
+    ]
+
+
+def map_docker_status(raw: str) -> BackendState:
+    """Map ``docker inspect`` State.Status onto BackendState."""
+    s = (raw or "").strip().lower()
+    if s in ("created", "restarting"):
+        return BackendState.STARTING
+    if s == "running":
+        return BackendState.RUNNING
+    if s in ("exited", "paused", "dead"):
+        return BackendState.EXITED
+    if s in ("removing", ""):
+        return BackendState.GONE
+    # Unknown status: treat as gone so the gateway can fail closed.
+    return BackendState.GONE
+
+
+def _is_host_path_mount(src: str) -> bool:
+    if not src or "://" in src:
+        return False
+    return src.startswith("/") or Path(src).exists()
+
+
+def resolve_lease_image(spec_image: str, default: str | None = None) -> str:
+    """Pick the container image for a lease.
+
+    ``LeaseSpec.image`` wins when non-empty; otherwise ``RSI_RUNNER_IMAGE`` /
+    ``DEFAULT_RUNNER_IMAGE``.
+    """
+    if spec_image and spec_image.strip():
+        return spec_image.strip()
+    return default or default_runner_image()
+
+
+@dataclass
+class _Unit:
+    container_id: str
+    name: str
+    image: str
+    created: float
+    state: BackendState = BackendState.STARTING
+    policy_env: dict[str, str] = field(default_factory=dict)
+    logs: list[tuple[float, str]] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class DockerSiblingBackend:
+    """Minimal Docker-backed ``ComputeBackend`` for host-driven sibling units.
+
+    Wire it into Host the same way as LocalProcessBackend::
+
+        from rsiplat.compute.backends.docker import DockerSiblingBackend
+        host = Host.create(task, DockerSiblingBackend(), run_dir)
+        # WorkContainerSpec.image should be rsiplat-agent-runner:full
+        # (or set RSI_RUNNER_IMAGE); then initialize_agent / InnerLoop as usual.
+    """
+
+    def __init__(
+        self,
+        *,
+        docker_bin: Sequence[str] | None = None,
+        default_image: str | None = None,
+        gpu_types: frozenset[str] = frozenset({"A100-80G"}),
+        max_gpu: int = 8,
+        workdir: str = "/workspace",
+        detect: bool = True,
+    ):
+        """
+        Parameters
+        ----------
+        docker_bin:
+            Explicit argv prefix (e.g. ``["docker"]`` or ``["sudo", "-n", "docker"]``).
+            When None and ``detect`` is True, probed once at first use.
+        default_image:
+            Used when LeaseSpec.image is empty. Defaults to ``RSI_RUNNER_IMAGE``
+            or ``rsiplat-agent-runner:full``.
+        detect:
+            If False and docker_bin is None, provision/exec will fail until
+            docker_bin is set — useful for pure argv unit tests that never call
+            the daemon.
+        """
+        self._docker_bin: list[str] | None = list(docker_bin) if docker_bin is not None else None
+        self._detect = detect
+        self._default_image = default_image or default_runner_image()
+        self._gpu_types = gpu_types
+        self._max_gpu = max_gpu
+        self._workdir = workdir
+        self._units: dict[Handle, _Unit] = {}
+        self._lock = threading.Lock()
+
+    # ---- Capabilities ----------------------------------------------------
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            name="docker-sibling",
+            max_gpu_per_lease=self._max_gpu,
+            gpu_types=self._gpu_types,
+            network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN}),
+            read_only_mounts=True,
+            read_write_mounts=True,
+            env_injection=True,
+            sessions=True,
+            exclusive=True,
+            # Honest: we do not sample nvidia-smi / docker stats for GPU yet.
+            measures_gpu_time=False,
+            measures_gpu_idle=False,
+            may_queue=False,
+            may_preempt=False,
+            supports_pools=True,
+            notes=(
+                "host-side sibling containers via docker CLI; never mounts "
+                "docker.sock into the agent; no --privileged / host-network; "
+                "usage.gpu_* not measured (None)"
+            ),
+        )
+
+    # ---- docker CLI helpers ----------------------------------------------
+    def _bin(self) -> list[str]:
+        if self._docker_bin is not None:
+            return self._docker_bin
+        if not self._detect:
+            raise BackendError("docker_bin not configured (detect=False)")
+        self._docker_bin = detect_docker_argv()
+        return self._docker_bin
+
+    def _run_cli(
+        self,
+        argv: list[str],
+        *,
+        timeout_s: float | None = 60,
+        check: bool = False,
+        text: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=text,
+                encoding="utf-8" if text else None,
+                errors="replace" if text else None,
+                timeout=timeout_s,
+            )
+        except FileNotFoundError as e:
+            raise BackendError(f"docker CLI missing: {e}") from e
+        except subprocess.TimeoutExpired as e:
+            raise BackendError(f"docker CLI timed out: {' '.join(argv[:6])}...") from e
+        if check and proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise BackendError(f"docker failed ({proc.returncode}): {err[:500]}")
+        return proc
+
+    def _unit(self, h: Handle) -> _Unit:
+        u = self._units.get(h)
+        if u is None or u.state == BackendState.GONE:
+            raise BackendError(f"unit {h} does not exist")
+        return u
+
+    def _append_log(self, u: _Unit, line: str) -> None:
+        with u.lock:
+            u.logs.append((time.time(), line))
+
+    # ---- ComputeBackend --------------------------------------------------
+    def provision(self, req: ResolvedLease) -> Handle:
+        image = resolve_lease_image(req.spec.image, self._default_image)
+        short = uuid.uuid4().hex[:10]
+        name = f"rsiplat-{short}"
+        handle = Handle(f"docker-{short}")
+        argv = build_run_argv(
+            docker_bin=self._bin(),
+            name=name,
+            image=image,
+            mem_gb=req.spec.mem_gb,
+            cpu=req.spec.cpu,
+            network=req.policy.network,
+            env=req.policy.env,
+            mounts=req.policy.mounts,
+            gpu=req.spec.gpu,
+            workdir=self._workdir,
+        )
+        proc = self._run_cli(argv, timeout_s=120)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise BackendError(f"docker run failed: {err[:500]}")
+        cid = (proc.stdout or "").strip().splitlines()[-1].strip()
+        if not cid:
+            raise BackendError("docker run returned empty container id")
+        unit = _Unit(
+            container_id=cid,
+            name=name,
+            image=image,
+            created=time.monotonic(),
+            state=BackendState.RUNNING,
+            policy_env=dict(req.policy.env),
+        )
+        self._append_log(unit, f"$ {shlex.join(argv)}")
+        self._append_log(unit, f"provisioned {cid[:12]} image={image}")
+        with self._lock:
+            self._units[handle] = unit
+        return handle
+
+    def status(self, h: Handle) -> BackendState:
+        u = self._units.get(h)
+        if u is None:
+            return BackendState.GONE
+        if u.state == BackendState.GONE:
+            return BackendState.GONE
+        argv = build_inspect_status_argv(docker_bin=self._bin(), container_id=u.container_id)
+        proc = self._run_cli(argv, timeout_s=30)
+        if proc.returncode != 0:
+            u.state = BackendState.GONE
+            return BackendState.GONE
+        mapped = map_docker_status(proc.stdout or "")
+        u.state = mapped
+        return mapped
+
+    def exec(
+        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int
+    ) -> ExecResult:
+        u = self._unit(h)
+        if u.state not in (BackendState.RUNNING, BackendState.STARTING):
+            # Refresh once in case we are stale.
+            if self.status(h) != BackendState.RUNNING:
+                raise BackendError(f"unit {h} not running ({u.state.value})")
+        full = build_exec_argv(
+            docker_bin=self._bin(),
+            container_id=u.container_id,
+            argv=argv,
+            env=env,
+            workdir=self._workdir,
+        )
+        t0 = time.monotonic()
+        timed_out = False
+        try:
+            proc = subprocess.run(
+                full,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+            )
+            code, out, err = proc.returncode, proc.stdout or "", proc.stderr or ""
+        except subprocess.TimeoutExpired as e:
+            timed_out = True
+            code = -9
+            out = (
+                (e.stdout or b"").decode("utf-8", "replace")
+                if isinstance(e.stdout, bytes)
+                else (e.stdout or "")
+            )
+            err = (
+                (e.stderr or b"").decode("utf-8", "replace")
+                if isinstance(e.stderr, bytes)
+                else (e.stderr or "")
+            )
+            # Best-effort: docker exec has no portable kill; leave container up.
+        except FileNotFoundError as e:
+            raise BackendError(f"docker CLI missing: {e}") from e
+        except OSError as e:
+            raise BackendError(f"docker exec failed: {e}") from e
+        dt = time.monotonic() - t0
+        self._append_log(u, f"$ {shlex.join(full)}")
+        for line in out.splitlines():
+            self._append_log(u, line)
+        for line in err.splitlines():
+            self._append_log(u, "[stderr] " + line)
+        return ExecResult(
+            exit_code=code, stdout=out, stderr=err, duration_s=dt, timed_out=timed_out
+        )
+
+    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+        u = self._unit(h)
+        src_path = Path(src)
+        if not src_path.exists():
+            raise BackendError(f"copy_in: {src} missing")
+        # Ensure parent directory exists inside the container (docker cp requires it).
+        parent = str(Path(dst).parent).replace("\\", "/")
+        if parent and parent not in (".", "/"):
+            mkdir_argv = build_exec_argv(
+                docker_bin=self._bin(),
+                container_id=u.container_id,
+                argv=["mkdir", "-p", parent],
+                env={},
+                workdir=None,
+            )
+            self._run_cli(mkdir_argv, timeout_s=30, check=True)
+        argv = build_cp_in_argv(
+            docker_bin=self._bin(), container_id=u.container_id, src=src, dst=dst
+        )
+        self._run_cli(argv, timeout_s=120, check=True)
+        self._append_log(u, f"copy_in {src} -> {dst}")
+
+    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+        u = self._unit(h)
+        dst_path = Path(dst)
+        dst_path.mkdir(parents=True, exist_ok=True)
+        argv = build_cp_out_argv(
+            docker_bin=self._bin(),
+            container_id=u.container_id,
+            src=src,
+            dst=str(dst_path),
+        )
+        proc = self._run_cli(argv, timeout_s=120)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            # Agent-missing-path is FileNotFoundError; infra issues are BackendError.
+            low = err.lower()
+            if "no such" in low or "could not find" in low or "not found" in low:
+                raise FileNotFoundError(f"copy_out: {src} not found in unit")
+            raise BackendError(f"docker cp out failed: {err[:500]}")
+        self._append_log(u, f"copy_out {src} -> {dst}")
+
+    def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        u = self._units.get(h)
+        if u is None:
+            return iter(())
+        # Prefer cached exec/provision lines; optionally merge docker logs.
+        with u.lock:
+            cached = [line for ts, line in u.logs if since is None or ts >= since]
+        try:
+            cli = [*self._bin(), "logs"]
+            if since is not None:
+                # Docker accepts RFC3339 timestamps for --since.
+                ts = datetime.fromtimestamp(since, tz=timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"
+                )
+                cli.extend(["--since", ts])
+            cli.append(u.container_id)
+            proc = self._run_cli(cli, timeout_s=30)
+            if proc.returncode == 0 and proc.stdout:
+                docker_lines = proc.stdout.splitlines()
+                # De-dup roughly: append docker lines not already in cached.
+                seen = set(cached)
+                extra = [ln for ln in docker_lines if ln not in seen]
+                return iter(cached + extra)
+        except BackendError:
+            pass
+        return iter(cached)
+
+    def usage(self, h: Handle) -> Usage:
+        u = self._units.get(h)
+        if u is None:
+            return Usage()
+        # wall only; GPU metering intentionally stubbed (see capabilities notes).
+        return Usage(
+            wall_s=time.monotonic() - u.created,
+            gpu_s=None,
+            gpu_idle_s=None,
+            peak_mem_gb=None,
+            peak_gpu_mem_gb=None,
+        )
+
+    def destroy(self, h: Handle) -> DestroyReport:
+        u = self._units.get(h)
+        if u is None:
+            return DestroyReport(handle=h, usage=Usage(), final_state=BackendState.GONE)
+        usage = self.usage(h)
+        argv = build_rm_argv(docker_bin=self._bin(), container_id=u.container_id)
+        try:
+            self._run_cli(argv, timeout_s=60)
+        except BackendError:
+            pass
+        u.state = BackendState.GONE
+        return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+
+    def open_channel(self, h: Handle) -> SessionChannel:
+        u = self._unit(h)
+        backend = self
+
+        class _Chan:
+            def run(self, argv: list[str], timeout_s: int) -> ExecResult:
+                return backend.exec(h, list(argv), u.policy_env, timeout_s)
+
+            def close(self) -> None:
+                pass
+
+        return _Chan()
+
+
+__all__ = [
+    "DEFAULT_RUNNER_IMAGE",
+    "DockerSiblingBackend",
+    "build_cp_in_argv",
+    "build_cp_out_argv",
+    "build_exec_argv",
+    "build_inspect_status_argv",
+    "build_rm_argv",
+    "build_run_argv",
+    "default_runner_image",
+    "detect_docker_argv",
+    "docker_available",
+    "map_docker_status",
+    "resolve_lease_image",
+]

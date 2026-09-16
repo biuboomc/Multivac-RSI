@@ -1,0 +1,333 @@
+"""Unit + optional integration tests for DockerSiblingBackend.
+
+Most tests mock subprocess / inject docker_bin so they run without a daemon.
+The integration test is skipped unless DOCKER_AVAILABLE is set *and* the CLI
+can reach a daemon (see docker_available()).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    Mount,
+    NetworkMode,
+    Policy,
+    ResolvedLease,
+)
+from rsiplat.compute.backends import get_backend
+from rsiplat.compute.backends.docker import (
+    DEFAULT_RUNNER_IMAGE,
+    DockerSiblingBackend,
+    build_cp_in_argv,
+    build_cp_out_argv,
+    build_exec_argv,
+    build_inspect_status_argv,
+    build_rm_argv,
+    build_run_argv,
+    default_runner_image,
+    docker_available,
+    map_docker_status,
+    resolve_lease_image,
+)
+from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+
+
+# ---------------------------------------------------------------------------
+# Pure argv / helpers (no daemon)
+# ---------------------------------------------------------------------------
+
+def test_build_run_argv_drops_caps_no_privileged_no_host_net():
+    argv = build_run_argv(
+        docker_bin=["docker"],
+        name="rsiplat-abc",
+        image="rsiplat-agent-runner:full",
+        mem_gb=4,
+        cpu=1.5,
+        network=NetworkMode.NONE,
+        env={"RSIPLAT_ROLE": "worker"},
+        mounts=(Mount("/tmp/data", "/job/data", True),),
+        gpu=0,
+    )
+    assert argv[:3] == ["docker", "run", "-d"]
+    assert "--privileged" not in argv
+    assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
+    assert "host" not in argv  # never --network=host
+    assert "--cap-drop" in argv and argv[argv.index("--cap-drop") + 1] == "ALL"
+    assert "--security-opt" in argv and "no-new-privileges" in argv
+    assert "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "sleep"
+    assert argv[-2:] == ["rsiplat-agent-runner:full", "infinity"]
+    assert "-e" in argv and "RSIPLAT_ROLE=worker" in argv
+    assert "-v" in argv and "/tmp/data:/job/data:ro" in argv
+    joined = " ".join(argv)
+    assert "docker.sock" not in joined
+
+
+def test_build_run_argv_whitelist_skips_host_network():
+    argv = build_run_argv(
+        docker_bin=["sudo", "-n", "docker"],
+        name="n",
+        image="img",
+        mem_gb=2,
+        cpu=1.0,
+        network=NetworkMode.WHITELIST,
+        env={},
+    )
+    assert argv[0:3] == ["sudo", "-n", "docker"]
+    assert "--network" not in argv  # default bridge; proxy baked in image
+    assert "--gpus" not in argv
+
+
+def test_build_run_argv_gpu_flag():
+    argv = build_run_argv(
+        docker_bin=["docker"],
+        name="n",
+        image="img",
+        mem_gb=2,
+        cpu=1.0,
+        network=NetworkMode.OPEN,
+        env={},
+        gpu=2,
+    )
+    assert "--gpus" in argv and argv[argv.index("--gpus") + 1] == "2"
+
+
+def test_build_run_argv_skips_uri_mounts():
+    argv = build_run_argv(
+        docker_bin=["docker"],
+        name="n",
+        image="img",
+        mem_gb=1,
+        cpu=1.0,
+        network=NetworkMode.OPEN,
+        env={},
+        mounts=(Mount("vault://heval", "/heval", True), Mount("archive://x", "/a", True)),
+    )
+    assert "-v" not in argv
+
+
+def test_build_exec_cp_rm_inspect_argv():
+    assert build_exec_argv(
+        docker_bin=["docker"],
+        container_id="cid",
+        argv=["python", "-c", "print(1)"],
+        env={"A": "1"},
+    ) == ["docker", "exec", "-w", "/workspace", "-e", "A=1", "cid", "python", "-c", "print(1)"]
+    assert build_cp_in_argv(docker_bin=["docker"], container_id="c", src="/a", dst="/b") == [
+        "docker", "cp", "/a", "c:/b",
+    ]
+    assert build_cp_out_argv(docker_bin=["docker"], container_id="c", src="/a", dst="/out") == [
+        "docker", "cp", "c:/a", "/out",
+    ]
+    assert build_rm_argv(docker_bin=["docker"], container_id="c") == ["docker", "rm", "-f", "c"]
+    assert "inspect" in build_inspect_status_argv(docker_bin=["docker"], container_id="c")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("running", BackendState.RUNNING),
+        ("created", BackendState.STARTING),
+        ("exited", BackendState.EXITED),
+        ("dead", BackendState.EXITED),
+        ("removing", BackendState.GONE),
+        ("", BackendState.GONE),
+        ("weird", BackendState.GONE),
+    ],
+)
+def test_map_docker_status(raw, expected):
+    assert map_docker_status(raw) == expected
+
+
+def test_resolve_lease_image_prefers_spec(monkeypatch):
+    monkeypatch.setenv("RSI_RUNNER_IMAGE", "from-env:tag")
+    assert resolve_lease_image("spec:image") == "spec:image"
+    assert resolve_lease_image("") == "from-env:tag"
+    monkeypatch.delenv("RSI_RUNNER_IMAGE", raising=False)
+    assert resolve_lease_image("") == DEFAULT_RUNNER_IMAGE
+    assert default_runner_image() == DEFAULT_RUNNER_IMAGE
+
+
+def test_get_backend_docker_factory():
+    b = get_backend("docker", docker_bin=["docker"], detect=False, max_gpu=0)
+    assert isinstance(b, DockerSiblingBackend)
+    caps = b.capabilities()
+    assert caps.name == "docker-sibling"
+    assert caps.measures_gpu_time is False
+    assert caps.measures_gpu_idle is False
+    assert NetworkMode.NONE in caps.network_modes
+
+
+# ---------------------------------------------------------------------------
+# State machine with mocked CLI
+# ---------------------------------------------------------------------------
+
+def _resolved(image: str = "rsiplat-agent-runner:full", network=NetworkMode.OPEN) -> ResolvedLease:
+    spec = LeaseSpec(role=Role.WORKER, image=image, timeout_s=60, cpu=1.0, mem_gb=2, gpu=0)
+    return ResolvedLease(
+        id=new_lease_id(),
+        spec=spec,
+        policy=Policy(network=network, env={"RSIPLAT_TEST": "1"}, allow_session=True),
+        requester=Requester.HOST,
+        task_id="t",
+        run_id="r",
+    )
+
+
+def test_provision_exec_destroy_state_machine_mocked():
+    backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
+
+    def fake_run(argv, **kwargs):
+        cmd = argv
+        # strip to docker subcommand
+        if "run" in cmd:
+            return MagicMock(returncode=0, stdout="deadbeefcid\n", stderr="")
+        if "inspect" in cmd:
+            return MagicMock(returncode=0, stdout="running\n", stderr="")
+        if "exec" in cmd:
+            return MagicMock(returncode=0, stdout="ok\n", stderr="")
+        if "rm" in cmd:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        if "cp" in cmd:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        if "logs" in cmd:
+            return MagicMock(returncode=0, stdout="logline\n", stderr="")
+        return MagicMock(returncode=1, stdout="", stderr="unexpected")
+
+    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        h = backend.provision(_resolved())
+        assert h.startswith("docker-")
+        assert backend.status(h) == BackendState.RUNNING
+        # exec uses subprocess.run directly as well
+        res = backend.exec(h, ["echo", "hi"], {"A": "1"}, timeout_s=10)
+        assert res.exit_code == 0 and "ok" in res.stdout
+        usage = backend.usage(h)
+        assert usage.wall_s is not None and usage.wall_s >= 0
+        assert usage.gpu_s is None  # stubbed / honest
+        rep = backend.destroy(h)
+        assert rep.final_state == BackendState.GONE
+        assert backend.status(h) == BackendState.GONE
+
+
+def test_provision_failure_raises_backend_error():
+    backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
+
+    def fake_run(argv, **kwargs):
+        return MagicMock(returncode=125, stdout="", stderr="image not found")
+
+    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        with pytest.raises(BackendError, match="docker run failed"):
+            backend.provision(_resolved())
+
+
+def test_copy_out_missing_maps_to_file_not_found(tmp_path):
+    backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
+    # Seed a fake unit without going through provision.
+    from rsiplat.compute.backend import Handle
+    from rsiplat.compute.backends.docker import _Unit
+    import time
+
+    h = Handle("docker-test")
+    backend._units[h] = _Unit(
+        container_id="cid", name="n", image="img", created=time.monotonic()
+    )
+
+    def fake_run(argv, **kwargs):
+        if "cp" in argv:
+            return MagicMock(returncode=1, stdout="", stderr="Error: No such container:path: cid:/missing")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        with pytest.raises(FileNotFoundError):
+            backend.copy_out(h, "/missing", str(tmp_path / "out"))
+
+
+def test_detect_docker_argv_tries_sudo(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[:2] == ["sudo", "-n"]:
+            return MagicMock(returncode=0, stdout="24.0\n", stderr="")
+        raise FileNotFoundError("docker")
+
+    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        from rsiplat.compute.backends.docker import detect_docker_argv
+
+        assert detect_docker_argv() == ["sudo", "-n", "docker"]
+    assert calls[0][0] == "docker"
+    assert calls[1][:2] == ["sudo", "-n"]
+
+
+def test_open_channel_runs_via_exec():
+    backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
+    from rsiplat.compute.backend import Handle
+    from rsiplat.compute.backends.docker import _Unit
+    import time
+
+    h = Handle("docker-ch")
+    backend._units[h] = _Unit(
+        container_id="cid",
+        name="n",
+        image="img",
+        created=time.monotonic(),
+        state=BackendState.RUNNING,
+        policy_env={"P": "1"},
+    )
+
+    with patch.object(backend, "exec") as ex:
+        from rsiplat.compute.lease import ExecResult
+
+        ex.return_value = ExecResult(0, "hi\n", "", 0.01)
+        ch = backend.open_channel(h)
+        r = ch.run(["python", "-c", "print('hi')"], 30)
+        assert r.ok
+        ex.assert_called_once()
+        ch.close()
+
+
+# ---------------------------------------------------------------------------
+# Integration (optional)
+# ---------------------------------------------------------------------------
+
+_docker_ok = docker_available()
+_want_integration = os.environ.get("DOCKER_AVAILABLE", "").lower() in {"1", "true", "yes"}
+
+
+@pytest.mark.skipif(
+    not (_want_integration and _docker_ok),
+    reason="set DOCKER_AVAILABLE=1 with a working docker daemon to run",
+)
+def test_integration_provision_exec_copy_destroy(tmp_path):
+    """Real daemon smoke: sleep container, exec, copy round-trip, destroy.
+
+    Uses a tiny public image if RSI_RUNNER_IMAGE / agent-runner is absent —
+    prefer python:3.12-slim for CI without the full runner image.
+    """
+    image = os.environ.get("RSI_INTEGRATION_IMAGE") or os.environ.get(
+        "RSI_RUNNER_IMAGE", "python:3.12-slim"
+    )
+    backend = DockerSiblingBackend(default_image=image)
+    h = None
+    try:
+        h = backend.provision(_resolved(image=image, network=NetworkMode.NONE))
+        assert backend.status(h) == BackendState.RUNNING
+        r = backend.exec(h, ["python", "-c", "print(40+2)"], {}, timeout_s=30)
+        assert r.exit_code == 0 and "42" in r.stdout
+        src = tmp_path / "payload.txt"
+        src.write_text("sibling-ok", encoding="utf-8")
+        backend.copy_in(h, str(src), "/tmp/payload.txt")
+        out = tmp_path / "out"
+        backend.copy_out(h, "/tmp/payload.txt", str(out))
+        assert (out / "payload.txt").read_text(encoding="utf-8") == "sibling-ok"
+    finally:
+        if h is not None:
+            backend.destroy(h)
+            assert backend.status(h) == BackendState.GONE

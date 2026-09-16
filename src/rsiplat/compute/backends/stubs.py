@@ -42,34 +42,9 @@ class _Stub:
     def open_channel(self, h: Handle) -> SessionChannel: self._todo("open_channel")
 
 
-class DockerSiblingBackend(_Stub):
-    """Docker socket mounted into the orchestrator; one container per lease."""
-
-    MAPPING = {
-        "provision": "docker run -d --gpus '\"device=...\"' --network <none|rsi-egress> --cap-drop ALL "
-                     "--security-opt no-new-privileges --read-only (+tmpfs /tmp) -v <ro mounts>:ro -e <policy.env> "
-                     "--memory <mem_gb>g --cpus <cpu> <image> sleep infinity; whitelist via a proxy sidecar on rsi-egress",
-        "status": "docker inspect -f '{{.State.Status}}' -> created/running/exited/removing -> BackendState",
-        "exec": "docker exec -e ... <cid> argv  with timeout; kill exec pid on timeout",
-        "copy_in": "docker cp src <cid>:dst",
-        "copy_out": "docker cp <cid>:src dst",
-        "logs": "docker logs --since <ts> <cid>",
-        "usage": "docker stats --no-stream + nvidia-smi --query-compute-apps inside; gpu_idle from utilisation samples",
-        "destroy": "docker rm -f <cid>; return usage snapshot",
-        "open_channel": "persistent `docker exec -i <cid> sh` pipe, or one docker exec per run()",
-    }
-
-    def __init__(self, gpu_types: frozenset[str] = frozenset({"A100-80G"}), max_gpu: int = 8):
-        self._gpu_types = gpu_types
-        self._max_gpu = max_gpu
-
-    def capabilities(self) -> Capabilities:
-        return Capabilities(
-            name="docker-sibling", max_gpu_per_lease=self._max_gpu, gpu_types=self._gpu_types,
-            network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN}),
-            read_only_mounts=True, read_write_mounts=True, env_injection=True, sessions=True, exclusive=True,
-            measures_gpu_time=True, measures_gpu_idle=True, may_queue=False, may_preempt=False, supports_pools=True,
-        )
+# DockerSiblingBackend lives in rsiplat.compute.backends.docker (Iteration 5:
+# real host-side sibling implementation via docker CLI). Import it from there
+# or via rsiplat.compute.backends.
 
 
 class ApptainerSlurmBackend(_Stub):

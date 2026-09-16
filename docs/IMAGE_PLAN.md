@@ -202,6 +202,12 @@ registry.example/<project>/rsiplat-agent-runner:<tag>
 
 ---
 
+## 6b. Host-side DockerSiblingBackend（Iteration 5）
+
+宿主机（或已持有 Docker 权限的编排进程）用 `DockerSiblingBackend` 拉起 **sibling**
+`rsiplat-agent-runner:*` 容器：`RSI_RUNNER_IMAGE` 默认 `:full`。Agent 容器内
+**不**挂 docker.sock；构建仍走独立 builder 镜像（见 §2.3）。薄实现：GPU 计量未做。
+
 ## 7. 与现有文档关系
 
 | 文档 | 关系 |

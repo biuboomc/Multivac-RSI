@@ -1,9 +1,8 @@
 """Backend adapters (the compatibility layer's concrete side).
 
-Only ``LocalProcessBackend`` is functional. The others are typed stubs that
-document what each scheduler must map onto the ``ComputeBackend`` protocol;
-they raise ``NotImplementedError`` with the intended mapping so a future
-adapter author starts from a checklist, not a blank file.
+``LocalProcessBackend`` and ``DockerSiblingBackend`` are functional.
+The remaining scheduler families in ``stubs`` are typed checklists that raise
+``NotImplementedError`` with the intended mapping.
 
 Register new adapters with ``register("name", factory)`` or the
 ``rsiplat.backends`` entry-point group.
@@ -14,10 +13,10 @@ from __future__ import annotations
 from typing import Callable
 
 from rsiplat.compute.backend import ComputeBackend
+from rsiplat.compute.backends.docker import DockerSiblingBackend
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.compute.backends.stubs import (
     ApptainerSlurmBackend,
-    DockerSiblingBackend,
     HarborSandboxBackend,
     KubernetesBackend,
     RjobRlaunchBackend,
@@ -51,4 +50,10 @@ def available() -> list[str]:
     return sorted(_REGISTRY)
 
 
-__all__ = ["LocalProcessBackend", "available", "get_backend", "register"]
+__all__ = [
+    "DockerSiblingBackend",
+    "LocalProcessBackend",
+    "available",
+    "get_backend",
+    "register",
+]
