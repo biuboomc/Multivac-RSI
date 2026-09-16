@@ -118,10 +118,12 @@ class CliHarnessGlue:
 
     def invoke(self, argv: Sequence[str], *, timeout_s: int | None = None) -> subprocess.CompletedProcess[str]:
         assert self._workdir is not None
+        # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
         return subprocess.run(
             list(argv),
             capture_output=True,
             text=True,
+            stdin=subprocess.DEVNULL,
             timeout=self.turn_timeout_s() if timeout_s is None else timeout_s,
             cwd=str(self._workdir),
             env=self._engine_env(),
