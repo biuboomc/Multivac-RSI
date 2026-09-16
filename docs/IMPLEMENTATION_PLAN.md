@@ -68,6 +68,15 @@ host-side improver。需要解决：
 - 外部评测结果的隐藏边界；
 - agent 进程异常、超时、重启和回收。
 
+**Harness 选择（已定）：** Agent Runner 不绑定某一家产品。运行时 harness
+通过适配器可插拔配置，**必须是开源实现**。示例包括 DeepSeek Harness（dsh）
+与 Codex；后续可增加其它开源 harness，只要能适配同一套 runner 契约。
+
+平台只规定：隔离 `WorkContainer`、执行/信息边界、以及与 host 的消息通道。
+具体模型、工具、技能、会话、存储、loop、调度等由所选开源 harness 及其配置
+提供；RSI 的初始化 / 三块循环 / 隐藏外评测挂在 harness 之外或经适配器接入，
+不把某一 harness 的内核 fork 进本仓库。
+
 现有 `Improver` 继续作为兼容运行模式，直到新 runner 通过端到端测试。
 
 ### Phase 2：Agent-Owned Workplace
@@ -176,3 +185,5 @@ agent 能完成初始化
 - rjob、沙盒、本地进程等只是不同的物理执行适配器；逻辑内核与物理分块保持分离。
 - 人设定目标，agent 使用内部测试迭代，隐藏外部评测负责最终目标判断。
 - 任意一层 RSI 的过程都可以成为更高一层 RSI 的观察和改进对象。
+- Agent Runner 的 harness 可插拔且必须开源（例如 DeepSeek Harness、Codex）；
+  平台不绑定单一 harness 产品，只提供隔离边界与 host 通道。
