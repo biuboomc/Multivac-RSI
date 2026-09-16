@@ -1,5 +1,6 @@
-"""Agent runner: pluggable open-source harness adapters."""
+"""Agent runner: pluggable open-source harness adapters + iterable surfaces."""
 
+from rsiplat.runner.engines import ENGINE_CLASSES, KNOWN_ENGINES
 from rsiplat.runner.harness import (
     AgentHarness,
     HarnessCapabilities,
@@ -7,11 +8,11 @@ from rsiplat.runner.harness import (
     HarnessTurnResult,
     require_open_source,
 )
+from rsiplat.runner.persist import restore_surface, snapshot_all_surfaces, snapshot_surface
 from rsiplat.runner.stub import StubHarness
+from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
 
-HARNESS_REGISTRY = {
-    "stub": StubHarness,
-}
+HARNESS_REGISTRY = dict(ENGINE_CLASSES)
 
 
 def load_harness(name: str):
@@ -24,13 +25,24 @@ def load_harness(name: str):
     return cls()
 
 
+def list_harnesses() -> list[str]:
+    return sorted(HARNESS_REGISTRY)
+
+
 __all__ = [
     "AgentHarness",
     "HarnessCapabilities",
     "HarnessMessage",
     "HarnessTurnResult",
     "StubHarness",
+    "HarnessSurface",
     "HARNESS_REGISTRY",
+    "KNOWN_ENGINES",
     "load_harness",
+    "list_harnesses",
+    "ensure_all_surfaces",
+    "snapshot_surface",
+    "restore_surface",
+    "snapshot_all_surfaces",
     "require_open_source",
 ]

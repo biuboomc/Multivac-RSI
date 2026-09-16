@@ -68,8 +68,8 @@
 
 **变体策略（已定：单镜像多 harness 共存）**：
 
-- **B. 单镜像同时打入多个开源 harness 运行时**（至少 stub + DeepSeek Harness + Codex）：
-  运行时用 `RSI_HARNESS=stub|dsh|codex` 选择适配器；库与 CLI 共存于同一文件系统。
+- **B. 单镜像同时打入多个开源 harness 运行时**（至少 stub + DeepSeek Harness + Codex + OpenCode + Pi）：
+  运行时用 `RSI_HARNESS=stub|dsh|codex|opencode|pi` 选择适配器；库与 CLI 共存于同一文件系统。
 - **A. 多 tag 瘦身变体** 仍可作为可选优化（只拉某一 harness 的场景），不是默认。
 
 共存注意：依赖冲突时用分离前缀路径 / 独立 virtualenv 或独立目录（如 `/opt/harness/dsh`、`/opt/harness/codex`），

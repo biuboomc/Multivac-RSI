@@ -11,17 +11,15 @@ from rsiplat.runner.harness import (
     HarnessTurnResult,
     require_open_source,
 )
+from rsiplat.runner.workspace import HarnessSurface
 
 
 class StubHarness:
-    """Deterministic harness used when RSI_HARNESS=stub.
-
-    It is not a real coding agent; it proves the runner image boots, loads a
-    harness adapter, and answers a turn without host Docker socket access.
-    """
+    """Deterministic harness used when RSI_HARNESS=stub."""
 
     def __init__(self) -> None:
         self._workdir: Path | None = None
+        self._surface: HarnessSurface | None = None
         self._started = False
 
     def capabilities(self) -> HarnessCapabilities:
@@ -31,27 +29,32 @@ class StubHarness:
             sessions=True,
             tools=False,
             subagents=False,
-            notes=("smoke-test harness only",),
+            notes=("smoke-test harness only", "surface=harness/stub"),
         )
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         require_open_source(self.capabilities())
-        workdir.mkdir(parents=True, exist_ok=True)
-        self._workdir = workdir
+        self._workdir = Path(workdir)
+        self._surface = HarnessSurface(self._workdir, "stub")
+        self._surface.ensure()
         self._started = True
-        (workdir / ".rsi-harness").write_text("stub\n", encoding="utf-8")
+        (self._workdir / ".rsi-harness").write_text("stub\n", encoding="utf-8")
 
     def stop(self) -> None:
         self._started = False
 
     def run_turn(self, prompt: str, *, session_id: str | None = None) -> HarnessTurnResult:
-        if not self._started or self._workdir is None:
+        if not self._started or self._workdir is None or self._surface is None:
             return HarnessTurnResult(messages=(), status="error", error="harness not started")
-        reply = f"[stub] workdir={self._workdir} session={session_id or '-'} echo={prompt[:200]}"
+        files = self._surface.list_files()
+        reply = (
+            f"[stub] workdir={self._workdir} surface_files={len(files)} "
+            f"session={session_id or '-'} echo={prompt[:200]}"
+        )
         return HarnessTurnResult(
             messages=(
                 HarnessMessage(role="user", content=prompt),
-                HarnessMessage(role="assistant", content=reply),
+                HarnessMessage(role="assistant", content=reply, meta={"surface_files": files}),
             )
         )
 
