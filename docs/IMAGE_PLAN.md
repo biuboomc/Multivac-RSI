@@ -209,6 +209,7 @@ registry.example/<project>/rsiplat-agent-runner:<tag>
 | `AGENT_RUNNER_IMAGE.md` | M0 的构建/运行操作说明 |
 | `PJLAB_ADAPTER_DESIGN.md` | builder / rjob / sandbox 如何消费镜像 |
 | `IMPLEMENTATION_PLAN.md` Phase 1 / 6 | Runner 与物理适配器阶段 |
+| `HARNESS_SELF_IMPROVEMENT.md` | harness 配置面自改、适配器 overlay、引擎镜像重建 |
 | 本文 | **镜像族与里程碑的权威规划** |
 
 ---
