@@ -1,6 +1,7 @@
 # Harness 自指迭代与更新
 
-目标：agent 不仅改「业务算法」，还能把 **自身所用的开源 harness**（配置、插件、提示、工具链、甚至适配器胶水）当作改进对象，在边界内可迭代、可回滚、可发布新版本。
+目标：agent 不仅改「业务算法」，还能把 **自身所用的开源 harness 的行为面**（配置、插件、提示、skills、工具组合）当作改进对象，在边界内可迭代、可回滚。
+**可迭代 ≠ 重建镜像**：引擎可预装在镜像里保持相对固定；迭代发生在工作区里的 harness 面上。
 
 这与思想层共识一致：改进对象开放；平台不规定 agent 内部设施；镜像构建与运行隔离；递归复用同一内核。
 
@@ -39,19 +40,31 @@
 
 适用：提示词、工具开关、插件组合、编码规范、子 agent 拓扑。
 
-### B. 适配器与胶水代码（中等）
+### B. 适配器胶水（可选；先搞懂再决定要不要让 agent 改）
 
-- `rsiplat.runner` 里对 dsh/codex 的适配器若放在 **工作区可挂载的 overlay**（或独立 git 工作树），agent 可提 patch。
-- 合并策略：内测通过 → archive 节点 → 人/上层 RSI 可选晋升到平台包版本。
-- 平台包（site-packages 里的契约）保持稳定；实验性适配器走 workspace。
+**「适配器胶水」是什么：**  
+开源 harness（dsh / codex）各自有自己的 CLI 或 SDK；rsiplat 只认统一的
+`AgentHarness` 接口（`start` / `stop` / `run_turn` / `capabilities`）。  
+中间那一层「把统一接口翻译成 dsh 或 codex 的具体调用」的薄代码，就叫适配器胶水。
 
-### C. 引擎与镜像重建（最重、真正「换血」）
+它不是 harness 本身，也不是 RSI 内核；只是接线：
 
-- agent 写 Dockerfile / 依赖锁文件 → 经 **隔离 `image-builder`** 构建 → 得到新 digest。
-- Host 仅在策略允许时把「下一轮默认 image」切到新 digest（或 FIXED allow-list 更新）。
-- 推 registry、签名、扫描在适配器侧；凭据不进 agent。
+```text
+RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──▶  真实开源引擎
+```
 
-适用：升级 Codex/DSH 大版本、换 Node、打进新系统库。
+例如：`run_turn(prompt)` → 胶水里变成 `codex exec ...` 或 `DeepSeekHarness.run(...)`，
+再把结果填回 `HarnessTurnResult`。
+
+默认建议：胶水由平台维护、版本稳定；agent 的自指迭代优先改 **A 配置/插件面**。
+只有当你希望 agent 连「怎么调用引擎」也能改时，才把胶水放到工作区 overlay 让它 patch。
+
+### C. 引擎大版本升级（可选，**不是**「可迭代」的前提）
+
+产品结论：**harness 可迭代不依赖镜像重建。** 日常自改走 A（以及需要时的 B）。
+
+仅当人/运维要升级底层引擎二进制（换 Codex/DSH 大版本、换系统库）时，才走隔离
+`image-builder` 发新 digest。那是发布通道，不是 agent 每轮自指的路径。
 
 ## 3. 自指在目标目录里怎么挂
 
@@ -62,7 +75,7 @@
 | `harness.profile` | config | ✓ | ✓ | read/write/diff |
 | `harness.plugins` | tree | ✓ | ✓ | add/remove/patch |
 | `harness.adapter` | code | ✓ | 可选 | patch/test |
-| `harness.engine` | image/runtime | ✓ | 经 builder | bump/rebuild |
+| `harness.engine` | image/runtime | ✓ | 默认否 | 人发布新镜像时才变；非自指主路径 |
 | `harness.process`（元） | rsi-process | ✓ | 上层 RSI | 改进「如何改 harness」 |
 
 `TargetMode.OPEN` 下 agent 自选；人可用 FIXED 禁止 `harness.engine` 而只允许 profile。
@@ -73,20 +86,20 @@
 1. initialize：发现 harness.* 目标 + 当前 digest/版本写入 state
 2. execute：改 profile/plugins 或提交 Dockerfile patch
 3. test/observe：内测（固定用例 + harness 自带 smoke）
-4. reflect：决定晋升（仅 workspace）或请求 rebuild image
-5. Host：外评测；通过则 archive；rebuild 则走 image-builder → 新 digest
-6. 下一轮 WorkContainer 使用「归档的 harness 面」±「新 image」
+4. reflect：更新下一轮计划（仍在 workspace harness 面）
+5. Host：外评测；通过则 archive harness 面
+6. 下一轮 WorkContainer 恢复「归档的 harness 面」；引擎镜像保持不变
 ```
 
-回滚：`archive.rollback(node)` 恢复 harness 面；镜像则切回旧 digest（policy 记录允许集合）。
+回滚：`archive.rollback(node)` 恢复 harness 配置/插件面即可。
 
 ## 5. 与「单镜像双引擎」的关系
 
 当前规划：一份镜像可同时带 **dsh + codex 引擎**。  
 自指迭代时：
 
-- **引擎二进制**：慢变，走通道 C（重建镜像 / 换 tag）。
-- **行为与配置**：快变，走通道 A，两套引擎可共享同一套「改进后的 skills/规范」，或各有 `harness/dsh`、`harness/codex` 子树。
+- **引擎二进制**：由镜像预装，人偶尔升级；**不**作为每轮可迭代手段。
+- **行为与配置**：快变，走通道 A；两套引擎可共享改进后的 skills/规范，或分树 `harness/dsh`、`harness/codex`。
 - 切换引擎仍用 `RSI_HARNESS`；自改对象是树，不是「把 stub 写死进内核」。
 
 ## 6. 递归层级（可选）
@@ -101,15 +114,14 @@
 
 ## 7. 落地顺序建议
 
-1. **先做 A**：WorkContainer 约定 `harness/` 布局 + archive 快照/恢复 + stub/dsh/codex 都从该布局读配置。  
-2. 目标目录挂上 `harness.profile` / `harness.plugins`。  
-3. 适配器代码可编辑 overlay（B）。  
-4. 接通 `image-builder` 后开放 `harness.engine`（C）。  
-5. 需要时再开 L1/L2 递归 Subject 包装。
+1. **先做 A**：WorkContainer 约定 `harness/` 布局 + archive 快照/恢复；dsh/codex 都从该布局读配置。  
+2. 目标目录挂上 `harness.profile` / `harness.plugins`（自指主路径）。  
+3. 平台侧实现稳定的 dsh/codex **胶水**（agent 默认不改）。  
+4. 需要时再开 L1/L2 递归 Subject；镜像重建只留给人做引擎大版本发布。
 
 ## 8. 明确不做
 
 - agent 改 Host 策略表、密钥、HEVAL 题面。  
-- 在无 builder 的情况下「docker commit 当前容器当新官方镜像」。  
+- 把「每轮自指」绑定到镜像重建或 `docker commit`。  
 - 无内测/无 archive 的原地覆盖导致不可回滚。  
 - 闭源 harness 内核（与开源约束冲突）。
