@@ -1,0 +1,178 @@
+# 通用 RSI 平台实现计划
+
+## 设计基线
+
+目标是构建一个领域无关的 RSI 平台。核心只定义最小工作流程；现实中的
+模型、代码、工具、数据、算力和执行器通过兼容层接入。
+
+```text
+初始化 → 执行 → 测试 / 观察 → 头脑风暴 / 反思 / 改进计划 → 循环
+```
+
+人负责设定目标。最终目标是否达成由 agent 不可见的外部评测器决定。内部
+测试可以由 agent 自己搭建，也可以由人提供，或两者结合。
+
+## 核心原则
+
+1. **核心与实例分离**：核心定义“做什么”，兼容层定义“如何接入现实”。
+2. **初始化不是空白创世**：agent 盘点已有资源，并在供给的工作容器中重组
+   资源、搭建 Harness、测试、记录和工作流。
+3. **Agent 自主决定工作设施**：平台不强制 memory、日志、artifact store、
+   测试框架或记录格式；agent 需要时自行搭建。
+4. **改进对象开放**：兼容层暴露当前可用的可改进对象，agent 自己选择；
+   人可以用 fixed allow-list 限制对象集合。
+5. **外部评测独立**：外部测试集、评测器和最终发布判断不进入 agent 可见面。
+6. **按介质切分**：逻辑三块不等于物理三块。跨进程、容器、节点、API 或
+   信任域时拆分；同一介质内可以合并，也可以按资源和失败边界继续拆分。
+7. **递归复用同一内核**：任意一层 RSI 的过程都可以成为下一层 RSI 的对象。
+8. **镜像能力可选且隔离**：`image.build`、`container.run` 和 `image.push` 分开
+   声明；禁止把宿主机 Docker socket、真实 workspace 或 registry 凭据交给 agent。
+
+## 当前代码基础
+
+保留并继续复用现有基础设施：
+
+```text
+ComputeBackend / PolicyGateway / Lease 状态机
+LocalProcessBackend 及后续 Docker、Slurm、rjob、k8s 适配器
+VerifyService / Candidate / ArtifactStore / Archive
+FeedbackChannel / Budget / Ledger
+```
+
+这些模块是兼容层和运行基础，不作为新的 RSI 语义强制项。
+
+## 已完成的基础搭建
+
+- `workcontainer.py`：工作容器包装，隐藏后端句柄，提供 `exec/put/get/logs`。
+- `initialization.py`：agent 初始化协议和 `InitializationResult`。
+- `kernel.py`：最小 `Execute → Test/Observe → Reflect/Improve` 内核。
+- `targets.py`：`OPEN` / `FIXED` 改进对象目录和过滤。
+- `compatibility.py`：兼容层的 `describe()` / `open_work_container()` 协议。
+- `Host.initialize_agent()`：创建工作容器并调用 agent 初始化。
+- `InnerLoop(..., initializer=...)`：在循环前执行初始化。
+- `AgentContext.compatibility` 与 `AgentContext.work`：向 agent 暴露能力视图和工作容器。
+- `docs/RSI_CORE.md`：内核说明。
+- `docs/COMPATIBILITY_PROTOCOL.md`：兼容层协议说明。
+
+当前完整测试为 65 个通过。旧的 host-side improver API 保持兼容。
+
+## 后续实现阶段
+
+### Phase 1：真正的 Agent Runner
+
+将 agent 进程本身放入 `WorkContainer`，而不只是把工作容器作为工具提供给
+host-side improver。需要解决：
+
+- agent 程序和初始化代码的打包与启动；
+- agent 与 host 之间的最小消息通道；
+- 外部评测结果的隐藏边界；
+- agent 进程异常、超时、重启和回收。
+
+现有 `Improver` 继续作为兼容运行模式，直到新 runner 通过端到端测试。
+
+### Phase 2：Agent-Owned Workplace
+
+让初始化阶段真正承担工作环境搭建：
+
+- 发现兼容层的工具和资源；
+- 选择或构建内部测试；
+- 选择是否创建日志、记忆、候选管理和实验记录；
+- 生成第一份可执行的改进计划。
+
+平台只检查初始化是否能够开始一轮循环，不检查 agent 采用了哪种内部实现。
+
+### Phase 3：目标发现与开放模式
+
+扩展 `TargetDescriptor`，但只增加真实需要的能力描述：
+
+- 是否可观察；
+- 是否可修改；
+- 所需资源是否可用；
+- 支持哪些操作。
+
+不预设目标种类。代码、权重、Harness、Prompt、数据、测试流程、调度策略
+以及 RSI 过程本身，都通过兼容层注册。
+
+`FIXED` 模式只对 `OPEN` 目录做人工 allow-list 过滤。
+
+### Phase 4：三块内核的实际运行器
+
+将三块从概念协议变成可替换的运行单元：
+
+```text
+Execute
+  → Test / Observe
+  → Brainstorm / Reflect / Improve
+```
+
+每块的实现由 agent 或兼容层提供。内核不规定具体测试框架、反思提示、
+候选格式或存储方案，只要求块之间能完成一次循环衔接。
+
+### Phase 5：递归 RSI
+
+增加递归 Subject 包装：
+
+```text
+Level 0：改进目标算法或 Agent
+Level 1：改进 Level 0 的工作流程
+Level 2：改进 Level 1 的改进过程
+Level n：改进 Level n-1 的 RSI 过程
+```
+
+每层复用相同的初始化和三块内核。高层是否保存和观察低层的哪些结果，
+由高层 agent 自己决定；平台只提供可选的访问通道。
+
+### Phase 6：兼容层适配器与分块编译
+
+将逻辑工作流编译成物理执行计划：
+
+- 本地进程；
+- Docker/容器；
+- GPU 训练任务；
+- Slurm/rjob/k8s 作业；
+- 远程训练或推理 API；
+- 人工确认节点。
+
+跨介质使用 adapter-defined message 或 artifact reference；同介质步骤可以
+融合或拆分。适配器必须诚实声明能力，不满足时明确拒绝，不静默降级。
+
+### Phase 7：验证与迁移
+
+- 为工作容器、初始化、目标目录和三块内核补充 conformance tests；
+- 保证现有 toy 示例和旧 `Improver` API 继续可用；
+- 为至少一个本地 CPU、一个 GPU 假后端和一个远程 API stub 提供适配器示例；
+- 逐步把现有 host-owned Artifact/Archive/Ledger 服务降级为可选能力；
+- 完成 agent process 在工作容器中的端到端运行后，再考虑删除旧路径。
+
+## v1 的明确边界
+
+v1 不要求：
+
+- agent 必须保存所有执行结果；
+- 平台统一管理 agent 的 memory 或日志；
+- 所有领域使用同一套测试指标；
+- 所有改进对象都必须支持权重训练；
+- MetaRSI 式固定三层结构；
+- 生产级 Docker/Slurm/rjob 实现立即完成。
+
+v1 必须保证：
+
+```text
+兼容层能够提供工作环境和能力视图
+agent 能完成初始化
+三块内核能够循环运行
+外部目标评测保持 agent 不可见
+开放/固定对象策略能够生效
+旧基础设施和测试不回归
+```
+
+## 当前设计共识（思想层）
+
+- RSI 核心保持极简，只表达“初始化、执行、测试/观察、头脑风暴/反思/改进”的循环语义。
+- agent 在兼容层供给的隔离工作容器中，整理已有资源并自行搭建工具、测试和工作流。
+- 平台提供现实能力入口，不替 agent 规定记录、记忆、测试或持久化方式。
+- 改进对象保持开放；人工固定对象只是开放对象集合的限制配置。
+- agent 可以自造镜像并运行 Docker，但必须在隔离 builder/runtime 中完成，不能接触真实环境或宿主机 Docker 权限。
+- rjob、沙盒、本地进程等只是不同的物理执行适配器；逻辑内核与物理分块保持分离。
+- 人设定目标，agent 使用内部测试迭代，隐藏外部评测负责最终目标判断。
+- 任意一层 RSI 的过程都可以成为更高一层 RSI 的观察和改进对象。

@@ -27,11 +27,14 @@ from typing import Protocol
 
 from rsiplat.archive import ArchiveClient
 from rsiplat.budget import Budget, BudgetView, LedgerKind
+from rsiplat.compatibility import CompatibilityView
 from rsiplat.compute.client import ComputeClient
 from rsiplat.feedback import FeedbackView
+from rsiplat.image import DockerRuntime
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
 from rsiplat.spec import AgentTaskView
 from rsiplat.verify import VerifyService
+from rsiplat.workcontainer import WorkContainer
 
 
 class LLMClient(Protocol):
@@ -68,6 +71,10 @@ class AgentContext:
     workspace: Path
     llm: LLMClient | None
     _budget_host: Budget
+    # Optional additions for the agent-owned bootstrap/workplace path.
+    compatibility: CompatibilityView | None = None
+    work: WorkContainer | None = None
+    image_runtime: DockerRuntime | None = None
 
     def log(self, msg: str, **data) -> None:
         self._budget_host.ledger.record(LedgerKind.NOTE, ref="agent", charged=False, note=msg, data=dict(data))
