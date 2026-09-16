@@ -66,12 +66,15 @@
 | 构建 | 预构建 wheel + 离线 `pip install`（control-host 常无外网 PyPI） |
 | 构建机 | 经 Mac → `control-host`（或其它有 Docker 的控制机） |
 
-**变体策略（二选一，推荐 A）**：
+**变体策略（已定：单镜像多 harness 共存）**：
 
-- **A. 多 tag / 多 Dockerfile**：底座 `:base` / `:stub`，再 `:dsh`、`:codex` 在底座上安装对应开源运行时。`WorkContainerSpec.image` 直接指向变体。  
-- **B. 单镜像多 harness**：镜像很大，启动慢；仅当磁盘/拉取成本可接受时用。
+- **B. 单镜像同时打入多个开源 harness 运行时**（至少 stub + DeepSeek Harness + Codex）：
+  运行时用 `RSI_HARNESS=stub|dsh|codex` 选择适配器；库与 CLI 共存于同一文件系统。
+- **A. 多 tag 瘦身变体** 仍可作为可选优化（只拉某一 harness 的场景），不是默认。
 
-选型默认 **A**：符合「可插拔」、拉取按需。
+共存注意：依赖冲突时用分离前缀路径 / 独立 virtualenv 或独立目录（如 `/opt/harness/dsh`、`/opt/harness/codex`），
+由适配器拼 `PATH`/`PYTHONPATH`，避免强制同一全局 site-packages 硬挤。镜像会更大、构建更慢，换取「一份
+WorkContainerSpec.image 即可切换 harness」。
 
 ### 2.2 `rsiplat-agent-runner:dsh` / `:codex`
 
@@ -189,7 +192,7 @@ registry.example/<project>/rsiplat-agent-runner:<tag>
 |---|---|---|
 | **M0（已完成）** | `rsiplat-agent-runner:dev` + stub + 离线 Dockerfile | — |
 | **M1** | 钉 base digest；文档化 tag；`WorkContainer` 用不可变引用 | M0 |
-| **M2** | 选一个开源 harness（DSH **或** Codex）做 `:dsh` / `:codex` 变体 + 适配器 | M1、开源许可与安装路径确认 |
+| **M2** | 在同一 `agent-runner` 镜像中打入 DSH **与** Codex 运行时 + 两边适配器；`RSI_HARNESS` 切换 | M1、开源许可与安装路径确认 |
 | **M3** | `rsiplat-image-builder:dev`（rootless）+ 适配器 `image.build` | PJLab CommandTransport / 本地 backend |
 | **M4** | `rsiplat-env-cpu`（若 slim 不够） | 任务需求 |
 | **M5** | Push 到 PJLab registry；rjob/sandbox 只拉 digest | 凭据在适配器侧 |
@@ -212,7 +215,7 @@ registry.example/<project>/rsiplat-agent-runner:<tag>
 
 ## 8. 开放决策（需产品拍板时）
 
-1. M2 优先 DSH 还是 Codex（或两条并行、先做哪条）。  
-2. 变体策略确认 A（多 tag）还是 B（单镜像）。  
+1. ~~M2 优先 DSH 还是 Codex~~ → **已定：同一镜像共存，运行时切换**。  
+2. ~~变体策略 A/B~~ → **已定：默认 B（单镜像多 harness）**；A 仅作可选瘦身。  
 3. Builder 选 rootless buildah/buildkit 还是 DinD-in-rjob 优先。  
 4. 是否立刻申请 PJLab 项目路径用于 push `rsiplat-*`。
