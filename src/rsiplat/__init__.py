@@ -21,6 +21,12 @@ from rsiplat.agent import AgentContext
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
+from rsiplat.compatibility import CompatibilityLayer, CompatibilityView, ComputeCompatibilityLayer
+from rsiplat.initialization import Initializer, InitializationResult
+from rsiplat.image import DockerRuntime, ImageBuildRequest, ImageRef
+from rsiplat.kernel import CycleResult, ThreeBlockKernel
+from rsiplat.targets import TargetCatalog, TargetDescriptor, TargetMode, TargetScope
+from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
 
 __all__ = [
     "AgentContext",
@@ -34,6 +40,22 @@ __all__ = [
     "LeaseState",
     "Role",
     "TaskSpec",
+    "CompatibilityLayer",
+    "CompatibilityView",
+    "ComputeCompatibilityLayer",
+    "Initializer",
+    "InitializationResult",
+    "DockerRuntime",
+    "ImageBuildRequest",
+    "ImageRef",
+    "CycleResult",
+    "ThreeBlockKernel",
+    "TargetCatalog",
+    "TargetDescriptor",
+    "TargetMode",
+    "TargetScope",
+    "WorkContainer",
+    "WorkContainerSpec",
 ]
 
 __version__ = "0.1.0"

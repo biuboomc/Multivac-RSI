@@ -17,14 +17,19 @@ from rsiplat.agent import AgentContext, LLMClient
 from rsiplat.archive import Archive, ArchiveClient
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.budget import Budget, Ledger
+from rsiplat.compatibility import CompatibilityView, ComputeCompatibilityLayer
 from rsiplat.compute.backend import ComputeBackend
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway, SecretStore
 from rsiplat.compute.lease import Requester
 from rsiplat.feedback import FeedbackChannel
+from rsiplat.image import DockerRuntime
+from rsiplat.initialization import Initializer, InitializationResult
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
 from rsiplat.spec import TaskSpec
+from rsiplat.targets import TargetDescriptor, TargetScope
 from rsiplat.verify import VerifyService
+from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
 
 
 @dataclass
@@ -41,6 +46,8 @@ class Host:
     workspace: Path
     llm: LLMClient | None = None
     _ctx: AgentContext | None = field(default=None, repr=False)
+    _compatibility: CompatibilityView | None = field(default=None, repr=False)
+    _agent_work: WorkContainer | None = field(default=None, repr=False)
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
@@ -77,8 +84,52 @@ class Host:
                 workspace=self.workspace,
                 llm=AgentContext.wrap_llm(self.llm, self.budget),
                 _budget_host=self.budget,
+                compatibility=self._compatibility,
+                work=self._agent_work,
+                image_runtime=(DockerRuntime(self._agent_work)
+                               if self._agent_work is not None and self._compatibility is not None
+                               and {"image.build", "container.run"} & self._compatibility.features else None),
             )
         return self._ctx
+
+    def compatibility_layer(self, targets: tuple[TargetDescriptor, ...] = (),
+                            resources: Mapping[str, object] | None = None,
+                            features: tuple[str, ...] = ()) -> ComputeCompatibilityLayer:
+        """Return the adapter through which bootstrap can inspect capabilities."""
+        return ComputeCompatibilityLayer(self.host_compute(), self.backend.capabilities(), targets, resources, features)
+
+    def initialize_agent(self, initializer: Initializer, *,
+                         work_spec: WorkContainerSpec | None = None,
+                         targets: tuple[TargetDescriptor, ...] = (),
+                         scope: TargetScope | None = None,
+                         resources: Mapping[str, object] | None = None,
+                         features: tuple[str, ...] = ()) -> InitializationResult:
+        """Provision a work container and let the agent compose its own workplace."""
+        if self._agent_work is not None:
+            raise RuntimeError("agent work container already initialized")
+        requested_role = (work_spec or WorkContainerSpec()).role
+        role_policy = self.task.roles[requested_role]
+        if role_policy.ro_mounts or role_policy.rw_mounts:
+            raise ValueError(
+                f"isolated agent work container refuses host mounts for role {requested_role.value}"
+            )
+        adapter = self.compatibility_layer(targets, resources, features)
+        self._compatibility = adapter.describe(scope)
+        self._agent_work = adapter.open_work_container(work_spec)
+        try:
+            self._agent_work.start()
+            self._ctx = None
+            result = initializer.initialize(self.agent_context(), self._agent_work)
+            if not result.ready:
+                self._agent_work.close()
+                self._agent_work = None
+                raise RuntimeError(f"agent initialization failed: {result.note}")
+            return result
+        except Exception:
+            if self._agent_work is not None:
+                self._agent_work.close()
+                self._agent_work = None
+            raise
 
     # ---- host side helpers --------------------------------------------------
     def host_compute(self) -> ComputeClient:
@@ -86,6 +137,9 @@ class Host:
         return ComputeClient(self.gateway, Requester.HOST)
 
     def close(self) -> None:
+        if self._agent_work is not None:
+            self._agent_work.close()
+            self._agent_work = None
         self.gateway.shutdown()
 
     def wipe(self) -> None:

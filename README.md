@@ -33,6 +33,20 @@ python examples/toy_primes/run.py --feedback bit  # 端到端 toy：agent 自造
 
 `examples/toy_primes/run.py` 用 `LocalProcessBackend` 跑完整闭环：agent 用 `env.exec` 生成题目、注册 verifier、提交候选进档案；host 扮演外循环，在 agent 申请不到的 `HEVAL` 角色里用隐藏题评测、给出 valid/suspicious 判定、按粒度发布反馈。
 
+## v1 极简 RSI 内核与兼容层
+
+在已有服务之上，仓库提供一个不绑定领域的最小工作流抽象：
+
+```text
+初始化 → 执行 → 测试 / 观察 → 头脑风暴 / 反思 / 改进计划 → 循环
+```
+
+初始化是 agent 对已有资源的重组：它可以在供给的工作容器中搭建自己的
+Harness、测试、记录和工作流。平台不规定这些设施的具体实现。`TargetScope`
+支持开放式对象选择或人工 allow-list；`CompatibilityLayer` 暴露当前后端能力、
+可用对象和工作容器。详细协议见 `docs/RSI_CORE.md` 与
+`docs/COMPATIBILITY_PROTOCOL.md`。
+
 ## agent 可见面（`rsiplat.agent.AgentContext`）
 
 | 属性 | 类型 | 对应需求/供给表中的 X 项 |
@@ -128,9 +142,16 @@ src/rsiplat/
     client.py     ComputeClient                                              ← agent 可见
     session.py    受控交互会话
     backends/     local.py（参考实现）、stubs.py（六类调度器占位）
+  initialization.py  agent-owned bootstrap protocol
+  kernel.py          three-block Execute/Test-Observe/Reflect-Improve kernel
+  targets.py         open/fixed improvement-target catalog
+  compatibility.py   compatibility-layer protocol and reference adapter
+  workcontainer.py   supplied agent work-container wrapper
+  image.py           optional isolated image build / child-container runtime
 examples/toy_primes/   端到端示例
 tests/                 61 个测试（含 conformance 套件与内存版 GPU 假后端）
-docs/ARCHITECTURE.md   设计说明
+  docs/ARCHITECTURE.md   设计说明
+  docs/PJLAB_ADAPTER_DESIGN.md  rjob / Brainbox-Sandbox 兼容层适配设计
 ```
 
 ## 尚未包含（属于外循环，后续仓库/模块）

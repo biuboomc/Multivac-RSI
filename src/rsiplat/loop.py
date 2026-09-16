@@ -24,6 +24,9 @@ from rsiplat.budget import LedgerKind
 from rsiplat.compute.backend import BackendError
 from rsiplat.compute.lease import LeaseRejected
 from rsiplat.host import Host
+from rsiplat.initialization import Initializer
+from rsiplat.targets import TargetDescriptor, TargetScope
+from rsiplat.workcontainer import WorkContainerSpec
 
 
 class Improver(Protocol):
@@ -48,13 +51,28 @@ class LoopReport:
 
 
 class InnerLoop:
-    def __init__(self, host: Host, improver: Improver, *, max_steps: int = 100, max_consecutive_errors: int = 5):
+    def __init__(self, host: Host, improver: Improver, *, max_steps: int = 100,
+                 max_consecutive_errors: int = 5, initializer: Initializer | None = None,
+                 work_spec: WorkContainerSpec | None = None,
+                 targets: tuple[TargetDescriptor, ...] = (),
+                 target_scope: TargetScope | None = None):
         self.host = host
         self.improver = improver
         self.max_steps = max_steps
         self.max_consecutive_errors = max_consecutive_errors
+        self.initializer = initializer
+        self.work_spec = work_spec
+        self.targets = targets
+        self.target_scope = target_scope
 
     def run(self) -> LoopReport:
+        if self.initializer is not None:
+            self.host.initialize_agent(
+                self.initializer,
+                work_spec=self.work_spec,
+                targets=self.targets,
+                scope=self.target_scope,
+            )
         ctx = self.host.agent_context()
         ledger = self.host.ledger
         rep = LoopReport()
