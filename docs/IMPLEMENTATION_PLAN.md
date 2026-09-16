@@ -54,7 +54,7 @@ FeedbackChannel / Budget / Ledger
 - `docs/RSI_CORE.md`：内核说明。
 - `docs/COMPATIBILITY_PROTOCOL.md`：兼容层协议说明。
 
-当前完整测试为 65 个通过。旧的 host-side improver API 保持兼容。
+旧的 host-side improver API 保持兼容；完整 pytest 见 CI / 本地 `pytest`。
 
 ## 后续实现阶段
 
@@ -81,6 +81,12 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 接线：`ThreeBlockKernel` 的 execute = `HarnessExecutor`（`RSI_HARNESS` 选择引擎）；
 `KernelCycleImprover` 让现有 `InnerLoop.step` 走一轮三块循环。旧的 host-side
 `Improver`（如 toy 脚本）仍作兼容运行模式。
+
+**Iteration 1（observe/improve 实语义，已接线）：**
+- 默认 `WorkspaceObserver`：工作区内 `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` 跑内部检查，产出 typed `Observation`；不请求 HEVAL。
+- 默认 `TemplatePlanImprover`：确定性下一轮 `ImprovementPlan`（可换 `PlannerStrategy` / `ExecutorPlanImprover`）。
+- `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
+- 下一迭代重点：work-container / `:full` 镜像内真实引擎执行与隔离生命周期。
 
 ### Phase 2：Agent-Owned Workplace
 
@@ -119,8 +125,12 @@ Execute
   → Brainstorm / Reflect / Improve
 ```
 
-每块的实现由 agent 或兼容层提供。内核不规定具体测试框架、反思提示、
-候选格式或存储方案，只要求块之间能完成一次循环衔接。
+**部分完成（iteration 1）：** 默认 observe/improve 已从 pass-through 换成
+`WorkspaceObserver` + `TemplatePlanImprover`，块之间用 `Observation` /
+`ImprovementPlan` 衔接；实现仍可替换。内核不规定具体测试框架或模型厂商。
+
+剩余：在隔离 work-container / h-dev `:full` 中跑非 stub 执行器，并把检查
+可选地搬进容器内而非仅宿主机 subprocess。
 
 ### Phase 5：递归 RSI
 
