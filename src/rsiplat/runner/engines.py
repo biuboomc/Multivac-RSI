@@ -84,16 +84,30 @@ class DshHarness(CliHarnessGlue):
         try:
             with DeepSeekHarness(**kwargs) as harness:  # type: ignore[arg-type]
                 result = harness.run(prompt, session_id=session_id)
-            text = getattr(result, "final_response", None) or str(result)
+            text = getattr(result, "final_response", None) or ""
+            finish = getattr(result, "finish_reason", None)
+            if not text:
+                text = f"[dsh] finish_reason={finish!r} (empty final_response)"
+            status = "ok"
+            err = None
+            if finish and str(finish).lower() in {"error", "failed", "aborted"}:
+                status = "error"
+                err = text
             return HarnessTurnResult(
                 messages=(
                     HarnessMessage(role="user", content=prompt),
                     HarnessMessage(
                         role="assistant",
                         content=text,
-                        meta={"surface_files": list(surface_files), "binary": "sdk"},
+                        meta={
+                            "surface_files": list(surface_files),
+                            "binary": "sdk",
+                            "finish_reason": finish,
+                        },
                     ),
-                )
+                ),
+                status=status,
+                error=err,
             )
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
@@ -150,8 +164,10 @@ class OpenCodeHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
+        # Only resume when RSI_OPENCODE_RESUME=1; a fresh smoke/session id
+        # is not an OpenCode session and would fail with "Session not found".
         argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
-        if session_id:
+        if session_id and os.environ.get("RSI_OPENCODE_RESUME") == "1":
             argv.extend(["--session", session_id])
         argv.append(prompt)
         try:

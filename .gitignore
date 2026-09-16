@@ -8,3 +8,5 @@ dist/
 runs/
 *.log
 .DS_Store
+
+docker/agent-runner/vendor/

@@ -1,13 +1,13 @@
 # RSI Agent Runner — lean (:dev) or multi-harness (:full).
-# Build:
+#
 #   docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
 #   docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
-# Offline for rsiplat: put wheels under docker/agent-runner/wheels/ first.
-# :full needs network at build time to pull Node / npm packages and deepseek-harness-sdk.
+#
+# rsiplat always installs from docker/agent-runner/wheels/ (offline).
+# :full additionally COPY docker/agent-runner/vendor/{bin,pi,wheels}/ which
+# must be prepared on a networked machine (see docs/AGENT_RUNNER_IMAGE.md).
+# No apt/npm at build time — control-host typically cannot reach Debian/npm.
 
-ARG NODE_VERSION=22
-
-# ---------- base: python + rsiplat ----------
 FROM python:3.12-slim AS base
 
 LABEL org.opencontainers.image.title="rsiplat-agent-runner"
@@ -35,41 +35,30 @@ RUN pip install --no-cache-dir --no-index --find-links=/opt/wheels rsiplat \
 COPY docker/agent-runner/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# ---------- lean = current :dev ----------
+# ---------- lean = :dev ----------
 FROM base AS lean
 USER rsi
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["--health"]
 
-# ---------- full: Node CLIs + DSH SDK ----------
+# ---------- full: vendored native CLIs + DSH SDK (offline) ----------
 FROM base AS full
 
 USER root
-RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
- && curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
- && rm -rf /var/lib/apt/lists/*
+COPY docker/agent-runner/vendor/bin/codex     /opt/harness/bin/codex
+COPY docker/agent-runner/vendor/bin/opencode  /opt/harness/bin/opencode
+COPY docker/agent-runner/vendor/bin/node      /opt/harness/bin/node
+COPY docker/agent-runner/vendor/bin/pi        /opt/harness/bin/pi
+COPY docker/agent-runner/vendor/pi/           /opt/harness/pi/
+COPY docker/agent-runner/vendor/wheels/       /opt/wheels-dsh/
 
-# Global npm CLIs into /opt/harness (shared PATH).
-# Packages may change names; keep install best-effort with clear markers.
-RUN npm install -g @openai/codex \
- && ln -sf "$(npm root -g)/@openai/codex/bin/codex.js" /opt/harness/bin/codex 2>/dev/null \
- || ln -sf "$(command -v codex)" /opt/harness/bin/codex \
- && npm install -g opencode-ai \
- && (command -v opencode >/dev/null && ln -sf "$(command -v opencode)" /opt/harness/bin/opencode \
-     || command -v opencode-ai >/dev/null && ln -sf "$(command -v opencode-ai)" /opt/harness/bin/opencode) \
- && npm install -g @earendil-works/pi-coding-agent \
- && (command -v pi >/dev/null && ln -sf "$(command -v pi)" /opt/harness/bin/pi \
-     || true) \
- && npm cache clean --force \
+RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
+             /opt/harness/bin/node /opt/harness/bin/pi \
+ && pip install --no-cache-dir --no-index --find-links=/opt/wheels-dsh \
+        deepseek-harness-sdk deepseek-harness-runtime-bin \
+ && rm -rf /opt/wheels-dsh \
  && chown -R rsi:rsi /opt/harness
-
-# DeepSeek Harness Python SDK (+ bundled runtime wheel when available).
-RUN pip install --no-cache-dir "deepseek-harness-sdk" \
- || pip install --no-cache-dir "deepseek-harness-sdk==0.1.2rc1" \
- || echo "WARN: deepseek-harness-sdk not installable; dsh surface still works"
 
 USER rsi
 WORKDIR /workspace
