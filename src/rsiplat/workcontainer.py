@@ -26,6 +26,8 @@ class WorkContainerSpec:
     # WORKER has no implicit host/archive mounts in the strict policy table;
     # it is the safest default for an agent-owned work environment.
     role: Role = Role.WORKER
+    # LocalProcessBackend ignores the image string; DockerSiblingBackend uses it
+    # (prefer RSI_RUNNER_IMAGE / rsiplat-agent-runner:full on a real Docker host).
     image: str = "rsiplat-agent-runner:dev"
     timeout_s: int = 3600
     cpu: float = 1.0

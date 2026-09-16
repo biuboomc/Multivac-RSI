@@ -111,7 +111,7 @@ class ComputeBackend(Protocol):
 | 后端 | 状态 | 文件 |
 |---|---|---|
 | `local` `LocalProcessBackend` | 可用，参考实现（子进程 + 临时目录，无隔离） | `compute/backends/local.py` |
-| `docker` Docker sibling | 占位，含逐方法映射说明 | `compute/backends/stubs.py` |
+| `docker` `DockerSiblingBackend` | 可用（最小实现：宿主机 CLI 驱动 sibling；无 sock 进 agent） | `compute/backends/docker.py` |
 | `apptainer-slurm` | 占位 | 同上 |
 | `rjob` rjob / rlaunch | 占位 | 同上 |
 | `k8s` | 占位 | 同上 |

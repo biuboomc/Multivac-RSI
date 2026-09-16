@@ -127,6 +127,20 @@ Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）
 - 用法：`InnerLoop(host, KernelCycleImprover("stub"), initializer=WorkplaceInitializer())`。
 - `NoopInitializer` 仍可用；不请求 HEVAL。
 
+**Iteration 5（DockerSiblingBackend，已接线）：**
+- 真实最小 `DockerSiblingBackend`（`compute/backends/docker.py`）：宿主机侧通过
+  `docker` / `sudo -n docker` 驱动 **sibling** 容器；**不**把 docker.sock 挂进
+  agent 容器；无 `--privileged` / 无 host network；`--cap-drop ALL` +
+  `no-new-privileges`。
+- 镜像：`LeaseSpec.image`，否则环境变量 `RSI_RUNNER_IMAGE`（默认
+  `rsiplat-agent-runner:full`）。长驻单元用 `--entrypoint sleep infinity`，
+  随后 `exec` / `docker cp` / `rm -f`。
+- 与现有 `WorkContainer` / `CompatibilityLayer.open_work_container` /
+  `KernelCycleImprover` 路径兼容：Host 换 backend 即可在真实 Docker 工作容器内
+  execute。
+- `usage().gpu_*` 与 `Capabilities.measures_gpu_*` 诚实为未计量（薄实现）。
+- 单测 mock argv/状态机；集成测试 `DOCKER_AVAILABLE=1` 且 daemon 可用时才跑。
+
 ### Phase 3：目标发现与开放模式
 
 扩展 `TargetDescriptor`，但只增加真实需要的能力描述：
@@ -159,7 +173,7 @@ Execute
 `:full` smoke 已通过；cycle 历史持久化到 `.rsi/cycles.jsonl` 供多轮 inspect；
 默认 `WorkplaceInitializer` 搭建 agent workplace 并产出首轮 plan。
 
-剩余：在隔离 work-container / h-dev `:full` 中跑非 stub 执行器的端到端改进闭环。
+剩余：在隔离 work-container / h-dev `:full` 中跑非 stub 执行器的端到端改进闭环（Iteration 5 已提供宿主机 DockerSiblingBackend；端到端非 stub 仍依赖 h-dev 镜像与密钥）。
 
 ### Phase 5：递归 RSI
 

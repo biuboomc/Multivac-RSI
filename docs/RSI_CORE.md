@@ -109,14 +109,35 @@ After each completed `KernelCycleImprover.step`, a light record is appended to
 Disable with `KernelCycleImprover(..., persist_cycles=False)` or
 `TemplatePlanImprover(use_history=False)`.
 
+## DockerSiblingBackend (host-side isolation)
+
+Iteration 5 adds a real minimal `DockerSiblingBackend` (`compute/backends/docker.py`).
+It runs on the **host** and drives sibling containers via `docker` /
+`sudo -n docker` — the agent never receives the Docker socket. Wire it like
+`LocalProcessBackend`:
+
+```python
+from rsiplat.compute.backends.docker import DockerSiblingBackend, default_runner_image
+from rsiplat.workcontainer import WorkContainerSpec
+
+host = Host.create(task, DockerSiblingBackend(), run_dir)
+host.initialize_agent(
+    initializer,
+    work_spec=WorkContainerSpec(image=default_runner_image()),  # RSI_RUNNER_IMAGE or :full
+)
+# then InnerLoop / KernelCycleImprover as usual — execute goes through WorkContainer.exec
+```
+
 ## What still runs only inside the h-dev `:full` container
 
 Local pytest + `stub` cover cycle semantics on the host/box, including the
 LocalProcessBackend work-container path (`work.exec` → runner.main JSON).
-The following still need the agent-runner `:full` image on **h-dev** (Docker):
+DockerSiblingBackend unit tests mock the CLI; a live daemon smoke is optional
+(`DOCKER_AVAILABLE=1`). The following still need the agent-runner `:full`
+image on **h-dev** (Docker) for non-stub harnesses:
 
 * Real CLI/SDK `run_turn` for `dsh` / `codex` / `opencode` / `pi`
-* True container isolation (not LocalProcessBackend) and image-baked tools
+* Image-baked tools and proxy toward host mihomo
 * End-to-end RSI loop with a non-stub harness and workspace surface restore
 
 See `docs/AGENT_RUNNER_IMAGE.md` and `docs/IMPLEMENTATION_PLAN.md`.
