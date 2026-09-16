@@ -13,12 +13,23 @@ FROM python:3.12-slim AS base
 LABEL org.opencontainers.image.title="rsiplat-agent-runner"
 LABEL org.opencontainers.image.description="Pluggable open-source harness runner for rsi-platform"
 
+# Default outbound proxy = control-host mihomo (host net). Engines honor HTTP(S)_PROXY
+# automatically; callers should not need to export proxy themselves.
+# Override with -e HTTP_PROXY=... or disable via RSI_DISABLE_PROXY=1.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     RSI_HARNESS=stub \
     RSI_WORKDIR=/workspace \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PATH="/opt/harness/bin:${PATH}"
+    PATH="/opt/harness/bin:${PATH}" \
+    HTTP_PROXY=http://127.0.0.1:17890 \
+    HTTPS_PROXY=http://127.0.0.1:17890 \
+    http_proxy=http://127.0.0.1:17890 \
+    https_proxy=http://127.0.0.1:17890 \
+    ALL_PROXY=socks5h://127.0.0.1:17891 \
+    all_proxy=socks5h://127.0.0.1:17891 \
+    NO_PROXY=127.0.0.1,localhost,::1,10.0.0.0/8,198.51.100.0/12,.example \
+    no_proxy=127.0.0.1,localhost,::1,10.0.0.0/8,198.51.100.0/12,.example
 
 RUN useradd --create-home --uid 10001 --shell /bin/bash rsi \
  && mkdir -p /workspace /opt/rsiplat /opt/harness/bin \

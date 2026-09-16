@@ -39,9 +39,9 @@ sudo docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --list
 ## 运行（冒烟）
 
 ```bash
-docker run --rm rsiplat-agent-runner:dev --health
-docker run --rm rsiplat-agent-runner:full --health
-docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:full --prompt "hello"
+docker run --rm --network=host rsiplat-agent-runner:dev --health
+docker run --rm --network=host rsiplat-agent-runner:full --health
+docker run --rm --network=host -e RSI_HARNESS=stub rsiplat-agent-runner:full --prompt "hello"
 ```
 
 默认 `RSI_HARNESS=stub`。`:full` 里可切 `dsh`/`codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
@@ -73,29 +73,28 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 Mac 上可从 npm / PyPI 下载后经 SSH 同步到 control-host 再 `docker build --target full`。
 
 
-## 外网：经 control-host mihomo 代理
+## 外网：容器内置 control-host mihomo 代理
 
-control-host 上 mihomo 默认只听本机：
+镜像已默认写入（引擎会自动读这些变量，**不必**再手动 `export` / `-e HTTP_PROXY`）：
 
-- HTTP mixed：`http://127.0.0.1:17890`
-- SOCKS：`socks5h://127.0.0.1:17891`
-- 助手：`source ~/.config/mihomo/mihomo_helpers.bash && mihomo_proxy_on`
+| 变量 | 默认 |
+|---|---|
+| `HTTP_PROXY` / `HTTPS_PROXY` / `http_proxy` / `https_proxy` | `http://127.0.0.1:17890` |
+| `ALL_PROXY` / `all_proxy` | `socks5h://127.0.0.1:17891` |
+| `NO_PROXY` / `no_proxy` | 本机 + `10.0.0.0/8` + `.example` 等 |
 
-容器默认网络进不去宿主机 `127.0.0.1`。需要外网时用 **host 网络**（推荐）并把代理环境变量打进容器：
+对应宿主机 mihomo mixed / SOCKS 端口。因为 mihomo `bind-address: 127.0.0.1`，容器要看到这个地址必须用 **host 网络**：
 
 ```bash
-source ~/.config/mihomo/mihomo_helpers.bash && mihomo_proxy_on
+# mihomo 需在宿主机运行中；容器里代理已写死，无需再传 -e HTTP_PROXY
 sudo docker run --rm --network=host \
-  -e HTTP_PROXY=http://127.0.0.1:17890 \
-  -e HTTPS_PROXY=http://127.0.0.1:17890 \
-  -e http_proxy=http://127.0.0.1:17890 \
-  -e https_proxy=http://127.0.0.1:17890 \
-  -e NO_PROXY=127.0.0.1,localhost,.example \
-  -e RSI_HARNESS=codex \
+  -e RSI_HARNESS=opencode \
   rsiplat-agent-runner:full --prompt "ping"
 ```
 
-`docker build` 若要拉外网（非离线 vendor 路径），同样加 `--network=host` 与上述 `HTTP_PROXY`/`HTTPS_PROXY` build-arg/环境变量。不要轻易把 mihomo 改成 `allow-lan`，除非明确要给桥接网段暴露代理。
+关闭代理：`-e RSI_DISABLE_PROXY=1`。换地址：直接 `-e HTTP_PROXY=...` 覆盖镜像默认。
+
+`docker build` 若要拉外网，仍建议 `--network=host`（构建过程不依赖镜像内 ENV）。不要轻易把 mihomo 改成 `allow-lan`。
 
 ## 隔离约定
 
