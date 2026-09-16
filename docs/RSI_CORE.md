@@ -22,6 +22,21 @@ log format, artifact store or test framework.
 The only readiness condition is that the agent can start one cycle.  The
 agent's `InitializationResult.state` is optional metadata owned by the agent.
 
+### Default workplace bootstrap
+
+`WorkplaceInitializer` (via `default_workplace_initializer()` or
+`Host.bootstrap_workplace()`) is the reference agent-owned setup:
+
+* `.rsi/inventory.json` — short compatibility inventory (targets, features,
+  backend name); **no** host secrets / HEVAL
+* `.rsi/checks.json` — seeded with `python -m compileall` only when missing
+* `.rsi/cycles.jsonl` — created empty if absent; **never** wiped on re-init
+* `.rsi/initial_plan.json` + `state["plan_prompt"]` — first execute prompt
+
+Wire with `InnerLoop(..., initializer=WorkplaceInitializer())`.
+`KernelCycleImprover` seeds its first plan from `.rsi/initial_plan.json` when
+`seed_from_workplace=True` (default). `NoopInitializer` remains available.
+
 ## Three blocks (actual cycle semantics)
 
 Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`

@@ -24,7 +24,7 @@ from rsiplat.compute.gateway import PolicyGateway, SecretStore
 from rsiplat.compute.lease import Requester
 from rsiplat.feedback import FeedbackChannel
 from rsiplat.image import DockerRuntime
-from rsiplat.initialization import Initializer, InitializationResult
+from rsiplat.initialization import Initializer, InitializationResult, default_workplace_initializer
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
 from rsiplat.spec import TaskSpec
 from rsiplat.targets import TargetDescriptor, TargetScope
@@ -48,6 +48,7 @@ class Host:
     _ctx: AgentContext | None = field(default=None, repr=False)
     _compatibility: CompatibilityView | None = field(default=None, repr=False)
     _agent_work: WorkContainer | None = field(default=None, repr=False)
+    _init_result: InitializationResult | None = field(default=None, repr=False)
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
@@ -124,12 +125,26 @@ class Host:
                 self._agent_work.close()
                 self._agent_work = None
                 raise RuntimeError(f"agent initialization failed: {result.note}")
+            self._init_result = result
             return result
         except Exception:
             if self._agent_work is not None:
                 self._agent_work.close()
                 self._agent_work = None
             raise
+
+    def bootstrap_workplace(self, initializer: Initializer | None = None, **kwargs) -> InitializationResult:
+        """Thin helper: run ``WorkplaceInitializer`` (or a custom one) via ``initialize_agent``.
+
+        Equivalent to ``initialize_agent(default_workplace_initializer(), ...)`` when
+        ``initializer`` is omitted. Stores the result on ``last_init_result``.
+        """
+        return self.initialize_agent(initializer or default_workplace_initializer(), **kwargs)
+
+    @property
+    def last_init_result(self) -> InitializationResult | None:
+        """Most recent ``InitializationResult`` from ``initialize_agent``, if any."""
+        return self._init_result
 
     # ---- host side helpers --------------------------------------------------
     def host_compute(self) -> ComputeClient:

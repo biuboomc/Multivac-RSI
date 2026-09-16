@@ -15,6 +15,10 @@ stub/harness path is kept for host-local tests.
 Completed cycles are appended to agent-visible ``.rsi/cycles.jsonl`` (and
 ``.rsi/last_cycle.json``) so multi-round InnerLoop history is durable and
 inspectable without touching the host ledger or HEVAL.
+
+When a ``WorkplaceInitializer`` (or equivalent) has written
+``.rsi/initial_plan.json``, ``KernelCycleImprover`` seeds the first execute
+prompt from that file (``seed_from_workplace=True``, default).
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
 from rsiplat.agent import AgentContext
+from rsiplat.initialization import load_workplace_initial_plan
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.runner.engines import ENGINE_CLASSES
 from rsiplat.runner.cycle_history import (
@@ -662,10 +667,17 @@ class KernelCycleImprover:
     * observe = ``WorkspaceObserver`` (workspace checks; no HEVAL)
     * improve = ``TemplatePlanImprover`` (deterministic next prompt + history)
     * persist = append ``.rsi/cycles.jsonl`` after each completed cycle
+    * first plan = ``initial_plan`` arg, else ``.rsi/initial_plan.json`` from
+      ``WorkplaceInitializer`` when ``seed_from_workplace=True``
 
     Set ``planner_via_executor=True`` to refine the next prompt with one
     extra turn on the same harness (still no nested cycle / double-start).
     Set ``persist_cycles=False`` to disable workplace JSONL writes.
+
+    Pair with initialization::
+
+        InnerLoop(host, KernelCycleImprover("stub"),
+                  initializer=default_workplace_initializer())
     """
 
     def __init__(
@@ -678,6 +690,8 @@ class KernelCycleImprover:
         planner_via_executor: bool = False,
         checks: Sequence[CheckSpec] | None = None,
         persist_cycles: bool = True,
+        initial_plan: Any = None,
+        seed_from_workplace: bool = True,
     ) -> None:
         self.executor = HarnessExecutor(engine_id)
         if tester is None:
@@ -690,10 +704,31 @@ class KernelCycleImprover:
         self.kernel = ThreeBlockKernel(self.executor, tester, improver)
         self.stop_on_executor_error = stop_on_executor_error
         self.persist_cycles = persist_cycles
+        self.seed_from_workplace = seed_from_workplace
         self.last: CycleResult | None = None
-        self._next_plan: Any = None
+        self._next_plan: Any = initial_plan
+        self._seeded_from_workplace = False
+
+    def _maybe_seed_plan(self, ctx: AgentContext) -> None:
+        """Load workplace initial plan once if no plan was supplied yet."""
+        if self._next_plan is not None or not self.seed_from_workplace:
+            return
+        if self._seeded_from_workplace:
+            return
+        self._seeded_from_workplace = True
+        loaded = load_workplace_initial_plan(_workspace_of(ctx))
+        if loaded is None:
+            return
+        self._next_plan = ImprovementPlan(
+            prompt=loaded["prompt"],
+            rationale=loaded.get("rationale") or "workplace initial plan",
+            based_on_ok=None,
+            meta={"planner": "workplace-init", "heval_requested": False},
+        )
+        ctx.log("seed_plan", source="workplace", heval=False)
 
     def step(self, ctx: AgentContext, i: int) -> bool:
+        self._maybe_seed_plan(ctx)
         self.last = self.kernel.run_once(ctx, self._next_plan)
         self._next_plan = self.last.improvement
         if self.persist_cycles:

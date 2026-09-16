@@ -22,7 +22,13 @@ from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
 from rsiplat.compatibility import CompatibilityLayer, CompatibilityView, ComputeCompatibilityLayer
-from rsiplat.initialization import Initializer, InitializationResult
+from rsiplat.initialization import (
+    Initializer,
+    InitializationResult,
+    NoopInitializer,
+    WorkplaceInitializer,
+    default_workplace_initializer,
+)
 from rsiplat.image import DockerRuntime, ImageBuildRequest, ImageRef
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.targets import TargetCatalog, TargetDescriptor, TargetMode, TargetScope
@@ -46,6 +52,9 @@ __all__ = [
     "ComputeCompatibilityLayer",
     "Initializer",
     "InitializationResult",
+    "NoopInitializer",
+    "WorkplaceInitializer",
+    "default_workplace_initializer",
     "DockerRuntime",
     "ImageBuildRequest",
     "ImageRef",
