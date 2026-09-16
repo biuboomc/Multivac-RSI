@@ -1,16 +1,102 @@
-"""Open-source harness engines registered for RSI_HARNESS selection."""
+"""Open-source harness engines registered for RSI_HARNESS selection.
+
+Each class is platform glue: map AgentHarness.run_turn onto that project's
+documented non-interactive CLI / SDK. Agents iterate the workspace surface,
+not these classes.
+"""
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+from typing import Sequence
+
 from rsiplat.runner.cli_glue import CliHarnessGlue
+from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
 from rsiplat.runner.stub import StubHarness
 
 
+def _dsh_sdk_available() -> bool:
+    try:
+        import deepseek_harness  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 class DshHarness(CliHarnessGlue):
+    """DeepSeek Harness via Python SDK (preferred) or `dsh` on PATH."""
+
     engine_id = "dsh"
     license_note = "DeepSeek Harness — MIT (deepseek-harness-sdk / dsh)"
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
+
+    def capabilities(self) -> HarnessCapabilities:
+        caps = super().capabilities()
+        notes = list(caps.notes)
+        if _dsh_sdk_available():
+            notes.append("sdk=deepseek_harness")
+        return HarnessCapabilities(
+            name=caps.name,
+            open_source=caps.open_source,
+            sessions=caps.sessions,
+            tools=caps.tools,
+            subagents=caps.subagents,
+            notes=tuple(notes),
+        )
+
+    def resolve_binary(self) -> str | None:
+        if _dsh_sdk_available():
+            return "deepseek_harness.sdk"
+        return super().resolve_binary()
+
+    def _run_engine(
+        self,
+        binary: str,
+        prompt: str,
+        *,
+        session_id: str | None,
+        surface_files: Sequence[str],
+    ) -> HarnessTurnResult:
+        assert self._workdir is not None and self._surface is not None
+        try:
+            from deepseek_harness import DeepSeekHarness
+        except ImportError:
+            if binary == "deepseek_harness.sdk":
+                return HarnessTurnResult(
+                    messages=(), status="error",
+                    error="deepseek-harness-sdk not installed",
+                )
+            proc = self.invoke([binary, "--version"], timeout_s=30)
+            return self._result_from_process(
+                prompt, proc, binary=binary, surface_files=surface_files,
+            )
+
+        kwargs: dict[str, object] = {
+            "cwd": str(self._workdir),
+            "dsh_home": str(self._surface.paths.profile),
+        }
+        if os.environ.get("DSH_MODEL"):
+            kwargs["model"] = os.environ["DSH_MODEL"]
+        if os.environ.get("DSH_PROVIDER"):
+            kwargs["provider"] = os.environ["DSH_PROVIDER"]
+        try:
+            with DeepSeekHarness(**kwargs) as harness:  # type: ignore[arg-type]
+                result = harness.run(prompt, session_id=session_id)
+            text = getattr(result, "final_response", None) or str(result)
+            return HarnessTurnResult(
+                messages=(
+                    HarnessMessage(role="user", content=prompt),
+                    HarnessMessage(
+                        role="assistant",
+                        content=text,
+                        meta={"surface_files": list(surface_files), "binary": "sdk"},
+                    ),
+                )
+            )
+        except Exception as e:  # noqa: BLE001
+            return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
 class CodexHarness(CliHarnessGlue):
@@ -19,12 +105,62 @@ class CodexHarness(CliHarnessGlue):
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
 
+    def _run_engine(
+        self,
+        binary: str,
+        prompt: str,
+        *,
+        session_id: str | None,
+        surface_files: Sequence[str],
+    ) -> HarnessTurnResult:
+        assert self._workdir is not None
+        out = Path(self._workdir) / ".rsi-last-message.txt"
+        argv = [
+            binary, "-a", "never", "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox", "workspace-write",
+            "--ignore-user-config",
+            "-C", str(self._workdir),
+            "-o", str(out),
+            prompt,
+        ]
+        try:
+            proc = self.invoke(argv)
+            reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
+            return self._result_from_process(
+                prompt, proc, binary=binary, surface_files=surface_files, reply=reply or None,
+            )
+        except Exception as e:  # noqa: BLE001
+            return HarnessTurnResult(messages=(), status="error", error=str(e))
+
 
 class OpenCodeHarness(CliHarnessGlue):
     engine_id = "opencode"
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
     binary_candidates = ("opencode", "opencode-ai")
     install_env = "RSI_OPENCODE_HOME"
+
+    def _run_engine(
+        self,
+        binary: str,
+        prompt: str,
+        *,
+        session_id: str | None,
+        surface_files: Sequence[str],
+    ) -> HarnessTurnResult:
+        assert self._workdir is not None
+        argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
+        if session_id:
+            argv.extend(["--session", session_id])
+        argv.append(prompt)
+        try:
+            proc = self.invoke(argv)
+            return self._result_from_process(
+                prompt, proc, binary=binary, surface_files=surface_files,
+            )
+        except Exception as e:  # noqa: BLE001
+            return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
 class PiHarness(CliHarnessGlue):
@@ -33,8 +169,30 @@ class PiHarness(CliHarnessGlue):
     binary_candidates = ("pi",)
     install_env = "RSI_PI_HOME"
 
+    def _engine_env(self) -> dict[str, str]:
+        env = super()._engine_env()
+        assert self._surface is not None
+        env.setdefault("PI_SKILLS_DIR", str(self._surface.paths.skills))
+        return env
 
-# Engine ids that get a harness/ surface tree even before binaries exist.
+    def _run_engine(
+        self,
+        binary: str,
+        prompt: str,
+        *,
+        session_id: str | None,
+        surface_files: Sequence[str],
+    ) -> HarnessTurnResult:
+        argv = [binary, "-p", "--no-approve", "--", prompt]
+        try:
+            proc = self.invoke(argv)
+            return self._result_from_process(
+                prompt, proc, binary=binary, surface_files=surface_files,
+            )
+        except Exception as e:  # noqa: BLE001
+            return HarnessTurnResult(messages=(), status="error", error=str(e))
+
+
 KNOWN_ENGINES = ("stub", "dsh", "codex", "opencode", "pi")
 
 ENGINE_CLASSES = {
