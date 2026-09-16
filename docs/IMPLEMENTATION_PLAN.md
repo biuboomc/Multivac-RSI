@@ -60,26 +60,27 @@ FeedbackChannel / Budget / Ledger
 
 镜像族与构建里程碑见 [IMAGE_PLAN.md](IMAGE_PLAN.md)。
 
-### Phase 1：真正的 Agent Runner
+### Phase 1：Loop 的执行器（开源 harness）
 
-将 agent 进程本身放入 `WorkContainer`，而不只是把工作容器作为工具提供给
-host-side improver。需要解决：
+中心是 RSI loop（初始化 → 执行 → 测试/观察 → 反思/改进），不是 Host 在和
+agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用的开源执行器**；
+`run_turn` 是 loop 调用执行器做一轮活并收回 `HarnessTurnResult` 的契约。
 
-- agent 程序和初始化代码的打包与启动；
-- agent 与 host 之间的最小消息通道；
-- 外部评测结果的隐藏边界；
-- agent 进程异常、超时、重启和回收。
+需要解决：
 
-**Harness 选择（已定）：** Agent Runner 不绑定某一家产品。运行时 harness
-通过适配器可插拔配置，**必须是开源实现**。示例包括 DeepSeek Harness（dsh）
-与 Codex；后续可增加其它开源 harness，只要能适配同一套 runner 契约。
+- 在隔离 `WorkContainer` 里启动所选执行器（打包 / 进程生命周期 / 超时回收）；
+- **loop ↔ 执行器** 调用契约（不是 Host↔agent 会话层）；
+- 外部评测（HEVAL）与密钥仍在执行器不可见的边界外；
+- 执行器异常不把 loop 打崩（记入 ledger，由连续错误 / 预算停下）。
 
-平台只规定：隔离 `WorkContainer`、执行/信息边界、以及与 host 的消息通道。
-具体模型、工具、技能、会话、存储、loop、调度等由所选开源 harness 及其配置
-提供；RSI 的初始化 / 三块循环 / 隐藏外评测挂在 harness 之外或经适配器接入，
-不把某一 harness 的内核 fork 进本仓库。
+**Harness 选择（已定）：** 不绑定某一家产品。运行时通过适配器可插拔，**必须开源**。
+平台只规定隔离工作容器、执行/信息边界、以及 loop 如何调用执行器。具体模型、
+工具、技能、会话、存储由所选开源 harness 及其工作区配置提供；不把某一 harness
+的内核 fork 进本仓库。
 
-现有 `Improver` 继续作为兼容运行模式，直到新 runner 通过端到端测试。
+接线：`ThreeBlockKernel` 的 execute = `HarnessExecutor`（`RSI_HARNESS` 选择引擎）；
+`KernelCycleImprover` 让现有 `InnerLoop.step` 走一轮三块循环。旧的 host-side
+`Improver`（如 toy 脚本）仍作兼容运行模式。
 
 ### Phase 2：Agent-Owned Workplace
 
