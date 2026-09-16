@@ -8,7 +8,22 @@ from rsiplat.runner.harness import (
     HarnessTurnResult,
     require_open_source,
 )
-from rsiplat.runner.loop_exec import HarnessExecutor, KernelCycleImprover
+from rsiplat.runner.loop_exec import (
+    CheckResult,
+    CheckSpec,
+    ExecutorPlanImprover,
+    HarnessExecutor,
+    ImprovementPlan,
+    KernelCycleImprover,
+    NextPlanImprover,
+    Observation,
+    PassThroughObserver,
+    StrategyPlanImprover,
+    TemplatePlanImprover,
+    WorkspaceObserver,
+    discover_checks,
+    run_check,
+)
 from rsiplat.runner.persist import restore_surface, snapshot_all_surfaces, snapshot_surface
 from rsiplat.runner.stub import StubHarness
 from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
@@ -48,4 +63,16 @@ __all__ = [
     "require_open_source",
     "HarnessExecutor",
     "KernelCycleImprover",
+    "CheckSpec",
+    "CheckResult",
+    "Observation",
+    "ImprovementPlan",
+    "PassThroughObserver",
+    "WorkspaceObserver",
+    "NextPlanImprover",
+    "TemplatePlanImprover",
+    "StrategyPlanImprover",
+    "ExecutorPlanImprover",
+    "discover_checks",
+    "run_check",
 ]

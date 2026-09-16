@@ -7,6 +7,10 @@ implementation:
 initialization → execute → test/observe → brainstorm/reflect/improve → repeat
 ```
 
+There is **no** commander Host chatting to an agent. Open-source harnesses
+(`dsh` / `codex` / `opencode` / `pi` / `stub`) are only interchangeable
+**executors** for the execute step via `run_turn`.
+
 ## Initialization
 
 Initialization is a bootstrap/recomposition step.  The agent receives a work
@@ -18,22 +22,60 @@ log format, artifact store or test framework.
 The only readiness condition is that the agent can start one cycle.  The
 agent's `InitializationResult.state` is optional metadata owned by the agent.
 
-## Three blocks
+## Three blocks (actual cycle semantics)
 
-* **Execute** applies the current plan to the selected subject in the supplied
-  environment.  It may edit code, train weights, deploy a service, or run an
-  experiment.  An open-source harness (dsh/codex/opencode/pi/stub) may be used
-  *only* as this step's executor via `run_turn`; it is not the loop itself.
-* **Test/Observe** uses internal tests (agent-supplied, human-supplied, or both)
-  and observes the resulting state.  The hidden external evaluator is outside
-  the agent-visible workflow and is authoritative for the human-defined goal.
-* **Brainstorm/Reflect/Improve** diagnoses the algorithm, the environment and
-  the evaluation process, then creates the next improvement plan.  It may
-  choose any target exposed by the compatibility layer in open mode.
+Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
+(`src/rsiplat/runner/loop_exec.py`). One `InnerLoop.step` runs one cycle.
 
-The core does not require the agent to retain every result.  It only offers
-channels and a work container; the agent decides what to materialize for the
-next cycle or for a higher-level RSI.
+### Execute
+
+`HarnessExecutor` selects an engine via `RSI_HARNESS` (default `stub`), starts
+it **once** in the workspace / work-container root, and calls `run_turn` with
+the current plan prompt (`ImprovementPlan.prompt`, string, or env
+`RSI_PROMPT`). Unknown harness ids are rejected. The harness is not the loop.
+
+### Test / Observe
+
+Default: `WorkspaceObserver`.
+
+* Combines the `HarnessTurnResult` with zero or more **agent-visible**
+  internal checks run as local subprocesses in the workspace.
+* Check sources (first match wins for discovery): constructor `checks`, else
+  env `RSI_INTERNAL_CHECKS` (JSON list), else `<workspace>/.rsi/checks.json`.
+* Each check is `{ "name", "argv": [...], "timeout_s"? }`.
+* Returns a typed `Observation` (`execution`, `checks`, `summary`, `ok`, …).
+* **Never** requests hidden HEVAL. Host-side HEVAL remains outside the
+  agent-visible workflow and is authoritative for the human-defined goal.
+* Legacy `PassThroughObserver` (observation ≡ execution) remains available.
+
+### Reflect / Improve
+
+Default: `TemplatePlanImprover` — deterministic next `ImprovementPlan`
+(prompt + rationale) from the `Observation`. No model vendor is hard-coded.
+
+Optional:
+
+* `StrategyPlanImprover(PlannerStrategy)` — inject any planner that returns
+  an `ImprovementPlan` (must **not** nest `KernelCycleImprover`).
+* `ExecutorPlanImprover` / `planner_via_executor=True` — one extra
+  `run_turn` on the **same** already-started executor to refine the prompt
+  (no second `start`, no nested cycle). Falls back to the template on error.
+* Legacy `NextPlanImprover` still returns the observation unchanged.
+
+The next cycle’s execute prompt is `_next_plan = last.improvement`. Executor
+errors (`HarnessTurnResult.status != "ok"`) stop the improver safely when
+`stop_on_executor_error=True` (default).
+
+## What still runs only inside the control-host `:full` container
+
+Local pytest + `stub` cover cycle semantics on the host/box. The following
+still need the agent-runner `:full` image on **control-host** (Docker), not this box:
+
+* Real CLI/SDK `run_turn` for `dsh` / `codex` / `opencode` / `pi`
+* Work-container / containerized executor lifecycle (isolation, timeouts)
+* End-to-end RSI loop with a non-stub harness and workspace surface restore
+
+See `docs/AGENT_RUNNER_IMAGE.md` and `docs/IMPLEMENTATION_PLAN.md`.
 
 ## Recursive use
 
