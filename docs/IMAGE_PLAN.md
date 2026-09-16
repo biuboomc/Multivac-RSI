@@ -192,7 +192,7 @@ registry.h.pjlab.org.cn/<project>/rsiplat-agent-runner:<tag>
 |---|---|---|
 | **M0（已完成）** | `rsiplat-agent-runner:dev` + stub + 离线 Dockerfile | — |
 | **M1** | 钉 base digest；文档化 tag；`WorkContainer` 用不可变引用 | M0 |
-| **M2** | 在同一 `agent-runner` 镜像中打入 DSH / Codex / OpenCode / Pi + 真实 `run_turn` CLI 接线；`RSI_HARNESS` 切换 | **进行中**（胶水已接；`:full` 构建见 AGENT_RUNNER_IMAGE） |
+| **M2** | 在同一 `agent-runner` 镜像中打入 DSH / Codex / OpenCode / Pi + 真实 `run_turn` CLI 接线；`RSI_HARNESS` 切换 | **已完成**（h-dev：`rsiplat-agent-runner:full` ≈1.74GB；离线 vendor） |
 | **M3** | `rsiplat-image-builder:dev`（rootless）+ 适配器 `image.build` | PJLab CommandTransport / 本地 backend |
 | **M4** | `rsiplat-env-cpu`（若 slim 不够） | 任务需求 |
 | **M5** | Push 到 PJLab registry；rjob/sandbox 只拉 digest | 凭据在适配器侧 |

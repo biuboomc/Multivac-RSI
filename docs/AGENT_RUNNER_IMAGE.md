@@ -18,7 +18,7 @@ docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-ru
 docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
 ```
 
-`:full` 构建需要外网（NodeSource / npm / PyPI）。`rsiplat` 本身仍走预构建 wheel 离线安装。
+`:full` 不在构建机拉网：把 Linux x64 引擎二进制和 DSH wheel 放到 `docker/agent-runner/vendor/`（该目录 gitignore）。`rsiplat` 仍走预构建 wheel。
 
 ## 在 h-dev-new 上构建（当前路径）
 
@@ -60,6 +60,17 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
 
 适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
+
+
+## :full 离线 vendor（h-dev 无外网时）
+
+把下面放到 `docker/agent-runner/vendor/`（已 gitignore，不进仓库）：
+
+- `bin/codex`、`bin/opencode`、`bin/node`、`bin/pi`（Linux x64 原生/包装）
+- `pi/`（`@earendil-works/pi-coding-agent` 解包目录）
+- `wheels/`：`deepseek-harness-sdk` + `deepseek-harness-runtime-bin`（manylinux x86_64）及其依赖（pydantic 等）
+
+Mac 上可从 npm / PyPI 下载后经 SSH 同步到 h-dev 再 `docker build --target full`。
 
 ## 隔离约定
 
