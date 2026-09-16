@@ -22,7 +22,8 @@ agent's `InitializationResult.state` is optional metadata owned by the agent.
 
 * **Execute** applies the current plan to the selected subject in the supplied
   environment.  It may edit code, train weights, deploy a service, or run an
-  experiment.
+  experiment.  An open-source harness (dsh/codex/opencode/pi/stub) may be used
+  *only* as this step's executor via `run_turn`; it is not the loop itself.
 * **Test/Observe** uses internal tests (agent-supplied, human-supplied, or both)
   and observes the resulting state.  The hidden external evaluator is outside
   the agent-visible workflow and is authoritative for the human-defined goal.
