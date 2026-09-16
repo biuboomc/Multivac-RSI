@@ -29,17 +29,29 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 
 ### Execute
 
-`HarnessExecutor` selects an engine via `RSI_HARNESS` (default `stub`), starts
-it **once** in the workspace / work-container root, and calls `run_turn` with
-the current plan prompt (`ImprovementPlan.prompt`, string, or env
-`RSI_PROMPT`). Unknown harness ids are rejected. The harness is not the loop.
+`HarnessExecutor` selects an engine via `RSI_HARNESS` (default `stub`) and
+calls `run_turn` with the current plan prompt (`ImprovementPlan.prompt`,
+string, or env `RSI_PROMPT`). Unknown harness ids are rejected. The harness
+is not the loop.
+
+* If `AgentContext.work` is set: start-if-needed, then run
+  `python -m rsiplat.runner.main --harness … --prompt …` via
+  `WorkContainer.exec`, parse JSON stdout into `HarnessTurnResult`. Timeouts
+  / exec failures map to `status=error` (no host secret env is forwarded).
+* If no work container: in-process `harness.start(workdir=…)` + `run_turn`
+  (host-local / unit-test path).
+
+Timeout override: `RSI_EXEC_TIMEOUT_S` (default from work spec / 300s).
+Container workdir: `RSI_CONTAINER_WORKDIR` (default `/workspace`).
 
 ### Test / Observe
 
 Default: `WorkspaceObserver`.
 
 * Combines the `HarnessTurnResult` with zero or more **agent-visible**
-  internal checks run as local subprocesses in the workspace.
+  internal checks.
+* When a work container is ready, checks run via `work.exec`; otherwise as
+  local subprocesses in the workspace.
 * Check sources (first match wins for discovery): constructor `checks`, else
   env `RSI_INTERNAL_CHECKS` (JSON list), else `<workspace>/.rsi/checks.json`.
 * Each check is `{ "name", "argv": [...], "timeout_s"? }`.
@@ -68,11 +80,12 @@ errors (`HarnessTurnResult.status != "ok"`) stop the improver safely when
 
 ## What still runs only inside the h-dev `:full` container
 
-Local pytest + `stub` cover cycle semantics on the host/box. The following
-still need the agent-runner `:full` image on **h-dev** (Docker), not this box:
+Local pytest + `stub` cover cycle semantics on the host/box, including the
+LocalProcessBackend work-container path (`work.exec` → runner.main JSON).
+The following still need the agent-runner `:full` image on **h-dev** (Docker):
 
 * Real CLI/SDK `run_turn` for `dsh` / `codex` / `opencode` / `pi`
-* Work-container / containerized executor lifecycle (isolation, timeouts)
+* True container isolation (not LocalProcessBackend) and image-baked tools
 * End-to-end RSI loop with a non-stub harness and workspace surface restore
 
 See `docs/AGENT_RUNNER_IMAGE.md` and `docs/IMPLEMENTATION_PLAN.md`.

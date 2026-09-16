@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
+from rsiplat.compute.lease import ExecResult, LeaseRejected, LeaseSpec, Role
 from rsiplat.host import Host
+from rsiplat.initialization import InitializationResult
 from rsiplat.kernel import ThreeBlockKernel
 from rsiplat.loop import InnerLoop
 from rsiplat.runner import (
@@ -205,4 +206,139 @@ def test_explicit_check_specs_override_discovery(tmp_path: Path):
     obs = observer.test_observe(ctx, HarnessTurnResult(messages=(), status="ok"))
     assert [c.name for c in obs.checks] == ["injected"]
     assert obs.checks[0].ok
+    host.close()
+
+
+def _init_work(host: Host) -> None:
+    class Init:
+        def initialize(self, ctx, work):
+            assert work.ready
+            return InitializationResult(ready=True)
+
+    host.initialize_agent(Init())
+
+
+def test_inprocess_path_when_no_work_container(tmp_path: Path):
+    """Regression: without ctx.work, execute stays in-process (no work.exec)."""
+    host = _host(tmp_path)
+    ctx = host.agent_context()
+    assert ctx.work is None
+    ex = HarnessExecutor("stub")
+    result = ex.execute(ctx, "inprocess-only")
+    assert result.status == "ok"
+    assert "inprocess-only" in result.messages[-1].content
+    assert ex._mode == "inprocess"
+    ex.stop()
+    host.close()
+
+
+def test_execute_uses_work_exec_when_container_present(tmp_path: Path):
+    host = _host(tmp_path)
+    _init_work(host)
+    ctx = host.agent_context()
+    assert ctx.work is not None and ctx.work.ready
+
+    calls: list[list[str]] = []
+    real_exec = ctx.work.exec
+
+    def spy(argv, *, timeout_s=None, env=None):
+        calls.append(list(argv))
+        assert env is None  # never bake host env / secrets into exec
+        return real_exec(argv, timeout_s=timeout_s, env=env)
+
+    ctx.work.exec = spy  # type: ignore[method-assign]
+
+    ex = HarnessExecutor("stub")
+    result = ex.execute(ctx, "via-container")
+    assert result.status == "ok"
+    assert "via-container" in result.messages[-1].content
+    assert calls, "expected work.exec to be invoked"
+    argv = calls[0]
+    assert argv[:3] == ["python", "-m", "rsiplat.runner.main"]
+    assert "--harness" in argv and "stub" in argv
+    assert "--prompt" in argv and "via-container" in argv
+    assert ex._mode == "work"
+    ex.stop()
+    host.close()
+
+
+def test_work_exec_failure_stops_loop(tmp_path: Path):
+    host = _host(tmp_path)
+    _init_work(host)
+    ctx = host.agent_context()
+
+    def boom(argv, *, timeout_s=None, env=None):
+        return ExecResult(
+            exit_code=1,
+            stdout="",
+            stderr="simulated container failure",
+            duration_s=0.01,
+            timed_out=False,
+        )
+
+    ctx.work.exec = boom  # type: ignore[method-assign]
+
+    improver = KernelCycleImprover("stub", stop_on_executor_error=True, checks=())
+    assert improver.step(ctx, 0) is False
+    assert improver.last is not None
+    assert improver.last.execution.status == "error"
+    assert "simulated container failure" in (improver.last.execution.error or "") or \
+        "unparseable" in (improver.last.execution.error or "") or \
+        "exit_code=1" in (improver.last.execution.error or "")
+    improver.stop()
+    host.close()
+
+
+def test_work_exec_exception_maps_to_executor_error(tmp_path: Path):
+    host = _host(tmp_path)
+    _init_work(host)
+    ctx = host.agent_context()
+
+    def boom(argv, *, timeout_s=None, env=None):
+        raise RuntimeError("exec pipe broken")
+
+    ctx.work.exec = boom  # type: ignore[method-assign]
+    result = HarnessExecutor("stub").execute(ctx, "x")
+    assert result.status == "error"
+    assert "exec pipe broken" in (result.error or "")
+    host.close()
+
+
+def test_observe_checks_via_work_exec(tmp_path: Path):
+    host = _host(tmp_path)
+    _init_work(host)
+    ctx = host.agent_context()
+    calls: list[list[str]] = []
+    real_exec = ctx.work.exec
+
+    def spy(argv, *, timeout_s=None, env=None):
+        calls.append(list(argv))
+        return real_exec(argv, timeout_s=timeout_s, env=env)
+
+    ctx.work.exec = spy  # type: ignore[method-assign]
+    observer = WorkspaceObserver(
+        checks=[CheckSpec(name="in-box", argv=("python", "-c", "print('box-ok')"))],
+    )
+    fake_exec = HarnessTurnResult(
+        messages=(HarnessMessage(role="assistant", content="done"),),
+        status="ok",
+    )
+    obs = observer.test_observe(ctx, fake_exec)
+    assert obs.ok
+    assert obs.meta.get("check_source") == "work-container"
+    assert obs.checks[0].ok
+    assert any(c[:1] == ["python"] and "-c" in c for c in calls)
+    host.close()
+
+
+def test_heval_denied_with_work_container(tmp_path: Path):
+    host = _host(tmp_path)
+    _init_work(host)
+    ctx = host.agent_context()
+    improver = KernelCycleImprover("stub", checks=())
+    assert improver.step(ctx, 0) is True
+    with pytest.raises(LeaseRejected):
+        ctx.compute.request(LeaseSpec(role=Role.HEVAL, image="x", timeout_s=10))
+    assert improver.last.observation.meta.get("heval_requested") is False
+    improver.stop()
     host.close()

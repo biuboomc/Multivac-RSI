@@ -7,6 +7,10 @@ This is not a Host chatting with an agent.
 Default observe/improve are real loop steps (workspace checks + next-plan
 prompt), still fully replaceable via ``tester`` / ``improver`` / planner
 strategy injection. They never request hidden HEVAL.
+
+When ``AgentContext.work`` is set, execute (and optional internal checks) run
+via ``WorkContainer.exec`` inside that container; otherwise the in-process
+stub/harness path is kept for host-local tests.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from rsiplat.agent import AgentContext
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.runner.engines import ENGINE_CLASSES
-from rsiplat.runner.harness import AgentHarness, HarnessTurnResult
+from rsiplat.runner.harness import AgentHarness, HarnessMessage, HarnessTurnResult
 
 # ---------------------------------------------------------------------------
 # Typed cycle payloads
@@ -91,6 +95,101 @@ def _workspace_of(ctx: AgentContext) -> Path:
     return Path(workdir)
 
 
+def _exec_timeout_s(default: int = 300) -> int:
+    raw = os.environ.get("RSI_EXEC_TIMEOUT_S")
+    if raw:
+        try:
+            return max(1, int(float(raw)))
+        except ValueError:
+            pass
+    return default
+
+
+def _ensure_work(ctx: AgentContext) -> Any | None:
+    """Return a ready WorkContainer, starting it if needed; else None.
+
+    Presence of ``ctx.work`` selects the container execute path. Start-if-needed
+    keeps Host.initialize_agent and late attachment both working. Failures are
+    left to the caller (mapped into ``HarnessTurnResult`` / ``CheckResult``).
+    """
+    work = getattr(ctx, "work", None)
+    if work is None:
+        return None
+    if getattr(work, "ready", False):
+        return work
+    start = getattr(work, "start", None)
+    if callable(start):
+        start()
+    if getattr(work, "ready", False):
+        return work
+    raise RuntimeError("work container is present but not ready")
+
+
+def _parse_runner_stdout(
+    stdout: str,
+    *,
+    stderr: str = "",
+    exit_code: int | None = None,
+    timed_out: bool = False,
+    timeout_s: int | None = None,
+) -> HarnessTurnResult:
+    """Map ``python -m rsiplat.runner.main`` JSON (+ exec status) to a turn result."""
+    if timed_out:
+        return HarnessTurnResult(
+            messages=(),
+            status="error",
+            error=f"work container exec timed out after {timeout_s}s",
+        )
+    blob = (stdout or "").strip()
+    # Runner prints one JSON object; tolerate trailing noise.
+    data: Any = None
+    if blob:
+        try:
+            data = json.loads(blob)
+        except json.JSONDecodeError:
+            # Try last non-empty line (in case of preamble).
+            for line in reversed(blob.splitlines()):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                    break
+                except json.JSONDecodeError:
+                    continue
+    if isinstance(data, dict) and ("status" in data or "messages" in data or "ok" in data):
+        msgs_raw = data.get("messages") or []
+        messages: list[HarnessMessage] = []
+        if isinstance(msgs_raw, list):
+            for m in msgs_raw:
+                if isinstance(m, dict) and "content" in m:
+                    messages.append(
+                        HarnessMessage(
+                            role=str(m.get("role") or "assistant"),
+                            content=str(m.get("content") or ""),
+                        )
+                    )
+        status = str(data.get("status") or ("ok" if data.get("ok") else "error"))
+        err = data.get("error")
+        if status != "ok" and not err and stderr:
+            err = stderr[-2000:]
+        return HarnessTurnResult(
+            messages=tuple(messages),
+            status=status if status in ("ok", "error") else "error",
+            error=None if status == "ok" else (str(err) if err else "harness turn failed"),
+        )
+    err_bits = []
+    if exit_code not in (0, None):
+        err_bits.append(f"exit_code={exit_code}")
+    if stderr.strip():
+        err_bits.append(stderr.strip()[-1500:])
+    if blob:
+        err_bits.append(f"unparseable runner output: {blob[:500]}")
+    else:
+        err_bits.append("empty runner output")
+    return HarnessTurnResult(messages=(), status="error", error="; ".join(err_bits))
+
+
 def _execution_ok(execution: Any) -> bool:
     if isinstance(execution, HarnessTurnResult):
         return execution.status == "ok"
@@ -151,8 +250,35 @@ def discover_checks(workspace: Path) -> tuple[CheckSpec, ...]:
     return ()
 
 
-def run_check(spec: CheckSpec, workspace: Path) -> CheckResult:
-    """Run one check as a local subprocess in the workspace (agent-visible)."""
+def run_check(spec: CheckSpec, workspace: Path, work: Any | None = None) -> CheckResult:
+    """Run one agent-visible check; prefer ``work.exec`` when a container is ready.
+
+    Never forwards host ``os.environ`` (no secret baking). Discovery still uses
+    the host/agent workspace path; only the argv execution may move inside the
+    work container.
+    """
+    if work is not None and getattr(work, "ready", False):
+        try:
+            res = work.exec(list(spec.argv), timeout_s=max(1, int(spec.timeout_s)))
+        except Exception as e:  # BackendError / RuntimeError / etc.
+            return CheckResult(name=spec.name, ok=False, error=str(e))
+        if getattr(res, "timed_out", False):
+            return CheckResult(
+                name=spec.name,
+                ok=False,
+                exit_code=getattr(res, "exit_code", None),
+                stdout=(getattr(res, "stdout", None) or "")[-4000:],
+                stderr=(getattr(res, "stderr", None) or "")[-4000:],
+                error=f"timeout after {spec.timeout_s}s",
+            )
+        code = int(getattr(res, "exit_code", 1))
+        return CheckResult(
+            name=spec.name,
+            ok=code == 0,
+            exit_code=code,
+            stdout=(getattr(res, "stdout", None) or "")[-4000:],
+            stderr=(getattr(res, "stderr", None) or "")[-4000:],
+        )
     try:
         proc = subprocess.run(
             list(spec.argv),
@@ -235,12 +361,21 @@ def _summarize(execution: Any, checks: Sequence[CheckResult]) -> str:
 
 
 class HarnessExecutor:
-    """``Executor.execute`` → selected open-source harness ``run_turn``."""
+    """``Executor.execute`` → selected open-source harness ``run_turn``.
 
-    def __init__(self, engine_id: str | None = None):
+    When ``ctx.work`` is present, the turn runs *inside* the work container via
+    ``WorkContainer.exec`` (`python -m rsiplat.runner.main ...`) and the JSON
+    stdout is parsed into ``HarnessTurnResult``. Otherwise the in-process
+    adapter path is used (keeps host-local tests green). Never requests HEVAL
+    and never copies host secrets into the exec env.
+    """
+
+    def __init__(self, engine_id: str | None = None, *, timeout_s: int | None = None):
         self.engine_id = (engine_id or os.environ.get("RSI_HARNESS") or "stub").strip().lower()
+        self.timeout_s = timeout_s
         self._harness: AgentHarness | None = None
         self._workdir: Path | None = None
+        self._mode: str | None = None  # "work" | "inprocess"
 
     def _ensure_started(self, ctx: AgentContext) -> AgentHarness:
         if self._harness is None:
@@ -254,10 +389,62 @@ class HarnessExecutor:
             self._harness = cls()
             self._workdir = _workspace_of(ctx)
             self._harness.start(workdir=self._workdir, config={})
+            self._mode = "inprocess"
         return self._harness
 
+    def _run_turn_in_work(self, work: Any, prompt: str) -> HarnessTurnResult:
+        if self.engine_id not in ENGINE_CLASSES:
+            known = ", ".join(sorted(ENGINE_CLASSES))
+            return HarnessTurnResult(
+                messages=(),
+                status="error",
+                error=f"unknown harness {self.engine_id!r}; known open-source adapters: {known}",
+            )
+        timeout = self.timeout_s or _exec_timeout_s(
+            int(getattr(getattr(work, "spec", None), "timeout_s", 300) or 300)
+        )
+        workdir = os.environ.get("RSI_CONTAINER_WORKDIR") or "/workspace"
+        argv = [
+            "python",
+            "-m",
+            "rsiplat.runner.main",
+            "--harness",
+            self.engine_id,
+            "--workdir",
+            workdir,
+            "--prompt",
+            prompt,
+        ]
+        session_id = os.environ.get("RSI_SESSION_ID")
+        if session_id:
+            argv.extend(["--session-id", session_id])
+        # Do not pass host os.environ (secrets stay at the gateway policy boundary).
+        try:
+            res = work.exec(argv, timeout_s=timeout, env=None)
+        except Exception as e:
+            return HarnessTurnResult(messages=(), status="error", error=f"work.exec failed: {e}")
+        self._mode = "work"
+        return _parse_runner_stdout(
+            getattr(res, "stdout", "") or "",
+            stderr=getattr(res, "stderr", "") or "",
+            exit_code=getattr(res, "exit_code", None),
+            timed_out=bool(getattr(res, "timed_out", False)),
+            timeout_s=timeout,
+        )
+
     def run_turn(self, ctx: AgentContext, prompt: str) -> HarnessTurnResult:
-        """One harness turn after a single start. Safe for optional planners."""
+        """One harness turn. Container path if ``ctx.work``; else in-process start."""
+        if getattr(ctx, "work", None) is not None:
+            try:
+                work = _ensure_work(ctx)
+            except Exception as e:
+                return HarnessTurnResult(
+                    messages=(),
+                    status="error",
+                    error=f"work container start failed: {e}",
+                )
+            if work is not None:
+                return self._run_turn_in_work(work, prompt)
         harness = self._ensure_started(ctx)
         return harness.run_turn(prompt, session_id=os.environ.get("RSI_SESSION_ID"))
 
@@ -269,6 +456,7 @@ class HarnessExecutor:
             self._harness.stop()
             self._harness = None
             self._workdir = None
+        self._mode = None
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +495,27 @@ class WorkspaceObserver:
             specs = discover_checks(workspace)
         else:
             specs = ()
-        results = tuple(run_check(spec, workspace) for spec in specs)
+        work = None
+        check_source = "workspace"
+        if getattr(ctx, "work", None) is not None:
+            try:
+                work = _ensure_work(ctx)
+                if work is not None:
+                    check_source = "work-container"
+            except Exception as e:
+                # Surface start failure as a synthetic failed check rather than HEVAL.
+                fail = CheckResult(name="work-container", ok=False, error=str(e))
+                summary = _summarize(execution, (fail,))
+                ctx.log("observe", summary=summary, n_checks=1, ok=False, heval=False)
+                return Observation(
+                    execution=execution,
+                    checks=(fail,),
+                    summary=summary,
+                    ok=False,
+                    workspace=str(workspace),
+                    meta={"heval_requested": False, "check_source": "work-container-error"},
+                )
+        results = tuple(run_check(spec, workspace, work=work) for spec in specs)
         ok = _execution_ok(execution) and all(c.ok for c in results)
         summary = _summarize(execution, results)
         ctx.log(
@@ -323,7 +531,7 @@ class WorkspaceObserver:
             summary=summary,
             ok=ok,
             workspace=str(workspace),
-            meta={"heval_requested": False, "check_source": "workspace"},
+            meta={"heval_requested": False, "check_source": check_source},
         )
 
 
