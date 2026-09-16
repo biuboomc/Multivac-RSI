@@ -29,3 +29,61 @@ def test_cli_health(capsys):
     assert main(["--health", "--harness", "stub"]) == 0
     out = capsys.readouterr().out
     assert '"open_source": true' in out.replace("True", "true") or '"open_source": true' in out.lower() or "stub" in out
+
+
+def test_engine_surface_without_binary(tmp_path: Path):
+    for name in ("dsh", "codex", "opencode", "pi"):
+        h = load_harness(name)
+        h.start(workdir=tmp_path, config={})
+        r = h.run_turn("hello", session_id="s1")
+        # Without binary (and without dsh sdk), surface-ready path returns ok.
+        assert r.status == "ok"
+        assert "surface_ready" in r.messages[-1].content or "hello" in r.messages[-1].content
+        h.stop()
+
+
+def test_codex_argv_shape(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import CodexHarness
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "done"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/usr/bin/codex")
+    monkeypatch.setattr(CodexHarness, "invoke", fake_invoke)
+    h = CodexHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("fix task")
+    assert r.status == "ok"
+    assert calls and calls[0][0] == "/usr/bin/codex"
+    assert "exec" in calls[0]
+    assert "-a" in calls[0] and "never" in calls[0]
+    assert "fix task" in calls[0]
+
+
+def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import OpenCodeHarness, PiHarness
+
+    for cls, needle in ((OpenCodeHarness, "run"), (PiHarness, "-p")):
+        calls = []
+
+        def fake_invoke(self, argv, *, timeout_s=None, _c=calls):
+            _c.append(list(argv))
+            class P:
+                returncode = 0
+                stdout = "ok"
+                stderr = ""
+            return P()
+
+        monkeypatch.setattr(cls, "resolve_binary", lambda self, b=f"/bin/{cls.engine_id}": b)
+        monkeypatch.setattr(cls, "invoke", fake_invoke)
+        h = cls()
+        h.start(workdir=tmp_path, config={})
+        r = h.run_turn("do it")
+        assert r.status == "ok"
+        assert any(needle in a for a in calls[0])

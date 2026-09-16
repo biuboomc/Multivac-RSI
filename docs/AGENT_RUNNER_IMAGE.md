@@ -12,9 +12,13 @@
 在有 Docker 的机器上（例如 `control-host`），于仓库根目录：
 
 ```bash
-docker build -f docker/agent-runner/Dockerfile -t rsiplat-agent-runner:dev .
+# lean / :dev（仅 rsiplat + stub）
+docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
+# full（+ Node CLIs: codex/opencode/pi + deepseek-harness-sdk）
+docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
 ```
 
+`:full` 构建需要外网（NodeSource / npm / PyPI）。`rsiplat` 本身仍走预构建 wheel 离线安装。
 
 ## 在 control-host 上构建（当前路径）
 
@@ -24,8 +28,10 @@ docker build -f docker/agent-runner/Dockerfile -t rsiplat-agent-runner:dev .
 2. 经 Mac 跳板拷到 `control-host` 后执行：
 
 ```bash
-docker build -f docker/agent-runner/Dockerfile -t rsiplat-agent-runner:dev .
-sudo docker run --rm rsiplat-agent-runner:dev --health
+sudo docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
+sudo docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
+sudo docker run --rm rsiplat-agent-runner:full --health
+sudo docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --list
 ```
 
 镜像留在 **control-host** 的 Docker 里。
@@ -34,13 +40,14 @@ sudo docker run --rm rsiplat-agent-runner:dev --health
 
 ```bash
 docker run --rm rsiplat-agent-runner:dev --health
-docker run --rm rsiplat-agent-runner:dev --prompt "hello"
+docker run --rm rsiplat-agent-runner:full --health
+docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:full --prompt "hello"
 ```
 
-默认 `RSI_HARNESS=stub`（开源占位适配器，只用于验证镜像与契约）。
+默认 `RSI_HARNESS=stub`。`:full` 里可切 `dsh`/`codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
 
 ```bash
-docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:dev --prompt "ping"
+docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 ```
 
 ## 配置
@@ -50,8 +57,9 @@ docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:dev --prompt "ping"
 | `RSI_HARNESS` | 开源 harness 适配器 id：`stub`/`dsh`/`codex`/`opencode`/`pi` | `stub` |
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
 | `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
+| `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
 
-适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。引擎二进制可后装进 `/opt/harness/<id>`；行为面在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，不靠镜像重建迭代。
+适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
 
 ## 隔离约定
 

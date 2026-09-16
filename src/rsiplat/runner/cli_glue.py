@@ -110,6 +110,54 @@ class CliHarnessGlue:
             )
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
+    def turn_timeout_s(self) -> int:
+        try:
+            return max(1, int(os.environ.get("RSI_TURN_TIMEOUT_S", "600")))
+        except ValueError:
+            return 600
+
+    def invoke(self, argv: Sequence[str], *, timeout_s: int | None = None) -> subprocess.CompletedProcess[str]:
+        assert self._workdir is not None
+        return subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            timeout=self.turn_timeout_s() if timeout_s is None else timeout_s,
+            cwd=str(self._workdir),
+            env=self._engine_env(),
+        )
+
+    def _result_from_process(
+        self,
+        prompt: str,
+        proc: subprocess.CompletedProcess[str],
+        *,
+        binary: str,
+        surface_files: Sequence[str],
+        reply: str | None = None,
+    ) -> HarnessTurnResult:
+        text = reply if reply is not None else (proc.stdout or "").strip()
+        if not text:
+            text = (proc.stderr or "").strip() or f"[{self.engine_id}] empty output"
+        status = "ok" if proc.returncode == 0 else "error"
+        err = None if proc.returncode == 0 else (proc.stderr or f"exit {proc.returncode}")
+        return HarnessTurnResult(
+            messages=(
+                HarnessMessage(role="user", content=prompt),
+                HarnessMessage(
+                    role="assistant",
+                    content=text,
+                    meta={
+                        "surface_files": list(surface_files),
+                        "binary": binary,
+                        "exit_code": proc.returncode,
+                    },
+                ),
+            ),
+            status=status,
+            error=err,
+        )
+
     def _run_engine(
         self,
         binary: str,
@@ -118,33 +166,15 @@ class CliHarnessGlue:
         session_id: str | None,
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
-        """Default: non-interactive smoke. Subclasses override for real invoke."""
-        # Keep default safe: do not launch long-lived TUIs in runner smoke.
+        """Subclasses override with a real non-interactive CLI. Default: --version only."""
         try:
-            proc = subprocess.run(
-                [binary, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                cwd=str(self._workdir),
-                env=self._engine_env(),
-            )
-            ver = (proc.stdout or proc.stderr or "").strip().splitlines()[:2]
-            reply = (
-                f"[{self.engine_id}] binary={binary} version={ver!r} "
-                f"surface_files={len(surface_files)} session={session_id or '-'} "
-                f"(full agent turn not wired; surface iterable)"
-            )
-            status = "ok" if proc.returncode == 0 else "error"
-            err = None if proc.returncode == 0 else (proc.stderr or f"exit {proc.returncode}")
-            return HarnessTurnResult(
-                messages=(
-                    HarnessMessage(role="user", content=prompt),
-                    HarnessMessage(role="assistant", content=reply,
-                                   meta={"surface_files": list(surface_files), "binary": binary}),
+            proc = self.invoke([binary, "--version"], timeout_s=30)
+            return self._result_from_process(
+                prompt, proc, binary=binary, surface_files=surface_files,
+                reply=(
+                    f"[{self.engine_id}] no turn argv configured; version="
+                    f"{(proc.stdout or proc.stderr or '').strip().splitlines()[:1]!r}"
                 ),
-                status=status,
-                error=err,
             )
         except Exception as e:  # noqa: BLE001 — glue must not crash the runner
             return HarnessTurnResult(messages=(), status="error", error=str(e))
