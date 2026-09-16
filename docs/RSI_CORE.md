@@ -78,6 +78,22 @@ The next cycle’s execute prompt is `_next_plan = last.improvement`. Executor
 errors (`HarnessTurnResult.status != "ok"`) stop the improver safely when
 `stop_on_executor_error=True` (default).
 
+### Cycle persistence (agent workplace)
+
+After each completed `KernelCycleImprover.step`, a light record is appended to
+`<workspace>/.rsi/cycles.jsonl` and mirrored to `.rsi/last_cycle.json`. This is
+**agent-visible workplace state**, not the host ledger:
+
+* Fields: cycle index, ok, summary, execution status/error, check name/ok/exit,
+  plan prompt/rationale — no host secrets, no HEVAL payloads.
+* Library API: `read_cycles(workspace) -> list[CycleRecord]` (also
+  `persist_cycle`, `format_history_for_prompt` in `rsiplat.runner.cycle_history`).
+* `TemplatePlanImprover` reads recent lines to mention prior pass/fail in the
+  next deterministic prompt (`use_history=True` by default).
+
+Disable with `KernelCycleImprover(..., persist_cycles=False)` or
+`TemplatePlanImprover(use_history=False)`.
+
 ## What still runs only inside the h-dev `:full` container
 
 Local pytest + `stub` cover cycle semantics on the host/box, including the

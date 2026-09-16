@@ -8,6 +8,15 @@ from rsiplat.runner.harness import (
     HarnessTurnResult,
     require_open_source,
 )
+from rsiplat.runner.cycle_history import (
+    CYCLES_REL,
+    LAST_CYCLE_REL,
+    CycleRecord,
+    append_cycle,
+    format_history_for_prompt,
+    persist_cycle,
+    read_cycles,
+)
 from rsiplat.runner.loop_exec import (
     CheckResult,
     CheckSpec,
@@ -75,4 +84,11 @@ __all__ = [
     "ExecutorPlanImprover",
     "discover_checks",
     "run_check",
+    "CYCLES_REL",
+    "LAST_CYCLE_REL",
+    "CycleRecord",
+    "append_cycle",
+    "format_history_for_prompt",
+    "persist_cycle",
+    "read_cycles",
 ]

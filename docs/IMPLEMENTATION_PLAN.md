@@ -87,11 +87,21 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 - 默认 `TemplatePlanImprover`：确定性下一轮 `ImprovementPlan`（可换 `PlannerStrategy` / `ExecutorPlanImprover`）。
 - `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
 
-**Iteration 2（work-container execute，已接线）：**
+**Iteration 2（work-container execute，已接线；h-dev `:full` smoke PASSED）：**
 - `ctx.work` 就绪时，`HarnessExecutor` 经 `WorkContainer.exec` 调用
   `python -m rsiplat.runner.main`，解析 JSON 为 `HarnessTurnResult`；无容器则回退 in-process。
 - 可选：`WorkspaceObserver` 在容器内跑 checks；超时 / exec 失败映射为 `status=error` 并由 loop 安全停止。
-- 不请求 HEVAL、不向 exec 转发 host secrets。LocalProcessBackend 单测覆盖；真实 `:full` 镜像隔离仍待 h-dev smoke。
+- 不请求 HEVAL、不向 exec 转发 host secrets。LocalProcessBackend 单测覆盖；h-dev `:full` 镜像 smoke 已通过（image `7cdc9d222a98`）。
+
+**Iteration 3（cycle persistence，已接线）：**
+- 每轮成功完成的 `KernelCycleImprover.step` 将轻量 Observation + ImprovementPlan
+  （及 execution summary）追加写入工作区 `.rsi/cycles.jsonl`，并刷新
+  `.rsi/last_cycle.json`；这是 agent 可见的 workplace 状态，不是 host `ledger.jsonl`。
+- `TemplatePlanImprover` 读取近期 cycle 摘要，确定性 enrichment 下一轮 prompt
+  （提及 prior pass/fail；无需 LLM）。
+- 库 API：`read_cycles(workspace) -> list[CycleRecord]`、`persist_cycle`、
+  `format_history_for_prompt`（`rsiplat.runner.cycle_history`）。
+- 不写入 host secrets、不请求 HEVAL；`PassThroughObserver` / `NextPlanImprover` 仍可用。
 
 ### Phase 2：Agent-Owned Workplace
 
@@ -134,8 +144,10 @@ Execute
 `WorkspaceObserver` + `TemplatePlanImprover`，块之间用 `Observation` /
 `ImprovementPlan` 衔接；实现仍可替换。内核不规定具体测试框架或模型厂商。
 
-剩余：在隔离 work-container / h-dev `:full` 中跑非 stub 执行器，并把检查
-可选地搬进容器内而非仅宿主机 subprocess。
+**部分完成（iteration 2–3）：** work-container execute / checks 已接线；h-dev
+`:full` smoke 已通过；cycle 历史持久化到 `.rsi/cycles.jsonl` 供多轮 inspect。
+
+剩余：在隔离 work-container / h-dev `:full` 中跑非 stub 执行器的端到端改进闭环。
 
 ### Phase 5：递归 RSI
 
