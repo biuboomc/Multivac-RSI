@@ -8,7 +8,8 @@ import os
 import sys
 from pathlib import Path
 
-from rsiplat.runner import load_harness
+from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
+from rsiplat.runner.engines import KNOWN_ENGINES
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,7 +21,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--prompt", default=None, help="optional one-shot prompt for smoke tests")
     p.add_argument("--session-id", default="smoke")
     p.add_argument("--health", action="store_true", help="print harness capabilities as JSON and exit")
+    p.add_argument("--list", action="store_true", help="list known open-source harness ids")
+    p.add_argument("--init-surfaces", action="store_true",
+                   help="create harness/{stub,dsh,codex,opencode,pi}/ trees and exit")
     args = p.parse_args(argv)
+
+    if args.list:
+        print(json.dumps({"harnesses": list_harnesses()}, ensure_ascii=False))
+        return 0
+
+    workdir = Path(args.workdir)
+    if args.init_surfaces:
+        surfaces = ensure_all_surfaces(workdir, KNOWN_ENGINES)
+        print(json.dumps({
+            "ok": True,
+            "workdir": str(workdir),
+            "engines": {k: s.list_files() for k, s in surfaces.items()},
+        }, ensure_ascii=False))
+        return 0
 
     harness = load_harness(args.harness)
     caps = harness.capabilities()
@@ -37,10 +55,10 @@ def main(argv: list[str] | None = None) -> int:
             "tools": caps.tools,
             "subagents": caps.subagents,
             "notes": list(caps.notes),
+            "known": list_harnesses(),
         }, ensure_ascii=False))
         return 0
 
-    workdir = Path(args.workdir)
     harness.start(workdir=workdir, config={"harness": args.harness})
     try:
         prompt = args.prompt or os.environ.get("RSI_PROMPT") or "health-check"

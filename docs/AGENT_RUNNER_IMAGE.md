@@ -47,11 +47,11 @@ docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:dev --prompt "ping"
 
 | 变量 | 含义 | 默认 |
 |---|---|---|
-| `RSI_HARNESS` | 开源 harness 适配器 id | `stub` |
+| `RSI_HARNESS` | 开源 harness 适配器 id：`stub`/`dsh`/`codex`/`opencode`/`pi` | `stub` |
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
 | `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
 
-后续增加 `dsh` / `codex` 等适配器时，只扩展 `HARNESS_REGISTRY`，镜像可用同一 Dockerfile 构建变体或多阶段安装对应开源运行时。
+适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。引擎二进制可后装进 `/opt/harness/<id>`；行为面在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，不靠镜像重建迭代。
 
 ## 隔离约定
 

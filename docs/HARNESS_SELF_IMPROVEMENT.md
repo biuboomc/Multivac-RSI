@@ -99,7 +99,7 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 自指迭代时：
 
 - **引擎二进制**：由镜像预装，人偶尔升级；**不**作为每轮可迭代手段。
-- **行为与配置**：快变，走通道 A；两套引擎可共享改进后的 skills/规范，或分树 `harness/dsh`、`harness/codex`。
+- **行为与配置**：快变，走通道 A；多套引擎可共享改进后的 skills/规范，或分树 `harness/dsh`、`harness/codex`。
 - 切换引擎仍用 `RSI_HARNESS`；自改对象是树，不是「把 stub 写死进内核」。
 
 ## 6. 递归层级（可选）
