@@ -39,9 +39,9 @@ sudo docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --list
 ## 运行（冒烟）
 
 ```bash
-docker run --rm --network=host rsiplat-agent-runner:dev --health
-docker run --rm --network=host rsiplat-agent-runner:full --health
-docker run --rm --network=host -e RSI_HARNESS=stub rsiplat-agent-runner:full --prompt "hello"
+docker run --rm rsiplat-agent-runner:dev --health
+docker run --rm rsiplat-agent-runner:full --health
+docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:full --prompt "hello"
 ```
 
 默认 `RSI_HARNESS=stub`。`:full` 里可切 `dsh`/`codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
@@ -79,22 +79,22 @@ Mac 上可从 npm / PyPI 下载后经 SSH 同步到 h-dev 再 `docker build --ta
 
 | 变量 | 默认 |
 |---|---|
-| `HTTP_PROXY` / `HTTPS_PROXY` / `http_proxy` / `https_proxy` | `http://127.0.0.1:17890` |
-| `ALL_PROXY` / `all_proxy` | `socks5h://127.0.0.1:17891` |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `http_proxy` / `https_proxy` | `http://100.96.226.140:17890` |
+| `ALL_PROXY` / `all_proxy` | `socks5h://100.96.226.140:17891` |
 | `NO_PROXY` / `no_proxy` | 本机 + `10.0.0.0/8` + `.pjlab.org.cn` 等 |
 
-对应宿主机 mihomo mixed / SOCKS 端口。因为 mihomo `bind-address: 127.0.0.1`，容器要看到这个地址必须用 **host 网络**：
+对应 h-dev-new 宿主机 IP `100.96.226.140` 上的 mihomo mixed / SOCKS（`allow-lan` + `bind-address: 0.0.0.0`）。容器默认桥接网络也可直连该地址，**不必**再手动传 `-e HTTP_PROXY`：
 
 ```bash
-# mihomo 需在宿主机运行中；容器里代理已写死，无需再传 -e HTTP_PROXY
-sudo docker run --rm --network=host \
+# mihomo 需在宿主机运行中；镜像已内置代理地址
+sudo docker run --rm \
   -e RSI_HARNESS=opencode \
   rsiplat-agent-runner:full --prompt "ping"
 ```
 
-关闭代理：`-e RSI_DISABLE_PROXY=1`。换地址：直接 `-e HTTP_PROXY=...` 覆盖镜像默认。
+关闭代理：`-e RSI_DISABLE_PROXY=1`。换地址：`-e HTTP_PROXY=...` 覆盖。IP 若变更，重建镜像或运行时覆盖环境变量。
 
-`docker build` 若要拉外网，仍建议 `--network=host`（构建过程不依赖镜像内 ENV）。不要轻易把 mihomo 改成 `allow-lan`。
+`docker build` 拉外网时可 `-e`/`--build-arg` 使用同一代理，或 `--network=host`。
 
 ## 隔离约定
 
