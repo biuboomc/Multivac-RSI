@@ -26,7 +26,7 @@ class WorkContainerSpec:
     # WORKER has no implicit host/archive mounts in the strict policy table;
     # it is the safest default for an agent-owned work environment.
     role: Role = Role.WORKER
-    image: str = "python:3.12-slim"
+    image: str = "rsiplat-agent-runner:dev"
     timeout_s: int = 3600
     cpu: float = 1.0
     mem_gb: int = 4

@@ -27,6 +27,7 @@ from rsiplat.image import DockerRuntime, ImageBuildRequest, ImageRef
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.targets import TargetCatalog, TargetDescriptor, TargetMode, TargetScope
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
+from rsiplat.runner import load_harness, StubHarness
 
 __all__ = [
     "AgentContext",
@@ -56,6 +57,8 @@ __all__ = [
     "TargetScope",
     "WorkContainer",
     "WorkContainerSpec",
+    "load_harness",
+    "StubHarness",
 ]
 
 __version__ = "0.1.0"
