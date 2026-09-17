@@ -35,11 +35,14 @@
 ```text
 ComputeBackend / PolicyGateway / Lease 状态机
 LocalProcessBackend 及后续 Docker、Slurm、rjob、k8s 适配器
-VerifyService / Candidate / ArtifactStore / Archive
-FeedbackChannel / Budget / Ledger
+VerifyService / Candidate
+FeedbackChannel / Budget
+ArtifactStore / Archive / Ledger   ← host-owned optional（非 RSI 内核强制项）
 ```
 
 这些模块是兼容层和运行基础，不作为新的 RSI 语义强制项。
+`Artifact` / `Archive` / `Ledger` 仍由 Host 装配并暴露给 agent 客户端，但标为
+**host-owned optional**：agent 可自建工作区记录；旧路径暂不删除（见 Phase 7）。
 
 ## 已完成的基础搭建
 
@@ -254,6 +257,23 @@ Level n：改进 Level n-1 的 RSI 过程
 - 为至少一个本地 CPU、一个 GPU 假后端和一个远程 API stub 提供适配器示例；
 - 逐步把现有 host-owned Artifact/Archive/Ledger 服务降级为可选能力；
 - 完成 agent process 在工作容器中的端到端运行后，再考虑删除旧路径。
+
+**Iteration 9（conformance + adapter examples，已接线）：**
+- `rsiplat.conformance.assert_platform_conformance(host_factory)`：checklist 覆盖
+  WorkContainer、WorkplaceInitializer、TargetCatalog/TargetDescriptor、
+  ThreeBlockKernel / KernelCycleImprover，以及经典 `Improver.step`（无
+  KernelCycleImprover）。Pytest 入口：`tests/test_conformance_platform.py`。
+- 适配器示例文档：`docs/ADAPTER_EXAMPLES.md`（LocalProcessBackend CPU、
+  `tests/fakes.FakeGpuBackend`、`TrainingApiBackend` / rjob 等远程 stub）。
+- 文档将 Artifact / Archive / Ledger 标为 **host-owned optional**；**不**删除
+  旧路径（等 agent-in-container e2e 更扎实后再考虑）。
+- 后端级验收仍见 `tests/conformance/test_backend_conformance.py`。
+
+**Phase 7 剩余（推迟）：**
+- 删除 / 拆出旧 host Artifact·Archive·Ledger 强制路径（待 docker e2e /
+  agent-in-container 闭环更稳）；
+- 非 stub harness 在隔离 work-container / control-host `:full` 的完整端到端改进闭环；
+- 生产级 rjob / Slurm / k8s 适配器填空（stubs 已诚实拒绝 lifecycle）。
 
 ## v1 的明确边界
 
