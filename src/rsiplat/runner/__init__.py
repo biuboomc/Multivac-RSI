@@ -34,12 +34,19 @@ from rsiplat.runner.loop_exec import (
     WorkspaceObserver,
     build_executor,
     discover_checks,
+    harness_session_env,
     resolve_execute_mode,
     run_check,
 )
 from rsiplat.runner.persist import restore_surface, snapshot_all_surfaces, snapshot_surface
 from rsiplat.runner.stub import StubHarness
 from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
+from rsiplat.runner.skills import (
+    PLATFORM_COMPUTE_SKILL,
+    load_platform_compute_skill,
+    seed_platform_skills,
+    skill_loaded,
+)
 
 HARNESS_REGISTRY = dict(ENGINE_CLASSES)
 
@@ -70,6 +77,10 @@ __all__ = [
     "load_harness",
     "list_harnesses",
     "ensure_all_surfaces",
+    "PLATFORM_COMPUTE_SKILL",
+    "load_platform_compute_skill",
+    "seed_platform_skills",
+    "skill_loaded",
     "snapshot_surface",
     "restore_surface",
     "snapshot_all_surfaces",
@@ -79,6 +90,7 @@ __all__ = [
     "HarnessExecutor",
     "KernelCycleImprover",
     "build_executor",
+    "harness_session_env",
     "resolve_execute_mode",
     "CheckSpec",
     "CheckResult",

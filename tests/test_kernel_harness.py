@@ -232,7 +232,24 @@ def test_inprocess_path_when_no_work_container(tmp_path: Path):
     host.close()
 
 
-def test_execute_uses_work_exec_when_container_present(tmp_path: Path):
+def test_default_stays_inprocess_even_with_work_container(tmp_path: Path, monkeypatch):
+    """Option A: same-workspace harness session; work.exec is opt-in."""
+    monkeypatch.delenv("RSI_HARNESS_IN_WORK", raising=False)
+    host = _host(tmp_path)
+    _init_work(host)
+    ctx = host.agent_context()
+    assert ctx.work is not None and ctx.work.ready
+    ex = HarnessExecutor("stub")
+    result = ex.execute(ctx, "same-workspace")
+    assert result.status == "ok"
+    assert "same-workspace" in result.messages[-1].content
+    assert ex._mode == "inprocess"
+    ex.stop()
+    host.close()
+
+
+def test_execute_uses_work_exec_when_container_present(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("RSI_HARNESS_IN_WORK", "1")
     host = _host(tmp_path)
     _init_work(host)
     ctx = host.agent_context()
@@ -243,7 +260,9 @@ def test_execute_uses_work_exec_when_container_present(tmp_path: Path):
 
     def spy(argv, *, timeout_s=None, env=None):
         calls.append(list(argv))
-        assert env is None  # never bake host env / secrets into exec
+        # Gate path may be injected; host secrets must not appear.
+        if env:
+            assert "OPENAI_API_KEY" not in env
         return real_exec(argv, timeout_s=timeout_s, env=env)
 
     ctx.work.exec = spy  # type: ignore[method-assign]
@@ -262,7 +281,8 @@ def test_execute_uses_work_exec_when_container_present(tmp_path: Path):
     host.close()
 
 
-def test_work_exec_failure_stops_loop(tmp_path: Path):
+def test_work_exec_failure_stops_loop(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("RSI_HARNESS_IN_WORK", "1")
     host = _host(tmp_path)
     _init_work(host)
     ctx = host.agent_context()
@@ -289,7 +309,8 @@ def test_work_exec_failure_stops_loop(tmp_path: Path):
     host.close()
 
 
-def test_work_exec_exception_maps_to_executor_error(tmp_path: Path):
+def test_work_exec_exception_maps_to_executor_error(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("RSI_HARNESS_IN_WORK", "1")
     host = _host(tmp_path)
     _init_work(host)
     ctx = host.agent_context()

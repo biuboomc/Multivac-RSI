@@ -50,26 +50,28 @@ rsiplat lease release "$ID"
 legacy one-shot helper; prefer **connect -- cmd** for the SSH-like path.
 
 
-## Kernel execute path (connect-cli only)
+## Kernel execute path (Option A: harness session)
 
-`KernelCycleImprover` / `build_executor` **always** use `ConnectCliExecutor`
-(lease request → wait → connect one-shot → release). Unset `RSI_EXECUTE_MODE`
-and `connect-cli` mean the same thing. Values like `legacy-prompt` **raise** —
-there is no silent Host `runner --prompt` fallback.
+`KernelCycleImprover` / `build_executor` **default** to `HarnessExecutor`
+(persistent session on `.rsi/` + `harness/<id>/`). When the harness starts,
+`RSI_AGENT_GATE` is injected so the **in-session agent** runs
+`rsiplat lease|wait|connect|release` itself. Platform skill `rsiplat-compute`
+is seeded for stub / opencode.
 
-`HarnessExecutor` (`work.exec(python -m rsiplat.runner.main --prompt …)` /
-in-process stub) remains constructible for unit tests and the agent-runner
-image, but is **not** wired into the default improver.
+Unset `RSI_EXECUTE_MODE` → harness. `RSI_EXECUTE_MODE=connect-cli` selects
+Host `ConnectCliExecutor` (**scaffold / smoke only**). `legacy-prompt` **raises**
+— no silent Host prompt-feed resurrection.
 
-Optional: `RSI_CONNECT_ROLE` (default `env`), `RSI_CONNECT_IMAGE` (default `local:connect-cli`).
+Optional scaffold knobs: `RSI_CONNECT_ROLE` (default `env`),
+`RSI_CONNECT_IMAGE` (default `local:connect-cli`).
+Harness smoke with `RSI_STUB_COMPUTE_SMOKE=1` makes stub initiate the CLI flow.
 
 ## Rejected / non-primary paths
 
 * **Rejected:** giving the agent SSH private keys or asking it to run raw `ssh`.
 * **Rejected:** Host process `bash -i` with only `cwd=unit` (escapes isolation /
   bypasses denylist). Interactive connect must use Session / `open_channel`.
-* **Not primary:** `HarnessExecutor` + `python -m rsiplat.runner.main --prompt …`
-  (explicit tests / agent-runner image only).
+* **Scaffold only:** Host `ConnectCliExecutor` (not product main path).
 * **Legacy helper:** `rsiplat lease exec <id> -- <argv…>` (still gate-mediated,
   still no keys). Prefer **connect**.
 
@@ -89,9 +91,10 @@ Env:
 | Variable            | Meaning                                      |
 |---------------------|----------------------------------------------|
 | `RSI_AGENT_GATE`    | Absolute path to the Unix domain socket      |
-| `RSI_EXECUTE_MODE`  | connect-cli only (unset = connect-cli; legacy raises) |
-| `RSI_CONNECT_ROLE`  | Role for ConnectCliExecutor (default `env`)  |
-| `RSI_CONNECT_IMAGE` | Image for ConnectCliExecutor leases          |
+| `RSI_EXECUTE_MODE`  | unset/`harness` = product; `connect-cli` = scaffold; legacy raises |
+| `RSI_HARNESS`       | Engine id for HarnessExecutor (default `stub`) |
+| `RSI_CONNECT_ROLE`  | Role for scaffold ConnectCli / stub smoke (default `env`)  |
+| `RSI_CONNECT_IMAGE` | Image for scaffold ConnectCli / stub smoke leases          |
 
 No secrets appear in gate responses. Lease policy still comes only from the
 Task Spec role table (no silent scheduler downgrade). Machine `entry` fields
@@ -181,17 +184,23 @@ adapter/gate memory only.
 ## Smoke / tests
 
 ```bash
-pytest tests/test_agent_cli.py tests/test_connect_cli_executor.py
+pytest tests/test_agent_cli.py tests/test_connect_cli_executor.py \
+       tests/test_harness_gate_skills.py tests/test_harness_consciousness.py
 bash scripts/agent-cli-smoke.sh
-bash scripts/e2e-connect-harness-smoke.sh                 # local backend
-RSI_E2E_BACKEND=mock-rjob bash scripts/e2e-connect-harness-smoke.sh
+bash scripts/e2e-harness-gate-smoke.sh                    # Option A product path
+RSI_E2E_BACKEND=mock-rjob bash scripts/e2e-harness-gate-smoke.sh
+bash scripts/e2e-connect-harness-smoke.sh                 # ConnectCli scaffold
 ```
 
-The E2E harness boots Host+gate, bootstraps the workplace (`.rsi/` inventory /
-checks / initial_plan / cycles), runs the model-side CLI connect flow with an
-observable marker, then one `KernelCycleImprover` step via `ConnectCliExecutor`
-so next-plan / cycles remain readable. **Mock/local only** — no real rjob,
-sandboxctl, or PJLab keys.
+**Product E2E** (`e2e-harness-gate-smoke`): Host+gate + workplace; default
+`KernelCycleImprover` → `HarnessExecutor(stub)`; stub (with
+`RSI_STUB_COMPUTE_SMOKE=1` + seeded `rsiplat-compute` skill) itself runs
+lease→wait→connect→release and writes `.rsi/last_connect.json` with
+`execute_mode=harness` / `initiated_from=stub-harness`. **Mock/local only** —
+no real rjob, sandboxctl, or PJLab keys.
+
+**Scaffold E2E** (`e2e-connect-harness-smoke`): still exercises Host
+`ConnectCliExecutor` explicitly.
 
 See also `docs/RSI_CORE.md` (pointer) and `docs/MOCK_PJLAB.md` (mock backends
 behind the same CLI).

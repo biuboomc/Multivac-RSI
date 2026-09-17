@@ -1,4 +1,4 @@
-"""ConnectCliExecutor + RSI_EXECUTE_MODE (primary path; mock/local only)."""
+"""ConnectCliExecutor scaffold + RSI_EXECUTE_MODE (Option A: harness default)."""
 
 from __future__ import annotations
 
@@ -26,30 +26,34 @@ from conftest import make_task
 
 def test_resolve_execute_mode(monkeypatch):
     monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    assert resolve_execute_mode() == "connect-cli"
+    assert resolve_execute_mode() == "harness"
+    monkeypatch.setenv(EXECUTE_MODE_ENV, "harness")
+    assert resolve_execute_mode() == "harness"
+    assert resolve_execute_mode("session") == "harness"
     monkeypatch.setenv(EXECUTE_MODE_ENV, "connect-cli")
     assert resolve_execute_mode() == "connect-cli"
     assert resolve_execute_mode("connect") == "connect-cli"
     assert resolve_execute_mode("cli") == "connect-cli"
-    with pytest.raises(ValueError, match="removed|connect-cli only"):
+    with pytest.raises(ValueError, match="removed|harness session"):
         resolve_execute_mode("legacy-prompt")
     monkeypatch.setenv(EXECUTE_MODE_ENV, "legacy-prompt")
-    with pytest.raises(ValueError, match="removed|connect-cli only"):
+    with pytest.raises(ValueError, match="removed|harness session"):
         resolve_execute_mode()
 
 
-def test_build_executor_always_connect_cli(monkeypatch):
+def test_build_executor_default_harness(monkeypatch):
     monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    assert isinstance(build_executor("stub"), ConnectCliExecutor)
-    assert isinstance(build_executor(None), ConnectCliExecutor)
+    assert isinstance(build_executor("stub"), HarnessExecutor)
+    assert isinstance(build_executor(None), HarnessExecutor)
     monkeypatch.setenv(EXECUTE_MODE_ENV, "connect-cli")
     assert isinstance(build_executor("stub"), ConnectCliExecutor)
     monkeypatch.setenv(EXECUTE_MODE_ENV, "legacy-prompt")
-    with pytest.raises(ValueError, match="removed|connect-cli only"):
+    with pytest.raises(ValueError, match="removed|harness session"):
         build_executor("stub")
 
 
 def test_connect_cli_executor_one_cycle(tmp_path, monkeypatch):
+    """Scaffold ConnectCliExecutor still works when constructed explicitly."""
     task = make_task(strict=False, train_gpu=0)
     backend = LocalProcessBackend(tmp_path / "units")
     host = Host.create(task, backend, tmp_path / "run")
@@ -81,31 +85,28 @@ def test_connect_cli_executor_one_cycle(tmp_path, monkeypatch):
     host.close()
 
 
-def test_default_improver_is_connect_cli_without_env(tmp_path, monkeypatch):
-    """No RSI_EXECUTE_MODE → connect-cli; never HarnessExecutor / --prompt."""
+def test_default_improver_is_harness_without_env(tmp_path, monkeypatch):
+    """No RSI_EXECUTE_MODE → HarnessExecutor product path."""
     monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    monkeypatch.setenv("RSI_CONNECT_IMAGE", "local:default-mode")
+    monkeypatch.setenv("RSI_HARNESS", "stub")
     task = make_task(strict=False, train_gpu=0)
     host = Host.create(task, LocalProcessBackend(tmp_path / "u"), tmp_path / "r")
     sock = host.start_agent_gate()
     monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
     host.bootstrap_workplace()
     improver = KernelCycleImprover(checks=())
-    assert isinstance(improver.executor, ConnectCliExecutor)
-    assert not isinstance(improver.executor, HarnessExecutor)
-    assert not hasattr(improver.executor, "_run_turn_in_work")
+    assert isinstance(improver.executor, HarnessExecutor)
+    assert not isinstance(improver.executor, ConnectCliExecutor)
+    assert improver.executor.engine_id == "stub"
     rep = InnerLoop(host, improver, max_steps=1).run()
     assert rep.steps == 1
     assert improver.last.execution.status == "ok"
-    last = json.loads(
-        (host.agent_context().workspace / ".rsi" / "last_connect.json").read_text(encoding="utf-8")
-    )
-    assert last["execute_mode"] == "connect-cli"
     improver.stop()
     host.close()
 
 
 def test_kernel_uses_connect_via_env(tmp_path, monkeypatch):
+    """Scaffold path: RSI_EXECUTE_MODE=connect-cli selects ConnectCliExecutor."""
     monkeypatch.setenv(EXECUTE_MODE_ENV, "connect-cli")
     monkeypatch.setenv("RSI_CONNECT_IMAGE", "local:env-mode")
     task = make_task(strict=False, train_gpu=0)
@@ -122,13 +123,12 @@ def test_kernel_uses_connect_via_env(tmp_path, monkeypatch):
     host.close()
 
 
-def test_default_improver_cannot_reach_runner_prompt(monkeypatch):
-    """build_executor / default KernelCycleImprover never return HarnessExecutor."""
+def test_default_improver_is_harness_not_connect_cli(monkeypatch):
+    """build_executor / default KernelCycleImprover use HarnessExecutor."""
     monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
     ex = build_executor("stub")
-    assert isinstance(ex, ConnectCliExecutor)
+    assert isinstance(ex, HarnessExecutor)
     improver = KernelCycleImprover("stub", checks=())
-    assert isinstance(improver.executor, ConnectCliExecutor)
-    # HarnessExecutor._run_turn_in_work is the --prompt stuffer; must not be on default path
-    assert type(improver.executor).__name__ == "ConnectCliExecutor"
-    assert not isinstance(improver.executor, HarnessExecutor)
+    assert isinstance(improver.executor, HarnessExecutor)
+    assert type(improver.executor).__name__ == "HarnessExecutor"
+    assert not isinstance(improver.executor, ConnectCliExecutor)

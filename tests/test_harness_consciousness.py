@@ -3,7 +3,7 @@
 Answers PM verification questions about "consciousness" continuity:
 1) edits under harness/<id>/ visible on next turn (HarnessExecutor / glue path)
 2) what is retained vs lost when RSI_HARNESS switches engines
-3) connect-cli default does NOT load harness surfaces on the main execute path
+3) product default build_executor is HarnessExecutor (Option A weld-back)
 """
 
 from __future__ import annotations
@@ -127,18 +127,15 @@ def test_harness_executor_engine_id_fixed_at_construct(tmp_path: Path, monkeypat
     assert ex2.engine_id == "codex"
 
 
-def test_connect_cli_main_path_ignores_harness_surface(tmp_path: Path, monkeypatch):
-    """Q3: default build_executor is ConnectCliExecutor; RSI_HARNESS is ignored.
+def test_default_build_executor_is_harness_honors_rsi_harness(tmp_path: Path, monkeypatch):
+    """Q3 Option A: default build_executor is HarnessExecutor; RSI_HARNESS selects engine.
 
-    Harness self-improve (surface load / run_turn via adapters) is NOT on the
-    primary KernelCycleImprover execute path after 82d37df.
+    ConnectCliExecutor is scaffold only (RSI_EXECUTE_MODE=connect-cli).
     """
     monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
     monkeypatch.setenv("RSI_HARNESS", "opencode")
-    assert resolve_execute_mode() == "connect-cli"
+    assert resolve_execute_mode() == "harness"
     ex = build_executor("opencode")
-    assert isinstance(ex, ConnectCliExecutor)
-    assert not isinstance(ex, HarnessExecutor)
-    # ConnectCliExecutor has no surface / engine_id binding.
-    assert not hasattr(ex, "engine_id")
-    assert getattr(ex, "_harness", None) is None
+    assert isinstance(ex, HarnessExecutor)
+    assert not isinstance(ex, ConnectCliExecutor)
+    assert ex.engine_id == "opencode"
