@@ -31,7 +31,14 @@ from rsiplat.initialization import (
 )
 from rsiplat.image import DockerRuntime, ImageBuildRequest, ImageRef
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
-from rsiplat.targets import TargetCatalog, TargetDescriptor, TargetMode, TargetScope
+from rsiplat.targets import (
+    TargetCatalog,
+    TargetDescriptor,
+    TargetMode,
+    TargetScope,
+    pick_selected_target,
+    select_viable_targets,
+)
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
 from rsiplat.runner import load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES
 
@@ -64,6 +71,8 @@ __all__ = [
     "TargetDescriptor",
     "TargetMode",
     "TargetScope",
+    "pick_selected_target",
+    "select_viable_targets",
     "WorkContainer",
     "WorkContainerSpec",
     "load_harness",

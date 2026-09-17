@@ -37,6 +37,16 @@ Wire with `InnerLoop(..., initializer=WorkplaceInitializer())`.
 `KernelCycleImprover` seeds its first plan from `.rsi/initial_plan.json` when
 `seed_from_workplace=True` (default). `NoopInitializer` remains available.
 
+## Improvement targets (capabilities)
+
+Compatibility adapters register targets; the core does **not** hardcode kinds.
+Each `TargetDescriptor` advertises `observable`, `mutable`, `available`,
+`operations`, and `requires`. `select_viable_targets` / `pick_selected_target`
+filter by scope (OPEN or FIXED allow-list), resource availability, and
+capability flags. `WorkplaceInitializer` writes these fields into
+`.rsi/inventory.json`. Deterministic planners may stamp
+`ImprovementPlan.meta["selected_target"]` when a viable target exists.
+
 ## Three blocks (actual cycle semantics)
 
 Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
