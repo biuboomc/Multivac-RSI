@@ -29,6 +29,7 @@ from rsiplat.compatibility import CompatibilityView
 from rsiplat.compute.backend import BackendError, Capabilities
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway
+from rsiplat.compute.session import CommandDenied
 from rsiplat.compute.lease import (
     MachineEntry,
     ExecResult,
@@ -265,13 +266,13 @@ class AgentGateHandler:
         return _ok({"id": str(lid), "entry": entry.to_dict()})
 
     def _op_connect(self, req: Mapping[str, Any]) -> dict[str, Any]:
-        """One-shot connect (argv required). Interactive Host shell is disabled."""
+        """One-shot connect (argv required). Interactive uses duplex shell mode."""
         lid = self._lease_id(req)
         argv = req.get("argv")
         if not isinstance(argv, list) or not argv:
             raise ValueError(
-                "lease.connect requires non-empty argv "
-                "(interactive connect is disabled; use `rsiplat connect <id> -- <cmd>`)"
+                "lease.connect (one-shot) requires non-empty argv; "
+                "for interactive use mode=shell / rsiplat connect <id>"
             )
         timeout_s = int(req.get("timeout_s", 60))
         res = self._client.connect_exec(lid, [str(a) for a in argv], timeout_s)
@@ -437,7 +438,7 @@ class AgentGateServer:
             _send_json(conn, _err(ValueError("empty or invalid JSON request"), typ="ValueError"))
             return
         op = str(raw.get("op") or "")
-        # Interactive Host bash -i is disabled (no isolation / denylist bypass).
+        # Interactive: Session-mediated REPL (unit isolation + denylist). Never Host bash -i.
         if op == "lease.connect" and (
             raw.get("mode") == "shell"
             or raw.get("interactive") is True
@@ -446,22 +447,144 @@ class AgentGateServer:
             if isinstance(raw.get("argv"), list) and raw.get("argv"):
                 _send_json(conn, self._handler.handle(raw))
                 return
-            try:
-                lid = self._handler._lease_id(raw)  # noqa: SLF001
-                # Surfaces allow_session + disabled interactive via gateway.
-                self.gateway.connect_shell_info(lid, requester=Requester.AGENT)
-                resp = _err(
-                    ValueError("interactive connect unavailable"),
-                    typ="ValueError",
-                )
-            except Exception as e:  # noqa: BLE001
-                resp = _err(e)
-            # Newline-terminated ack so older interactive CLI clients still parse.
-            conn.sendall(
-                (json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-            )
+            self._handle_connect_shell(conn, raw)
             return
         _send_json(conn, self._handler.handle(raw))
+
+    def _handle_connect_shell(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
+        """Interactive connect via Session / open_channel (not Host bash -i).
+
+        Protocol: newline JSON ack, then line-oriented commands; each reply is one
+        JSON line ``{ok, exit_code, stdout, stderr, denied?}``. Commands run inside
+        the lease unit through ``Session.run`` (denylist + ledger). Adapter-held
+        keys never enter the agent workspace.
+        """
+        session = None
+        try:
+            lid = self._handler._lease_id(raw)  # noqa: SLF001
+            timeout_s = int(raw.get("timeout_s") or 3600)
+            session, entry = self.gateway.connect_interactive_session(
+                lid, default_timeout_s=timeout_s, requester=Requester.AGENT
+            )
+        except Exception as e:  # noqa: BLE001
+            conn.sendall(
+                (json.dumps(_err(e), ensure_ascii=False, separators=(",", ":")) + "\n").encode(
+                    "utf-8"
+                )
+            )
+            return
+        ack = _ok(
+            {
+                "id": str(entry.lease_id),
+                "mode": "interactive",
+                "isolation": "session",
+                "entry": entry.to_dict(),
+                "heval_requested": False,
+            }
+        )
+        conn.sendall(
+            (json.dumps(ack, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        )
+        buf = bytearray()
+        try:
+            conn.settimeout(None)
+            while True:
+                while b"\n" not in buf:
+                    try:
+                        chunk = conn.recv(65536)
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        return
+                    buf.extend(chunk)
+                    if len(buf) > 16 << 20:
+                        conn.sendall(
+                            (
+                                json.dumps(
+                                    {"ok": False, "error": "command line too large", "denied": False},
+                                    ensure_ascii=False,
+                                    separators=(",", ":"),
+                                )
+                                + "\n"
+                            ).encode("utf-8")
+                        )
+                        return
+                line_b, _, rest = buf.partition(b"\n")
+                buf = bytearray(rest)
+                try:
+                    line = line_b.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    conn.sendall(
+                        (
+                            json.dumps(
+                                {"ok": False, "error": "invalid utf-8 command", "denied": False},
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            )
+                            + "\n"
+                        ).encode("utf-8")
+                    )
+                    continue
+                if not line:
+                    continue
+                if line.lower() in ("exit", "logout", "quit"):
+                    conn.sendall(
+                        (
+                            json.dumps(
+                                {
+                                    "ok": True,
+                                    "exit_code": 0,
+                                    "stdout": "",
+                                    "stderr": "",
+                                    "eof": True,
+                                },
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            )
+                            + "\n"
+                        ).encode("utf-8")
+                    )
+                    return
+                try:
+                    assert session is not None
+                    res = session.run(line)
+                    out = {
+                        "ok": True,
+                        "exit_code": res.exit_code,
+                        "stdout": res.stdout or "",
+                        "stderr": res.stderr or "",
+                        "timed_out": bool(res.timed_out),
+                        "denied": False,
+                    }
+                except CommandDenied as e:
+                    out = {
+                        "ok": False,
+                        "exit_code": 126,
+                        "stdout": "",
+                        "stderr": str(e),
+                        "denied": True,
+                        "error": str(e),
+                    }
+                except Exception as e:  # noqa: BLE001
+                    out = {
+                        "ok": False,
+                        "exit_code": 1,
+                        "stdout": "",
+                        "stderr": f"{type(e).__name__}: {e}",
+                        "denied": False,
+                        "error": f"{type(e).__name__}: {e}",
+                    }
+                conn.sendall(
+                    (json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
+                        "utf-8"
+                    )
+                )
+        finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
 
 
 

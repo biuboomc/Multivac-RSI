@@ -467,7 +467,7 @@ class PolicyGateway:
         Uses the Session wrapper (command denylist + ledger) when the backend
         advertises ``sessions``; otherwise falls back to ``exec``. Unlike
         ``open_session``, this one-shot path does not require ``allow_session`` —
-        the Host mediates the channel. Interactive Host ``bash -i`` is disabled.
+        the Host mediates the channel. Interactive attach uses ``connect_interactive_session`` (Session/denylist), never Host ``bash -i``.
         """
         if not argv:
             raise ValueError("connect_exec requires non-empty argv")
@@ -494,27 +494,25 @@ class PolicyGateway:
             return session.run(argv, timeout_s)
         return self.exec(lid, argv, timeout_s, requester=requester)
 
-    def connect_shell_info(
-        self, lid: LeaseId, requester: Requester = Requester.HOST
-    ) -> tuple[Path, dict[str, str], MachineEntry]:
-        """Interactive Host shell is disabled (escape / denylist bypass risk).
+    def connect_interactive_session(
+        self,
+        lid: LeaseId,
+        default_timeout_s: int = 3600,
+        requester: Requester = Requester.HOST,
+    ) -> tuple[Session, MachineEntry]:
+        """Open a mediated interactive Session inside lease isolation.
 
-        Always raises ``LeaseRejected``. Use ``connect_exec`` / 
-        ``rsiplat connect <id> -- <cmd>`` (one-shot) instead.
+        Uses ``backend.open_channel`` wrapped by ``Session`` (command denylist +
+        ledger). Keys/tokens stay in the adapter; nothing is written to the
+        agent workspace. **Never** spawns Host ``bash -i`` (that would escape
+        unit isolation and bypass the denylist).
+
+        Requires ``allow_session`` on the role. One-shot ``connect_exec`` remains
+        available without ``allow_session`` as a shortcut.
         """
-        live = self._live_of(lid)
-        self._authorize(live, requester, op="connect")
-        # Interactive bash-i on Host bypasses isolation + denylist; refuse.
-        if not live.resolved.policy.allow_session:
-            raise LeaseRejected(
-                f"role {live.rec.spec.role.value} does not allow interactive sessions",
-                "policy",
-            )
-        raise LeaseRejected(
-            "interactive connect is disabled; use one-shot "
-            "`rsiplat connect <id> -- <cmd>` (Host-mediated, denylist-aware)",
-            "policy",
-        )
+        session = self.open_session(lid, default_timeout_s, requester=requester)
+        entry = self.machine_entry(lid, requester=requester)
+        return session, entry
 
     def _on_session_cmd(self, lid: LeaseId, cmdline: str, res: ExecResult | None, denied: str | None) -> None:
         self.budget.ledger.record(

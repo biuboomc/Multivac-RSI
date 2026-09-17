@@ -19,7 +19,7 @@ from rsiplat.initialization import (
     default_workplace_initializer,
 )
 from rsiplat.loop import InnerLoop
-from rsiplat.runner import KernelCycleImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover
 from rsiplat.targets import TargetDescriptor
 
 from conftest import make_task
@@ -79,7 +79,7 @@ def test_init_creates_checks_and_inventory(tmp_path: Path):
 
 def test_inner_loop_with_initializer_runs_at_least_one_step(tmp_path: Path):
     host = _host(tmp_path)
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     rep = InnerLoop(
         host,
         improver,
@@ -104,7 +104,7 @@ def test_inner_loop_with_initializer_runs_at_least_one_step(tmp_path: Path):
 
     # Dedicated 1-step run to assert seed lands in execute echo.
     host2 = _host(tmp_path / "run2")
-    improver2 = KernelCycleImprover("stub")
+    improver2 = KernelCycleImprover(executor=HarnessExecutor("stub"))
     rep2 = InnerLoop(
         host2,
         improver2,
@@ -134,7 +134,7 @@ def test_workplace_init_does_not_request_heval(tmp_path: Path):
         assert "sk-secret-value" not in text
         assert "AGENT_LLM_KEY" not in text
     # Work-container lease may still be active; HEVAL must never have been requested.
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     assert improver.step(ctx, 0) is True
     assert improver.last.observation.meta.get("heval_requested") is False
     improver.stop()

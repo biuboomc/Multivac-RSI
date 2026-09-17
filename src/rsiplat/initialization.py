@@ -353,7 +353,7 @@ def default_workplace_initializer() -> WorkplaceInitializer:
 
         InnerLoop(
             host,
-            KernelCycleImprover("stub"),
+            KernelCycleImprover(),  # default: ConnectCliExecutor
             initializer=default_workplace_initializer(),
         )
 

@@ -77,7 +77,7 @@ class RecursiveSubject:
 
     Typical wiring::
 
-        l0 = KernelCycleImprover("stub")
+        l0 = KernelCycleImprover(executor=HarnessExecutor("stub"))
         subject = RecursiveSubject(l0, level=1, max_depth=2, child_cycles=2)
         catalog.register(subject.descriptor())
 

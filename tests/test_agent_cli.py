@@ -320,8 +320,8 @@ def test_agent_cannot_ops_on_host_heval_lease(gated_host):
     gated_host.host_compute().release(host_lid)
 
 
-def test_interactive_connect_unavailable(gated_host, capsys):
-    """Interactive Host bash -i is disabled; CLI requires one-shot argv."""
+def test_interactive_connect_requires_allow_session(gated_host, capsys):
+    """ENV (allow_session=False) rejects interactive; one-shot still works."""
     sock = gated_host.agent_gate_path
     req = call_gate(
         sock, {"op": "lease.request", "role": "env", "image": "local:t", "timeout_s": 60}
@@ -333,19 +333,84 @@ def test_interactive_connect_unavailable(gated_host, capsys):
     assert shell["ok"] is False
     err = shell.get("error") or {}
     assert err.get("type") == "LeaseRejected"
-    assert "interactive" in (err.get("message") or "").lower() or err.get("code") in ("policy", "authz")
+    assert err.get("code") in ("policy", "authz") or "session" in (err.get("message") or "").lower()
 
     rc = cli_main(["connect", lid])
     err_out = capsys.readouterr().err
-    assert rc == 64
-    assert "interactive" in err_out.lower() or "one-shot" in err_out.lower()
+    assert rc in (2, 1, 64)
+    assert "session" in err_out.lower() or "LeaseRejected" in err_out or "interactive" in err_out.lower()
 
-    # One-shot still works.
+    # One-shot still works (shortcut; does not require allow_session).
     ok = call_gate(
         sock,
         {"op": "lease.connect", "id": lid, "argv": ["python", "-c", "print('oneshot')"], "timeout_s": 30},
     )
     assert ok["ok"] and "oneshot" in ok["result"]["stdout"]
+    call_gate(sock, {"op": "lease.release", "id": lid})
+
+
+def test_interactive_connect_session_mediated(gated_host, monkeypatch):
+    """WORKER interactive = Session/open_channel (unit-isolated), never Host bash -i."""
+    import json
+    import socket
+
+    from rsiplat.agent_gate import AGENT_GATE_ENV
+
+    sock = gated_host.agent_gate_path
+    monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
+    req = call_gate(
+        sock,
+        {"op": "lease.request", "role": "worker", "image": "local:t", "timeout_s": 60, "gpu": 0},
+    )
+    assert req["ok"], req
+    lid = req["result"]["id"]
+    call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
+
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(str(sock))
+    s.sendall(
+        json.dumps(
+            {"op": "lease.connect", "id": lid, "mode": "shell", "timeout_s": 60},
+            separators=(",", ":"),
+        ).encode()
+    )
+    buf = bytearray()
+    while b"\n" not in buf:
+        chunk = s.recv(65536)
+        assert chunk, "expected ack"
+        buf.extend(chunk)
+    line, _, rest = buf.partition(b"\n")
+    ack = json.loads(line.decode())
+    assert ack["ok"] is True, ack
+    result = ack["result"]
+    assert result["mode"] == "interactive"
+    assert result["isolation"] == "session"
+    assert "begin" not in json.dumps(result.get("entry") or {}).lower()
+    leftover = bytearray(rest)
+
+    def roundtrip(cmd: str) -> dict:
+        nonlocal leftover
+        s.sendall((cmd + "\n").encode())
+        while b"\n" not in leftover:
+            chunk = s.recv(65536)
+            assert chunk
+            leftover.extend(chunk)
+        resp_line, _, leftover = leftover.partition(b"\n")
+        return json.loads(resp_line.decode())
+
+    body = roundtrip("python -c 'print(\"sess-ok\")'")
+    assert body["ok"] is True
+    assert "sess-ok" in body["stdout"]
+    assert body.get("denied") is False
+
+    # Denylist: ssh must be refused inside the session.
+    denied = roundtrip("ssh evil.example.com")
+    assert denied.get("denied") is True or denied.get("ok") is False
+    assert "denied" in (denied.get("error") or denied.get("stderr") or "").lower()
+
+    done = roundtrip("exit")
+    assert done.get("eof") is True
+    s.close()
     call_gate(sock, {"op": "lease.release", "id": lid})
 
 

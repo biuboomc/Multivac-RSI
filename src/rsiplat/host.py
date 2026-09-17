@@ -169,7 +169,7 @@ class Host:
 
             plan = host.compile_cycle_plan(LogicalCycleIntent(preferred_medium="local"))
             # backend already matches plan.backend_id — run existing kernel path:
-            # InnerLoop(host, KernelCycleImprover("stub"), ...).run()
+            # InnerLoop(host, KernelCycleImprover(), ...).run()  # ConnectCliExecutor default
 
         Extra backends (e.g. stubs under test) may be passed for multi-backend
         selection; by default only ``self.backend`` is considered.

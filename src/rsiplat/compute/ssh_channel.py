@@ -1,0 +1,188 @@
+"""Adapter-held SSH SessionChannel (keys never enter the agent workspace).
+
+Real PJLab / rjob interactive workers attach like::
+
+    rsiplat connect <lease_id>   # gate → Session → SshSessionChannel.run
+
+The Host/adapter keeps the private key under a **host-only** directory (or in
+memory). ``Session`` wraps this channel and enforces ``command_denylist``.
+
+This box may not resolve ``cluster.example``; smoke the real SSH path from the
+control-host control plane / Mac. Mock interactive stays unit-confined via
+``LocalProcessBackend.open_channel`` / ``MockRjobBackend.open_channel``.
+
+Hold worker reference (DO NOT delete until PM/Dean say)::
+
+    META=rsi-connect-hold-20260917-153609-70634649
+    REPL=rsi-connect-hold-20260917-153609-70634649-vtjd7
+    SSH=rsi-connect-hold-20260917-153609-70634649-vtjd7.account+root.ailab-project.pod@cluster.example
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from rsiplat.compute.lease import ExecResult
+
+
+@dataclass
+class SshTarget:
+    """Public addressing + Host-held auth material for one lease channel."""
+
+    host: str
+    user: str
+    port: int = 22
+    # Absolute path on the *Host* to a private key file. Never under agent workspace.
+    identity_file: Path | None = None
+    # Optional in-memory PEM; written to a Host-only temp file for OpenSSH, then wiped.
+    identity_pem: str | None = None
+    extra_ssh_args: tuple[str, ...] = ()
+    strict_host_key_checking: bool = False
+
+
+@dataclass
+class SshSessionChannel:
+    """SessionChannel that runs each command as ``ssh … -- argv`` with adapter key.
+
+    Never returns key material. ``close()`` wipes any temp identity file created
+    from ``identity_pem``.
+    """
+
+    target: SshTarget
+    _temp_identity: Path | None = field(default=None, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    def _ensure_identity(self) -> Path | None:
+        if self.target.identity_file is not None:
+            p = Path(self.target.identity_file)
+            if not p.is_file():
+                raise FileNotFoundError(f"SSH identity not found on Host: {p}")
+            return p
+        if self.target.identity_pem:
+            if self._temp_identity is None:
+                fd, name = tempfile.mkstemp(prefix="rsiplat-ssh-id-", suffix=".pem")
+                os.close(fd)
+                path = Path(name)
+                path.write_text(self.target.identity_pem, encoding="utf-8")
+                os.chmod(path, 0o600)
+                self._temp_identity = path
+            return self._temp_identity
+        return None
+
+    def _ssh_base(self) -> list[str]:
+        ssh = shutil.which("ssh")
+        if not ssh:
+            raise RuntimeError("ssh binary not found on Host PATH")
+        argv = [
+            ssh,
+            "-p",
+            str(self.target.port),
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            f"StrictHostKeyChecking={'yes' if self.target.strict_host_key_checking else 'no'}",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+        ]
+        ident = self._ensure_identity()
+        if ident is not None:
+            argv.extend(["-i", str(ident)])
+        argv.extend(self.target.extra_ssh_args)
+        argv.append(f"{self.target.user}@{self.target.host}")
+        return argv
+
+    def run(self, argv: list[str], timeout_s: int) -> ExecResult:
+        if self._closed:
+            raise RuntimeError("SshSessionChannel is closed")
+        if not argv:
+            raise ValueError("SshSessionChannel.run requires non-empty argv")
+        cmd = self._ssh_base() + ["--", *list(argv)]
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(1, int(timeout_s)),
+                env={
+                    k: os.environ[k]
+                    for k in ("PATH", "HOME", "USER", "LANG", "LC_ALL")
+                    if k in os.environ
+                },
+            )
+            return ExecResult(
+                exit_code=proc.returncode,
+                stdout=proc.stdout or "",
+                stderr=proc.stderr or "",
+                duration_s=time.monotonic() - t0,
+                timed_out=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            out = ""
+            err = f"ssh timed out after {timeout_s}s"
+            if isinstance(e.stdout, str):
+                out = e.stdout
+            elif e.stdout:
+                out = e.stdout.decode("utf-8", "replace")
+            if isinstance(e.stderr, str):
+                err = e.stderr or err
+            elif e.stderr:
+                err = e.stderr.decode("utf-8", "replace") or err
+            return ExecResult(
+                exit_code=124,
+                stdout=out,
+                stderr=err,
+                duration_s=time.monotonic() - t0,
+                timed_out=True,
+            )
+
+    def close(self) -> None:
+        self._closed = True
+        if self._temp_identity is not None:
+            try:
+                self._temp_identity.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._temp_identity = None
+
+
+def ssh_channel_from_machine_entry(
+    entry: Mapping[str, object],
+    *,
+    identity_file: str | Path | None = None,
+    identity_pem: str | None = None,
+    extra_ssh_args: Sequence[str] = (),
+) -> SshSessionChannel:
+    """Build a channel from public machine-entry fields + Host-held key.
+
+    ``entry`` must not contain private keys; pass identity separately.
+    """
+    host = str(entry.get("host") or "")
+    user = str(entry.get("user") or "root")
+    port = int(entry.get("port") or 22)
+    if not host:
+        raise ValueError("machine entry missing host")
+    return SshSessionChannel(
+        SshTarget(
+            host=host,
+            user=user,
+            port=port,
+            identity_file=Path(identity_file) if identity_file else None,
+            identity_pem=identity_pem,
+            extra_ssh_args=tuple(extra_ssh_args),
+        )
+    )
+
+
+__all__ = [
+    "SshSessionChannel",
+    "SshTarget",
+    "ssh_channel_from_machine_entry",
+]

@@ -61,27 +61,22 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 > receives private keys. See `docs/AGENT_CLI.md`. Host gates budget/policy and
 > maps to backends; never expose `rjob` / `sandboxctl` to the model.
 
-Wire the primary path into the kernel with `RSI_EXECUTE_MODE=connect-cli`
-(`ConnectCliExecutor` via `build_executor` / `KernelCycleImprover`). That path
-does **not** call `work.exec(runner --prompt)`; it writes agent-visible
-`.rsi/connect_marker.txt` and `.rsi/last_connect.json` so observe / cycle
-persistence still apply. Demonstrable smoke:
-`bash scripts/e2e-connect-harness-smoke.sh` (local or `RSI_E2E_BACKEND=mock-rjob`).
+`build_executor` / `KernelCycleImprover` **always** use `ConnectCliExecutor`
+(lease request → wait → connect → release). Unset `RSI_EXECUTE_MODE` means
+connect-cli; `legacy-prompt` raises (no silent `runner --prompt` fallback).
+That path writes agent-visible `.rsi/connect_marker.txt` and
+`.rsi/last_connect.json` so observe / cycle persistence still apply.
+Demonstrable smoke: `bash scripts/e2e-connect-harness-smoke.sh`
+(local or `RSI_E2E_BACKEND=mock-rjob`).
 
-### Execute (legacy host-driven)
+Interactive CLI attach (`rsiplat connect <id>`) is Session-mediated inside the
+lease (not Host `bash -i`); see `docs/AGENT_CLI.md`.
 
-`HarnessExecutor` (default when `RSI_EXECUTE_MODE` is unset / `legacy-prompt`)
-selects an engine via `RSI_HARNESS` (default `stub`) and calls `run_turn` with
-the current plan prompt (`ImprovementPlan.prompt`, string, or env `RSI_PROMPT`).
-Unknown harness ids are rejected. The harness is not the loop. **Kept for
-kernel tests / agent-runner image — not the primary agent compute surface.**
+### Execute (HarnessExecutor — tests / agent-runner only)
 
-* If `AgentContext.work` is set: start-if-needed, then run
-  `python -m rsiplat.runner.main --harness … --prompt …` via
-  `WorkContainer.exec`, parse JSON stdout into `HarnessTurnResult`. Timeouts
-  / exec failures map to `status=error` (no host secret env is forwarded).
-* If no work container: in-process `harness.start(workdir=…)` + `run_turn`
-  (host-local / unit-test path).
+`HarnessExecutor` is **not** the default improver path. Construct it explicitly
+for kernel unit tests or the agent-runner image (`RSI_HARNESS`, default `stub`).
+It may run in-process or via `work.exec(python -m rsiplat.runner.main --prompt …)`.
 
 Timeout override: `RSI_EXEC_TIMEOUT_S` (default from work spec / 300s).
 Container workdir: `RSI_CONTAINER_WORKDIR` (default `/workspace`).

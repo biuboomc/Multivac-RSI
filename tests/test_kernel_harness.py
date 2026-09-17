@@ -59,7 +59,7 @@ def test_three_block_kernel_execute_is_harness_turn(tmp_path: Path):
 
 def test_inner_loop_steps_are_kernel_cycles(tmp_path: Path):
     host = _host(tmp_path)
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     rep = InnerLoop(host, improver, max_steps=2).run()
     assert rep.stop_reason == "max_steps"
     assert rep.steps == 2 and rep.errors == 0
@@ -131,7 +131,7 @@ def test_improvement_feeds_next_cycle_prompt(tmp_path: Path):
     checks = (
         CheckSpec(name="unit", argv=("python", "-c", "raise SystemExit(1)")),
     )
-    improver = KernelCycleImprover("stub", checks=checks)
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=checks)
     assert improver.step(ctx, 0) is True
     assert isinstance(improver.last.observation, Observation)
     assert improver.last.observation.ok is False
@@ -158,7 +158,7 @@ def test_executor_error_stops_safely(tmp_path: Path):
         def execute(self, ctx, plan):
             return HarnessTurnResult(messages=(), status="error", error="boom")
 
-    kci = KernelCycleImprover("stub", stop_on_executor_error=True)
+    kci = KernelCycleImprover(executor=HarnessExecutor("stub"), stop_on_executor_error=True)
     kci.executor = BoomExecutor()  # type: ignore[assignment]
     kci.kernel = ThreeBlockKernel(kci.executor, WorkspaceObserver(checks=()), TemplatePlanImprover())
     assert kci.step(ctx, 0) is False
@@ -177,7 +177,7 @@ def test_observe_does_not_request_heval(tmp_path: Path):
         json.dumps([{"name": "smoke", "argv": ["python", "-c", "print(1)"]}]),
         encoding="utf-8",
     )
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     improver.step(ctx, 0)
     # Agent still cannot request HEVAL; observe path must not have done so either.
     with pytest.raises(LeaseRejected):
@@ -278,7 +278,7 @@ def test_work_exec_failure_stops_loop(tmp_path: Path):
 
     ctx.work.exec = boom  # type: ignore[method-assign]
 
-    improver = KernelCycleImprover("stub", stop_on_executor_error=True, checks=())
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), stop_on_executor_error=True, checks=())
     assert improver.step(ctx, 0) is False
     assert improver.last is not None
     assert improver.last.execution.status == "error"
@@ -335,7 +335,7 @@ def test_heval_denied_with_work_container(tmp_path: Path):
     host = _host(tmp_path)
     _init_work(host)
     ctx = host.agent_context()
-    improver = KernelCycleImprover("stub", checks=())
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=())
     assert improver.step(ctx, 0) is True
     with pytest.raises(LeaseRejected):
         ctx.compute.request(LeaseSpec(role=Role.HEVAL, image="x", timeout_s=10))

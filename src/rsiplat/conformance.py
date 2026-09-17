@@ -102,7 +102,7 @@ def assert_three_block_kernel_cycle(host: Host) -> None:
     cycle = kernel.run_once(ctx, "conformance-ping")
     assert cycle.execution.status == "ok"
 
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     try:
         cont = improver.step(ctx, 0)
         assert cont is True or cont is False
