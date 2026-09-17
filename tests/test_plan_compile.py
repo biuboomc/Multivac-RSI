@@ -25,7 +25,7 @@ from rsiplat.plan_compile import (
     compile_cycle_plan,
     normalize_medium,
 )
-from rsiplat.runner import KernelCycleImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover
 
 from conftest import make_task
 
@@ -168,7 +168,7 @@ def test_host_compile_helper_then_innerloop(tmp_path: Path):
     plan = host.compile_cycle_plan(LogicalCycleIntent(preferred_medium="local"))
     assert plan.backend_id == host.backend.capabilities().name
 
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     rep = InnerLoop(host, improver, max_steps=1).run()
     assert rep.steps == 1 and rep.errors == 0
     assert improver.last is not None

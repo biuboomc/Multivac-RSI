@@ -16,6 +16,7 @@ from rsiplat.runner import (
     LAST_CYCLE_REL,
     CheckSpec,
     CycleRecord,
+    HarnessExecutor,
     ImprovementPlan,
     KernelCycleImprover,
     Observation,
@@ -34,7 +35,7 @@ def _host(tmp_path: Path) -> Host:
 
 def test_multi_step_writes_n_jsonl_lines(tmp_path: Path):
     host = _host(tmp_path)
-    improver = KernelCycleImprover("stub", checks=())
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=())
     rep = InnerLoop(host, improver, max_steps=3).run()
     assert rep.stop_reason == "max_steps"
     assert rep.steps == 3
@@ -63,7 +64,7 @@ def test_next_plan_mentions_prior_fail_or_pass(tmp_path: Path):
     ctx = host.agent_context()
     # Cycle 0: failing internal check → fail record.
     fail_checks = (CheckSpec(name="unit", argv=("python", "-c", "raise SystemExit(1)")),)
-    improver = KernelCycleImprover("stub", checks=fail_checks)
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=fail_checks)
     assert improver.step(ctx, 0) is True
     assert improver.last.observation.ok is False
 
@@ -101,7 +102,7 @@ def test_next_plan_mentions_prior_fail_or_pass(tmp_path: Path):
 def test_cycle_persist_does_not_request_heval(tmp_path: Path):
     host = _host(tmp_path)
     ctx = host.agent_context()
-    improver = KernelCycleImprover("stub", checks=())
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=())
     assert improver.step(ctx, 0) is True
     with pytest.raises(LeaseRejected):
         ctx.compute.request(LeaseSpec(role=Role.HEVAL, image="x", timeout_s=10))
@@ -152,7 +153,7 @@ def test_read_cycles_api_and_format_history(tmp_path: Path):
 def test_persist_cycles_false_skips_jsonl(tmp_path: Path):
     host = _host(tmp_path)
     ctx = host.agent_context()
-    improver = KernelCycleImprover("stub", checks=(), persist_cycles=False)
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=(), persist_cycles=False)
     assert improver.step(ctx, 0) is True
     assert not (ctx.workspace / CYCLES_REL).exists()
     improver.stop()
@@ -166,7 +167,7 @@ def test_pass_through_path_still_works_with_persist(tmp_path: Path):
 
     host = _host(tmp_path)
     ctx = host.agent_context()
-    kci = KernelCycleImprover("stub", persist_cycles=True)
+    kci = KernelCycleImprover(executor=HarnessExecutor("stub"), persist_cycles=True)
     kci.kernel = ThreeBlockKernel(
         HarnessExecutor("stub"),
         PassThroughObserver(),

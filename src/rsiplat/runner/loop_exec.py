@@ -8,17 +8,16 @@ Default observe/improve are real loop steps (workspace checks + next-plan
 prompt), still fully replaceable via ``tester`` / ``improver`` / planner
 strategy injection. They never request hidden HEVAL.
 
-Execute modes (``RSI_EXECUTE_MODE``):
+Execute path (only): ``ConnectCliExecutor`` — lease
+request → wait → connect (one-shot) → release via the Host agent gate.
+No ``runner --prompt``. ``RSI_EXECUTE_MODE`` does not select a legacy
+fallback; unset and ``connect-cli`` both mean connect-cli. ``HarnessExecutor``
+remains available for explicit construction (kernel unit tests / agent-runner
+image) but is **not** wired into ``KernelCycleImprover`` / ``build_executor``.
 
-* ``connect-cli`` (**primary**): ``ConnectCliExecutor`` — lease
-  request → wait → connect → release via the Host agent gate. No
-  ``runner --prompt``.
-* ``legacy-prompt`` / unset (**legacy**): ``HarnessExecutor`` — host-driven
-  ``work.exec(python -m rsiplat.runner.main --prompt …)`` or in-process harness.
-
-When ``AgentContext.work`` is set under legacy mode, execute (and optional
-internal checks) run via ``WorkContainer.exec``; otherwise the in-process
-stub/harness path is kept for host-local tests.
+When ``AgentContext.work`` is set, agent-visible internal checks may still run
+via ``WorkContainer.exec``; execute itself never uses host-driven
+``runner --prompt``.
 
 Completed cycles are appended to agent-visible ``.rsi/cycles.jsonl`` (and
 ``.rsi/last_cycle.json``) so multi-round InnerLoop history is durable and
@@ -396,17 +395,17 @@ def _summarize(execution: Any, checks: Sequence[CheckResult]) -> str:
 
 
 class HarnessExecutor:
-    """Legacy host-driven execute: ``run_turn`` / ``runner --prompt``.
+    """Host-driven ``run_turn`` / ``runner --prompt`` (tests / agent-runner only).
 
-    **Not** the primary agent compute surface (see ``ConnectCliExecutor`` /
-    ``RSI_EXECUTE_MODE=connect-cli``). Kept for kernel tests and the
-    agent-runner image path.
+    **Not** reachable from ``KernelCycleImprover`` / ``build_executor`` (those
+    always use ``ConnectCliExecutor``). Construct explicitly when a unit test
+    or the agent-runner image needs in-process / ``work.exec(runner --prompt)``.
 
     When ``ctx.work`` is present, the turn runs *inside* the work container via
     ``WorkContainer.exec`` (`python -m rsiplat.runner.main ... --prompt …`) and
     the JSON stdout is parsed into ``HarnessTurnResult``. Otherwise the
-    in-process adapter path is used (keeps host-local tests green). Never
-    requests HEVAL and never copies host secrets into the exec env.
+    in-process adapter path is used. Never requests HEVAL and never copies host
+    secrets into the exec env.
     """
 
     def __init__(self, engine_id: str | None = None, *, timeout_s: int | None = None):
@@ -500,25 +499,39 @@ class HarnessExecutor:
 
 
 EXECUTE_MODE_ENV = "RSI_EXECUTE_MODE"
-_CONNECT_CLI_MODES = frozenset({"connect-cli", "connect", "cli"})
+_CONNECT_CLI_MODES = frozenset({"", "connect-cli", "connect", "cli"})
+_LEGACY_REJECTED = frozenset({"legacy-prompt", "legacy", "prompt", "harness"})
 
 
 def resolve_execute_mode(raw: str | None = None) -> str:
-    """Return ``connect-cli`` or ``legacy-prompt`` from env / override."""
+    """Return ``connect-cli`` only.
+
+    Unset / empty / ``connect-cli`` (and aliases) all mean connect-cli.
+    Legacy values (``legacy-prompt``, …) raise — there is no silent fallback.
+    """
     v = (raw if raw is not None else os.environ.get(EXECUTE_MODE_ENV, "")).strip().lower()
+    if v in _LEGACY_REJECTED:
+        raise ValueError(
+            f"{EXECUTE_MODE_ENV}={v!r} is removed; execute path is connect-cli only "
+            "(lease request → wait → connect → release). Construct HarnessExecutor "
+            "explicitly only for tests / agent-runner image."
+        )
     if v in _CONNECT_CLI_MODES:
         return "connect-cli"
-    return "legacy-prompt"
+    raise ValueError(
+        f"unknown {EXECUTE_MODE_ENV}={v!r}; only connect-cli is supported "
+        f"(aliases: connect, cli). Unset defaults to connect-cli."
+    )
 
 
 def build_executor(engine_id: str | None = None):
-    """Factory: primary ``ConnectCliExecutor`` when ``RSI_EXECUTE_MODE=connect-cli``.
+    """Factory: always ``ConnectCliExecutor`` (only RSI execute primary path).
 
-    Default / unset / ``legacy-prompt`` → ``HarnessExecutor`` (legacy prompt-feed).
+    ``engine_id`` is ignored (kept for call-site compatibility). There is no
+    ``HarnessExecutor`` / ``runner --prompt`` fallback from this factory.
     """
-    if resolve_execute_mode() == "connect-cli":
-        return ConnectCliExecutor()
-    return HarnessExecutor(engine_id)
+    resolve_execute_mode()  # validate env; reject legacy
+    return ConnectCliExecutor()
 
 
 class ConnectCliExecutor:
@@ -528,10 +541,12 @@ class ConnectCliExecutor:
 
         rsiplat lease request → wait → connect [-- argv] → release
 
-    Used when ``RSI_EXECUTE_MODE=connect-cli`` (or constructed explicitly).
-    Writes an agent-visible marker under ``<workspace>/.rsi/`` so observe /
-    cycle persistence still work with ``WorkplaceInitializer`` /
-    ``KernelCycleImprover``. Does **not** call ``work.exec(runner --prompt)``.
+    Default (and only) execute path for ``build_executor`` /
+    ``KernelCycleImprover``. Writes an agent-visible marker under
+    ``<workspace>/.rsi/`` so observe / cycle persistence still work with
+    ``WorkplaceInitializer`` / ``KernelCycleImprover``. Does **not** call
+    ``work.exec(runner --prompt)``. RSI loop execute stays one-shot connect;
+    CLI interactive Session attach is separate (see agent_cli).
     """
 
     MARKER_REL = Path(".rsi") / "connect_marker.txt"
@@ -914,7 +929,7 @@ class KernelCycleImprover:
 
     Pair with initialization::
 
-        InnerLoop(host, KernelCycleImprover("stub"),
+        InnerLoop(host, KernelCycleImprover(),
                   initializer=default_workplace_initializer())
 
     For recursive Level-n RSI, pass a ``RecursiveSubject`` (or any Executor)
@@ -939,8 +954,9 @@ class KernelCycleImprover:
         if executor is not None:
             self.executor = executor
         else:
-            # RSI_EXECUTE_MODE=connect-cli → ConnectCliExecutor (primary);
-            # otherwise legacy HarnessExecutor (runner --prompt).
+            # Only connect-cli (lease → wait → connect → release). engine_id
+            # is ignored; pass executor=HarnessExecutor(...) explicitly for
+            # stub/in-process unit tests.
             self.executor = build_executor(engine_id)
         if tester is None:
             tester = WorkspaceObserver(checks=checks)

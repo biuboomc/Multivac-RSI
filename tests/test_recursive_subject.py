@@ -19,7 +19,7 @@ from rsiplat.recursive import (
     RecursiveSubject,
     wrap_improver_as_subject,
 )
-from rsiplat.runner import KernelCycleImprover, PassThroughObserver, TemplatePlanImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover, PassThroughObserver, TemplatePlanImprover
 from rsiplat.runner.cycle_history import persist_cycle, read_cycles
 from rsiplat.runner.loop_exec import Observation
 from rsiplat.spec import BudgetSpec
@@ -55,7 +55,7 @@ class _CountingImprover:
 def test_level0_kernel_cycle_still_works(tmp_path: Path):
     """Level 0 path unchanged: KernelCycleImprover + stub harness."""
     host = _host(tmp_path)
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     rep = InnerLoop(host, improver, max_steps=2).run()
     assert rep.stop_reason == "max_steps"
     assert rep.steps == 2 and rep.errors == 0
@@ -178,7 +178,7 @@ def test_optional_cycles_channel(tmp_path: Path):
 def test_no_heval_via_recursive_path(tmp_path: Path):
     """Recursive execute never requests HEVAL; agent HEVAL lease still rejected."""
     host = _host(tmp_path)
-    child = KernelCycleImprover("stub")
+    child = KernelCycleImprover(executor=HarnessExecutor("stub"))
     subject = RecursiveSubject(child, level=1, child_cycles=1, target_id="rsi-l1")
     l1 = KernelCycleImprover(executor=subject)
     InnerLoop(host, l1, max_steps=1).run()

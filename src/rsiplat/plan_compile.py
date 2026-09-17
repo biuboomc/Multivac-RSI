@@ -451,7 +451,7 @@ def compile_cycle_plan(
             PlanStepKind.EXECUTE_HARNESS,
             medium,
             backend_id,
-            detail="HarnessExecutor via WorkContainer.exec / in-process",
+            detail="ConnectCliExecutor (lease request→wait→connect→release); HarnessExecutor only if injected",
         )
 
     if intent.include_observe:

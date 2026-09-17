@@ -9,7 +9,7 @@ from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
 from rsiplat.initialization import INVENTORY_REL
 from rsiplat.loop import InnerLoop
-from rsiplat.runner import KernelCycleImprover, TemplatePlanImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover, TemplatePlanImprover
 from rsiplat.runner.loop_exec import Observation
 from rsiplat.targets import (
     TargetCatalog,
@@ -180,7 +180,7 @@ def test_kernel_cycle_improve_meta_selected_target(tmp_path: Path):
         LocalProcessBackend(tmp_path / "u"),
         tmp_path / "r",
     )
-    improver = KernelCycleImprover("stub")
+    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
     report = InnerLoop(
         host,
         improver,

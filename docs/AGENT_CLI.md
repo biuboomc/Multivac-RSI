@@ -11,9 +11,11 @@ gates (budget / policy) and maps requests onto backends
 **machine entry** (host/port/user/protocol/lease id). The model then
 **connects** with **one-shot** `rsiplat connect <lease_id> -- <cmd…>` (or
 `rsiconnect …`) while the **Host gate** holds SSH/session keys and proxies.
-**Private keys are never given to the model.** Interactive Host `bash -i` is
-**disabled** (no unit isolation / denylist bypass). `release` returns the
-machine. `lease exec` remains as a thin/legacy helper.
+**Private keys are never given to the model.** Interactive `rsiplat connect <id>`
+uses a **Session / `open_channel`** REPL inside lease isolation (denylist +
+ledger); it is **not** Host `bash -i`. One-shot `connect <id> -- cmd` remains a
+shortcut (does not replace interactive). `release` returns the machine.
+`lease exec` remains as a thin/legacy helper.
 
 ```
   harness / model                 Host                         backend
@@ -37,9 +39,9 @@ ID=$(rsiplat lease request --role env --image local:agent --timeout 60)
 rsiplat lease wait "$ID" --until READY
 # wait JSON includes "entry": {host, port, user, protocol, lease_id} — never keys
 
-rsiplat connect "$ID" -- echo ok      # one-shot via Host gate (required form)
+rsiplat connect "$ID"                 # interactive Session REPL (needs allow_session)
+rsiplat connect "$ID" -- echo ok      # one-shot shortcut via Host gate
 rsiconnect "$ID" -- echo ok           # console_scripts alias
-# rsiplat connect "$ID"               # REJECTED — interactive disabled
 
 rsiplat lease release "$ID"
 ```
@@ -48,28 +50,28 @@ rsiplat lease release "$ID"
 legacy one-shot helper; prefer **connect -- cmd** for the SSH-like path.
 
 
-## Kernel execute mode (`RSI_EXECUTE_MODE`)
+## Kernel execute path (connect-cli only)
 
-| Mode | Class | Meaning |
-|------|-------|---------|
-| `connect-cli` (**primary**) | `ConnectCliExecutor` | lease request → wait → connect → release via the agent gate; writes `.rsi/connect_marker.txt` + `last_connect.json`. No `runner --prompt`. |
-| unset / `legacy-prompt` (**legacy**) | `HarnessExecutor` | host-driven `work.exec(python -m rsiplat.runner.main --prompt …)` or in-process stub. |
+`KernelCycleImprover` / `build_executor` **always** use `ConnectCliExecutor`
+(lease request → wait → connect one-shot → release). Unset `RSI_EXECUTE_MODE`
+and `connect-cli` mean the same thing. Values like `legacy-prompt` **raise** —
+there is no silent Host `runner --prompt` fallback.
 
-```bash
-export RSI_EXECUTE_MODE=connect-cli   # KernelCycleImprover uses ConnectCliExecutor
-# default / RSI_EXECUTE_MODE=legacy-prompt → HarnessExecutor
-```
+`HarnessExecutor` (`work.exec(python -m rsiplat.runner.main --prompt …)` /
+in-process stub) remains constructible for unit tests and the agent-runner
+image, but is **not** wired into the default improver.
 
 Optional: `RSI_CONNECT_ROLE` (default `env`), `RSI_CONNECT_IMAGE` (default `local:connect-cli`).
 
-## Rejected / legacy paths
+## Rejected / non-primary paths
 
 * **Rejected:** giving the agent SSH private keys or asking it to run raw `ssh`.
-* **Legacy:** `HarnessExecutor` + `python -m rsiplat.runner.main --harness … --prompt …`
-  (host-driven runner). Kept for existing kernel tests / agent-runner image —
-  **not** the primary agent compute surface.
+* **Rejected:** Host process `bash -i` with only `cwd=unit` (escapes isolation /
+  bypasses denylist). Interactive connect must use Session / `open_channel`.
+* **Not primary:** `HarnessExecutor` + `python -m rsiplat.runner.main --prompt …`
+  (explicit tests / agent-runner image only).
 * **Legacy helper:** `rsiplat lease exec <id> -- <argv…>` (still gate-mediated,
-  still no keys).
+  still no keys). Prefer **connect**.
 
 ## Wire-up
 
@@ -87,7 +89,7 @@ Env:
 | Variable            | Meaning                                      |
 |---------------------|----------------------------------------------|
 | `RSI_AGENT_GATE`    | Absolute path to the Unix domain socket      |
-| `RSI_EXECUTE_MODE`  | `connect-cli` (primary) or `legacy-prompt`   |
+| `RSI_EXECUTE_MODE`  | connect-cli only (unset = connect-cli; legacy raises) |
 | `RSI_CONNECT_ROLE`  | Role for ConnectCliExecutor (default `env`)  |
 | `RSI_CONNECT_IMAGE` | Image for ConnectCliExecutor leases          |
 
@@ -105,7 +107,8 @@ export RSI_AGENT_GATE=/path/to/run/agent.gate.sock
 rsiplat lease request --role env --image local:agent --timeout 60
 rsiplat lease wait <id> --until READY          # prints state + entry
 rsiplat lease entry <id>                       # entry only
-rsiplat connect <id> -- python -c 'print("hi")'   # one-shot only
+rsiplat connect <id>                           # interactive Session (allow_session)
+rsiplat connect <id> -- python -c 'print("hi")'   # one-shot shortcut
 rsiconnect <id> -- echo hi                     # alias
 rsiplat lease exec <id> -- python -c 'print("hi")'   # legacy helper
 rsiplat lease put <id> ./local.txt /job/in.txt
@@ -135,16 +138,37 @@ Errors are printed to stderr with type + message; `--raw` prints the full
   (`wait` / `exec` / `connect` / `put` / `get` / `release` / …) refuse any
   lease whose owner is not AGENT — so a leaked Host **HEVAL/JUDGE** lease id
   cannot be touched via the gate. Host-side `host_compute()` remains ungated.
-* **Connect:** **one-shot only** (`connect <id> -- <cmd…>`). Interactive Host
-  `bash -i` is disabled (would escape isolation and bypass the session
-  denylist). One-shot still goes through `connect_exec` (Session denylist when
-  the backend advertises sessions, else `exec`). Roles with
-  `allow_session=false` still reject interactive attempts.
+* **Connect interactive:** `connect <id>` opens a Session via
+  `backend.open_channel` (unit/session boundary; mock confined to unit dir;
+  real adapters hold SSH keys). Each line runs through `Session.run` (command
+  denylist + ledger). **Never** Host `bash -i`. Requires `allow_session`
+  (e.g. WORKER).
+* **Connect one-shot:** `connect <id> -- <cmd…>` is a shortcut through
+  `connect_exec` (Session denylist when the backend advertises sessions, else
+  `exec`). Does **not** replace interactive; does not require `allow_session`.
 * **put/get Host paths:** agent `put` src and `get --out` must resolve under
   the run sandbox (workspace / artifacts / scratch / unit staging). Paths like
   `/etc/hosts` are `LeaseRejected[authz]`.
 * **Gate concurrency:** the Unix gate serves each connection on its own thread
   so one-shot calls are not head-of-line blocked.
+
+## Real SSH interactive (adapter-held key)
+
+On the h-dev-new control plane (this agent box cannot resolve `h.pjlab.org.cn`),
+wire `backend.open_channel` → `SshSessionChannel` (`rsiplat.compute.ssh_channel`)
+with the private key kept only on the Host. Gate path is unchanged:
+
+`rsiplat connect <id>` → Session (denylist) → `SshSessionChannel.run` → `ssh -i <host-key> user@host -- argv`.
+
+Hold worker (DO NOT delete until PM/Dean say):
+
+* META=`rsi-connect-hold-20260917-153609-70634649`
+* REPL=`rsi-connect-hold-20260917-153609-70634649-vtjd7`
+* SSH=`rsi-connect-hold-20260917-153609-70634649-vtjd7.chenguanxu+root.ailab-ai4good2.pod@h.pjlab.org.cn`
+* Specs: ai4good2_gpu, gpu=0, zero mounts, ROLL_0722
+
+Mock/local interactive remains unit-confined (`LocalProcessBackend` /
+`MockRjobBackend` `open_channel`); no Host `bash -i`.
 
 ## Mock machine entry
 

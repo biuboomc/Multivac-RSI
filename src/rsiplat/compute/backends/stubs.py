@@ -105,7 +105,7 @@ class RjobRlaunchBackend(_Stub):
         "logs": "rjob logs <name>",
         "usage": "pod metrics API; gpu_idle_s via nvidia-smi sampling inside the pod",
         "destroy": "rjob delete <name>",
-        "open_channel": "ssh via bastion with per-lease key generated in provision(); channel.run == one ssh command",
+        "open_channel": "SshSessionChannel (rsiplat.compute.ssh_channel) with adapter-held key; channel.run == one ssh -- argv; keys never in agent workspace",
     }
 
     def capabilities(self) -> Capabilities:

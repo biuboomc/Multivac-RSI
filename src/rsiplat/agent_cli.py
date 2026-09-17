@@ -169,40 +169,144 @@ def cmd_lease_entry(args: argparse.Namespace) -> int:
 
 
 def cmd_connect(args: argparse.Namespace) -> int:
-    """One-shot attach to a lease via the Host gate proxy (never raw keys).
+    """Attach to a lease via the Host gate proxy (never raw keys).
 
-    ``rsiplat connect <id> -- <cmd…>``  required one-shot command
-    Interactive Host shell is disabled (isolation / denylist); use one-shot.
+    ``rsiplat connect <id>``            interactive Session REPL (unit-isolated)
+    ``rsiplat connect <id> -- <cmd…>``  one-shot shortcut via the same proxy
+
+    Interactive is **not** Host ``bash -i``: commands run through
+    ``Session`` / ``open_channel`` with role denylist. Requires ``allow_session``.
     """
     argv = list(getattr(args, "argv", []) or [])
-    if not argv:
-        print(
-            "Error: interactive connect is disabled; use "
-            "`rsiplat connect <id> -- <cmd…>` (one-shot).",
-            file=sys.stderr,
+    if argv:
+        resp = _call(
+            "lease.connect",
+            {"id": args.id, "argv": argv, "timeout_s": args.timeout},
+            timeout_s=float(args.timeout) + 5.0,
         )
-        return EXIT_USAGE
-    resp = _call(
-        "lease.connect",
-        {"id": args.id, "argv": argv, "timeout_s": args.timeout},
-        timeout_s=float(args.timeout) + 5.0,
+        if not resp.get("ok"):
+            return _emit_response(resp, raw=args.raw)
+        result = resp.get("result") or {}
+        if args.raw or args.json:
+            _print_json(result)
+        else:
+            entry = result.get("entry")
+            if entry and not getattr(args, "quiet_entry", False):
+                print("# machine entry (no keys):", json.dumps(entry, ensure_ascii=False))
+            sys.stdout.write(result.get("stdout") or "")
+            if result.get("stderr"):
+                sys.stderr.write(result.get("stderr") or "")
+        if result.get("timed_out"):
+            return EXIT_ERROR
+        code = int(result.get("exit_code", 1))
+        return code if code != 0 else EXIT_OK
+    return _connect_interactive(
+        args.id, raw=args.raw, timeout_s=int(getattr(args, "timeout", 3600) or 3600)
     )
-    if not resp.get("ok"):
-        return _emit_response(resp, raw=args.raw)
-    result = resp.get("result") or {}
-    if args.raw or args.json:
-        _print_json(result)
-    else:
-        entry = result.get("entry")
-        if entry and not getattr(args, "quiet_entry", False):
-            print("# machine entry (no keys):", json.dumps(entry, ensure_ascii=False))
-        sys.stdout.write(result.get("stdout") or "")
-        if result.get("stderr"):
-            sys.stderr.write(result.get("stderr") or "")
-    if result.get("timed_out"):
+
+
+def _connect_interactive(lease_id: str, *, raw: bool = False, timeout_s: int = 3600) -> int:
+    """Session-mediated interactive REPL over the agent gate (not Host bash -i)."""
+    import socket
+
+    path = str(gate_path_from_env())
+    if not Path(path).exists():
+        print(f"Error: agent gate socket not found: {path}", file=sys.stderr)
         return EXIT_ERROR
-    code = int(result.get("exit_code", 1))
-    return code if code != 0 else EXIT_OK
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+        req = {
+            "op": "lease.connect",
+            "id": lease_id,
+            "mode": "shell",
+            "timeout_s": timeout_s,
+        }
+        s.sendall(json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        buf = bytearray()
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                print("Error: empty response from agent gate", file=sys.stderr)
+                return EXIT_ERROR
+            buf.extend(chunk)
+            if len(buf) > 16 << 20:
+                print("Error: ack too large", file=sys.stderr)
+                return EXIT_ERROR
+        line, _, rest = buf.partition(b"\n")
+        try:
+            ack = json.loads(line.decode("utf-8"))
+        except json.JSONDecodeError as e:
+            print(f"Error: invalid connect ack: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        if not ack.get("ok"):
+            return _emit_response(ack, raw=raw)
+        result = ack.get("result") or {}
+        if result.get("isolation") != "session":
+            print(
+                "Error: interactive connect did not open a session channel "
+                f"(got isolation={result.get('isolation')!r}); refusing Host-shell fallback",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        entry = result.get("entry")
+        if not raw:
+            print(
+                "# connected (session-mediated; unit-isolated; no keys to agent)",
+                file=sys.stderr,
+            )
+            if entry:
+                print("# entry:", json.dumps(entry, ensure_ascii=False), file=sys.stderr)
+            print("# type commands; 'exit' to quit (denylist enforced)", file=sys.stderr)
+        leftover = bytearray(rest)
+        last_code = EXIT_OK
+        while True:
+            try:
+                line_in = sys.stdin.readline()
+            except KeyboardInterrupt:
+                print("", file=sys.stderr)
+                print("# disconnected", file=sys.stderr)
+                break
+            if line_in == "":
+                break
+            cmd = line_in.rstrip("\n\r")
+            s.sendall((cmd + "\n").encode("utf-8"))
+            while b"\n" not in leftover:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return last_code if last_code != 0 else EXIT_OK
+                leftover.extend(chunk)
+            resp_line, _, leftover = leftover.partition(b"\n")
+            try:
+                body = json.loads(resp_line.decode("utf-8"))
+            except json.JSONDecodeError as e:
+                print(f"Error: invalid session reply: {e}", file=sys.stderr)
+                return EXIT_ERROR
+            if raw:
+                _print_json(body)
+            else:
+                sys.stdout.write(body.get("stdout") or "")
+                err = body.get("stderr") or body.get("error") or ""
+                if err:
+                    sys.stderr.write(err if err.endswith("\n") else err + "\n")
+            if body.get("eof"):
+                break
+            if body.get("denied"):
+                last_code = 126
+            elif body.get("timed_out"):
+                last_code = EXIT_ERROR
+            else:
+                code = int(body.get("exit_code", 0) or 0)
+                last_code = EXIT_OK if code == 0 else code
+        return last_code if last_code != 0 else EXIT_OK
+    except OSError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
 
 
 
@@ -222,10 +326,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "connect",
-        help="one-shot attach via Host gate (never returns keys): connect <id> -- <cmd…>",
+        help="attach via Host gate (never returns keys): connect <id> [interactive] | connect <id> -- <cmd…>",
     )
     c.add_argument("id")
-    c.add_argument("--timeout", type=int, default=60, help="one-shot command timeout seconds")
+    c.add_argument(
+        "--timeout",
+        type=int,
+        default=60,
+        help="one-shot command timeout seconds (interactive default 3600 via same flag)",
+    )
     c.add_argument("--json", action="store_true", help="print one-shot result JSON")
     c.add_argument("--quiet-entry", action="store_true", help="do not print entry metadata line")
     c.set_defaults(func=cmd_connect, argv=[])
@@ -331,6 +440,6 @@ if __name__ == "__main__":
 
 
 def rsiconnect_main(argv: Sequence[str] | None = None) -> int:
-    """Console-script alias: ``rsiconnect <lease_id> [-- cmd…]`` → ``rsiplat connect …``."""
+    """Console-script alias: ``rsiconnect <lease_id>`` / ``rsiconnect <id> -- cmd…``."""
     args = list(sys.argv[1:] if argv is None else argv)
     return main(["connect", *args])

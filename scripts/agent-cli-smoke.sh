@@ -27,7 +27,7 @@ run_dir = stage / "run"
 backend = LocalProcessBackend(stage / "units")
 task = TaskSpec(
     task_id="smoke-cli", run_id="s1", goal="agent-cli smoke", domain="test",
-    feedback=FeedbackGranularity.BIT, compute_mode=ComputeMode.JOB,
+    feedback=FeedbackGranularity.BIT, compute_mode=ComputeMode.INTERACTIVE_WORKER,
     budget=BudgetSpec(wall_s=600, gpu_s=0, llm_tokens=0, lease_count=20, max_concurrent_leases=2),
     roles=dev_open_role_table(train_gpu=0), isolation_label="dev-open",
 )
@@ -57,6 +57,20 @@ print("entry", entry)
 r = run(["connect", lid, "--quiet-entry", "--", "python", "-c", "print('smoke-ok')"])
 assert "smoke-ok" in r.stdout, r.stdout
 assert "BEGIN" not in r.stdout and "PRIVATE" not in r.stdout
+# interactive Session (WORKER / allow_session) — not Host bash -i
+r_w = run(["lease", "request", "--role", "worker", "--image", "local:smoke-w", "--timeout", "60", "--json"])
+wid = json.loads(r_w.stdout)["id"]
+run(["lease", "wait", wid, "--until", "READY", "--timeout", "15"])
+r_i = subprocess.run(
+    [py, "-m", "rsiplat.agent_cli", "connect", wid],
+    input="python -c \"print('interactive-ok')\"\nexit\n",
+    capture_output=True, text=True, timeout=60,
+)
+assert r_i.returncode == 0, (r_i.returncode, r_i.stdout, r_i.stderr)
+assert "interactive-ok" in r_i.stdout, r_i.stdout
+assert "session-mediated" in r_i.stderr.lower() or "connected" in r_i.stderr.lower()
+assert "bash -i" not in r_i.stderr.lower()
+run(["lease", "release", wid])
 # legacy exec still works
 r = run(["lease", "exec", lid, "--", "python", "-c", "print('exec-ok')"])
 assert "exec-ok" in r.stdout, r.stdout
