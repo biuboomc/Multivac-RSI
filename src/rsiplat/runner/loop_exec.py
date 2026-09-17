@@ -32,6 +32,7 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from rsiplat.agent import AgentContext
 from rsiplat.initialization import load_workplace_initial_plan
+from rsiplat.targets import pick_selected_target
 from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.runner.engines import ENGINE_CLASSES
 from rsiplat.runner.cycle_history import (
@@ -328,12 +329,15 @@ def _default_next_prompt(
     observation: Observation,
     *,
     history_block: str = "",
+    selected_target: str | None = None,
 ) -> str:
     lines: list[str] = []
     if observation.ok:
         lines.append("Previous cycle succeeded.")
     else:
         lines.append("Previous cycle needs fixes.")
+    if selected_target:
+        lines.append(f"Selected improvement target: {selected_target}")
     if observation.summary:
         lines.append(f"Summary: {observation.summary}")
     if observation.checks:
@@ -593,17 +597,38 @@ class TemplatePlanImprover:
             prior = read_cycles(_workspace_of(ctx), limit=self.history_limit)
             n_history = len(prior)
             history_block = format_history_for_prompt(prior, max_cycles=self.history_limit)
+        selected_id: str | None = None
+        compat = getattr(ctx, "compatibility", None)
+        if compat is not None:
+            targets = getattr(compat, "targets", ()) or ()
+            resources = getattr(compat, "resources", None)
+            chosen = pick_selected_target(targets, available_resources=resources)
+            if chosen is not None:
+                selected_id = chosen.id
+        prompt = _default_next_prompt(
+            observation,
+            history_block=history_block,
+            selected_target=selected_id,
+        )
+        meta: dict[str, object] = {
+            "planner": "template",
+            "history_cycles": n_history,
+            "heval_requested": False,
+        }
+        if selected_id is not None:
+            meta["selected_target"] = selected_id
         plan = ImprovementPlan(
-            prompt=_default_next_prompt(observation, history_block=history_block),
+            prompt=prompt,
             rationale=observation.summary,
             based_on_ok=observation.ok,
-            meta={"planner": "template", "history_cycles": n_history},
+            meta=meta,
         )
         ctx.log(
             "improve",
             planner="template",
             based_on_ok=plan.based_on_ok,
             history_cycles=plan.meta.get("history_cycles", 0),
+            selected_target=selected_id,
         )
         return plan
 
@@ -719,13 +744,27 @@ class KernelCycleImprover:
         loaded = load_workplace_initial_plan(_workspace_of(ctx))
         if loaded is None:
             return
+        meta: dict[str, object] = {"planner": "workplace-init", "heval_requested": False}
+        compat = getattr(ctx, "compatibility", None)
+        if compat is not None:
+            chosen = pick_selected_target(
+                getattr(compat, "targets", ()) or (),
+                available_resources=getattr(compat, "resources", None),
+            )
+            if chosen is not None:
+                meta["selected_target"] = chosen.id
         self._next_plan = ImprovementPlan(
             prompt=loaded["prompt"],
             rationale=loaded.get("rationale") or "workplace initial plan",
             based_on_ok=None,
-            meta={"planner": "workplace-init", "heval_requested": False},
+            meta=meta,
         )
-        ctx.log("seed_plan", source="workplace", heval=False)
+        ctx.log(
+            "seed_plan",
+            source="workplace",
+            heval=False,
+            selected_target=meta.get("selected_target"),
+        )
 
     def step(self, ctx: AgentContext, i: int) -> bool:
         self._maybe_seed_plan(ctx)

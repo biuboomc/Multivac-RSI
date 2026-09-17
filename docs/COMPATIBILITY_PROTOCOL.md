@@ -13,8 +13,10 @@ class CompatibilityLayer(Protocol):
 `CompatibilityView` contains an honest backend capability declaration, an
 optional feature set (for example `image.build`, `image.push` or
 `container.run`), a resource map, and the target descriptors visible under the
-current scope.  A target descriptor is deliberately small: an id, kind,
-availability, the operations it supports, and optional adapter metadata.
+current scope.  A target descriptor is deliberately small: an id, free-form
+kind label, availability, observability, mutability, the operations it
+supports, required resource keys, and optional adapter metadata.  Callers use
+`select_viable_targets` to intersect scope with resource/capability filters.
 
 ## Targets
 

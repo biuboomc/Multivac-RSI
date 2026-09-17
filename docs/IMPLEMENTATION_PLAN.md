@@ -155,6 +155,20 @@ Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）
 
 `FIXED` 模式只对 `OPEN` 目录做人工 allow-list 过滤。
 
+**Iteration 6（target capabilities，已接线）：**
+- `TargetDescriptor` 增加 `observable` / `mutable`（保留既有 `available` /
+  `operations` / `requires`）；`kind` 仍为适配器自由标签，**不是**硬编码枚举。
+- 辅助：`resources_satisfied`、`is_viable`、`select_viable_targets`、
+  `pick_selected_target`、`TargetCatalog.viable`。资源键来自兼容层
+  `resources`；`requires` 非空且资源未知时不放行。
+- `WorkplaceInitializer` / `build_inventory` 把能力字段写入
+  `.rsi/inventory.json`；`build_initial_plan` 只列出 viable（mutable +
+  resources ok）目标。
+- 可选：`TemplatePlanImprover` / `KernelCycleImprover` 在
+  `ImprovementPlan.meta["selected_target"]` 写入确定性首选目标 id（无 HEVAL）。
+- `FIXED` = allow-list ∩ `OPEN(available)`；单测覆盖 allow-list、OPEN、
+  resource-unavailable、旧构造兼容。
+
 ### Phase 4：三块内核的实际运行器
 
 将三块从概念协议变成可替换的运行单元：

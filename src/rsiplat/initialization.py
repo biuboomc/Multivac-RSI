@@ -139,7 +139,10 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
                     "id": str(getattr(t, "id", "")),
                     "kind": str(getattr(t, "kind", "") or ""),
                     "available": bool(getattr(t, "available", True)),
+                    "observable": bool(getattr(t, "observable", True)),
+                    "mutable": bool(getattr(t, "mutable", True)),
                     "operations": list(getattr(t, "operations", ()) or ()),
+                    "requires": list(getattr(t, "requires", ()) or ()),
                 }
             )
         feats = getattr(compat, "features", None) or ()
@@ -193,11 +196,22 @@ def build_initial_plan(
     if task is not None:
         goal = str(getattr(task, "goal", "") or "").strip()
 
-    target_ids = [
-        str(t.get("id"))
-        for t in (inventory.get("targets") or [])
-        if isinstance(t, Mapping) and t.get("id")
-    ]
+    # Prefer agent-facing viable targets: available + mutable + resources ok.
+    # Inventory is already secret-scrubbed; resource keys come from inventory.
+    inv_resources = inventory.get("resources") or {}
+    resource_keys = set(inv_resources.keys()) if isinstance(inv_resources, Mapping) else set()
+    target_ids: list[str] = []
+    for t in inventory.get("targets") or []:
+        if not isinstance(t, Mapping) or not t.get("id"):
+            continue
+        if t.get("available") is False:
+            continue
+        if t.get("mutable") is False:
+            continue
+        reqs = t.get("requires") or []
+        if isinstance(reqs, (list, tuple)) and any(str(r) not in resource_keys for r in reqs):
+            continue
+        target_ids.append(str(t["id"]))
     check_names = [
         str(c.get("name"))
         for c in checks
