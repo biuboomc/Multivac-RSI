@@ -203,6 +203,19 @@ Level n：改进 Level n-1 的 RSI 过程
 每层复用相同的初始化和三块内核。高层是否保存和观察低层的哪些结果，
 由高层 agent 自己决定；平台只提供可选的访问通道。
 
+**Iteration 7（RecursiveSubject，已接线）：**
+- `rsiplat.recursive.RecursiveSubject`：把下层 `Improver`（通常是
+  `KernelCycleImprover`）包装成可改进目标 + 同构 Executor；**不**另起第二套
+  loop 语义。
+- 高层 Execute = 最多 `child_cycles` 次 child `step`；可选通道
+  `read_child_cycles` 读下层 `.rsi/cycles.jsonl`（用不用由高层 agent 决定）。
+- `TargetDescriptor` 自由 `kind`（默认 `rsi-process`）；`TargetCatalog.register` /
+  FIXED allow-list 可含递归 subject id。
+- 深度上限 `max_depth`（默认 2）；父 `BudgetView` 在每个 child step 前闸门；
+  不请求 HEVAL、不向 child workplace 注入 host secrets（沿用既有规则）。
+- `KernelCycleImprover(executor=subject)` 复用同一 Improver 形状；
+  `ThreeBlockKernel(subject, …)` 亦可直接接线。
+
 ### Phase 6：兼容层适配器与分块编译
 
 将逻辑工作流编译成物理执行计划：

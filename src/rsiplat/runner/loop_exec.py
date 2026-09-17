@@ -208,6 +208,9 @@ def _parse_runner_stdout(
 def _execution_ok(execution: Any) -> bool:
     if isinstance(execution, HarnessTurnResult):
         return execution.status == "ok"
+    ok = getattr(execution, "ok", None)
+    if isinstance(ok, bool):
+        return ok
     return True
 
 
@@ -703,12 +706,17 @@ class KernelCycleImprover:
 
         InnerLoop(host, KernelCycleImprover("stub"),
                   initializer=default_workplace_initializer())
+
+    For recursive Level-n RSI, pass a ``RecursiveSubject`` (or any Executor)
+    via ``executor=`` so the same Improver / three-block shape runs with a
+    different Execute meaning — no second loop language.
     """
 
     def __init__(
         self,
         engine_id: str | None = None,
         *,
+        executor=None,
         tester=None,
         improver=None,
         stop_on_executor_error: bool = True,
@@ -718,11 +726,19 @@ class KernelCycleImprover:
         initial_plan: Any = None,
         seed_from_workplace: bool = True,
     ) -> None:
-        self.executor = HarnessExecutor(engine_id)
+        if executor is not None:
+            self.executor = executor
+        else:
+            self.executor = HarnessExecutor(engine_id)
         if tester is None:
             tester = WorkspaceObserver(checks=checks)
         if improver is None:
             if planner_via_executor:
+                if not isinstance(self.executor, HarnessExecutor):
+                    raise TypeError(
+                        "planner_via_executor requires a HarnessExecutor; "
+                        "got custom executor={0!r}".format(type(self.executor).__name__)
+                    )
                 improver = ExecutorPlanImprover(self.executor)
             else:
                 improver = TemplatePlanImprover()
@@ -787,7 +803,9 @@ class KernelCycleImprover:
         return True
 
     def stop(self) -> None:
-        self.executor.stop()
+        stop = getattr(self.executor, "stop", None)
+        if callable(stop):
+            stop()
 
 
 __all__ = [
