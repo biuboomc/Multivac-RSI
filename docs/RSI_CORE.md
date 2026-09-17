@@ -55,10 +55,11 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 ### Execute
 
 > **Primary path (design A, 2026-09-17):** the model lives in the harness and
-> drives compute via the unified platform CLI (`rsiplat lease …`) talking to a
-> Host-side Unix JSON **agent gate**. See `docs/AGENT_CLI.md`. Host gates
-> budget/policy and maps to backends; never expose `rjob` / `sandboxctl` to the
-> model.
+> drives compute via the unified platform CLI (`rsiplat lease …` / `rsiplat connect`)
+> talking to a Host-side Unix JSON **agent gate**. Flow: **request → wait (machine
+> entry) → connect → release**. The gate holds SSH/session keys; the model never
+> receives private keys. See `docs/AGENT_CLI.md`. Host gates budget/policy and
+> maps to backends; never expose `rjob` / `sandboxctl` to the model.
 
 ### Execute (legacy host-driven)
 

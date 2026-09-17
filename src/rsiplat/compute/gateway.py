@@ -36,6 +36,7 @@ from rsiplat.compute.backend import (
 from rsiplat.compute.lease import (
     ExecResult,
     LeaseId,
+    MachineEntry,
     LeaseReceipt,
     LeaseRecord,
     LeaseRejected,
@@ -46,7 +47,7 @@ from rsiplat.compute.lease import (
     Usage,
     new_lease_id,
 )
-from rsiplat.compute.session import Session
+from rsiplat.compute.session import CommandDenied, Session
 from rsiplat.spec import RolePolicySpec, TaskSpec
 
 
@@ -326,6 +327,88 @@ class PolicyGateway:
                 live.rec.transition(LeaseState.RUNNING)
             live.session = Session(lid, ch, live.resolved.policy.command_denylist, self._on_session_cmd, default_timeout_s)
             return live.session
+
+
+    def machine_entry(self, lid: LeaseId) -> MachineEntry:
+        """Return public machine-entry metadata for a READY/RUNNING lease.
+
+        Never includes SSH private keys, tokens, or other secrets. Backends may
+        supply host/port/user/protocol via ``machine_entry``; otherwise a
+        gate-local ``protocol=local`` entry is synthesized.
+        """
+        live = self._live_of(lid)
+        with live.lock:
+            h = self._require_ready(live)
+            raw: dict[str, object] = {}
+            fn = getattr(self.backend, "machine_entry", None)
+            if callable(fn):
+                got = fn(h, lease_id=str(lid))
+                if got:
+                    raw = dict(got)
+            host = str(raw.get("host") or "127.0.0.1")
+            port = int(raw.get("port") or 0)
+            user = str(raw.get("user") or "job")
+            protocol = str(raw.get("protocol") or "local")
+            if protocol not in ("ssh", "local"):
+                protocol = "local"
+            return MachineEntry(
+                host=host, port=port, user=user, protocol=protocol, lease_id=str(lid)
+            )
+
+    def connect_exec(self, lid: LeaseId, argv: list[str], timeout_s: int = 60) -> ExecResult:
+        """Run one command via the Host-held session/proxy (no keys to the agent).
+
+        Uses the Session wrapper (command denylist + ledger) when the backend
+        advertises ``sessions``; otherwise falls back to ``exec``. Unlike
+        ``open_session``, this gate path does not require ``allow_session`` —
+        the Host mediates the channel.
+        """
+        if not argv:
+            raise ValueError("connect_exec requires non-empty argv")
+        live = self._live_of(lid)
+        session: Session | None = None
+        with live.lock:
+            h = self._require_ready(live)
+            caps = self.backend.capabilities()
+            if caps.sessions:
+                if live.session is None or live.session.closed:
+                    ch = self.backend.open_channel(h)
+                    live.session = Session(
+                        lid,
+                        ch,
+                        live.resolved.policy.command_denylist,
+                        self._on_session_cmd,
+                        timeout_s,
+                    )
+                if live.rec.state == LeaseState.READY:
+                    live.rec.transition(LeaseState.RUNNING)
+                session = live.session
+        if session is not None:
+            return session.run(argv, timeout_s)
+        return self.exec(lid, argv, timeout_s)
+
+    def connect_shell_info(self, lid: LeaseId) -> tuple[Path, dict[str, str], MachineEntry]:
+        """Prep an interactive gate-local shell (workdir + env + entry).
+
+        Keys/tokens stay in policy env on the Host side only; the agent CLI
+        never receives them as files. Requires a backend ``workdir`` hook.
+        """
+        live = self._live_of(lid)
+        with live.lock:
+            h = self._require_ready(live)
+            wd_fn = getattr(self.backend, "workdir", None)
+            if not callable(wd_fn):
+                raise BackendError(
+                    "backend cannot provide a local workdir for interactive connect; "
+                    "use `rsiplat connect <id> -- <cmd>` (one-shot) instead"
+                )
+            workdir = Path(wd_fn(h))
+            if live.rec.state == LeaseState.READY:
+                live.rec.transition(LeaseState.RUNNING)
+            env = dict(live.resolved.policy.env)
+            # entry without holding lock longer than needed
+        entry = self.machine_entry(lid)
+        return workdir, env, entry
 
     def _on_session_cmd(self, lid: LeaseId, cmdline: str, res: ExecResult | None, denied: str | None) -> None:
         self.budget.ledger.record(

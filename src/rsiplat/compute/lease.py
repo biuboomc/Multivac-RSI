@@ -152,6 +152,31 @@ class ExecResult:
 
 
 @dataclass(frozen=True)
+class MachineEntry:
+    """How the agent *names* a ready machine — never contains keys or tokens.
+
+    ``protocol`` is ``"ssh"`` for real remote SSH (keys stay in the Host/adapter)
+    or ``"local"`` for gate-mediated connect into an isolated unit directory.
+    Agents attach with ``rsiplat connect <lease_id>``; they do not open raw SSH.
+    """
+
+    host: str
+    port: int
+    user: str
+    protocol: str  # "ssh" | "local"
+    lease_id: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "host": self.host,
+            "port": self.port,
+            "user": self.user,
+            "protocol": self.protocol,
+            "lease_id": self.lease_id,
+        }
+
+
+@dataclass(frozen=True)
 class Usage:
     """Resource usage as reported by the backend. ``None`` = not measured."""
 

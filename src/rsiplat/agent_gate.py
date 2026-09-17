@@ -17,7 +17,10 @@ from __future__ import annotations
 import enum
 import json
 import os
+import select
+import shutil
 import socket
+import subprocess
 import threading
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -29,6 +32,7 @@ from rsiplat.compute.backend import BackendError, Capabilities
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway
 from rsiplat.compute.lease import (
+    MachineEntry,
     ExecResult,
     LeaseId,
     LeaseReceipt,
@@ -131,6 +135,10 @@ class AgentGateHandler:
                 return self._op_logs(req)
             if op == "lease.release":
                 return self._op_release(req)
+            if op == "lease.entry":
+                return self._op_entry(req)
+            if op == "lease.connect":
+                return self._op_connect(req)
             return _err(ValueError(f"unknown op: {op}"), typ="ValueError")
         except LeaseRejected as e:
             return _err(e, typ="LeaseRejected", code=e.code)
@@ -184,7 +192,13 @@ class AgentGateHandler:
         until = str(req.get("until") or "READY")
         timeout_s = float(req.get("timeout_s", 3600))
         st = self._client.wait(lid, until=until, timeout_s=timeout_s)
-        return _ok({"id": str(lid), "state": st.value})
+        out: dict[str, Any] = {"id": str(lid), "state": st.value}
+        if st.value in ("READY", "RUNNING"):
+            try:
+                out["entry"] = self._client.machine_entry(lid).to_dict()
+            except Exception as e:  # noqa: BLE001 — entry is best-effort on wait
+                out["entry_error"] = f"{type(e).__name__}: {e}"
+        return _ok(out)
 
     def _op_state(self, req: Mapping[str, Any]) -> dict[str, Any]:
         lid = self._lease_id(req)
@@ -249,6 +263,27 @@ class AgentGateHandler:
         lid = self._lease_id(req)
         receipt = self._client.release(lid)
         return _ok(_receipt_dict(receipt))
+
+    def _op_entry(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        lid = self._lease_id(req)
+        entry = self._client.machine_entry(lid)
+        return _ok({"id": str(lid), "entry": entry.to_dict()})
+
+    def _op_connect(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        """One-shot connect (argv required). Interactive connect is handled by the server."""
+        lid = self._lease_id(req)
+        argv = req.get("argv")
+        if not isinstance(argv, list) or not argv:
+            raise ValueError(
+                "lease.connect (one-shot) requires non-empty argv; for interactive use mode=shell"
+            )
+        timeout_s = int(req.get("timeout_s", 60))
+        res = self._client.connect_exec(lid, [str(a) for a in argv], timeout_s)
+        out = _exec_result_dict(res)
+        out["id"] = str(lid)
+        out["entry"] = self._client.machine_entry(lid).to_dict()
+        return _ok(out)
+
 
 
 def _exec_result_dict(res: ExecResult) -> dict[str, Any]:
@@ -393,10 +428,105 @@ class AgentGateServer:
         conn.settimeout(30.0)
         raw = _recv_json(conn)
         if raw is None:
-            resp = _err(ValueError("empty or invalid JSON request"), typ="ValueError")
-        else:
-            resp = self._handler.handle(raw)
-        _send_json(conn, resp)
+            _send_json(conn, _err(ValueError("empty or invalid JSON request"), typ="ValueError"))
+            return
+        op = str(raw.get("op") or "")
+        # Interactive connect: JSON ack (newline-terminated) then stdio bridge.
+        if op == "lease.connect" and (
+            raw.get("mode") == "shell"
+            or raw.get("interactive") is True
+            or not raw.get("argv")
+        ):
+            if isinstance(raw.get("argv"), list) and raw.get("argv"):
+                _send_json(conn, self._handler.handle(raw))
+                return
+            self._handle_connect_shell(conn, raw)
+            return
+        _send_json(conn, self._handler.handle(raw))
+
+    def _handle_connect_shell(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
+        """Attach an interactive shell in the unit workdir; keys never leave the Host."""
+        try:
+            lid = self._handler._lease_id(raw)  # noqa: SLF001
+            workdir, env, entry = self.gateway.connect_shell_info(lid)
+        except Exception as e:  # noqa: BLE001
+            _send_json(conn, _err(e))
+            return
+        ack = _ok(
+            {
+                "id": str(entry.lease_id),
+                "mode": "interactive",
+                "entry": entry.to_dict(),
+            }
+        )
+        conn.sendall(
+            (json.dumps(ack, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        )
+        shell = shutil.which("bash") or shutil.which("sh")
+        if not shell:
+            conn.sendall(b"rsiplat-connect: no bash/sh on Host\n")
+            return
+        run_env = {
+            k: os.environ[k]
+            for k in ("PATH", "TERM", "HOME", "USER", "LANG", "LC_ALL")
+            if k in os.environ
+        }
+        run_env.update(env)
+        run_env.setdefault("PS1", "rsiplat-job$ ")
+        try:
+            proc = subprocess.Popen(
+                [shell, "-i"] if shell.endswith("bash") else [shell],
+                cwd=str(workdir),
+                env=run_env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+            )
+        except OSError as e:
+            conn.sendall(f"rsiplat-connect: failed to spawn shell: {e}\n".encode())
+            return
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            conn.settimeout(None)
+            while True:
+                ready, _, _ = select.select([conn, proc.stdout], [], [], 1.0)
+                if proc.stdout in ready:
+                    data = proc.stdout.read(65536)
+                    if not data:
+                        break
+                    conn.sendall(data)
+                if conn in ready:
+                    try:
+                        data = conn.recv(65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    try:
+                        proc.stdin.write(data)
+                        proc.stdin.flush()
+                    except BrokenPipeError:
+                        break
+                if proc.poll() is not None:
+                    while True:
+                        data = proc.stdout.read(65536)
+                        if not data:
+                            break
+                        conn.sendall(data)
+                    break
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
 
 
 def _recv_json(conn: socket.socket, max_bytes: int = 16 << 20) -> dict[str, Any] | None:

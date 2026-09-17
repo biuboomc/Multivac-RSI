@@ -191,3 +191,98 @@ def test_mock_rjob_via_gate(tmp_path):
         assert rel["ok"]
     finally:
         host.close()
+
+
+
+def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
+    """Primary path: request → wait (entry) → connect echo ok → release; no keys."""
+    from rsiplat.agent_cli import main as cli_main
+    from rsiplat.agent_gate import call_gate
+
+    sock = gated_host.agent_gate_path
+    req = call_gate(
+        sock,
+        {"op": "lease.request", "role": "env", "image": "local:conn", "timeout_s": 60, "gpu": 0},
+    )
+    assert req["ok"], req
+    lid = req["result"]["id"]
+
+    st = call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
+    assert st["ok"], st
+    entry = st["result"]["entry"]
+    assert entry["protocol"] in ("local", "ssh")
+    assert entry["host"]
+    assert entry["user"]
+    assert entry["lease_id"] == lid
+    assert isinstance(entry["port"], int)
+    blob = json.dumps(st)
+    assert "BEGIN" not in blob
+    assert "PRIVATE" not in blob.upper()
+    assert "-----" not in blob
+
+    conn = call_gate(
+        sock,
+        {"op": "lease.connect", "id": lid, "argv": ["python", "-c", "print('ok')"], "timeout_s": 30},
+    )
+    assert conn["ok"], conn
+    assert conn["result"]["exit_code"] == 0
+    assert "ok" in conn["result"]["stdout"]
+    assert "entry" in conn["result"]
+    blob2 = json.dumps(conn)
+    assert "BEGIN" not in blob2 and "PRIVATE" not in blob2.upper()
+
+    rc = cli_main(["connect", lid, "--quiet-entry", "--", "python", "-c", "print('cli-ok')"])
+    captured = capsys.readouterr()
+    assert rc == 0, (rc, captured)
+    assert "cli-ok" in captured.out
+    assert "BEGIN" not in captured.out and "PRIVATE" not in captured.out.upper()
+
+    assert cli_main(["lease", "entry", lid]) == 0
+    entry_out = json.loads(capsys.readouterr().out)
+    assert entry_out["entry"]["lease_id"] == lid
+
+    rel = call_gate(sock, {"op": "lease.release", "id": lid})
+    assert rel["ok"]
+
+
+def test_mock_rjob_connect_entry(tmp_path):
+    from rsiplat.agent_gate import call_gate
+    from rsiplat.compute.backends.mock_pjlab import MockRjobBackend
+    from rsiplat.host import Host
+
+    task = make_task(strict=False, train_gpu=0)
+    backend = MockRjobBackend(tmp_path / "rjob")
+    host = Host.create(task, backend, tmp_path / "run")
+    try:
+        sock = host.start_agent_gate()
+        req = call_gate(
+            sock, {"op": "lease.request", "role": "env", "image": "mock:img", "timeout_s": 60}
+        )
+        assert req["ok"], req
+        lid = req["result"]["id"]
+        st = call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 15})
+        assert st["ok"] and "entry" in st["result"]
+        assert st["result"]["entry"]["protocol"] == "local"
+        assert st["result"]["entry"]["port"] > 0
+        conn = call_gate(
+            sock,
+            {
+                "op": "lease.connect",
+                "id": lid,
+                "argv": ["python", "-c", "print('mock-conn')"],
+                "timeout_s": 30,
+            },
+        )
+        assert conn["ok"] and "mock-conn" in conn["result"]["stdout"]
+        for p in (tmp_path / "rjob").rglob("*"):
+            if p.is_file():
+                name = p.name.lower()
+                assert "id_rsa" not in name
+                assert not name.endswith(".pem")
+                if p.stat().st_size < 1_000_000:
+                    data = p.read_bytes()
+                    assert b"BEGIN OPENSSH PRIVATE KEY" not in data
+                    assert b"BEGIN RSA PRIVATE KEY" not in data
+        call_gate(sock, {"op": "lease.release", "id": lid})
+    finally:
+        host.close()

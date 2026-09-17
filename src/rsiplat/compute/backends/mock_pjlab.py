@@ -20,6 +20,7 @@ import hashlib
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -86,6 +87,7 @@ class _RjobUnit:
     name: str
     staging: Path  # host-side isolated dir; maps to /job inside the unit
     created: float
+    entry_port: int = 0  # loopback identity for MachineEntry; no listener/keys
     state: BackendState = BackendState.PENDING
     logs: list[tuple[float, str]] = field(default_factory=list)
     events: list[tuple[float, str]] = field(default_factory=list)
@@ -94,6 +96,17 @@ class _RjobUnit:
     polls: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
     stopped: bool = False
+
+
+
+def _free_loopback_port() -> int:
+    """Allocate an ephemeral 127.0.0.1 port number for MachineEntry identity.
+
+    The socket is closed immediately — connect is gate-mediated, not raw TCP.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 class MockRjobBackend:
@@ -290,6 +303,7 @@ class MockRjobBackend:
             name=name,
             staging=staging,
             created=time.monotonic(),
+            entry_port=_free_loopback_port(),
             state=state,
             policy_env=dict(req.policy.env),
         )
@@ -390,6 +404,29 @@ class MockRjobBackend:
                 pass
 
         return _Chan()
+
+
+    def workdir(self, h: Handle) -> Path:
+        """Host path of the unit's /job tree (gate connect cwd)."""
+        return self._unit(h).staging
+
+    def machine_entry(self, h: Handle, lease_id: str = "") -> dict[str, object]:
+        """Public machine entry metadata — no keys/tokens.
+
+        ``protocol=local``: the agent attaches via ``rsiplat connect`` through the
+        Host gate. ``host/port/user`` name the machine; auth material never leaves
+        the adapter/gate.
+        """
+        u = self._unit(h)
+        self._require_running(u)
+        return {
+            "host": "127.0.0.1",
+            "port": int(u.entry_port),
+            "user": "job",
+            "protocol": "local",
+            "lease_id": str(lease_id) if lease_id else "",
+        }
+
 
 
 # ---------------------------------------------------------------------------
