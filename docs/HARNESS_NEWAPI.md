@@ -1,0 +1,34 @@
+# Harness × NewAPI (`gemini-3.8-flash`)
+
+Gateway: OpenAI-compatible NewAPI (`OPENAI_BASE_URL=http://…:3888/v1`, `OPENAI_API_KEY=…`).
+For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked mihomo can break auth).
+
+## Matrix (h-dev `:full`)
+
+| Harness | Status | How |
+|--------|--------|-----|
+| `stub` | OK | no model |
+| `opencode` | OK | `RSI_OPENCODE_MODEL=newapi/gemini-3.8-flash` + writable `XDG_CONFIG` openai-compatible provider |
+| `codex` | OK | `CODEX_HOME` config with `[model_providers.newapi]` `env_key=OPENAI_API_KEY` `wire_api=responses` (commit `37c0886`) |
+| `dsh` | OK when wired | provider **`deepseek-official`** (default) + `DEEPSEEK_BASE_URL`/`OPENAI_BASE_URL` + API key; set **`DSH_MAX_TOKENS≤8192`** (default 8192 when base_url set). **Do not** set `DSH_PROVIDER=openai` (no adapter). Gemini rejects `maxOutputTokens=256000`. |
+| `pi` | needs vendor | Node needs `libatomic.so.1`; package needs `@earendil-works/chord` (+ siblings) under `/opt/harness/pi/node_modules`. |
+
+## DSH env
+
+| Var | Role |
+|-----|------|
+| `DSH_MODEL` | model id (e.g. `gemini-3.8-flash`) |
+| `DSH_PROVIDER` | default `deepseek-official`; **never** `openai` |
+| `DSH_BASE_URL` / `DEEPSEEK_BASE_URL` / `OPENAI_BASE_URL` | gateway `/v1` |
+| `DSH_API_KEY` / `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | bearer |
+| `DSH_MAX_TOKENS` | optional; default `8192` when a base URL is set |
+
+## Pi vendor checklist
+
+Under `docker/agent-runner/vendor/pi/`:
+
+- full `@earendil-works/pi-coding-agent` tree (already copied)
+- `node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}` matching shrinkwrap (e.g. `0.85.1`)
+- `vendor/lib/libatomic.so.1*` + image `LD_LIBRARY_PATH=/opt/harness/lib`
+
+Pi model/API env follows upstream README (`OPENAI_API_KEY` / provider config); after vendor is complete, smoke with `RSI_HARNESS=pi` and proxy disabled.

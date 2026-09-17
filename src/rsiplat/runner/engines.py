@@ -57,6 +57,24 @@ class DshHarness(CliHarnessGlue):
             return "deepseek_harness.sdk"
         return super().resolve_binary()
 
+    def run_turn(self, prompt: str, *, session_id: str | None = None):
+        # Validate provider even when the SDK/binary is absent (cli_glue would
+        # otherwise return a surface-ready ok diagnostic and hide the misconfig).
+        provider = (os.environ.get("DSH_PROVIDER") or "").strip()
+        if provider.lower() == "openai":
+            return HarnessTurnResult(
+                messages=(),
+                status="error",
+                error=(
+                    "DSH_PROVIDER=openai is not registered; use deepseek-official "
+                    "(default) with DSH_BASE_URL/DEEPSEEK_BASE_URL or OPENAI_BASE_URL "
+                    "pointing at an OpenAI-compatible gateway (e.g. NewAPI), plus "
+                    "DSH_API_KEY/DEEPSEEK_API_KEY/OPENAI_API_KEY. Cap tokens with "
+                    "DSH_MAX_TOKENS (Gemini max is <65537)."
+                ),
+            )
+        return super().run_turn(prompt, session_id=session_id)
+
     def _run_engine(
         self,
         binary: str,
@@ -66,6 +84,19 @@ class DshHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None and self._surface is not None
+        provider = (os.environ.get("DSH_PROVIDER") or "").strip()
+        if provider.lower() == "openai":
+            return HarnessTurnResult(
+                messages=(),
+                status="error",
+                error=(
+                    "DSH_PROVIDER=openai is not registered; use deepseek-official "
+                    "(default) with DSH_BASE_URL/DEEPSEEK_BASE_URL or OPENAI_BASE_URL "
+                    "pointing at an OpenAI-compatible gateway (e.g. NewAPI), plus "
+                    "DSH_API_KEY/DEEPSEEK_API_KEY/OPENAI_API_KEY. Cap tokens with "
+                    "DSH_MAX_TOKENS (Gemini max is <65537)."
+                ),
+            )
         try:
             from deepseek_harness import DeepSeekHarness
         except ImportError:
@@ -85,8 +116,36 @@ class DshHarness(CliHarnessGlue):
         }
         if os.environ.get("DSH_MODEL"):
             kwargs["model"] = os.environ["DSH_MODEL"]
-        if os.environ.get("DSH_PROVIDER"):
-            kwargs["provider"] = os.environ["DSH_PROVIDER"]
+        if provider:
+            kwargs["provider"] = provider
+        base_url = (
+            os.environ.get("DSH_BASE_URL")
+            or os.environ.get("DEEPSEEK_BASE_URL")
+            or os.environ.get("OPENAI_BASE_URL")
+            or ""
+        ).strip()
+        if base_url:
+            kwargs["base_url"] = base_url
+        api_key = (
+            os.environ.get("DSH_API_KEY")
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or ""
+        ).strip()
+        if api_key:
+            kwargs["api_key"] = api_key
+        max_tokens = (os.environ.get("DSH_MAX_TOKENS") or "").strip()
+        if max_tokens:
+            try:
+                kwargs["max_tokens"] = int(max_tokens)
+            except ValueError:
+                return HarnessTurnResult(
+                    messages=(), status="error",
+                    error=f"DSH_MAX_TOKENS must be int, got {max_tokens!r}",
+                )
+        elif base_url:
+            # Safe default for non-DeepSeek gateways (Gemini rejects 256000).
+            kwargs["max_tokens"] = 8192
         try:
             with DeepSeekHarness(**kwargs) as harness:  # type: ignore[arg-type]
                 result = harness.run(prompt, session_id=session_id)
