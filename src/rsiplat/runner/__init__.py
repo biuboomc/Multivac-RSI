@@ -20,6 +20,8 @@ from rsiplat.runner.cycle_history import (
 from rsiplat.runner.loop_exec import (
     CheckResult,
     CheckSpec,
+    ConnectCliExecutor,
+    EXECUTE_MODE_ENV,
     ExecutorPlanImprover,
     HarnessExecutor,
     ImprovementPlan,
@@ -30,7 +32,9 @@ from rsiplat.runner.loop_exec import (
     StrategyPlanImprover,
     TemplatePlanImprover,
     WorkspaceObserver,
+    build_executor,
     discover_checks,
+    resolve_execute_mode,
     run_check,
 )
 from rsiplat.runner.persist import restore_surface, snapshot_all_surfaces, snapshot_surface
@@ -70,8 +74,12 @@ __all__ = [
     "restore_surface",
     "snapshot_all_surfaces",
     "require_open_source",
+    "ConnectCliExecutor",
+    "EXECUTE_MODE_ENV",
     "HarnessExecutor",
     "KernelCycleImprover",
+    "build_executor",
+    "resolve_execute_mode",
     "CheckSpec",
     "CheckResult",
     "Observation",

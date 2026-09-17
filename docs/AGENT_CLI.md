@@ -47,6 +47,21 @@ rsiplat lease release "$ID"
 `lease entry <id>` reprints the machine entry. `lease exec` still works as a
 legacy one-shot helper; prefer **connect -- cmd** for the SSH-like path.
 
+
+## Kernel execute mode (`RSI_EXECUTE_MODE`)
+
+| Mode | Class | Meaning |
+|------|-------|---------|
+| `connect-cli` (**primary**) | `ConnectCliExecutor` | lease request → wait → connect → release via the agent gate; writes `.rsi/connect_marker.txt` + `last_connect.json`. No `runner --prompt`. |
+| unset / `legacy-prompt` (**legacy**) | `HarnessExecutor` | host-driven `work.exec(python -m rsiplat.runner.main --prompt …)` or in-process stub. |
+
+```bash
+export RSI_EXECUTE_MODE=connect-cli   # KernelCycleImprover uses ConnectCliExecutor
+# default / RSI_EXECUTE_MODE=legacy-prompt → HarnessExecutor
+```
+
+Optional: `RSI_CONNECT_ROLE` (default `env`), `RSI_CONNECT_IMAGE` (default `local:connect-cli`).
+
 ## Rejected / legacy paths
 
 * **Rejected:** giving the agent SSH private keys or asking it to run raw `ssh`.
@@ -69,9 +84,12 @@ sock = host.start_agent_gate()   # → <run_dir>/agent.gate.sock
 
 Env:
 
-| Variable         | Meaning                                      |
-|------------------|----------------------------------------------|
-| `RSI_AGENT_GATE` | Absolute path to the Unix domain socket      |
+| Variable            | Meaning                                      |
+|---------------------|----------------------------------------------|
+| `RSI_AGENT_GATE`    | Absolute path to the Unix domain socket      |
+| `RSI_EXECUTE_MODE`  | `connect-cli` (primary) or `legacy-prompt`   |
+| `RSI_CONNECT_ROLE`  | Role for ConnectCliExecutor (default `env`)  |
+| `RSI_CONNECT_IMAGE` | Image for ConnectCliExecutor leases          |
 
 No secrets appear in gate responses. Lease policy still comes only from the
 Task Spec role table (no silent scheduler downgrade). Machine `entry` fields
@@ -139,9 +157,17 @@ adapter/gate memory only.
 ## Smoke / tests
 
 ```bash
-pytest tests/test_agent_cli.py
+pytest tests/test_agent_cli.py tests/test_connect_cli_executor.py
 bash scripts/agent-cli-smoke.sh
+bash scripts/e2e-connect-harness-smoke.sh                 # local backend
+RSI_E2E_BACKEND=mock-rjob bash scripts/e2e-connect-harness-smoke.sh
 ```
+
+The E2E harness boots Host+gate, bootstraps the workplace (`.rsi/` inventory /
+checks / initial_plan / cycles), runs the model-side CLI connect flow with an
+observable marker, then one `KernelCycleImprover` step via `ConnectCliExecutor`
+so next-plan / cycles remain readable. **Mock/local only** — no real rjob,
+sandboxctl, or PJLab keys.
 
 See also `docs/RSI_CORE.md` (pointer) and `docs/MOCK_PJLAB.md` (mock backends
 behind the same CLI).
