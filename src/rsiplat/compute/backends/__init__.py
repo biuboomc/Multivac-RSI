@@ -1,6 +1,7 @@
 """Backend adapters (the compatibility layer's concrete side).
 
-``LocalProcessBackend`` and ``DockerSiblingBackend`` are functional.
+``LocalProcessBackend``, ``DockerSiblingBackend``, and the PJLab mocks
+(``MockRjobBackend``, ``MockOpenSandboxBackend``) are functional.
 The remaining scheduler families in ``stubs`` are typed checklists that raise
 ``NotImplementedError`` with the intended mapping.
 
@@ -15,6 +16,7 @@ from typing import Callable
 from rsiplat.compute.backend import ComputeBackend
 from rsiplat.compute.backends.docker import DockerSiblingBackend
 from rsiplat.compute.backends.local import LocalProcessBackend
+from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from rsiplat.compute.backends.stubs import (
     ApptainerSlurmBackend,
     HarborSandboxBackend,
@@ -28,6 +30,8 @@ _REGISTRY: dict[str, Callable[..., ComputeBackend]] = {
     "docker": DockerSiblingBackend,
     "apptainer-slurm": ApptainerSlurmBackend,
     "rjob": RjobRlaunchBackend,
+    "mock-rjob": MockRjobBackend,
+    "mock-sandbox": MockOpenSandboxBackend,
     "k8s": KubernetesBackend,
     "harbor": HarborSandboxBackend,
     "training-api": TrainingApiBackend,
@@ -53,6 +57,8 @@ def available() -> list[str]:
 __all__ = [
     "DockerSiblingBackend",
     "LocalProcessBackend",
+    "MockOpenSandboxBackend",
+    "MockRjobBackend",
     "available",
     "get_backend",
     "register",

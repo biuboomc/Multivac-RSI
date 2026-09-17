@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from rsiplat.compute.backend import BackendState, ComputeBackend, Mount, NetworkMode, Policy, ResolvedLease
 from rsiplat.compute.backends.local import LocalProcessBackend
+from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 from fakes import FakeGpuBackend
@@ -24,6 +25,8 @@ from fakes import FakeGpuBackend
 BACKENDS = {
     "local": lambda tmp: LocalProcessBackend(tmp / "units"),
     "fake-gpu": lambda tmp: FakeGpuBackend(),
+    "mock-rjob": lambda tmp: MockRjobBackend(tmp / "mock-rjob"),
+    "mock-sandbox": lambda tmp: MockOpenSandboxBackend(tmp / "mock-sandbox"),
 }
 
 
