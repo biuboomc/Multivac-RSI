@@ -167,6 +167,13 @@ class OpenCodeHarness(CliHarnessGlue):
         # Only resume when RSI_OPENCODE_RESUME=1; a fresh smoke/session id
         # is not an OpenCode session and would fail with "Session not found".
         argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
+        model = (os.environ.get("RSI_OPENCODE_MODEL") or os.environ.get("OPENAI_MODEL") or "").strip()
+        if model:
+            # OpenCode wants provider/model; allow bare ids via RSI_OPENCODE_PROVIDER.
+            if "/" not in model:
+                provider = (os.environ.get("RSI_OPENCODE_PROVIDER") or "newapi").strip()
+                model = f"{provider}/{model}"
+            argv.extend(["-m", model])
         if session_id and os.environ.get("RSI_OPENCODE_RESUME") == "1":
             argv.extend(["--session", session_id])
         argv.append(prompt)

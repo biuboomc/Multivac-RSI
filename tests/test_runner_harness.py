@@ -87,3 +87,28 @@ def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
         r = h.run_turn("do it")
         assert r.status == "ok"
         assert any(needle in a for a in calls[0])
+
+
+def test_opencode_model_flag(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import OpenCodeHarness
+
+    monkeypatch.setenv("RSI_OPENCODE_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("RSI_OPENCODE_PROVIDER", "newapi")
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(OpenCodeHarness, "resolve_binary", lambda self: "/bin/opencode")
+    monkeypatch.setattr(OpenCodeHarness, "invoke", fake_invoke)
+    h = OpenCodeHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("do it")
+    assert r.status == "ok"
+    assert "-m" in calls[0]
+    assert "newapi/gemini-3.8-flash" in calls[0]
