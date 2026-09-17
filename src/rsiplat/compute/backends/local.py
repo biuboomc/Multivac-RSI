@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -49,11 +50,19 @@ _OS_ENV_KEEP = ("PATH", "SYSTEMROOT", "SystemRoot", "COMSPEC", "TEMP", "TMP", "T
 class _Unit:
     dir: Path
     created: float
+    entry_port: int = 0
     state: BackendState = BackendState.RUNNING
     logs: list[tuple[float, str]] = field(default_factory=list)
     wall_busy_s: float = 0.0
     policy_env: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 class LocalProcessBackend:
@@ -180,7 +189,7 @@ class LocalProcessBackend:
             d.mkdir(parents=True)
         except OSError as e:
             raise BackendError(str(e)) from e
-        self._units[h] = _Unit(dir=d, created=time.monotonic(), policy_env=dict(req.policy.env))
+        self._units[h] = _Unit(dir=d, created=time.monotonic(), entry_port=_free_loopback_port(), policy_env=dict(req.policy.env))
         return h
 
     def status(self, h: Handle) -> BackendState:
@@ -250,3 +259,17 @@ class LocalProcessBackend:
                 pass
 
         return _Chan()
+
+    def workdir(self, h: Handle) -> Path:
+        return self._unit(h).dir
+
+    def machine_entry(self, h: Handle, lease_id: str = "") -> dict[str, object]:
+        """Gate-mediated local entry; no SSH keys."""
+        u = self._unit(h)
+        return {
+            "host": "127.0.0.1",
+            "port": int(u.entry_port),
+            "user": "job",
+            "protocol": "local",
+            "lease_id": str(lease_id) if lease_id else "",
+        }

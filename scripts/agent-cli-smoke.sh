@@ -47,9 +47,19 @@ def run(args):
 r = run(["lease", "request", "--role", "env", "--image", "local:smoke", "--timeout", "60", "--json"])
 lid = json.loads(r.stdout)["id"]
 print("lease", lid)
-run(["lease", "wait", lid, "--until", "READY", "--timeout", "15"])
-r = run(["lease", "exec", lid, "--", "python", "-c", "print('smoke-ok')"])
+r = run(["lease", "wait", lid, "--until", "READY", "--timeout", "15"])
+wait_body = json.loads(r.stdout)
+assert "entry" in wait_body, wait_body
+entry = wait_body["entry"]
+assert entry.get("protocol") in ("local", "ssh"), entry
+assert "key" not in json.dumps(entry).lower()
+print("entry", entry)
+r = run(["connect", lid, "--quiet-entry", "--", "python", "-c", "print('smoke-ok')"])
 assert "smoke-ok" in r.stdout, r.stdout
+assert "BEGIN" not in r.stdout and "PRIVATE" not in r.stdout
+# legacy exec still works
+r = run(["lease", "exec", lid, "--", "python", "-c", "print('exec-ok')"])
+assert "exec-ok" in r.stdout, r.stdout
 src = stage / "in.txt"
 src.write_text("hello")
 run(["lease", "put", lid, str(src), "/job/in.txt"])

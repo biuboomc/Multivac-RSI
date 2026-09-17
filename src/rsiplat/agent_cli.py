@@ -159,6 +159,119 @@ def cmd_lease_release(args: argparse.Namespace) -> int:
     return _emit_response(_call("lease.release", {"id": args.id}), raw=args.raw)
 
 
+
+def cmd_lease_entry(args: argparse.Namespace) -> int:
+    """Print machine entry JSON for a READY lease (never includes keys)."""
+    return _emit_response(
+        _call("lease.entry", {"id": args.id}, timeout_s=30.0),
+        raw=args.raw,
+    )
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    """Attach to a lease like SSH — via the Host gate proxy, never with raw keys.
+
+    ``rsiplat connect <id>``            interactive shell (gate-mediated)
+    ``rsiplat connect <id> -- <cmd…>``  one remote command via the same proxy
+    """
+    argv = list(getattr(args, "argv", []) or [])
+    if argv:
+        resp = _call(
+            "lease.connect",
+            {"id": args.id, "argv": argv, "timeout_s": args.timeout},
+            timeout_s=float(args.timeout) + 5.0,
+        )
+        if not resp.get("ok"):
+            return _emit_response(resp, raw=args.raw)
+        result = resp.get("result") or {}
+        if args.raw or args.json:
+            _print_json(result)
+        else:
+            entry = result.get("entry")
+            if entry and not getattr(args, "quiet_entry", False):
+                print("# machine entry (no keys):", json.dumps(entry, ensure_ascii=False))
+            sys.stdout.write(result.get("stdout") or "")
+            if result.get("stderr"):
+                sys.stderr.write(result.get("stderr") or "")
+        if result.get("timed_out"):
+            return EXIT_ERROR
+        code = int(result.get("exit_code", 1))
+        return code if code != 0 else EXIT_OK
+    return _connect_interactive(args.id, raw=args.raw)
+
+
+def _connect_interactive(lease_id: str, *, raw: bool = False) -> int:
+    import os
+    import select
+    import socket
+
+    path = str(gate_path_from_env())
+    if not Path(path).exists():
+        print(f"Error: agent gate socket not found: {path}", file=sys.stderr)
+        return EXIT_ERROR
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+        req = {"op": "lease.connect", "id": lease_id, "mode": "shell"}
+        s.sendall(json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        # Duplex: do not shutdown write — shell needs stdin.
+        buf = bytearray()
+        nl = bytes([10])
+        while nl not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                print("Error: empty response from agent gate", file=sys.stderr)
+                return EXIT_ERROR
+            buf.extend(chunk)
+            if len(buf) > 16 << 20:
+                print("Error: ack too large", file=sys.stderr)
+                return EXIT_ERROR
+        line, _, rest = buf.partition(nl)
+        try:
+            ack = json.loads(line.decode("utf-8"))
+        except json.JSONDecodeError as e:
+            print(f"Error: invalid connect ack: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        if not ack.get("ok"):
+            return _emit_response(ack, raw=raw)
+        result = ack.get("result") or {}
+        entry = result.get("entry")
+        if entry and not raw:
+            print("# connected (gate-mediated; no keys handed to agent)", file=sys.stderr)
+            print("# entry:", json.dumps(entry, ensure_ascii=False), file=sys.stderr)
+        if rest:
+            sys.stdout.buffer.write(rest)
+            sys.stdout.buffer.flush()
+        stdin_fd = sys.stdin.fileno()
+        try:
+            while True:
+                ready, _, _ = select.select([s, stdin_fd], [], [], 1.0)
+                if s in ready:
+                    data = s.recv(65536)
+                    if not data:
+                        break
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+                if stdin_fd in ready:
+                    data = os.read(stdin_fd, 65536)
+                    if not data:
+                        break
+                    s.sendall(data)
+        except KeyboardInterrupt:
+            print("", file=sys.stderr)
+            print("# disconnected", file=sys.stderr)
+        return EXIT_OK
+    except OSError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="rsiplat",
@@ -172,6 +285,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("describe", help="dump CompatibilityView-ish JSON if Host registered it")
     d.set_defaults(func=cmd_describe)
+
+    c = sub.add_parser(
+        "connect",
+        help="attach to a lease via Host gate (SSH-like; never returns keys): connect <id> [-- <cmd…>]",
+    )
+    c.add_argument("id")
+    c.add_argument("--timeout", type=int, default=60, help="one-shot command timeout seconds")
+    c.add_argument("--json", action="store_true", help="print one-shot result JSON")
+    c.add_argument("--quiet-entry", action="store_true", help="do not print entry metadata line")
+    c.set_defaults(func=cmd_connect, argv=[])
 
     lease = sub.add_parser("lease", help="compute lease lifecycle (mirrors ComputeClient)")
     lease_sub = lease.add_subparsers(dest="lease_cmd", required=True)
@@ -224,6 +347,10 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("--json", action="store_true")
     logs.set_defaults(func=cmd_lease_logs)
 
+    ent = lease_sub.add_parser("entry", help="print machine entry JSON (host/port/user/protocol; no keys)")
+    ent.add_argument("id")
+    ent.set_defaults(func=cmd_lease_entry)
+
     rel = lease_sub.add_parser("release", help="release lease; print receipt JSON")
     rel.add_argument("id")
     rel.set_defaults(func=cmd_lease_release)
@@ -233,11 +360,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv_list = list(sys.argv[1:] if argv is None else argv)
-    # `lease exec <id> -- cmd…`: split so options after id still parse; argv after --.
+    # `lease exec <id> -- cmd…` / `connect <id> -- cmd…`: split so opts parse; argv after --.
     exec_argv: list[str] | None = None
+    connect_argv: list[str] | None = None
     if len(argv_list) >= 2 and argv_list[0] == "lease" and argv_list[1] == "exec" and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, exec_argv = argv_list[:i], argv_list[i + 1 :]
+    elif len(argv_list) >= 1 and argv_list[0] == "connect" and "--" in argv_list:
+        i = argv_list.index("--")
+        argv_list, connect_argv = argv_list[:i], argv_list[i + 1 :]
 
     p = build_parser()
     try:
@@ -248,6 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if exec_argv is not None and getattr(args, "lease_cmd", None) == "exec":
         args.argv = exec_argv
+    if connect_argv is not None and getattr(args, "command", None) == "connect":
+        args.argv = connect_argv
 
     try:
         return int(args.func(args))
@@ -261,3 +394,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def rsiconnect_main(argv: Sequence[str] | None = None) -> int:
+    """Console-script alias: ``rsiconnect <lease_id> [-- cmd…]`` → ``rsiplat connect …``."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    return main(["connect", *args])

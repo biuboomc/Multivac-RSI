@@ -61,6 +61,15 @@ adapter (or these mocks) is supplied. No silent downgrade to local.
 
 See also `docs/PJLAB_ADAPTER_DESIGN.md` and `scripts/mock-pjlab-smoke.sh`.
 
+
+## Connection-oriented leases
+
+`MockRjobBackend` advertises `sessions=true` and returns a **local** machine
+entry (`host=127.0.0.1`, allocated port identity, `user=job`, `protocol=local`)
+on wait/entry. Connect is always gate-mediated into the unit staging directory;
+**no SSH private keys** are created or returned. `MockOpenSandboxBackend` keeps
+`sessions=false` (exec-only / optional pseudo-connect via exec).
+
 ## Agent CLI (design A)
 
 The same mocks are reachable through the unified agent CLI once

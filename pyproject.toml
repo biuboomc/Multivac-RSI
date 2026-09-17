@@ -14,6 +14,7 @@ dependencies = []
 
 [project.scripts]
 rsiplat = "rsiplat.agent_cli:main"
+rsiconnect = "rsiplat.agent_cli:rsiconnect_main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

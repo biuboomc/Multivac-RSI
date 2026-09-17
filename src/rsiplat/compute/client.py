@@ -26,7 +26,15 @@ from typing import Iterator, Mapping
 
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.gateway import PolicyGateway
-from rsiplat.compute.lease import ExecResult, LeaseId, LeaseReceipt, LeaseSpec, LeaseState, Requester
+from rsiplat.compute.lease import (
+    ExecResult,
+    LeaseId,
+    LeaseReceipt,
+    LeaseSpec,
+    LeaseState,
+    MachineEntry,
+    Requester,
+)
 from rsiplat.compute.session import Session
 
 
@@ -68,6 +76,14 @@ class ComputeClient:
         return self._gw.get(lease, src)
 
     # ---- interactive worker -----------------------------------------------
+    def machine_entry(self, lease: LeaseId) -> MachineEntry:
+        """Public machine entry (host/port/user/protocol). Never includes keys."""
+        return self._gw.machine_entry(lease)
+
+    def connect_exec(self, lease: LeaseId, argv: list[str], timeout_s: int = 60) -> ExecResult:
+        """One-shot command through the Host connect proxy (no SSH keys)."""
+        return self._gw.connect_exec(lease, argv, timeout_s)
+
     def open_session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Session:
         return self._gw.open_session(lease, default_timeout_s)
 
