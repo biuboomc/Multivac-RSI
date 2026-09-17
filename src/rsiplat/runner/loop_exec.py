@@ -8,8 +8,16 @@ Default observe/improve are real loop steps (workspace checks + next-plan
 prompt), still fully replaceable via ``tester`` / ``improver`` / planner
 strategy injection. They never request hidden HEVAL.
 
-When ``AgentContext.work`` is set, execute (and optional internal checks) run
-via ``WorkContainer.exec`` inside that container; otherwise the in-process
+Execute modes (``RSI_EXECUTE_MODE``):
+
+* ``connect-cli`` (**primary**): ``ConnectCliExecutor`` — lease
+  request → wait → connect → release via the Host agent gate. No
+  ``runner --prompt``.
+* ``legacy-prompt`` / unset (**legacy**): ``HarnessExecutor`` — host-driven
+  ``work.exec(python -m rsiplat.runner.main --prompt …)`` or in-process harness.
+
+When ``AgentContext.work`` is set under legacy mode, execute (and optional
+internal checks) run via ``WorkContainer.exec``; otherwise the in-process
 stub/harness path is kept for host-local tests.
 
 Completed cycles are appended to agent-visible ``.rsi/cycles.jsonl`` (and
@@ -388,13 +396,17 @@ def _summarize(execution: Any, checks: Sequence[CheckResult]) -> str:
 
 
 class HarnessExecutor:
-    """``Executor.execute`` → selected open-source harness ``run_turn``.
+    """Legacy host-driven execute: ``run_turn`` / ``runner --prompt``.
+
+    **Not** the primary agent compute surface (see ``ConnectCliExecutor`` /
+    ``RSI_EXECUTE_MODE=connect-cli``). Kept for kernel tests and the
+    agent-runner image path.
 
     When ``ctx.work`` is present, the turn runs *inside* the work container via
-    ``WorkContainer.exec`` (`python -m rsiplat.runner.main ...`) and the JSON
-    stdout is parsed into ``HarnessTurnResult``. Otherwise the in-process
-    adapter path is used (keeps host-local tests green). Never requests HEVAL
-    and never copies host secrets into the exec env.
+    ``WorkContainer.exec`` (`python -m rsiplat.runner.main ... --prompt …`) and
+    the JSON stdout is parsed into ``HarnessTurnResult``. Otherwise the
+    in-process adapter path is used (keeps host-local tests green). Never
+    requests HEVAL and never copies host secrets into the exec env.
     """
 
     def __init__(self, engine_id: str | None = None, *, timeout_s: int | None = None):
@@ -484,6 +496,204 @@ class HarnessExecutor:
             self._harness = None
             self._workdir = None
         self._mode = None
+
+
+
+EXECUTE_MODE_ENV = "RSI_EXECUTE_MODE"
+_CONNECT_CLI_MODES = frozenset({"connect-cli", "connect", "cli"})
+
+
+def resolve_execute_mode(raw: str | None = None) -> str:
+    """Return ``connect-cli`` or ``legacy-prompt`` from env / override."""
+    v = (raw if raw is not None else os.environ.get(EXECUTE_MODE_ENV, "")).strip().lower()
+    if v in _CONNECT_CLI_MODES:
+        return "connect-cli"
+    return "legacy-prompt"
+
+
+def build_executor(engine_id: str | None = None):
+    """Factory: primary ``ConnectCliExecutor`` when ``RSI_EXECUTE_MODE=connect-cli``.
+
+    Default / unset / ``legacy-prompt`` → ``HarnessExecutor`` (legacy prompt-feed).
+    """
+    if resolve_execute_mode() == "connect-cli":
+        return ConnectCliExecutor()
+    return HarnessExecutor(engine_id)
+
+
+class ConnectCliExecutor:
+    """Primary execute path: model-resident harness via the agent gate CLI.
+
+    Flow (gate-mediated; no keys / no rjob / no sandboxctl on the agent surface)::
+
+        rsiplat lease request → wait → connect [-- argv] → release
+
+    Used when ``RSI_EXECUTE_MODE=connect-cli`` (or constructed explicitly).
+    Writes an agent-visible marker under ``<workspace>/.rsi/`` so observe /
+    cycle persistence still work with ``WorkplaceInitializer`` /
+    ``KernelCycleImprover``. Does **not** call ``work.exec(runner --prompt)``.
+    """
+
+    MARKER_REL = Path(".rsi") / "connect_marker.txt"
+    LAST_CONNECT_REL = Path(".rsi") / "last_connect.json"
+    # Relative to unit workdir (local: unit dir; mock-rjob: /job staging).
+    UNIT_MARKER = "rsi_connect_marker.txt"
+
+    def __init__(
+        self,
+        *,
+        role: str | None = None,
+        image: str | None = None,
+        connect_argv: Sequence[str] | None = None,
+        timeout_s: int | None = None,
+    ) -> None:
+        self.role = (role or os.environ.get("RSI_CONNECT_ROLE") or "env").strip()
+        self.image = (image or os.environ.get("RSI_CONNECT_IMAGE") or "local:connect-cli").strip()
+        self._fixed_argv = tuple(connect_argv) if connect_argv is not None else None
+        self.timeout_s = timeout_s
+
+    def _default_connect_argv(self, prompt: str) -> list[str]:
+        # Relative marker: works for LocalProcessBackend (cwd=unit) and
+        # MockRjobBackend (cwd=staging=/job). Do not embed absolute /job inside
+        # python -c — argv rewrite only maps standalone path tokens.
+        note = (prompt or "continue")[:200]
+        marker = self.UNIT_MARKER
+        code = (
+            "from pathlib import Path; "
+            f"Path({marker!r}).write_text('connect-cli-ok\\n'); "
+            "print('connect-cli-ok'); "
+            f"print('plan_note=' + {note!r})"
+        )
+        return ["python", "-c", code]
+
+    def run_turn(self, ctx: AgentContext, prompt: str) -> HarnessTurnResult:
+        from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate, gate_path_from_env
+
+        try:
+            sock = gate_path_from_env()
+        except Exception as e:
+            return HarnessTurnResult(
+                messages=(),
+                status="error",
+                error=f"agent gate not available ({AGENT_GATE_ENV}): {e}",
+            )
+
+        timeout = self.timeout_s or _exec_timeout_s(120)
+        argv = list(self._fixed_argv) if self._fixed_argv is not None else self._default_connect_argv(prompt)
+        lid: str | None = None
+        entry: dict[str, object] | None = None
+
+        def _call(req: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
+            return call_gate(sock, req, timeout_s=float(timeout_s if timeout_s is not None else timeout))
+
+        try:
+            req = _call(
+                {
+                    "op": "lease.request",
+                    "role": self.role,
+                    "image": self.image,
+                    "timeout_s": timeout,
+                    "gpu": 0,
+                },
+                timeout_s=30.0,
+            )
+            if not req.get("ok"):
+                err = req.get("error") or req
+                return HarnessTurnResult(messages=(), status="error", error=f"lease.request failed: {err}")
+            lid = str(req["result"]["id"])
+
+            wait = _call(
+                {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": min(60, timeout)},
+                timeout_s=float(min(90, timeout + 30)),
+            )
+            if not wait.get("ok"):
+                err = wait.get("error") or wait
+                return HarnessTurnResult(messages=(), status="error", error=f"lease.wait failed: {err}")
+            entry = (wait.get("result") or {}).get("entry")
+            if isinstance(entry, dict):
+                blob = json.dumps(entry).lower()
+                if "begin" in blob and "private" in blob:
+                    return HarnessTurnResult(
+                        messages=(),
+                        status="error",
+                        error="machine entry leaked key material; refused",
+                    )
+
+            conn = _call(
+                {
+                    "op": "lease.connect",
+                    "id": lid,
+                    "argv": argv,
+                    "timeout_s": timeout,
+                },
+                timeout_s=float(timeout + 30),
+            )
+            if not conn.get("ok"):
+                err = conn.get("error") or conn
+                return HarnessTurnResult(messages=(), status="error", error=f"lease.connect failed: {err}")
+            result = conn.get("result") or {}
+            stdout = str(result.get("stdout") or "")
+            stderr = str(result.get("stderr") or "")
+            exit_code = result.get("exit_code")
+            if result.get("timed_out"):
+                return HarnessTurnResult(
+                    messages=(),
+                    status="error",
+                    error=f"connect timed out after {timeout}s",
+                )
+            if exit_code not in (0, None):
+                return HarnessTurnResult(
+                    messages=(),
+                    status="error",
+                    error=f"connect exit_code={exit_code}; stderr={stderr[-800:]}",
+                )
+
+            # Agent-visible workplace markers (observe / cycles still apply).
+            workspace = _workspace_of(ctx)
+            rsi_dir = workspace / ".rsi"
+            rsi_dir.mkdir(parents=True, exist_ok=True)
+            marker_path = workspace / self.MARKER_REL
+            marker_path.write_text("connect-cli-ok\n", encoding="utf-8")
+            last = {
+                "ok": True,
+                "lease_id": lid,
+                "role": self.role,
+                "image": self.image,
+                "entry": entry,
+                "exit_code": exit_code,
+                "stdout_tail": stdout[-500:],
+                "marker": str(self.MARKER_REL),
+                "unit_marker": self.UNIT_MARKER,
+                "heval_requested": False,
+                "execute_mode": "connect-cli",
+            }
+            (workspace / self.LAST_CONNECT_REL).write_text(
+                json.dumps(last, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            msg = (
+                f"connect-cli ok lease={lid} exit={exit_code} "
+                f"marker={self.MARKER_REL.as_posix()}"
+            )
+            return HarnessTurnResult(
+                messages=(HarnessMessage(role="assistant", content=msg),),
+                status="ok",
+            )
+        except Exception as e:
+            return HarnessTurnResult(messages=(), status="error", error=f"connect-cli execute failed: {e}")
+        finally:
+            if lid is not None:
+                try:
+                    _call({"op": "lease.release", "id": lid}, timeout_s=30.0)
+                except Exception:
+                    pass
+
+    def execute(self, ctx: AgentContext, plan: Any) -> HarnessTurnResult:
+        return self.run_turn(ctx, _plan_prompt(plan))
+
+    def stop(self) -> None:
+        return None
+
 
 
 # ---------------------------------------------------------------------------
@@ -729,7 +939,9 @@ class KernelCycleImprover:
         if executor is not None:
             self.executor = executor
         else:
-            self.executor = HarnessExecutor(engine_id)
+            # RSI_EXECUTE_MODE=connect-cli → ConnectCliExecutor (primary);
+            # otherwise legacy HarnessExecutor (runner --prompt).
+            self.executor = build_executor(engine_id)
         if tester is None:
             tester = WorkspaceObserver(checks=checks)
         if improver is None:
@@ -812,6 +1024,8 @@ __all__ = [
     "CHECKS_REL",
     "CheckResult",
     "CheckSpec",
+    "ConnectCliExecutor",
+    "EXECUTE_MODE_ENV",
     "ExecutorPlanImprover",
     "HarnessExecutor",
     "ImprovementPlan",
@@ -823,9 +1037,11 @@ __all__ = [
     "StrategyPlanImprover",
     "TemplatePlanImprover",
     "WorkspaceObserver",
+    "build_executor",
     "discover_checks",
     "format_history_for_prompt",
     "persist_cycle",
     "read_cycles",
+    "resolve_execute_mode",
     "run_check",
 ]

@@ -61,12 +61,20 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 > receives private keys. See `docs/AGENT_CLI.md`. Host gates budget/policy and
 > maps to backends; never expose `rjob` / `sandboxctl` to the model.
 
+Wire the primary path into the kernel with `RSI_EXECUTE_MODE=connect-cli`
+(`ConnectCliExecutor` via `build_executor` / `KernelCycleImprover`). That path
+does **not** call `work.exec(runner --prompt)`; it writes agent-visible
+`.rsi/connect_marker.txt` and `.rsi/last_connect.json` so observe / cycle
+persistence still apply. Demonstrable smoke:
+`bash scripts/e2e-connect-harness-smoke.sh` (local or `RSI_E2E_BACKEND=mock-rjob`).
+
 ### Execute (legacy host-driven)
 
-`HarnessExecutor` selects an engine via `RSI_HARNESS` (default `stub`) and
-calls `run_turn` with the current plan prompt (`ImprovementPlan.prompt`,
-string, or env `RSI_PROMPT`). Unknown harness ids are rejected. The harness
-is not the loop.
+`HarnessExecutor` (default when `RSI_EXECUTE_MODE` is unset / `legacy-prompt`)
+selects an engine via `RSI_HARNESS` (default `stub`) and calls `run_turn` with
+the current plan prompt (`ImprovementPlan.prompt`, string, or env `RSI_PROMPT`).
+Unknown harness ids are rejected. The harness is not the loop. **Kept for
+kernel tests / agent-runner image — not the primary agent compute surface.**
 
 * If `AgentContext.work` is set: start-if-needed, then run
   `python -m rsiplat.runner.main --harness … --prompt …` via
