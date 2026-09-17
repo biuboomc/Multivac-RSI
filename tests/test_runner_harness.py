@@ -268,3 +268,33 @@ def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
     assert "deepseek-official" in (r.error or "")
 
 
+
+
+def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
+    import json
+    from rsiplat.runner.engines import PiHarness
+
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "PONG"
+            stderr = ""
+        return P()
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://example.test/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(PiHarness, "resolve_binary", lambda self: "/bin/pi")
+    monkeypatch.setattr(PiHarness, "invoke", fake_invoke)
+    h = PiHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("hi")
+    assert r.status == "ok"
+    assert "--provider" in calls[0] and "openai" in calls[0]
+    assert "--model" in calls[0] and "gemini-3.8-flash" in calls[0]
+    models = json.loads((tmp_path / "home" / ".pi" / "agent" / "models.json").read_text())
+    assert models["providers"]["openai"]["baseUrl"] == "http://example.test/v1"
