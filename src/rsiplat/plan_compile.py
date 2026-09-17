@@ -451,7 +451,7 @@ def compile_cycle_plan(
             PlanStepKind.EXECUTE_HARNESS,
             medium,
             backend_id,
-            detail="ConnectCliExecutor (lease request→wait→connect→release); HarnessExecutor only if injected",
+            detail="HarnessExecutor session (agent rsiplat lease|connect via gate); ConnectCli scaffold only",
         )
 
     if intent.include_observe:

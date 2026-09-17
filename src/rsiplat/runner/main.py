@@ -59,7 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False))
         return 0
 
-    harness.start(workdir=workdir, config={"harness": args.harness})
+    gate = os.environ.get("RSI_AGENT_GATE")
+    start_cfg: dict = {"harness": args.harness}
+    if gate:
+        start_cfg["agent_gate"] = gate
+    harness.start(workdir=workdir, config=start_cfg)
     try:
         prompt = args.prompt or os.environ.get("RSI_PROMPT") or "health-check"
         result = harness.run_turn(prompt, session_id=args.session_id)
@@ -68,7 +72,10 @@ def main(argv: list[str] | None = None) -> int:
             "status": result.status,
             "error": result.error,
             "harness": caps.name,
-            "messages": [{"role": m.role, "content": m.content} for m in result.messages],
+            "messages": [
+                {"role": m.role, "content": m.content, "meta": dict(m.meta or {})}
+                for m in result.messages
+            ],
         }, ensure_ascii=False))
         return 0 if result.status == "ok" else 1
     finally:

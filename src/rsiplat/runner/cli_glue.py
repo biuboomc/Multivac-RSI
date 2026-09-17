@@ -190,6 +190,10 @@ class CliHarnessGlue:
         env["RSI_HARNESS_PROFILE"] = str(self._surface.paths.profile)
         env["RSI_HARNESS_PLUGINS"] = str(self._surface.paths.plugins)
         env["RSI_HARNESS_SKILLS"] = str(self._surface.paths.skills)
+        # Option A: in-session rsiplat CLI needs the Host agent gate socket.
+        gate = os.environ.get("RSI_AGENT_GATE")
+        if gate:
+            env["RSI_AGENT_GATE"] = gate
         return env
 
 

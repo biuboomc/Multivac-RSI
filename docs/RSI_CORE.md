@@ -54,32 +54,37 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 
 ### Execute
 
-> **Primary path (design A, 2026-09-17):** the model lives in the harness and
-> drives compute via the unified platform CLI (`rsiplat lease …` / `rsiplat connect`)
-> talking to a Host-side Unix JSON **agent gate**. Flow: **request → wait (machine
-> entry) → connect → release**. The gate holds SSH/session keys; the model never
-> receives private keys. See `docs/AGENT_CLI.md`. Host gates budget/policy and
-> maps to backends; never expose `rjob` / `sandboxctl` to the model.
+> **Product Option A (weld-back, 2026-09-17):** main agent = **model + harness**
+> (no third brain). Execute = persistent/resumable **harness session** on the
+> same workspace (`.rsi/` + `harness/<id>/`). That agent **itself** requests
+> machines via `rsiplat lease|wait|connect|release` through the Host Unix JSON
+> **agent gate** (`RSI_AGENT_GATE` injected when the harness starts). The gate
+> holds SSH/session keys; the model never receives private keys. See
+> `docs/AGENT_CLI.md`. Host gates budget/policy and maps to backends; never
+> expose `rjob` / `sandboxctl` to the model.
 
-`build_executor` / `KernelCycleImprover` **always** use `ConnectCliExecutor`
-(lease request → wait → connect → release). Unset `RSI_EXECUTE_MODE` means
-connect-cli; `legacy-prompt` raises (no silent `runner --prompt` fallback).
-That path writes agent-visible `.rsi/connect_marker.txt` and
-`.rsi/last_connect.json` so observe / cycle persistence still apply.
-Demonstrable smoke: `bash scripts/e2e-connect-harness-smoke.sh`
-(local or `RSI_E2E_BACKEND=mock-rjob`).
+`build_executor` / `KernelCycleImprover` **default** to `HarnessExecutor`
+(`RSI_HARNESS`, default `stub`). Unset `RSI_EXECUTE_MODE` means harness.
+`legacy-prompt` raises (no silent Host prompt-feed resurrection). Platform
+skill `rsiplat-compute` is seeded into stub / opencode surfaces.
+
+Product smoke (harness-side lease→connect→release, not Host ConnectCli):
+`bash scripts/e2e-harness-gate-smoke.sh` (local or `RSI_E2E_BACKEND=mock-rjob`).
 
 Interactive CLI attach (`rsiplat connect <id>`) is Session-mediated inside the
 lease (not Host `bash -i`); see `docs/AGENT_CLI.md`.
 
-### Execute (HarnessExecutor — tests / agent-runner only)
-
-`HarnessExecutor` is **not** the default improver path. Construct it explicitly
-for kernel unit tests or the agent-runner image (`RSI_HARNESS`, default `stub`).
-It may run in-process or via `work.exec(python -m rsiplat.runner.main --prompt …)`.
-
 Timeout override: `RSI_EXEC_TIMEOUT_S` (default from work spec / 300s).
 Container workdir: `RSI_CONTAINER_WORKDIR` (default `/workspace`).
+Harness may run in-process or via `work.exec(python -m rsiplat.runner.main --prompt …)`
+with gate env injected (no host secret dump).
+
+### Execute (ConnectCliExecutor — scaffold / smoke only)
+
+`ConnectCliExecutor` is **not** the product main path. Use
+`RSI_EXECUTE_MODE=connect-cli` or construct it explicitly for Host-side
+scaffold demos (`bash scripts/e2e-connect-harness-smoke.sh`). It still writes
+agent-visible `.rsi/connect_marker.txt` / `.rsi/last_connect.json`.
 
 ### Test / Observe
 

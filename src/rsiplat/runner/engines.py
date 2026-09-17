@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from rsiplat.runner.cli_glue import CliHarnessGlue
+from rsiplat.runner.skills import seed_platform_skills
 from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
 from rsiplat.runner.stub import StubHarness
 
@@ -313,6 +314,14 @@ class OpenCodeHarness(CliHarnessGlue):
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
     binary_candidates = ("opencode", "opencode-ai")
     install_env = "RSI_OPENCODE_HOME"
+
+    def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        super().start(workdir=workdir, config=config)
+        assert self._surface is not None
+        seed_platform_skills(self._surface)
+        gate = config.get("agent_gate") if config else None
+        if gate:
+            os.environ.setdefault("RSI_AGENT_GATE", str(gate))
 
     def _run_engine(
         self,

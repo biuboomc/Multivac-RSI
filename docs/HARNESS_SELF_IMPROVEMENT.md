@@ -126,13 +126,14 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 - 无内测/无 archive 的原地覆盖导致不可回滚。  
 - 闭源 harness 内核（与开源约束冲突）。
 
-## 9. Reality check (2026-09-17): same-session pickup vs connect-cli main path
+## 9. Reality check (Option A weld-back): harness is product main path
 
-Verification evidence: `tests/test_harness_consciousness.py`.
+Verification: `tests/test_harness_consciousness.py`,
+`tests/test_harness_gate_skills.py`, `scripts/e2e-harness-gate-smoke.sh`.
 
 ### Same session / workspace: surface edits on next turn
 
-**On the HarnessExecutor / agent-runner path: 能.**  
+**On the HarnessExecutor product path: 能.**  
 `StubHarness` / `CliHarnessGlue.run_turn` re-lists `harness/<id>/` from disk each
 turn (`list_files()`); profile/plugins/skills paths are Path-backed, not a
 cached blob. An agent edit under `harness/<id>/` is visible on the **next turn
@@ -150,12 +151,11 @@ Same **workspace consciousness** keeps:
 
 `RSI_HARNESS` selects which adapter/binary; it does **not** wipe `.rsi/` or other engines' surfaces.
 
-### Default execute = connect-cli: harness self-improve is **sideline**
+### Default execute = harness session (Option A)
 
-After `82d37df`, `build_executor` / `KernelCycleImprover` **always** use
-`ConnectCliExecutor` (lease → wait → connect → release). That path does **not**
-call `load_harness` / `HarnessSurface` / `runner --prompt`.  
-`HarnessExecutor` + workspace `harness/<id>/` self-modify remain available for
-**explicit** construction (unit tests / agent-runner image) but are **not** on
-the primary RSI execute path. See `docs/RSI_CORE.md` §Execute and
-`docs/AGENT_CLI.md`.
+`build_executor` / `KernelCycleImprover` **default** to `HarnessExecutor`.
+`RSI_AGENT_GATE` is injected into the harness session so the agent itself runs
+`rsiplat lease|wait|connect|release`. Platform skill `rsiplat-compute` is
+seeded on stub / opencode surfaces. Host `ConnectCliExecutor` remains
+**scaffold / smoke only** (`RSI_EXECUTE_MODE=connect-cli`). See
+`docs/RSI_CORE.md` §Execute and `docs/AGENT_CLI.md`.
