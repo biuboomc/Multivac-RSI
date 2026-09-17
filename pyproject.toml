@@ -12,6 +12,9 @@ license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = []
 
+[project.scripts]
+rsiplat = "rsiplat.agent_cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
