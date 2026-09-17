@@ -16,6 +16,44 @@ from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessT
 from rsiplat.runner.stub import StubHarness
 
 
+DEFAULT_MAX_TOKENS = 65_536
+# Gemini generateContent: maxOutputTokens in [1, 65537).
+_GEMINI_MAX_OUTPUT_TOKENS = 65_536
+
+
+def resolve_max_tokens(*, model: str | None = None) -> int:
+    """Unified reply max tokens: ``RSI_MAX_TOKENS`` (default 64k).
+
+    Per-harness overrides: ``DSH_MAX_TOKENS``, ``RSI_PI_MAX_TOKENS``.
+    Gemini models are clamped to 65536 (API exclusive upper bound 65537).
+    """
+    raw = (
+        os.environ.get("DSH_MAX_TOKENS")
+        or os.environ.get("RSI_PI_MAX_TOKENS")
+        or os.environ.get("RSI_MAX_TOKENS")
+        or ""
+    ).strip()
+    try:
+        n = int(raw) if raw else DEFAULT_MAX_TOKENS
+    except ValueError:
+        n = DEFAULT_MAX_TOKENS
+    if n < 1:
+        n = DEFAULT_MAX_TOKENS
+    mid = (
+        model
+        or os.environ.get("DSH_MODEL")
+        or os.environ.get("RSI_PI_MODEL")
+        or os.environ.get("RSI_CODEX_MODEL")
+        or os.environ.get("RSI_OPENCODE_MODEL")
+        or os.environ.get("OPENAI_MODEL")
+        or ""
+    ).strip().lower()
+    if "gemini" in mid and n >= 65_537:
+        return _GEMINI_MAX_OUTPUT_TOKENS
+    return n
+
+
+
 def _dsh_sdk_available() -> bool:
     try:
         import deepseek_harness  # noqa: F401
@@ -134,18 +172,10 @@ class DshHarness(CliHarnessGlue):
         ).strip()
         if api_key:
             kwargs["api_key"] = api_key
-        max_tokens = (os.environ.get("DSH_MAX_TOKENS") or "").strip()
-        if max_tokens:
-            try:
-                kwargs["max_tokens"] = int(max_tokens)
-            except ValueError:
-                return HarnessTurnResult(
-                    messages=(), status="error",
-                    error=f"DSH_MAX_TOKENS must be int, got {max_tokens!r}",
-                )
-        elif base_url:
-            # Safe default for non-DeepSeek gateways (Gemini rejects 256000).
-            kwargs["max_tokens"] = 8192
+        # Unified reply budget (default RSI_MAX_TOKENS=64k; Gemini clamped).
+        kwargs["max_tokens"] = resolve_max_tokens(
+            model=str(kwargs.get("model") or "") or None,
+        )
         try:
             with DeepSeekHarness(**kwargs) as harness:  # type: ignore[arg-type]
                 result = harness.run(prompt, session_id=session_id)
@@ -369,7 +399,7 @@ class PiHarness(CliHarnessGlue):
                             "reasoning": False,
                             "input": ["text"],
                             "contextWindow": 1_000_000,
-                            "maxTokens": 8192,
+                            "maxTokens": resolve_max_tokens(model=mid),
                             "cost": {
                                 "input": 0,
                                 "output": 0,
