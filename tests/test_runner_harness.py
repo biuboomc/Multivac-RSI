@@ -112,3 +112,61 @@ def test_opencode_model_flag(tmp_path: Path, monkeypatch):
     assert r.status == "ok"
     assert "-m" in calls[0]
     assert "newapi/gemini-3.8-flash" in calls[0]
+
+def test_codex_model_and_base_url_flags(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import CodexHarness
+
+    monkeypatch.setenv("RSI_CODEX_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://example.test/v1")
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/usr/bin/codex")
+    monkeypatch.setattr(CodexHarness, "invoke", fake_invoke)
+    h = CodexHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("fix task")
+    assert r.status == "ok"
+    argv = calls[0]
+    assert "-c" in argv
+    assert 'model="gemini-3.8-flash"' in argv
+    assert 'openai_base_url="http://example.test/v1"' in argv
+    # prompt remains last
+    assert argv[-1] == "fix task"
+
+
+def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import CodexHarness
+
+    monkeypatch.delenv("RSI_CODEX_MODEL", raising=False)
+    monkeypatch.delenv("RSI_CODEX_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://proxy.test/v1")
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/bin/codex")
+    monkeypatch.setattr(CodexHarness, "invoke", fake_invoke)
+    h = CodexHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("ping")
+    assert r.status == "ok"
+    assert 'model="gemini-3.8-flash"' in calls[0]
+    assert 'openai_base_url="http://proxy.test/v1"' in calls[0]
+

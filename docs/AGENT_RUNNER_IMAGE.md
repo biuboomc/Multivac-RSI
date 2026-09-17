@@ -58,6 +58,10 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
 | `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
+| `RSI_OPENCODE_MODEL` / `RSI_OPENCODE_PROVIDER` | OpenCode `-m provider/model`（裸 model 时默认 provider=`newapi`） | 空 |
+| `RSI_CODEX_MODEL` / `RSI_CODEX_BASE_URL` | Codex `-c model=...` / `-c openai_base_url=...`（也可复用 `OPENAI_MODEL` / `OPENAI_BASE_URL`） | 空 |
+| `RSI_CODEX_PROVIDER` | 可选：`-c model_provider=...` | 空 |
+| `DSH_MODEL` / `DSH_PROVIDER` | DeepSeek Harness SDK model/provider（NewAPI 需自定义 llm-pi-ai Cordis 配置，见下方） | 空 |
 
 适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
 
@@ -101,3 +105,20 @@ sudo docker run --rm \
 - 不挂载宿主机 Docker socket（entrypoint 检测到 `/var/run/docker.sock` 会直接退出）。
 - 不写入 registry / API 密钥到镜像层。
 - 非 root 用户 `rsi`（uid 10001）运行。
+
+
+## TODO / known blockers
+
+### Pi `libatomic.so.1`
+
+`/opt/harness/bin/pi`（Node 包装）在 debian slim 上需要 `libatomic.so.1`。
+`:full` 已改为从 `docker/agent-runner/vendor/lib/` 拷贝该库并设置 `LD_LIBRARY_PATH=/opt/harness/lib`（仍不跑 apt）。
+
+准备 vendor 时请带上 `lib/libatomic.so.1`（及 `libatomic.so.1.2.0`）；本仓库构建机可从宿主机
+`/usr/lib/x86_64-linux-gnu/libatomic.so.1*` 复制。重建 `:full` 后 Pi 应能启动。
+
+### DSH + NewAPI
+
+默认 SDK 组合注册的是 `deepseek-official`（读 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`）。
+OpenAI-compatible NewAPI 需要 Cordis/`llm-pi-ai` 自定义 provider（`api: openai-completions` + `baseURL`），不能只靠 `DSH_PROVIDER=openai`。
+

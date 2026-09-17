@@ -65,12 +65,20 @@ COPY docker/agent-runner/vendor/bin/pi        /opt/harness/bin/pi
 COPY docker/agent-runner/vendor/pi/           /opt/harness/pi/
 COPY docker/agent-runner/vendor/wheels/       /opt/wheels-dsh/
 
+# Optional: vendor libatomic.so.1 for Pi/Node (see docs/AGENT_RUNNER_IMAGE.md).
+# Place file at docker/agent-runner/vendor/lib/libatomic.so.1 before build.
+COPY docker/agent-runner/vendor/lib/ /opt/harness/lib/
 RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
              /opt/harness/bin/node /opt/harness/bin/pi \
+ && if [ -f /opt/harness/lib/libatomic.so.1 ]; then \
+      ln -sf /opt/harness/lib/libatomic.so.1 /usr/local/lib/libatomic.so.1; \
+      ldconfig || true; \
+    fi \
  && pip install --no-cache-dir --no-index --find-links=/opt/wheels-dsh \
         deepseek-harness-sdk deepseek-harness-runtime-bin \
  && rm -rf /opt/wheels-dsh \
  && chown -R rsi:rsi /opt/harness
+ENV LD_LIBRARY_PATH="/opt/harness/lib:${LD_LIBRARY_PATH}"
 
 USER rsi
 WORKDIR /workspace
