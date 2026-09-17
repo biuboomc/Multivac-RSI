@@ -24,6 +24,12 @@ def _dsh_sdk_available() -> bool:
         return False
 
 
+def _toml_string(value: str) -> str:
+    """Quote a value for Codex ``-c key=...`` TOML overrides."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 class DshHarness(CliHarnessGlue):
     """DeepSeek Harness via Python SDK (preferred) or `dsh` on PATH."""
 
@@ -137,8 +143,27 @@ class CodexHarness(CliHarnessGlue):
             "--ignore-user-config",
             "-C", str(self._workdir),
             "-o", str(out),
-            prompt,
         ]
+        # Mirror OpenCodeHarness: env-driven model / base URL for NewAPI-style proxies.
+        model = (
+            os.environ.get("RSI_CODEX_MODEL")
+            or os.environ.get("OPENAI_MODEL")
+            or ""
+        ).strip()
+        if model:
+            argv.extend(["-c", f"model={_toml_string(model)}"])
+        base_url = (
+            os.environ.get("RSI_CODEX_BASE_URL")
+            or os.environ.get("OPENAI_BASE_URL")
+            or ""
+        ).strip()
+        if base_url:
+            # Top-level openai_base_url overrides the built-in openai provider endpoint.
+            argv.extend(["-c", f"openai_base_url={_toml_string(base_url)}"])
+        provider = (os.environ.get("RSI_CODEX_PROVIDER") or "").strip()
+        if provider:
+            argv.extend(["-c", f"model_provider={_toml_string(provider)}"])
+        argv.append(prompt)
         try:
             proc = self.invoke(argv)
             reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
