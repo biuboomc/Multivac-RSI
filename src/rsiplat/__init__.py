@@ -40,6 +40,15 @@ from rsiplat.targets import (
     select_viable_targets,
 )
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
+from rsiplat.plan_compile import (
+    ExecutionMedium,
+    ExecutionPlan,
+    LogicalCycleIntent,
+    MediumUnsupportedError,
+    PlanStep,
+    PlanStepKind,
+    compile_cycle_plan,
+)
 from rsiplat.recursive import (
     ChildCycleReport,
     DepthLimitExceeded,
@@ -85,6 +94,13 @@ __all__ = [
     "DepthLimitExceeded",
     "RecursiveSubject",
     "wrap_improver_as_subject",
+    "ExecutionMedium",
+    "ExecutionPlan",
+    "LogicalCycleIntent",
+    "MediumUnsupportedError",
+    "PlanStep",
+    "PlanStepKind",
+    "compile_cycle_plan",
     "load_harness",
     "StubHarness",
     "list_harnesses",

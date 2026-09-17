@@ -25,6 +25,7 @@ from rsiplat.compute.lease import Requester
 from rsiplat.feedback import FeedbackChannel
 from rsiplat.image import DockerRuntime
 from rsiplat.initialization import Initializer, InitializationResult, default_workplace_initializer
+from rsiplat.plan_compile import ExecutionPlan, LogicalCycleIntent, compile_cycle_plan as _compile_cycle_plan
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
 from rsiplat.spec import TaskSpec
 from rsiplat.targets import TargetDescriptor, TargetScope
@@ -140,6 +141,31 @@ class Host:
         ``initializer`` is omitted. Stores the result on ``last_init_result``.
         """
         return self.initialize_agent(initializer or default_workplace_initializer(), **kwargs)
+
+    def compile_cycle_plan(
+        self,
+        intent: LogicalCycleIntent | None = None,
+        *,
+        allow_fallback: bool = False,
+        extra_backends: list | None = None,
+    ) -> ExecutionPlan:
+        """Compile a logical cycle into a physical plan for this host's backend.
+
+        Does **not** run the loop. Typical follow-up::
+
+            plan = host.compile_cycle_plan(LogicalCycleIntent(preferred_medium="local"))
+            # backend already matches plan.backend_id — run existing kernel path:
+            # InnerLoop(host, KernelCycleImprover("stub"), ...).run()
+
+        Extra backends (e.g. stubs under test) may be passed for multi-backend
+        selection; by default only ``self.backend`` is considered.
+        """
+        backends = [self.backend, *(extra_backends or ())]
+        return _compile_cycle_plan(
+            intent or LogicalCycleIntent(),
+            backends,
+            allow_fallback=allow_fallback,
+        )
 
     @property
     def last_init_result(self) -> InitializationResult | None:

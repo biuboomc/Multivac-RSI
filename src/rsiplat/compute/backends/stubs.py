@@ -23,9 +23,23 @@ from rsiplat.compute.lease import ExecResult, Usage
 
 
 class _Stub:
-    """Shared NotImplemented plumbing. Subclasses override ``capabilities`` and ``MAPPING``."""
+    """Shared NotImplemented plumbing. Subclasses override ``capabilities`` and ``MAPPING``.
+
+    ``supports("lifecycle")`` is **False**: stubs advertise honest
+    ``Capabilities`` for gateway rejection tests but refuse provision/exec
+    until a real adapter fills the bodies.  Plan compilation must treat this
+    as an explicit refusal, never a silent downgrade to local.
+    """
 
     MAPPING: dict[str, str] = {}
+
+    def supports(self, feature: str) -> bool:
+        """Honest probe. Declarative caps yes; operational lifecycle no."""
+        if feature in ("capabilities", "declare"):
+            return True
+        if feature in ("lifecycle", "provision", "exec", "copy", "destroy", "sessions"):
+            return False
+        return False
 
     def _todo(self, method: str):
         hint = self.MAPPING.get(method, "")
