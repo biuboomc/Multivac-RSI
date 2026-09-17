@@ -138,6 +138,16 @@ host.initialize_agent(
 # then InnerLoop / KernelCycleImprover as usual — execute goes through WorkContainer.exec
 ```
 
+## Physical plan compilation (Iteration 8)
+
+Logical three blocks are not a schedule.  Use
+`compile_cycle_plan(LogicalCycleIntent(...), backends)` (or
+`Host.compile_cycle_plan`) to obtain an `ExecutionPlan` of physical steps
+bound to a backend id.  Unsupported media raise `MediumUnsupportedError`
+(stubs refuse `lifecycle`); there is no silent Docker→local swap unless
+`allow_fallback=True`.  Then run the existing `InnerLoop` /
+`KernelCycleImprover` path — the compiler does not replace the kernel.
+
 ## What still runs only inside the control-host `:full` container
 
 Local pytest + `stub` cover cycle semantics on the host/box, including the

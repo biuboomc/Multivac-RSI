@@ -302,6 +302,21 @@ class DockerSiblingBackend:
         self._units: dict[Handle, _Unit] = {}
         self._lock = threading.Lock()
 
+    def supports(self, feature: str) -> bool:
+        """Honest probe: real sibling implementation (daemon may still fail at provision)."""
+        if feature in (
+            "capabilities",
+            "declare",
+            "lifecycle",
+            "provision",
+            "exec",
+            "copy",
+            "destroy",
+            "sessions",
+        ):
+            return True
+        return False
+
     # ---- Capabilities ----------------------------------------------------
     def capabilities(self) -> Capabilities:
         return Capabilities(

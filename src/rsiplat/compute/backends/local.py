@@ -63,6 +63,21 @@ class LocalProcessBackend:
         self._python = python or sys.executable
         self._units: dict[Handle, _Unit] = {}
 
+    def supports(self, feature: str) -> bool:
+        """Honest probe: local process can provision/exec (no isolation)."""
+        if feature in (
+            "capabilities",
+            "declare",
+            "lifecycle",
+            "provision",
+            "exec",
+            "copy",
+            "destroy",
+            "sessions",
+        ):
+            return True
+        return False
+
     # ---- Capabilities ----------------------------------------------------
     def capabilities(self) -> Capabilities:
         return Capabilities(

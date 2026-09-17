@@ -50,3 +50,15 @@ steps that share a medium and trust boundary, or split them when they cross a
 process, container, node, API or human-approval boundary.  Cross-medium data is
 passed through adapter-defined artifacts or messages; the core does not impose
 what the agent must store.
+
+### Plan compilation (Iteration 8)
+
+`rsiplat.plan_compile.compile_cycle_plan` turns a `LogicalCycleIntent` plus the
+available backends into an ordered `ExecutionPlan`.  Each compute step carries
+the chosen `backend_id` (`Capabilities.name`).  Stub adapters
+(`RjobRlaunchBackend`, `ApptainerSlurmBackend`, `KubernetesBackend`, …) must
+return `supports("lifecycle") is False` so the compiler raises
+`MediumUnsupportedError` instead of pretending they can run.  Silent medium
+downgrades are forbidden unless the caller passes `allow_fallback=True`.
+`Host.compile_cycle_plan` is a thin helper; execution still uses
+`InnerLoop` / `WorkContainer` / `KernelCycleImprover`.

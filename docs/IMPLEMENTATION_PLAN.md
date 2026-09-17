@@ -230,6 +230,23 @@ Level n：改进 Level n-1 的 RSI 过程
 跨介质使用 adapter-defined message 或 artifact reference；同介质步骤可以
 融合或拆分。适配器必须诚实声明能力，不满足时明确拒绝，不静默降级。
 
+**Iteration 8（plan compile，已接线）：**
+- `rsiplat.plan_compile`：`LogicalCycleIntent` → `ExecutionPlan` /
+  `PlanStep` via `compile_cycle_plan(...)`；步骤形如
+  open_work → execute_harness → observe_checks → reflect_improve →
+  persist_cycle（可选 human_confirm / cross-medium transfer）。
+- 输入：逻辑三块偏好 + 可用 `ComputeBackend`/`Capabilities` +
+  NetworkMode / image / gpu；输出绑定 `backend_id`
+  （`Capabilities.name`）。
+- **拒绝明确**：请求的 medium 缺失或不具备
+  `supports("lifecycle")` 时抛 `MediumUnsupportedError`；默认
+  **不**静默 Docker→local / rjob→local（`allow_fallback=True` 才可换）。
+- Stub 后端（rjob / slurm / k8s / …）诚实
+  `supports("lifecycle") is False`；LocalProcess / DockerSibling 为 True。
+- 薄封装：`Host.compile_cycle_plan(...)`；随后仍走既有
+  `InnerLoop` / `WorkContainer` / `KernelCycleImprover`，不重写内核。
+- 不请求 HEVAL。
+
 ### Phase 7：验证与迁移
 
 - 为工作容器、初始化、目标目录和三块内核补充 conformance tests；
