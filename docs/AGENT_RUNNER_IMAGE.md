@@ -1,3 +1,8 @@
+## Unified max tokens
+
+`RSI_MAX_TOKENS` default **65536** (64k). Overrides: `DSH_MAX_TOKENS`, `RSI_PI_MAX_TOKENS`.
+Gemini models are clamped to **65536** (API upper bound exclusive 65537).
+
 # Agent Runner 镜像
 
 完整镜像族规划见 [IMAGE_PLAN.md](IMAGE_PLAN.md)。
