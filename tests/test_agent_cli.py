@@ -60,12 +60,12 @@ def test_gate_ping_and_request_exec_release(gated_host, tmp_path):
     assert "sk-" not in blob
     assert "secret" not in blob.lower() or "secret" in "no"
 
-    src = tmp_path / "payload.txt"
+    src = gated_host.workspace / "payload.txt"
     src.write_text("payload-data", encoding="utf-8")
     put = call_gate(sock, {"op": "lease.put", "id": lid, "src": str(src), "dst": "/job/in.txt"})
     assert put["ok"]
 
-    out = tmp_path / "got.txt"
+    out = gated_host.workspace / "got.txt"
     get = call_gate(sock, {"op": "lease.get", "id": lid, "src": "/job/in.txt", "out": str(out)})
     assert get["ok"]
     assert out.read_text(encoding="utf-8") == "payload-data"
@@ -286,3 +286,117 @@ def test_mock_rjob_connect_entry(tmp_path):
         call_gate(sock, {"op": "lease.release", "id": lid})
     finally:
         host.close()
+
+
+
+def test_agent_cannot_ops_on_host_heval_lease(gated_host):
+    """AuthZ: leaked Host HEVAL lease id must not allow agent gate exec/connect/…"""
+    from rsiplat.compute.lease import LeaseSpec, Role
+
+    host_lid = gated_host.host_compute().request(
+        LeaseSpec(role=Role.HEVAL, image="local:heval", timeout_s=60, gpu=0)
+    )
+    gated_host.host_compute().wait(host_lid, "READY", timeout_s=10)
+    sock = gated_host.agent_gate_path
+
+    for op, payload in (
+        ("lease.exec", {"argv": ["python", "-c", "print(1)"], "timeout_s": 10}),
+        ("lease.connect", {"argv": ["python", "-c", "print(1)"], "timeout_s": 10}),
+        ("lease.put", {"src": str(gated_host.workspace / "x"), "dst": "/job/x"}),
+        ("lease.get", {"src": "/job/x"}),
+        ("lease.release", {}),
+        ("lease.state", {}),
+        ("lease.entry", {}),
+    ):
+        (gated_host.workspace / "x").write_text("x", encoding="utf-8")
+        resp = call_gate(sock, {"op": op, "id": str(host_lid), **payload})
+        assert resp["ok"] is False, (op, resp)
+        err = resp.get("error") or {}
+        assert err.get("type") == "LeaseRejected", (op, resp)
+        assert err.get("code") == "authz", (op, resp)
+
+    # Host path still works.
+    assert gated_host.host_compute().state(host_lid).value in ("READY", "RUNNING")
+    gated_host.host_compute().release(host_lid)
+
+
+def test_interactive_connect_unavailable(gated_host, capsys):
+    """Interactive Host bash -i is disabled; CLI requires one-shot argv."""
+    sock = gated_host.agent_gate_path
+    req = call_gate(
+        sock, {"op": "lease.request", "role": "env", "image": "local:t", "timeout_s": 60}
+    )
+    lid = req["result"]["id"]
+    call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
+
+    shell = call_gate(sock, {"op": "lease.connect", "id": lid, "mode": "shell"})
+    assert shell["ok"] is False
+    err = shell.get("error") or {}
+    assert err.get("type") == "LeaseRejected"
+    assert "interactive" in (err.get("message") or "").lower() or err.get("code") in ("policy", "authz")
+
+    rc = cli_main(["connect", lid])
+    err_out = capsys.readouterr().err
+    assert rc == 64
+    assert "interactive" in err_out.lower() or "one-shot" in err_out.lower()
+
+    # One-shot still works.
+    ok = call_gate(
+        sock,
+        {"op": "lease.connect", "id": lid, "argv": ["python", "-c", "print('oneshot')"], "timeout_s": 30},
+    )
+    assert ok["ok"] and "oneshot" in ok["result"]["stdout"]
+    call_gate(sock, {"op": "lease.release", "id": lid})
+
+
+def test_put_outside_sandbox_fails(gated_host, tmp_path):
+    """Agent put must not read arbitrary Host paths (e.g. /etc/passwd)."""
+    sock = gated_host.agent_gate_path
+    req = call_gate(
+        sock, {"op": "lease.request", "role": "env", "image": "local:t", "timeout_s": 60}
+    )
+    lid = req["result"]["id"]
+    call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
+
+    outside = tmp_path / "outside-sandbox.txt"
+    # tmp_path itself is parent of run_dir but file is NOT under run_dir / workspace.
+    # Place deliberately outside run_dir:
+    outside = Path("/etc/hosts")
+    assert outside.exists()
+    put = call_gate(
+        sock, {"op": "lease.put", "id": lid, "src": str(outside), "dst": "/job/stolen"}
+    )
+    assert put["ok"] is False
+    err = put.get("error") or {}
+    assert err.get("type") == "LeaseRejected"
+    assert err.get("code") == "authz"
+
+    # Workspace path still allowed.
+    src = gated_host.workspace / "ok.txt"
+    src.write_text("ok", encoding="utf-8")
+    put_ok = call_gate(sock, {"op": "lease.put", "id": lid, "src": str(src), "dst": "/job/ok.txt"})
+    assert put_ok["ok"], put_ok
+    call_gate(sock, {"op": "lease.release", "id": lid})
+
+
+def test_get_out_outside_sandbox_fails(gated_host, tmp_path):
+    sock = gated_host.agent_gate_path
+    req = call_gate(
+        sock, {"op": "lease.request", "role": "env", "image": "local:t", "timeout_s": 60}
+    )
+    lid = req["result"]["id"]
+    call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
+    src = gated_host.workspace / "p.txt"
+    src.write_text("p", encoding="utf-8")
+    call_gate(sock, {"op": "lease.put", "id": lid, "src": str(src), "dst": "/job/p.txt"})
+
+    bad_out = tmp_path / "not-in-run" / "out.txt"
+    # Ensure parent is outside sandbox roots (tmp_path/run is sandbox; use sibling)
+    bad_out = tmp_path / "sibling-out.txt"
+    get = call_gate(
+        sock, {"op": "lease.get", "id": lid, "src": "/job/p.txt", "out": str(bad_out)}
+    )
+    assert get["ok"] is False
+    err = get.get("error") or {}
+    assert err.get("code") == "authz"
+    call_gate(sock, {"op": "lease.release", "id": lid})

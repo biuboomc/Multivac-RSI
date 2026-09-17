@@ -51,41 +51,45 @@ class ComputeClient:
 
     def wait(self, lease: LeaseId, until: str = "READY", timeout_s: float = 3600) -> LeaseState:
         """``until`` is ``"READY"`` (usable) or ``"DONE"`` (unit exited on its own)."""
-        return self._gw.wait(lease, until, timeout_s)
+        return self._gw.wait(lease, until, timeout_s, requester=self._requester)
 
     def release(self, lease: LeaseId) -> LeaseReceipt:
-        return self._gw.release(lease)
+        return self._gw.release(lease, requester=self._requester)
 
     def state(self, lease: LeaseId) -> LeaseState:
-        return self._gw.state(lease)
+        return self._gw.state(lease, requester=self._requester)
 
     # ---- I/O ---------------------------------------------------------------
     def put(self, lease: LeaseId, src: ArtifactRef | str | Path, dst: str) -> None:
         """Copy an artifact (or a file from the agent workspace) into the unit."""
-        self._gw.put(lease, src, dst)
+        self._gw.put(lease, src, dst, requester=self._requester)
 
     def exec(self, lease: LeaseId, argv: list[str], timeout_s: int, env: Mapping[str, str] | None = None) -> ExecResult:
         """Run one command. Agent-supplied ``env`` cannot override policy-injected keys."""
-        return self._gw.exec(lease, list(argv), timeout_s, env)
+        return self._gw.exec(lease, list(argv), timeout_s, env, requester=self._requester)
 
     def logs(self, lease: LeaseId, since: float | None = None) -> Iterator[str]:
-        return self._gw.logs(lease, since)
+        return self._gw.logs(lease, since, requester=self._requester)
 
     def get(self, lease: LeaseId, src: str) -> ArtifactRef:
         """Pull a file/dir out of the unit into the artifact store; returns a hashed ref."""
-        return self._gw.get(lease, src)
+        return self._gw.get(lease, src, requester=self._requester)
 
     # ---- interactive worker -----------------------------------------------
     def machine_entry(self, lease: LeaseId) -> MachineEntry:
         """Public machine entry (host/port/user/protocol). Never includes keys."""
-        return self._gw.machine_entry(lease)
+        return self._gw.machine_entry(lease, requester=self._requester)
 
     def connect_exec(self, lease: LeaseId, argv: list[str], timeout_s: int = 60) -> ExecResult:
         """One-shot command through the Host connect proxy (no SSH keys)."""
-        return self._gw.connect_exec(lease, argv, timeout_s)
+        return self._gw.connect_exec(lease, argv, timeout_s, requester=self._requester)
+
+    def sandbox_host_path(self, path: str | Path, *, op: str = "path") -> Path:
+        """Resolve a host path; agent callers must stay under the gateway sandbox."""
+        return self._gw._ensure_sandboxed_host_path(path, self._requester, op=op)
 
     def open_session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Session:
-        return self._gw.open_session(lease, default_timeout_s)
+        return self._gw.open_session(lease, default_timeout_s, requester=self._requester)
 
     @contextmanager
     def session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Iterator[Session]:

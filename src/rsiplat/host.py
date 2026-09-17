@@ -62,11 +62,23 @@ class Host:
         ledger = Ledger(run_dir / "ledger.jsonl")
         budget = Budget(task.budget, ledger)
         artifacts = ArtifactStore(run_dir / "artifacts")
-        gateway = PolicyGateway(task, backend, budget, artifacts, SecretStore(secrets), run_dir / "scratch")
-        archive = Archive(ledger, run_dir / "archive.jsonl")
-        feedback = FeedbackChannel(task.feedback)
         workspace = run_dir / "workspace"
         workspace.mkdir(exist_ok=True)
+        sandbox_roots: list[Path] = [run_dir, workspace, artifacts.root, run_dir / "scratch"]
+        broot = getattr(backend, "root", None)
+        if broot is not None:
+            sandbox_roots.append(Path(broot))
+        gateway = PolicyGateway(
+            task,
+            backend,
+            budget,
+            artifacts,
+            SecretStore(secrets),
+            run_dir / "scratch",
+            path_sandbox_roots=sandbox_roots,
+        )
+        archive = Archive(ledger, run_dir / "archive.jsonl")
+        feedback = FeedbackChannel(task.feedback)
         return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
                    gateway=gateway, archive=archive, feedback=feedback, workspace=workspace, llm=llm)
 

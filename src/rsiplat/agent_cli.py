@@ -169,106 +169,40 @@ def cmd_lease_entry(args: argparse.Namespace) -> int:
 
 
 def cmd_connect(args: argparse.Namespace) -> int:
-    """Attach to a lease like SSH — via the Host gate proxy, never with raw keys.
+    """One-shot attach to a lease via the Host gate proxy (never raw keys).
 
-    ``rsiplat connect <id>``            interactive shell (gate-mediated)
-    ``rsiplat connect <id> -- <cmd…>``  one remote command via the same proxy
+    ``rsiplat connect <id> -- <cmd…>``  required one-shot command
+    Interactive Host shell is disabled (isolation / denylist); use one-shot.
     """
     argv = list(getattr(args, "argv", []) or [])
-    if argv:
-        resp = _call(
-            "lease.connect",
-            {"id": args.id, "argv": argv, "timeout_s": args.timeout},
-            timeout_s=float(args.timeout) + 5.0,
+    if not argv:
+        print(
+            "Error: interactive connect is disabled; use "
+            "`rsiplat connect <id> -- <cmd…>` (one-shot).",
+            file=sys.stderr,
         )
-        if not resp.get("ok"):
-            return _emit_response(resp, raw=args.raw)
-        result = resp.get("result") or {}
-        if args.raw or args.json:
-            _print_json(result)
-        else:
-            entry = result.get("entry")
-            if entry and not getattr(args, "quiet_entry", False):
-                print("# machine entry (no keys):", json.dumps(entry, ensure_ascii=False))
-            sys.stdout.write(result.get("stdout") or "")
-            if result.get("stderr"):
-                sys.stderr.write(result.get("stderr") or "")
-        if result.get("timed_out"):
-            return EXIT_ERROR
-        code = int(result.get("exit_code", 1))
-        return code if code != 0 else EXIT_OK
-    return _connect_interactive(args.id, raw=args.raw)
-
-
-def _connect_interactive(lease_id: str, *, raw: bool = False) -> int:
-    import os
-    import select
-    import socket
-
-    path = str(gate_path_from_env())
-    if not Path(path).exists():
-        print(f"Error: agent gate socket not found: {path}", file=sys.stderr)
-        return EXIT_ERROR
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        s.connect(path)
-        req = {"op": "lease.connect", "id": lease_id, "mode": "shell"}
-        s.sendall(json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        # Duplex: do not shutdown write — shell needs stdin.
-        buf = bytearray()
-        nl = bytes([10])
-        while nl not in buf:
-            chunk = s.recv(65536)
-            if not chunk:
-                print("Error: empty response from agent gate", file=sys.stderr)
-                return EXIT_ERROR
-            buf.extend(chunk)
-            if len(buf) > 16 << 20:
-                print("Error: ack too large", file=sys.stderr)
-                return EXIT_ERROR
-        line, _, rest = buf.partition(nl)
-        try:
-            ack = json.loads(line.decode("utf-8"))
-        except json.JSONDecodeError as e:
-            print(f"Error: invalid connect ack: {e}", file=sys.stderr)
-            return EXIT_ERROR
-        if not ack.get("ok"):
-            return _emit_response(ack, raw=raw)
-        result = ack.get("result") or {}
+        return EXIT_USAGE
+    resp = _call(
+        "lease.connect",
+        {"id": args.id, "argv": argv, "timeout_s": args.timeout},
+        timeout_s=float(args.timeout) + 5.0,
+    )
+    if not resp.get("ok"):
+        return _emit_response(resp, raw=args.raw)
+    result = resp.get("result") or {}
+    if args.raw or args.json:
+        _print_json(result)
+    else:
         entry = result.get("entry")
-        if entry and not raw:
-            print("# connected (gate-mediated; no keys handed to agent)", file=sys.stderr)
-            print("# entry:", json.dumps(entry, ensure_ascii=False), file=sys.stderr)
-        if rest:
-            sys.stdout.buffer.write(rest)
-            sys.stdout.buffer.flush()
-        stdin_fd = sys.stdin.fileno()
-        try:
-            while True:
-                ready, _, _ = select.select([s, stdin_fd], [], [], 1.0)
-                if s in ready:
-                    data = s.recv(65536)
-                    if not data:
-                        break
-                    sys.stdout.buffer.write(data)
-                    sys.stdout.buffer.flush()
-                if stdin_fd in ready:
-                    data = os.read(stdin_fd, 65536)
-                    if not data:
-                        break
-                    s.sendall(data)
-        except KeyboardInterrupt:
-            print("", file=sys.stderr)
-            print("# disconnected", file=sys.stderr)
-        return EXIT_OK
-    except OSError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        if entry and not getattr(args, "quiet_entry", False):
+            print("# machine entry (no keys):", json.dumps(entry, ensure_ascii=False))
+        sys.stdout.write(result.get("stdout") or "")
+        if result.get("stderr"):
+            sys.stderr.write(result.get("stderr") or "")
+    if result.get("timed_out"):
         return EXIT_ERROR
-    finally:
-        try:
-            s.close()
-        except OSError:
-            pass
+    code = int(result.get("exit_code", 1))
+    return code if code != 0 else EXIT_OK
 
 
 
@@ -288,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser(
         "connect",
-        help="attach to a lease via Host gate (SSH-like; never returns keys): connect <id> [-- <cmd…>]",
+        help="one-shot attach via Host gate (never returns keys): connect <id> -- <cmd…>",
     )
     c.add_argument("id")
     c.add_argument("--timeout", type=int, default=60, help="one-shot command timeout seconds")
