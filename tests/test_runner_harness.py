@@ -219,3 +219,52 @@ def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
     assert "[model_providers.myproxy]" in body
     assert 'name = "myproxy"' in body
 
+
+
+def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
+    import sys
+    import types
+    from rsiplat.runner.engines import DshHarness
+
+    captured = {}
+
+    class FakeHarness:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def run(self, prompt, session_id=None):
+            class R:
+                final_response = "PONG"
+                finish_reason = "stop"
+            return R()
+
+    mod = types.ModuleType("deepseek_harness")
+    mod.DeepSeekHarness = FakeHarness
+    monkeypatch.setitem(sys.modules, "deepseek_harness", mod)
+    monkeypatch.setenv("DSH_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://example.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("DSH_PROVIDER", raising=False)
+    h = DshHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("hi")
+    assert r.status == "ok"
+    assert captured.get("base_url") == "http://example.test/v1"
+    assert captured.get("api_key") == "sk-test"
+    assert captured.get("max_tokens") == 8192
+    assert captured.get("model") == "gemini-3.8-flash"
+
+
+def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import DshHarness
+    monkeypatch.setenv("DSH_PROVIDER", "openai")
+    h = DshHarness()
+    h.start(workdir=tmp_path, config={})
+    r = h.run_turn("hi")
+    assert r.status == "error"
+    assert "deepseek-official" in (r.error or "")
+
+

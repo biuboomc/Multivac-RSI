@@ -122,8 +122,10 @@ sudo docker run --rm \
 - **Codex + NewAPI**：必须写自定义 `model_providers.<id>`（`base_url` + `env_key = "OPENAI_API_KEY"` + `wire_api = "responses"`），并由 runner 设置 `CODEX_HOME=<workdir>/.codex`。不要用内置 `openai_base_url`（会走 ChatGPT 登录路径 → 401）。有 base URL 时**不要**传 `--ignore-user-config`。
 - **直连 NewAPI**：关闭镜像内置 mihomo 代理，`-e RSI_DISABLE_PROXY=1`。
 - **OpenCode**：需要可写的 `XDG_CONFIG`（或等价配置目录），否则 provider 配置无法落盘。
-- **DSH**：尚无可用的 openai adapter；NewAPI 不能只靠 `DSH_PROVIDER=openai`（默认仍是 `deepseek-official` / Cordis 自定义 provider）。
-- **Pi vendor**：当前缺 `@earendil-works/chord`（需补进 `docker/agent-runner/vendor/pi/`）。
+- **DSH**：用默认 `deepseek-official` + `OPENAI_BASE_URL`/`DEEPSEEK_BASE_URL` + key；**禁止** `DSH_PROVIDER=openai`。有 base URL 时默认 `max_tokens=8192`（Gemini 上限 <65537）。
+- **Pi vendor**：需 `node_modules/@earendil-works/chord`（及 `pi-agent-core`/`pi-ai`/`pi-tui`）+ `libatomic`；详见 [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md)。
+
+See also [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md).
 
 ### DSH + NewAPI
 
