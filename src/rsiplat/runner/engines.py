@@ -125,6 +125,59 @@ class CodexHarness(CliHarnessGlue):
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
 
+    def _codex_model(self) -> str:
+        return (
+            os.environ.get("RSI_CODEX_MODEL")
+            or os.environ.get("OPENAI_MODEL")
+            or ""
+        ).strip()
+
+    def _codex_base_url(self) -> str:
+        return (
+            os.environ.get("RSI_CODEX_BASE_URL")
+            or os.environ.get("OPENAI_BASE_URL")
+            or ""
+        ).strip()
+
+    def _codex_provider(self) -> str:
+        return (os.environ.get("RSI_CODEX_PROVIDER") or "newapi").strip() or "newapi"
+
+    def _codex_home(self) -> Path:
+        assert self._workdir is not None
+        return Path(self._workdir) / ".codex"
+
+    def _write_codex_provider_config(self, *, base_url: str) -> Path:
+        """Write CODEX_HOME/config.toml with a custom model_providers entry.
+
+        Proven on h-dev: NewAPI works with model_providers + env_key + wire_api
+        responses. Built-in openai_base_url + ChatGPT login path returns 401.
+        """
+        home = self._codex_home()
+        home.mkdir(parents=True, exist_ok=True)
+        model = self._codex_model()
+        provider = self._codex_provider()
+        display = "NewAPI" if provider.lower() == "newapi" else provider
+        lines: list[str] = []
+        if model:
+            lines.append(f"model = {_toml_string(model)}")
+        lines.append(f"model_provider = {_toml_string(provider)}")
+        lines.append("")
+        lines.append(f"[model_providers.{provider}]")
+        lines.append(f"name = {_toml_string(display)}")
+        lines.append(f"base_url = {_toml_string(base_url)}")
+        lines.append('env_key = "OPENAI_API_KEY"')
+        lines.append('wire_api = "responses"')
+        lines.append("")
+        cfg = home / "config.toml"
+        cfg.write_text("\n".join(lines), encoding="utf-8")
+        return home
+
+    def _engine_env(self) -> dict[str, str]:
+        env = super()._engine_env()
+        if self._codex_base_url() and self._workdir is not None:
+            env["CODEX_HOME"] = str(self._codex_home())
+        return env
+
     def _run_engine(
         self,
         binary: str,
@@ -135,34 +188,26 @@ class CodexHarness(CliHarnessGlue):
     ) -> HarnessTurnResult:
         assert self._workdir is not None
         out = Path(self._workdir) / ".rsi-last-message.txt"
+        base_url = self._codex_base_url()
+        model = self._codex_model()
         argv = [
             binary, "-a", "never", "exec",
             "--ephemeral",
             "--skip-git-repo-check",
             "--sandbox", "workspace-write",
-            "--ignore-user-config",
+        ]
+        if base_url:
+            # Custom provider config must be loaded — never --ignore-user-config.
+            self._write_codex_provider_config(base_url=base_url)
+        else:
+            # No proxy URL: keep prior isolation from the host user config.
+            argv.append("--ignore-user-config")
+        argv.extend([
             "-C", str(self._workdir),
             "-o", str(out),
-        ]
-        # Mirror OpenCodeHarness: env-driven model / base URL for NewAPI-style proxies.
-        model = (
-            os.environ.get("RSI_CODEX_MODEL")
-            or os.environ.get("OPENAI_MODEL")
-            or ""
-        ).strip()
-        if model:
+        ])
+        if not base_url and model:
             argv.extend(["-c", f"model={_toml_string(model)}"])
-        base_url = (
-            os.environ.get("RSI_CODEX_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
-            or ""
-        ).strip()
-        if base_url:
-            # Top-level openai_base_url overrides the built-in openai provider endpoint.
-            argv.extend(["-c", f"openai_base_url={_toml_string(base_url)}"])
-        provider = (os.environ.get("RSI_CODEX_PROVIDER") or "").strip()
-        if provider:
-            argv.extend(["-c", f"model_provider={_toml_string(provider)}"])
         argv.append(prompt)
         try:
             proc = self.invoke(argv)
