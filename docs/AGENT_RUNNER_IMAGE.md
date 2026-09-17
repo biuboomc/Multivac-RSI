@@ -71,6 +71,54 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
 
 
+## :full bake checklist (Pi + libatomic)
+
+`docker/agent-runner/vendor/` is **gitignored**. Do not `git add -f` binaries or
+`node_modules`. Sync blobs via tarball / rsync; commit only Dockerfile, docs,
+scripts, and the rsiplat wheel under `docker/agent-runner/wheels/` when needed.
+
+### Prepare on a machine with the artifacts (this box / Mac)
+
+1. **libatomic** (Pi/Node on debian slim):
+   ```bash
+   mkdir -p docker/agent-runner/vendor/lib
+   cp -a /usr/lib/x86_64-linux-gnu/libatomic.so.1* docker/agent-runner/vendor/lib/
+   # or from a deb-extracted tree / prior sync
+   ```
+2. **Pi `@earendil-works` modules** (e.g. from `pi-earendil-modules.tgz`):
+   ```bash
+   mkdir -p docker/agent-runner/vendor/pi/node_modules/@earendil-works
+   tar xzf pi-earendil-modules.tgz -C docker/agent-runner/vendor/pi/node_modules/@earendil-works
+   # expect: chord, pi-agent-core, pi-ai, pi-tui (e.g. 0.85.1)
+   ```
+3. **Also required for `:full`** (unchanged): `vendor/bin/{codex,opencode,node,pi}`,
+   `vendor/wheels/` (DSH SDK + deps), and `docker/agent-runner/wheels/rsiplat-*.whl`.
+4. **Dockerfile**: `COPY docker/agent-runner/vendor/pi/` → `/opt/harness/pi/`
+   (includes `node_modules/...`). Build verifies the four packages exist.
+5. Pack sync (example):
+   ```bash
+   tar czf rsi-full-vendor-sync.tgz \
+     docker/agent-runner/Dockerfile \
+     docker/agent-runner/wheels/*.whl \
+     docker/agent-runner/vendor/lib \
+     docker/agent-runner/vendor/pi/node_modules/@earendil-works \
+     docs/AGENT_RUNNER_IMAGE.md docs/HARNESS_NEWAPI.md \
+     scripts/hdev-rebuild-full.sh
+   # rename scripts → runs/ on extract if desired
+   ```
+
+### Rebuild on control-host (via Mac jump host)
+
+```bash
+# on Mac: scp sync tarball to control-host, extract into build tree
+ssh control-host 'cd ~/rsi-platform-build && bash runs/hdev-rebuild-full.sh .'
+# or: sudo docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
+sudo docker run --rm rsiplat-agent-runner:full --health
+# Pi modules + libatomic smoke:
+sudo docker run --rm --entrypoint bash rsiplat-agent-runner:full -c \
+  'ls /opt/harness/pi/node_modules/@earendil-works; test -f /opt/harness/lib/libatomic.so.1'
+```
+
 ## :full 离线 vendor（control-host 无外网时）
 
 把下面放到 `docker/agent-runner/vendor/`（已 gitignore，不进仓库）：

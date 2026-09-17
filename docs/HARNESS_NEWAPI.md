@@ -30,13 +30,22 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
 
 ## Pi vendor checklist
 
-Under `docker/agent-runner/vendor/pi/`:
+Under `docker/agent-runner/vendor/` (**gitignored** — sync, do not force-add):
 
-- full `@earendil-works/pi-coding-agent` tree (already copied)
-- `node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}` matching shrinkwrap (e.g. `0.85.1`)
-- `vendor/lib/libatomic.so.1*` + image `LD_LIBRARY_PATH=/opt/harness/lib`
+| Path | Purpose |
+|------|---------|
+| `lib/libatomic.so.1*` | Node/Pi on slim; image sets `LD_LIBRARY_PATH=/opt/harness/lib` |
+| `pi/node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}` | Pi runtime deps (e.g. `0.85.1`) |
+| `pi/` coding-agent tree + `bin/pi` | CLI entry (separate from the four modules) |
 
-Pi model/API env follows upstream README (`OPENAI_API_KEY` / provider config); after vendor is complete, smoke with `RSI_HARNESS=pi` and proxy disabled.
+Sync steps:
+
+1. Copy `libatomic.so.1*` into `vendor/lib/`.
+2. Unpack `pi-earendil-modules.tgz` into `vendor/pi/node_modules/@earendil-works/`.
+3. Confirm Dockerfile `COPY vendor/pi/` lands modules at `/opt/harness/pi/node_modules/...`.
+4. Ship via `rsi-full-vendor-sync.tgz` + `scripts/hdev-rebuild-full.sh` on control-host (see [AGENT_RUNNER_IMAGE.md](AGENT_RUNNER_IMAGE.md)).
+
+Pi model/API env: `OPENAI_API_KEY` / `RSI_PI_*` (below). After vendor is complete, smoke with `RSI_HARNESS=pi` and `RSI_DISABLE_PROXY=1`.
 
 
 ## Pi env

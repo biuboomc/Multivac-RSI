@@ -62,6 +62,8 @@ COPY docker/agent-runner/vendor/bin/codex     /opt/harness/bin/codex
 COPY docker/agent-runner/vendor/bin/opencode  /opt/harness/bin/opencode
 COPY docker/agent-runner/vendor/bin/node      /opt/harness/bin/node
 COPY docker/agent-runner/vendor/bin/pi        /opt/harness/bin/pi
+# vendor/pi/ includes node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}
+# (gitignored; prepare via docs bake checklist / rsi-full-vendor-sync.tgz).
 COPY docker/agent-runner/vendor/pi/           /opt/harness/pi/
 COPY docker/agent-runner/vendor/wheels/       /opt/wheels-dsh/
 
@@ -74,6 +76,10 @@ RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
       ln -sf /opt/harness/lib/libatomic.so.1 /usr/local/lib/libatomic.so.1; \
       ldconfig || true; \
     fi \
+ && test -d /opt/harness/pi/node_modules/@earendil-works/chord \
+ && test -d /opt/harness/pi/node_modules/@earendil-works/pi-agent-core \
+ && test -d /opt/harness/pi/node_modules/@earendil-works/pi-ai \
+ && test -d /opt/harness/pi/node_modules/@earendil-works/pi-tui \
  && pip install --no-cache-dir --no-index --find-links=/opt/wheels-dsh \
         deepseek-harness-sdk deepseek-harness-runtime-bin \
  && rm -rf /opt/wheels-dsh \
