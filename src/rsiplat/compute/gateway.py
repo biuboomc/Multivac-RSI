@@ -87,6 +87,7 @@ class PolicyGateway:
         artifacts: ArtifactStore,
         secrets: SecretStore | None = None,
         scratch_dir: str | Path | None = None,
+        path_sandbox_roots: list[str | Path] | None = None,
     ):
         self.task = task
         self.backend = backend
@@ -99,6 +100,13 @@ class PolicyGateway:
         self._scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="rsiplat-gw-"))
         self._scratch.mkdir(parents=True, exist_ok=True)
         self._extra_policy_env: dict[str, str] = {}
+        # Host paths agents may put-from / get-out-to (workspace, artifacts, unit staging, …).
+        self._path_sandbox_roots: list[Path] = []
+        for r in path_sandbox_roots or ():
+            self.add_path_sandbox_root(r)
+        # Always allow artifact store + gateway scratch.
+        self.add_path_sandbox_root(self.artifacts.root)
+        self.add_path_sandbox_root(self._scratch)
 
     # ------------------------------------------------------------------ policy
     def _policy_for(self, role: Role) -> RolePolicySpec:
@@ -205,6 +213,59 @@ class PolicyGateway:
             raise KeyError(f"unknown or rejected lease {lid}")
         return live
 
+    def add_path_sandbox_root(self, root: str | Path) -> None:
+        """Allow agent put/get host paths under ``root`` (resolved)."""
+        p = Path(root).resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        if p not in self._path_sandbox_roots:
+            self._path_sandbox_roots.append(p)
+
+    def _authorize(self, live: _Live, requester: Requester, *, op: str) -> None:
+        """Enforce lease ownership for subsequent ops.
+
+        Agent gate / ``ComputeClient(Requester.AGENT)`` may only touch leases
+        whose ``requester`` was AGENT at request time. Host HEVAL/JUDGE leases
+        are unreachable even if the opaque id leaks. Host clients are ungated.
+        """
+        if requester is Requester.HOST:
+            return
+        if live.rec.requester is not Requester.AGENT:
+            raise LeaseRejected(
+                f"agent may not {op} lease {live.rec.id} "
+                f"(owner={live.rec.requester.value}, role={live.rec.spec.role.value})",
+                "authz",
+            )
+        # Belt: sealed roles are never operable via the agent path.
+        if live.rec.spec.role in (Role.HEVAL, Role.JUDGE, Role.AGENT):
+            raise LeaseRejected(
+                f"agent may not {op} sealed role lease {live.rec.id} "
+                f"(role={live.rec.spec.role.value})",
+                "authz",
+            )
+
+    def _ensure_sandboxed_host_path(
+        self, path: str | Path, requester: Requester, *, op: str
+    ) -> Path:
+        """Resolve ``path``; agent callers must stay under sandbox roots."""
+        p = Path(path).expanduser().resolve()
+        if requester is Requester.HOST:
+            return p
+        roots = list(self._path_sandbox_roots)
+        # Unit staging dirs (local/mock backends expose ``.root``).
+        broot = getattr(self.backend, "root", None)
+        if broot is not None:
+            roots.append(Path(broot).resolve())
+        for root in roots:
+            try:
+                p.relative_to(root)
+                return p
+            except ValueError:
+                continue
+        raise LeaseRejected(
+            f"{op} host path outside sandbox: {p} (allowed under {', '.join(str(r) for r in roots) or '∅'})",
+            "authz",
+        )
+
     def _require_ready(self, live: _Live) -> Handle:
         self._enforce_timeout(live)
         if live.rec.state not in (LeaseState.READY, LeaseState.RUNNING):
@@ -213,8 +274,16 @@ class PolicyGateway:
         return live.handle
 
     # ------------------------------------------------------------------- wait
-    def wait(self, lid: LeaseId, until: str = "READY", timeout_s: float = 3600, poll_s: float = 0.05) -> LeaseState:
+    def wait(
+        self,
+        lid: LeaseId,
+        until: str = "READY",
+        timeout_s: float = 3600,
+        poll_s: float = 0.05,
+        requester: Requester = Requester.HOST,
+    ) -> LeaseState:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="wait")
         deadline = time.monotonic() + timeout_s
         while True:
             with live.lock:
@@ -251,8 +320,16 @@ class PolicyGateway:
             self._receipt(live, infra_failure=False, usage=usage)
 
     # ------------------------------------------------------------------- exec
-    def exec(self, lid: LeaseId, argv: list[str], timeout_s: int, env: Mapping[str, str] | None = None) -> ExecResult:
+    def exec(
+        self,
+        lid: LeaseId,
+        argv: list[str],
+        timeout_s: int,
+        env: Mapping[str, str] | None = None,
+        requester: Requester = Requester.HOST,
+    ) -> ExecResult:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="exec")
         with live.lock:
             h = self._require_ready(live)
             merged = self._merge_env(live.resolved.policy.env, env or {})
@@ -279,19 +356,30 @@ class PolicyGateway:
         return out
 
     # ------------------------------------------------------------- put / get
-    def put(self, lid: LeaseId, src: ArtifactRef | str | Path, dst: str) -> None:
+    def put(
+        self,
+        lid: LeaseId,
+        src: ArtifactRef | str | Path,
+        dst: str,
+        requester: Requester = Requester.HOST,
+    ) -> None:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="put")
         with live.lock:
             h = self._require_ready(live)
-            host_path = self.artifacts.resolve(src) if isinstance(src, ArtifactRef) else Path(src)
+            if isinstance(src, ArtifactRef):
+                host_path = self.artifacts.resolve(src)
+            else:
+                host_path = self._ensure_sandboxed_host_path(src, requester, op="put")
             try:
                 self.backend.copy_in(h, str(host_path), dst)
             except BackendError as e:
                 self._fail(live, str(e))
                 raise
 
-    def get(self, lid: LeaseId, src: str) -> ArtifactRef:
+    def get(self, lid: LeaseId, src: str, requester: Requester = Requester.HOST) -> ArtifactRef:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="get")
         with live.lock:
             h = self._require_ready(live)
             tmp = Path(tempfile.mkdtemp(dir=self._scratch))
@@ -307,15 +395,24 @@ class PolicyGateway:
             shutil.rmtree(tmp, ignore_errors=True)
             return ref
 
-    def logs(self, lid: LeaseId, since: float | None = None) -> Iterator[str]:
+    def logs(
+        self, lid: LeaseId, since: float | None = None, requester: Requester = Requester.HOST
+    ) -> Iterator[str]:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="logs")
         if live.handle is None:
             return iter(())
         return self.backend.logs(live.handle, since)
 
     # ---------------------------------------------------------------- session
-    def open_session(self, lid: LeaseId, default_timeout_s: int = 3600) -> Session:
+    def open_session(
+        self,
+        lid: LeaseId,
+        default_timeout_s: int = 3600,
+        requester: Requester = Requester.HOST,
+    ) -> Session:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="open_session")
         with live.lock:
             h = self._require_ready(live)
             if not live.resolved.policy.allow_session:
@@ -329,7 +426,9 @@ class PolicyGateway:
             return live.session
 
 
-    def machine_entry(self, lid: LeaseId) -> MachineEntry:
+    def machine_entry(
+        self, lid: LeaseId, requester: Requester = Requester.HOST
+    ) -> MachineEntry:
         """Return public machine-entry metadata for a READY/RUNNING lease.
 
         Never includes SSH private keys, tokens, or other secrets. Backends may
@@ -337,6 +436,7 @@ class PolicyGateway:
         gate-local ``protocol=local`` entry is synthesized.
         """
         live = self._live_of(lid)
+        self._authorize(live, requester, op="machine_entry")
         with live.lock:
             h = self._require_ready(live)
             raw: dict[str, object] = {}
@@ -355,17 +455,24 @@ class PolicyGateway:
                 host=host, port=port, user=user, protocol=protocol, lease_id=str(lid)
             )
 
-    def connect_exec(self, lid: LeaseId, argv: list[str], timeout_s: int = 60) -> ExecResult:
+    def connect_exec(
+        self,
+        lid: LeaseId,
+        argv: list[str],
+        timeout_s: int = 60,
+        requester: Requester = Requester.HOST,
+    ) -> ExecResult:
         """Run one command via the Host-held session/proxy (no keys to the agent).
 
         Uses the Session wrapper (command denylist + ledger) when the backend
         advertises ``sessions``; otherwise falls back to ``exec``. Unlike
-        ``open_session``, this gate path does not require ``allow_session`` —
-        the Host mediates the channel.
+        ``open_session``, this one-shot path does not require ``allow_session`` —
+        the Host mediates the channel. Interactive Host ``bash -i`` is disabled.
         """
         if not argv:
             raise ValueError("connect_exec requires non-empty argv")
         live = self._live_of(lid)
+        self._authorize(live, requester, op="connect")
         session: Session | None = None
         with live.lock:
             h = self._require_ready(live)
@@ -385,30 +492,29 @@ class PolicyGateway:
                 session = live.session
         if session is not None:
             return session.run(argv, timeout_s)
-        return self.exec(lid, argv, timeout_s)
+        return self.exec(lid, argv, timeout_s, requester=requester)
 
-    def connect_shell_info(self, lid: LeaseId) -> tuple[Path, dict[str, str], MachineEntry]:
-        """Prep an interactive gate-local shell (workdir + env + entry).
+    def connect_shell_info(
+        self, lid: LeaseId, requester: Requester = Requester.HOST
+    ) -> tuple[Path, dict[str, str], MachineEntry]:
+        """Interactive Host shell is disabled (escape / denylist bypass risk).
 
-        Keys/tokens stay in policy env on the Host side only; the agent CLI
-        never receives them as files. Requires a backend ``workdir`` hook.
+        Always raises ``LeaseRejected``. Use ``connect_exec`` / 
+        ``rsiplat connect <id> -- <cmd>`` (one-shot) instead.
         """
         live = self._live_of(lid)
-        with live.lock:
-            h = self._require_ready(live)
-            wd_fn = getattr(self.backend, "workdir", None)
-            if not callable(wd_fn):
-                raise BackendError(
-                    "backend cannot provide a local workdir for interactive connect; "
-                    "use `rsiplat connect <id> -- <cmd>` (one-shot) instead"
-                )
-            workdir = Path(wd_fn(h))
-            if live.rec.state == LeaseState.READY:
-                live.rec.transition(LeaseState.RUNNING)
-            env = dict(live.resolved.policy.env)
-            # entry without holding lock longer than needed
-        entry = self.machine_entry(lid)
-        return workdir, env, entry
+        self._authorize(live, requester, op="connect")
+        # Interactive bash-i on Host bypasses isolation + denylist; refuse.
+        if not live.resolved.policy.allow_session:
+            raise LeaseRejected(
+                f"role {live.rec.spec.role.value} does not allow interactive sessions",
+                "policy",
+            )
+        raise LeaseRejected(
+            "interactive connect is disabled; use one-shot "
+            "`rsiplat connect <id> -- <cmd>` (Host-mediated, denylist-aware)",
+            "policy",
+        )
 
     def _on_session_cmd(self, lid: LeaseId, cmdline: str, res: ExecResult | None, denied: str | None) -> None:
         self.budget.ledger.record(
@@ -418,8 +524,9 @@ class PolicyGateway:
         )
 
     # ---------------------------------------------------------------- release
-    def release(self, lid: LeaseId) -> LeaseReceipt:
+    def release(self, lid: LeaseId, requester: Requester = Requester.HOST) -> LeaseReceipt:
         live = self._live_of(lid)
+        self._authorize(live, requester, op="release")
         with live.lock:
             rec = live.rec
             if rec.state.terminal:
@@ -521,8 +628,10 @@ class PolicyGateway:
             self._extra_policy_env.pop(k, None)
 
     # -------------------------------------------------------------- inspect
-    def state(self, lid: LeaseId) -> LeaseState:
-        return self._live_of(lid).rec.state
+    def state(self, lid: LeaseId, requester: Requester = Requester.HOST) -> LeaseState:
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="state")
+        return live.rec.state
 
     def active_leases(self) -> list[LeaseId]:
         return [lid for lid, l in self._live.items() if not l.rec.state.terminal]

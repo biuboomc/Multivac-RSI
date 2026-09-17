@@ -9,10 +9,11 @@ gates (budget / policy) and maps requests onto backends
 
 **Connection-oriented leases (2026-09-17):** `request` (+ `wait`) returns a
 **machine entry** (host/port/user/protocol/lease id). The model then
-**connects** with `rsiplat connect <lease_id>` (or `rsiconnect <lease_id>`) —
-SSH-like — while the **Compatibility/Host gate holds SSH (or session) keys**
-and proxies the session. **Private keys are never given to the model.**
-`release` returns the machine. `lease exec` remains as a thin/legacy helper.
+**connects** with **one-shot** `rsiplat connect <lease_id> -- <cmd…>` (or
+`rsiconnect …`) while the **Host gate** holds SSH/session keys and proxies.
+**Private keys are never given to the model.** Interactive Host `bash -i` is
+**disabled** (no unit isolation / denylist bypass). `release` returns the
+machine. `lease exec` remains as a thin/legacy helper.
 
 ```
   harness / model                 Host                         backend
@@ -36,16 +37,15 @@ ID=$(rsiplat lease request --role env --image local:agent --timeout 60)
 rsiplat lease wait "$ID" --until READY
 # wait JSON includes "entry": {host, port, user, protocol, lease_id} — never keys
 
-rsiplat connect "$ID"                 # interactive shell via gate proxy
-# or:
-rsiplat connect "$ID" -- echo ok      # one remote command via same proxy
+rsiplat connect "$ID" -- echo ok      # one-shot via Host gate (required form)
 rsiconnect "$ID" -- echo ok           # console_scripts alias
+# rsiplat connect "$ID"               # REJECTED — interactive disabled
 
 rsiplat lease release "$ID"
 ```
 
 `lease entry <id>` reprints the machine entry. `lease exec` still works as a
-legacy one-shot helper; prefer **connect** for the SSH-like path.
+legacy one-shot helper; prefer **connect -- cmd** for the SSH-like path.
 
 ## Rejected / legacy paths
 
@@ -87,8 +87,7 @@ export RSI_AGENT_GATE=/path/to/run/agent.gate.sock
 rsiplat lease request --role env --image local:agent --timeout 60
 rsiplat lease wait <id> --until READY          # prints state + entry
 rsiplat lease entry <id>                       # entry only
-rsiplat connect <id>                           # interactive (gate proxy)
-rsiplat connect <id> -- python -c 'print("hi")'
+rsiplat connect <id> -- python -c 'print("hi")'   # one-shot only
 rsiconnect <id> -- echo hi                     # alias
 rsiplat lease exec <id> -- python -c 'print("hi")'   # legacy helper
 rsiplat lease put <id> ./local.txt /job/in.txt
@@ -111,14 +110,31 @@ rsiplat describe
 Errors are printed to stderr with type + message; `--raw` prints the full
 `{ok, result|error}` envelope.
 
+## Security notes (AuthZ + connect + paths)
+
+* **Lease ownership:** every lease records `(requester, role)` at `request`
+  time. The agent gate always acts as `Requester.AGENT`. Subsequent ops
+  (`wait` / `exec` / `connect` / `put` / `get` / `release` / …) refuse any
+  lease whose owner is not AGENT — so a leaked Host **HEVAL/JUDGE** lease id
+  cannot be touched via the gate. Host-side `host_compute()` remains ungated.
+* **Connect:** **one-shot only** (`connect <id> -- <cmd…>`). Interactive Host
+  `bash -i` is disabled (would escape isolation and bypass the session
+  denylist). One-shot still goes through `connect_exec` (Session denylist when
+  the backend advertises sessions, else `exec`). Roles with
+  `allow_session=false` still reject interactive attempts.
+* **put/get Host paths:** agent `put` src and `get --out` must resolve under
+  the run sandbox (workspace / artifacts / scratch / unit staging). Paths like
+  `/etc/hosts` are `LeaseRejected[authz]`.
+* **Gate concurrency:** the Unix gate serves each connection on its own thread
+  so one-shot calls are not head-of-line blocked.
+
 ## Mock machine entry
 
 `MockRjobBackend` assigns a loopback **port identity** per unit and returns
 `protocol=local`, `host=127.0.0.1`, `user=job`. There is **no** private key
-file and **no** listener the agent can SSH to: `rsiplat connect` always goes
-through the Host gate, which runs commands (or an interactive shell) in the
-unit staging dir (`cwd` maps to `/job`). Keys/tokens stay in adapter/gate
-memory only.
+file and **no** listener the agent can SSH to: `rsiplat connect <id> -- cmd`
+always goes through the Host gate (one-shot in the unit). Keys/tokens stay in
+adapter/gate memory only.
 
 ## Smoke / tests
 

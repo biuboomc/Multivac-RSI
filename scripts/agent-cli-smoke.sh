@@ -60,12 +60,20 @@ assert "BEGIN" not in r.stdout and "PRIVATE" not in r.stdout
 # legacy exec still works
 r = run(["lease", "exec", lid, "--", "python", "-c", "print('exec-ok')"])
 assert "exec-ok" in r.stdout, r.stdout
-src = stage / "in.txt"
+src = host.workspace / "in.txt"
 src.write_text("hello")
 run(["lease", "put", lid, str(src), "/job/in.txt"])
-out = stage / "out.txt"
+out = host.workspace / "out.txt"
 run(["lease", "get", lid, "/job/in.txt", "--out", str(out)])
 assert out.read_text() == "hello"
+# outside-sandbox put must fail
+outside = stage / "outside.txt"
+outside.write_text("nope")
+r_bad = subprocess.run(
+    [py, "-m", "rsiplat.agent_cli", "lease", "put", lid, str(outside), "/job/x"],
+    capture_output=True, text=True, timeout=30,
+)
+assert r_bad.returncode != 0 and "LeaseRejected" in r_bad.stderr, (r_bad.returncode, r_bad.stderr)
 run(["lease", "logs", lid])
 run(["lease", "release", lid])
 # rejected path

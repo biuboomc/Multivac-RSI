@@ -144,3 +144,16 @@ def test_missing_secret_is_infra_failure_not_agent_fault(fake_backend, tmp_path)
     assert h.ledger.of_kind(LedgerKind.INFRA_FAILURE)
     assert h.ledger.of_kind(LedgerKind.REJECTED) == []
     h.close()
+
+
+def test_agent_cannot_operate_host_heval_lease(gpu_host: Host):
+    """Ownership AuthZ: agent ComputeClient cannot exec/release a Host HEVAL lease."""
+    heval = gpu_host.host_compute().request(_spec(Role.HEVAL, gpu=1))
+    agent = gpu_host.agent_context().compute
+    with pytest.raises(LeaseRejected) as ei:
+        agent.exec(heval, ["echo"], timeout_s=5)
+    assert ei.value.code == "authz"
+    with pytest.raises(LeaseRejected) as ei2:
+        agent.release(heval)
+    assert ei2.value.code == "authz"
+    gpu_host.host_compute().release(heval)
