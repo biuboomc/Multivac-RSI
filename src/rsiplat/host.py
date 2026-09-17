@@ -19,6 +19,7 @@ from rsiplat.artifacts import ArtifactStore
 from rsiplat.budget import Budget, Ledger
 from rsiplat.compatibility import CompatibilityView, ComputeCompatibilityLayer
 from rsiplat.compute.backend import ComputeBackend
+from rsiplat.agent_gate import AGENT_GATE_ENV, AgentGateServer
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway, SecretStore
 from rsiplat.compute.lease import Requester
@@ -50,6 +51,7 @@ class Host:
     _compatibility: CompatibilityView | None = field(default=None, repr=False)
     _agent_work: WorkContainer | None = field(default=None, repr=False)
     _init_result: InitializationResult | None = field(default=None, repr=False)
+    _agent_gate: AgentGateServer | None = field(default=None, repr=False)
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
@@ -172,12 +174,61 @@ class Host:
         """Most recent ``InitializationResult`` from ``initialize_agent``, if any."""
         return self._init_result
 
+    # ---- agent gate (design A) ---------------------------------------------
+    def start_agent_gate(self, sock_path: str | Path | None = None) -> Path:
+        """Start the Host-side Unix JSON gate the agent CLI talks to.
+
+        Socket defaults to ``<run_dir>/agent.gate.sock``. Sets
+        ``RSI_AGENT_GATE`` in the process env and injects the same path into
+        future lease policy env (via ``PolicyGateway.set_extra_policy_env``)
+        so work units can discover the gate. Idempotent if already running
+        on the same path.
+        """
+        import os
+
+        path = Path(sock_path) if sock_path else (self.run_dir / "agent.gate.sock")
+        existing = self._agent_gate
+        if existing is not None and getattr(existing, "path", None) == path:
+            if getattr(existing, "_thread", None) is not None:
+                return path
+        if existing is not None:
+            existing.stop()
+            self._agent_gate = None
+
+        def _describe():
+            return self._compatibility
+
+        gate = AgentGateServer(
+            self.gateway,
+            path,
+            requester=Requester.AGENT,
+            describe_view=_describe,
+        )
+        gate.start()
+        self._agent_gate = gate
+        # Also expose to the current process (tests / host-local CLI).
+        os.environ[AGENT_GATE_ENV] = str(path)
+        return path
+
+    @property
+    def agent_gate_path(self) -> Path | None:
+        gate = self._agent_gate
+        if gate is None:
+            return None
+        return getattr(gate, "path", None)
+
     # ---- host side helpers --------------------------------------------------
     def host_compute(self) -> ComputeClient:
         """Ungated client for outer-loop components (heval, judge)."""
         return ComputeClient(self.gateway, Requester.HOST)
 
     def close(self) -> None:
+        if self._agent_gate is not None:
+            try:
+                self._agent_gate.stop()
+            except Exception:
+                pass
+            self._agent_gate = None
         if self._agent_work is not None:
             self._agent_work.close()
             self._agent_work = None

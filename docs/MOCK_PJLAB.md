@@ -60,3 +60,9 @@ adapter (or these mocks) is supplied. No silent downgrade to local.
    create them).
 
 See also `docs/PJLAB_ADAPTER_DESIGN.md` and `scripts/mock-pjlab-smoke.sh`.
+
+## Agent CLI (design A)
+
+The same mocks are reachable through the unified agent CLI once
+`Host.start_agent_gate()` is running — the model never calls `rjob` /
+`sandboxctl`. See `docs/AGENT_CLI.md` and `scripts/agent-cli-smoke.sh`.

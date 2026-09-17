@@ -54,6 +54,14 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 
 ### Execute
 
+> **Primary path (design A, 2026-09-17):** the model lives in the harness and
+> drives compute via the unified platform CLI (`rsiplat lease …`) talking to a
+> Host-side Unix JSON **agent gate**. See `docs/AGENT_CLI.md`. Host gates
+> budget/policy and maps to backends; never expose `rjob` / `sandboxctl` to the
+> model.
+
+### Execute (legacy host-driven)
+
 `HarnessExecutor` selects an engine via `RSI_HARNESS` (default `stub`) and
 calls `run_turn` with the current plan prompt (`ImprovementPlan.prompt`,
 string, or env `RSI_PROMPT`). Unknown harness ids are rejected. The harness

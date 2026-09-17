@@ -97,6 +97,7 @@ class PolicyGateway:
         self._lock = threading.RLock()
         self._scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="rsiplat-gw-"))
         self._scratch.mkdir(parents=True, exist_ok=True)
+        self._extra_policy_env: dict[str, str] = {}
 
     # ------------------------------------------------------------------ policy
     def _policy_for(self, role: Role) -> RolePolicySpec:
@@ -107,6 +108,8 @@ class PolicyGateway:
         env = self.secrets.resolve(rp.secret_names)
         env["RSIPLAT_LEASE_ID"] = str(lid)
         env["RSIPLAT_ROLE"] = spec.role.value
+        # Host-injected non-secret endpoints (e.g. RSI_AGENT_GATE socket path).
+        env.update(self._extra_policy_env)
         policy = Policy(
             network=rp.network,
             egress_whitelist=tuple(rp.egress_whitelist),
@@ -415,6 +418,24 @@ class PolicyGateway:
                         self.kill(lid, f"GPU idle for {idle:.0f}s > {idle_limit}s")
                         closed.append(lid)
         return closed
+
+    # ----------------------------------------------------- host-injected env
+    def set_extra_policy_env(self, **kwargs: str) -> None:
+        """Merge non-secret host endpoints into every future lease policy env.
+
+        Used for ``RSI_AGENT_GATE`` (Unix socket path). Values must not be secrets.
+        """
+        for k, v in kwargs.items():
+            if not k or v is None:
+                continue
+            self._extra_policy_env[str(k)] = str(v)
+
+    def clear_extra_policy_env(self, *keys: str) -> None:
+        if not keys:
+            self._extra_policy_env.clear()
+            return
+        for k in keys:
+            self._extra_policy_env.pop(k, None)
 
     # -------------------------------------------------------------- inspect
     def state(self, lid: LeaseId) -> LeaseState:
