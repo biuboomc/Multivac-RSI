@@ -40,6 +40,12 @@ from rsiplat.targets import (
     select_viable_targets,
 )
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
+from rsiplat.recursive import (
+    ChildCycleReport,
+    DepthLimitExceeded,
+    RecursiveSubject,
+    wrap_improver_as_subject,
+)
 from rsiplat.runner import load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES
 
 __all__ = [
@@ -75,6 +81,10 @@ __all__ = [
     "select_viable_targets",
     "WorkContainer",
     "WorkContainerSpec",
+    "ChildCycleReport",
+    "DepthLimitExceeded",
+    "RecursiveSubject",
+    "wrap_improver_as_subject",
     "load_harness",
     "StubHarness",
     "list_harnesses",

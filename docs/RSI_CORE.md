@@ -158,3 +158,34 @@ Any running RSI process can be the subject of another RSI.  The same three
 blocks and initialization contract are reused at every level.  A fixed root
 evaluator, authority boundary and resource policy remain outside the
 agent-controlled write surface.
+
+### RecursiveSubject (Iteration 7)
+
+`rsiplat.recursive.RecursiveSubject` is the thin composition wrapper:
+
+```python
+from rsiplat.recursive import RecursiveSubject
+from rsiplat.runner import KernelCycleImprover
+from rsiplat.loop import InnerLoop
+
+l0 = KernelCycleImprover("stub")
+subject = RecursiveSubject(l0, level=1, max_depth=2, child_cycles=2, target_id="rsi-l1")
+catalog.register(subject.descriptor())  # kind defaults to "rsi-process" (free label)
+
+# Same Improver / three-block shape — only Execute changes:
+l1 = KernelCycleImprover(executor=subject)
+InnerLoop(host, l1, max_steps=1).run()
+```
+
+* **Execute** at level *n* = up to `child_cycles` of the wrapped child's
+  `step(ctx, i)`.  No second loop language.
+* **Optional channel**: `subject.read_child_cycles(ctx)` reads the child's
+  agent-visible `.rsi/cycles.jsonl`.  The platform offers the channel; the
+  higher agent decides whether to use it.
+* **Depth**: construction raises `DepthLimitExceeded` when `level > max_depth`
+  (default max_depth=2).  Nested subjects must have strictly lower child level.
+* **Budget inheritance**: parent `ctx.budget.remaining().exhausted` gates each
+  child step before it runs.
+* **Boundaries**: `heval_requested` is always false on this path; HEVAL leases
+  remain rejected at the gateway; host secrets are not injected into the child
+  workplace beyond existing work-container rules.
