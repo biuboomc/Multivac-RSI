@@ -209,6 +209,18 @@ Agent 工作容器：写 Dockerfile 和 build context
 rjob/Sandbox runtime：运行镜像做测试
 ```
 
+## Mock 兼容层（练习用）
+
+在真实 `rjob` / `sandboxctl` 适配器落地前，可用本地 mock 练习租约生命周期与
+隔离规则（**不会**调用真实 CLI）：
+
+- `MockRjobBackend`（registry: `mock-rjob`）
+- `MockOpenSandboxBackend`（registry: `mock-sandbox`）
+
+说明见 `docs/MOCK_PJLAB.md`；冒烟脚本 `scripts/mock-pjlab-smoke.sh`。
+stubs 中的 `RjobRlaunchBackend` / `HarborSandboxBackend` 仍保持
+`supports("lifecycle") is False`，供能力声明与 plan-compile 拒绝测试使用。
+
 ## 实现顺序
 
 1. 先实现一个 `CommandTransport`，把 h-dev SSH、rjob CLI 和 sandboxctl CLI

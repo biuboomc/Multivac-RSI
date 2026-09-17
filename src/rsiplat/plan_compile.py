@@ -46,6 +46,8 @@ class ExecutionMedium(str, enum.Enum):
     K8S = "k8s"
     HARBOR = "harbor-cloud"
     TRAINING_API = "training-api"
+    MOCK_RJOB = "mock-rjob"
+    MOCK_SANDBOX = "mock-sandbox"
     HUMAN = "human"
     HOST = "host"  # agent-visible workplace FS (persist), not a lease backend
 
@@ -65,6 +67,8 @@ _MEDIUM_ALIASES: dict[str, str] = {
     "harbor": ExecutionMedium.HARBOR.value,
     "harbor-cloud": ExecutionMedium.HARBOR.value,
     "training-api": ExecutionMedium.TRAINING_API.value,
+    "mock-rjob": ExecutionMedium.MOCK_RJOB.value,
+    "mock-sandbox": ExecutionMedium.MOCK_SANDBOX.value,
     "human": ExecutionMedium.HUMAN.value,
     "host": ExecutionMedium.HOST.value,
 }
@@ -218,11 +222,14 @@ def _lease_reasons(caps: Capabilities, intent: LogicalCycleIntent) -> list[str]:
             f"needs network={network.value}, backend offers "
             f"{sorted(m.value for m in caps.network_modes)}"
         ]
+    # Intent has no exclusive flag — do not invent exclusive=True (would
+    # wrongly refuse honest exclusive=False backends like mock-sandbox).
     spec = LeaseSpec(
         role=Role.WORKER,
         image=intent.image or "rsiplat-agent-runner:dev",
         timeout_s=60,
         gpu=intent.gpu,
+        exclusive=False,
     )
     resolved = ResolvedLease(
         id=new_lease_id(),
