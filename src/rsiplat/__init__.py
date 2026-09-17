@@ -56,6 +56,7 @@ from rsiplat.recursive import (
     wrap_improver_as_subject,
 )
 from rsiplat.runner import load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES
+from rsiplat.conformance import assert_platform_conformance
 
 __all__ = [
     "AgentContext",
@@ -106,6 +107,7 @@ __all__ = [
     "list_harnesses",
     "HarnessSurface",
     "KNOWN_ENGINES",
+    "assert_platform_conformance",
 ]
 
 __version__ = "0.1.0"

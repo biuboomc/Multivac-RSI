@@ -7,6 +7,8 @@
 兼容层协议见 `COMPATIBILITY_PROTOCOL.md`；它只声明现实能力和可见目标，并
 提供工作容器，不规定 agent 如何搭建自己的记录、测试或工作流。
 
+> **Phase 7 note:** `ArtifactStore` / `Archive` / `Ledger` are **host-owned optional** services. They remain available on `Host` for compatibility; they are not RSI-kernel requirements. Old paths are kept until agent-in-container e2e is solid. Adapter pointers: `docs/ADAPTER_EXAMPLES.md`.
+
 ## 1. 设计方法
 
 先列出 agent 需要什么，再逐项判定由谁提供：

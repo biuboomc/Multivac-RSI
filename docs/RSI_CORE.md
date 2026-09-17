@@ -199,3 +199,18 @@ InnerLoop(host, l1, max_steps=1).run()
 * **Boundaries**: `heval_requested` is always false on this path; HEVAL leases
   remain rejected at the gateway; host secrets are not injected into the child
   workplace beyond existing work-container rules.
+
+## Host-owned optional services (Phase 7)
+
+`ArtifactStore` / `ArtifactClient`, `Archive` / `ArchiveClient`, and `Ledger`
+remain wired on `Host` for compatibility with toy examples and existing tests.
+They are **host-owned optional** helpers — not required RSI-core semantics:
+
+* Agents may keep their own records under the workplace (for example
+  `.rsi/cycles.jsonl`) instead of (or in addition to) host Archive/Ledger.
+* Platforms may omit or replace these services once agent-in-container e2e is
+  solid; **old import paths are not deleted in Iteration 9**.
+* HEVAL and host secrets stay outside the agent-visible surface regardless.
+
+See also `docs/ADAPTER_EXAMPLES.md` and `rsiplat.conformance.assert_platform_conformance`.
+

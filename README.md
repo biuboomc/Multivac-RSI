@@ -57,10 +57,10 @@ Harness、测试、记录和工作流。平台不规定这些设施的具体实�
 | `infer` | `InferService` | `run(candidate, items, runner)` |
 | `env` | `EnvService` | `exec(code, inputs, args)` —— agent 自造任务的沙箱 |
 | `verify` | `VerifyService` | `register(code, items)` / `run(verifier, candidate)` —— agent 定义、host 执行 |
-| `archive` | `ArchiveClient` | `snapshot()` / `submit(candidate, inner_score, per_item, meta)` / `rollback(node)` |
+| `archive` | `ArchiveClient` | `snapshot()` / `submit(...)` / `rollback(node)` — **host-owned optional** |
 | `feedback` | `FeedbackView` | `last()` / `history()`，按 Task Spec 粒度投影 |
 | `budget` | `BudgetView` | `remaining()` |
-| `artifacts` | `ArtifactClient` | `add_text / add_bytes / add_path / read_*`；拿不到 host 路径 |
+| `artifacts` | `ArtifactClient` | `add_text / add_bytes / add_path / read_*` — **host-owned optional**；拿不到 host 路径 |
 | `llm` | `LLMClient \| None` | 经 host 代理计费的模型调用 |
 
 ### 角色与策略
@@ -118,7 +118,7 @@ class ComputeBackend(Protocol):
 | `harbor` E2B / Modal / Daytona | 占位（`exclusive=False`，会被要求独占的租约拒绝） | 同上 |
 | `training-api` Tinker 类无容器训练 API | 占位（仅 TRAIN/INFER，`gpu_s=None`） | 同上 |
 
-`tests/conformance/` 是适配器验收套件；把你的后端加进 `BACKENDS` 即可。
+`tests/conformance/` 是适配器验收套件；把你的后端加进 `BACKENDS` 即可。 平台级 checklist：`rsiplat.conformance.assert_platform_conformance`。 适配器示例见 `docs/ADAPTER_EXAMPLES.md`。 `Artifact` / `Archive` / `Ledger` 为 **host-owned optional**（旧路径暂保留）。
 
 ## 目录
 
