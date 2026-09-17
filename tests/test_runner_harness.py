@@ -44,6 +44,10 @@ def test_engine_surface_without_binary(tmp_path: Path):
 
 def test_codex_argv_shape(tmp_path: Path, monkeypatch):
     from rsiplat.runner.engines import CodexHarness
+    monkeypatch.delenv("RSI_CODEX_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("RSI_CODEX_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
     calls = []
 
     def fake_invoke(self, argv, *, timeout_s=None):
@@ -63,6 +67,7 @@ def test_codex_argv_shape(tmp_path: Path, monkeypatch):
     assert calls and calls[0][0] == "/usr/bin/codex"
     assert "exec" in calls[0]
     assert "-a" in calls[0] and "never" in calls[0]
+    assert "--ignore-user-config" in calls[0]
     assert "fix task" in calls[0]
 
 
@@ -113,17 +118,20 @@ def test_opencode_model_flag(tmp_path: Path, monkeypatch):
     assert "-m" in calls[0]
     assert "newapi/gemini-3.8-flash" in calls[0]
 
-def test_codex_model_and_base_url_flags(tmp_path: Path, monkeypatch):
+def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeypatch):
     from rsiplat.runner.engines import CodexHarness
 
     monkeypatch.setenv("RSI_CODEX_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://example.test/v1")
+    monkeypatch.delenv("RSI_CODEX_PROVIDER", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     calls = []
+    envs = []
 
     def fake_invoke(self, argv, *, timeout_s=None):
         calls.append(list(argv))
+        envs.append(self._engine_env())
         class P:
             returncode = 0
             stdout = "ok"
@@ -137,11 +145,20 @@ def test_codex_model_and_base_url_flags(tmp_path: Path, monkeypatch):
     r = h.run_turn("fix task")
     assert r.status == "ok"
     argv = calls[0]
-    assert "-c" in argv
-    assert 'model="gemini-3.8-flash"' in argv
-    assert 'openai_base_url="http://example.test/v1"' in argv
-    # prompt remains last
+    assert "--ignore-user-config" not in argv
+    assert "-c" not in argv
+    assert "openai_base_url" not in " ".join(argv)
     assert argv[-1] == "fix task"
+    cfg = tmp_path / ".codex" / "config.toml"
+    assert cfg.is_file()
+    body = cfg.read_text(encoding="utf-8")
+    assert 'model = "gemini-3.8-flash"' in body
+    assert 'model_provider = "newapi"' in body
+    assert "[model_providers.newapi]" in body
+    assert 'base_url = "http://example.test/v1"' in body
+    assert 'env_key = "OPENAI_API_KEY"' in body
+    assert 'wire_api = "responses"' in body
+    assert envs and envs[0].get("CODEX_HOME") == str(tmp_path / ".codex")
 
 
 def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
@@ -149,6 +166,7 @@ def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
 
     monkeypatch.delenv("RSI_CODEX_MODEL", raising=False)
     monkeypatch.delenv("RSI_CODEX_BASE_URL", raising=False)
+    monkeypatch.delenv("RSI_CODEX_PROVIDER", raising=False)
     monkeypatch.setenv("OPENAI_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://proxy.test/v1")
     calls = []
@@ -167,6 +185,37 @@ def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
     h.start(workdir=tmp_path, config={})
     r = h.run_turn("ping")
     assert r.status == "ok"
-    assert 'model="gemini-3.8-flash"' in calls[0]
-    assert 'openai_base_url="http://proxy.test/v1"' in calls[0]
+    assert "--ignore-user-config" not in calls[0]
+    assert "openai_base_url" not in " ".join(calls[0])
+    body = (tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert 'model = "gemini-3.8-flash"' in body
+    assert 'base_url = "http://proxy.test/v1"' in body
+    assert "[model_providers.newapi]" in body
+
+
+def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import CodexHarness
+
+    monkeypatch.setenv("RSI_CODEX_MODEL", "m1")
+    monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://p.test/v1")
+    monkeypatch.setenv("RSI_CODEX_PROVIDER", "myproxy")
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/bin/codex")
+    monkeypatch.setattr(CodexHarness, "invoke", fake_invoke)
+    h = CodexHarness()
+    h.start(workdir=tmp_path, config={})
+    assert h.run_turn("x").status == "ok"
+    body = (tmp_path / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert 'model_provider = "myproxy"' in body
+    assert "[model_providers.myproxy]" in body
+    assert 'name = "myproxy"' in body
 

@@ -59,8 +59,8 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 | `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
 | `RSI_OPENCODE_MODEL` / `RSI_OPENCODE_PROVIDER` | OpenCode `-m provider/model`（裸 model 时默认 provider=`newapi`） | 空 |
-| `RSI_CODEX_MODEL` / `RSI_CODEX_BASE_URL` | Codex `-c model=...` / `-c openai_base_url=...`（也可复用 `OPENAI_MODEL` / `OPENAI_BASE_URL`） | 空 |
-| `RSI_CODEX_PROVIDER` | 可选：`-c model_provider=...` | 空 |
+| `RSI_CODEX_MODEL` / `RSI_CODEX_BASE_URL` | Codex：有 base URL 时写入 `CODEX_HOME/config.toml` 的 `model` + 自定义 `model_providers`（也可复用 `OPENAI_MODEL` / `OPENAI_BASE_URL`）；无 base URL 时仍可用 `-c model=` | 空 |
+| `RSI_CODEX_PROVIDER` | 自定义 provider id（写入 `model_provider` / `[model_providers.<id>]`） | `newapi` |
 | `DSH_MODEL` / `DSH_PROVIDER` | DeepSeek Harness SDK model/provider（NewAPI 需自定义 llm-pi-ai Cordis 配置，见下方） | 空 |
 
 适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
@@ -116,6 +116,14 @@ sudo docker run --rm \
 
 准备 vendor 时请带上 `lib/libatomic.so.1`（及 `libatomic.so.1.2.0`）；本仓库构建机可从宿主机
 `/usr/lib/x86_64-linux-gnu/libatomic.so.1*` 复制。重建 `:full` 后 Pi 应能启动。
+
+### NewAPI / Codex / OpenCode / DSH / Pi notes
+
+- **Codex + NewAPI**：必须写自定义 `model_providers.<id>`（`base_url` + `env_key = "OPENAI_API_KEY"` + `wire_api = "responses"`），并由 runner 设置 `CODEX_HOME=<workdir>/.codex`。不要用内置 `openai_base_url`（会走 ChatGPT 登录路径 → 401）。有 base URL 时**不要**传 `--ignore-user-config`。
+- **直连 NewAPI**：关闭镜像内置 mihomo 代理，`-e RSI_DISABLE_PROXY=1`。
+- **OpenCode**：需要可写的 `XDG_CONFIG`（或等价配置目录），否则 provider 配置无法落盘。
+- **DSH**：尚无可用的 openai adapter；NewAPI 不能只靠 `DSH_PROVIDER=openai`（默认仍是 `deepseek-official` / Cordis 自定义 provider）。
+- **Pi vendor**：当前缺 `@earendil-works/chord`（需补进 `docker/agent-runner/vendor/pi/`）。
 
 ### DSH + NewAPI
 
