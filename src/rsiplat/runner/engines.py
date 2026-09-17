@@ -327,6 +327,62 @@ class PiHarness(CliHarnessGlue):
         env.setdefault("PI_SKILLS_DIR", str(self._surface.paths.skills))
         return env
 
+    def _pi_base_url(self) -> str:
+        return (
+            os.environ.get("RSI_PI_BASE_URL")
+            or os.environ.get("OPENAI_BASE_URL")
+            or ""
+        ).strip()
+
+    def _pi_model(self) -> str:
+        return (
+            os.environ.get("RSI_PI_MODEL")
+            or os.environ.get("OPENAI_MODEL")
+            or ""
+        ).strip()
+
+    def _pi_provider(self) -> str:
+        return (os.environ.get("RSI_PI_PROVIDER") or "openai").strip() or "openai"
+
+    def _write_pi_models_json(self, *, base_url: str, provider: str, model: str) -> None:
+        """Write ``$HOME/.pi/agent/models.json`` for OpenAI-compatible gateways."""
+        import json
+
+        home = Path(os.environ.get("HOME") or str(self._workdir))
+        agent = home / ".pi" / "agent"
+        agent.mkdir(parents=True, exist_ok=True)
+        mid = model or "gemini-3.8-flash"
+        cfg = {
+            "providers": {
+                provider: {
+                    "baseUrl": base_url,
+                    "api": "openai-completions",
+                    "apiKey": "$OPENAI_API_KEY",
+                    "compat": {
+                        "supportsDeveloperRole": False,
+                        "supportsReasoningEffort": False,
+                    },
+                    "models": [
+                        {
+                            "id": mid,
+                            "name": mid,
+                            "reasoning": False,
+                            "input": ["text"],
+                            "contextWindow": 1_000_000,
+                            "maxTokens": 8192,
+                            "cost": {
+                                "input": 0,
+                                "output": 0,
+                                "cacheRead": 0,
+                                "cacheWrite": 0,
+                            },
+                        }
+                    ],
+                }
+            }
+        }
+        (agent / "models.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
     def _run_engine(
         self,
         binary: str,
@@ -335,7 +391,17 @@ class PiHarness(CliHarnessGlue):
         session_id: str | None,
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
-        argv = [binary, "-p", "--no-approve", "--", prompt]
+        assert self._workdir is not None
+        argv = [binary, "-p", "--no-approve", "--thinking", "off"]
+        base_url = self._pi_base_url()
+        provider = self._pi_provider()
+        model = self._pi_model()
+        if base_url:
+            self._write_pi_models_json(base_url=base_url, provider=provider, model=model)
+            argv.extend(["--provider", provider])
+            if model:
+                argv.extend(["--model", model])
+        argv.extend(["--", prompt])
         try:
             proc = self.invoke(argv)
             return self._result_from_process(

@@ -11,7 +11,7 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
 | `opencode` | OK | `RSI_OPENCODE_MODEL=newapi/gemini-3.8-flash` + writable `XDG_CONFIG` openai-compatible provider |
 | `codex` | OK | `CODEX_HOME` config with `[model_providers.newapi]` `env_key=OPENAI_API_KEY` `wire_api=responses` (commit `37c0886`) |
 | `dsh` | OK when wired | provider **`deepseek-official`** (default) + `DEEPSEEK_BASE_URL`/`OPENAI_BASE_URL` + API key; set **`DSH_MAX_TOKENS≤8192`** (default 8192 when base_url set). **Do not** set `DSH_PROVIDER=openai` (no adapter). Gemini rejects `maxOutputTokens=256000`. |
-| `pi` | needs vendor | Node needs `libatomic.so.1`; package needs `@earendil-works/chord` (+ siblings) under `/opt/harness/pi/node_modules`. |
+| `pi` | OK when vendored | `~/.pi/agent/models.json` with `api=openai-completions` + `baseUrl`; `RSI_PI_MODEL`/`RSI_PI_PROVIDER`; needs `node_modules/@earendil-works/chord` (+ siblings) and `libatomic`. |
 
 ## DSH env
 
@@ -32,3 +32,15 @@ Under `docker/agent-runner/vendor/pi/`:
 - `vendor/lib/libatomic.so.1*` + image `LD_LIBRARY_PATH=/opt/harness/lib`
 
 Pi model/API env follows upstream README (`OPENAI_API_KEY` / provider config); after vendor is complete, smoke with `RSI_HARNESS=pi` and proxy disabled.
+
+
+## Pi env
+
+| Var | Role |
+|-----|------|
+| `RSI_PI_BASE_URL` / `OPENAI_BASE_URL` | writes `~/.pi/agent/models.json` `baseUrl` |
+| `RSI_PI_MODEL` / `OPENAI_MODEL` | `--model` |
+| `RSI_PI_PROVIDER` | `--provider` (default `openai`) |
+| `OPENAI_API_KEY` | referenced as `$OPENAI_API_KEY` in models.json |
+
+Vendor: mount or bake `node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}` and `libatomic` (`LD_LIBRARY_PATH`).
