@@ -59,6 +59,16 @@ Requesting `gpu=2` or a second concurrent occupying GPU must surface
 `resource_limit` (never silent clamp). Evidence:
 `artifacts/real-rjob-harness-smoke-gpu1/`.
 
+### Default RSI directory (2026-09-18)
+
+Dean set one default mount, only in `RjobRlaunchBackend`. The platform creates
+a new child of `/mnt/shared-storage-user/chenguanxu/rsi/` and mounts that child
+as `gpfs://gpfs1/chenguanxu/rsi/<new>:/workspace/mount_space`, with
+`--custom-resources brainpp.cn/fuse=1`. The lease command has no mount
+argument. The agent cannot choose the GPFS path. `test_mount`, the parent
+`rsi` directory, and `/mnt/shared-storage-user/chenguanxu` stay refused. Other
+mounts stay refused. Not a HOSTNAME or GPU-visibility probe, and not GPU>1.
+
 
 ## Release is an adapter verb
 
@@ -107,6 +117,6 @@ Canonical capability `name` should match `ExecutionMedium` /
 | Registry id | Class | Lifecycle | Notes |
 |---|---|---|---|
 | `mock-rjob` | `MockRjobBackend` | yes | local staging; `protocol=local` |
-| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: ai4good2_gpu, **gpu≤1**, zero mounts, ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
+| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: ai4good2_gpu, **gpu≤1**, one platform RSI dir mount (other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `rjob-stub` | `RjobRlaunchBackend` (stubs) | **no** | caps-only checklist |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |
