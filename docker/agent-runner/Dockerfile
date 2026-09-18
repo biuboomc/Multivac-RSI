@@ -89,7 +89,7 @@ RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
  && chown -R rsi:rsi /opt/harness
 ENV LD_LIBRARY_PATH="/opt/harness/lib:${LD_LIBRARY_PATH}"
 
-USER rsi
+USER root
 WORKDIR /workspace
 ENV RSI_HARNESS=stub
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
