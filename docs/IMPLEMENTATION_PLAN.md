@@ -362,5 +362,5 @@ agent 能完成初始化
 - Harness main-path smoke: `bash scripts/e2e-real-rjob-harness-smoke.sh` → `artifacts/real-rjob-harness-smoke/` (`path=harness_executor`; not Host CLI)
 - Stub remains `rjob-stub` (`supports("lifecycle") is False`); mock-rjob unchanged
 - **Harness main path evidenced:** `artifacts/real-rjob-harness-smoke/` (lease-82c3cac42419; residual: HOSTNAME/NO_GPFS probe text harvest)
-- **Never claimed without new auth:** GPFS mounts, GPU>0, HEVAL/JUDGE paths, holding workers without approval
+- **Never claimed without new auth:** GPFS mounts, GPU>1, HEVAL/JUDGE paths, holding workers without approval. GPU=1 is authorized (2026-09-18); GPU>1 is not.
 
