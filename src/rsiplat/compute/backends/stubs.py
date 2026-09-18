@@ -109,7 +109,7 @@ class RjobRlaunchBackend(_Stub):
         "copy_out": "read from the same GPFS staging dir",
         "logs": "rjob logs <name>",
         "usage": "pod metrics API; gpu_idle_s via nvidia-smi sampling inside the pod",
-        "destroy": "rjob delete <name>",
+        "destroy": "rjob stop <name> (record kept); rjob delete <name> only if delete_job_on_destroy",
         "open_channel": "SshSessionChannel (rsiplat.compute.ssh_channel) with adapter-held key; channel.run == one ssh -- argv; keys never in agent workspace",
     }
 

@@ -59,6 +59,32 @@ Requesting `gpu=2` or a second concurrent occupying GPU must surface
 `resource_limit` (never silent clamp). Evidence:
 `artifacts/real-rjob-harness-smoke-gpu1/`.
 
+
+## Release is an adapter verb
+
+The RSI core, AgentGate, and HarnessExecutor only call **release**. They do
+not choose `rjob stop` vs `rjob delete`, GPU ceilings, or mount policy.
+Swapping a backend swaps adapter configuration; cycle semantics stay
+lease → wait → entry → connect → release.
+
+`RjobRlaunchBackend.destroy` (the release implementation for registry `rjob`):
+
+| Adapter flag | Default | Cluster argv |
+|---|---|---|
+| (neither) | **yes** | `rjob stop <job>` — workload stops, **job record remains** |
+| `keep_job_on_destroy=True` | no | no `rjob` call (hold; needs group approval) |
+| `delete_job_on_destroy=True` | **off** | `rjob delete <job>` — explicit purge only |
+
+`keep_job_on_destroy=False` does **not** mean delete. The two flags are
+mutually exclusive. GPU limits stay on `BudgetSpec` / `capabilities()` /
+role policy; mounts stay refused by this adapter's capabilities. None of
+that is wired into Kernel or RecursiveSubject.
+
+CLI shape checked on `h-dev-new` with `rjob stop -h` and `rjob delete -h`
+(2026-09-18, **help only** — no new job was submitted, and `stop` was not
+run against a live job). Both commands take a positional job-name list.
+`stop` also accepts optional `--force`; the adapter does **not** pass it.
+
 ## Session channel
 
 If `sessions=True`, `open_channel` returns a `SessionChannel` (e.g.
@@ -81,6 +107,6 @@ Canonical capability `name` should match `ExecutionMedium` /
 | Registry id | Class | Lifecycle | Notes |
 |---|---|---|---|
 | `mock-rjob` | `MockRjobBackend` | yes | local staging; `protocol=local` |
-| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: ai4good2_gpu, **gpu≤1**, zero mounts, ROLL_0722; `max_gpu_per_lease=1` |
+| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: ai4good2_gpu, **gpu≤1**, zero mounts, ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `rjob-stub` | `RjobRlaunchBackend` (stubs) | **no** | caps-only checklist |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |

@@ -35,7 +35,7 @@ def _loads_result(stdout: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("artifacts/real-rjob-gate-smoke"))
-    ap.add_argument("--keep", action="store_true", help="do NOT destroy (needs group approval)")
+    ap.add_argument("--keep", action="store_true", help="hold: do not rjob stop (needs group approval)")
     ap.add_argument("--ready-timeout", type=float, default=480.0)
     args = ap.parse_args()
 

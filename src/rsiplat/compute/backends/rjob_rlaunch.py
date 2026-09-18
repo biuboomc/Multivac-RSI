@@ -12,7 +12,14 @@ Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
 * **zero mounts** — capabilities declare mounts=false; policy mounts refused
 * image default ``.../chenguanxu_images:ROLL_0722``
 * ``--enable-sshd`` + gate-mediated connect
-* destroy on release (do not hold without group approval)
+* release calls ``destroy``. Default cluster verb is ``rjob stop <name>``
+  (workload stops, job record remains). ``delete_job_on_destroy`` defaults
+  off; ``keep_job_on_destroy=False`` does **not** mean ``rjob delete``.
+  Hold (skip stop) still needs group approval.
+
+GPU ceilings, mount refusal, and stop-vs-delete live on this adapter (and
+Host ``BudgetSpec`` / role policy). The kernel / harness loop only sees
+lease and release.
 
 Honest capabilities: no fake GPU meters, no mount claims, no silent fallback
 to mock/local.
@@ -136,6 +143,7 @@ class RjobRlaunchBackend:
         poll_interval_s: float = 2.0,
         ready_timeout_s: float = 300.0,
         keep_job_on_destroy: bool = False,
+        delete_job_on_destroy: bool = False,
         extra_submit_args: Sequence[str] = (),
     ) -> None:
         self._transport = transport or LocalTransport()
@@ -158,7 +166,14 @@ class RjobRlaunchBackend:
         self._job_prefix = job_prefix
         self._poll_interval_s = max(0.5, float(poll_interval_s))
         self._ready_timeout_s = max(30.0, float(ready_timeout_s))
+        if keep_job_on_destroy and delete_job_on_destroy:
+            raise ValueError(
+                "delete_job_on_destroy and keep_job_on_destroy are mutually "
+                "exclusive (hold vs explicit purge)"
+            )
+        # False does not mean delete. Default release is rjob stop.
         self._keep_job_on_destroy = bool(keep_job_on_destroy)
+        self._delete_job_on_destroy = bool(delete_job_on_destroy)
         self._extra_submit_args = tuple(extra_submit_args)
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
@@ -403,7 +418,12 @@ class RjobRlaunchBackend:
             self._wait_running(job, timeout_s=wait_s)
         except Exception:
             try:
-                self._transport.run([self._rjob, "delete", job_name], timeout_s=60)
+                # Failed provision is not a silent delete. Same adapter switch
+                # as destroy: stop unless delete_job_on_destroy; skip if hold.
+                if not self._keep_job_on_destroy:
+                    self._transport.run(
+                        self._cluster_teardown_argv(job.job_name), timeout_s=60
+                    )
             except Exception:
                 pass
             with job.lock:
@@ -523,6 +543,18 @@ class RjobRlaunchBackend:
             return Usage()
         return Usage(wall_s=time.monotonic() - job.created, gpu_s=None, gpu_idle_s=None)
 
+
+    def _cluster_teardown_argv(self, job_name: str) -> list[str]:
+        """Argv for release. Default ``rjob stop <name>``; delete is opt-in.
+
+        Flags verified with ``rjob stop -h`` / ``rjob delete -h`` on h-dev-new
+        (2026-09-18, help only — no new job submitted): both take a positional
+        job name list. ``stop`` also has optional ``--force``; it is not used
+        here. Do not invent other flags.
+        """
+        verb = "delete" if self._delete_job_on_destroy else "stop"
+        return [self._rjob, verb, job_name]
+
     def destroy(self, h: Handle) -> DestroyReport:
         key = str(h)
         with self._lock:
@@ -531,8 +563,9 @@ class RjobRlaunchBackend:
             return DestroyReport(handle=h, usage=Usage(), final_state=BackendState.GONE)
         usage = self.usage(h)
         if not self._keep_job_on_destroy and not job.destroyed:
-            res = self._transport.run([self._rjob, "delete", job.job_name], timeout_s=120)
-            self._log(job, f"[rjob delete] rc={res.exit_code}")
+            argv = self._cluster_teardown_argv(job.job_name)
+            res = self._transport.run(argv, timeout_s=120)
+            self._log(job, f"[rjob {argv[1]}] rc={res.exit_code}")
         with job.lock:
             job.destroyed = True
             job.state = BackendState.GONE

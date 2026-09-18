@@ -47,8 +47,8 @@ class FakeTransport:
                 f"09-17 22:34:53 [INFO]        |- replica {name}-vtjd7: RUNNING, gpu-host\n"
             )
             return CmdResult(0, body, "", 0.01)
-        if cmd == "delete":
-            return CmdResult(0, "deleted\n", "", 0.01)
+        if cmd in ("delete", "stop"):
+            return CmdResult(0, f"{cmd}\n", "", 0.01)
         if cmd == "logs":
             return CmdResult(0, "line1\n", "", 0.01)
         return CmdResult(0, "", "", 0.01)
@@ -168,9 +168,10 @@ def test_provision_wait_entry_destroy(backend):
     assert usage.gpu_s is None and usage.gpu_idle_s is None
     report = b.destroy(h)
     assert report.final_state == BackendState.GONE
-    # submit + get(+maybe more gets) + delete
+    # submit + get(+maybe more gets) + stop (not delete)
     assert any(c[1] == "submit" for c in tr.calls)
-    assert any(c[1] == "delete" for c in tr.calls)
+    assert any(c[1] == "stop" for c in tr.calls)
+    assert not any(c[1] == "delete" for c in tr.calls)
     submit = next(c for c in tr.calls if c[1] == "submit")
     joined = " ".join(submit)
     assert f"--charged-group={DEFAULT_CHARGED_GROUP}" in joined
@@ -199,3 +200,82 @@ def test_plan_compile_prefers_real_rjob_over_stub(identity: Path, tmp_path: Path
 def test_defaults_match_red_line():
     assert "ROLL_0722" in DEFAULT_RJOB_IMAGE
     assert DEFAULT_CHARGED_GROUP == "ai4good2_gpu"
+
+def test_destroy_default_argv_is_stop_not_delete(backend):
+    """Default release argv is rjob stop <job>, never delete, no extra flags."""
+    b, tr = backend
+    assert b._delete_job_on_destroy is False
+    h = b.provision(_req())
+    tr.calls.clear()
+    report = b.destroy(h)
+    assert report.final_state == BackendState.GONE
+    stops = [c for c in tr.calls if c[1] == "stop"]
+    assert len(stops) == 1
+    assert stops[0][0] == "rjob"
+    assert stops[0] == ["rjob", "stop", str(h)]
+    assert not any(c[1] == "delete" for c in tr.calls)
+    assert "--force" not in stops[0]
+
+
+def test_destroy_delete_only_when_explicit_switch(identity: Path):
+    tr = FakeTransport()
+    b = RjobRlaunchBackend(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        delete_job_on_destroy=True,
+    )
+    assert b._delete_job_on_destroy is True
+    h = b.provision(_req())
+    tr.calls.clear()
+    b.destroy(h)
+    deletes = [c for c in tr.calls if c[1] == "delete"]
+    assert deletes == [["rjob", "delete", str(h)]]
+    assert not any(c[1] == "stop" for c in tr.calls)
+
+
+def test_keep_job_on_destroy_skips_stop_and_delete(identity: Path):
+    tr = FakeTransport()
+    b = RjobRlaunchBackend(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        keep_job_on_destroy=True,
+    )
+    h = b.provision(_req())
+    tr.calls.clear()
+    b.destroy(h)
+    assert not any(c[1] in ("stop", "delete") for c in tr.calls)
+
+
+def test_delete_and_keep_are_mutually_exclusive(identity: Path):
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        RjobRlaunchBackend(
+            transport=FakeTransport(),
+            identity_file=identity,
+            keep_job_on_destroy=True,
+            delete_job_on_destroy=True,
+        )
+
+
+def test_provision_failure_stops_not_deletes(identity: Path):
+    tr = FakeTransport(
+        get_body=(
+            "09-18 11:00:00 [INFO] rjob job: Failed\n"
+            "09-18 11:00:00 [INFO]   |- task t0: 1 replicas\n"
+            "09-18 11:00:00 [INFO]        |- replica job-x: FAILED, gpu-host\n"
+        )
+    )
+    b = RjobRlaunchBackend(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.01,
+    )
+    with pytest.raises(BackendError):
+        b.provision(_req())
+    assert any(c[1] == "stop" for c in tr.calls)
+    assert not any(c[1] == "delete" for c in tr.calls)
+

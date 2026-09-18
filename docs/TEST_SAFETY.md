@@ -26,7 +26,8 @@ Who may run what, where, and how to avoid touching production pools.
 zero --mount (no GPFS / real workspace)  — still mandatory
 --image=registry.h.pjlab.org.cn/ailab-ai4good1-ai4good1_gpu/chenguanxu_images:ROLL_0722
 --enable-sshd
-default: destroy after smoke (hold requires group approval first)
+default: release = rjob stop (record kept); delete_job_on_destroy default off
+hold (keep_job_on_destroy) requires group approval first
 ```
 
 Adapter honest Capabilities: `max_gpu_per_lease=1` (raised 0→1 this phase).
@@ -38,8 +39,10 @@ written auth**.
 ## Avoiding production mistakes
 
 1. Prefer job name prefix `rsi-` + timestamp; never reuse training job names.
-2. Always `lease release` / `destroy` in a `finally` — smoke scripts must delete
-   even on failure.
+2. Always `lease release` / `destroy` in a `finally`. Default adapter action
+   is `rjob stop` (cluster record kept), including cleanup after a failed
+   provision. `rjob delete` only if `delete_job_on_destroy=True` (default off).
+   This is adapter config, not a harness/kernel policy.
 3. Do not pass `--mount` / GPFS paths “just to debug”.
 4. Do not point AgentGate at HEVAL image or host HEVAL lease ids.
 5. Audit: keep `gate_audit.jsonl` + ledger; scrub secrets before sharing.
@@ -81,3 +84,19 @@ See `docs/ADAPTER_CONTRACT.md` and `tests/test_resource_limits.py`.
 
 See `docs/MOCK_PJLAB.md` and `docs/ADAPTER_CONTRACT.md`. Same CLI/gate surface;
 only the backend behind Host changes (`mock-rjob` vs `rjob`).
+
+## rjob stop vs delete (2026-09-18)
+
+Release on the real rjob adapter stops the job and leaves the cluster record.
+It does not delete the record. Confirmed CLI help on `h-dev-new` only:
+
+```text
+rjob stop   positional job_names; optional --force (adapter does not pass it)
+rjob delete positional job_names
+```
+
+No new job was submitted to exercise `rjob stop`. Do not treat this note as
+a live stop/delete run. Hold worker
+`rsi-connect-hold-20260917-153609-70634649` stays out of scope (already
+closed by Dean; do not delete or treat it as a live resource).
+

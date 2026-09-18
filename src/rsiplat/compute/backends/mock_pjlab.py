@@ -384,7 +384,7 @@ class MockRjobBackend:
         if u is None:
             return DestroyReport(handle=h, usage=Usage(), final_state=BackendState.GONE)
         usage = self.usage(h)
-        self._event(u, f"[rjob delete] {u.name}")
+        self._event(u, f"[rjob stop] {u.name}")
         u.state = BackendState.GONE
         shutil.rmtree(u.staging.parent, ignore_errors=True)
         return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
