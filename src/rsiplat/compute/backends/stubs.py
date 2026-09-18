@@ -93,7 +93,12 @@ class ApptainerSlurmBackend(_Stub):
 
 
 class RjobRlaunchBackend(_Stub):
-    """PJLab-style rjob / rlaunch pods."""
+    """PJLab-style rjob / rlaunch pods (lifecycle stub).
+
+    Real adapter: ``rsiplat.compute.backends.rjob_rlaunch.RjobRlaunchBackend``
+    (registry id ``rjob``). This stub stays ``supports("lifecycle") is False``
+    for plan-compile refusal tests; registry id ``rjob-stub``.
+    """
 
     MAPPING = {
         "provision": "rjob submit --gpu <n> --cpu --memory --image <registry image> --mount <ro> -- sleep infinity; "

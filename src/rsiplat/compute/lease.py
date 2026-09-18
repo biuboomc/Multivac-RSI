@@ -109,7 +109,7 @@ class LeaseRejected(PermissionError):
     def __init__(self, reason: str, code: str = "policy"):
         super().__init__(reason)
         self.reason = reason
-        self.code = code  # "policy" | "capability" | "budget" | "quota"
+        self.code = code  # "policy" | "capability" | "budget" | "quota" | "resource_limit" | "authz"
 
 
 @dataclass(frozen=True)

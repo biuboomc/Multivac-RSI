@@ -193,7 +193,8 @@ class Host:
         Socket defaults to ``<run_dir>/agent.gate.sock``. Sets
         ``RSI_AGENT_GATE`` in the process env and injects the same path into
         future lease policy env (via ``PolicyGateway.set_extra_policy_env``)
-        so work units can discover the gate. Idempotent if already running
+        so work units can discover the gate. Writes redacted op audit lines to
+        ``<run_dir>/gate_audit.jsonl``. Idempotent if already running
         on the same path.
         """
         import os
@@ -210,11 +211,13 @@ class Host:
         def _describe():
             return self._compatibility
 
+        audit = self.run_dir / "gate_audit.jsonl"
         gate = AgentGateServer(
             self.gateway,
             path,
             requester=Requester.AGENT,
             describe_view=_describe,
+            audit_path=audit,
         )
         gate.start()
         self._agent_gate = gate

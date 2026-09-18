@@ -1,0 +1,565 @@
+"""Real PJLab rjob/rlaunch ComputeBackend (control-plane adapter).
+
+Demo outer-side implementation of the pluggable compute-adapter contract.
+Runs ``rjob`` on a PJLab control plane (prefer ``h-dev-new``) and opens
+worker sessions via ``SshSessionChannel`` with an **adapter-held** SSH
+identity. Keys never enter agent workspaces, gate payloads, or artifacts.
+
+Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
+----------------------------------------------------------
+* ``--charged-group=ai4good2_gpu``
+* ``gpu<=1`` (``max_gpu_per_lease`` defaults to **1**; Gateway ceilings 1/1)
+* **zero mounts** — capabilities declare mounts=false; policy mounts refused
+* image default ``.../chenguanxu_images:ROLL_0722``
+* ``--enable-sshd`` + gate-mediated connect
+* destroy on release (do not hold without group approval)
+
+Honest capabilities: no fake GPU meters, no mount claims, no silent fallback
+to mock/local.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Mapping, Sequence
+
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    Capabilities,
+    DestroyReport,
+    Handle,
+    Mount,
+    NetworkMode,
+    ResolvedLease,
+    SessionChannel,
+)
+from rsiplat.compute.lease import ExecResult, Usage
+from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
+from rsiplat.compute.transport import CommandTransport, LocalTransport
+
+DEFAULT_RJOB_IMAGE = (
+    "registry.h.pjlab.org.cn/ailab-ai4good1-ai4good1_gpu/chenguanxu_images:ROLL_0722"
+)
+DEFAULT_CHARGED_GROUP = "ai4good2_gpu"
+DEFAULT_SSH_GATEWAY = "h.pjlab.org.cn"
+DEFAULT_SSH_NAMESPACE = "ailab-ai4good2"
+
+_REPLICA_RE = re.compile(
+    r"replica\s+(?P<name>[A-Za-z0-9._-]+)\s*:\s*(?P<state>[A-Za-z]+)",
+    re.IGNORECASE,
+)
+_JOB_STATE_RE = re.compile(
+    r"rjob\s+(?P<name>[A-Za-z0-9._-]+)\s*:\s*(?P<state>[A-Za-z]+)",
+    re.IGNORECASE,
+)
+_CREATED_NAME_RE = re.compile(
+    r"created\s+rjob_name:\s*(?P<name>[A-Za-z0-9._-]+)",
+    re.IGNORECASE,
+)
+_META_NAME_RE = re.compile(
+    r"use\s+(?P<name>[A-Za-z0-9._-]+)\s+as\s+metadata\s+name",
+    re.IGNORECASE,
+)
+
+
+def _default_identity() -> Path | None:
+    for key in ("RSIPLAT_RJOB_SSH_IDENTITY", "RSI_RJOB_SSH_IDENTITY"):
+        raw = os.environ.get(key)
+        if raw:
+            p = Path(raw).expanduser()
+            if p.is_file():
+                return p
+    home = Path.home()
+    for name in ("id_ed25519", "id_rsa", "id_ed25519_h_to_p"):
+        p = home / ".ssh" / name
+        if p.is_file():
+            return p
+    return None
+
+
+def _default_cluster_user() -> str:
+    return (
+        os.environ.get("RSIPLAT_RJOB_SSH_USER")
+        or os.environ.get("USER")
+        or os.environ.get("LOGNAME")
+        or "chenguanxu"
+    )
+
+
+@dataclass
+class _Job:
+    job_name: str
+    lease_id: str
+    created: float
+    image: str
+    gpu: int
+    replica: str | None = None
+    ssh_user: str | None = None
+    ssh_host: str = DEFAULT_SSH_GATEWAY
+    state: BackendState = BackendState.PENDING
+    log_lines: list[tuple[float, str]] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    destroyed: bool = False
+
+
+class RjobRlaunchBackend:
+    """Real rjob adapter behind the unified lease / entry / connect surface."""
+
+    def __init__(
+        self,
+        *,
+        transport: CommandTransport | None = None,
+        rjob_bin: str = "rjob",
+        charged_group: str = DEFAULT_CHARGED_GROUP,
+        image: str = DEFAULT_RJOB_IMAGE,
+        max_gpu_per_lease: int = 1,
+        enable_sshd: bool = True,
+        private_machine: str = "group",
+        preemptible: str = "no",
+        auto_restart: str = "false",
+        default_cpu: float = 4.0,
+        default_memory_mb: int = 8192,
+        ssh_gateway: str = DEFAULT_SSH_GATEWAY,
+        ssh_namespace: str = DEFAULT_SSH_NAMESPACE,
+        ssh_cluster_user: str | None = None,
+        ssh_container_user: str = "root",
+        identity_file: str | Path | None = None,
+        job_prefix: str = "rsi",
+        poll_interval_s: float = 2.0,
+        ready_timeout_s: float = 300.0,
+        keep_job_on_destroy: bool = False,
+        extra_submit_args: Sequence[str] = (),
+    ) -> None:
+        self._transport = transport or LocalTransport()
+        self._rjob = rjob_bin
+        self._charged_group = charged_group
+        self._default_image = image
+        self._max_gpu = max(0, int(max_gpu_per_lease))
+        self._enable_sshd = bool(enable_sshd)
+        self._private_machine = private_machine
+        self._preemptible = preemptible
+        self._auto_restart = auto_restart
+        self._default_cpu = float(default_cpu)
+        self._default_memory_mb = int(default_memory_mb)
+        self._ssh_gateway = ssh_gateway
+        self._ssh_namespace = ssh_namespace
+        self._ssh_cluster_user = ssh_cluster_user or _default_cluster_user()
+        self._ssh_container_user = ssh_container_user
+        ident = Path(identity_file).expanduser() if identity_file else _default_identity()
+        self._identity_file = ident
+        self._job_prefix = job_prefix
+        self._poll_interval_s = max(0.5, float(poll_interval_s))
+        self._ready_timeout_s = max(30.0, float(ready_timeout_s))
+        self._keep_job_on_destroy = bool(keep_job_on_destroy)
+        self._extra_submit_args = tuple(extra_submit_args)
+        self._jobs: dict[str, _Job] = {}
+        self._lock = threading.RLock()
+
+    # ------------------------------------------------------------------ caps
+    def supports(self, feature: str) -> bool:
+        return feature in {
+            "capabilities",
+            "declare",
+            "lifecycle",
+            "provision",
+            "exec",
+            "copy",
+            "destroy",
+            "sessions",
+        }
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            name="rjob-rlaunch",
+            max_gpu_per_lease=self._max_gpu,
+            gpu_types=(
+                frozenset({"A100-80G", "H800", "H200"}) if self._max_gpu > 0 else frozenset()
+            ),
+            network_modes=frozenset({NetworkMode.WHITELIST, NetworkMode.OPEN}),
+            read_only_mounts=False,
+            read_write_mounts=False,
+            env_injection=True,
+            sessions=self._enable_sshd,
+            exclusive=True,
+            measures_gpu_time=False,
+            measures_gpu_idle=False,
+            may_queue=True,
+            may_preempt=True,
+            supports_pools=True,
+            notes=(
+                "real PJLab rjob; zero mounts; SSH keys adapter-held; "
+                "gpu metrics not sampled"
+            ),
+        )
+
+    # ---------------------------------------------------------------- helpers
+    def _run_rjob(self, args: list[str], *, timeout_s: float) -> tuple[str, str]:
+        res = self._transport.run([self._rjob, *args], timeout_s=timeout_s)
+        if res.timed_out:
+            raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
+        if res.exit_code != 0:
+            raise BackendError(
+                f"rjob {' '.join(args[:3])} failed rc={res.exit_code}: "
+                f"{(res.stderr or res.stdout)[-800:]}"
+            )
+        return res.stdout, res.stderr
+
+    def _log(self, job: _Job, line: str) -> None:
+        with job.lock:
+            job.log_lines.append((time.time(), line))
+
+    def _reject_mounts(self, mounts: tuple[Mount, ...] | Sequence[Mount]) -> None:
+        if mounts:
+            raise BackendError(
+                "RjobRlaunchBackend refuses mounts (zero-mount red-line); "
+                f"got {len(tuple(mounts))} policy mount(s). No silent GPFS attach."
+            )
+
+    def _job(self, h: Handle) -> _Job:
+        key = str(h)
+        with self._lock:
+            job = self._jobs.get(key)
+        if job is None or job.destroyed:
+            raise BackendError(f"rjob handle {h} does not exist")
+        return job
+
+    def _parse_get(self, text: str) -> tuple[str | None, str | None, str | None]:
+        job_state = None
+        m = _JOB_STATE_RE.search(text)
+        if m:
+            job_state = m.group("state").upper()
+        replica = None
+        replica_state = None
+        for rm in _REPLICA_RE.finditer(text):
+            replica = rm.group("name")
+            replica_state = rm.group("state").upper()
+            break
+        return job_state, replica, replica_state
+
+    def _map_state(self, job_state: str | None, replica_state: str | None) -> BackendState:
+        rs = (replica_state or job_state or "").upper()
+        if rs in ("RUNNING",):
+            return BackendState.RUNNING
+        if rs in ("SUCCEEDED", "SUCCEED", "SUCCESS", "FAILED", "ERROR"):
+            return BackendState.EXITED
+        if rs in ("PENDING", "QUEUING", "QUEUED", "ACCEPTED", "CREATED"):
+            return BackendState.PENDING
+        if rs in ("STARTING", "CREATING", "PULLING", "SCHEDULING", "UNKNOWN", "UNKNOWNSTATE"):
+            return BackendState.STARTING
+        if rs in ("STOPPED", "STOPPING", "DELETED"):
+            return BackendState.GONE
+        if rs == "PREEMPTED":
+            return BackendState.PREEMPTED
+        return BackendState.PENDING
+
+    def _ssh_user_for(self, replica: str) -> str:
+        return (
+            f"{replica}.{self._ssh_cluster_user}+"
+            f"{self._ssh_container_user}.{self._ssh_namespace}.pod"
+        )
+
+    def _refresh(self, job: _Job) -> BackendState:
+        out, err = self._run_rjob(["get", job.job_name], timeout_s=60)
+        text = (out or "") + "\n" + (err or "")
+        job_state, replica, replica_state = self._parse_get(text)
+        st = self._map_state(job_state, replica_state)
+        with job.lock:
+            if replica:
+                job.replica = replica
+                job.ssh_user = self._ssh_user_for(replica)
+            job.state = st
+            self._log(job, f"[rjob get] job={job_state} replica={replica}:{replica_state}")
+        return st
+
+    def _wait_running(self, job: _Job, timeout_s: float | None = None) -> None:
+        limit = timeout_s if timeout_s is not None else self._ready_timeout_s
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            st = self._refresh(job)
+            if st == BackendState.RUNNING and job.replica and job.ssh_user:
+                return
+            if st in (BackendState.EXITED, BackendState.GONE, BackendState.PREEMPTED):
+                raise BackendError(
+                    f"rjob {job.job_name} left queue into {st.value} before READY"
+                )
+            time.sleep(self._poll_interval_s)
+        raise BackendError(f"rjob {job.job_name} not Running within {limit}s")
+
+    def _channel_for(self, job: _Job) -> SshSessionChannel:
+        if not self._enable_sshd:
+            raise BackendError("sessions disabled (enable_sshd=False)")
+        if not job.ssh_user or not job.replica:
+            self._wait_running(job)
+        if not job.ssh_user:
+            raise BackendError(f"rjob {job.job_name} has no SSH user yet")
+        if self._identity_file is None or not Path(self._identity_file).is_file():
+            raise BackendError(
+                "adapter SSH identity missing on control plane "
+                "(set RSIPLAT_RJOB_SSH_IDENTITY); keys must not enter agent workspace"
+            )
+        return SshSessionChannel(
+            SshTarget(
+                host=job.ssh_host,
+                user=job.ssh_user,
+                port=22,
+                identity_file=Path(self._identity_file),
+                strict_host_key_checking=False,
+            )
+        )
+
+    # -------------------------------------------------------------- lifecycle
+    def provision(self, req: ResolvedLease) -> Handle:
+        self._reject_mounts(tuple(req.policy.mounts))
+        if req.spec.gpu > self._max_gpu:
+            raise BackendError(
+                f"requested gpu={req.spec.gpu} exceeds adapter "
+                f"max_gpu_per_lease={self._max_gpu} (refuse; no silent clamp)"
+            )
+        if not self._enable_sshd and req.policy.allow_session:
+            raise BackendError("lease requires session but enable_sshd=False")
+
+        image = (req.spec.image or "").strip() or self._default_image
+        if image.startswith("local:") or image.startswith("mock:"):
+            raise BackendError(
+                f"real rjob refuses non-registry image {image!r}; "
+                f"pass a registry image (default {self._default_image})"
+            )
+
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        suffix = uuid.uuid4().hex[:6]
+        job_name = f"{self._job_prefix}-{stamp}-{suffix}"
+        job_name = re.sub(r"[^a-z0-9-]", "-", job_name.lower()).strip("-")[:63]
+
+        cpu = int(max(1, round(float(req.spec.cpu or self._default_cpu))))
+        mem = int(max(1024, int(req.spec.mem_gb or 8) * 1024))
+        if req.spec.mem_gb is None:
+            mem = max(mem, self._default_memory_mb)
+
+        args: list[str] = [
+            "submit",
+            f"--name={job_name}",
+            f"--gpu={int(req.spec.gpu)}",
+            f"--cpu={cpu}",
+            f"--memory={mem}",
+            f"--charged-group={self._charged_group}",
+            f"--image={image}",
+            f"--preemptible={self._preemptible}",
+            f"--auto-restart={self._auto_restart}",
+        ]
+        if self._private_machine:
+            args.append(f"--private-machine={self._private_machine}")
+        if self._enable_sshd:
+            args.append("--enable-sshd")
+        if req.policy.gpu_pool:
+            pool = str(req.policy.gpu_pool)
+            if pool not in (self._charged_group, "default", ""):
+                if pool.replace("-", "_") != self._charged_group.replace("-", "_"):
+                    raise BackendError(
+                        f"gpu_pool={pool!r} != charged_group={self._charged_group!r}; "
+                        "refuse (no silent pool remap)"
+                    )
+        args.extend(self._extra_submit_args)
+        # Zero mounts intentionally — do not append --mount.
+        args.extend(["--", "bash", "-lc", "echo RSI_RJOB_WORKER_OK; sleep infinity"])
+
+        h = Handle(job_name)
+        job = _Job(
+            job_name=job_name,
+            lease_id=str(req.id),
+            created=time.monotonic(),
+            image=image,
+            gpu=int(req.spec.gpu),
+            ssh_host=self._ssh_gateway,
+        )
+        with self._lock:
+            self._jobs[str(h)] = job
+
+        try:
+            out, err = self._run_rjob(args, timeout_s=120)
+            text = (out or "") + "\n" + (err or "")
+            actual = None
+            m = _CREATED_NAME_RE.search(text) or _META_NAME_RE.search(text)
+            if m:
+                actual = m.group("name")
+            if actual and actual != job_name:
+                # rjob appends a numeric suffix; switch handle to metadata name
+                with self._lock:
+                    self._jobs.pop(str(h), None)
+                    job.job_name = actual
+                    self._jobs[actual] = job
+                h = Handle(actual)
+                job_name = actual
+            self._log(job, f"[rjob submit] name={job_name} image={image} gpu={req.spec.gpu}")
+            self._log(job, f"[rjob submit out] {text[:400]}")
+            wait_s = min(self._ready_timeout_s, float(req.spec.timeout_s or 300))
+            self._wait_running(job, timeout_s=wait_s)
+        except Exception:
+            try:
+                self._transport.run([self._rjob, "delete", job_name], timeout_s=60)
+            except Exception:
+                pass
+            with job.lock:
+                job.destroyed = True
+                job.state = BackendState.GONE
+            raise
+        return h
+
+    def status(self, h: Handle) -> BackendState:
+        key = str(h)
+        with self._lock:
+            job = self._jobs.get(key)
+        if job is None or job.destroyed:
+            return BackendState.GONE
+        try:
+            return self._refresh(job)
+        except BackendError:
+            return job.state
+
+    def exec(
+        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int
+    ) -> ExecResult:
+        job = self._job(h)
+        self._wait_running(job)
+        ch = self._channel_for(job)
+        try:
+            if env:
+                export = " ".join(
+                    f"{shlex.quote(str(k))}={shlex.quote(str(v))}" for k, v in env.items()
+                )
+                wrapped = [
+                    "bash",
+                    "-lc",
+                    f"export {export}; exec " + " ".join(shlex.quote(a) for a in argv),
+                ]
+                return ch.run(wrapped, timeout_s)
+            return ch.run(list(argv), timeout_s)
+        finally:
+            ch.close()
+
+    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+        job = self._job(h)
+        self._wait_running(job)
+        if not Path(src).exists():
+            raise BackendError(f"copy_in: source missing on control plane: {src}")
+        if self._identity_file is None:
+            raise BackendError("copy_in: adapter identity missing")
+        remote = f"{job.ssh_user}@{job.ssh_host}:{dst}"
+        argv = [
+            "scp",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-i",
+            str(self._identity_file),
+            src,
+            remote,
+        ]
+        res = self._transport.run(argv, timeout_s=300)
+        if not res.ok:
+            raise BackendError(f"copy_in scp failed: {res.stderr or res.stdout}")
+        self._log(job, f"[scp in] {src} -> {dst}")
+
+    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+        job = self._job(h)
+        self._wait_running(job)
+        if self._identity_file is None:
+            raise BackendError("copy_out: adapter identity missing")
+        Path(dst).mkdir(parents=True, exist_ok=True)
+        target = str(Path(dst) / Path(src).name)
+        remote = f"{job.ssh_user}@{job.ssh_host}:{src}"
+        argv = [
+            "scp",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-i",
+            str(self._identity_file),
+            remote,
+            target,
+        ]
+        res = self._transport.run(argv, timeout_s=300)
+        if not res.ok:
+            msg = (res.stderr or res.stdout or "").lower()
+            if "no such file" in msg or "not found" in msg:
+                raise FileNotFoundError(f"copy_out: {src} not found in unit")
+            raise BackendError(f"copy_out scp failed: {res.stderr or res.stdout}")
+        self._log(job, f"[scp out] {src} -> {target}")
+
+    def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        key = str(h)
+        with self._lock:
+            job = self._jobs.get(key)
+        if job is None:
+            return iter(())
+        lines: list[str] = []
+        with job.lock:
+            lines.extend(line for ts, line in job.log_lines if since is None or ts >= since)
+        try:
+            out, _ = self._run_rjob(["logs", job.job_name, "--tail", "100"], timeout_s=60)
+            lines.extend((out or "").splitlines())
+        except BackendError:
+            pass
+        return iter(lines)
+
+    def usage(self, h: Handle) -> Usage:
+        key = str(h)
+        with self._lock:
+            job = self._jobs.get(key)
+        if job is None:
+            return Usage()
+        return Usage(wall_s=time.monotonic() - job.created, gpu_s=None, gpu_idle_s=None)
+
+    def destroy(self, h: Handle) -> DestroyReport:
+        key = str(h)
+        with self._lock:
+            job = self._jobs.get(key)
+        if job is None:
+            return DestroyReport(handle=h, usage=Usage(), final_state=BackendState.GONE)
+        usage = self.usage(h)
+        if not self._keep_job_on_destroy and not job.destroyed:
+            res = self._transport.run([self._rjob, "delete", job.job_name], timeout_s=120)
+            self._log(job, f"[rjob delete] rc={res.exit_code}")
+        with job.lock:
+            job.destroyed = True
+            job.state = BackendState.GONE
+        return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+
+    def open_channel(self, h: Handle) -> SessionChannel:
+        job = self._job(h)
+        self._wait_running(job)
+        return self._channel_for(job)
+
+    def machine_entry(self, h: Handle, lease_id: str = "") -> dict[str, object]:
+        """Public entry metadata — never includes private keys."""
+        job = self._job(h)
+        self._wait_running(job)
+        return {
+            "host": job.ssh_host,
+            "port": 22,
+            "user": job.ssh_user or "root",
+            "protocol": "ssh",
+            "lease_id": lease_id or job.lease_id,
+            "job_name": job.job_name,
+            "replica": job.replica,
+        }
+
+
+__all__ = [
+    "DEFAULT_CHARGED_GROUP",
+    "DEFAULT_RJOB_IMAGE",
+    "RjobRlaunchBackend",
+]

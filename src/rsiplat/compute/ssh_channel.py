@@ -21,6 +21,7 @@ Hold worker reference (DO NOT delete until PM/Dean say)::
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -103,7 +104,10 @@ class SshSessionChannel:
             raise RuntimeError("SshSessionChannel is closed")
         if not argv:
             raise ValueError("SshSessionChannel.run requires non-empty argv")
-        cmd = self._ssh_base() + ["--", *list(argv)]
+        # OpenSSH runs the remote command via the login shell (``shell -c``).
+        # Pass a *single* remotely-safe command string so nested quotes survive.
+        remote = " ".join(shlex.quote(a) for a in argv)
+        cmd = self._ssh_base() + [remote]
         t0 = time.monotonic()
         try:
             proc = subprocess.run(

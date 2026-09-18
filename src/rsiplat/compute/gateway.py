@@ -138,6 +138,55 @@ class PolicyGateway:
         self.budget.note_rejected(str(rec.id), reason, code)
         raise LeaseRejected(reason, code)
 
+    # --------------------------------------------------------- resource limits
+    def _occupying_gpu_states(self) -> frozenset:
+        """Lease states that count toward concurrent GPU occupancy.
+
+        Includes READY/RUNNING (Dean) plus QUEUED/PROVISIONING so in-flight
+        reservations cannot oversubscribe before READY.
+        """
+        from rsiplat.compute.lease import LeaseState
+
+        return frozenset(
+            {
+                LeaseState.QUEUED,
+                LeaseState.PROVISIONING,
+                LeaseState.READY,
+                LeaseState.RUNNING,
+                LeaseState.COLLECTING,
+            }
+        )
+
+    def _active_gpu_sum(self) -> int:
+        occupy = self._occupying_gpu_states()
+        total = 0
+        for live in self._live.values():
+            if live.rec.state in occupy:
+                total += max(0, int(live.rec.spec.gpu))
+        return total
+
+    def _enforce_resource_limits(self, rec: LeaseRecord, spec: LeaseSpec) -> None:
+        """Unified Host ceilings from ``BudgetSpec`` — hard reject, no clamp."""
+        budget = self.task.budget
+        per = int(getattr(budget, "max_gpu_per_lease", 1))
+        conc = int(getattr(budget, "max_concurrent_gpus", 1))
+        asked = max(0, int(spec.gpu))
+        if asked > per:
+            self._reject(
+                rec,
+                f"max_gpu_per_lease={per} exceeded (asked gpu={asked}); "
+                "refuse — no silent clamp",
+                "resource_limit",
+            )
+        held = self._active_gpu_sum()
+        if held + asked > conc:
+            self._reject(
+                rec,
+                f"max_concurrent_gpus={conc} exceeded "
+                f"(held={held} + asked={asked}); refuse — no silent clamp",
+                "resource_limit",
+            )
+
     # ---------------------------------------------------------------- request
     def request(self, spec: LeaseSpec, requester: Requester = Requester.AGENT) -> LeaseId:
         lid = new_lease_id()
@@ -149,6 +198,8 @@ class PolicyGateway:
             rp = self._policy_for(spec.role)
             if spec.gpu > rp.max_gpu:
                 self._reject(rec, f"role {spec.role.value} allows at most {rp.max_gpu} GPU, asked {spec.gpu}", "policy")
+            # 1b. Host/Gateway resource ceilings (BudgetSpec) — reject, never clamp.
+            self._enforce_resource_limits(rec, spec)
             # 2. budget / quota
             rem = self.budget.remaining()
             if rem.leases <= 0 or rem.wall_s <= 0:

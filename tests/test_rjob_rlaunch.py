@@ -1,0 +1,201 @@
+"""Unit tests for the real rjob adapter (fake transport — no cluster calls)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendState,
+    Mount,
+    NetworkMode,
+    Policy,
+    ResolvedLease,
+)
+from rsiplat.compute.backends import available, get_backend
+from rsiplat.compute.backends.rjob_rlaunch import (
+    DEFAULT_CHARGED_GROUP,
+    DEFAULT_RJOB_IMAGE,
+    RjobRlaunchBackend,
+)
+from rsiplat.compute.backends.stubs import RjobRlaunchBackend as RjobRlaunchBackendStub
+from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from rsiplat.compute.transport import CmdResult
+from rsiplat.plan_compile import LogicalCycleIntent, MediumUnsupportedError, compile_cycle_plan
+
+
+class FakeTransport:
+    def __init__(self, get_body: str | None = None):
+        self.calls: list[list[str]] = []
+        self._get_body = get_body
+
+    def run(self, argv, timeout_s=120, env=None, cwd=None):
+        self.calls.append(list(argv))
+        cmd = argv[1] if len(argv) > 1 else ""
+        name = argv[2] if len(argv) > 2 else "job"
+        if cmd == "submit":
+            # mirror control-plane suffixing
+            req_name = next((a.split("=",1)[1] for a in argv if a.startswith("--name=")), "job")
+            actual = req_name + "-99999999"
+            return CmdResult(0, f"created rjob_name: {actual}\n", "", 0.01)
+        if cmd == "get":
+            body = self._get_body or (
+                f"09-17 22:34:53 [INFO] rjob {name}: Running\n"
+                f"09-17 22:34:53 [INFO]   |- task t0: 1 replicas\n"
+                f"09-17 22:34:53 [INFO]        |- replica {name}-vtjd7: RUNNING, gpu-host\n"
+            )
+            return CmdResult(0, body, "", 0.01)
+        if cmd == "delete":
+            return CmdResult(0, "deleted\n", "", 0.01)
+        if cmd == "logs":
+            return CmdResult(0, "line1\n", "", 0.01)
+        return CmdResult(0, "", "", 0.01)
+
+
+def _req(**spec_kw) -> ResolvedLease:
+    mounts = spec_kw.pop("mounts", ())
+    allow_session = spec_kw.pop("allow_session", True)
+    gpu_pool = spec_kw.pop("gpu_pool", None)
+    return ResolvedLease(
+        id=new_lease_id(),
+        spec=LeaseSpec(
+            role=Role.WORKER,
+            image=spec_kw.pop("image", "registry.example/img:1"),
+            timeout_s=spec_kw.pop("timeout_s", 60),
+            gpu=spec_kw.pop("gpu", 0),
+            **spec_kw,
+        ),
+        policy=Policy(
+            network=NetworkMode.OPEN,
+            allow_session=allow_session,
+            mounts=mounts,
+            gpu_pool=gpu_pool,
+        ),
+        requester=Requester.AGENT,
+        task_id="t",
+        run_id="r",
+    )
+
+
+@pytest.fixture
+def identity(tmp_path: Path) -> Path:
+    p = tmp_path / "id_ed25519"
+    p.write_text("fake-key\n", encoding="utf-8")
+    return p
+
+
+@pytest.fixture
+def backend(identity: Path) -> tuple[RjobRlaunchBackend, FakeTransport]:
+    tr = FakeTransport()
+    b = RjobRlaunchBackend(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+    )
+    return b, tr
+
+
+def test_registry_points_rjob_at_real_adapter(identity: Path):
+    assert "rjob" in available() and "rjob-stub" in available()
+    real = get_backend("rjob", transport=FakeTransport(), identity_file=identity)
+    stub = get_backend("rjob-stub")
+    assert isinstance(real, RjobRlaunchBackend)
+    assert isinstance(stub, RjobRlaunchBackendStub)
+    assert real.supports("lifecycle") is True
+    assert stub.supports("lifecycle") is False
+
+
+def test_honest_capabilities_zero_mount_gpu1(backend):
+    b, _ = backend
+    caps = b.capabilities()
+    assert caps.name == "rjob-rlaunch"
+    assert caps.max_gpu_per_lease == 1
+    assert caps.read_only_mounts is False
+    assert caps.read_write_mounts is False
+    assert caps.measures_gpu_time is False
+    assert caps.measures_gpu_idle is False
+    assert caps.sessions is True
+    assert NetworkMode.NONE not in caps.network_modes
+
+
+def test_refuse_mounts_no_silent_gpfs(backend):
+    b, tr = backend
+    with pytest.raises(BackendError, match="refuses mounts"):
+        b.provision(
+            _req(mounts=(Mount(src="/tmp/x", dst="/job/x", read_only=True),))
+        )
+    assert tr.calls == []
+
+
+def test_refuse_gpu_above_max_no_clamp(backend):
+    b, tr = backend
+    with pytest.raises(BackendError, match="exceeds adapter"):
+        b.provision(_req(gpu=2))
+    assert tr.calls == []
+
+
+def test_provision_gpu1_submits_gpu_flag(backend):
+    b, tr = backend
+    h = b.provision(_req(gpu=1))
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    joined = " ".join(submit)
+    assert "--gpu=1" in joined
+    assert "--mount" not in joined
+    b.destroy(h)
+
+
+def test_refuse_local_image(backend):
+    b, _ = backend
+    with pytest.raises(BackendError, match="non-registry|refuses"):
+        b.provision(_req(image="local:agent"))
+
+
+def test_provision_wait_entry_destroy(backend):
+    b, tr = backend
+    h = b.provision(_req())
+    assert b.status(h) == BackendState.RUNNING
+    entry = b.machine_entry(h, lease_id="lease-abc")
+    assert entry["protocol"] == "ssh"
+    assert entry["host"] == "h.pjlab.org.cn"
+    assert "key" not in str(entry).lower()
+    assert "PRIVATE" not in str(entry)
+    assert entry["user"].endswith(".ailab-ai4good2.pod")
+    assert "+root." in entry["user"]
+    usage = b.usage(h)
+    assert usage.gpu_s is None and usage.gpu_idle_s is None
+    report = b.destroy(h)
+    assert report.final_state == BackendState.GONE
+    # submit + get(+maybe more gets) + delete
+    assert any(c[1] == "submit" for c in tr.calls)
+    assert any(c[1] == "delete" for c in tr.calls)
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    joined = " ".join(submit)
+    assert f"--charged-group={DEFAULT_CHARGED_GROUP}" in joined
+    assert "--enable-sshd" in joined
+    assert "--gpu=0" in joined
+    assert "--mount" not in joined
+
+
+def test_plan_compile_prefers_real_rjob_over_stub(identity: Path, tmp_path: Path):
+    real = RjobRlaunchBackend(
+        transport=FakeTransport(),
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+    )
+    stub = RjobRlaunchBackendStub()
+    plan = compile_cycle_plan(
+        LogicalCycleIntent(preferred_medium="rjob"),
+        [real],
+    )
+    assert plan.backend_id == "rjob-rlaunch"
+    with pytest.raises(MediumUnsupportedError):
+        compile_cycle_plan(LogicalCycleIntent(preferred_medium="rjob"), [stub])
+
+
+def test_defaults_match_red_line():
+    assert "ROLL_0722" in DEFAULT_RJOB_IMAGE
+    assert DEFAULT_CHARGED_GROUP == "ai4good2_gpu"
