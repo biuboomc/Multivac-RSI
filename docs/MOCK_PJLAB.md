@@ -75,3 +75,20 @@ on wait/entry. Connect is always gate-mediated into the unit staging directory;
 The same mocks are reachable through the unified agent CLI once
 `Host.start_agent_gate()` is running — the model never calls `rjob` /
 `sandboxctl`. See `docs/AGENT_CLI.md` and `scripts/agent-cli-smoke.sh`.
+
+
+## Real rjob (authorized separately)
+
+Registry id `rjob` → `RjobRlaunchBackend` (`compute/backends/rjob_rlaunch.py`).
+Same AgentGate / `rsiplat lease|connect` surface as mock-rjob. Differences:
+
+| | mock-rjob | rjob (real) |
+|---|---|---|
+| Control plane | in-process | `rjob` CLI on control-host |
+| Entry protocol | `local` | `ssh` (adapter-held key) |
+| Mounts | isolated staging under adapter root | **refused** in red-line build |
+| GPU metrics | always `None` | always `None` until sampled |
+| Caps name | `mock-rjob` | `rjob-rlaunch` |
+
+Do **not** treat stub `rjob-stub` as runnable. See `docs/TEST_SAFETY.md` and
+`docs/ADAPTER_CONTRACT.md`.

@@ -56,11 +56,28 @@ class RolePolicySpec:
 
 @dataclass(frozen=True)
 class BudgetSpec:
+    """Run-level budget + Host/Gateway resource ceilings.
+
+    Resource ceilings (Dean 2026-09-17 test defaults) are enforced at the
+    PolicyGateway — over-limit requests are **rejected** (never silently
+    clamped). Backend ``capabilities().max_gpu_per_lease`` remains a second
+    gate via the capability check.
+
+    * ``max_gpu_per_lease`` — single request GPU ceiling (default **1**)
+    * ``max_concurrent_gpus`` — sum of ``spec.gpu`` over non-terminal leases
+      that hold/reserve GPUs (default **1**)
+    * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
+      concurrency & run meters (one BudgetSpec, not a second config tree)
+    """
+
     wall_s: float
     gpu_s: float = 0.0
     llm_tokens: int = 0
     lease_count: int = 10_000
     max_concurrent_leases: int = 4
+    # Host/Gateway resource ceilings (test defaults 1 / 1).
+    max_gpu_per_lease: int = 1
+    max_concurrent_gpus: int = 1
 
 
 DEFAULT_WORKER_DENYLIST: tuple[str, ...] = (

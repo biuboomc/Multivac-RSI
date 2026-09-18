@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import enum
 import json
+from datetime import datetime, timezone
 import os
 import shutil
 import socket
@@ -350,6 +351,7 @@ class AgentGateServer:
         requester: Requester = Requester.AGENT,
         describe_view: Callable[[], CompatibilityView | None] | None = None,
         default_image: str = "local:agent",
+        audit_path: str | Path | None = None,
     ):
         self.gateway = gateway
         self.sock_path = Path(sock_path)
@@ -363,10 +365,64 @@ class AgentGateServer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listen: socket.socket | None = None
+        self._audit_path = Path(audit_path) if audit_path else None
+        self._audit_lock = threading.Lock()
 
     @property
     def path(self) -> Path:
         return self.sock_path
+
+    @property
+    def audit_path(self) -> Path | None:
+        return self._audit_path
+
+    def _audit(self, req: Mapping[str, Any], resp: Mapping[str, Any] | None) -> None:
+        """Append one redacted JSONL audit line (no secrets / argv bodies)."""
+        if self._audit_path is None:
+            return
+        op = str(req.get("op") or "")
+        if not op or op == "ping":
+            return
+        row = {
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "op": op,
+            "ok": bool(resp.get("ok")) if isinstance(resp, Mapping) else None,
+            "id": str(req["id"]) if req.get("id") else None,
+            "role": str(req["role"]) if req.get("role") else None,
+            "image": str(req["image"]) if req.get("image") else None,
+            "has_argv": bool(isinstance(req.get("argv"), list) and req.get("argv")),
+            "mode": str(req["mode"]) if req.get("mode") else None,
+            "error_type": None,
+        }
+        if isinstance(resp, Mapping) and not resp.get("ok"):
+            err = resp.get("error") or {}
+            if isinstance(err, Mapping):
+                row["error_type"] = err.get("type")
+        # Optional lease.entry fingerprint (never keys / private material).
+        if isinstance(resp, Mapping) and resp.get("ok"):
+            result = resp.get("result")
+            if isinstance(result, Mapping):
+                # lease.request returns {id: ...} in result — record for smoke evidence
+                rid = result.get("id") or result.get("lease_id")
+                if rid and not row["id"]:
+                    row["id"] = str(rid)
+                entry = result.get("entry")
+                if isinstance(entry, Mapping) and entry:
+                    row["has_entry"] = True
+                    host = entry.get("host")
+                    if host:
+                        row["entry_host"] = str(host)[:128]
+                    proto = entry.get("protocol")
+                    if proto:
+                        row["entry_protocol"] = str(proto)[:32]
+        try:
+            self._audit_path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps(row, ensure_ascii=False) + "\n"
+            with self._audit_lock:
+                with self._audit_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+        except OSError:
+            pass
 
     def start(self) -> Path:
         if self._thread is not None and self._thread.is_alive():
@@ -445,11 +501,16 @@ class AgentGateServer:
             or not (isinstance(raw.get("argv"), list) and raw.get("argv"))
         ):
             if isinstance(raw.get("argv"), list) and raw.get("argv"):
-                _send_json(conn, self._handler.handle(raw))
+                resp = self._handler.handle(raw)
+                self._audit(raw, resp)
+                _send_json(conn, resp)
                 return
+            self._audit(raw, {"ok": True, "result": {"mode": "shell"}})
             self._handle_connect_shell(conn, raw)
             return
-        _send_json(conn, self._handler.handle(raw))
+        resp = self._handler.handle(raw)
+        self._audit(raw, resp)
+        _send_json(conn, resp)
 
     def _handle_connect_shell(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
         """Interactive connect via Session / open_channel (not Host bash -i).
@@ -617,8 +678,11 @@ def _recv_json(conn: socket.socket, max_bytes: int = 16 << 20) -> dict[str, Any]
 
 
 def _send_json(conn: socket.socket, obj: Mapping[str, Any]) -> None:
-    data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    conn.sendall(data)
+    data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        conn.sendall(data)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
 
 
 def call_gate(sock_path: str | Path, request: Mapping[str, Any], *, timeout_s: float = 60.0) -> dict[str, Any]:

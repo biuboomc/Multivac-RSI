@@ -35,7 +35,7 @@ def test_ssh_channel_builds_argv_with_temp_identity():
     assert cmd[0] == "/usr/bin/ssh"
     assert "-i" in cmd
     assert f"{ch.target.user}@{ch.target.host}" in cmd
-    assert cmd[-3:] == ["--", "echo", "hold-ok"]
+    assert cmd[-1] == "echo hold-ok"
     assert "BEGIN" not in " ".join(cmd)
 
     ch.close()

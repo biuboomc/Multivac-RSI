@@ -2,7 +2,7 @@
 
 These backends implement the full ``ComputeBackend`` lifecycle locally under an
 isolated staging root. They never invoke ``rjob`` or ``sandboxctl``. Real
-``RjobRlaunchBackend`` / ``HarborSandboxBackend`` stubs stay lifecycle=False
+``RjobRlaunchBackend`` stub (``rjob-stub``) stays lifecycle=False; real rjob is ``rjob_rlaunch``
 until production adapters land.
 
 Safety rules (honest, no silent downgrade)

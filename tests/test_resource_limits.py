@@ -1,0 +1,110 @@
+"""Host/Gateway resource ceilings (BudgetSpec) — reject, never clamp."""
+from __future__ import annotations
+
+import pytest
+
+from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
+from rsiplat.host import Host
+from rsiplat.spec import BudgetSpec
+
+from conftest import make_task
+from fakes import FakeGpuBackend
+
+
+def _spec(role=Role.TRAIN, gpu=0, timeout=60, image="img"):
+    return LeaseSpec(role=role, image=image, timeout_s=timeout, gpu=gpu)
+
+
+def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, max_concurrent_leases=4, train_gpu=8):
+    """Gateway ceilings via BudgetSpec; role table allows up to train_gpu so
+    the Host ceiling is what we exercise (not role.max_gpu)."""
+    budget = BudgetSpec(
+        wall_s=600,
+        gpu_s=10_000,
+        llm_tokens=100_000,
+        lease_count=100,
+        max_concurrent_leases=max_concurrent_leases,
+        max_gpu_per_lease=max_gpu_per_lease,
+        max_concurrent_gpus=max_concurrent_gpus,
+    )
+    task = make_task(strict=True, train_gpu=train_gpu, budget=budget)
+    backend = FakeGpuBackend(max_gpu=8)
+    h = Host.create(
+        task,
+        backend,
+        tmp_path / "run",
+        secrets={"AGENT_LLM_KEY": "sk-agent", "JUDGE_LLM_KEY": "sk-judge"},
+    )
+    return h
+
+
+def test_budget_spec_defaults_are_one_and_one():
+    b = BudgetSpec(wall_s=1)
+    assert b.max_gpu_per_lease == 1
+    assert b.max_concurrent_gpus == 1
+
+
+def test_reject_over_max_gpu_per_lease(tmp_path):
+    h = _host(tmp_path, max_gpu_per_lease=1, max_concurrent_gpus=8)
+    try:
+        ctx = h.agent_context()
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(_spec(Role.TRAIN, gpu=2))
+        assert ei.value.code == "resource_limit"
+        assert "max_gpu_per_lease" in ei.value.reason
+        assert "no silent clamp" in ei.value.reason
+        # gpu=1 still allowed under per-lease=1
+        lid = ctx.compute.request(_spec(Role.TRAIN, gpu=1))
+        ctx.compute.release(lid)
+        # gpu=0 always fine
+        lid0 = ctx.compute.request(_spec(Role.ENV, gpu=0))
+        ctx.compute.release(lid0)
+    finally:
+        h.close()
+
+
+def test_reject_over_max_concurrent_gpus(tmp_path):
+    h = _host(tmp_path, max_gpu_per_lease=1, max_concurrent_gpus=1)
+    try:
+        ctx = h.agent_context()
+        a = ctx.compute.request(_spec(Role.TRAIN, gpu=1))
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(_spec(Role.WORKER, gpu=1))
+        assert ei.value.code == "resource_limit"
+        assert "max_concurrent_gpus" in ei.value.reason
+        assert "no silent clamp" in ei.value.reason
+        ctx.compute.release(a)
+        # After release, another gpu=1 is allowed
+        b = ctx.compute.request(_spec(Role.WORKER, gpu=1))
+        ctx.compute.release(b)
+    finally:
+        h.close()
+
+
+def test_concurrent_zero_gpu_leases_do_not_consume_gpu_quota(tmp_path):
+    h = _host(tmp_path, max_gpu_per_lease=1, max_concurrent_gpus=1, max_concurrent_leases=4)
+    try:
+        ctx = h.agent_context()
+        leases = [ctx.compute.request(_spec(Role.ENV, gpu=0)) for _ in range(3)]
+        # Still can take one gpu=1 while zero-gpu leases are live
+        g = ctx.compute.request(_spec(Role.TRAIN, gpu=1))
+        for l in leases:
+            ctx.compute.release(l)
+        ctx.compute.release(g)
+    finally:
+        h.close()
+
+
+def test_max_concurrent_leases_still_enforced(tmp_path):
+    h = _host(tmp_path, max_concurrent_leases=2, max_concurrent_gpus=8)
+    try:
+        ctx = h.agent_context()
+        a = ctx.compute.request(_spec(Role.ENV, gpu=0))
+        b = ctx.compute.request(_spec(Role.ENV, gpu=0))
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(_spec(Role.ENV, gpu=0))
+        assert ei.value.code == "quota"
+        ctx.compute.release(a)
+        ctx.compute.release(b)
+    finally:
+        h.close()

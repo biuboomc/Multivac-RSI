@@ -1,0 +1,83 @@
+# Test safety — real rjob / AgentGate
+
+Who may run what, where, and how to avoid touching production pools.
+
+## Who can run
+
+| Actor | Allowed | Forbidden |
+|---|---|---|
+| Agent via AgentGate | Roles in `agent_requestable` (ENV/TRAIN/INFER/WORKER) | HEVAL, JUDGE, Host-owned leases |
+| Host / smoke operator | Same + Host requester for setup | Expanding GPU/mounts beyond written auth |
+| CI on agent box | mock-rjob / local only | Real `rjob` (no kubebrain env) |
+
+## Where to run real rjob
+
+* **Control plane:** `control-host` (account). Agent box cannot resolve
+  `cluster.example` reliably; do not run real rjob from the Cursor box.
+* **Network:** use control-host mihomo / cluster egress as already configured.
+* **Keys:** only under control-plane `~/.ssh/` (or `RSIPLAT_RJOB_SSH_IDENTITY`).
+  Never copy into `artifacts/`, agent workspace, or git.
+
+## Authorized red-line (2026-09-18 GPU=1 phase, until re-authorized)
+
+```text
+--charged-group=project_gpu
+--gpu=0|1   (single lease ≤1; concurrent occupying GPUs ≤1)
+zero --mount (no GPFS / real workspace)  — still mandatory
+--image=registry.example/project-gpu/account_images:ROLL_0722
+--enable-sshd
+default: destroy after smoke (hold requires group approval first)
+```
+
+Adapter honest Capabilities: `max_gpu_per_lease=1` (raised 0→1 this phase).
+Gateway `BudgetSpec` ceilings remain **1 / 1**; over-limit → hard
+`resource_limit` reject (no silent clamp). Mounts still refused. Enabling
+mounts, gpu>1, concurrent second card, or hold-without-approval needs **new
+written auth**.
+
+## Avoiding production mistakes
+
+1. Prefer job name prefix `rsi-` + timestamp; never reuse training job names.
+2. Always `lease release` / `destroy` in a `finally` — smoke scripts must delete
+   even on failure.
+3. Do not pass `--mount` / GPFS paths “just to debug”.
+4. Do not point AgentGate at HEVAL image or host HEVAL lease ids.
+5. Audit: keep `gate_audit.jsonl` + ledger; scrub secrets before sharing.
+6. Existing hold worker
+   `rsi-connect-hold-20260917-153609-70634649` is **out of scope** for delete
+   unless PM/Dean say so.
+
+## Smoke paths (do not conflate)
+
+| Path | Script | What it proves |
+|---|---|---|
+| **Host CLI** | `scripts/e2e-real-rjob-gate-smoke.sh` → `artifacts/real-rjob-gate-smoke/` | Operator/Host calls `rsiplat.agent_cli` → AgentGate → real rjob |
+| **Harness main** (gpu=0) | `scripts/e2e-real-rjob-harness-smoke.sh` → `artifacts/real-rjob-harness-smoke/` | `HarnessExecutor` stepwise CLI → AgentGate → real rjob (gpu=0) |
+| **Harness main** (gpu=1) | `scripts/e2e-real-rjob-harness-smoke-gpu1.sh` → `artifacts/real-rjob-harness-smoke-gpu1/` | Same path with **gpu=1** + NVIDIA visibility probe; still zero mounts |
+| Option A (local) | `scripts/e2e-option-a-nonstub-smoke.sh` | HarnessExecutor + LocalProcess only — **not** real rjob |
+
+Passing Host CLI does **not** mean Harness main path is done. Claim Harness only when
+`summary.path=harness_executor` and `model_initiated_gate_ops=true` with a real lease.
+
+
+## Resource ceilings (test defaults)
+
+Host/Gateway ``BudgetSpec`` defaults (2026-09-17):
+
+```text
+max_gpu_per_lease = 1
+max_concurrent_gpus = 1   # sum across occupying leases
+```
+
+Over-limit → hard reject (`resource_limit`), no silent clamp. Real rjob Harness
+smokes may use **gpu=0** or **gpu=1** under this ceiling (see
+`scripts/e2e-real-rjob-harness-smoke-gpu1.sh` →
+`artifacts/real-rjob-harness-smoke-gpu1/`). Still forbids mounts / key leakage /
+second concurrent GPU / gpu≥2 without new written auth.
+
+See `docs/ADAPTER_CONTRACT.md` and `tests/test_resource_limits.py`.
+
+## Mock vs real
+
+See `docs/MOCK_PJLAB.md` and `docs/ADAPTER_CONTRACT.md`. Same CLI/gate surface;
+only the backend behind Host changes (`mock-rjob` vs `rjob`).
