@@ -15,6 +15,7 @@ Host-side peer of that CLI.
 from __future__ import annotations
 
 import enum
+import hmac
 import json
 from datetime import datetime, timezone
 import os
@@ -46,6 +47,9 @@ from rsiplat.compute.lease import (
 
 # Env var name documented for agents / work units.
 AGENT_GATE_ENV = "RSI_AGENT_GATE"
+# TCP listen and shared token are runtime env only. Never bake an address or token into an image.
+AGENT_GATE_TOKEN_ENV = "RSI_AGENT_GATE_TOKEN"
+AGENT_GATE_LISTEN_ENV = "RSI_AGENT_GATE_LISTEN"
 
 
 def _jsonable(obj: Any) -> Any:
@@ -365,6 +369,10 @@ class AgentGateServer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listen: socket.socket | None = None
+        self._tcp_listen: socket.socket | None = None
+        self._tcp_thread: threading.Thread | None = None
+        self._tcp_token = ""
+        self._tcp_address: tuple[str, int] | None = None
         self._audit_path = Path(audit_path) if audit_path else None
         self._audit_lock = threading.Lock()
 
@@ -458,6 +466,17 @@ class AgentGateServer:
                 self.sock_path.unlink()
             except OSError:
                 pass
+        if self._tcp_listen is not None:
+            try:
+                self._tcp_listen.close()
+            except OSError:
+                pass
+            self._tcp_listen = None
+        if self._tcp_thread is not None:
+            self._tcp_thread.join(timeout=2.0)
+            self._tcp_thread = None
+        self._tcp_token = ""
+        self._tcp_address = None
         self.gateway.clear_extra_policy_env(AGENT_GATE_ENV)
 
     def _serve_loop(self) -> None:
@@ -473,25 +492,87 @@ class AgentGateServer:
             t = threading.Thread(
                 target=self._handle_conn_safe,
                 args=(conn,),
+                kwargs={"tcp": False},
                 name="rsiplat-agent-gate-conn",
                 daemon=True,
             )
             t.start()
 
-    def _handle_conn_safe(self, conn: socket.socket) -> None:
+    def listen_tcp(self, endpoint: str, token: str) -> tuple[str, int]:
+        """Listen on TCP. Refuses an empty token so the port is not open to anyone."""
+        if self._tcp_listen is not None and self._tcp_address is not None:
+            return self._tcp_address
+        presented = (token or "").strip()
+        if not presented:
+            raise RuntimeError(
+                f"{AGENT_GATE_TOKEN_ENV} is not set; refusing to open a TCP agent gate without a token"
+            )
+        host, port = _tcp_host_port(endpoint, allow_zero=True)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            self._handle_conn(conn)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind((host, port))
+            srv.listen(32)
+            srv.settimeout(0.5)
+        except OSError:
+            srv.close()
+            raise
+        bound_host, bound_port = srv.getsockname()[:2]
+        self._tcp_listen = srv
+        self._tcp_token = presented
+        self._tcp_address = (str(bound_host), int(bound_port))
+        self._tcp_thread = threading.Thread(
+            target=self._serve_tcp_loop, name="rsiplat-agent-gate-tcp", daemon=True
+        )
+        self._tcp_thread.start()
+        return self._tcp_address
+
+    @property
+    def tcp_endpoint(self) -> str | None:
+        if self._tcp_address is None:
+            return None
+        host, port = self._tcp_address
+        return f"tcp://{host}:{port}"
+
+    def _serve_tcp_loop(self) -> None:
+        assert self._tcp_listen is not None
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._tcp_listen.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(
+                target=self._handle_conn_safe,
+                args=(conn,),
+                kwargs={"tcp": True},
+                name="rsiplat-agent-gate-tcp-conn",
+                daemon=True,
+            )
+            t.start()
+
+    def _handle_conn_safe(self, conn: socket.socket, tcp: bool = False) -> None:
+        try:
+            self._handle_conn(conn, tcp=tcp)
         finally:
             try:
                 conn.close()
             except OSError:
                 pass
 
-    def _handle_conn(self, conn: socket.socket) -> None:
+    def _handle_conn(self, conn: socket.socket, tcp: bool = False) -> None:
         conn.settimeout(30.0)
         raw = _recv_json(conn)
         if raw is None:
             _send_json(conn, _err(ValueError("empty or invalid JSON request"), typ="ValueError"))
+            return
+        presented = str(raw.pop("gate_token", "") or "")
+        if tcp and not _token_ok(presented, self._tcp_token):
+            _send_json(
+                conn,
+                _err(PermissionError("agent gate token rejected"), typ="PermissionError"),
+            )
             return
         op = str(raw.get("op") or "")
         # Interactive: Session-mediated REPL (unit isolation + denylist). Never Host bash -i.
@@ -685,37 +766,114 @@ def _send_json(conn: socket.socket, obj: Mapping[str, Any]) -> None:
         pass
 
 
-def call_gate(sock_path: str | Path, request: Mapping[str, Any], *, timeout_s: float = 60.0) -> dict[str, Any]:
-    """Client helper: one request / one response over the agent gate socket."""
-    path = str(sock_path)
-    if not path:
-        raise RuntimeError(f"{AGENT_GATE_ENV} is empty")
-    if not Path(path).exists():
-        raise FileNotFoundError(f"agent gate socket not found: {path}")
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout_s)
+def _token_ok(presented: str, expected: str) -> bool:
+    """Constant-time token compare. Empty or mismatched tokens fail closed."""
+    if not presented or not expected:
+        return False
     try:
-        s.connect(path)
-        _send_json(s, request)
-        s.shutdown(socket.SHUT_WR)
-        raw = _recv_json(s)
+        return hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8"))
+    except (TypeError, ValueError):
+        return False
+
+
+def _tcp_host_port(endpoint: str, *, allow_zero: bool) -> tuple[str, int]:
+    text = endpoint.strip()
+    if text.startswith("tcp://"):
+        text = text[len("tcp://") :]
+    if text.count(":") != 1:
+        raise ValueError(f"TCP agent gate endpoint must be host:port, got {endpoint!r}")
+    host, port_s = text.rsplit(":", 1)
+    try:
+        port = int(port_s)
+    except ValueError as exc:
+        raise ValueError(f"TCP agent gate port is not an integer: {endpoint!r}") from exc
+    if not host or port < 0 or port > 65535 or (port == 0 and not allow_zero):
+        raise ValueError(f"TCP agent gate endpoint out of range: {endpoint!r}")
+    return host, port
+
+
+def parse_gate_endpoint(raw: str) -> tuple[str, str] | tuple[str, str, int]:
+    """Unix path, or ``tcp://host:port``. A path is never parsed as a host."""
+    text = str(raw).strip()
+    if text.startswith("tcp://"):
+        host, port = _tcp_host_port(text, allow_zero=False)
+        return ("tcp", host, port)
+    return ("unix", text)
+
+
+def gate_endpoint_from_env(env: Mapping[str, str] | None = None) -> str:
+    e = env if env is not None else os.environ
+    raw = e.get(AGENT_GATE_ENV)
+    if raw is None or not str(raw).strip():
+        raise RuntimeError(
+            f"{AGENT_GATE_ENV} is not set; Host must start the agent gate "
+            f"(host.start_agent_gate()) and inject the socket path."
+        )
+    return str(raw).strip()
+
+
+def connect_gate(
+    endpoint: str,
+    timeout_s: float,
+    *,
+    token: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> socket.socket:
+    """Open the gate socket. TCP requests get ``gate_token`` copied into ``payload``."""
+    parsed = parse_gate_endpoint(endpoint)
+    if parsed[0] == "unix":
+        path = parsed[1]
+        if not path:
+            raise RuntimeError(f"{AGENT_GATE_ENV} is empty")
+        if not Path(path).exists():
+            raise FileNotFoundError(f"agent gate socket not found: {path}")
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(timeout_s)
+        conn.connect(path)
+        return conn
+    _kind, host, port = parsed
+    tok = token if token is not None else os.environ.get(AGENT_GATE_TOKEN_ENV, "")
+    if not tok:
+        raise RuntimeError(
+            f"{AGENT_GATE_TOKEN_ENV} is not set; TCP agent gate requires a token"
+        )
+    if payload is not None:
+        payload["gate_token"] = tok
+    conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    conn.settimeout(timeout_s)
+    conn.connect((host, int(port)))
+    return conn
+
+
+def call_gate(
+    sock_path: str | Path,
+    request: Mapping[str, Any],
+    *,
+    timeout_s: float = 60.0,
+    token: str | None = None,
+) -> dict[str, Any]:
+    """Client helper: one request / one response over the agent gate."""
+    payload = dict(request)
+    conn = connect_gate(str(sock_path), timeout_s, token=token, payload=payload)
+    try:
+        _send_json(conn, payload)
+        conn.shutdown(socket.SHUT_WR)
+        raw = _recv_json(conn)
         if raw is None:
             raise RuntimeError("empty response from agent gate")
         return raw
     finally:
         try:
-            s.close()
+            conn.close()
         except OSError:
             pass
 
 
 def gate_path_from_env(env: Mapping[str, str] | None = None) -> Path:
-    e = env if env is not None else os.environ
-    raw = e.get(AGENT_GATE_ENV)
-    if not raw:
+    raw = gate_endpoint_from_env(env)
+    if raw.startswith("tcp://"):
         raise RuntimeError(
-            f"{AGENT_GATE_ENV} is not set; Host must start the agent gate "
-            f"(host.start_agent_gate()) and inject the socket path."
+            f"{AGENT_GATE_ENV} is a TCP endpoint; use gate_endpoint_from_env()"
         )
     return Path(raw)
 
@@ -724,6 +882,10 @@ __all__ = [
     "AGENT_GATE_ENV",
     "AgentGateHandler",
     "AgentGateServer",
+    "AGENT_GATE_LISTEN_ENV",
+    "AGENT_GATE_TOKEN_ENV",
     "call_gate",
+    "connect_gate",
+    "gate_endpoint_from_env",
     "gate_path_from_env",
 ]

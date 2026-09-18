@@ -4,7 +4,8 @@ The model / harness talks *only* to this CLI. Host maps requests to backends
 (mock-rjob / mock-sandbox / local / later real). Never exposes ``rjob`` or
 ``sandboxctl``.
 
-Requires ``RSI_AGENT_GATE`` = Unix socket path of a running ``AgentGateServer``.
+Requires ``RSI_AGENT_GATE``: a Unix socket path, or ``tcp://host:port``.
+TCP also requires ``RSI_AGENT_GATE_TOKEN``. Neither address nor token is baked into an image.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate, gate_path_from_env
+from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate, connect_gate, gate_endpoint_from_env
 
 # Exit codes (honest, stable for scripts)
 EXIT_OK = 0
@@ -53,7 +54,7 @@ def _emit_response(resp: Mapping[str, Any], *, raw: bool = False) -> int:
 
 def _call(op: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 120.0) -> dict[str, Any]:
     req = {"op": op, **(payload or {})}
-    return call_gate(gate_path_from_env(), req, timeout_s=timeout_s)
+    return call_gate(gate_endpoint_from_env(), req, timeout_s=timeout_s)
 
 
 
@@ -298,21 +299,19 @@ def cmd_connect(args: argparse.Namespace) -> int:
 
 def _connect_interactive(lease_id: str, *, raw: bool = False, timeout_s: int = 3600) -> int:
     """Session-mediated interactive REPL over the agent gate (not Host bash -i)."""
-    import socket
-
-    path = str(gate_path_from_env())
-    if not Path(path).exists():
-        print(f"Error: agent gate socket not found: {path}", file=sys.stderr)
-        return EXIT_ERROR
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        s.connect(path)
+        endpoint = gate_endpoint_from_env()
         req = {
             "op": "lease.connect",
             "id": lease_id,
             "mode": "shell",
             "timeout_s": timeout_s,
         }
+        s = connect_gate(endpoint, float(timeout_s), payload=req)
+    except (FileNotFoundError, RuntimeError, OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
         s.sendall(json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         buf = bytearray()
         while b"\n" not in buf:

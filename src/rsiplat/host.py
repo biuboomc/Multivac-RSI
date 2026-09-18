@@ -19,7 +19,7 @@ from rsiplat.artifacts import ArtifactStore
 from rsiplat.budget import Budget, Ledger
 from rsiplat.compatibility import CompatibilityView, ComputeCompatibilityLayer
 from rsiplat.compute.backend import ComputeBackend
-from rsiplat.agent_gate import AGENT_GATE_ENV, AgentGateServer
+from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_LISTEN_ENV, AGENT_GATE_TOKEN_ENV, AgentGateServer
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway, SecretStore
 from rsiplat.compute.lease import Requester
@@ -223,6 +223,17 @@ class Host:
         self._agent_gate = gate
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
+        # Optional authenticated TCP for workers that cannot see the Unix socket.
+        # Address and token come from the process env. They are not written into images.
+        listen = os.environ.get(AGENT_GATE_LISTEN_ENV, "").strip()
+        if listen:
+            token = os.environ.get(AGENT_GATE_TOKEN_ENV, "")
+            try:
+                gate.listen_tcp(listen, token)
+            except Exception:
+                gate.stop()
+                self._agent_gate = None
+                raise
         return path
 
     @property
