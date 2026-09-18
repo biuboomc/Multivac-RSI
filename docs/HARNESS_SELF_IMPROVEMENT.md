@@ -128,16 +128,63 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 
 ## 9. Reality check (Option A weld-back): harness is product main path
 
-Verification: `tests/test_harness_consciousness.py`,
-`tests/test_harness_gate_skills.py`, `scripts/e2e-harness-gate-smoke.sh`.
+Verification:
+
+| Layer | Path |
+|---|---|
+| Unit | `tests/test_harness_consciousness.py`, `tests/test_harness_gate_skills.py` |
+| Gate smoke | `scripts/e2e-harness-gate-smoke.sh` |
+| **Self-mod smoke** | `scripts/e2e-harness-self-mod-smoke.sh` → `artifacts/harness-self-mod-smoke/` |
 
 ### Same session / workspace: surface edits on next turn
 
-**On the HarnessExecutor product path: 能.**  
+**On the HarnessExecutor product path: 能.**
+
 `StubHarness` / `CliHarnessGlue.run_turn` re-lists `harness/<id>/` from disk each
 turn (`list_files()`); profile/plugins/skills paths are Path-backed, not a
 cached blob. An agent edit under `harness/<id>/` is visible on the **next turn
 without stop/start**, same `session_id` / same started adapter instance.
+
+**Stub in-session write (stronger):** prompt may carry
+
+```text
+[[SELF_MOD_WRITE:skills/<name>.md]]
+…body…
+[[/SELF_MOD_WRITE]]
+```
+
+`StubHarness` applies the write *after* that turn's `list_files`, so turn *N*
+baseline excludes the new file and turn *N+1* both lists it and opens the body
+into `meta.skills_digest` (proves「被读到」, not only path presence).
+
+Reproduce:
+
+```bash
+bash scripts/e2e-harness-self-mod-smoke.sh
+# artifacts/harness-self-mod-smoke/summary.json + stub-turn{1,2}.txt
+```
+
+### Process / session model (honest — do not overclaim)
+
+| Model | What this smoke proves |
+|---|---|
+| **Same process + same `HarnessExecutor` instance + same started adapter** | Yes (box in-process path; default when `RSI_HARNESS_IN_WORK` unset) |
+| Same **workdir** multi-turn with surface re-list | Yes |
+| Host edits files then spawns a **new** process, labeled「同会话」 | **Forbidden / not claimed** |
+| `RSI_HARNESS_IN_WORK=1` (`work.exec` per turn) | **Not run here**; disk surface still reloads; engine session continuity depends on `RSI_SESSION_ID` |
+
+Summary JSON always marks `path: HarnessExecutor` and `execute_mode: harness`
+(not ConnectCli-only).
+
+### Engines: proven vs unproven (this queue)
+
+| Engine | Proven here | Unproven / boundary |
+|---|---|---|
+| **stub** | HarnessExecutor; same-instance next-turn pickup; in-session `SELF_MOD_WRITE`; `skills_digest` body read | — |
+| **opencode** | HarnessExecutor; CliHarnessGlue `list_files` next-turn pickup (surface; `RSI_HARNESS_SURFACE_ONLY=1`) | Engine-native skill/runtime consuming markdown / live CLI turn |
+| **codex** | Same as opencode (surface re-list; `RSI_HARNESS_SURFACE_ONLY=1`) | Same; real Codex skill loader / NewAPI turn not required for this item |
+| **dsh / pi** | Same glue class as opencode — **not separately smoked** | Treat surface contract as shared; binary turns unproven here |
+| real rjob / `h-dev-new` | Out of scope (queue ② box stub/codex surface) | See real-rjob harness smokes elsewhere |
 
 ### `RSI_HARNESS` switch (stub ↔ opencode ↔ codex …)
 
@@ -150,12 +197,13 @@ Same **workspace consciousness** keeps:
 | Archive snapshots of surfaces (via `persist.snapshot_*`) | `HarnessExecutor.engine_id` fixed at construct — env change alone does not retarget a live executor |
 
 `RSI_HARNESS` selects which adapter/binary; it does **not** wipe `.rsi/` or other engines' surfaces.
+Evidence: `artifacts/harness-self-mod-smoke/engine-switch-retention.json`.
 
 ### Default execute = harness session (Option A)
 
 `build_executor` / `KernelCycleImprover` **default** to `HarnessExecutor`.
 `RSI_AGENT_GATE` is injected into the harness session so the agent itself runs
 `rsiplat lease|wait|connect|release`. Platform skill `rsiplat-compute` is
-seeded on stub / opencode surfaces. Host `ConnectCliExecutor` remains
+seeded on stub / opencode / codex surfaces. Host `ConnectCliExecutor` remains
 **scaffold / smoke only** (`RSI_EXECUTE_MODE=connect-cli`). See
 `docs/RSI_CORE.md` §Execute and `docs/AGENT_CLI.md`.

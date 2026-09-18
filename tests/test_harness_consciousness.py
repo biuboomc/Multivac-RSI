@@ -49,6 +49,7 @@ def test_same_session_surface_edit_picked_up_next_turn(tmp_path: Path):
 def test_harness_executor_same_instance_picks_up_surface(tmp_path: Path, monkeypatch):
     """Q1 via HarnessExecutor (in-process): one executor, two turns, edit between."""
     monkeypatch.delenv("RSI_SESSION_ID", raising=False)
+    monkeypatch.setenv("RSI_HARNESS_SURFACE_ONLY", "1")
 
     class _Ctx:
         workspace = tmp_path
@@ -74,7 +75,7 @@ def test_harness_executor_same_instance_picks_up_surface(tmp_path: Path, monkeyp
     ex.stop()
 
 
-def test_rsi_harness_switch_retains_rsi_loses_engine_session(tmp_path: Path):
+def test_rsi_harness_switch_retains_rsi_loses_engine_session(tmp_path: Path, monkeypatch):
     """Q2: same workspace consciousness = .rsi/ + all harness/* trees on disk.
 
     Switching RSI_HARNESS / engine id:
@@ -82,6 +83,7 @@ def test_rsi_harness_switch_retains_rsi_loses_engine_session(tmp_path: Path):
     - not shared: per-engine surface (skills under stub ≠ opencode), engine
       session state, and a HarnessExecutor already constructed with another id
     """
+    monkeypatch.setenv("RSI_HARNESS_SURFACE_ONLY", "1")
     rsi = tmp_path / ".rsi"
     rsi.mkdir(parents=True)
     (rsi / "cycles.jsonl").write_text(
@@ -139,3 +141,25 @@ def test_default_build_executor_is_harness_honors_rsi_harness(tmp_path: Path, mo
     assert isinstance(ex, HarnessExecutor)
     assert not isinstance(ex, ConnectCliExecutor)
     assert ex.engine_id == "opencode"
+
+
+def test_stub_in_session_self_mod_write_read_next_turn(tmp_path: Path):
+    """In-session [[SELF_MOD_WRITE]] on turn1 → turn2 skills_digest reads body."""
+    h = load_harness("stub")
+    h.start(workdir=tmp_path, config={})
+    token = "TOK-selfmod-unit"
+    body = f"# probe\nTOKEN={token}\n"
+    r1 = h.run_turn(
+        "t1\n[[SELF_MOD_WRITE:skills/unit_probe.md]]\n" + body + "[[/SELF_MOD_WRITE]]",
+        session_id="unit-sess",
+    )
+    assert r1.status == "ok"
+    assert r1.messages[-1].meta.get("self_mod_wrote") == "skills/unit_probe.md"
+    assert "skills/unit_probe.md" not in r1.messages[-1].meta["surface_files"]
+
+    r2 = h.run_turn("t2", session_id="unit-sess")
+    assert r2.status == "ok"
+    assert "skills/unit_probe.md" in r2.messages[-1].meta["surface_files"]
+    digest = r2.messages[-1].meta.get("skills_digest") or {}
+    assert token in digest.get("unit_probe.md", "")
+    h.stop()
