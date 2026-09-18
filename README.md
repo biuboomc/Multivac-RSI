@@ -113,7 +113,8 @@ class ComputeBackend(Protocol):
 | `local` `LocalProcessBackend` | 可用，参考实现（子进程 + 临时目录，无隔离） | `compute/backends/local.py` |
 | `docker` `DockerSiblingBackend` | 可用（最小实现：宿主机 CLI 驱动 sibling；无 sock 进 agent） | `compute/backends/docker.py` |
 | `apptainer-slurm` | 占位 | 同上 |
-| `rjob` rjob / rlaunch | 占位 | 同上 |
+| `rjob` `RjobRlaunchBackend` | registry `rjob`（release 默认 `rjob stop`） | `compute/backends/rjob_rlaunch.py` |
+| `rjob-stub` | 占位（caps-only） | `compute/backends/stubs.py` |
 | `k8s` | 占位 | 同上 |
 | `harbor` E2B / Modal / Daytona | 占位（`exclusive=False`，会被要求独占的租约拒绝） | 同上 |
 | `training-api` Tinker 类无容器训练 API | 占位（仅 TRAIN/INFER，`gpu_s=None`） | 同上 |
