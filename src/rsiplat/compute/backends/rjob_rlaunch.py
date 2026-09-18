@@ -58,6 +58,12 @@ DEFAULT_RJOB_IMAGE = (
 DEFAULT_CHARGED_GROUP = "project_gpu"
 DEFAULT_SSH_GATEWAY = "cluster.example"
 DEFAULT_SSH_NAMESPACE = "ailab-project"
+# Platform-owned RSI directory. The agent never supplies this path.
+RSI_HOST_ROOT = Path("/mnt/shared-storage-user/account/rsi")
+RSI_GPFS_PREFIX = "gpfs://gpfs1/account/rsi"
+RSI_MOUNT_DST = "/workspace/mount_space"
+RSI_FUSE_ARG = ("--custom-resources", "brainpp.cn/fuse=1")
+_FORBIDDEN_RSI_NAMES = frozenset({"", ".", "..", "test_mount"})
 
 _REPLICA_RE = re.compile(
     r"replica\s+(?P<name>[A-Za-z0-9._-]+)\s*:\s*(?P<state>[A-Za-z]+)",
@@ -145,6 +151,7 @@ class RjobRlaunchBackend:
         keep_job_on_destroy: bool = False,
         delete_job_on_destroy: bool = False,
         extra_submit_args: Sequence[str] = (),
+        rsi_host_root: str | Path | None = None,
     ) -> None:
         self._transport = transport or LocalTransport()
         self._rjob = rjob_bin
@@ -175,6 +182,7 @@ class RjobRlaunchBackend:
         self._keep_job_on_destroy = bool(keep_job_on_destroy)
         self._delete_job_on_destroy = bool(delete_job_on_destroy)
         self._extra_submit_args = tuple(extra_submit_args)
+        self._rsi_host_root = Path(rsi_host_root) if rsi_host_root else RSI_HOST_ROOT
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
 
@@ -231,11 +239,77 @@ class RjobRlaunchBackend:
         with job.lock:
             job.log_lines.append((time.time(), line))
 
-    def _reject_mounts(self, mounts: tuple[Mount, ...] | Sequence[Mount]) -> None:
-        if mounts:
+    def _rsi_dir_name_ok(self, name: str) -> bool:
+        if name in _FORBIDDEN_RSI_NAMES or "/" in name or "\\" in name:
+            return False
+        if ".." in name or name.startswith("."):
+            return False
+        return True
+
+    def _create_platform_rsi_dir(self) -> str:
+        """Create one new child under the platform root. Never uses an agent path."""
+        root = self._rsi_host_root
+        if not root.is_dir():
             raise BackendError(
-                "RjobRlaunchBackend refuses mounts (zero-mount red-line); "
-                f"got {len(tuple(mounts))} policy mount(s). No silent GPFS attach."
+                f"RSI host root is not a directory: {root}. "
+                "The platform creates only a new child, not the parent."
+            )
+        for _ in range(5):
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            name = f"rsi-{stamp}-{uuid.uuid4().hex[:8]}"
+            if not self._rsi_dir_name_ok(name):
+                continue
+            path = root / name
+            if path.parent != root:
+                raise BackendError("refusing an RSI directory that is not a direct child")
+            try:
+                path.mkdir(mode=0o755, exist_ok=False)
+            except FileExistsError:
+                continue
+            return name
+        raise BackendError("could not create a new RSI directory")
+
+    def _platform_rsi_mount(self, name: str) -> Mount:
+        if not self._rsi_dir_name_ok(name):
+            raise BackendError(
+                f"refusing RSI directory name {name!r}; "
+                "not test_mount, not the parent, not an agent path"
+            )
+        return Mount(
+            src=f"{RSI_GPFS_PREFIX}/{name}",
+            dst=RSI_MOUNT_DST,
+            read_only=False,
+        )
+
+    def _same_platform_mount(self, mount: Mount, name: str) -> bool:
+        expected = self._platform_rsi_mount(name)
+        return (
+            mount.src == expected.src
+            and mount.dst == expected.dst
+            and mount.read_only is False
+        )
+
+    def _reject_mounts(
+        self,
+        mounts: tuple[Mount, ...] | Sequence[Mount],
+        *,
+        platform_name: str | None = None,
+    ) -> None:
+        """Reject every mount except the one directory this call created.
+
+        Agent policy mounts are never the platform mount. Passing
+        ``platform_name`` allows only that exact child.
+        """
+        leftover: list[Mount] = []
+        for mount in mounts:
+            if platform_name and self._same_platform_mount(mount, platform_name):
+                continue
+            leftover.append(mount)
+        if leftover:
+            raise BackendError(
+                "RjobRlaunchBackend refuses mounts other than the one platform "
+                "RSI directory; "
+                f"got {len(leftover)} other mount(s). Agent cannot set a GPFS path."
             )
 
     def _job(self, h: Handle) -> _Job:
@@ -382,7 +456,12 @@ class RjobRlaunchBackend:
                         "refuse (no silent pool remap)"
                     )
         args.extend(self._extra_submit_args)
-        # Zero mounts intentionally — do not append --mount.
+        # One platform directory. Not from the lease command, not from the agent.
+        platform_name = self._create_platform_rsi_dir()
+        platform_mount = self._platform_rsi_mount(platform_name)
+        self._reject_mounts((platform_mount,), platform_name=platform_name)
+        args.append(f"--mount={platform_mount.src}:{platform_mount.dst}")
+        args.extend(RSI_FUSE_ARG)
         args.extend(["--", "bash", "-lc", "echo RSI_RJOB_WORKER_OK; sleep infinity"])
 
         h = Handle(job_name)

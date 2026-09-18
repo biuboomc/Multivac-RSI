@@ -18,6 +18,8 @@ from rsiplat.compute.backends import available, get_backend
 from rsiplat.compute.backends.rjob_rlaunch import (
     DEFAULT_CHARGED_GROUP,
     DEFAULT_RJOB_IMAGE,
+    RSI_GPFS_PREFIX,
+    RSI_MOUNT_DST,
     RjobRlaunchBackend,
 )
 from rsiplat.compute.backends.stubs import RjobRlaunchBackend as RjobRlaunchBackendStub
@@ -87,15 +89,37 @@ def identity(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def backend(identity: Path) -> tuple[RjobRlaunchBackend, FakeTransport]:
+def backend(identity: Path, tmp_path: Path) -> tuple[RjobRlaunchBackend, FakeTransport]:
     tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
     b = RjobRlaunchBackend(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
+        rsi_host_root=root,
     )
     return b, tr
+
+
+
+def _assert_one_platform_mount(submit: list[str], backend: RjobRlaunchBackend) -> None:
+    mounts = [part for part in submit if part.startswith("--mount=")]
+    assert len(mounts) == 1
+    spec = mounts[0][len("--mount="):]
+    src, dst = spec.rsplit(":", 1)
+    assert dst == RSI_MOUNT_DST
+    assert src.startswith(RSI_GPFS_PREFIX + "/")
+    name = src.rsplit("/", 1)[-1]
+    assert name != "test_mount"
+    assert "/" not in name
+    assert (backend._rsi_host_root / name).is_dir()
+    kids = [p.name for p in backend._rsi_host_root.iterdir()]
+    assert kids == [name]
+    assert "test_mount" not in kids
+    fuse_at = submit.index("--custom-resources")
+    assert submit[fuse_at + 1] == "brainpp.cn/fuse=1"
 
 
 def test_registry_points_rjob_at_real_adapter(identity: Path):
@@ -143,7 +167,7 @@ def test_provision_gpu1_submits_gpu_flag(backend):
     submit = next(c for c in tr.calls if c[1] == "submit")
     joined = " ".join(submit)
     assert "--gpu=1" in joined
-    assert "--mount" not in joined
+    _assert_one_platform_mount(submit, b)
     b.destroy(h)
 
 
@@ -177,7 +201,7 @@ def test_provision_wait_entry_destroy(backend):
     assert f"--charged-group={DEFAULT_CHARGED_GROUP}" in joined
     assert "--enable-sshd" in joined
     assert "--gpu=0" in joined
-    assert "--mount" not in joined
+    _assert_one_platform_mount(submit, b)
 
 
 def test_plan_compile_prefers_real_rjob_over_stub(identity: Path, tmp_path: Path):
@@ -219,12 +243,15 @@ def test_destroy_default_argv_is_stop_not_delete(backend):
 
 def test_destroy_delete_only_when_explicit_switch(identity: Path):
     tr = FakeTransport()
+    root = identity.parent / "rsi-delete"
+    root.mkdir()
     b = RjobRlaunchBackend(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         delete_job_on_destroy=True,
+        rsi_host_root=root,
     )
     assert b._delete_job_on_destroy is True
     h = b.provision(_req())
@@ -237,12 +264,15 @@ def test_destroy_delete_only_when_explicit_switch(identity: Path):
 
 def test_keep_job_on_destroy_skips_stop_and_delete(identity: Path):
     tr = FakeTransport()
+    root = identity.parent / "rsi-keep"
+    root.mkdir()
     b = RjobRlaunchBackend(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         keep_job_on_destroy=True,
+        rsi_host_root=root,
     )
     h = b.provision(_req())
     tr.calls.clear()
@@ -268,14 +298,47 @@ def test_provision_failure_stops_not_deletes(identity: Path):
             "09-18 11:00:00 [INFO]        |- replica job-x: FAILED, gpu-host\n"
         )
     )
+    root = identity.parent / "rsi-fail"
+    root.mkdir()
     b = RjobRlaunchBackend(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.01,
+        rsi_host_root=root,
     )
     with pytest.raises(BackendError):
         b.provision(_req())
     assert any(c[1] == "stop" for c in tr.calls)
     assert not any(c[1] == "delete" for c in tr.calls)
+
+
+def test_agent_cannot_set_gpfs_path(backend):
+    b, tr = backend
+    bad = (
+        Mount(src="gpfs://gpfs1/account/rsi/test_mount", dst="/workspace/mount_space", read_only=False),
+        Mount(src="gpfs://gpfs1/account/rsi", dst="/workspace/mount_space", read_only=False),
+        Mount(src="/mnt/shared-storage-user/account", dst="/workspace/mount_space", read_only=False),
+        Mount(src="gpfs://gpfs1/account/rsi/picked-by-agent", dst="/workspace/mount_space", read_only=False),
+    )
+    for mount in bad:
+        with pytest.raises(BackendError, match="cannot set a GPFS path"):
+            b.provision(_req(mounts=(mount,)))
+    assert tr.calls == []
+    assert list(b._rsi_host_root.iterdir()) == []
+
+
+def test_reject_mounts_allows_only_the_directory_this_call_created(backend):
+    b, _ = backend
+    name = b._create_platform_rsi_dir()
+    mount = b._platform_rsi_mount(name)
+    b._reject_mounts((mount,), platform_name=name)
+    with pytest.raises(BackendError, match="cannot set a GPFS path"):
+        b._reject_mounts((mount,))
+    with pytest.raises(BackendError, match="cannot set a GPFS path"):
+        b._reject_mounts(
+            (Mount(src=f"{RSI_GPFS_PREFIX}/test_mount", dst=RSI_MOUNT_DST, read_only=False),),
+            platform_name=name,
+        )
+
 
