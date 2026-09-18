@@ -218,6 +218,15 @@ Level n：改进 Level n-1 的 RSI 过程
   不请求 HEVAL、不向 child workplace 注入 host secrets（沿用既有规则）。
 - `KernelCycleImprover(executor=subject)` 复用同一 Improver 形状；
   `ThreeBlockKernel(subject, …)` 亦可直接接线。
+- **E2E 一层证成（2026-09-18，PM 排队③）**：
+  `bash scripts/e2e-recursive-rsi-smoke.sh` →
+  `artifacts/recursive-rsi-smoke/`。
+  **已证**：L0=`KernelCycleImprover(HarnessExecutor("stub"))` 被
+  `RecursiveSubject` 包装后，由 L1 `KernelCycleImprover(executor=subject)`
+  跑通「上层 1 cycle 包下层 child steps」；`read_child_cycles` 观察通道已用；
+  L1 写出 `.rsi/l1_meta_improve.json` 痕迹；主路径仍为 HarnessExecutor。
+  **未证**：跨层改写下层 Improver 流程/配置、level≥2 真栈、live CLI、
+  真 rjob / control-host。单元测试：`tests/test_recursive_subject.py`。
 
 ### Phase 6：兼容层适配器与分块编译
 
@@ -269,11 +278,37 @@ Level n：改进 Level n-1 的 RSI 过程
   旧路径（等 agent-in-container e2e 更扎实后再考虑）。
 - 后端级验收仍见 `tests/conformance/test_backend_conformance.py`。
 
+**Iteration 10（control-host `:full` 非 stub Option A，收口进展 2026-09-17）：**
+- **模型侧可信 connect（已证）**：`artifacts/option-a-codex-model-connect/` —
+  `model_initiated_gate_ops=true`，`last_connect_credible=true`，
+  `lease_id=lease-c40629aa8214`，`initiated_from=model-via-rsiplat-cli`；
+  gate_audit 含 request→wait→connect→release。复现：
+  `RSI_CODEX_SANDBOX=danger-full-access STEPS=1 bash scripts/e2e-option-a-nonstub-smoke.sh`。
+- **沙箱残留**：`workspace-write` 对 `agent.gate.sock` AF_UNIX connect → EPERM；
+  验收暂用 `danger-full-access`（仍是模型 CLI，非 ConnectCli）。
+- 通道：Mac → `control-host` → `sudo docker` 跑 `rsiplat-agent-runner:full`。
+- 脚本：`scripts/e2e-option-a-nonstub-smoke.sh` + `e2e_option_a_nonstub_smoke.py`
+  （**默认 `HARNESS=codex`**；`RSI_PROMPT` 可注入；codex 超时默认抬到 ≥600s）。
+- **bwrap 进镜像**：`vendor/bin/bwrap` → `/opt/harness/bin/bwrap`；烟测对 codex 加
+  `--cap-add=SYS_ADMIN --security-opt seccomp=unconfined`。独立 ping：Codex
+  `workspace-write` 可写文件（hello.txt）。手测：bwrap 内 `rsiplat lease request`
+  可打到 workspace 内 gate socket 并写入 `gate_audit.jsonl`。
+- **可观测性**：Host `gate_audit.jsonl`；`last_connect` 抄到 artifacts；summary
+  字段 `model_initiated_gate_ops` / `last_connect_credible`（空 `lease_id` 不算证成）。
+- **skill/prompt**：`rsiplat-compute` 种子到 stub/opencode/codex；Codex `AGENTS.md`
+  + prompt 提醒；gate socket 放到 `workspace/.rsi/agent.gate.sock`（沙箱可见）。
+- **Codex UDS**：根因是 `workspace-write` 默认 `network_access=false` 时 seccomp 拒绝 `connect(2)`（EPERM）。最小放宽：保持 `workspace-write` + `sandbox_workspace_write.network_access=true`（见 `docs/CODEX_SANDBOX_GATE.md`）；不再默认 `danger-full-access`。Smoke 去掉 `do_connect.sh` 脚手架，改为逐步 `rsiplat` CLI。
+- **强化中（模型侧）：workspace `.rsi/do_connect.sh` + 更强 AGENTS/prompt；
+  禁止空 `lease_id` 伪证；codex turn timeout ≥900s；summary 含 reproduce。
+- **诚实缺口**：若 artifacts 仍 `last_connect_credible=false`，写明原因与下一步；
+  ConnectCli 非主路径；**不宣称** DockerSibling / 真 rjob。
+
+**Phase 7
 **Phase 7 剩余（推迟）：**
-- 删除 / 拆出旧 host Artifact·Archive·Ledger 强制路径（待 docker e2e /
-  agent-in-container 闭环更稳）；
-- 非 stub harness 在隔离 work-container / control-host `:full` 的完整端到端改进闭环；
-- 生产级 rjob / Slurm / k8s 适配器填空（stubs 已诚实拒绝 lifecycle）。
+- 删除 / 拆出旧 host Artifact·Archive·Ledger 强制路径；
+- 非 stub harness 稳定证成 **模型主动** 全流程（审计已有；需持续跑通）；
+- DockerSibling 在有 Docker 的宿主机上的真隔离 e2e；
+- 生产级 rjob / Slurm / k8s 适配器填空（stubs 已诚实拒绝 lifecycle；真 rjob 另授）。
 
 ## v1 的明确边界
 
@@ -309,3 +344,23 @@ agent 能完成初始化
 - 任意一层 RSI 的过程都可以成为更高一层 RSI 的观察和改进对象。
 - Agent Runner 的 harness 可插拔且必须开源（例如 DeepSeek Harness、Codex）；
   平台不绑定单一 harness 产品，只提供隔离边界与 host 通道。
+
+
+## Resource ceilings (Host gate, 2026-09-17)
+
+- ``BudgetSpec.max_gpu_per_lease`` default **1**; ``max_concurrent_gpus`` default **1**
+- PolicyGateway hard-rejects (`resource_limit`); no silent clamp
+- Tests: `tests/test_resource_limits.py`
+- Real rjob Harness smoke may use gpu=0 or gpu=1 under 1/1 ceilings (2026-09-18)
+
+## Real rjob via AgentGate (authorized 2026-09-17)
+
+- Adapter: `rsiplat.compute.backends.rjob_rlaunch.RjobRlaunchBackend` (registry `rjob`)
+- Contract: `docs/ADAPTER_CONTRACT.md`; safety: `docs/TEST_SAFETY.md`
+- Red-line: `project_gpu` / gpu≤1 / zero mounts / ROLL_0722 / enable-sshd / destroy after smoke
+- Host CLI smoke: `bash scripts/e2e-real-rjob-gate-smoke.sh` → `artifacts/real-rjob-gate-smoke/` (passed 2026-09-17)
+- Harness main-path smoke: `bash scripts/e2e-real-rjob-harness-smoke.sh` → `artifacts/real-rjob-harness-smoke/` (`path=harness_executor`; not Host CLI)
+- Stub remains `rjob-stub` (`supports("lifecycle") is False`); mock-rjob unchanged
+- **Harness main path evidenced:** `artifacts/real-rjob-harness-smoke/` (lease-82c3cac42419; residual: HOSTNAME/NO_GPFS probe text harvest)
+- **Never claimed without new auth:** GPFS mounts, GPU>0, HEVAL/JUDGE paths, holding workers without approval
+

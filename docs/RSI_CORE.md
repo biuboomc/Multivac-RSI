@@ -167,17 +167,41 @@ bound to a backend id.  Unsupported media raise `MediumUnsupportedError`
 
 ## What still runs only inside the control-host `:full` container
 
-Local pytest + `stub` cover cycle semantics on the host/box, including the
-LocalProcessBackend work-container path (`work.exec` → runner.main JSON).
-DockerSiblingBackend unit tests mock the CLI; a live daemon smoke is optional
-(`DOCKER_AVAILABLE=1`). The following still need the agent-runner `:full`
-image on **control-host** (Docker) for non-stub harnesses:
+Local pytest + `stub` cover cycle semantics on the Grok Bot box (no Docker
+daemon there). Non-stub Option A smoke is run on **control-host** via Mac SSH:
 
-* Real CLI/SDK `run_turn` for `dsh` / `codex` / `opencode` / `pi`
-* Image-baked tools and proxy toward host mihomo
-* End-to-end RSI loop with a non-stub harness and workspace surface restore
+```bash
+# on control-host, after syncing this tree — prefer codex first (script default)
+bash scripts/e2e-option-a-nonstub-smoke.sh
+# or explicit:
+HARNESS=codex STEPS=2 bash scripts/e2e-option-a-nonstub-smoke.sh
+```
 
-See `docs/AGENT_RUNNER_IMAGE.md` and `docs/IMPLEMENTATION_PLAN.md`.
+**Delivered (2026-09-17):** Model-side `rsiplat` CLI connect proof on
+control-host (`rsiplat-agent-runner:full`). Earlier credible run used
+`danger-full-access` + `do_connect.sh` helper
+(`artifacts/option-a-codex-model-connect/`). Follow-up targets
+`workspace-write` + `sandbox_workspace_write.network_access=true` (not
+danger-full-access by default), stepwise CLI (no `do_connect.sh` scaffold),
+and `RSI_WORKDIR` harvest. See `docs/CODEX_SANDBOX_GATE.md`. ConnectCli is
+not the product path. **Not** claiming DockerSibling / real rjob.
+
+**Verified (2026-09-17):** `artifacts/option-a-codex-ww-net/` —
+`workspace-write` + `network_access=true`, stepwise CLI (no `do_connect.sh`),
+credible `lease-ea51082a0ae1`, `hung_after_connect=false`. See
+`docs/CODEX_SANDBOX_GATE.md`.
+
+**Still residual:**
+
+* Codex turn can still hang if the model wanders (mitigated: forbid
+  `lease.status`, DONE stop hint); watch `hung_after_connect`
+* Reliable `opencode` / `dsh` / `pi` NewAPI turns
+* DockerSiblingBackend live daemon smoke on a Docker host
+* Real rjob via AgentGate — **Host CLI smoke passed** (`artifacts/real-rjob-gate-smoke/`, lease-0e6b3acb63ed). **HarnessExecutor main path passed** (2026-09-17): `artifacts/real-rjob-harness-smoke/` — `path=harness_executor`, `model_initiated_gate_ops=true`, lease-82c3cac42419, `codex_sandbox=workspace-write` + `network_access`, stepwise CLI (no do_connect.sh). Residual: connect HOSTNAME/NO_GPFS probe text not always harvested into last_connect (connect itself ok). Red-line: `docs/TEST_SAFETY.md`
+* Real sandboxctl (requires separate Dean authorization)
+
+See `docs/AGENT_RUNNER_IMAGE.md`, `docs/AGENT_CLI.md`, and
+`docs/IMPLEMENTATION_PLAN.md`.
 
 ## Recursive use
 
@@ -192,10 +216,10 @@ agent-controlled write surface.
 
 ```python
 from rsiplat.recursive import RecursiveSubject
-from rsiplat.runner import KernelCycleImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover
 from rsiplat.loop import InnerLoop
 
-l0 = KernelCycleImprover("stub")
+l0 = KernelCycleImprover(executor=HarnessExecutor("stub"))  # product path
 subject = RecursiveSubject(l0, level=1, max_depth=2, child_cycles=2, target_id="rsi-l1")
 catalog.register(subject.descriptor())  # kind defaults to "rsi-process" (free label)
 
@@ -216,6 +240,19 @@ InnerLoop(host, l1, max_steps=1).run()
 * **Boundaries**: `heval_requested` is always false on this path; HEVAL leases
   remain rejected at the gateway; host secrets are not injected into the child
   workplace beyond existing work-container rules.
+
+**E2E smoke status (2026-09-18, PM queue ③):** one-layer wrap+execute **proven**
+on box-local stub — `bash scripts/e2e-recursive-rsi-smoke.sh` →
+`artifacts/recursive-rsi-smoke/` (`summary.json`, `SUMMARY.md`,
+`workspace-evidence/cycles.jsonl`, `l1_meta_improve.json`).
+
+* **Proven**: L0 = `KernelCycleImprover(executor=HarnessExecutor("stub"))`;
+  L1 = `KernelCycleImprover(executor=RecursiveSubject(l0))`; one L1 cycle
+  drove N child L0 steps; observation channel `read_child_cycles` used;
+  L1 wrote a meta improve trace. Product path remains **HarnessExecutor**
+  (not ConnectCli-only / legacy-prompt).
+* **Not proven**: cross-layer rewrite of the child Improver's process/config;
+  depth ≥ 2 live stack; live CLI engines; real rjob / control-host / GPU>1.
 
 ## Host-owned optional services (Phase 7)
 

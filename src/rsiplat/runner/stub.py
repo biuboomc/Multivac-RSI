@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -52,10 +53,54 @@ class StubHarness:
     def stop(self) -> None:
         self._started = False
 
+    _SELF_MOD_RE = re.compile(
+        r"\[\[SELF_MOD_WRITE:(?P<rel>[^\]]+)\]\](?P<body>.*?)\[\[/SELF_MOD_WRITE\]\]",
+        re.DOTALL,
+    )
+
+    def _skills_digest(self) -> dict[str, str]:
+        """Read skill file bodies (prefix) — proves surface skills were opened this turn."""
+        assert self._surface is not None
+        out: dict[str, str] = {}
+        skills = self._surface.paths.skills
+        if not skills.is_dir():
+            return out
+        for p in sorted(skills.glob("*.md")):
+            try:
+                out[p.name] = p.read_text(encoding="utf-8")[:240]
+            except OSError:
+                out[p.name] = "<unreadable>"
+        return out
+
+    def _maybe_self_mod_write(self, prompt: str) -> str | None:
+        """In-session agent write under harness/stub/{skills,profile,plugins}/.
+
+        Applied *after* this turn's list_files so the write is visible on the
+        *next* turn without stop/start (same started StubHarness instance).
+        """
+        if self._surface is None:
+            return None
+        m = self._SELF_MOD_RE.search(prompt or "")
+        if not m:
+            return None
+        rel = m.group("rel").strip().lstrip("/").replace("\\", "/")
+        allowed = ("skills/", "profile/", "plugins/")
+        if not rel.startswith(allowed) or ".." in rel.split("/"):
+            return None
+        body = m.group("body")
+        if body.startswith("\n"):
+            body = body[1:]
+        dest = self._surface.root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(body, encoding="utf-8")
+        return rel
+
     def run_turn(self, prompt: str, *, session_id: str | None = None) -> HarnessTurnResult:
         if not self._started or self._workdir is None or self._surface is None:
             return HarnessTurnResult(messages=(), status="error", error="harness not started")
+        # Re-list from disk each turn (no cached blob) — same-session pickup.
         files = self._surface.list_files()
+        digest = self._skills_digest()
         gate = os.environ.get("RSI_AGENT_GATE") or ""
         skill_ok = skill_loaded(self._surface)
         want_smoke = (
@@ -66,10 +111,14 @@ class StubHarness:
             return self._smoke_lease_connect(
                 prompt, files=files, session_id=session_id, gate=gate, skill_ok=skill_ok
             )
+        # Write AFTER listing so next turn proves pickup (not same-turn cache cheat).
+        wrote = self._maybe_self_mod_write(prompt)
         reply = (
             f"[stub] workdir={self._workdir} surface_files={len(files)} "
             f"session={session_id or '-'} gate={'set' if gate else 'unset'} "
             f"skill={PLATFORM_COMPUTE_SKILL if skill_ok else 'missing'} "
+            f"self_mod_wrote={wrote or '-'} "
+            f"skills_read={len(digest)} "
             f"echo={prompt[:200]}"
         )
         return HarnessTurnResult(
@@ -82,6 +131,9 @@ class StubHarness:
                         "surface_files": files,
                         "agent_gate_set": bool(gate),
                         "platform_skill": skill_ok,
+                        "skills_digest": digest,
+                        "self_mod_wrote": wrote,
+                        "executor_path": "HarnessExecutor/stub",
                     },
                 ),
             )
