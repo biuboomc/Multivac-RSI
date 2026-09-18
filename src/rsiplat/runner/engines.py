@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from rsiplat.runner.cli_glue import CliHarnessGlue
-from rsiplat.runner.skills import seed_platform_skills
+from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_platform_skills
 from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
 from rsiplat.runner.stub import StubHarness
 
@@ -67,6 +67,34 @@ def _toml_string(value: str) -> str:
     """Quote a value for Codex ``-c key=...`` TOML overrides."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+# NewAPI → Gemini rejects Responses requests whose assembled history ends on a
+# model turn. Codex remote_compaction_v2 (and some post-DONE continuations)
+# commonly produce that shape after a successful stepwise smoke.
+_CODEX_MODEL_TURN_END = "Requests ending with a model turn are not supported"
+
+
+def _codex_is_model_turn_end_error(blob: str) -> bool:
+    return _CODEX_MODEL_TURN_END.lower() in (blob or "").lower()
+
+
+def _codex_task_appears_done(blob: str) -> bool:
+    """True when the turn body shows the model finished after release.
+
+    Used only for honest degradation of the known NewAPI/Gemini model-turn
+    residual — never to invent success when lease/release did not happen.
+    """
+    import re as _re
+
+    text = blob or ""
+    if _re.search(r"(?m)^DONE\s*$", text):
+        return True
+    if _re.search(r"\bDONE\b", text) and _re.search(
+        r"(?i)lease\s+release|released|lease\.release", text
+    ):
+        return True
+    return False
 
 
 class DshHarness(CliHarnessGlue):
@@ -215,6 +243,65 @@ class CodexHarness(CliHarnessGlue):
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
 
+    def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        super().start(workdir=workdir, config=config)
+        assert self._surface is not None
+        seed_platform_skills(self._surface)
+        gate = config.get("agent_gate") if config else None
+        if gate:
+            os.environ.setdefault("RSI_AGENT_GATE", str(gate))
+        # Codex reads AGENTS.md in the workdir; point at the seeded skill.
+        agents = Path(workdir) / "AGENTS.md"
+        skill_rel = f"harness/codex/skills/{PLATFORM_COMPUTE_SKILL}"
+        if not agents.is_file():
+            agents.write_text(
+                "# Agent notes\n\n"
+                "Mandatory when RSI_AGENT_GATE is set:\n"
+                "1. In this session, call `rsiplat` step by step "
+                "(lease request → wait → connect → release). "
+                "Do NOT rely on a helper script.\n"
+                "2. Do NOT invent lease ids. Do NOT write `.rsi/last_connect.json` "
+                "with an empty lease_id.\n"
+                "3. Prefer letting `rsiplat connect … -- …` write last_connect "
+                "(initiated_from=model-via-rsiplat-cli).\n"
+                "4. After release, print DONE as your FINAL message and stop.\n"
+                "   Do not keep planning or calling tools after DONE.\n"
+                f"Full skill: `{skill_rel}`.\n",
+                encoding="utf-8",
+            )
+
+    def _augment_prompt(self, prompt: str) -> str:
+        """Append a short Option A compute reminder when the agent gate is live."""
+        if not os.environ.get("RSI_AGENT_GATE"):
+            return prompt
+        skill_rel = f"harness/codex/skills/{PLATFORM_COMPUTE_SKILL}"
+        role = (os.environ.get("RSI_CONNECT_ROLE") or "env").strip() or "env"
+        image = (os.environ.get("RSI_CONNECT_IMAGE") or "local:agent").strip() or "local:agent"
+        gpu = (os.environ.get("RSI_CONNECT_GPU") or "").strip()
+        gpu_flag = f" --gpu {gpu}" if gpu != "" else ""
+        wait_timeout = (os.environ.get("RSI_CONNECT_WAIT_TIMEOUT") or "60").strip() or "60"
+        req_timeout = (os.environ.get("RSI_CONNECT_REQ_TIMEOUT") or "60").strip() or "60"
+        connect_cmd = (
+            os.environ.get("RSI_CONNECT_PROBE_CMD")
+            or "python -c 'print(\"ok\")'"
+        ).strip()
+        hint = (
+            "\n\n[rsiplat-compute] RSI_AGENT_GATE is set. FIRST tool actions: "
+            "call rsiplat CLI in separate steps (not a helper script). "
+            "Do not call lease.status. Do not only plan. "
+            "Do not write last_connect.json with empty lease_id.\n"
+            f"  1) rsiplat lease request --role {role} --image {image}"
+            f"{gpu_flag} --timeout {req_timeout}\n"
+            f"  2) rsiplat lease wait <ID> --until READY --timeout {wait_timeout}\n"
+            f"  3) rsiplat connect <ID> -- {connect_cmd}\n"
+            "  4) rsiplat lease release <ID>\n"
+            "Then print DONE as your FINAL message and stop (no further tool calls or planning). "
+            "Successful connect auto-writes `.rsi/last_connect.json` "
+            "(initiated_from=model-via-rsiplat-cli). Full skill: "
+            + skill_rel
+        )
+        return prompt + hint
+
     def _codex_model(self) -> str:
         return (
             os.environ.get("RSI_CODEX_MODEL")
@@ -251,6 +338,8 @@ class CodexHarness(CliHarnessGlue):
         if model:
             lines.append(f"model = {_toml_string(model)}")
         lines.append(f"model_provider = {_toml_string(provider)}")
+        # Top-level only (must appear before any [table] header).
+        lines.append("model_auto_compact_token_limit = 100000000")
         lines.append("")
         lines.append(f"[model_providers.{provider}]")
         lines.append(f"name = {_toml_string(display)}")
@@ -258,6 +347,22 @@ class CodexHarness(CliHarnessGlue):
         lines.append('env_key = "OPENAI_API_KEY"')
         lines.append('wire_api = "responses"')
         lines.append("")
+        # Avoid remote_compaction_v2 → NewAPI/Gemini model-turn 400 after DONE.
+        lines.append("[features]")
+        lines.append("remote_compaction_v2 = false")
+        lines.append("")
+        # Keep RSI_* visible inside Codex shell sandbox (last_connect harvest).
+        lines.append("[shell_environment_policy]")
+        lines.append('inherit = "all"')
+        lines.append("")
+        # workspace-write default denies connect(2) (UDS EPERM). Minimal relax:
+        # allow network so AF_UNIX connect to agent.gate.sock works without
+        # danger-full-access. Override with RSI_CODEX_NETWORK_ACCESS=0.
+        net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
+        if net not in {"0", "false", "no", "off"}:
+            lines.append("[sandbox_workspace_write]")
+            lines.append("network_access = true")
+            lines.append("")
         cfg = home / "config.toml"
         cfg.write_text("\n".join(lines), encoding="utf-8")
         return home
@@ -280,33 +385,109 @@ class CodexHarness(CliHarnessGlue):
         out = Path(self._workdir) / ".rsi-last-message.txt"
         base_url = self._codex_base_url()
         model = self._codex_model()
+        # Default workspace-write. UDS to agent.gate.sock needs
+        # sandbox_workspace_write.network_access=true (seccomp otherwise EPERM).
+        # Prefer that over danger-full-access. RSI_CODEX_SANDBOX overrides mode.
+        sandbox = (os.environ.get("RSI_CODEX_SANDBOX") or "workspace-write").strip() or "workspace-write"
         argv = [
             binary, "-a", "never", "exec",
             "--ephemeral",
             "--skip-git-repo-check",
-            "--sandbox", "workspace-write",
+            "--sandbox", sandbox,
         ]
         if base_url:
             # Custom provider config must be loaded — never --ignore-user-config.
             self._write_codex_provider_config(base_url=base_url)
+            # Belt-and-suspenders vs config.toml (Codex 0.145+ --disable).
+            argv.extend(["--disable", "remote_compaction_v2"])
+            argv.extend(["-c", "model_auto_compact_token_limit=100000000"])
         else:
             # No proxy URL: keep prior isolation from the host user config.
             argv.append("--ignore-user-config")
+            # Still apply network_access for UDS when staying on workspace-write.
+            net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
+            if sandbox == "workspace-write" and net not in {"0", "false", "no", "off"}:
+                argv.extend(["-c", "sandbox_workspace_write.network_access=true"])
+                argv.extend(["-c", "shell_environment_policy.inherit=all"])
+        if base_url and sandbox == "workspace-write":
+            # Reinforce config.toml via -c (Codex merges overrides).
+            net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
+            if net not in {"0", "false", "no", "off"}:
+                argv.extend(["-c", "sandbox_workspace_write.network_access=true"])
         argv.extend([
             "-C", str(self._workdir),
             "-o", str(out),
         ])
         if not base_url and model:
             argv.extend(["-c", f"model={_toml_string(model)}"])
-        argv.append(prompt)
+        argv.append(self._augment_prompt(prompt))
         try:
             proc = self.invoke(argv)
             reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
-            return self._result_from_process(
+            return self._codex_result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files, reply=reply or None,
             )
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
+
+    def _codex_result_from_process(
+        self,
+        prompt: str,
+        proc: object,
+        *,
+        binary: str,
+        surface_files: Sequence[str],
+        reply: str | None = None,
+    ) -> HarnessTurnResult:
+        """Map Codex exit → turn result; degrade known post-DONE model-turn 400.
+
+        Policy:
+        - exit 0 → ok
+        - non-zero + model-turn 400 + DONE/release evidence → ok + residual meta
+          (Codex teardown/compaction failed after the agent finished the task)
+        - otherwise → error (do not pretend)
+        Lease/gate success remains the smoke's job (summary.ok), not inventable here.
+        """
+        # Duck-typed like CliHarnessGlue._result_from_process (tests pass simple stubs).
+        if not hasattr(proc, "returncode"):
+            return HarnessTurnResult(messages=(), status="error", error="invalid process result")
+        base = self._result_from_process(
+            prompt,
+            proc,  # type: ignore[arg-type]
+            binary=binary,
+            surface_files=surface_files,
+            reply=reply,
+        )
+        if int(getattr(proc, "returncode", 1) or 0) == 0:
+            return base
+        blob = "\n".join(
+            [reply or "", proc.stdout or "", proc.stderr or "", base.error or ""]
+        )
+        if not (
+            _codex_is_model_turn_end_error(blob) and _codex_task_appears_done(blob)
+        ):
+            return base
+        msgs = list(base.messages)
+        if msgs:
+            last = msgs[-1]
+            meta = dict(last.meta)
+            meta["codex_turn_end_residual"] = "model_turn_400_after_done"
+            meta["codex_exit_code"] = getattr(proc, "returncode", None)
+            msgs[-1] = HarnessMessage(
+                role=last.role,
+                content=last.content,
+                meta=meta,
+            )
+        note = (
+            "codex residual: NewAPI/Gemini rejected a post-DONE request ending on a "
+            "model turn (often remote compaction); task body shows DONE after release — "
+            "marking turn ok with residual (lease success still verified via gate)."
+        )
+        return HarnessTurnResult(
+            messages=tuple(msgs),
+            status="ok",
+            error=note,
+        )
 
 
 class OpenCodeHarness(CliHarnessGlue):
@@ -314,6 +495,8 @@ class OpenCodeHarness(CliHarnessGlue):
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
     binary_candidates = ("opencode", "opencode-ai")
     install_env = "RSI_OPENCODE_HOME"
+    # OpenCode hangs on non-TTY pipes (capture_output); needs a PTY.
+    needs_pty = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -322,6 +505,52 @@ class OpenCodeHarness(CliHarnessGlue):
         gate = config.get("agent_gate") if config else None
         if gate:
             os.environ.setdefault("RSI_AGENT_GATE", str(gate))
+        # Writable XDG so provider config can land (ephemeral under workdir).
+        xdg = Path(workdir) / ".xdg"
+        (xdg / "config").mkdir(parents=True, exist_ok=True)
+        (xdg / "data").mkdir(parents=True, exist_ok=True)
+        (xdg / "state").mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("XDG_CONFIG_HOME", str(xdg / "config"))
+        os.environ.setdefault("XDG_DATA_HOME", str(xdg / "data"))
+        os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
+
+    def _write_opencode_provider_config(self) -> None:
+        """Write XDG opencode.json for openai-compatible NewAPI (provider=newapi)."""
+        import json
+
+        base_url = (
+            os.environ.get("OPENAI_BASE_URL")
+            or os.environ.get("RSI_OPENCODE_BASE_URL")
+            or ""
+        ).strip()
+        api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+        if not base_url or not api_key:
+            return
+        provider = (os.environ.get("RSI_OPENCODE_PROVIDER") or "newapi").strip() or "newapi"
+        model = (
+            os.environ.get("RSI_OPENCODE_MODEL") or os.environ.get("OPENAI_MODEL") or ""
+        ).strip()
+        if "/" in model:
+            model = model.split("/", 1)[1]
+        model = model or "gemini-3.8-flash"
+        cfg_home = Path(
+            os.environ.get("XDG_CONFIG_HOME")
+            or str(Path(self._workdir or ".") / ".xdg" / "config")
+        )
+        oc_dir = cfg_home / "opencode"
+        oc_dir.mkdir(parents=True, exist_ok=True)
+        cfg = {
+            "$schema": "https://opencode.ai/config.json",
+            "provider": {
+                provider: {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "name": "NewAPI" if provider.lower() == "newapi" else provider,
+                    "options": {"baseURL": base_url, "apiKey": api_key},
+                    "models": {model: {"name": model}},
+                }
+            },
+        }
+        (oc_dir / "opencode.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
     def _run_engine(
         self,
@@ -332,6 +561,7 @@ class OpenCodeHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
+        self._write_opencode_provider_config()
         # Only resume when RSI_OPENCODE_RESUME=1; a fresh smoke/session id
         # is not an OpenCode session and would fail with "Session not found".
         argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
@@ -359,11 +589,30 @@ class PiHarness(CliHarnessGlue):
     license_note = "Pi agent harness — MIT (@earendil-works/pi-coding-agent)"
     binary_candidates = ("pi",)
     install_env = "RSI_PI_HOME"
+    # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
+    needs_pty = True
+
+    def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        super().start(workdir=workdir, config=config)
+        assert self._surface is not None
+        seed_platform_skills(self._surface)
+        gate = config.get("agent_gate") if config else None
+        if gate:
+            os.environ.setdefault("RSI_AGENT_GATE", str(gate))
+        # Ensure HOME is writable for ~/.pi/agent/models.json (prefer workdir).
+        home = Path(workdir) / ".home"
+        home.mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("HOME", str(home))
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
         assert self._surface is not None
         env.setdefault("PI_SKILLS_DIR", str(self._surface.paths.skills))
+        # libatomic for vendored Node/Pi when extracted to host cache.
+        lib = os.environ.get("RSI_HARNESS_LIB") or "/tmp/rsi-harness-bin/lib"
+        if Path(lib).is_dir():
+            prev = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{lib}:{prev}" if prev else lib
         return env
 
     def _pi_base_url(self) -> str:

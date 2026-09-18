@@ -91,7 +91,8 @@ scripts, and the rsiplat wheel under `docker/agent-runner/wheels/` when needed.
    tar xzf pi-earendil-modules.tgz -C docker/agent-runner/vendor/pi/node_modules/@earendil-works
    # expect: chord, pi-agent-core, pi-ai, pi-tui (e.g. 0.85.1)
    ```
-3. **Also required for `:full`** (unchanged): `vendor/bin/{codex,opencode,node,pi}`,
+3. **Also required for `:full`** (unchanged): `vendor/bin/{codex,opencode,node,pi,bwrap}`,
+   (`bwrap` = bubblewrap; Codex `--sandbox workspace-write` needs it on PATH).
    `vendor/wheels/` (DSH SDK + deps), and `docker/agent-runner/wheels/rsiplat-*.whl`.
 4. **Dockerfile**: `COPY docker/agent-runner/vendor/pi/` → `/opt/harness/pi/`
    (includes `node_modules/...`). Build verifies the four packages exist.
@@ -185,3 +186,17 @@ See also [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md).
 默认 SDK 组合注册的是 `deepseek-official`（读 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`）。
 OpenAI-compatible NewAPI 需要 Cordis/`llm-pi-ai` 自定义 provider（`api: openai-completions` + `baseURL`），不能只靠 `DSH_PROVIDER=openai`。
 
+
+
+## Option A non-stub smoke (control-host)
+
+Prefer **codex** first (script default):
+
+```bash
+HARNESS=codex STEPS=2 bash scripts/e2e-option-a-nonstub-smoke.sh
+```
+
+`:full` must include `/opt/harness/bin/bwrap`. The smoke adds
+`--cap-add=SYS_ADMIN --security-opt seccomp=unconfined` for nested bwrap on
+control-host kernels that deny unprivileged userns. Credentials: host
+`~/newapi-harness.env` only — never commit or log keys.

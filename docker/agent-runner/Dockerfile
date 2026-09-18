@@ -62,6 +62,8 @@ COPY docker/agent-runner/vendor/bin/codex     /opt/harness/bin/codex
 COPY docker/agent-runner/vendor/bin/opencode  /opt/harness/bin/opencode
 COPY docker/agent-runner/vendor/bin/node      /opt/harness/bin/node
 COPY docker/agent-runner/vendor/bin/pi        /opt/harness/bin/pi
+# Codex sandbox (workspace-write) needs bubblewrap on PATH.
+COPY docker/agent-runner/vendor/bin/bwrap     /opt/harness/bin/bwrap
 # vendor/pi/ includes node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}
 # (gitignored; prepare via docs bake checklist / rsi-full-vendor-sync.tgz).
 COPY docker/agent-runner/vendor/pi/           /opt/harness/pi/
@@ -71,7 +73,8 @@ COPY docker/agent-runner/vendor/wheels/       /opt/wheels-dsh/
 # Place file at docker/agent-runner/vendor/lib/libatomic.so.1 before build.
 COPY docker/agent-runner/vendor/lib/ /opt/harness/lib/
 RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
-             /opt/harness/bin/node /opt/harness/bin/pi \
+             /opt/harness/bin/node /opt/harness/bin/pi /opt/harness/bin/bwrap \
+ && /opt/harness/bin/bwrap --version \
  && if [ -f /opt/harness/lib/libatomic.so.1 ]; then \
       ln -sf /opt/harness/lib/libatomic.so.1 /usr/local/lib/libatomic.so.1; \
       ldconfig || true; \

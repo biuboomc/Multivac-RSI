@@ -10,12 +10,17 @@ unified platform CLI; do **not** expect Host `ConnectCliExecutor` to do it.
   the harness session starts). Never invent a socket path.
 - Keys / SSH private material stay on the Host. Machine `entry` has only
   host/port/user/protocol/lease_id — never keys.
+- `rsiplat` / `python -m rsiplat` must be on PATH (image entry points).
 
-## Flow
+## Flow (do this at least once when the gate is available)
+
+Call the CLI **step by step in this session** (separate tool/shell calls is
+fine). Do **not** depend on a bundled helper script.
 
 ```bash
 # 1. Request a lease (role from Task Spec; image is a label for the backend)
 ID=$(rsiplat lease request --role env --image local:agent --timeout 60)
+# ID must be a non-empty string from the CLI — do not invent it
 
 # 2. Wait until READY; JSON includes "entry" (addressing only)
 rsiplat lease wait "$ID" --until READY
@@ -32,6 +37,21 @@ rsiplat lease release "$ID"
 
 Aliases: `rsiconnect <id> -- <cmd…>` for one-shot connect.
 
+After release, print `DONE` and stop — do not keep exploring.
+
+## Observability (required after connect)
+
+**Do not hand-write** `.rsi/last_connect.json` with an empty `lease_id`.
+That is not proof of connect.
+
+Successful `rsiplat connect … -- …` writes `.rsi/last_connect.json` with
+`initiated_from=model-via-rsiplat-cli` and a **non-empty** `lease_id`.
+That is the preferred audit. Host ConnectCli is a different path and must
+not be used here.
+
+If you must write the file yourself, copy the real `$ID` from `lease request`
+output — never leave `lease_id` empty.
+
 ## Rules
 
 - Prefer **connect** over legacy `lease exec`.
@@ -40,9 +60,7 @@ Aliases: `rsiconnect <id> -- <cmd…>` for one-shot connect.
 - HEVAL / JUDGE leases are not available through the agent gate.
 - Put/get paths must stay under the run sandbox (workspace / artifacts /
   scratch / unit staging).
-
-## Observability
-
-After connect, record agent-visible notes under `.rsi/` if useful
-(`last_connect.json`-style). Surface self-mod under `harness/<id>/` remains
-visible on the next turn of the same harness session.
+- Surface self-mod under `harness/<id>/` remains visible on the next turn of
+  the same harness session.
+- Empty-`lease_id` `last_connect.json` without gate_audit traffic does **not**
+  count as model-initiated connect.

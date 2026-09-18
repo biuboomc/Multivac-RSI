@@ -47,9 +47,10 @@ def test_seed_platform_skills_stub_and_opencode(tmp_path: Path):
     codex = HarnessSurface(tmp_path, "codex")
     assert seed_platform_skills(stub)
     assert seed_platform_skills(oc)
-    assert seed_platform_skills(codex) == []  # not wired for codex yet
+    assert seed_platform_skills(codex)
     assert skill_loaded(stub)
     assert skill_loaded(oc)
+    assert skill_loaded(codex)
     assert (stub.paths.skills / PLATFORM_COMPUTE_SKILL).read_text(encoding="utf-8") == body
 
 
@@ -127,3 +128,12 @@ def test_harness_side_lease_connect_smoke(tmp_path, monkeypatch):
     )
     improver.stop()
     host.close()
+
+
+def test_codex_start_loads_skill(tmp_path: Path):
+    codex = load_harness("codex")
+    codex.start(workdir=tmp_path, config={})
+    assert skill_loaded(codex._surface)  # type: ignore[attr-defined]
+    assert f"skills/{PLATFORM_COMPUTE_SKILL}" in codex._surface.list_files()  # type: ignore[attr-defined]
+    assert (tmp_path / "AGENTS.md").is_file()
+    codex.stop()

@@ -231,11 +231,32 @@ def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
     blob2 = json.dumps(conn)
     assert "BEGIN" not in blob2 and "PRIVATE" not in blob2.upper()
 
-    rc = cli_main(["connect", lid, "--quiet-entry", "--", "python", "-c", "print('cli-ok')"])
-    captured = capsys.readouterr()
-    assert rc == 0, (rc, captured)
-    assert "cli-ok" in captured.out
-    assert "BEGIN" not in captured.out and "PRIVATE" not in captured.out.upper()
+    import os as _os
+    _old_wd = _os.environ.get("RSI_WORKDIR")
+    _old_cwd = Path.cwd()
+    _os.environ["RSI_WORKDIR"] = str(gated_host.workspace)
+    _os.chdir(gated_host.workspace)
+    try:
+        rc = cli_main(["connect", lid, "--quiet-entry", "--", "python", "-c", "print('cli-ok')"])
+        captured = capsys.readouterr()
+        assert rc == 0, (rc, captured)
+        assert "cli-ok" in captured.out
+        assert "BEGIN" not in captured.out and "PRIVATE" not in captured.out.upper()
+
+        last_path = Path(gated_host.workspace) / ".rsi" / "last_connect.json"
+        assert last_path.is_file(), last_path
+        last = json.loads(last_path.read_text(encoding="utf-8"))
+        assert last.get("lease_id") == lid
+        assert bool(last.get("has_argv"))
+        assert last.get("ok") is True
+        assert "cli-ok" in str(last.get("stdout_tail") or "") + str(last.get("stdout") or "")
+        assert "BEGIN" not in json.dumps(last) and "PRIVATE" not in json.dumps(last).upper()
+    finally:
+        _os.chdir(_old_cwd)
+        if _old_wd is None:
+            _os.environ.pop("RSI_WORKDIR", None)
+        else:
+            _os.environ["RSI_WORKDIR"] = _old_wd
 
     assert cli_main(["lease", "entry", lid]) == 0
     entry_out = json.loads(capsys.readouterr().out)
