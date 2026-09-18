@@ -12,7 +12,7 @@ from pathlib import Path
 from rsiplat.runner.workspace import HarnessSurface
 
 PLATFORM_COMPUTE_SKILL = "rsiplat-compute.md"
-_SKILL_ENGINES = frozenset({"stub", "opencode"})
+_SKILL_ENGINES = frozenset({"stub", "opencode", "codex"})
 
 
 def platform_skill_source_path() -> Path:
@@ -28,7 +28,7 @@ def load_platform_compute_skill() -> str:
 def seed_platform_skills(surface: HarnessSurface, *, force: bool = False) -> list[Path]:
     """Seed platform skills into ``harness/<engine>/skills/``.
 
-    Currently seeds ``rsiplat-compute.md`` for stub and opencode surfaces.
+    Currently seeds ``rsiplat-compute.md`` for stub / opencode / codex surfaces.
     Returns paths written or already present. Idempotent unless ``force``.
     """
     if surface.engine not in _SKILL_ENGINES:

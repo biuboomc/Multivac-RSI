@@ -56,6 +56,71 @@ def _call(op: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 
     return call_gate(gate_path_from_env(), req, timeout_s=timeout_s)
 
 
+
+def _scrub_probe_text(text: str) -> str:
+    """Redact obvious key material before persisting probe stdout/stderr."""
+    out = text or ""
+    for bad in (
+        "BEGIN OPENSSH PRIVATE KEY",
+        "BEGIN RSA PRIVATE KEY",
+        "BEGIN PRIVATE KEY",
+        "BEGIN EC PRIVATE KEY",
+    ):
+        if bad in out:
+            out = out.replace(bad, "[REDACTED-KEY-HEADER]")
+    return out
+
+
+def _record_last_connect(
+    lease_id: str,
+    *,
+    op: str = "lease.connect",
+    ok: bool = True,
+    extra: Mapping[str, Any] | None = None,
+) -> Path | None:
+    """Best-effort agent-visible audit under ``.rsi/last_connect.json``.
+
+    Marks ``initiated_from=model-via-rsiplat-cli`` so Host can distinguish
+    CLI-driven (model-initiated) connects from Host ConnectCli.
+    Never writes secrets. Persist connect probe ``stdout_tail`` so Host harvest
+    can verify real-worker fingerprints (HOSTNAME= / NO_GPFS=).
+    """
+    import os
+    from datetime import datetime, timezone
+
+    workdir = Path(os.environ.get("RSI_WORKDIR") or os.getcwd())
+    cwd = Path(os.getcwd())
+    roots = [workdir]
+    if cwd.resolve() != workdir.resolve():
+        roots.append(cwd)
+    payload: dict[str, Any] = {
+        "execute_mode": "harness",
+        "initiated_from": "model-via-rsiplat-cli",
+        "op": op,
+        "lease_id": lease_id,
+        "ok": ok,
+        "heval_requested": False,
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "rsi_workdir": str(workdir),
+        "cwd": str(cwd),
+    }
+    if extra:
+        payload.update(dict(extra))
+    body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    primary: Path | None = None
+    for root in roots:
+        rsi = root / ".rsi"
+        try:
+            rsi.mkdir(parents=True, exist_ok=True)
+            dest = rsi / "last_connect.json"
+            dest.write_text(body, encoding="utf-8")
+            if primary is None:
+                primary = dest
+        except OSError:
+            continue
+    return primary
+
+
 def cmd_describe(_args: argparse.Namespace) -> int:
     return _emit_response(_call("describe"))
 
@@ -196,9 +261,35 @@ def cmd_connect(args: argparse.Namespace) -> int:
             sys.stdout.write(result.get("stdout") or "")
             if result.get("stderr"):
                 sys.stderr.write(result.get("stderr") or "")
+        stdout = _scrub_probe_text(str(result.get("stdout") or ""))
+        stderr = _scrub_probe_text(str(result.get("stderr") or ""))
+        # Cap tails: enough for hostname/NO_GPFS/PWD probes; avoid dumping huge logs.
+        stdout_tail = stdout[-2000:]
+        stderr_tail = stderr[-500:] if stderr else ""
         if result.get("timed_out"):
+            _record_last_connect(
+                args.id,
+                ok=False,
+                extra={
+                    "timed_out": True,
+                    "has_argv": True,
+                    "stdout_tail": stdout_tail,
+                    "stderr_tail": stderr_tail,
+                },
+            )
             return EXIT_ERROR
         code = int(result.get("exit_code", 1))
+        _record_last_connect(
+            args.id,
+            ok=(code == 0),
+            extra={
+                "exit_code": code,
+                "has_argv": True,
+                "stdout_tail": stdout_tail,
+                "stderr_tail": stderr_tail,
+                "stdout": stdout_tail,
+            },
+        )
         return code if code != 0 else EXIT_OK
     return _connect_interactive(
         args.id, raw=args.raw, timeout_s=int(getattr(args, "timeout", 3600) or 3600)

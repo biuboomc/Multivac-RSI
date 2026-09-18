@@ -58,3 +58,7 @@ Pi model/API env: `OPENAI_API_KEY` / `RSI_PI_*` (below). After vendor is complet
 | `OPENAI_API_KEY` | referenced as `$OPENAI_API_KEY` in models.json |
 
 Vendor: mount or bake `node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}` and `libatomic` (`LD_LIBRARY_PATH`).
+
+## Codex turn-end residual
+
+See [CODEX_TURN_END.md](CODEX_TURN_END.md): disable `remote_compaction_v2` for NewAPI/Gemini; honest degrade only when DONE+release evidenced.

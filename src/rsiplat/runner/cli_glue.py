@@ -7,8 +7,12 @@ this module (unless a future overlay explicitly allows it).
 from __future__ import annotations
 
 import os
+import pty
+import re
+import select
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -21,6 +25,9 @@ from rsiplat.runner.harness import (
 from rsiplat.runner.workspace import HarnessSurface
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
+
+
 class CliHarnessGlue:
     """Base adapter that binds an engine id to a command and a surface tree."""
 
@@ -31,6 +38,8 @@ class CliHarnessGlue:
     binary_candidates: tuple[str, ...] = ()
     # Optional env pointing at install root, e.g. /opt/harness/codex
     install_env: str = ""
+    # Some CLIs (OpenCode, Pi) hang on non-TTY pipes; allocate a PTY when True.
+    needs_pty: bool = False
 
     def __init__(self) -> None:
         self._workdir: Path | None = None
@@ -53,10 +62,17 @@ class CliHarnessGlue:
         )
 
     def resolve_binary(self) -> str | None:
+        # Surface-iteration smoke / CI: skip live CLI (avoids PTY hangs / API).
+        if (os.environ.get("RSI_HARNESS_SURFACE_ONLY") or "").strip().lower() in {
+            "1", "true", "yes",
+        }:
+            return None
         prefixes: list[Path] = []
         if self.install_env and os.environ.get(self.install_env):
             prefixes.append(Path(os.environ[self.install_env]))
         prefixes.append(Path(f"/opt/harness/{self.engine_id}"))
+        # :full / host extract cache: /opt/harness/bin/<engine>
+        prefixes.append(Path("/opt/harness"))
         for cand in self.binary_candidates:
             p = Path(cand)
             if p.is_file() and os.access(p, os.X_OK):
@@ -116,8 +132,20 @@ class CliHarnessGlue:
         except ValueError:
             return 600
 
-    def invoke(self, argv: Sequence[str], *, timeout_s: int | None = None) -> subprocess.CompletedProcess[str]:
+    def invoke(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_s: int | None = None,
+        use_pty: bool | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         assert self._workdir is not None
+        want_pty = self.needs_pty if use_pty is None else use_pty
+        # RSI_HARNESS_PTY=0 forces pipes even when needs_pty (debug / CI).
+        if os.environ.get("RSI_HARNESS_PTY", "1").strip().lower() in {"0", "false", "no", "off"}:
+            want_pty = False
+        if want_pty:
+            return self._invoke_pty(argv, timeout_s=timeout_s)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
         return subprocess.run(
             list(argv),
@@ -128,6 +156,75 @@ class CliHarnessGlue:
             cwd=str(self._workdir),
             env=self._engine_env(),
         )
+
+    def _invoke_pty(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_s: int | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run argv under a PTY so CLIs that require a TTY do not hang on pipes."""
+        assert self._workdir is not None
+        limit = self.turn_timeout_s() if timeout_s is None else timeout_s
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                list(argv),
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=str(self._workdir),
+                env=self._engine_env(),
+                close_fds=True,
+            )
+        finally:
+            os.close(slave)
+
+        chunks: list[bytes] = []
+        deadline = time.monotonic() + max(1, int(limit))
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    raise subprocess.TimeoutExpired(list(argv), limit)
+                ready, _, _ = select.select([master], [], [], min(1.0, remaining))
+                if ready:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                if proc.poll() is not None:
+                    # Drain remaining output briefly after exit.
+                    while True:
+                        ready, _, _ = select.select([master], [], [], 0.05)
+                        if not ready:
+                            break
+                        try:
+                            data = os.read(master, 65536)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        chunks.append(data)
+                    break
+            rc = proc.wait(timeout=5)
+        finally:
+            try:
+                os.close(master)
+            except OSError:
+                pass
+
+        raw = b"".join(chunks).decode("utf-8", errors="replace")
+        text = _ANSI_RE.sub("", raw)
+        return subprocess.CompletedProcess(list(argv), rc, text, "")
 
     def _result_from_process(
         self,
@@ -194,6 +291,9 @@ class CliHarnessGlue:
         gate = os.environ.get("RSI_AGENT_GATE")
         if gate:
             env["RSI_AGENT_GATE"] = gate
+        # So rsiplat connect writes .rsi/last_connect.json under the agent workspace
+        # (Codex sandbox may reset cwd; prefer RSI_WORKDIR over getcwd()).
+        env["RSI_WORKDIR"] = str(self._workdir)
         return env
 
 
