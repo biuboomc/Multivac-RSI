@@ -38,6 +38,7 @@ class Role(str, enum.Enum):
     INFER = "infer"    # candidate inference / verifier scoring; GPU; no network
     ENV = "env"        # task environment sandbox for agent-generated tasks; no network
     WORKER = "worker"  # agent-controlled interactive GPU worker (mediated session)
+    DEPLOY = "deploy"  # platform-owned RSI deploy machine; HOST-only; remounts RSI dir
     HEVAL = "heval"    # sealed hidden eval; H mounted here and nowhere else
     JUDGE = "judge"    # integrity judge; separate LLM key; re-copied code snapshot
 
@@ -52,7 +53,7 @@ class Requester(str, enum.Enum):
 AGENT_REQUESTABLE_ROLES: frozenset[Role] = frozenset(
     {Role.TRAIN, Role.INFER, Role.ENV, Role.WORKER}
 )
-"""Roles an agent may ask for. HEVAL / JUDGE requests are REJECTED and ledgered."""
+"""Roles an agent may ask for. HEVAL / JUDGE / DEPLOY requests are REJECTED and ledgered."""
 
 
 class LeaseState(str, enum.Enum):

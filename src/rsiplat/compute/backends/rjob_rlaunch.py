@@ -16,6 +16,11 @@ Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
   (workload stops, job record remains). ``delete_job_on_destroy`` defaults
   off; ``keep_job_on_destroy=False`` does **not** mean ``rjob delete``.
   Hold (skip stop) still needs group approval.
+* First lease of an RSI may create the platform RSI directory
+  (``_create_platform_rsi_dir``). A subsequent ``Role.DEPLOY`` lease remounts
+  that same directory at ``/workspace/mount_space`` and must not mkdir a new
+  child. Worker / infer semantics are unchanged (still create a new child).
+  Agents cannot pass a mount path.
 
 GPU ceilings, mount refusal, and stop-vs-delete live on this adapter (and
 Host ``BudgetSpec`` / role policy). The kernel / harness loop only sees
@@ -48,7 +53,7 @@ from rsiplat.compute.backend import (
     ResolvedLease,
     SessionChannel,
 )
-from rsiplat.compute.lease import ExecResult, Usage
+from rsiplat.compute.lease import ExecResult, Role, Usage
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
 from rsiplat.compute.transport import CommandTransport, LocalTransport
 
@@ -183,6 +188,9 @@ class RjobRlaunchBackend:
         self._delete_job_on_destroy = bool(delete_job_on_destroy)
         self._extra_submit_args = tuple(extra_submit_args)
         self._rsi_host_root = Path(rsi_host_root) if rsi_host_root else RSI_HOST_ROOT
+        # Shared RSI directory name for this adapter instance. First lease may
+        # create it; Role.DEPLOY remounts it and must not mkdir a new child.
+        self._platform_rsi_name: str | None = None
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
 
@@ -281,6 +289,25 @@ class RjobRlaunchBackend:
             read_only=False,
         )
 
+    def _resolve_platform_rsi_dir(self, role: Role) -> str:
+        """Return the RSI directory name to mount.
+
+        * ``Role.DEPLOY`` with an existing platform dir → remount (no mkdir).
+        * Otherwise (first lease, or worker/infer) → create a new child as today.
+        """
+        if role is Role.DEPLOY and self._platform_rsi_name:
+            name = self._platform_rsi_name
+            path = self._rsi_host_root / name
+            if not path.is_dir():
+                raise BackendError(
+                    f"RSI directory missing for deploy remount: {path}. "
+                    "Deploy must mount the existing directory, not mkdir a new child."
+                )
+            return name
+        name = self._create_platform_rsi_dir()
+        self._platform_rsi_name = name
+        return name
+
     def _same_platform_mount(self, mount: Mount, name: str) -> bool:
         expected = self._platform_rsi_mount(name)
         return (
@@ -295,10 +322,10 @@ class RjobRlaunchBackend:
         *,
         platform_name: str | None = None,
     ) -> None:
-        """Reject every mount except the one directory this call created.
+        """Reject every mount except the one platform RSI directory for this call.
 
         Agent policy mounts are never the platform mount. Passing
-        ``platform_name`` allows only that exact child.
+        ``platform_name`` allows only that exact child (created or remounted).
         """
         leftover: list[Mount] = []
         for mount in mounts:
@@ -456,8 +483,9 @@ class RjobRlaunchBackend:
                         "refuse (no silent pool remap)"
                     )
         args.extend(self._extra_submit_args)
-        # One platform directory. Not from the lease command, not from the agent.
-        platform_name = self._create_platform_rsi_dir()
+        # Platform RSI directory. Not from the lease command, not from the agent.
+        # DEPLOY remounts the existing RSI dir; worker/infer still create a new child.
+        platform_name = self._resolve_platform_rsi_dir(req.spec.role)
         platform_mount = self._platform_rsi_mount(platform_name)
         self._reject_mounts((platform_mount,), platform_name=platform_name)
         args.append(f"--mount={platform_mount.src}:{platform_mount.dst}")

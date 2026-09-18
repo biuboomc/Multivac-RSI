@@ -41,7 +41,10 @@ class StubHarness:
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         require_open_source(self.capabilities())
         self._workdir = Path(workdir)
-        self._surface = HarnessSurface(self._workdir, "stub")
+        # mount_root injectable; omit/None → workdir/harness (unit-test safe).
+        # Production passes PLATFORM_MOUNT_ROOT (/workspace/mount_space).
+        mr = config.get("mount_root") if config else None
+        self._surface = HarnessSurface(self._workdir, "stub", mount_root=mr)  # type: ignore[arg-type]
         self._surface.ensure()
         seed_platform_skills(self._surface)
         gate = config.get("agent_gate") if config else None

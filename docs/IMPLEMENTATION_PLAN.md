@@ -350,7 +350,8 @@ agent 能完成初始化
 
 - ``BudgetSpec.max_gpu_per_lease`` default **1**; ``max_concurrent_gpus`` default **1**
 - PolicyGateway hard-rejects (`resource_limit`); no silent clamp
-- Tests: `tests/test_resource_limits.py`
+- Same-RSI deploy handover overlap may hold 2 GPUs; after previous stopped, ceiling returns to 1
+- Tests: `tests/test_resource_limits.py`, `tests/test_deploy_handover.py`
 - Real rjob Harness smoke may use gpu=0 or gpu=1 under 1/1 ceilings (2026-09-18)
 
 ## Real rjob via AgentGate (authorized 2026-09-17)

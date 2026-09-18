@@ -89,7 +89,8 @@ class CliHarnessGlue:
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         require_open_source(self.capabilities())
         self._workdir = Path(workdir)
-        self._surface = HarnessSurface(self._workdir, self.engine_id)
+        mr = config.get("mount_root") if config else None
+        self._surface = HarnessSurface(self._workdir, self.engine_id, mount_root=mr)  # type: ignore[arg-type]
         self._surface.ensure()
         self._binary = self.resolve_binary()
         self._started = True

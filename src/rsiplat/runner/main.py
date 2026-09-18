@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from rsiplat.generation import PLATFORM_MOUNT_ROOT
 from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
 from rsiplat.runner.engines import KNOWN_ENGINES
 
@@ -60,7 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     gate = os.environ.get("RSI_AGENT_GATE")
-    start_cfg: dict = {"harness": args.harness}
+    # Production default mount root. If absent, HarnessSurface falls back to workdir/harness.
+    # Unit tests omit mount_root so they never accidentally follow a host /workspace/mount_space.
+    start_cfg: dict = {"harness": args.harness, "mount_root": str(PLATFORM_MOUNT_ROOT)}
     if gate:
         start_cfg["agent_gate"] = gate
     harness.start(workdir=workdir, config=start_cfg)

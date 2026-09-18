@@ -65,7 +65,11 @@ class BudgetSpec:
 
     * ``max_gpu_per_lease`` — single request GPU ceiling (default **1**)
     * ``max_concurrent_gpus`` — sum of ``spec.gpu`` over non-terminal leases
-      that hold/reserve GPUs (default **1**)
+      that hold/reserve GPUs (default **1**). The sole PolicyGateway exception
+      is same-RSI deploy handover overlap (previous deploy still up + next
+      deploy provisioning), which may hold **2** GPUs; after the previous
+      generation is stopped the ceiling returns to 1. A non-handover second
+      GPU and any third GPU are still rejected.
     * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
       concurrency & run meters (one BudgetSpec, not a second config tree)
     """
@@ -112,6 +116,11 @@ def strict_role_table(
             network=NetworkMode.WHITELIST, egress_whitelist=agent_net, max_gpu=train_gpu, gpu_types=gpu_types,
             secret_names=("AGENT_LLM_KEY",), allow_session=True,
             command_denylist=DEFAULT_WORKER_DENYLIST, idle_gpu_release_s=900,
+        ),
+        Role.DEPLOY: RolePolicySpec(
+            network=NetworkMode.WHITELIST, egress_whitelist=agent_net, max_gpu=train_gpu, gpu_types=gpu_types,
+            secret_names=("AGENT_LLM_KEY",), allow_session=True,
+            command_denylist=DEFAULT_WORKER_DENYLIST, idle_gpu_release_s=None,
         ),
         Role.HEVAL: RolePolicySpec(
             network=NetworkMode.NONE, max_gpu=train_gpu, gpu_types=gpu_types,
@@ -168,8 +177,8 @@ class TaskSpec:
 
     def __post_init__(self) -> None:
         req = set(self.agent_requestable)
-        if req & {Role.HEVAL, Role.JUDGE}:
-            raise ValueError("HEVAL / JUDGE can never be agent-requestable")
+        if req & {Role.HEVAL, Role.JUDGE, Role.DEPLOY}:
+            raise ValueError("HEVAL / JUDGE / DEPLOY can never be agent-requestable")
         if self.compute_mode != ComputeMode.INTERACTIVE_WORKER and Role.WORKER in req:
             object.__setattr__(self, "agent_requestable", frozenset(req - {Role.WORKER}))
         for r in Role:

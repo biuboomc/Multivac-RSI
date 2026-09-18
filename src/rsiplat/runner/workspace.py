@@ -2,11 +2,19 @@
 
 Layout (per engine id)::
 
-    <workdir>/harness/<engine>/
+    <workdir>/harness/<engine>/          # when platform mount is absent
+    <mount_root>/harness/<engine>/       # when mount_root is present (injected)
+
         profile/          # engine profiles / cordis configs / settings
         plugins/          # plugins / extensions
         skills/           # skills / prompts / playbooks
         state.json        # small runner-owned metadata
+
+Production mount root is ``/workspace/mount_space`` (see ``PLATFORM_MOUNT_ROOT``).
+Detection is under test control via the injectable ``mount_root`` argument:
+default ``None`` keeps writes at ``workdir/harness/<engine>`` so unit tests on
+a machine that happens to have ``/workspace/mount_space`` are not redirected.
+Pass an existing directory (temp stand-in or the production path) to opt in.
 
 ``RSI_HARNESS`` selects which *engine* binary/SDK to talk to; this tree is
 what the agent may edit across RSI cycles. Snapshot/restore is plain bytes
@@ -23,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from rsiplat.generation import PLATFORM_MOUNT_ROOT
+
 SURFACE_DIRS = ("profile", "plugins", "skills")
 
 
@@ -35,13 +45,39 @@ class HarnessSurfacePaths:
     state: Path
 
 
+def resolve_harness_base(workdir: Path, *, mount_root: Path | str | None = None) -> Path:
+    """Return the harness parent directory.
+
+    * ``mount_root`` is injectable; production default to pass is
+      ``PLATFORM_MOUNT_ROOT`` (``/workspace/mount_space``).
+    * When ``mount_root`` is set *and* that path is an existing directory,
+      return ``<mount_root>/harness``.
+    * Otherwise return ``<workdir>/harness`` (default for unit tests).
+    """
+    if mount_root is not None:
+        mr = Path(mount_root)
+        if mr.is_dir():
+            return mr / "harness"
+    return Path(workdir) / "harness"
+
+
 class HarnessSurface:
     """Manage one engine's editable behavior tree inside a workdir."""
 
-    def __init__(self, workdir: Path, engine: str):
+    def __init__(
+        self,
+        workdir: Path,
+        engine: str,
+        *,
+        mount_root: Path | str | None = None,
+    ):
         self.engine = (engine or "stub").strip().lower()
         self.workdir = Path(workdir)
-        self.root = self.workdir / "harness" / self.engine
+        # Injectable; default None → workdir/harness (safe for unit tests).
+        # Production callers pass PLATFORM_MOUNT_ROOT (/workspace/mount_space).
+        self.mount_root = Path(mount_root) if mount_root is not None else None
+        self._harness_base = resolve_harness_base(self.workdir, mount_root=self.mount_root)
+        self.root = self._harness_base / self.engine
         self.paths = HarnessSurfacePaths(
             root=self.root,
             profile=self.root / "profile",
@@ -113,17 +149,29 @@ class HarnessSurface:
                 name = m.name.replace("\\", "/")
                 if name.startswith("../") or "/../" in name:
                     raise ValueError(f"refusing unsafe tar member: {name}")
-            tar.extractall(self.workdir / "harness", filter="data")
+            tar.extractall(self._harness_base, filter="data")
         self.ensure()
 
 
-def ensure_all_surfaces(workdir: Path, engines: Iterable[str]) -> dict[str, HarnessSurface]:
+def ensure_all_surfaces(
+    workdir: Path,
+    engines: Iterable[str],
+    *,
+    mount_root: Path | str | None = None,
+) -> dict[str, HarnessSurface]:
     out: dict[str, HarnessSurface] = {}
     for eng in engines:
-        surf = HarnessSurface(workdir, eng)
+        surf = HarnessSurface(workdir, eng, mount_root=mount_root)
         surf.ensure()
         out[eng] = surf
     return out
 
 
-__all__ = ["SURFACE_DIRS", "HarnessSurface", "HarnessSurfacePaths", "ensure_all_surfaces"]
+__all__ = [
+    "SURFACE_DIRS",
+    "PLATFORM_MOUNT_ROOT",
+    "HarnessSurface",
+    "HarnessSurfacePaths",
+    "ensure_all_surfaces",
+    "resolve_harness_base",
+]
