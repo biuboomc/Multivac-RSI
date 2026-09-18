@@ -648,10 +648,10 @@ class ConnectCliExecutor:
         return ["python", "-c", code]
 
     def run_turn(self, ctx: AgentContext, prompt: str) -> HarnessTurnResult:
-        from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate, gate_path_from_env
+        from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate, gate_endpoint_from_env
 
         try:
-            sock = gate_path_from_env()
+            sock = gate_endpoint_from_env()
         except Exception as e:
             return HarnessTurnResult(
                 messages=(),
