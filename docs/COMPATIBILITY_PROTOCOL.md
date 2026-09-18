@@ -51,6 +51,12 @@ process, container, node, API or human-approval boundary.  Cross-medium data is
 passed through adapter-defined artifacts or messages; the core does not impose
 what the agent must store.
 
+
+Scheduler verbs such as `rjob stop` versus `rjob delete`, GPU ceilings, and
+mount policy are adapter (or Host budget / role-policy) settings. Replacing
+a backend replaces that configuration. It does not change the kernel cycle:
+the subject still only sees a work container and lease/release.
+
 ### Plan compilation (Iteration 8)
 
 `rsiplat.plan_compile.compile_cycle_plan` turns a `LogicalCycleIntent` plus the

@@ -109,7 +109,7 @@ def main() -> int:
         default=None,
         help="short absolute run dir (AF_UNIX + Codex CODEX_HOME); default ~/rsi-rh-<pid>",
     )
-    ap.add_argument("--keep", action="store_true", help="do NOT destroy (needs group approval)")
+    ap.add_argument("--keep", action="store_true", help="hold: do not rjob stop (needs group approval)")
     ap.add_argument("--ready-timeout", type=float, default=480.0)
     ap.add_argument("--steps", type=int, default=1)
     ap.add_argument(

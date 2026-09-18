@@ -20,7 +20,8 @@ PJLab Adapter
 ```
 
 适配器应运行在能访问对应控制面的 Linux 控制机上。rjob 适配器通常运行在
-`control-host`，通过 `rjob submit/get/logs/events/exec/delete` 操作 H 集群；不应让
+`control-host` / `control-host`，通过 `rjob submit/get/logs/events/exec/stop` 操作 H 集群
+（`rjob delete` 不是默认 release）；不应让
 Windows agent 进程直接拼接 rjob 命令。多行远程脚本使用 base64 或文件上传，
 避免 PowerShell、CRLF 和嵌套 shell 引号问题。
 
@@ -65,7 +66,7 @@ supports_pools       = true（gpu pool 能映射到 cluster/quotatype 时）
 | `copy_out` | 从租约 `/job` 导出到隔离回收区，再交给 host artifact store | 导出前做路径和 hash 校验；找不到源路径抛 `FileNotFoundError`；基础设施错误才抛 `BackendError` |
 | `logs` | `rjob logs <name> --tail/--since` 或日志文件流 | 作业启动初期日志为空是正常情况；先查状态再决定是否失败 |
 | `usage` | pod metrics API；GPU 空闲可用 nvidia-smi/DCGM 采样 | 没有可靠测量时返回 `None`，不要把未知写成 0 |
-| `destroy` | `rjob delete <name>`，读取最终状态和 usage | 正常 release 与 supervisor kill 要区分；保留账本所需的最终 receipt |
+| `destroy` | 默认 `rjob stop <name>`（停负载、**留作业记录**）；仅当适配器 `delete_job_on_destroy=True`（默认关）才 `rjob delete <name>`；`keep_job_on_destroy=True` 则不调用 rjob | RSI 主题只看到 `lease`/`release`。换后端只换适配器配置，循环语义不变。`keep_job_on_destroy=False` **不再**表示 delete。GPU 限额与零挂载是兼容层（ResourceLimits / Capabilities / role policy）上的设置，不进 Kernel |
 | `open_channel` | `--enable-sshd` 后使用 direct-pod SSH，密钥只留在适配器 | `Session` 层继续执行命令黑名单、逐命令账本和空闲 GPU 回收；裸 SSH key 不得返回 agent |
 
 ### 生命周期和错误分类
@@ -242,7 +243,8 @@ stubs 中的 `RjobRlaunchBackend` / `HarborSandboxBackend` 仍保持
 - rjob 命令在 `control-host` 执行；不要把 P 集群 Slurm 假设混入 H-cluster 适配器。
 - 适配器保存 job/sandbox ID，但不把 SSH key、SAT、registry password 暴露给 agent。
 - 创建请求返回未知时先 reconcile 唯一名称，再决定是否重试。
-- 正常停止使用 stop/delete 的正确语义；永久删除只在明确授权后执行。
+- 正常 release 对 rjob 使用 `rjob stop`（记录保留）。永久 `rjob delete` 只在适配器显式打开 `delete_job_on_destroy` 后执行，默认关。2026-09-18 只在 control-host 核对了 `rjob stop -h` / `rjob delete -h`，**没有**为验证新开 job，也没有对存活作业执行 stop。
+- 换后端只换适配器配置（含 stop/delete、GPU 限额、挂载策略）；Kernel / RecursiveSubject / HarnessExecutor 的循环语义不变。
 - 训练数据写新路径并验证 hash/count/sample，避免覆盖正在读取的 jsonl/gzip。
 - 所有能力声明必须诚实；不能提供的 network、mount、session、exclusive 或
   usage 能力直接拒绝租约。
