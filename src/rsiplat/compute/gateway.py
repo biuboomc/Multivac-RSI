@@ -48,6 +48,7 @@ from rsiplat.compute.lease import (
     new_lease_id,
 )
 from rsiplat.compute.session import CommandDenied, Session
+from rsiplat.generation import GenerationRegistry
 from rsiplat.spec import RolePolicySpec, TaskSpec
 
 
@@ -88,12 +89,14 @@ class PolicyGateway:
         secrets: SecretStore | None = None,
         scratch_dir: str | Path | None = None,
         path_sandbox_roots: list[str | Path] | None = None,
+        generations: GenerationRegistry | None = None,
     ):
         self.task = task
         self.backend = backend
         self.budget = budget
         self.artifacts = artifacts
         self.secrets = secrets or SecretStore()
+        self.generations = generations or GenerationRegistry()
         self._caps = backend.capabilities()
         self._live: dict[LeaseId, _Live] = {}
         self._lock = threading.RLock()
@@ -165,8 +168,42 @@ class PolicyGateway:
                 total += max(0, int(live.rec.spec.gpu))
         return total
 
+    def _is_deploy_handover_overlap(self, spec: LeaseSpec) -> bool:
+        """True when asking for one more deploy GPU during same-RSI handover.
+
+        Allows concurrent GPUs = 2 only while a previous DEPLOY still occupies
+        one GPU and the next-generation DEPLOY is requesting one GPU. Any
+        non-deploy occupant, a third GPU, or gpu>1 is not this exception.
+        """
+        if spec.role is not Role.DEPLOY:
+            return False
+        if max(0, int(spec.gpu)) != 1:
+            return False
+        occupy = self._occupying_gpu_states()
+        deploy_held = 0
+        other_held = 0
+        for live in self._live.values():
+            if live.rec.state not in occupy:
+                continue
+            g = max(0, int(live.rec.spec.gpu))
+            if g <= 0:
+                continue
+            if live.rec.spec.role is Role.DEPLOY:
+                deploy_held += g
+            else:
+                other_held += g
+        if other_held > 0:
+            return False
+        return deploy_held == 1
+
     def _enforce_resource_limits(self, rec: LeaseRecord, spec: LeaseSpec) -> None:
-        """Unified Host ceilings from ``BudgetSpec`` — hard reject, no clamp."""
+        """Unified Host ceilings from ``BudgetSpec`` — hard reject, no clamp.
+
+        Handover overlap of the same RSI (deploy→deploy) may briefly hold 2
+        GPUs; after the previous generation is stopped the ceiling returns to
+        ``max_concurrent_gpus`` (default 1). Limit stays here — not in Kernel /
+        RecursiveSubject / harness main loop.
+        """
         budget = self.task.budget
         per = int(getattr(budget, "max_gpu_per_lease", 1))
         conc = int(getattr(budget, "max_concurrent_gpus", 1))
@@ -179,7 +216,10 @@ class PolicyGateway:
                 "resource_limit",
             )
         held = self._active_gpu_sum()
-        if held + asked > conc:
+        ceiling = conc
+        if self._is_deploy_handover_overlap(spec):
+            ceiling = max(conc, 2)
+        if held + asked > ceiling:
             self._reject(
                 rec,
                 f"max_concurrent_gpus={conc} exceeded "
@@ -193,6 +233,8 @@ class PolicyGateway:
         rec = LeaseRecord(id=lid, spec=spec, requester=requester)
         with self._lock:
             # 1. role gating
+            if requester == Requester.AGENT and spec.role is Role.DEPLOY:
+                self._reject(rec, "agent may not request role deploy", "policy")
             if requester == Requester.AGENT and spec.role not in self.task.agent_requestable:
                 self._reject(rec, f"agent may not request role {spec.role.value}", "policy")
             rp = self._policy_for(spec.role)
@@ -287,7 +329,8 @@ class PolicyGateway:
                 "authz",
             )
         # Belt: sealed roles are never operable via the agent path.
-        if live.rec.spec.role in (Role.HEVAL, Role.JUDGE, Role.AGENT):
+        # DEPLOY is platform-owned (HOST requester); model cannot release it.
+        if live.rec.spec.role in (Role.HEVAL, Role.JUDGE, Role.AGENT, Role.DEPLOY):
             raise LeaseRejected(
                 f"agent may not {op} sealed role lease {live.rec.id} "
                 f"(role={live.rec.spec.role.value})",
@@ -571,6 +614,40 @@ class PolicyGateway:
             data={"cmd": cmdline, "exit": None if res is None else res.exit_code,
                   "duration_s": None if res is None else res.duration_s, "denied": denied is not None},
         )
+
+    # ---------------------------------------------------------- handover stop
+    def handover_stop(
+        self,
+        previous_lid: LeaseId,
+        *,
+        next_generation: str,
+        requester: Requester = Requester.HOST,
+    ) -> LeaseReceipt:
+        """Platform-checked stop of the previous-generation deploy lease.
+
+        Allowed only when the platform has marked ``next_generation`` served
+        *and* the harness is already attached to that generation. Performs
+        adapter ``destroy`` (rjob stop by default) — not an agent
+        ``lease.release`` on the deploy lease. Previous generation cannot stop
+        itself or the next generation via this path without those checks.
+        """
+        ok, reason = self.generations.can_handover_stop(next_generation=next_generation)
+        if not ok:
+            raise LeaseRejected(reason, "policy")
+        live = self._live_of(previous_lid)
+        if live.rec.spec.role is not Role.DEPLOY:
+            raise LeaseRejected(
+                f"handover_stop requires a deploy lease (got {live.rec.spec.role.value})",
+                "policy",
+            )
+        next_rec = self.generations.get(next_generation)
+        if next_rec is not None and next_rec.deploy_lease_id == previous_lid:
+            raise LeaseRejected(
+                "previous generation cannot stop the next generation deploy lease",
+                "policy",
+            )
+        # Platform performs the stop as HOST (adapter destroy → rjob stop).
+        return self.release(previous_lid, requester=Requester.HOST)
 
     # ---------------------------------------------------------------- release
     def release(self, lid: LeaseId, requester: Requester = Requester.HOST) -> LeaseReceipt:

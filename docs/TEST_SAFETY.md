@@ -76,9 +76,15 @@ Over-limit → hard reject (`resource_limit`), no silent clamp. Real rjob Harnes
 smokes may use **gpu=0** or **gpu=1** under this ceiling (see
 `scripts/e2e-real-rjob-harness-smoke-gpu1.sh` →
 `artifacts/real-rjob-harness-smoke-gpu1/`). Still forbids mounts / key leakage /
-second concurrent GPU / gpu≥2 without new written auth.
+gpu≥2 on one lease without new written auth.
 
-See `docs/ADAPTER_CONTRACT.md` and `tests/test_resource_limits.py`.
+**Same-RSI deploy handover overlap** is the sole PolicyGateway exception that
+may hold **2** GPUs (previous deploy still up + next deploy). After
+`handover_stop` of the previous generation the ceiling returns to 1. A second
+GPU that is not this handover remains rejected.
+
+See `docs/ADAPTER_CONTRACT.md`, `tests/test_resource_limits.py`, and
+`tests/test_deploy_handover.py`.
 
 ## Mock vs real
 

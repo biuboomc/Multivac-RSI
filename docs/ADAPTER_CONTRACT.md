@@ -48,7 +48,16 @@ capability check.
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.
 
-Tests: `tests/test_resource_limits.py`.
+**Handover overlap exception (same RSI only):** while a previous-generation
+`Role.DEPLOY` still occupies one GPU and the next-generation `DEPLOY` is
+being provisioned, PolicyGateway may allow **2** concurrent GPUs. After the
+previous generation is stopped (platform `handover_stop` → adapter destroy →
+`rjob stop`), the ceiling returns to 1. A second GPU that is not this
+handover, and any third GPU, are still rejected. `gpu>1` on one lease is
+still rejected. The limit stays in PolicyGateway — not Kernel /
+RecursiveSubject / the harness main loop.
+
+Tests: `tests/test_resource_limits.py`, `tests/test_deploy_handover.py`.
 
 ### Authorized phase note (2026-09-18)
 
@@ -68,6 +77,26 @@ as `gpfs://gpfs1/chenguanxu/rsi/<new>:/workspace/mount_space`, with
 argument. The agent cannot choose the GPFS path. `test_mount`, the parent
 `rsi` directory, and `/mnt/shared-storage-user/chenguanxu` stay refused. Other
 mounts stay refused. Not a HOSTNAME or GPU-visibility probe, and not GPU>1.
+
+### Deploy role remount (locked stage)
+
+`Role.DEPLOY` is platform-owned (`Requester.HOST` only). AgentGate /
+`Requester.AGENT` cannot request or release a deploy lease. The **first**
+lease of an RSI may still create the platform directory
+(`_create_platform_rsi_dir` / `_platform_rsi_mount`). A **second** machine of
+the same RSI with role `deploy` remounts that existing directory at
+`/workspace/mount_space` and must **not** mkdir a new child. Worker and infer
+semantics are unchanged. Destination stays `/workspace/mount_space`.
+
+### Generation record + handover stop
+
+The platform tracks which generation exists, which is marked **served**
+(platform write — not model self-report), and which generation the harness is
+attached to (`GenerationRegistry`). Stopping the previous generation has
+exactly one allowed path: `PolicyGateway.handover_stop` / `Host.handover_stop`,
+which requires next generation marked served **and** harness attached to next;
+then adapter `destroy` (default `rjob stop`, `delete_job_on_destroy` off). This
+is not the model calling `lease.release` on the deploy lease. No vLLM wiring.
 
 
 ## Release is an adapter verb
@@ -117,6 +146,6 @@ Canonical capability `name` should match `ExecutionMedium` /
 | Registry id | Class | Lifecycle | Notes |
 |---|---|---|---|
 | `mock-rjob` | `MockRjobBackend` | yes | local staging; `protocol=local` |
-| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: ai4good2_gpu, **gpu≤1**, one platform RSI dir mount (other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
+| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: ai4good2_gpu, **gpu≤1** (handover overlap may hold 2), one platform RSI dir mount (deploy remounts existing; other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `rjob-stub` | `RjobRlaunchBackend` (stubs) | **no** | caps-only checklist |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |

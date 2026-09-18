@@ -22,8 +22,9 @@ from rsiplat.compute.backend import ComputeBackend
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_LISTEN_ENV, AGENT_GATE_TOKEN_ENV, AgentGateServer
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway, SecretStore
-from rsiplat.compute.lease import Requester
+from rsiplat.compute.lease import LeaseId, LeaseReceipt, Requester
 from rsiplat.feedback import FeedbackChannel
+from rsiplat.generation import GenerationRegistry, PLATFORM_MOUNT_ROOT
 from rsiplat.image import DockerRuntime
 from rsiplat.initialization import Initializer, InitializationResult, default_workplace_initializer
 from rsiplat.plan_compile import ExecutionPlan, LogicalCycleIntent, compile_cycle_plan as _compile_cycle_plan
@@ -242,6 +243,46 @@ class Host:
         if gate is None:
             return None
         return getattr(gate, "path", None)
+
+    # ---- generation / deploy handover (platform-owned) ----------------------
+    @property
+    def generations(self) -> GenerationRegistry:
+        return self.gateway.generations
+
+    def register_generation(self, generation_id: str | None = None):
+        """Platform: record that a generation exists."""
+        return self.generations.register(generation_id)
+
+    def mark_generation_served(self, generation_id: str):
+        """Platform-only: mark generation served (not model self-report)."""
+        return self.generations.mark_served(generation_id)
+
+    def attach_harness(self, generation_id: str):
+        """Platform-only: attach harness to the given generation."""
+        return self.generations.attach_harness(generation_id)
+
+    def allocate_weight_dir(
+        self,
+        generation_id: str,
+        *,
+        mount_root: str | Path | None = None,
+    ) -> Path:
+        """New child under ``<mount>/self/``; does not overwrite the live dir."""
+        root = mount_root if mount_root is not None else PLATFORM_MOUNT_ROOT
+        return self.generations.allocate_weight_dir(generation_id, mount_root=root)
+
+    def handover_stop(
+        self,
+        previous_lid: LeaseId | str,
+        *,
+        next_generation: str,
+    ) -> LeaseReceipt:
+        """Platform-checked stop of previous deploy (adapter destroy → rjob stop)."""
+        return self.gateway.handover_stop(
+            LeaseId(str(previous_lid)),
+            next_generation=next_generation,
+            requester=Requester.HOST,
+        )
 
     # ---- host side helpers --------------------------------------------------
     def host_compute(self) -> ComputeClient:

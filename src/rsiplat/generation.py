@@ -1,0 +1,192 @@
+"""Platform-owned generation records for RSI handover.
+
+"Already served" and harness attachment are written only by the platform.
+Models cannot self-report served status. This module does not start or wire
+vLLM (or any inference server).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from rsiplat.compute.lease import LeaseId
+
+# Production mount destination (harness / self weights live under this when present).
+PLATFORM_MOUNT_ROOT = Path("/workspace/mount_space")
+SELF_WEIGHTS_DIRNAME = "self"
+
+
+@dataclass
+class GenerationRecord:
+    """One generation of an RSI (platform ledger; agent never mutates this)."""
+
+    generation_id: str
+    created_at: float = field(default_factory=time.monotonic)
+    served: bool = False
+    """Marked served *by the platform* only — never model self-report."""
+    harness_attached: bool = False
+    """True when the harness is attached to this generation (platform write)."""
+    deploy_lease_id: LeaseId | None = None
+    weight_dir: str | None = None
+    """Absolute path of this generation's weight directory under ``self/``."""
+
+
+class GenerationRegistry:
+    """Tracks which generations exist, which is served, and harness attachment."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._gens: dict[str, GenerationRecord] = {}
+        self._order: list[str] = []
+        self._harness_generation: str | None = None
+        self._live_weight_dir: Path | None = None
+
+    def register(self, generation_id: str | None = None) -> GenerationRecord:
+        gid = (generation_id or "").strip() or f"gen-{uuid.uuid4().hex[:12]}"
+        with self._lock:
+            if gid in self._gens:
+                return self._gens[gid]
+            rec = GenerationRecord(generation_id=gid)
+            self._gens[gid] = rec
+            self._order.append(gid)
+            return rec
+
+    def get(self, generation_id: str) -> GenerationRecord | None:
+        with self._lock:
+            return self._gens.get(generation_id)
+
+    def list_ids(self) -> list[str]:
+        with self._lock:
+            return list(self._order)
+
+    def mark_served(self, generation_id: str) -> GenerationRecord:
+        """Platform-only: mark a generation as already served."""
+        with self._lock:
+            rec = self._require(generation_id)
+            rec.served = True
+            return rec
+
+    def attach_harness(self, generation_id: str) -> GenerationRecord:
+        """Platform-only: attach the harness to ``generation_id``."""
+        with self._lock:
+            rec = self._require(generation_id)
+            # Clear prior attachment flags.
+            for other in self._gens.values():
+                other.harness_attached = False
+            rec.harness_attached = True
+            self._harness_generation = generation_id
+            return rec
+
+    def bind_deploy_lease(self, generation_id: str, lease_id: LeaseId) -> GenerationRecord:
+        with self._lock:
+            rec = self._require(generation_id)
+            rec.deploy_lease_id = lease_id
+            return rec
+
+    @property
+    def harness_generation(self) -> str | None:
+        with self._lock:
+            return self._harness_generation
+
+    def is_served(self, generation_id: str) -> bool:
+        with self._lock:
+            rec = self._gens.get(generation_id)
+            return bool(rec and rec.served)
+
+    def can_handover_stop(self, *, next_generation: str) -> tuple[bool, str]:
+        """Handover stop allowed iff platform marked next served AND harness attached to next."""
+        with self._lock:
+            rec = self._gens.get(next_generation)
+            if rec is None:
+                return False, f"unknown next generation {next_generation!r}"
+            if not rec.served:
+                return False, (
+                    f"next generation {next_generation!r} not marked served by the platform"
+                )
+            if self._harness_generation != next_generation or not rec.harness_attached:
+                return False, (
+                    f"harness not attached to next generation {next_generation!r} "
+                    f"(attached={self._harness_generation!r})"
+                )
+            return True, "ok"
+
+    def allocate_weight_dir(
+        self,
+        generation_id: str,
+        *,
+        mount_root: Path | str | None = None,
+    ) -> Path:
+        """Create a *new* child under ``<mount>/self/``; never overwrite the live dir.
+
+        Production mount root is ``/workspace/mount_space``. Callers may inject a
+        temp root in tests. This does not make vLLM (or any server) read the dir.
+        """
+        root = Path(mount_root) if mount_root is not None else PLATFORM_MOUNT_ROOT
+        self_root = root / SELF_WEIGHTS_DIRNAME
+        self_root.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            rec = self._require(generation_id)
+            base = self_root / generation_id
+            dest = base
+            if dest.exists() or (
+                self._live_weight_dir is not None
+                and dest.resolve() == self._live_weight_dir.resolve()
+            ):
+                dest = self_root / f"{generation_id}-{uuid.uuid4().hex[:8]}"
+            if self._live_weight_dir is not None and dest.resolve() == self._live_weight_dir.resolve():
+                raise RuntimeError("refusing to overwrite the live weight directory")
+            dest.mkdir(parents=True, exist_ok=False)
+            rec.weight_dir = str(dest)
+            return dest
+
+    def set_live_weight_dir(self, path: Path | str | None) -> None:
+        with self._lock:
+            self._live_weight_dir = Path(path) if path is not None else None
+
+    @property
+    def live_weight_dir(self) -> Path | None:
+        with self._lock:
+            return self._live_weight_dir
+
+    def snapshot(self) -> dict[str, object]:
+        """Agent-visible projection: which gens exist / served / harness target.
+
+        Does not expose secrets. ``served`` reflects platform writes only.
+        """
+        with self._lock:
+            return {
+                "generations": [
+                    {
+                        "generation_id": gid,
+                        "served": self._gens[gid].served,
+                        "harness_attached": self._gens[gid].harness_attached,
+                        "deploy_lease_id": (
+                            str(self._gens[gid].deploy_lease_id)
+                            if self._gens[gid].deploy_lease_id
+                            else None
+                        ),
+                        "weight_dir": self._gens[gid].weight_dir,
+                    }
+                    for gid in self._order
+                ],
+                "harness_generation": self._harness_generation,
+                "live_weight_dir": str(self._live_weight_dir) if self._live_weight_dir else None,
+            }
+
+    def _require(self, generation_id: str) -> GenerationRecord:
+        rec = self._gens.get(generation_id)
+        if rec is None:
+            raise KeyError(f"unknown generation {generation_id!r}")
+        return rec
+
+
+__all__ = [
+    "PLATFORM_MOUNT_ROOT",
+    "SELF_WEIGHTS_DIRNAME",
+    "GenerationRecord",
+    "GenerationRegistry",
+]

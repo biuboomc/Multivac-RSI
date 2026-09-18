@@ -108,11 +108,13 @@ class AgentGateHandler:
         artifacts_resolve: Callable[[ArtifactRef], Path] | None = None,
         describe_view: Callable[[], CompatibilityView | None] | None = None,
         default_image: str = "local:agent",
+        gateway: PolicyGateway | None = None,
     ):
         self._client = client
         self._resolve = artifacts_resolve
         self._describe_view = describe_view
         self._default_image = default_image
+        self._gateway = gateway
 
     def handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         op = str(req.get("op") or "").strip()
@@ -143,6 +145,10 @@ class AgentGateHandler:
                 return self._op_entry(req)
             if op == "lease.connect":
                 return self._op_connect(req)
+            if op == "lease.handover_stop":
+                return self._op_handover_stop(req)
+            if op == "generation.status":
+                return self._op_generation_status()
             return _err(ValueError(f"unknown op: {op}"), typ="ValueError")
         except LeaseRejected as e:
             return _err(e, typ="LeaseRejected", code=e.code)
@@ -174,6 +180,8 @@ class AgentGateHandler:
     def _op_request(self, req: Mapping[str, Any]) -> dict[str, Any]:
         role_raw = req.get("role", "env")
         role = Role(str(role_raw))
+        if role is Role.DEPLOY:
+            raise LeaseRejected("agent may not request role deploy", "policy")
         image = str(req.get("image") or self._default_image)
         timeout_s = int(req.get("timeout_s", 300))
         spec = LeaseSpec(
@@ -190,6 +198,23 @@ class AgentGateHandler:
         )
         lid = self._client.request(spec)
         return _ok({"id": str(lid)})
+
+    def _op_handover_stop(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        """Next generation may initiate; platform performs the served/attach check."""
+        if self._gateway is None:
+            raise RuntimeError("handover_stop requires gateway")
+        lid = self._lease_id(req)
+        next_gen = str(req.get("next_generation") or "").strip()
+        if not next_gen:
+            raise ValueError("missing next_generation")
+        receipt = self._gateway.handover_stop(lid, next_generation=next_gen)
+        return _ok(_receipt_dict(receipt))
+
+    def _op_generation_status(self) -> dict[str, Any]:
+        """Read-only generation snapshot (platform served / harness attachment)."""
+        if self._gateway is None:
+            return _ok({"generations": [], "harness_generation": None})
+        return _ok(self._gateway.generations.snapshot())
 
     def _op_wait(self, req: Mapping[str, Any]) -> dict[str, Any]:
         lid = self._lease_id(req)
@@ -365,6 +390,7 @@ class AgentGateServer:
             artifacts_resolve=gateway.artifacts.resolve,
             describe_view=describe_view,
             default_image=default_image,
+            gateway=gateway,
         )
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
