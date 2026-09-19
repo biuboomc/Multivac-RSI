@@ -102,6 +102,16 @@ class Host:
         return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
                    gateway=gateway, archive=archive, feedback=feedback, workspace=workspace, llm=llm)
 
+    def set_rsi_id(self, rsi_id: str | None) -> None:
+        """Bind this Host/Gateway to a platform RSI id (handover overlap key)."""
+        rid = (str(rsi_id).strip() or None) if rsi_id is not None else None
+        self.gateway.rsi_id = rid
+        self.generations.set_rsi_id(rid)
+
+    @property
+    def rsi_id(self) -> str | None:
+        return self.gateway.rsi_id
+
     # ---- agent side ---------------------------------------------------------
     def agent_context(self) -> AgentContext:
         if self._ctx is None:
@@ -323,8 +333,15 @@ class Host:
         self.generations.register(generation_id)
         img = (image or DEFAULT_DEPLOY_IMAGE).strip() or DEFAULT_DEPLOY_IMAGE
         host_c = self.host_compute()
+        rid = self.rsi_id
         lid = host_c.request(
-            LeaseSpec(role=Role.DEPLOY, image=img, timeout_s=int(timeout_s), gpu=int(gpu))
+            LeaseSpec(
+                role=Role.DEPLOY,
+                image=img,
+                timeout_s=int(timeout_s),
+                gpu=int(gpu),
+                rsi_id=rid,
+            )
         )
         if wait:
             # wait raises on terminal failure / poll timeout; re-read as belt-and-suspenders
@@ -486,11 +503,16 @@ class Host:
         previous_lid: LeaseId | str,
         *,
         next_generation: str,
+        initiator: str | None = "platform",
     ) -> LeaseReceipt:
-        """Platform-checked stop of previous deploy (adapter destroy → rjob stop)."""
+        """Platform-checked stop of previous deploy (adapter destroy → rjob stop).
+
+        ``initiator`` must be ``next_generation`` or ``"platform"`` (default).
+        """
         return self.gateway.handover_stop(
             LeaseId(str(previous_lid)),
             next_generation=next_generation,
+            initiator=initiator,
             requester=Requester.HOST,
         )
 

@@ -200,14 +200,37 @@ class AgentGateHandler:
         return _ok({"id": str(lid)})
 
     def _op_handover_stop(self, req: Mapping[str, Any]) -> dict[str, Any]:
-        """Next generation may initiate; platform performs the served/attach check."""
+        """Model may initiate only as next_generation; never as platform.
+
+        Gate requires explicit ``initiator`` and it must equal ``next_generation``.
+        Claiming ``platform`` (or omitting initiator) is rejected here so the
+        gateway HOST default cannot launder a model call into a platform stop.
+        Host.handover_stop keeps default initiator=platform outside this gate.
+        """
         if self._gateway is None:
             raise RuntimeError("handover_stop requires gateway")
         lid = self._lease_id(req)
         next_gen = str(req.get("next_generation") or "").strip()
         if not next_gen:
             raise ValueError("missing next_generation")
-        receipt = self._gateway.handover_stop(lid, next_generation=next_gen)
+        initiator = str(req.get("initiator") or "").strip()
+        if not initiator:
+            raise ValueError(
+                "handover_stop via agent gate requires initiator "
+                "(must equal next_generation; platform not allowed from gate)"
+            )
+        if initiator != next_gen:
+            raise LeaseRejected(
+                f"agent gate handover_stop initiator must equal next_generation "
+                f"{next_gen!r} (got {initiator!r}; platform not allowed from gate)",
+                "policy",
+            )
+        receipt = self._gateway.handover_stop(
+            lid,
+            next_generation=next_gen,
+            initiator=initiator,
+            requester=Requester.AGENT,
+        )
         return _ok(_receipt_dict(receipt))
 
     def _op_generation_status(self) -> dict[str, Any]:
