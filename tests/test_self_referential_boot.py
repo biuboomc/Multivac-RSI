@@ -165,3 +165,80 @@ def test_boot_rejects_gpu_ne_one(tmp_path):
             )
     finally:
         host.close()
+
+
+def _fail_urlopen(url, timeout=5):  # noqa: ANN001
+    raise OSError("control_plane unreachable")
+
+
+def test_worker_health_accepts_exit_code_zero(tmp_path, monkeypatch):
+    """Regression: exit_code=0 must pass health (not `rc or 1`, which turns 0 into 1)."""
+    from rsiplat.compute.lease import ExecResult
+
+    src = tmp_path / "model_src"
+    src.mkdir()
+    (src / "config.json").write_text('{"ok": true}\n', encoding="utf-8")
+    host = _host(tmp_path)
+    hc = host.host_compute()
+
+    def _connect_exec(lid, argv, timeout_s=60):  # noqa: ANN001
+        # Simulate successful worker python+urllib probe.
+        return ExecResult(exit_code=0, stdout="ok", stderr="", duration_s=0.01)
+
+    monkeypatch.setattr(hc, "connect_exec", _connect_exec)
+    monkeypatch.setattr(host, "host_compute", lambda: hc)
+
+    try:
+        result = host.run_self_referential_boot(
+            "gen1",
+            mount_root=tmp_path / "mount_space",
+            model_source=src,
+            exec_runner=lambda argv: None,
+            urlopen=_fail_urlopen,
+            health_attempts=1,
+            require_health=True,
+            worker_health=True,
+            harness_workdir=tmp_path / "harness_home",
+            start_harness=True,
+        )
+        assert result.ok
+        assert result.health_via == "worker_python"
+        assert (tmp_path / "harness_home" / ".rsi" / "harness_attached").read_text(
+            encoding="utf-8"
+        ).strip() == "true"
+    finally:
+        host.close()
+
+
+def test_worker_health_exit_code_none_falls_back_to_returncode(tmp_path, monkeypatch):
+    """If exit_code is None, honor returncode=0 (same None-guard family as `rc or 1`)."""
+    src = tmp_path / "model_src"
+    src.mkdir()
+    (src / "w.bin").write_text("x", encoding="utf-8")
+    host = _host(tmp_path)
+    hc = host.host_compute()
+
+    class _Er:
+        exit_code = None
+        returncode = 0
+
+    monkeypatch.setattr(hc, "connect_exec", lambda lid, argv, timeout_s=60: _Er())
+    monkeypatch.setattr(host, "host_compute", lambda: hc)
+
+    try:
+        result = host.run_self_referential_boot(
+            "gen1",
+            mount_root=tmp_path / "mount_space",
+            model_source=src,
+            exec_runner=lambda argv: None,
+            urlopen=_fail_urlopen,
+            health_attempts=1,
+            require_health=True,
+            worker_health=True,
+            harness_workdir=tmp_path / "harness_home",
+            start_harness=False,
+        )
+        assert result.ok
+        assert result.health_via == "worker_python"
+    finally:
+        host.close()
