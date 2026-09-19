@@ -577,10 +577,38 @@ class Host:
             raise ValueError(f"self-referential boot requires gpu=1 (got {gpu})")
         if rsi_id is not None:
             self.set_rsi_id(rsi_id)
-        root = Path(mount_root) if mount_root is not None else PLATFORM_MOUNT_ROOT
-        root.mkdir(parents=True, exist_ok=True)
 
         self.generations.register(generation_id)
+
+        # Production: DEPLOY first so the backend creates the platform RSI dir,
+        # then copy into that host-visible tree. Tests inject ``mount_root`` and
+        # may copy before deploy (FakeGpuBackend has no platform RSI mkdir).
+        lid = None
+        root: Path
+        if mount_root is not None:
+            root = Path(mount_root)
+            root.mkdir(parents=True, exist_ok=True)
+        else:
+            lid = self.request_deploy(
+                generation_id,
+                gpu=1,
+                image=image,
+                wait=wait_deploy,
+                wait_timeout_s=wait_timeout_s,
+                bind=True,
+            )
+            backend = self.backend
+            name = getattr(backend, "_platform_rsi_name", None)
+            host_root = getattr(backend, "_rsi_host_root", None)
+            if not name or host_root is None:
+                raise RuntimeError(
+                    "self-referential boot: deploy did not create a platform RSI dir "
+                    "(backend._platform_rsi_name / _rsi_host_root missing)"
+                )
+            root = Path(host_root) / str(name)
+            if not root.is_dir():
+                raise RuntimeError(f"self-referential boot: platform RSI dir missing: {root}")
+
         if skip_copy:
             if weight_dir is None:
                 raise ValueError("skip_copy requires weight_dir")
@@ -596,17 +624,28 @@ class Host:
             )
         self.generations.set_live_weight_dir(dest)
 
-        lid = self.request_deploy(
-            generation_id,
-            gpu=1,
-            image=image,
-            wait=wait_deploy,
-            wait_timeout_s=wait_timeout_s,
-            bind=True,
-        )
+        if lid is None:
+            lid = self.request_deploy(
+                generation_id,
+                gpu=1,
+                image=image,
+                wait=wait_deploy,
+                wait_timeout_s=wait_timeout_s,
+                bind=True,
+            )
+
+        # Worker sees the RSI tree at PLATFORM_MOUNT_ROOT; prefer that path for vLLM
+        # when dest lives under the platform RSI host dir.
+        serve_weight = dest
+        try:
+            rel = dest.resolve().relative_to(root.resolve())
+            serve_weight = PLATFORM_MOUNT_ROOT / rel
+        except Exception:
+            serve_weight = dest
+
         serve_url = self.launch_vllm_serve(
             lid,
-            weight_dir=dest,
+            weight_dir=serve_weight,
             exec_runner=exec_runner,
         )
 
@@ -634,8 +673,13 @@ class Host:
                     try:
                         probe = worker_local_health_argv(port=DEFAULT_VLLM_PORT)
                         er = self.host_compute().connect_exec(lid, probe, timeout_s=60)
-                        rc = getattr(er, "exit_code", getattr(er, "returncode", 1))
-                        if int(rc or 1) == 0:
+                        # Do NOT use `rc or 1`: exit_code=0 is success.
+                        rc = getattr(er, "exit_code", None)
+                        if rc is None:
+                            rc = getattr(er, "returncode", None)
+                        if rc is None:
+                            rc = 1
+                        if int(rc) == 0:
                             health_ok = True
                             health_via = "worker_python"
                             serve_url = local_url
