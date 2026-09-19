@@ -97,6 +97,7 @@ class PolicyGateway:
         self.artifacts = artifacts
         self.secrets = secrets or SecretStore()
         self.generations = generations or GenerationRegistry()
+        self.rsi_id: str | None = None
         self._caps = backend.capabilities()
         self._live: dict[LeaseId, _Live] = {}
         self._lock = threading.RLock()
@@ -173,14 +174,17 @@ class PolicyGateway:
 
         Used when ``max_concurrent_gpus < 2``: allows an effective ceiling of
         2 while a previous DEPLOY still occupies one GPU and the next DEPLOY
-        requests one GPU. With the Dean default concurrent=4 this exception is
-        usually a no-op (``max(conc, 2) == conc``). Non-deploy occupants,
-        gpu>1, or already holding 2+ deploy GPUs are not this exception.
+        requests one GPU. Overlap is keyed by ``rsi_id`` (spec or gateway),
+        not merely "already have a DEPLOY". With concurrent=4 this exception
+        is usually a no-op (``max(conc, 2) == conc``).
         """
         if spec.role is not Role.DEPLOY:
             return False
         if max(0, int(spec.gpu)) != 1:
             return False
+        want = (getattr(spec, "rsi_id", None) or self.rsi_id or "").strip()
+        if not want:
+            return False  # no rsi_id → no overlap exception; must stay under ceiling
         occupy = self._occupying_gpu_states()
         deploy_held = 0
         other_held = 0
@@ -191,6 +195,9 @@ class PolicyGateway:
             if g <= 0:
                 continue
             if live.rec.spec.role is Role.DEPLOY:
+                have = (getattr(live.rec.spec, "rsi_id", None) or self.rsi_id or "").strip()
+                if have != want:
+                    return False  # different RSI → not this handover exception
                 deploy_held += g
             else:
                 other_held += g
@@ -639,17 +646,22 @@ class PolicyGateway:
         previous_lid: LeaseId,
         *,
         next_generation: str,
+        initiator: str | None = None,
         requester: Requester = Requester.HOST,
     ) -> LeaseReceipt:
         """Platform-checked stop of the previous-generation deploy lease.
 
-        Allowed only when the platform has marked ``next_generation`` served
-        *and* the harness is already attached to that generation. Performs
-        adapter ``destroy`` (rjob stop by default) — not an agent
-        ``lease.release`` on the deploy lease. Previous generation cannot stop
-        itself or the next generation via this path without those checks.
+        Allowed only when ``initiator`` is the next generation or ``platform``,
+        and the platform has marked ``next_generation`` served *and* the harness
+        is already attached to that generation. Performs adapter ``destroy``
+        (rjob stop by default).
         """
-        ok, reason = self.generations.can_handover_stop(next_generation=next_generation)
+        who = initiator if initiator is not None else (
+            "platform" if requester is Requester.HOST else None
+        )
+        ok, reason = self.generations.can_handover_stop(
+            next_generation=next_generation, initiator=who
+        )
         if not ok:
             raise LeaseRejected(reason, "policy")
         live = self._live_of(previous_lid)

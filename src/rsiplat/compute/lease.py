@@ -127,6 +127,7 @@ class LeaseSpec:
     disk_gb: int = 20
     exclusive: bool = True
     label: str = ""  # free-form, for the agent's own bookkeeping; logged verbatim
+    rsi_id: str | None = None  # platform RSI id; handover overlap keys on this
 
     def __post_init__(self) -> None:
         if not isinstance(self.role, Role):

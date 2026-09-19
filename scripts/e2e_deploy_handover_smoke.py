@@ -251,6 +251,7 @@ def main() -> int:
         isolation_label="deploy-handover-gen2",
     )
     host = Host.create(task, backend, run_dir)
+    host.set_rsi_id(args.platform_rsi_name)
     lease_id = None
     gen2_rjob = None
     try:
@@ -308,6 +309,7 @@ def main() -> int:
         if args.skip_copy and dest.is_dir() and any(dest.iterdir()):
             host.generations.register(args.generation)
             host.generations.set_weight_dir(args.generation, dest)
+            host.generations.set_live_weight_dir(dest)
             evidence["copy_skipped"] = True
         else:
             dest.mkdir(parents=True, exist_ok=True)
@@ -414,13 +416,17 @@ def main() -> int:
         evidence["serve_url"] = rec.serve_url
 
         # 5) truly attach harness (disk evidence)
+        if dest:
+            host.generations.set_live_weight_dir(dest)
         host.attach_harness(args.generation, workdir=attach_wd, start_harness=True)
         snap = host.generations.snapshot()
         evidence["generation_snapshot"] = snap
         (out / "generation_snapshot.json").write_text(
             json.dumps(snap, indent=2) + "\n", encoding="utf-8"
         )
-        # Copy attach dir evidence into artifact root
+        # Copy attach dir evidence into artifact root AND out/.rsi/ (Review residual)
+        rsi_out = out / ".rsi"
+        rsi_out.mkdir(parents=True, exist_ok=True)
         for rel_name in (
             "harness_generation",
             "harness_attached",
@@ -431,6 +437,7 @@ def main() -> int:
             src_p = attach_wd / ".rsi" / rel_name
             if src_p.is_file():
                 shutil.copy2(src_p, out / f"attach_{rel_name.replace('/', '_')}")
+                shutil.copy2(src_p, rsi_out / rel_name)
 
         hg = (attach_wd / ".rsi" / "harness_generation").read_text(encoding="utf-8").strip()
         ha = (attach_wd / ".rsi" / "harness_attached").read_text(encoding="utf-8").strip()
@@ -463,7 +470,7 @@ def main() -> int:
             )
             raise RuntimeError(evidence["blocker"])
 
-        ok_h, reason = host.generations.can_handover_stop(next_generation=args.generation)
+        ok_h, reason = host.generations.can_handover_stop(next_generation=args.generation, initiator="platform")
         evidence["can_handover_stop"] = {"ok": ok_h, "reason": reason}
         if not ok_h:
             evidence["blocker"] = f"can_handover_stop failed: {reason}"
@@ -502,6 +509,30 @@ def main() -> int:
             "harness_generation": evidence.get("harness_generation"),
         }
 
+        # PM step-1 fields
+        evidence["rsi_id"] = args.platform_rsi_name
+        host.set_rsi_id(args.platform_rsi_name)
+        wdir = None
+        try:
+            wdir = host.generations.get(args.generation).weight_dir
+        except Exception:
+            wdir = evidence.get("weight_dir_host") or evidence.get("weight_dir_worker")
+        if wdir:
+            host.generations.set_live_weight_dir(wdir)
+        evidence["live_weight_dir"] = (
+            str(host.generations.live_weight_dir)
+            if host.generations.live_weight_dir
+            else wdir
+        )
+        evidence["harness_disk_evidence"] = {
+            "harness_attached_path": ".rsi/harness_attached",
+            "harness_generation_path": ".rsi/harness_generation",
+            "harness_config_path": ".rsi/harness_config.json",
+            "generation_snapshot_path": ".rsi/generation_snapshot.json",
+            "serve_url_path": ".rsi/serve_url",
+            "harness_attached": ha,
+            "harness_generation": hg,
+        }
         evidence["ok"] = bool(
             evidence.get("served")
             and evidence.get("harness_attached")

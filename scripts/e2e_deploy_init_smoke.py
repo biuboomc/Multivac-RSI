@@ -166,6 +166,7 @@ def main() -> int:
         isolation_label="deploy-init-smoke",
     )
     host = Host.create(task, backend, run_dir)
+    host.set_rsi_id(args.platform_rsi_name)
     lease_id = None
     try:
         # 1) DEPLOY lease (creates platform RSI dir on first lease)
@@ -376,6 +377,20 @@ def main() -> int:
             json.dumps(snap, indent=2) + "\n", encoding="utf-8"
         )
 
+        # PM step-1 fields
+        evidence["rsi_id"] = args.platform_rsi_name
+        wdir = None
+        try:
+            wdir = host.generations.get(args.generation).weight_dir
+        except Exception:
+            wdir = evidence.get("weight_dir_host") or evidence.get("weight_dir_worker")
+        if wdir:
+            host.generations.set_live_weight_dir(wdir)
+        evidence["live_weight_dir"] = (
+            str(host.generations.live_weight_dir)
+            if host.generations.live_weight_dir
+            else (str(wdir) if wdir else None)
+        )
         evidence["ok"] = bool(rec.served) and health_ok
         evidence["note"] = (
             "Init keep=True: deploy lease left RUNNING for handover half. "

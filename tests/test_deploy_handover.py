@@ -19,8 +19,8 @@ from fakes import FakeGpuBackend
 from test_rjob_rlaunch import FakeTransport
 
 
-def _spec(role=Role.TRAIN, gpu=0, timeout=60, image="img"):
-    return LeaseSpec(role=role, image=image, timeout_s=timeout, gpu=gpu)
+def _spec(role=Role.TRAIN, gpu=0, timeout=60, image="img", rsi_id=None):
+    return LeaseSpec(role=role, image=image, timeout_s=timeout, gpu=gpu, rsi_id=rsi_id)
 
 
 def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=4, train_gpu=8):
@@ -85,12 +85,13 @@ def test_gpu_gt_one_on_one_lease_rejected(tmp_path):
 
 # --------------------------------------------------------------------------- overlap exception when concurrent deliberately set to 1
 def test_overlap_exception_when_concurrent_is_one(tmp_path):
-    """When a run sets max_concurrent_gpus=1, deploy→deploy overlap may hold 2."""
+    """When a run sets max_concurrent_gpus=1, same-rsi_id deploy→deploy overlap may hold 2."""
     h = _host(tmp_path, max_concurrent_gpus=1)
     try:
+        h.set_rsi_id("rsi-test-overlap")
         host_c = h.host_compute()
-        prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
-        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        prev = host_c.request(_spec(Role.DEPLOY, gpu=1, rsi_id="rsi-test-overlap"))
+        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1, rsi_id="rsi-test-overlap"))
         with pytest.raises(LeaseRejected) as ei:
             host_c.request(_spec(Role.DEPLOY, gpu=1))
         assert ei.value.code == "resource_limit"
@@ -663,7 +664,142 @@ def test_attach_harness_disk_evidence_required_for_handover_claim(tmp_path):
         gens = {g["generation_id"]: g for g in snap["generations"]}
         assert gens["gen2"]["harness_attached"] is True
         assert gens["gen2"]["served"] is True
-        ok, reason = h.generations.can_handover_stop(next_generation="gen2")
+        ok, reason = h.generations.can_handover_stop(next_generation="gen2", initiator="platform")
         assert ok, reason
+    finally:
+        h.close()
+
+
+def test_overlap_requires_matching_rsi_id(tmp_path):
+    """Different rsi_id must not get the deploy overlap exception under concurrent=1."""
+    h = _host(tmp_path, max_concurrent_gpus=1)
+    try:
+        h.set_rsi_id("rsi-a")
+        host_c = h.host_compute()
+        prev = host_c.request(_spec(Role.DEPLOY, gpu=1, rsi_id="rsi-a"))
+        with pytest.raises(LeaseRejected) as ei:
+            host_c.request(_spec(Role.DEPLOY, gpu=1, rsi_id="rsi-b"))
+        assert ei.value.code == "resource_limit"
+        host_c.release(prev)
+    finally:
+        h.close()
+
+
+def test_handover_stop_rejects_wrong_initiator(tmp_path):
+    h = _host(tmp_path)
+    try:
+        host_c = h.host_compute()
+        h.register_generation("gen-0")
+        h.register_generation("gen-1")
+        prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        h.generations.bind_deploy_lease("gen-0", prev)
+        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        h.generations.bind_deploy_lease("gen-1", nxt)
+        h.mark_generation_served("gen-1")
+        h.attach_harness("gen-1")
+        with pytest.raises(LeaseRejected, match="initiator"):
+            h.handover_stop(prev, next_generation="gen-1", initiator="gen-0")
+        # next generation as initiator is allowed
+        receipt = h.handover_stop(prev, next_generation="gen-1", initiator="gen-1")
+        assert receipt.final_state.value in ("RELEASED", "FAILED", "KILLED")
+        host_c.release(nxt)
+    finally:
+        h.close()
+
+
+def test_generation_snapshot_includes_rsi_id_and_live_weight(tmp_path):
+    reg = GenerationRegistry()
+    reg.set_rsi_id("rsi-20260919-demo")
+    reg.register("gen2")
+    reg.set_live_weight_dir(tmp_path / "self" / "gen2")
+    snap = reg.snapshot()
+    assert snap["rsi_id"] == "rsi-20260919-demo"
+    assert snap["live_weight_dir"] == str(tmp_path / "self" / "gen2")
+
+
+def test_agent_gate_handover_stop_requires_initiator_eq_next_gen(tmp_path):
+    """Gate must pass initiator; only next_generation allowed (not platform)."""
+    h = _host(tmp_path)
+    try:
+        host_c = h.host_compute()
+        h.register_generation("gen-0")
+        h.register_generation("gen-1")
+        prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        h.generations.bind_deploy_lease("gen-0", prev)
+        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        h.generations.bind_deploy_lease("gen-1", nxt)
+        h.mark_generation_served("gen-1")
+        h.attach_harness("gen-1")
+
+        h.start_agent_gate()
+        handler = h._agent_gate._handler  # noqa: SLF001
+
+        # missing initiator
+        resp = handler.handle(
+            {
+                "op": "lease.handover_stop",
+                "id": str(prev),
+                "next_generation": "gen-1",
+            }
+        )
+        assert resp["ok"] is False
+        assert "initiator" in resp["error"]["message"]
+
+        # platform self-claim rejected at gate
+        resp2 = handler.handle(
+            {
+                "op": "lease.handover_stop",
+                "id": str(prev),
+                "next_generation": "gen-1",
+                "initiator": "platform",
+            }
+        )
+        assert resp2["ok"] is False
+        assert resp2["error"]["code"] == "policy"
+        assert "platform" in resp2["error"]["message"].lower() or "next_generation" in resp2["error"]["message"]
+
+        # wrong gen rejected
+        resp3 = handler.handle(
+            {
+                "op": "lease.handover_stop",
+                "id": str(prev),
+                "next_generation": "gen-1",
+                "initiator": "gen-0",
+            }
+        )
+        assert resp3["ok"] is False
+        assert resp3["error"]["code"] == "policy"
+
+        # next generation allowed
+        resp4 = handler.handle(
+            {
+                "op": "lease.handover_stop",
+                "id": str(prev),
+                "next_generation": "gen-1",
+                "initiator": "gen-1",
+            }
+        )
+        assert resp4["ok"] is True, resp4
+        host_c.release(nxt)
+    finally:
+        h.close()
+
+
+def test_host_handover_stop_still_defaults_platform_initiator(tmp_path):
+    """Host path may omit initiator; gateway treats HOST as platform."""
+    h = _host(tmp_path)
+    try:
+        host_c = h.host_compute()
+        h.register_generation("gen-0")
+        h.register_generation("gen-1")
+        prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        h.generations.bind_deploy_lease("gen-0", prev)
+        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        h.generations.bind_deploy_lease("gen-1", nxt)
+        h.mark_generation_served("gen-1")
+        h.attach_harness("gen-1")
+        receipt = h.handover_stop(prev, next_generation="gen-1")
+        assert receipt is not None
+        host_c.release(nxt)
     finally:
         h.close()
