@@ -37,6 +37,7 @@ from rsiplat.serve import (
     copy_model_tree,
     harness_serve_config,
     health_check_serve,
+    worker_local_health_argv,
     serve_url_for,
     wait_serve_healthy,
 )
@@ -52,6 +53,22 @@ from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
 def _shell_quote(s: str) -> str:
     import shlex
     return shlex.quote(str(s))
+
+
+@dataclass(frozen=True)
+class SelfReferentialBootResult:
+    """Outcome of ``Host.run_self_referential_boot`` (startup main path)."""
+
+    generation_id: str
+    lease_id: str
+    weight_dir: str
+    serve_url: str
+    harness_attached: bool
+    harness_workdir: str
+    rsi_id: str | None
+    live_weight_dir: str | None
+    health_via: str | None
+    ok: bool
 
 
 @dataclass
@@ -496,6 +513,178 @@ class Host:
             rec.serve_url if rec else None,
             generation_id=generation_id if attached or rec is not None else None,
             harness_attached=attached,
+        )
+
+
+    @classmethod
+    def start_self_referential(
+        cls,
+        task: TaskSpec,
+        backend: ComputeBackend,
+        run_dir: str | Path,
+        *,
+        generation_id: str = "gen1",
+        rsi_id: str | None = None,
+        secrets: Mapping[str, str] | None = None,
+        llm: LLMClient | None = None,
+        **boot_kw: object,
+    ) -> tuple["Host", SelfReferentialBootResult]:
+        """Startup entry: create Host then run self-referential boot main path.
+
+        Call chain: ``Host.start_self_referential`` → ``Host.create`` →
+        ``Host.run_self_referential_boot``. Platform boot and smokes must use
+        this Host API (or call ``run_self_referential_boot`` on an existing Host).
+        """
+        host = cls.create(task, backend, run_dir, secrets=secrets, llm=llm)
+        if rsi_id is not None:
+            host.set_rsi_id(rsi_id)
+        result = host.run_self_referential_boot(generation_id, **boot_kw)  # type: ignore[arg-type]
+        return host, result
+
+    def run_self_referential_boot(
+        self,
+        generation_id: str,
+        *,
+        rsi_id: str | None = None,
+        mount_root: str | Path | None = None,
+        model_source: str | Path | None = None,
+        skip_copy: bool = False,
+        weight_dir: str | Path | None = None,
+        gpu: int = 1,
+        image: str | None = None,
+        health_attempts: int = 1,
+        health_interval_s: float = 0.0,
+        require_health: bool = True,
+        harness_workdir: str | Path | None = None,
+        start_harness: bool = True,
+        harness_id: str = "stub",
+        exec_runner: Callable[[Sequence[str]], object] | None = None,
+        urlopen: UrlOpener | None = None,
+        wait_deploy: bool = True,
+        wait_timeout_s: float = 3600,
+        worker_health: bool = True,
+    ) -> SelfReferentialBootResult:
+        """Self-referential init main path (platform Host API).
+
+        Sequence: ensure mount_space + copy weights into ``self/<gen>`` →
+        ``request_deploy`` (ROLL image, gpu=1) → ``launch_vllm_serve`` →
+        health (control-plane urllib and/or worker python+urllib) →
+        ``mark_generation_served`` → ``attach_harness`` (on-disk ``.rsi/``).
+        """
+        import time
+
+        if int(gpu) != 1:
+            raise ValueError(f"self-referential boot requires gpu=1 (got {gpu})")
+        if rsi_id is not None:
+            self.set_rsi_id(rsi_id)
+        root = Path(mount_root) if mount_root is not None else PLATFORM_MOUNT_ROOT
+        root.mkdir(parents=True, exist_ok=True)
+
+        self.generations.register(generation_id)
+        if skip_copy:
+            if weight_dir is None:
+                raise ValueError("skip_copy requires weight_dir")
+            dest = Path(weight_dir)
+            dest.mkdir(parents=True, exist_ok=True)
+            self.generations.set_weight_dir(generation_id, dest)
+        else:
+            dest = self.copy_base_model_into(
+                generation_id,
+                source=model_source,
+                mount_root=root,
+                weight_dir=weight_dir,
+            )
+        self.generations.set_live_weight_dir(dest)
+
+        lid = self.request_deploy(
+            generation_id,
+            gpu=1,
+            image=image,
+            wait=wait_deploy,
+            wait_timeout_s=wait_timeout_s,
+            bind=True,
+        )
+        serve_url = self.launch_vllm_serve(
+            lid,
+            weight_dir=dest,
+            exec_runner=exec_runner,
+        )
+
+        health_via: str | None = None
+        health_ok = not require_health
+        last_err = ""
+        if require_health:
+            local_url = serve_url_for("127.0.0.1", DEFAULT_VLLM_PORT)
+            urls = [serve_url]
+            if local_url not in urls:
+                urls.append(local_url)
+            for attempt in range(1, max(1, int(health_attempts)) + 1):
+                for url in urls:
+                    try:
+                        health_check_serve(url, opener=urlopen)
+                        health_ok = True
+                        health_via = "control_plane"
+                        serve_url = url
+                        break
+                    except Exception as e:  # noqa: BLE001 — try next URL / worker
+                        last_err = repr(e)
+                if health_ok:
+                    break
+                if worker_health:
+                    try:
+                        probe = worker_local_health_argv(port=DEFAULT_VLLM_PORT)
+                        er = self.host_compute().connect_exec(lid, probe, timeout_s=60)
+                        rc = getattr(er, "exit_code", getattr(er, "returncode", 1))
+                        if int(rc or 1) == 0:
+                            health_ok = True
+                            health_via = "worker_python"
+                            serve_url = local_url
+                            break
+                        last_err = f"worker_python rc={rc}"
+                    except Exception as e2:  # noqa: BLE001
+                        last_err = f"worker_python: {e2!r}; prior={last_err}"
+                if attempt < health_attempts and health_interval_s > 0:
+                    time.sleep(float(health_interval_s))
+            if not health_ok:
+                raise RuntimeError(
+                    f"self-referential boot: serve health failed after "
+                    f"{health_attempts} attempts ({last_err})"
+                )
+
+        mark_require = require_health and health_via == "control_plane"
+        self.mark_generation_served(
+            generation_id,
+            serve_url=serve_url,
+            require_health=mark_require,
+            urlopen=urlopen,
+            health_attempts=1,
+        )
+        hwd = (
+            Path(harness_workdir)
+            if harness_workdir is not None
+            else Path(self.run_dir) / "harness"
+        )
+        rec = self.attach_harness(
+            generation_id,
+            workdir=hwd,
+            start_harness=start_harness,
+            harness_id=harness_id,
+        )
+        return SelfReferentialBootResult(
+            generation_id=generation_id,
+            lease_id=str(lid),
+            weight_dir=str(dest),
+            serve_url=str(serve_url),
+            harness_attached=bool(rec.harness_attached),
+            harness_workdir=str(hwd),
+            rsi_id=self.rsi_id,
+            live_weight_dir=(
+                str(self.generations.live_weight_dir)
+                if self.generations.live_weight_dir
+                else str(dest)
+            ),
+            health_via=health_via,
+            ok=bool(rec.harness_attached),
         )
 
     def handover_stop(

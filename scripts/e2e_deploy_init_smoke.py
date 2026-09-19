@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Deploy INIT smoke (first half) — run on control-host control plane.
 
-Steps (Host APIs):
-  1) request_deploy(gen1, gpu=1, ROLL_0722 project image)
-  2) Host-copy MiniCPM into <rsi_host>/<platform>/self/<gen>/  (NOT mount models/)
-  3) launch_vllm_serve on worker with worker-visible weight path
-  4) health-check + mark_generation_served + record serve_url
+Steps (Host main path — same API as ``python -m rsiplat.self_boot``):
+  Host.run_self_referential_boot / Host.start_self_referential:
+  1) ensure mount_space + copy MiniCPM into self/<gen>/
+  2) request_deploy(gen1, gpu=1, ROLL_0722)
+  3) launch_vllm_serve
+  4) health (urllib / worker python) + mark_generation_served
+  5) attach_harness (on-disk .rsi/)
+
+  This smoke is a regression wrapper around the Host API, not a side main path.
 
 KEEP: default --keep so destroy is hold (no rjob stop). Do NOT rjob delete.
 Do NOT touch Sep18 rsi-ssh-probe / rsi-gate-client jobs.
@@ -38,6 +42,8 @@ GEN_ID = "gen1"
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--legacy-steps", action="store_true",
+                    help="use pre-step2 manual step sequence instead of Host.run_self_referential_boot")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument(
         "--keep",
@@ -169,6 +175,39 @@ def main() -> int:
     host.set_rsi_id(args.platform_rsi_name)
     lease_id = None
     try:
+        if not getattr(args, "legacy_steps", False):
+            # Startup main path — identical Host API to python -m rsiplat.self_boot
+            boot = host.run_self_referential_boot(
+                args.generation,
+                mount_root=None,
+                model_source=MODEL_SOURCE if not args.skip_copy else None,
+                skip_copy=bool(getattr(args, "skip_copy", False)),
+                weight_dir=Path(args.weight_dir) if getattr(args, "weight_dir", None) else None,
+                image=args.image,
+                health_attempts=int(args.health_attempts),
+                health_interval_s=float(args.health_interval),
+                harness_workdir=out / "harness",
+                wait_timeout_s=float(args.ready_timeout),
+            )
+            lease_id = boot.lease_id
+            evidence["via"] = "Host.run_self_referential_boot"
+            evidence["entry"] = (
+                "e2e_deploy_init_smoke → Host.run_self_referential_boot "
+                "(same as Host.start_self_referential / python -m rsiplat.self_boot)"
+            )
+            evidence["lease_id"] = boot.lease_id
+            evidence["serve_url"] = boot.serve_url
+            evidence["weight_dir"] = boot.weight_dir
+            evidence["live_weight_dir"] = boot.live_weight_dir
+            evidence["rsi_id"] = boot.rsi_id
+            evidence["harness_attached"] = boot.harness_attached
+            evidence["harness_workdir"] = boot.harness_workdir
+            evidence["health_via"] = boot.health_via
+            evidence["ok"] = boot.ok
+            (out / "summary.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(evidence, indent=2))
+            return 0 if boot.ok else 1
+
         # 1) DEPLOY lease (creates platform RSI dir on first lease)
         lease_id = host.request_deploy(
             args.generation,
