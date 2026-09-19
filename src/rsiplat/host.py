@@ -754,6 +754,26 @@ class Host:
         """Ungated client for outer-loop components (heval, judge)."""
         return ComputeClient(self.gateway, Requester.HOST)
 
+    def heval(
+        self,
+        profile: object | None = None,
+        *,
+        run_dir: object | None = None,
+    ):
+        """Open a Host-only ``HevalService`` (agent / AgentGate cannot).
+
+        Defaults to the vendored stub GPQA mini profile under
+        ``<run_dir>/heval/``. Local stub only — no Tinker/E2B/GPU.
+        """
+        from rsiplat.compute.lease import Requester
+        from rsiplat.heval import HevalService, default_profile_path, load_eval_profile
+
+        prof = profile
+        if prof is None:
+            prof = load_eval_profile(default_profile_path())
+        out = Path(run_dir) if run_dir is not None else (self.run_dir / "heval")
+        return HevalService.open(prof, out, requester=Requester.HOST)
+
     def close(self) -> None:
         if self._agent_gate is not None:
             try:

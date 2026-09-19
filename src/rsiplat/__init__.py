@@ -63,6 +63,12 @@ from rsiplat.eval_contract import (
     load_eval_profile,
     register_eval_profile,
 )
+from rsiplat.heval import (
+    AGENT_VISIBLE_RESULT_FIELDS,
+    BOUNDARY_NOTE as HEVAL_BOUNDARY,
+    HevalAccessDenied,
+    HevalService,
+)
 
 __all__ = [
     "AgentContext",
@@ -116,6 +122,10 @@ __all__ = [
     "assert_platform_conformance",
     "EVAL_CONTRACT_BOUNDARY",
     "EvalSession",
+    "HevalService",
+    "HevalAccessDenied",
+    "HEVAL_BOUNDARY",
+    "AGENT_VISIBLE_RESULT_FIELDS",
     "load_eval_profile",
     "register_eval_profile",
 ]
