@@ -57,6 +57,12 @@ from rsiplat.recursive import (
 )
 from rsiplat.runner import load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES
 from rsiplat.conformance import assert_platform_conformance
+from rsiplat.eval_contract import (
+    BOUNDARY_NOTE as EVAL_CONTRACT_BOUNDARY,
+    EvalSession,
+    load_eval_profile,
+    register_eval_profile,
+)
 
 __all__ = [
     "AgentContext",
@@ -108,6 +114,10 @@ __all__ = [
     "HarnessSurface",
     "KNOWN_ENGINES",
     "assert_platform_conformance",
+    "EVAL_CONTRACT_BOUNDARY",
+    "EvalSession",
+    "load_eval_profile",
+    "register_eval_profile",
 ]
 
 __version__ = "0.1.0"
