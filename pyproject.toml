@@ -24,6 +24,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "rsiplat.runner" = ["skills_data/*.md"]
+"rsiplat" = ["eval_profiles/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
