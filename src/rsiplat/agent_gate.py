@@ -120,6 +120,15 @@ class AgentGateHandler:
         op = str(req.get("op") or "").strip()
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
+        if op.startswith("heval.") or op in {"heval", "eval.observe", "eval.score", "eval.final_submit"}:
+            return _err(
+                LeaseRejected(
+                    f"agent gate refuses sealed eval op {op!r}; Host-only (rsiplat.heval)",
+                    "policy",
+                ),
+                typ="LeaseRejected",
+                code="policy",
+            )
         try:
             if op == "ping":
                 return _ok({"pong": True})
@@ -182,6 +191,12 @@ class AgentGateHandler:
         role = Role(str(role_raw))
         if role is Role.DEPLOY:
             raise LeaseRejected("agent may not request role deploy", "policy")
+        if role is Role.HEVAL:
+            raise LeaseRejected("agent may not request role heval", "policy")
+        if role is Role.JUDGE:
+            raise LeaseRejected("agent may not request role judge", "policy")
+        # No heval.* / score / gold ops on the agent gate — sealed Host surface.
+        # (Scorer lives in rsiplat.heval; AgentGate never dispatches it.)
         image = str(req.get("image") or self._default_image)
         timeout_s = int(req.get("timeout_s", 300))
         spec = LeaseSpec(
