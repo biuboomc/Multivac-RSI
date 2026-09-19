@@ -107,8 +107,9 @@ def test_preemption_is_infra_failure_not_charged(tmp_path):
     lid = ctx.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=60, gpu=1))
     handle = next(iter(be.units))
     be.preempt(handle)
-    st = ctx.compute.wait(lid, timeout_s=1)
-    assert st == LeaseState.FAILED
+    with pytest.raises(RuntimeError, match="terminal state FAILED"):
+        ctx.compute.wait(lid, timeout_s=1)
+    assert ctx.compute.state(lid) == LeaseState.FAILED
     entries = h.ledger.of_kind(LedgerKind.INFRA_FAILURE)
     assert entries and all(not e.charged for e in entries)
     assert ctx.budget.remaining().gpu_s == h.task.budget.gpu_s  # nothing deducted

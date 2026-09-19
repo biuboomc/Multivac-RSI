@@ -8,7 +8,7 @@ identity. Keys never enter agent workspaces, gate payloads, or artifacts.
 Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
 ----------------------------------------------------------
 * ``--charged-group=ai4good2_gpu``
-* ``gpu<=1`` (``max_gpu_per_lease`` defaults to **1**; Gateway ceilings 1/1)
+* ``gpu<=1`` per lease (``max_gpu_per_lease`` defaults to **1**; Gateway concurrent default **4**)
 * **zero mounts** — capabilities declare mounts=false; policy mounts refused
 * image default ``.../chenguanxu_images:ROLL_0722``
 * ``--enable-sshd`` + gate-mediated connect

@@ -346,13 +346,14 @@ agent 能完成初始化
   平台不绑定单一 harness 产品，只提供隔离边界与 host 通道。
 
 
-## Resource ceilings (Host gate, 2026-09-17)
+## Resource ceilings (Host gate, 2026-09-17 / 2026-09-19)
 
-- ``BudgetSpec.max_gpu_per_lease`` default **1**; ``max_concurrent_gpus`` default **1**
+- ``BudgetSpec.max_gpu_per_lease`` default **1**; ``max_concurrent_gpus`` default **4** (Dean 2026-09-19)
 - PolicyGateway hard-rejects (`resource_limit`); no silent clamp
-- Same-RSI deploy handover overlap may hold 2 GPUs; after previous stopped, ceiling returns to 1
+- Host may hold multiple deploys for handover up to concurrent=4; per-lease still 1
+- When concurrent deliberately set to 1, deploy→deploy overlap may hold 2
 - Tests: `tests/test_resource_limits.py`, `tests/test_deploy_handover.py`
-- Real rjob Harness smoke may use gpu=0 or gpu=1 under 1/1 ceilings (2026-09-18)
+- Real rjob Harness smoke may use gpu=0 or gpu=1 per lease (2026-09-18)
 
 ## Real rjob via AgentGate (authorized 2026-09-17)
 

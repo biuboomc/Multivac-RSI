@@ -38,10 +38,10 @@ def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, max_concurren
     return h
 
 
-def test_budget_spec_defaults_are_one_and_one():
+def test_budget_spec_defaults_are_one_and_four():
     b = BudgetSpec(wall_s=1)
     assert b.max_gpu_per_lease == 1
-    assert b.max_concurrent_gpus == 1
+    assert b.max_concurrent_gpus == 4
 
 
 def test_reject_over_max_gpu_per_lease(tmp_path):
@@ -106,5 +106,21 @@ def test_max_concurrent_leases_still_enforced(tmp_path):
         assert ei.value.code == "quota"
         ctx.compute.release(a)
         ctx.compute.release(b)
+    finally:
+        h.close()
+
+
+def test_reject_fifth_concurrent_gpu_under_ceiling_four(tmp_path):
+    """Dean default: concurrent<=4 with per-lease=1; 5th GPU rejected."""
+    h = _host(tmp_path, max_gpu_per_lease=1, max_concurrent_gpus=4, max_concurrent_leases=8)
+    try:
+        ctx = h.agent_context()
+        held = [ctx.compute.request(_spec(Role.TRAIN, gpu=1)) for _ in range(4)]
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(_spec(Role.WORKER, gpu=1))
+        assert ei.value.code == "resource_limit"
+        assert "max_concurrent_gpus" in ei.value.reason
+        for lid in held:
+            ctx.compute.release(lid)
     finally:
         h.close()

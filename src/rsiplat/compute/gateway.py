@@ -171,9 +171,11 @@ class PolicyGateway:
     def _is_deploy_handover_overlap(self, spec: LeaseSpec) -> bool:
         """True when asking for one more deploy GPU during same-RSI handover.
 
-        Allows concurrent GPUs = 2 only while a previous DEPLOY still occupies
-        one GPU and the next-generation DEPLOY is requesting one GPU. Any
-        non-deploy occupant, a third GPU, or gpu>1 is not this exception.
+        Used when ``max_concurrent_gpus < 2``: allows an effective ceiling of
+        2 while a previous DEPLOY still occupies one GPU and the next DEPLOY
+        requests one GPU. With the Dean default concurrent=4 this exception is
+        usually a no-op (``max(conc, 2) == conc``). Non-deploy occupants,
+        gpu>1, or already holding 2+ deploy GPUs are not this exception.
         """
         if spec.role is not Role.DEPLOY:
             return False
@@ -199,10 +201,10 @@ class PolicyGateway:
     def _enforce_resource_limits(self, rec: LeaseRecord, spec: LeaseSpec) -> None:
         """Unified Host ceilings from ``BudgetSpec`` — hard reject, no clamp.
 
-        Handover overlap of the same RSI (deploy→deploy) may briefly hold 2
-        GPUs; after the previous generation is stopped the ceiling returns to
-        ``max_concurrent_gpus`` (default 1). Limit stays here — not in Kernel /
-        RecursiveSubject / harness main loop.
+        Default ``max_concurrent_gpus`` is 4 (Dean 2026-09-19). When a run sets
+        a lower ceiling (e.g. 1), same-RSI deploy→deploy overlap may briefly
+        raise the effective ceiling to ``max(conc, 2)``. Limit stays here —
+        not in Kernel / RecursiveSubject / harness main loop.
         """
         budget = self.task.budget
         per = int(getattr(budget, "max_gpu_per_lease", 1))
@@ -376,6 +378,16 @@ class PolicyGateway:
         poll_s: float = 0.05,
         requester: Requester = Requester.HOST,
     ) -> LeaseState:
+        """Block until ``until`` or raise.
+
+        Success returns ``READY``/``RUNNING`` (for ``until="READY"``) or the
+        post-exit state (for ``until="DONE"``).
+
+        Terminal failure before the target (``FAILED`` / ``REJECTED`` /
+        ``TIMEOUT`` / ``KILLED`` / ``RELEASED``) raises ``RuntimeError`` —
+        callers must not treat a silent return as success. Poll timeout also
+        raises (does not return the last non-ready state).
+        """
         live = self._live_of(lid)
         self._authorize(live, requester, op="wait")
         deadline = time.monotonic() + timeout_s
@@ -388,15 +400,21 @@ class PolicyGateway:
                         self._fail(live, str(e))
                 self._enforce_timeout(live)
                 st = live.rec.state
-                if st.terminal:
-                    return st
                 if until == "READY" and st in (LeaseState.READY, LeaseState.RUNNING):
                     return st
                 if until == "DONE" and live.handle is not None and st in (LeaseState.READY, LeaseState.RUNNING):
                     if self.backend.status(live.handle) == BackendState.EXITED:
                         return st
+                if st.terminal:
+                    raise RuntimeError(
+                        f"lease {lid} reached terminal state {st.value} before {until}"
+                    )
             if time.monotonic() >= deadline:
-                return live.rec.state
+                st = live.rec.state
+                raise RuntimeError(
+                    f"lease {lid} wait until={until} timed out after {timeout_s:g}s "
+                    f"(state={st.value})"
+                )
             time.sleep(poll_s)
 
     def _enforce_timeout(self, live: _Live) -> None:

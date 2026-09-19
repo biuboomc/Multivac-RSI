@@ -1,8 +1,9 @@
 """Platform-owned generation records for RSI handover.
 
-"Already served" and harness attachment are written only by the platform.
-Models cannot self-report served status. This module does not start or wire
-vLLM (or any inference server).
+"Already served", harness attachment, and ``serve_url`` are written only by
+the platform. Models cannot self-report served status. Host orchestration
+(see ``rsiplat.host`` / ``rsiplat.serve``) copies weights, launches vLLM on
+the deploy worker, health-checks, then records ``serve_url`` and marks served.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ class GenerationRecord:
     deploy_lease_id: LeaseId | None = None
     weight_dir: str | None = None
     """Absolute path of this generation's weight directory under ``self/``."""
+    serve_url: str | None = None
+    """OpenAI-compatible base URL once platform health-checked the serve."""
 
 
 class GenerationRegistry:
@@ -87,6 +90,20 @@ class GenerationRegistry:
             rec.deploy_lease_id = lease_id
             return rec
 
+    def set_serve_url(self, generation_id: str, serve_url: str | None) -> GenerationRecord:
+        """Platform-only: record the health-checked serve endpoint for this generation."""
+        with self._lock:
+            rec = self._require(generation_id)
+            rec.serve_url = str(serve_url) if serve_url else None
+            return rec
+
+    def set_weight_dir(self, generation_id: str, weight_dir: str | Path | None) -> GenerationRecord:
+        """Platform-only: record the absolute weight directory for this generation."""
+        with self._lock:
+            rec = self._require(generation_id)
+            rec.weight_dir = str(weight_dir) if weight_dir is not None else None
+            return rec
+
     @property
     def harness_generation(self) -> str | None:
         with self._lock:
@@ -123,7 +140,7 @@ class GenerationRegistry:
         """Create a *new* child under ``<mount>/self/``; never overwrite the live dir.
 
         Production mount root is ``/workspace/mount_space``. Callers may inject a
-        temp root in tests. This does not make vLLM (or any server) read the dir.
+        temp root in tests. Serving is Host-orchestrated separately (``rsiplat.serve``).
         """
         root = Path(mount_root) if mount_root is not None else PLATFORM_MOUNT_ROOT
         self_root = root / SELF_WEIGHTS_DIRNAME
@@ -170,6 +187,7 @@ class GenerationRegistry:
                             else None
                         ),
                         "weight_dir": self._gens[gid].weight_dir,
+                        "serve_url": self._gens[gid].serve_url,
                     }
                     for gid in self._order
                 ],

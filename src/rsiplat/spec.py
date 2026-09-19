@@ -65,11 +65,14 @@ class BudgetSpec:
 
     * ``max_gpu_per_lease`` — single request GPU ceiling (default **1**)
     * ``max_concurrent_gpus`` — sum of ``spec.gpu`` over non-terminal leases
-      that hold/reserve GPUs (default **1**). The sole PolicyGateway exception
-      is same-RSI deploy handover overlap (previous deploy still up + next
-      deploy provisioning), which may hold **2** GPUs; after the previous
-      generation is stopped the ceiling returns to 1. A non-handover second
-      GPU and any third GPU are still rejected.
+      that hold/reserve GPUs (default **4**, Dean 2026-09-19). Prefer few GPUs
+      in normal operation; Host may hold multiple ``Role.DEPLOY`` leases for
+      handover (overlap of 2 is the common case) up to this ceiling. Never
+      exceed 4. Per-lease still ``max_gpu_per_lease=1``. Agent cannot request
+      deploy; limits stay in PolicyGateway only — not Kernel /
+      RecursiveSubject / harness main loop. When a run deliberately sets
+      ``max_concurrent_gpus=1``, the same-RSI deploy→deploy overlap exception
+      may still raise the effective ceiling to 2 for that brief window.
     * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
       concurrency & run meters (one BudgetSpec, not a second config tree)
     """
@@ -79,9 +82,9 @@ class BudgetSpec:
     llm_tokens: int = 0
     lease_count: int = 10_000
     max_concurrent_leases: int = 4
-    # Host/Gateway resource ceilings (test defaults 1 / 1).
+    # Host/Gateway resource ceilings (defaults 1 / 4).
     max_gpu_per_lease: int = 1
-    max_concurrent_gpus: int = 1
+    max_concurrent_gpus: int = 4
 
 
 DEFAULT_WORKER_DENYLIST: tuple[str, ...] = (

@@ -1,0 +1,209 @@
+"""Host-side model copy + vLLM serve helpers for RSI deploy/handover.
+
+Platform owns copy and health-gated ``mark_served``. Agents never see the
+parent ``rsi/models`` tree — only the allocated ``self/<generation>/`` copy
+inside the RSI mount. This module does not submit rjobs or touch Kernel /
+RecursiveSubject.
+"""
+
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+from typing import Callable, Mapping, Sequence
+from urllib.error import URLError
+from urllib.request import urlopen as _stdlib_urlopen
+
+# Production MiniCPM weights (Host copies FROM here INTO allocate_weight_dir).
+DEFAULT_BASE_MODEL_SOURCE = Path(
+    "/mnt/shared-storage-user/chenguanxu/rsi/models/models--openbmb--MiniCPM5-2B"
+)
+
+# Prefer this image for Role.DEPLOY / serve (distinct from general rjob default).
+DEFAULT_DEPLOY_IMAGE = (
+    "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/chenguanxu_image:ROLL_0722"
+)
+
+DEFAULT_VLLM_PORT = 8000
+DEFAULT_VLLM_BIND_HOST = "0.0.0.0"
+# Configurable shape; images may expose ``vllm serve`` instead — callers may override.
+DEFAULT_VLLM_MODULE = "vllm.entrypoints.openai.api_server"
+
+
+UrlOpener = Callable[..., object]
+
+
+def copy_model_tree(source: Path | str, dest: Path | str) -> Path:
+    """Host-side recursive copy into an allocated weight dir (dirs_exist_ok).
+
+    ``source`` is the platform model store (or a test tmp_path). ``dest`` is
+    typically ``allocate_weight_dir`` output under ``<mount>/self/<gen>/``.
+    Does not mount the parent ``rsi/models`` tree into the agent view.
+    """
+    src = Path(source)
+    dst = Path(dest)
+    if not src.is_dir():
+        raise FileNotFoundError(f"model source is not a directory: {src}")
+    dst.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    return dst
+
+
+def build_vllm_serve_argv(
+    weight_dir: Path | str,
+    *,
+    host: str = DEFAULT_VLLM_BIND_HOST,
+    port: int = DEFAULT_VLLM_PORT,
+    module: str = DEFAULT_VLLM_MODULE,
+    extra: Sequence[str] = (),
+) -> list[str]:
+    """Build a configurable vLLM OpenAI-API server argv.
+
+    Default shape::
+
+        python -m vllm.entrypoints.openai.api_server --model <dir> --host 0.0.0.0 --port <port>
+
+    Override ``module`` / ``extra`` (or pass a full argv to Host.launch_vllm_serve)
+    when the image uses ``vllm serve`` instead.
+    """
+    return [
+        "python",
+        "-m",
+        module,
+        "--model",
+        str(weight_dir),
+        "--host",
+        host,
+        "--port",
+        str(int(port)),
+        *[str(x) for x in extra],
+    ]
+
+
+def serve_url_for(host: str, port: int, *, scheme: str = "http") -> str:
+    """Compose the OpenAI-compatible base URL recorded on the generation."""
+    h = (host or "").strip() or "127.0.0.1"
+    return f"{scheme}://{h}:{int(port)}"
+
+
+def health_check_serve(
+    url: str,
+    *,
+    opener: UrlOpener | None = None,
+    timeout_s: float = 5.0,
+    paths: Sequence[str] = ("/v1/models", "/health"),
+) -> str:
+    """GET health endpoints until one succeeds; return the winning URL path.
+
+    ``opener`` is injectable (tests pass a fake); production uses urllib.
+    Raises ``RuntimeError`` if none of the paths respond successfully.
+    """
+    open_fn: UrlOpener = opener or _stdlib_urlopen
+    base = url.rstrip("/")
+    errors: list[str] = []
+    for path in paths:
+        target = base + path
+        try:
+            with open_fn(target, timeout=timeout_s) as resp:  # type: ignore[call-arg]
+                status = getattr(resp, "status", None)
+                if status is None:
+                    # file-like without status (test doubles) → treat as ok
+                    return path
+                if int(status) < 400:
+                    return path
+                errors.append(f"{path}: HTTP {status}")
+        except (URLError, OSError, TimeoutError, ValueError) as e:
+            errors.append(f"{path}: {e}")
+    raise RuntimeError(
+        f"serve health check failed for {base!r}: " + "; ".join(errors)
+    )
+
+
+def wait_serve_healthy(
+    url: str,
+    *,
+    opener: UrlOpener | None = None,
+    attempts: int = 30,
+    interval_s: float = 1.0,
+    timeout_s: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Retry ``health_check_serve`` until success or attempts exhausted."""
+    last: Exception | None = None
+    for i in range(max(1, int(attempts))):
+        try:
+            return health_check_serve(url, opener=opener, timeout_s=timeout_s)
+        except RuntimeError as e:
+            last = e
+            if i + 1 < attempts:
+                sleep(interval_s)
+    raise RuntimeError(f"serve not healthy after {attempts} attempts: {last}")
+
+
+
+def worker_local_health_argv(port: int = DEFAULT_VLLM_PORT) -> list[str]:
+    """Argv for worker-local health probe via python3+urllib (no curl/wget).
+
+    Worker denylist blocks ``^curl\b``. Returns argv suitable for
+    ``connect_exec`` — never wrap in ``bash -lc``. Probes
+    ``/v1/models`` then ``/health`` on ``127.0.0.1:<port>``.
+    """
+    port_i = int(port)
+    code = (
+        "import urllib.request,sys;"
+        f"b='http://127.0.0.1:{port_i}';ok=0;err='';"
+        "\nfor p in ('/v1/models','/health'):"
+        "\n try:"
+        "\n  r=urllib.request.urlopen(b+p,timeout=5);"
+        " print(p+':'+r.read(400).decode('utf-8','replace')[:600]); ok=1; break"
+        "\n except Exception as e:"
+        "\n  err=repr(e)"
+        "\nif not ok:"
+        "\n print(err,file=sys.stderr); sys.exit(1)"
+    )
+    return ["python3", "-c", code]
+
+
+def harness_serve_config(
+    serve_url: str | None,
+    *,
+    generation_id: str | None = None,
+    harness_attached: bool = False,
+) -> dict[str, object]:
+    """Small harness ``start(config=…)`` fragment for the attached generation.
+
+    Engines that speak NewAPI/Codex still use their own base-URL env today;
+    this field is the Host→harness plumbing so a future engine (or wrapper)
+    can prefer the local vLLM endpoint without rewriting every engine.
+
+    When ``generation_id`` / ``harness_attached`` are set (Host.attach_harness),
+    adapters persist them under ``.rsi/`` so Review can verify attach is not
+    URL-only.
+    """
+    out: dict[str, object] = {}
+    if serve_url:
+        out["serve_url"] = str(serve_url)
+    if generation_id:
+        out["generation_id"] = str(generation_id)
+        out["harness_generation"] = str(generation_id)
+    if harness_attached:
+        out["harness_attached"] = True
+    return out
+
+
+__all__ = [
+    "DEFAULT_BASE_MODEL_SOURCE",
+    "DEFAULT_DEPLOY_IMAGE",
+    "DEFAULT_VLLM_BIND_HOST",
+    "DEFAULT_VLLM_MODULE",
+    "DEFAULT_VLLM_PORT",
+    "UrlOpener",
+    "build_vllm_serve_argv",
+    "copy_model_tree",
+    "harness_serve_config",
+    "health_check_serve",
+    "serve_url_for",
+    "wait_serve_healthy",
+    "worker_local_health_argv",
+]
