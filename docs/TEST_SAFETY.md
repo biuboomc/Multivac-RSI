@@ -65,23 +65,24 @@ Passing Host CLI does **not** mean Harness main path is done. Claim Harness only
 
 ## Resource ceilings (test defaults)
 
-Host/Gateway ``BudgetSpec`` defaults (2026-09-17):
+Host/Gateway ``BudgetSpec`` defaults (Dean 2026-09-19):
 
 ```text
 max_gpu_per_lease = 1
-max_concurrent_gpus = 1   # sum across occupying leases
+max_concurrent_gpus = 4   # sum across occupying leases; never >4
 ```
 
-Over-limit → hard reject (`resource_limit`), no silent clamp. Real rjob Harness
-smokes may use **gpu=0** or **gpu=1** under this ceiling (see
+Over-limit → hard reject (`resource_limit`), no silent clamp. Prefer few GPUs
+in normal operation; Host may hold multiple `Role.DEPLOY` leases for handover
+(overlap of 2 common) up to 4. Agent still cannot request deploy. Real rjob
+Harness smokes may use **gpu=0** or **gpu=1** per lease (see
 `scripts/e2e-real-rjob-harness-smoke-gpu1.sh` →
 `artifacts/real-rjob-harness-smoke-gpu1/`). Still forbids mounts / key leakage /
 gpu≥2 on one lease without new written auth.
 
-**Same-RSI deploy handover overlap** is the sole PolicyGateway exception that
-may hold **2** GPUs (previous deploy still up + next deploy). After
-`handover_stop` of the previous generation the ceiling returns to 1. A second
-GPU that is not this handover remains rejected.
+When a run deliberately sets `max_concurrent_gpus=1`, same-RSI deploy→deploy
+overlap may briefly raise the effective ceiling to 2; with the default of 4
+that exception is usually a no-op.
 
 See `docs/ADAPTER_CONTRACT.md`, `tests/test_resource_limits.py`, and
 `tests/test_deploy_handover.py`.

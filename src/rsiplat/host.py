@@ -8,10 +8,11 @@ receives ``host.agent_context()``.
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping, Sequence
 
 from rsiplat.agent import AgentContext, LLMClient
 from rsiplat.archive import Archive, ArchiveClient
@@ -22,10 +23,23 @@ from rsiplat.compute.backend import ComputeBackend
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_LISTEN_ENV, AGENT_GATE_TOKEN_ENV, AgentGateServer
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway, SecretStore
-from rsiplat.compute.lease import LeaseId, LeaseReceipt, Requester
+from rsiplat.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, LeaseState, Requester, Role
 from rsiplat.feedback import FeedbackChannel
 from rsiplat.generation import GenerationRegistry, PLATFORM_MOUNT_ROOT
 from rsiplat.image import DockerRuntime
+from rsiplat.serve import (
+    DEFAULT_BASE_MODEL_SOURCE,
+    DEFAULT_DEPLOY_IMAGE,
+    DEFAULT_VLLM_BIND_HOST,
+    DEFAULT_VLLM_PORT,
+    UrlOpener,
+    build_vllm_serve_argv,
+    copy_model_tree,
+    harness_serve_config,
+    health_check_serve,
+    serve_url_for,
+    wait_serve_healthy,
+)
 from rsiplat.initialization import Initializer, InitializationResult, default_workplace_initializer
 from rsiplat.plan_compile import ExecutionPlan, LogicalCycleIntent, compile_cycle_plan as _compile_cycle_plan
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
@@ -33,6 +47,11 @@ from rsiplat.spec import TaskSpec
 from rsiplat.targets import TargetDescriptor, TargetScope
 from rsiplat.verify import VerifyService
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
+
+
+def _shell_quote(s: str) -> str:
+    import shlex
+    return shlex.quote(str(s))
 
 
 @dataclass
@@ -253,14 +272,6 @@ class Host:
         """Platform: record that a generation exists."""
         return self.generations.register(generation_id)
 
-    def mark_generation_served(self, generation_id: str):
-        """Platform-only: mark generation served (not model self-report)."""
-        return self.generations.mark_served(generation_id)
-
-    def attach_harness(self, generation_id: str):
-        """Platform-only: attach harness to the given generation."""
-        return self.generations.attach_harness(generation_id)
-
     def allocate_weight_dir(
         self,
         generation_id: str,
@@ -270,6 +281,205 @@ class Host:
         """New child under ``<mount>/self/``; does not overwrite the live dir."""
         root = mount_root if mount_root is not None else PLATFORM_MOUNT_ROOT
         return self.generations.allocate_weight_dir(generation_id, mount_root=root)
+
+    def copy_base_model_into(
+        self,
+        generation_id: str,
+        *,
+        source: str | Path | None = None,
+        mount_root: str | Path | None = None,
+        weight_dir: str | Path | None = None,
+    ) -> Path:
+        """Host-side copy of base weights INTO an allocated ``self/<gen>/`` dir.
+
+        Production default source is MiniCPM under ``rsi/models/…``. Tests inject
+        a tmp ``source``. Never mounts the parent ``rsi/models`` tree for the agent.
+        """
+        self.generations.register(generation_id)
+        dest = Path(weight_dir) if weight_dir is not None else self.allocate_weight_dir(
+            generation_id, mount_root=mount_root
+        )
+        src = Path(source) if source is not None else DEFAULT_BASE_MODEL_SOURCE
+        copy_model_tree(src, dest)
+        self.generations.set_weight_dir(generation_id, dest)
+        return dest
+
+    def request_deploy(
+        self,
+        generation_id: str,
+        *,
+        gpu: int = 1,
+        image: str | None = None,
+        timeout_s: int = 3600,
+        wait: bool = True,
+        wait_timeout_s: float = 3600,
+        bind: bool = True,
+    ) -> LeaseId:
+        """HOST-only ``Role.DEPLOY`` request; prefer ROLL_0722 deploy image; bind lease.
+
+        Agent cannot call this path (uses ``host_compute``). ``bind=True`` records
+        ``deploy_lease_id`` on the generation via ``bind_deploy_lease``.
+        """
+        self.generations.register(generation_id)
+        img = (image or DEFAULT_DEPLOY_IMAGE).strip() or DEFAULT_DEPLOY_IMAGE
+        host_c = self.host_compute()
+        lid = host_c.request(
+            LeaseSpec(role=Role.DEPLOY, image=img, timeout_s=int(timeout_s), gpu=int(gpu))
+        )
+        if wait:
+            # wait raises on terminal failure / poll timeout; re-read as belt-and-suspenders
+            st = host_c.wait(lid, "READY", wait_timeout_s)
+            st2 = host_c.state(lid)
+            if st not in (LeaseState.READY, LeaseState.RUNNING) or st2 not in (
+                LeaseState.READY,
+                LeaseState.RUNNING,
+            ):
+                raise RuntimeError(
+                    f"request_deploy: lease {lid} not READY after wait "
+                    f"(wait returned {st.value}, state={st2.value})"
+                )
+        if bind:
+            self.generations.bind_deploy_lease(generation_id, lid)
+        return lid
+
+    def launch_vllm_serve(
+        self,
+        lease_id: LeaseId | str,
+        *,
+        weight_dir: str | Path,
+        port: int = DEFAULT_VLLM_PORT,
+        bind_host: str = DEFAULT_VLLM_BIND_HOST,
+        public_host: str | None = None,
+        argv: Sequence[str] | None = None,
+        exec_runner: Callable[[Sequence[str]], object] | None = None,
+        background: bool = True,
+    ) -> str:
+        """Start vLLM on the deploy worker; return the candidate ``serve_url``.
+
+        Does **not** mark served — callers must ``mark_generation_served`` after
+        a successful health check. ``exec_runner`` is injectable for unit tests
+        (no real GPU / docker). Production uses Host ``connect_exec`` with a
+        backgrounded shell when ``background=True``.
+        """
+        lid = LeaseId(str(lease_id))
+        cmd = list(argv) if argv is not None else build_vllm_serve_argv(
+            weight_dir, host=bind_host, port=port
+        )
+        if exec_runner is not None:
+            exec_runner(cmd)
+        else:
+            # Background via nohup so connect_exec returns; health check gates served.
+            if background:
+                shell = (
+                    "nohup "
+                    + " ".join(_shell_quote(a) for a in cmd)
+                    + f" > /tmp/vllm-serve-{port}.log 2>&1 &"
+                )
+                run_argv: list[str] = ["bash", "-lc", shell]
+            else:
+                run_argv = list(cmd)
+            self.host_compute().connect_exec(lid, run_argv, timeout_s=60)
+        host = public_host
+        if not host:
+            try:
+                entry = self.host_compute().machine_entry(lid)
+                host = entry.host or "127.0.0.1"
+            except Exception:
+                host = "127.0.0.1"
+        return serve_url_for(host, port)
+
+    def mark_generation_served(
+        self,
+        generation_id: str,
+        *,
+        serve_url: str | None = None,
+        require_health: bool = True,
+        urlopen: UrlOpener | None = None,
+        health_attempts: int = 1,
+        health_interval_s: float = 0.0,
+    ):
+        """Platform-only: mark generation served (not model self-report).
+
+        When ``serve_url`` is provided, optionally health-check first, then
+        record ``serve_url`` on the generation, then mark served. Existing
+        callers that omit ``serve_url`` keep prior behaviour (mark only).
+        """
+        if serve_url:
+            if require_health:
+                if health_attempts > 1:
+                    wait_serve_healthy(
+                        serve_url,
+                        opener=urlopen,
+                        attempts=health_attempts,
+                        interval_s=health_interval_s,
+                    )
+                else:
+                    health_check_serve(serve_url, opener=urlopen)
+            self.generations.set_serve_url(generation_id, serve_url)
+        return self.generations.mark_served(generation_id)
+
+    def attach_harness(
+        self,
+        generation_id: str,
+        *,
+        workdir: str | Path | None = None,
+        start_harness: bool = True,
+        harness_id: str = "stub",
+    ):
+        """Platform-only: attach harness to ``generation_id`` with on-disk evidence.
+
+        Writing ``serve_url`` alone is not enough for handover: this persists
+        ``harness_attached=true`` and ``harness_generation=<id>`` under
+        ``<workdir>/.rsi/`` (and optionally starts the stub harness so
+        ``.rsi/serve_url`` + markers exist). Returns the generation record.
+        """
+        rec = self.generations.attach_harness(generation_id)
+        wd = Path(workdir) if workdir is not None else Path(self.run_dir)
+        wd.mkdir(parents=True, exist_ok=True)
+        rsi = wd / ".rsi"
+        rsi.mkdir(parents=True, exist_ok=True)
+        nl = "\n"
+        (rsi / "harness_generation").write_text(generation_id + nl, encoding="utf-8")
+        (rsi / "harness_attached").write_text("true" + nl, encoding="utf-8")
+        snap = self.generations.snapshot()
+        (rsi / "generation_snapshot.json").write_text(
+            json.dumps(snap, indent=2) + nl, encoding="utf-8"
+        )
+        cfg = self.harness_config_for(generation_id)
+        (rsi / "harness_config.json").write_text(
+            json.dumps(cfg, indent=2) + nl, encoding="utf-8"
+        )
+        if rec.serve_url:
+            (rsi / "serve_url").write_text(str(rec.serve_url) + nl, encoding="utf-8")
+        if start_harness:
+            from rsiplat.runner import load_harness
+
+            harness = load_harness(harness_id)
+            harness.start(workdir=wd, config=cfg)
+            # Leave started markers on disk; stop in-process adapter so we do not
+            # hold engines across smoke exit (disk evidence remains).
+            try:
+                harness.stop()
+            except Exception:
+                pass
+        return rec
+
+    def harness_config_for(self, generation_id: str) -> dict[str, object]:
+        """Config fragment for ``harness.start`` including attached ``serve_url``.
+
+        Wired: ``serve_url`` + ``harness_generation`` / ``harness_attached`` on
+        the config mapping (persisted under ``.rsi/`` by ``attach_harness``).
+        Stubbed: auto-rewiring every NewAPI/Codex engine to prefer this URL
+        (engines still honour their own ``OPENAI_BASE_URL`` / provider env
+        unless a wrapper sets them).
+        """
+        rec = self.generations.get(generation_id)
+        attached = bool(rec and rec.harness_attached)
+        return harness_serve_config(
+            rec.serve_url if rec else None,
+            generation_id=generation_id if attached or rec is not None else None,
+            harness_attached=attached,
+        )
 
     def handover_stop(
         self,

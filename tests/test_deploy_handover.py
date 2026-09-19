@@ -23,7 +23,7 @@ def _spec(role=Role.TRAIN, gpu=0, timeout=60, image="img"):
     return LeaseSpec(role=role, image=image, timeout_s=timeout, gpu=gpu)
 
 
-def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, train_gpu=8):
+def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=4, train_gpu=8):
     budget = BudgetSpec(
         wall_s=600,
         gpu_s=10_000,
@@ -43,13 +43,13 @@ def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, train_gpu=8):
     )
 
 
-# --------------------------------------------------------------------------- GPU handover overlap
-def test_handover_overlap_allows_second_deploy_gpu(tmp_path):
+# --------------------------------------------------------------------------- GPU ceilings (default concurrent=4)
+def test_host_can_hold_two_deploys_under_ceiling_four(tmp_path):
+    """Handover overlap: Host holds prev+next deploy (2 GPUs) under concurrent=4."""
     h = _host(tmp_path)
     try:
         host_c = h.host_compute()
         prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
-        # Same-RSI deploy handover: second deploy GPU allowed while prev still up.
         nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
         host_c.release(nxt)
         host_c.release(prev)
@@ -57,51 +57,17 @@ def test_handover_overlap_allows_second_deploy_gpu(tmp_path):
         h.close()
 
 
-def test_after_previous_stopped_second_gpu_rejected(tmp_path):
-    """After prev deploy is stopped, only next remains — ceiling returns to 1.
-
-    A non-handover second GPU (e.g. WORKER) must be rejected. (A later
-    deploy→deploy handover may again use the overlap exception.)
-    """
-    h = _host(tmp_path)
+def test_concurrent_ceiling_four_allows_four_rejects_fifth(tmp_path):
+    h = _host(tmp_path, max_concurrent_gpus=4)
     try:
         host_c = h.host_compute()
-        prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
-        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
-        host_c.release(prev)  # previous stopped → ceiling back to 1
-        with pytest.raises(LeaseRejected) as ei:
-            h.agent_context().compute.request(_spec(Role.WORKER, gpu=1))
-        assert ei.value.code == "resource_limit"
-        assert "max_concurrent_gpus" in ei.value.reason
-        host_c.release(nxt)
-    finally:
-        h.close()
-
-
-def test_second_gpu_not_handover_rejected(tmp_path):
-    h = _host(tmp_path)
-    try:
-        ctx = h.agent_context()
-        a = ctx.compute.request(_spec(Role.TRAIN, gpu=1))
-        with pytest.raises(LeaseRejected) as ei:
-            ctx.compute.request(_spec(Role.WORKER, gpu=1))
-        assert ei.value.code == "resource_limit"
-        ctx.compute.release(a)
-    finally:
-        h.close()
-
-
-def test_third_gpu_rejected_even_during_handover(tmp_path):
-    h = _host(tmp_path)
-    try:
-        host_c = h.host_compute()
-        a = host_c.request(_spec(Role.DEPLOY, gpu=1))
-        b = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        held = [host_c.request(_spec(Role.DEPLOY, gpu=1)) for _ in range(4)]
         with pytest.raises(LeaseRejected) as ei:
             host_c.request(_spec(Role.DEPLOY, gpu=1))
         assert ei.value.code == "resource_limit"
-        host_c.release(a)
-        host_c.release(b)
+        assert "max_concurrent_gpus" in ei.value.reason
+        for lid in held:
+            host_c.release(lid)
     finally:
         h.close()
 
@@ -113,6 +79,41 @@ def test_gpu_gt_one_on_one_lease_rejected(tmp_path):
             h.host_compute().request(_spec(Role.DEPLOY, gpu=2))
         assert ei.value.code == "resource_limit"
         assert "max_gpu_per_lease" in ei.value.reason
+    finally:
+        h.close()
+
+
+# --------------------------------------------------------------------------- overlap exception when concurrent deliberately set to 1
+def test_overlap_exception_when_concurrent_is_one(tmp_path):
+    """When a run sets max_concurrent_gpus=1, deploy→deploy overlap may hold 2."""
+    h = _host(tmp_path, max_concurrent_gpus=1)
+    try:
+        host_c = h.host_compute()
+        prev = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
+        with pytest.raises(LeaseRejected) as ei:
+            host_c.request(_spec(Role.DEPLOY, gpu=1))
+        assert ei.value.code == "resource_limit"
+        host_c.release(prev)
+        # After prev stopped, only nxt remains — non-handover second GPU rejected.
+        with pytest.raises(LeaseRejected) as ei2:
+            h.agent_context().compute.request(_spec(Role.WORKER, gpu=1))
+        assert ei2.value.code == "resource_limit"
+        assert "max_concurrent_gpus" in ei2.value.reason
+        host_c.release(nxt)
+    finally:
+        h.close()
+
+
+def test_second_gpu_not_handover_rejected_when_concurrent_one(tmp_path):
+    h = _host(tmp_path, max_concurrent_gpus=1)
+    try:
+        ctx = h.agent_context()
+        a = ctx.compute.request(_spec(Role.TRAIN, gpu=1))
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(_spec(Role.WORKER, gpu=1))
+        assert ei.value.code == "resource_limit"
+        ctx.compute.release(a)
     finally:
         h.close()
 
@@ -368,3 +369,301 @@ def test_new_weight_dir_under_self_does_not_overwrite_live(tmp_path):
     again = reg.allocate_weight_dir("gen-a", mount_root=mount)
     assert again != live
     assert (live / "weights.bin").read_text() == "live\n"
+
+
+# --------------------------------------------------------------------------- Host model copy + serve health gate + harness serve_url
+def test_copy_base_model_into_allocated_weight_dir(tmp_path):
+    from rsiplat.serve import copy_model_tree
+
+    src = tmp_path / "models--openbmb--MiniCPM5-2B"
+    src.mkdir()
+    (src / "config.json").write_text('{"arch":"minicpm"}\n', encoding="utf-8")
+    (src / "weights.bin").write_bytes(b"fake-weights")
+
+    mount = tmp_path / "mount_space"
+    mount.mkdir()
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-copy")
+        dest = h.copy_base_model_into("gen-copy", source=src, mount_root=mount)
+        assert dest.is_dir()
+        assert dest.parent == mount / "self"
+        assert (dest / "config.json").read_text() == '{"arch":"minicpm"}\n'
+        assert (dest / "weights.bin").read_bytes() == b"fake-weights"
+        rec = h.generations.get("gen-copy")
+        assert rec is not None
+        assert rec.weight_dir == str(dest)
+        # pure helper also works
+        dest2 = tmp_path / "other"
+        copy_model_tree(src, dest2)
+        assert (dest2 / "weights.bin").is_file()
+    finally:
+        h.close()
+
+
+def test_mark_served_requires_health_when_serve_url_given(tmp_path):
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-h")
+
+        class _Boom:
+            def __enter__(self):
+                raise OSError("refused")
+
+            def __exit__(self, *a):
+                return False
+
+        def bad_open(url, timeout=5.0):  # noqa: ARG001
+            return _Boom()
+
+        with pytest.raises(RuntimeError, match="health check failed"):
+            h.mark_generation_served(
+                "gen-h",
+                serve_url="http://127.0.0.1:9",
+                require_health=True,
+                urlopen=bad_open,
+            )
+        assert h.generations.is_served("gen-h") is False
+        assert h.generations.get("gen-h").serve_url is None
+
+        class _Ok:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def good_open(url, timeout=5.0):  # noqa: ARG001
+            return _Ok()
+
+        rec = h.mark_generation_served(
+            "gen-h",
+            serve_url="http://deploy.example:8000",
+            require_health=True,
+            urlopen=good_open,
+        )
+        assert rec.served is True
+        assert rec.serve_url == "http://deploy.example:8000"
+    finally:
+        h.close()
+
+
+def test_harness_config_for_exposes_serve_url(tmp_path):
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-s")
+        h.generations.set_serve_url("gen-s", "http://10.0.0.2:8000")
+        cfg = h.harness_config_for("gen-s")
+        assert cfg["serve_url"] == "http://10.0.0.2:8000"
+        assert cfg.get("generation_id") == "gen-s"
+        assert cfg.get("harness_attached") is not True
+        h.attach_harness("gen-s", workdir=tmp_path / "attach-wd", start_harness=True)
+        # after attach: registry + on-disk evidence
+        assert h.generations.harness_generation == "gen-s"
+        assert h.generations.get("gen-s").harness_attached is True
+        aw = tmp_path / "attach-wd"
+        assert (aw / ".rsi" / "harness_generation").read_text().strip() == "gen-s"
+        assert (aw / ".rsi" / "harness_attached").read_text().strip() == "true"
+        assert (aw / ".rsi" / "serve_url").read_text().strip() == "http://10.0.0.2:8000"
+        cfg2 = h.harness_config_for("gen-s")
+        assert cfg2.get("harness_attached") is True
+        assert cfg2.get("harness_generation") == "gen-s"
+        # stub harness accepts serve_url + attach markers
+        from rsiplat.runner import load_harness
+
+        harness = load_harness("stub")
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        harness.start(workdir=wd, config=cfg2)
+        assert harness._serve_url == "http://10.0.0.2:8000"
+        assert (wd / ".rsi" / "serve_url").read_text().strip() == "http://10.0.0.2:8000"
+        assert (wd / ".rsi" / "harness_generation").read_text().strip() == "gen-s"
+        assert (wd / ".rsi" / "harness_attached").read_text().strip() == "true"
+        harness.stop()
+    finally:
+        h.close()
+
+
+def test_request_deploy_binds_lease_and_uses_deploy_image(tmp_path):
+    from rsiplat.serve import DEFAULT_DEPLOY_IMAGE
+
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-d")
+        lid = h.request_deploy("gen-d", gpu=1, timeout_s=60)
+        rec = h.generations.get("gen-d")
+        assert rec is not None
+        assert rec.deploy_lease_id == lid
+        # FakeGpuBackend recorded the provisioned image
+        provisioned = h.backend.provisioned
+        assert provisioned, "expected a provisioned deploy lease"
+        assert provisioned[-1].spec.image == DEFAULT_DEPLOY_IMAGE
+        assert provisioned[-1].spec.role == Role.DEPLOY
+        h.host_compute().release(lid)
+    finally:
+        h.close()
+
+
+def test_launch_vllm_serve_uses_injectable_exec_and_builds_url(tmp_path):
+    from rsiplat.serve import build_vllm_serve_argv
+
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-v")
+        lid = h.request_deploy("gen-v", gpu=1, timeout_s=60)
+        seen: list[list[str]] = []
+
+        def fake_exec(argv):
+            seen.append(list(argv))
+
+        url = h.launch_vllm_serve(
+            lid,
+            weight_dir="/workspace/mount_space/self/gen-v",
+            port=9001,
+            public_host="worker.example",
+            exec_runner=fake_exec,
+        )
+        assert url == "http://worker.example:9001"
+        assert len(seen) == 1
+        assert seen[0] == build_vllm_serve_argv(
+            "/workspace/mount_space/self/gen-v", port=9001
+        )
+        h.host_compute().release(lid)
+    finally:
+        h.close()
+
+
+
+def test_worker_local_health_argv_has_no_curl_or_wget():
+    """Worker denylist blocks curl/wget; probe must be python3+urllib only."""
+    from rsiplat.serve import worker_local_health_argv
+
+    argv = worker_local_health_argv(port=8000)
+    assert isinstance(argv, list)
+    assert argv[0] == "python3"
+    assert argv[1] == "-c"
+    assert len(argv) == 3
+    joined = " ".join(argv).lower()
+    assert "curl" not in joined
+    assert "wget" not in joined
+    assert "urllib" in argv[2]
+    assert "127.0.0.1:8000" in argv[2]
+    assert "/v1/models" in argv[2]
+    assert "/health" in argv[2]
+    # must not be a bash -lc wrapper
+    assert "bash" not in joined
+
+
+def test_snapshot_includes_serve_url(tmp_path):
+
+    reg = GenerationRegistry()
+    reg.register("g1")
+    reg.set_serve_url("g1", "http://x:8000")
+    snap = reg.snapshot()
+    assert snap["generations"][0]["serve_url"] == "http://x:8000"
+
+
+def test_gateway_wait_raises_on_terminal_failure(tmp_path):
+    """PolicyGateway.wait must raise (not silently return) on FAILED before READY."""
+    from fakes import FakeGpuBackend
+    from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
+    from rsiplat.host import Host
+    from conftest import make_task
+
+    be = FakeGpuBackend()
+    task = make_task(strict=True)
+    h = Host.create(
+        task, be, tmp_path / "r",
+        secrets={"AGENT_LLM_KEY": "k", "JUDGE_LLM_KEY": "j"},
+    )
+    try:
+        ctx = h.agent_context()
+        lid = ctx.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=60, gpu=1))
+        handle = next(iter(be.units))
+        be.preempt(handle)
+        with pytest.raises(RuntimeError, match="terminal state FAILED"):
+            ctx.compute.wait(lid, "READY", timeout_s=2)
+        assert ctx.compute.state(lid) == LeaseState.FAILED
+    finally:
+        h.close()
+
+
+def test_gateway_wait_raises_on_poll_timeout(tmp_path):
+    """PolicyGateway.wait must raise on poll timeout while still provisioning."""
+    from fakes import FakeGpuBackend
+    from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
+    from rsiplat.host import Host
+    from conftest import make_task
+
+    be = FakeGpuBackend(queue_polls=10_000)
+    task = make_task(strict=True)
+    h = Host.create(
+        task, be, tmp_path / "r",
+        secrets={"AGENT_LLM_KEY": "k", "JUDGE_LLM_KEY": "j"},
+    )
+    try:
+        ctx = h.agent_context()
+        lid = ctx.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=60, gpu=1))
+        with pytest.raises(RuntimeError, match="timed out"):
+            ctx.compute.wait(lid, "READY", timeout_s=0.2)
+        # still non-terminal (queued/provisioning) — timeout of wait != lease TIMEOUT
+        assert not ctx.compute.state(lid).terminal
+    finally:
+        h.close()
+
+
+def test_request_deploy_raises_when_wait_fails(tmp_path, monkeypatch):
+    """Host.request_deploy must not bind/continue when wait leaves lease non-READY."""
+    from fakes import FakeGpuBackend
+    from rsiplat.compute.lease import LeaseState, Role
+    from rsiplat.host import Host
+    from conftest import make_task
+
+    be = FakeGpuBackend(queue_polls=10_000)
+    task = make_task(strict=True)
+    h = Host.create(
+        task, be, tmp_path / "r",
+        secrets={"AGENT_LLM_KEY": "k", "JUDGE_LLM_KEY": "j"},
+    )
+    try:
+        h.register_generation("gen-fail")
+        with pytest.raises(RuntimeError, match="timed out|not READY|terminal"):
+            h.request_deploy("gen-fail", gpu=1, timeout_s=60, wait_timeout_s=0.2)
+        rec = h.generations.get("gen-fail")
+        assert rec is not None
+        # bind must not happen on failed wait
+        assert rec.deploy_lease_id is None
+    finally:
+        h.close()
+
+
+def test_attach_harness_disk_evidence_required_for_handover_claim(tmp_path):
+    """Review: URL-only is not attach; need harness_attached + harness_generation on disk."""
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen2")
+        h.generations.set_serve_url("gen2", "http://worker:8000")
+        h.mark_generation_served("gen2")
+        # URL recorded but not attached yet
+        assert h.generations.harness_generation is None
+        wd = tmp_path / "harness-home"
+        h.attach_harness("gen2", workdir=wd)
+        assert h.generations.harness_generation == "gen2"
+        assert h.generations.get("gen2").harness_attached is True
+        rsi = wd / ".rsi"
+        assert (rsi / "harness_generation").read_text().strip() == "gen2"
+        assert (rsi / "harness_attached").read_text().strip() == "true"
+        snap = __import__("json").loads((rsi / "generation_snapshot.json").read_text())
+        assert snap["harness_generation"] == "gen2"
+        gens = {g["generation_id"]: g for g in snap["generations"]}
+        assert gens["gen2"]["harness_attached"] is True
+        assert gens["gen2"]["served"] is True
+        ok, reason = h.generations.can_handover_stop(next_generation="gen2")
+        assert ok, reason
+    finally:
+        h.close()

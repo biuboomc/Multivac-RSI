@@ -27,6 +27,7 @@ class StubHarness:
         self._workdir: Path | None = None
         self._surface: HarnessSurface | None = None
         self._started = False
+        self._serve_url: str | None = None
 
     def capabilities(self) -> HarnessCapabilities:
         return HarnessCapabilities(
@@ -50,6 +51,25 @@ class StubHarness:
         gate = config.get("agent_gate") if config else None
         if gate:
             os.environ.setdefault("RSI_AGENT_GATE", str(gate))
+        # Host-attached generation serve endpoint (plumbing; engines may ignore).
+        self._serve_url = None
+        serve_url = config.get("serve_url") if config else None
+        if serve_url:
+            self._serve_url = str(serve_url)
+            os.environ.setdefault("RSI_SERVE_URL", self._serve_url)
+            rsi = self._workdir / ".rsi"
+            rsi.mkdir(parents=True, exist_ok=True)
+            (rsi / "serve_url").write_text(self._serve_url + "\n", encoding="utf-8")
+        # Platform attach markers (Host.attach_harness); URL alone is not enough.
+        gen = None
+        if config:
+            gen = config.get("harness_generation") or config.get("generation_id")
+        if gen:
+            rsi = self._workdir / ".rsi"
+            rsi.mkdir(parents=True, exist_ok=True)
+            (rsi / "harness_generation").write_text(str(gen) + "\n", encoding="utf-8")
+            if config.get("harness_attached"):
+                (rsi / "harness_attached").write_text("true\n", encoding="utf-8")
         self._started = True
         (self._workdir / ".rsi-harness").write_text("stub\n", encoding="utf-8")
 

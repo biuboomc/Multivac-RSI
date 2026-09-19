@@ -41,31 +41,33 @@ capability check.
 | Field | Test default | Meaning |
 |---|---|---|
 | `max_gpu_per_lease` | **1** | Single `lease request` GPU ceiling |
-| `max_concurrent_gpus` | **1** | Sum of `spec.gpu` over non-terminal occupying leases |
+| `max_concurrent_gpus` | **4** | Sum of `spec.gpu` over non-terminal occupying leases (Dean 2026-09-19) |
 | `max_concurrent_leases` | 4 | Concurrent lease count (existing) |
 | `lease_count` / `gpu_s` | (budget) | Run meters (existing) |
 
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.
 
-**Handover overlap exception (same RSI only):** while a previous-generation
-`Role.DEPLOY` still occupies one GPU and the next-generation `DEPLOY` is
-being provisioned, PolicyGateway may allow **2** concurrent GPUs. After the
-previous generation is stopped (platform `handover_stop` → adapter destroy →
-`rjob stop`), the ceiling returns to 1. A second GPU that is not this
-handover, and any third GPU, are still rejected. `gpu>1` on one lease is
-still rejected. The limit stays in PolicyGateway — not Kernel /
-RecursiveSubject / the harness main loop.
+**Policy (Dean 2026-09-19):** `max_gpu_per_lease=1`, `max_concurrent_gpus=4`.
+Prefer few GPUs in normal operation; Host may hold multiple `Role.DEPLOY`
+leases for handover (overlap of 2 is the common case) up to 4; never more
+than 4. Agent still cannot request or release deploy. Limits stay in
+PolicyGateway — not Kernel / RecursiveSubject / the harness main loop.
+
+**Overlap exception when concurrent is deliberately lowered:** if a run sets
+`max_concurrent_gpus=1`, same-RSI deploy→deploy overlap may briefly raise
+the effective ceiling to `max(conc, 2)`. With the default concurrent=4 this
+exception is usually a no-op. `gpu>1` on one lease is still rejected.
 
 Tests: `tests/test_resource_limits.py`, `tests/test_deploy_handover.py`.
 
-### Authorized phase note (2026-09-18)
+### Authorized phase note (2026-09-18 / 2026-09-19)
 
-Dean authorized **GPU=1** real-rjob Harness smoke under these ceilings, still
-**zero mounts**. Adapter `RjobRlaunchBackend.max_gpu_per_lease` default raised
-**0→1** so Capabilities are honest; Gateway 1/1 remains the hard run limit.
-Requesting `gpu=2` or a second concurrent occupying GPU must surface
-`resource_limit` (never silent clamp). Evidence:
+Dean authorized **GPU=1** real-rjob Harness smoke under per-lease=1 (still
+**zero mounts** for that smoke). Adapter `RjobRlaunchBackend.max_gpu_per_lease`
+default raised **0→1** so Capabilities are honest. Gateway concurrent ceiling
+is now **4** (2026-09-19); requesting `gpu=2` on one lease or a 5th concurrent
+GPU must surface `resource_limit` (never silent clamp). Evidence (gpu1 smoke):
 `artifacts/real-rjob-harness-smoke-gpu1/`.
 
 ### Default RSI directory (2026-09-18)
@@ -91,12 +93,40 @@ semantics are unchanged. Destination stays `/workspace/mount_space`.
 ### Generation record + handover stop
 
 The platform tracks which generation exists, which is marked **served**
-(platform write — not model self-report), and which generation the harness is
-attached to (`GenerationRegistry`). Stopping the previous generation has
-exactly one allowed path: `PolicyGateway.handover_stop` / `Host.handover_stop`,
-which requires next generation marked served **and** harness attached to next;
-then adapter `destroy` (default `rjob stop`, `delete_job_on_destroy` off). This
-is not the model calling `lease.release` on the deploy lease. No vLLM wiring.
+(platform write — not model self-report), which generation the harness is
+attached to, and the health-checked `serve_url` (`GenerationRegistry`).
+Stopping the previous generation has exactly one allowed path:
+`PolicyGateway.handover_stop` / `Host.handover_stop`, which requires next
+generation marked served **and** harness attached to next; then adapter
+`destroy` (default `rjob stop`, `delete_job_on_destroy` off). This is not the
+model calling `lease.release` on the deploy lease.
+
+### Host model copy + vLLM serve (locked stage)
+
+Host orchestration (`Host.copy_base_model_into`, `Host.request_deploy`,
+`Host.launch_vllm_serve`, `Host.mark_generation_served`):
+
+1. Copy base weights **from**
+   `/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B`
+   **into** `allocate_weight_dir` → `/workspace/mount_space/self/<generation>/`
+   (Host-side `shutil.copytree` only; injectable source for tests). Do **not**
+   mount the parent `rsi/models` tree; the agent never sees the parent.
+2. Prefer deploy image
+   `registry.example/project-gpu/account_image:ROLL_0722`.
+3. Start vLLM on the deploy worker (`python -m vllm.entrypoints.openai.api_server`
+   by default; argv injectable). Health-check `GET /v1/models` or `/health`
+   (injectable URL opener) **before** `mark_served`; record `serve_url` on the
+   generation.
+4. `Host.harness_config_for(generation_id)` exposes `{"serve_url": …}` for
+   `harness.start`. **Wired:** config field + stub/cli_glue store
+   `RSI_SERVE_URL`. **Stubbed:** auto-rewiring every NewAPI/Codex engine to
+   prefer this URL (engines still honour their own provider env unless a
+   wrapper sets it).
+5. Handover: new weight dir (no overwrite live) → second deploy serves new dir
+   → mark_served + attach harness → `handover_stop` previous (stop not delete).
+
+Helpers live in `rsiplat.serve`. Unit tests mock adapter/session/exec; no real
+GPU or docker required. Real rjob smoke remains a later step.
 
 
 ## Release is an adapter verb
@@ -146,6 +176,6 @@ Canonical capability `name` should match `ExecutionMedium` /
 | Registry id | Class | Lifecycle | Notes |
 |---|---|---|---|
 | `mock-rjob` | `MockRjobBackend` | yes | local staging; `protocol=local` |
-| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: project_gpu, **gpu≤1** (handover overlap may hold 2), one platform RSI dir mount (deploy remounts existing; other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
+| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: project_gpu, **gpu≤1 per lease** (Gateway concurrent default 4; Host may hold multiple deploys for handover), one platform RSI dir mount (deploy remounts existing; other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `rjob-stub` | `RjobRlaunchBackend` (stubs) | **no** | caps-only checklist |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |

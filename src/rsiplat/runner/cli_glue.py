@@ -46,6 +46,7 @@ class CliHarnessGlue:
         self._surface: HarnessSurface | None = None
         self._started = False
         self._binary: str | None = None
+        self._serve_url: str | None = None
 
     def capabilities(self) -> HarnessCapabilities:
         present = self.resolve_binary() is not None
@@ -93,6 +94,24 @@ class CliHarnessGlue:
         self._surface = HarnessSurface(self._workdir, self.engine_id, mount_root=mr)  # type: ignore[arg-type]
         self._surface.ensure()
         self._binary = self.resolve_binary()
+        # Host-attached generation serve_url (config field only; engines keep
+        # their own OPENAI_BASE_URL / provider wiring unless a wrapper sets it).
+        serve_url = config.get("serve_url") if config else None
+        self._serve_url = str(serve_url) if serve_url else None
+        if self._serve_url:
+            os.environ.setdefault("RSI_SERVE_URL", self._serve_url)
+        gen = None
+        if config:
+            gen = config.get("harness_generation") or config.get("generation_id")
+        if gen or self._serve_url:
+            rsi = self._workdir / ".rsi"
+            rsi.mkdir(parents=True, exist_ok=True)
+            if self._serve_url:
+                (rsi / "serve_url").write_text(self._serve_url + "\n", encoding="utf-8")
+            if gen:
+                (rsi / "harness_generation").write_text(str(gen) + "\n", encoding="utf-8")
+                if config and config.get("harness_attached"):
+                    (rsi / "harness_attached").write_text("true\n", encoding="utf-8")
         self._started = True
         marker = self._workdir / ".rsi-harness"
         marker.write_text(self.engine_id + "\n", encoding="utf-8")
