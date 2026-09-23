@@ -4,7 +4,7 @@
 - **状态**: **PASS（codex × RjobRlaunchBackend × gpu=0 × 持 lease ≥3 eval.submit_attempt → 再 release）**
 - **拒关返工**: Review/PM 拒 `082cd93`（先 `lease.release` 再 Host 评测；空 `round_*_last_result` / `projection_keys=[]`）
 - **base tip（拒关）**: `082cd9371264692b2d2ced8c409a633f27a50de3`
-- **branch tip**：**`bcd62ec2944e215855d85dbb4ad4e6623c7f961e`**（fix=`b925934`）（**未 push**）
+- **branch tip（未 push）**: 以 `git rev-parse HEAD` 为准；功能修复=`b925934`；拒关 base=`082cd93`
 - **配置包**: `examples/task_packages/demo_control`（package_id=`explicit-control`，score_backend=harbor fixture）
 - **harness**: `codex`（非 stub）
 - **compute backend**: `RjobRlaunchBackend`（`delete_job_on_destroy=False` → `rjob stop`）
