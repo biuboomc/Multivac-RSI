@@ -271,8 +271,15 @@ class CodexHarness(CliHarnessGlue):
             )
 
     def _augment_prompt(self, prompt: str) -> str:
-        """Append a short Option A compute reminder when the agent gate is live."""
+        """Append a short Option A compute reminder when the agent gate is live.
+
+        Set ``RSI_CODEX_COMPUTE_HINT=0`` to skip (eval hillclimb full-loop smokes
+        need the gate for submit-attempt without forcing lease/connect).
+        """
         if not os.environ.get("RSI_AGENT_GATE"):
+            return prompt
+        hint_flag = (os.environ.get("RSI_CODEX_COMPUTE_HINT") or "1").strip().lower()
+        if hint_flag in {"0", "false", "no", "off"}:
             return prompt
         skill_rel = f"harness/codex/skills/{PLATFORM_COMPUTE_SKILL}"
         role = (os.environ.get("RSI_CONNECT_ROLE") or "env").strip() or "env"
@@ -513,6 +520,8 @@ class OpenCodeHarness(CliHarnessGlue):
         os.environ.setdefault("XDG_CONFIG_HOME", str(xdg / "config"))
         os.environ.setdefault("XDG_DATA_HOME", str(xdg / "data"))
         os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
+        # Same-session multi-turn: track completed turns for ``--continue``.
+        self._opencode_turn_count = 0
 
     def _write_opencode_provider_config(self) -> None:
         """Write XDG opencode.json for openai-compatible NewAPI (provider=newapi)."""
@@ -562,8 +571,6 @@ class OpenCodeHarness(CliHarnessGlue):
     ) -> HarnessTurnResult:
         assert self._workdir is not None
         self._write_opencode_provider_config()
-        # Only resume when RSI_OPENCODE_RESUME=1; a fresh smoke/session id
-        # is not an OpenCode session and would fail with "Session not found".
         argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
         model = (os.environ.get("RSI_OPENCODE_MODEL") or os.environ.get("OPENAI_MODEL") or "").strip()
         if model:
@@ -572,11 +579,19 @@ class OpenCodeHarness(CliHarnessGlue):
                 provider = (os.environ.get("RSI_OPENCODE_PROVIDER") or "newapi").strip()
                 model = f"{provider}/{model}"
             argv.extend(["-m", model])
-        if session_id and os.environ.get("RSI_OPENCODE_RESUME") == "1":
-            argv.extend(["--session", session_id])
+        # Resume same OpenCode conversation across HarnessExecutor.run_turn.
+        # Prefer explicit --session when caller passes a real OpenCode id;
+        # otherwise --continue after the first turn (RSI_SESSION_ID is a Host
+        # id and must NOT be passed as --session or OpenCode errors).
+        if os.environ.get("RSI_OPENCODE_RESUME") == "1":
+            if session_id and not str(session_id).startswith(("full-loop-", "rsi-", "session-")):
+                argv.extend(["--session", session_id])
+            elif int(getattr(self, "_opencode_turn_count", 0) or 0) > 0:
+                argv.append("--continue")
         argv.append(prompt)
         try:
             proc = self.invoke(argv)
+            self._opencode_turn_count = int(getattr(self, "_opencode_turn_count", 0) or 0) + 1
             return self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
