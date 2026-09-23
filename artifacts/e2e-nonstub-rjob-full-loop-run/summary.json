@@ -1,0 +1,225 @@
+{
+  "ok": true,
+  "tip": "566dd2993cdcddb2ba71c82d0bacaa7893d10359",
+  "origin_main": "566dd2993cdcddb2ba71c82d0bacaa7893d10359",
+  "tip_aligned": true,
+  "started_at_local": "2026-09-24 01:27:53 +0800 CST (Asia/Shanghai)",
+  "package": "examples/task_packages/demo_control",
+  "package_id": "explicit-control",
+  "harness": "codex",
+  "compute_backend": "RjobRlaunchBackend",
+  "compute_mode": "rjob",
+  "gpu": 0,
+  "score_backend": "harbor (fixture via demo_control)",
+  "executor": "HarnessExecutor",
+  "path_model": "HarnessExecutor single run_turn; agent-driven ≥N eval.submit_attempt cycles in-session + real rjob lease; NOT InnerLoop/KeepGoal/stub-eval-smoke",
+  "session_id": "full-loop-b983ec57",
+  "host_run_dir": "/home/chenguanxu/rsi-flnr-340744",
+  "steps": 3,
+  "rounds": [
+    {
+      "round": 1,
+      "pass": true,
+      "status": "ok",
+      "attempt_id": "att-ed1527c3e0",
+      "aggregate": 1.0000000000000007e-09,
+      "answers": {
+        "p1": "0"
+      },
+      "answers_changed": false,
+      "projection_keys": [],
+      "first_user_has_brief": true,
+      "opening_brief_injected_marker": true,
+      "agent_decision": {
+        "k": 1,
+        "answers": {
+          "p1": "0"
+        },
+        "aggregate": 1.0000000000000007e-09,
+        "attempt_id": "att-ed1527c3e0"
+      },
+      "decision_based_on_projection": null,
+      "multi_in_turn": true
+    },
+    {
+      "round": 2,
+      "pass": true,
+      "status": "ok",
+      "attempt_id": "att-21b502dd21",
+      "aggregate": 1.0000000000000007e-09,
+      "answers": {
+        "p1": "4",
+        "h1": "1"
+      },
+      "answers_changed": true,
+      "projection_keys": [],
+      "first_user_has_brief": null,
+      "opening_brief_injected_marker": true,
+      "agent_decision": {
+        "k": 2,
+        "answers": {
+          "p1": "4",
+          "h1": "1"
+        },
+        "aggregate": 1.0000000000000007e-09,
+        "attempt_id": "att-21b502dd21"
+      },
+      "decision_based_on_projection": true,
+      "multi_in_turn": true
+    },
+    {
+      "round": 3,
+      "pass": true,
+      "status": "ok",
+      "attempt_id": "att-bb41e0e0ba",
+      "aggregate": 1.0000000000000007e-09,
+      "answers": {
+        "p1": "4",
+        "h1": "2"
+      },
+      "answers_changed": true,
+      "projection_keys": [],
+      "first_user_has_brief": null,
+      "opening_brief_injected_marker": true,
+      "agent_decision": {
+        "based_on_projection": true,
+        "selected_attempt_id": "att-bb41e0e0ba",
+        "rationale": "Completed 3 hillclimb cycles with distinct answer snapshots after verifying real rjob compute lease/connect/release."
+      },
+      "decision_based_on_projection": true,
+      "multi_in_turn": true
+    }
+  ],
+  "gate_ops": [
+    {
+      "ts": "2026-09-23T17:29:33Z",
+      "op": "lease.request",
+      "ok": true,
+      "error_type": null,
+      "id": "lease-8818d009ccf6"
+    },
+    {
+      "ts": "2026-09-23T17:30:26Z",
+      "op": "lease.wait",
+      "ok": true,
+      "error_type": null,
+      "id": "lease-8818d009ccf6"
+    },
+    {
+      "ts": "2026-09-23T17:30:36Z",
+      "op": "lease.connect",
+      "ok": true,
+      "error_type": null,
+      "id": "lease-8818d009ccf6"
+    },
+    {
+      "ts": "2026-09-23T17:30:40Z",
+      "op": "lease.release",
+      "ok": true,
+      "error_type": null,
+      "id": "lease-8818d009ccf6"
+    },
+    {
+      "ts": "2026-09-23T17:30:43Z",
+      "op": "eval.task_view",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    },
+    {
+      "ts": "2026-09-23T17:30:48Z",
+      "op": "eval.submit_attempt",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    },
+    {
+      "ts": "2026-09-23T17:30:51Z",
+      "op": "eval.last_result",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    },
+    {
+      "ts": "2026-09-23T17:31:02Z",
+      "op": "eval.submit_attempt",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    },
+    {
+      "ts": "2026-09-23T17:31:07Z",
+      "op": "eval.last_result",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    },
+    {
+      "ts": "2026-09-23T17:32:10Z",
+      "op": "eval.submit_attempt",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    },
+    {
+      "ts": "2026-09-23T17:32:13Z",
+      "op": "eval.last_result",
+      "ok": true,
+      "error_type": null,
+      "id": null
+    }
+  ],
+  "errors": [],
+  "forbidden_guards": {
+    "no_inner_loop": true,
+    "no_keepgoal": true,
+    "no_template_plan": true,
+    "no_stub_eval_smoke": true,
+    "executor_is_harness": true,
+    "no_kernel_cycle_improver": true
+  },
+  "delete_job_on_destroy": false,
+  "workplace_mode": "host_workspace_inprocess_no_work_container",
+  "rjob_image": "registry.h.pjlab.org.cn/ailab-ai4good1-ai4good1_gpu/chenguanxu_images:ROLL_0722",
+  "cleanup_releases": [],
+  "heval_isolation": {
+    "gold_hits": [],
+    "ok": true
+  },
+  "rjob_evidence": {
+    "delete_job_on_destroy": false,
+    "keep_job_on_destroy": false,
+    "release_verb_expected": "stop",
+    "lease_request_ops": 1,
+    "lease_release_ops": 1,
+    "lease_connect_ops": 1,
+    "lease_ids": [
+      "lease-8818d009ccf6"
+    ],
+    "last_connect_present": true,
+    "last_connect_lease_id": "lease-8818d009ccf6",
+    "last_connect_hostname": "rjob-d5cb835cc0faa141-f61eb500bddbbf61-0",
+    "last_connect_no_gpfs": true,
+    "job_names_from_logs": [
+      "rsi-20260924-012930-5841e5-71051351"
+    ],
+    "stop_log_lines": [
+      "[rjob submit] name=rsi-20260924-012930-5841e5-71051351 image=registry.h.pjlab.org.cn/ailab-ai4good1-ai4good1_gpu/chenguanxu_images:ROLL_0722 gpu=0",
+      "[rjob stop] rc=0"
+    ],
+    "last_connect_initiated_from": "model-via-rsiplat-cli",
+    "real_rjob_ok": true
+  },
+  "evidence": {
+    "rounds_passed": 3,
+    "eval_gate_ops": 7,
+    "submit_attempt_ops": 3,
+    "last_result_ops": 3,
+    "distinct_answer_snapshots": 3,
+    "opening_brief_round1": true,
+    "opening_brief_note": "Host-side write_opening_brief / inject marker; worker-internal brief not separately proven"
+  },
+  "eval_ok": true,
+  "rjob_ok": true,
+  "finished_at_local": "2026-09-24 01:32:42 +0800 CST (Asia/Shanghai)"
+}
