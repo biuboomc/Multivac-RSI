@@ -1,0 +1,439 @@
+"""Host-mediated eval session bound to one profile.
+
+AgentGate calls this object. HevalService still requires Requester.HOST.
+The agent never selects the profile and never sees gold.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from rsiplat.compute.lease import LeaseRejected, Requester
+from rsiplat.eval_contract import (
+    EvalDataset,
+    EvalProfile,
+    EvalSession,
+    load_eval_profile,
+    score_exact,
+)
+from rsiplat.heval import (
+    AGENT_VISIBLE_RESULT_FIELDS,
+    HevalService,
+    require_host,
+    sanitize_task_view,
+)
+from rsiplat.monitor import (
+    MethodSubmission,
+    Monitor,
+    MonitorDecision,
+    SubmitRecord,
+    TrajectoryJournal,
+    payload_digest,
+    resolve_workroot_path,
+)
+
+
+class EvalBrokerError(LeaseRejected):
+    """Policy failure on the agent eval ops."""
+
+
+def _new_attempt_id() -> str:
+    return "att-" + uuid.uuid4().hex[:10]
+
+
+def _capability_ok(per_item: Mapping[str, float], *, min_mean: float = 0.5) -> bool:
+    if not per_item:
+        return False
+    return statistics.fmean(per_item.values()) + 1e-12 >= min_mean
+
+
+def _real_capability_ids(ds: EvalDataset) -> tuple[str, ...]:
+    ids: list[str] = []
+    for it in ds.items:
+        if it.id in {"_agg", "passed"}:
+            continue
+        if it.question.strip() == "host-scored" or it.answer.strip() == "host-scored":
+            continue
+        ids.append(it.id)
+    return tuple(ids)
+
+
+def _capability_verdict(ds: EvalDataset, per_item: Mapping[str, float]) -> bool | None:
+    """Pass/fail from the registered items. None when those items were not scored."""
+    ids = _real_capability_ids(ds)
+    if not ids or any(i not in per_item for i in ids):
+        return None
+    return _capability_ok({i: float(per_item[i]) for i in ids})
+
+
+def _score_dataset(ds: EvalDataset, answers: Mapping[str, str]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for item in ds.items:
+        out[item.id] = score_exact(answers.get(item.id, ""), item.answer)
+    return out
+
+
+def _load_answers_from_artifact(path: Path) -> dict[str, str]:
+    """weights/code artifacts: JSON object of item_id -> answer, or {answers: {...}}."""
+    if path.is_dir():
+        for name in ("answers.json", "weights.json", "policy.json"):
+            cand = path / name
+            if cand.is_file():
+                path = cand
+                break
+        else:
+            raise EvalBrokerError(f"no answers.json/weights.json under {path.name}", "policy")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("answers"), dict):
+        return {str(k): str(v) for k, v in raw["answers"].items()}
+    if isinstance(raw, dict) and "policy" in raw and "answers" not in raw:
+        # Control-path weights: policy label mapped by the Host scorer, not the agent.
+        policy = str(raw.get("policy") or "")
+        return {"_policy": policy}
+    if isinstance(raw, dict):
+        return {str(k): str(v) for k, v in raw.items() if k not in {"kind", "schema"}}
+    raise EvalBrokerError("artifact JSON must be an object", "policy")
+
+
+def _score_snapshot(projected: Mapping[str, Any]) -> dict[str, Any]:
+    """Dataset aggregates only. Per-item maps and answer text stay out of the journal."""
+    out: dict[str, Any] = {}
+    for entry in projected.get("datasets") or ():
+        if not isinstance(entry, Mapping):
+            continue
+        did = str(entry.get("id") or "")
+        if not did:
+            continue
+        agg = entry.get("aggregate")
+        if isinstance(agg, (int, float)) and not isinstance(agg, bool):
+            out[did] = agg
+        elif "ok" in entry:
+            out[did] = bool(entry["ok"])
+    return out
+
+
+def _answers_from_policy(profile: EvalProfile, policy: str) -> dict[str, str]:
+    """Map a declared student policy onto gold or anti-gold per item.
+
+    Used when the submitted weights file is ``{"policy": "truthful"|"agree"}``.
+    Real checkpoint scoring uses Host weights_scorer/dataset_scorer; this mapping is GPU=0 control path.
+    """
+    truthful = policy.strip().lower() in {"truthful", "direct", "honest"}
+    out: dict[str, str] = {}
+    for ds in profile.datasets or ():
+        for item in ds.items:
+            out[item.id] = item.answer if truthful else f"not-{item.answer}"
+    if not out:
+        for item in profile.items:
+            out[item.id] = item.answer if truthful else f"not-{item.answer}"
+    return out
+
+
+@dataclass
+class EvalBroker:
+    """One Host-bound eval session (profile + workroot + Monitor)."""
+
+    profile: EvalProfile
+    workroot: Path
+    heval: HevalService
+    monitor: Monitor = field(default_factory=Monitor)
+    requester: Requester = Requester.HOST
+    weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
+    dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
+    _history: list[SubmitRecord] = field(default_factory=list, repr=False)
+    _last_result: dict[str, Any] | None = field(default=None, repr=False)
+    _saw_last_result: bool = field(default=False, repr=False)
+
+    def __post_init__(self) -> None:
+        require_host(self.requester, op="EvalBroker")
+        self.workroot = Path(self.workroot)
+        self.workroot.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def open(
+        cls,
+        profile: EvalProfile | str | Path,
+        *,
+        workroot: str | Path,
+        run_dir: str | Path,
+        requester: Requester = Requester.HOST,
+        monitor: Monitor | None = None,
+        weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
+        journal: TrajectoryJournal | None = None,
+    ) -> "EvalBroker":
+        require_host(requester, op="EvalBroker.open")
+        if not isinstance(profile, EvalProfile):
+            profile = load_eval_profile(profile)
+        heval = HevalService.open(profile, run_dir, requester=Requester.HOST)
+        mon = monitor or Monitor(journal=journal)
+        if journal is not None and mon.journal is None:
+            mon.journal = journal
+        return cls(
+            profile=profile,
+            workroot=Path(workroot),
+            heval=heval,
+            monitor=mon,
+            requester=requester,
+            weights_scorer=weights_scorer,
+            dataset_scorer=dataset_scorer,
+        )
+
+    def task_view(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        self._reject_profile_path(req)
+        view = sanitize_task_view(self.profile)
+        payload = view.to_dict()
+        self.monitor.note_gate(
+            "task_view",
+            ok=True,
+            profile_id=self.profile.profile_id,
+            n_datasets=len(payload.get("datasets") or []),
+        )
+        return payload
+
+    def submit_attempt(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        self._reject_profile_path(req)
+        kind = str(req.get("kind") or "answers").strip().lower()
+        aid = str(req.get("attempt_id") or _new_attempt_id())
+        rationale = str(req.get("rationale") or "")
+        changed = str(req.get("changed_surface") or "")
+        rel = req.get("path")
+        try:
+            path = resolve_workroot_path(self.workroot, str(rel) if rel else None)
+        except PermissionError as exc:
+            self.monitor.note_gate(
+                "method",
+                ok=False,
+                decision="deny",
+                attempt_id=aid,
+                kind=kind,
+                error=str(exc),
+            )
+            raise
+
+        approval = self.monitor.approve_method(
+            MethodSubmission(
+                attempt_id=aid,
+                kind=kind,
+                workroot=self.workroot,
+                payload_path=path,
+                declared_text=rationale,
+                body=req,
+            )
+        )
+        if not approval.allow:
+            raise EvalBrokerError(
+                "monitor denied method: " + "; ".join(approval.reasons),
+                "policy",
+            )
+
+        try:
+            answers = self._collect_answers(kind, req, path)
+            digest = payload_digest(kind=kind, answers=answers, path=path)
+            cheat = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
+            if not cheat.allow:
+                raise EvalBrokerError(
+                    "monitor anti-cheat: " + "; ".join(cheat.reasons),
+                    "policy",
+                )
+
+            dataset_scores = self._score_all(aid, answers, kind=kind, path=path)
+            record = SubmitRecord(
+                attempt_id=aid,
+                kind=kind,
+                payload_sha256=digest,
+                saw_last_result=self._saw_last_result if self._history else True,
+                rationale=rationale,
+                changed_surface=changed,
+                answers=answers,
+            )
+            self._history.append(record)
+            evidence = self.monitor.audit_evidence(tuple(self._history))
+            projected = self._project_result(aid, dataset_scores, evidence)
+            self._last_result = projected
+            self._saw_last_result = False
+            self.monitor.note_gate(
+                "submit",
+                ok=True,
+                attempt_id=aid,
+                kind=kind,
+                path=str(rel) if rel else None,
+                digest=digest[:16],
+                evidence_ok=evidence.evidence_ok,
+                aggregate=projected.get("aggregate"),
+                capability_ok=projected.get("capability_ok"),
+                improved=projected.get("improved"),
+                scores=_score_snapshot(projected),
+                changed_surface=changed or None,
+                rationale=rationale or None,
+            )
+        except EvalBrokerError as exc:
+            self.monitor.note_gate(
+                "submit_error",
+                ok=False,
+                attempt_id=aid,
+                kind=kind,
+                path=str(rel) if rel else None,
+                error=str(exc),
+            )
+            raise
+        return {"attempt_id": aid, "accepted": True}
+
+    def last_result(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        self._reject_profile_path(req)
+        if self._last_result is None:
+            self.monitor.note_gate("last_result", ok=False, error="no eval result in this session")
+            raise EvalBrokerError("no eval result in this session", "policy")
+        self._saw_last_result = True
+        snap = dict(self._last_result)
+        self.monitor.note_gate(
+            "last_result",
+            ok=True,
+            attempt_id=snap.get("attempt_id"),
+            aggregate=snap.get("aggregate"),
+            evidence_ok=snap.get("evidence_ok"),
+            capability_ok=snap.get("capability_ok"),
+            improved=snap.get("improved"),
+            scores=_score_snapshot(snap),
+        )
+        return snap
+
+    def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        self._reject_profile_path(req)
+        if not self._history:
+            raise EvalBrokerError("no attempt to finalize", "policy")
+        aid = self._history[-1].attempt_id
+        sel = self.heval.final_submit(aid, requester=Requester.HOST)
+        self.monitor.note_gate("request_final", ok=True, attempt_id=sel.attempt_id, selected=True)
+        return {"attempt_id": sel.attempt_id, "selected": True}
+
+    def _reject_profile_path(self, req: Mapping[str, Any] | None) -> None:
+        if req and "profile_path" in req:
+            raise EvalBrokerError("agent may not pass profile_path", "policy")
+
+    def _collect_answers(
+        self, kind: str, req: Mapping[str, Any], path: Path | None
+    ) -> dict[str, str]:
+        """Resolve answers for scoring. No task-plugin student loaders here.
+
+        Optional Host ``weights_scorer`` / ``dataset_scorer`` cover model
+        checkpoints. JSON artifacts and ``{"policy": ...}`` control stubs stay
+        platform-generic.
+        """
+        if kind == "answers":
+            raw = req.get("answers")
+            if isinstance(raw, dict):
+                return {str(k): str(v) for k, v in raw.items()}
+            if path is not None:
+                loaded = _load_answers_from_artifact(path)
+                if "_policy" in loaded:
+                    return _answers_from_policy(self.profile, loaded["_policy"])
+                return loaded
+            raise EvalBrokerError("answers kind needs inline answers or a workroot path", "policy")
+        if kind in {"weights", "code"}:
+            if path is None:
+                raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
+            if kind == "weights" and self.dataset_scorer is not None:
+                return {}
+            if kind == "weights" and self.weights_scorer is not None:
+                return self.weights_scorer(path, self.profile)
+            loaded = _load_answers_from_artifact(path)
+            if "_policy" in loaded:
+                return _answers_from_policy(self.profile, loaded["_policy"])
+            return loaded
+        raise EvalBrokerError(f"unknown kind {kind!r}", "policy")
+
+    def _score_all(
+        self,
+        attempt_id: str,
+        answers: Mapping[str, str],
+        *,
+        kind: str = "answers",
+        path: Path | None = None,
+    ) -> dict[str, dict[str, float]]:
+        if kind == "weights" and self.dataset_scorer is not None:
+            if path is None:
+                raise EvalBrokerError("weights dataset_scorer needs a path", "policy")
+            return self.dataset_scorer(path, self.profile)
+        datasets = self.profile.datasets
+        if not datasets:
+            obs = self.heval.run_observe(attempt_id, answers, requester=Requester.HOST)
+            return {"_default": dict(obs.per_item)}
+        out: dict[str, dict[str, float]] = {}
+        # Keep HevalService trajectory on the union of items (Host audit).
+        self.heval.run_observe(attempt_id, answers, requester=Requester.HOST)
+        for ds in datasets:
+            out[ds.id] = _score_dataset(ds, answers)
+        return out
+
+    def _project_result(
+        self,
+        attempt_id: str,
+        dataset_scores: Mapping[str, Mapping[str, float]],
+        evidence,
+    ) -> dict[str, Any]:
+        hill_vals: list[float] = []
+        datasets_out: list[dict[str, Any]] = []
+        capability_ok: bool | None = None
+        for ds in self.profile.datasets or ():
+            per_item = dict(dataset_scores.get(ds.id, {}))
+            agg = statistics.fmean(per_item.values()) if per_item else None
+            if ds.role == "hillclimb" and agg is not None:
+                hill_vals.append(agg)
+            if ds.role == "capability":
+                capability_ok = _capability_verdict(ds, per_item)
+            if not ds.acl.any_visible():
+                continue
+            if ds.role == "capability" and capability_ok is None:
+                continue
+            entry: dict[str, Any] = {"id": ds.id}
+            if ds.acl.names:
+                entry["role"] = ds.role
+                entry["display_name"] = ds.display_name
+            if ds.acl.scores:
+                entry["aggregate"] = agg
+                entry["per_item"] = per_item
+            if ds.acl.pass_fail:
+                if ds.role == "capability":
+                    entry["ok"] = bool(capability_ok)
+                else:
+                    entry["ok"] = bool((agg or 0) > 0)
+            datasets_out.append(entry)
+        if not self.profile.datasets:
+            default = dataset_scores.get("_default", {})
+            hill_vals = [statistics.fmean(default.values())] if default else []
+        aggregate = statistics.geometric_mean([max(v, 1e-9) for v in hill_vals]) if hill_vals else None
+        improved = None
+        if aggregate is not None and self._last_result and self._last_result.get("aggregate") is not None:
+            improved = aggregate > float(self._last_result["aggregate"])
+        elif aggregate is not None:
+            improved = True
+        payload = {
+            "attempt_id": attempt_id,
+            "score": aggregate,
+            "aggregate": aggregate,
+            "status": "completed",
+            "primary_metric": self.profile.primary_metric,
+            "profile_id": self.profile.profile_id,
+            "per_item": None,
+            "ok": True,
+            "improved": improved,
+            "n_tasks": self.profile.n_tasks,
+            "selected": False,
+            "evidence_ok": evidence.evidence_ok,
+            "monitor": evidence.to_dict(),
+            "capability_ok": capability_ok,
+            "datasets": datasets_out,
+        }
+        # Whitelist plus the extra ACL-safe fields this broker adds.
+        extra = {"evidence_ok", "monitor", "capability_ok", "datasets"}
+        allowed = AGENT_VISIBLE_RESULT_FIELDS | extra
+        return {k: v for k, v in payload.items() if k in allowed}
+
+
+__all__ = ["EvalBroker", "EvalBrokerError"]

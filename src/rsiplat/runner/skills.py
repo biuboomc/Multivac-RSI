@@ -1,8 +1,8 @@
 """Platform-owned skills seeded into harness surfaces.
 
 Product Option A: the main agent (model + harness) requests machines itself
-via ``rsiplat lease|wait|connect|release``. This module seeds a loadable
-skill that teaches that flow into engine surfaces (at least stub / opencode).
+via ``rsiplat lease|wait|connect|release``. Eval / observe / iterate are
+optional skills — Host does not force those steps.
 """
 
 from __future__ import annotations
@@ -11,33 +11,61 @@ from pathlib import Path
 
 from rsiplat.runner.workspace import HarnessSurface
 
-PLATFORM_COMPUTE_SKILL = "rsiplat-compute.md"
-_SKILL_ENGINES = frozenset({"stub", "opencode", "codex"})
+PLATFORM_SKILLS: tuple[str, ...] = (
+    "rsiplat-compute.md",
+    "rsiplat-eval.md",
+    "rsiplat-observe.md",
+    "rsiplat-iterate.md",
+)
+PLATFORM_COMPUTE_SKILL = PLATFORM_SKILLS[0]
+_SKILL_ENGINES = frozenset({"stub", "dsh", "codex", "opencode", "pi"})
+_SKILLS_DIR = Path(__file__).resolve().parent / "skills_data"
 
 
-def platform_skill_source_path() -> Path:
-    return Path(__file__).resolve().parent / "skills_data" / PLATFORM_COMPUTE_SKILL
+def platform_skill_source_path(name: str = PLATFORM_COMPUTE_SKILL) -> Path:
+    return _SKILLS_DIR / name
+
+
+def load_platform_skill(name: str) -> str:
+    """Return a packaged skill markdown (raises if missing)."""
+    path = platform_skill_source_path(name)
+    return path.read_text(encoding="utf-8")
 
 
 def load_platform_compute_skill() -> str:
     """Return the rsiplat-compute skill markdown (raises if packaged file missing)."""
-    path = platform_skill_source_path()
-    return path.read_text(encoding="utf-8")
+    return load_platform_skill(PLATFORM_COMPUTE_SKILL)
 
 
 def seed_platform_skills(surface: HarnessSurface, *, force: bool = False) -> list[Path]:
     """Seed platform skills into ``harness/<engine>/skills/``.
 
-    Currently seeds ``rsiplat-compute.md`` for stub / opencode / codex surfaces.
+    Seeds compute / eval / observe / iterate for stub / dsh / codex / opencode / pi.
     Returns paths written or already present. Idempotent unless ``force``.
     """
     if surface.engine not in _SKILL_ENGINES:
         return []
     surface.ensure()
-    dest = surface.paths.skills / PLATFORM_COMPUTE_SKILL
-    if force or not dest.is_file():
-        dest.write_text(load_platform_compute_skill(), encoding="utf-8")
-    return [dest]
+    written: list[Path] = []
+    for name in PLATFORM_SKILLS:
+        dest = surface.paths.skills / name
+        if force or not dest.is_file():
+            dest.write_text(load_platform_skill(name), encoding="utf-8")
+        written.append(dest)
+    return written
+
+
+def seed_workspace_skill_docs(workspace: Path, *, force: bool = True) -> list[Path]:
+    """Copy optional skills into ``<workspace>/docs/skill/`` (agent-visible)."""
+    dest_dir = Path(workspace) / "docs" / "skill"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for name in PLATFORM_SKILLS:
+        dest = dest_dir / name
+        if force or not dest.is_file():
+            dest.write_text(load_platform_skill(name), encoding="utf-8")
+        written.append(dest)
+    return written
 
 
 def skill_loaded(surface: HarnessSurface, name: str = PLATFORM_COMPUTE_SKILL) -> bool:
@@ -47,8 +75,11 @@ def skill_loaded(surface: HarnessSurface, name: str = PLATFORM_COMPUTE_SKILL) ->
 
 __all__ = [
     "PLATFORM_COMPUTE_SKILL",
+    "PLATFORM_SKILLS",
     "load_platform_compute_skill",
+    "load_platform_skill",
     "platform_skill_source_path",
     "seed_platform_skills",
+    "seed_workspace_skill_docs",
     "skill_loaded",
 ]

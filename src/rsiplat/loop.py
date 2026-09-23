@@ -3,8 +3,8 @@
 The platform does not decide *how* to improve; that is the ``Improver``'s
 job (the agent). The runner only:
 
-* calls ``improver.step(ctx, i)`` until it returns ``False``, the budget is
-  exhausted, or ``max_steps`` is hit;
+* calls ``improver.step(ctx, i)`` until it returns ``False`` or the budget is
+  exhausted; ``max_steps<=0`` means no turn cap (budget / improver still stop);
 * sweeps the gateway (timeouts, idle WORKER release) between steps;
 * converts agent-side exceptions into ledger entries instead of crashing the
   run (an improver bug is data, not an outage), while letting infra errors
@@ -25,6 +25,7 @@ from rsiplat.compute.backend import BackendError
 from rsiplat.compute.lease import LeaseRejected
 from rsiplat.host import Host
 from rsiplat.initialization import Initializer
+from rsiplat.monitor import note_harness_cycle
 from rsiplat.targets import TargetDescriptor, TargetScope
 from rsiplat.workcontainer import WorkContainerSpec
 
@@ -77,7 +78,18 @@ class InnerLoop:
         ledger = self.host.ledger
         rep = LoopReport()
         consecutive = 0
-        for i in range(self.max_steps):
+        i = 0
+        unbounded = self.max_steps is None or int(self.max_steps) <= 0
+        self._trajectory_append(
+            "loop_start",
+            max_steps=0 if unbounded else int(self.max_steps),
+            unbounded=unbounded,
+            agent_owned=getattr(self.improver, "agent_owned", None),
+        )
+        while True:
+            if not unbounded and i >= int(self.max_steps):
+                rep.stop_reason = "max_steps"
+                break
             self.host.gateway.sweep()
             if self.host.budget.remaining().exhausted:
                 rep.stop_reason = "budget"
@@ -86,33 +98,63 @@ class InnerLoop:
             try:
                 cont = self.improver.step(ctx, i)
                 consecutive = 0
+                self._record_cycle(i)
             except LeaseRejected as e:
                 rep.rejected += 1
                 consecutive += 1
                 ledger.record(LedgerKind.NOTE, ref="loop", charged=False, note=f"step {i} rejected: {e.reason}",
                               data={"code": e.code})
+                self._record_cycle(i, error=f"LeaseRejected: {e.reason}")
                 cont = True
             except BackendError as e:
                 rep.infra_failures += 1
                 ledger.record(LedgerKind.INFRA_FAILURE, ref="loop", charged=False, note=f"step {i}: {e}")
+                self._record_cycle(i, error=f"BackendError: {e}")
                 cont = True
             except Exception as e:  # improver bug: record, keep going
                 rep.errors += 1
                 consecutive += 1
                 ledger.record(LedgerKind.NOTE, ref="loop", charged=False, note=f"step {i} improver error: {e!r}",
                               data={"traceback": traceback.format_exc()[-4000:]})
+                self._record_cycle(i, error=f"{type(e).__name__}: {e}")
                 cont = True
-            rep.steps = i + 1
+            i += 1
+            rep.steps = i
             if cont is False:
                 rep.stop_reason = "improver"
                 break
             if consecutive >= self.max_consecutive_errors:
                 rep.stop_reason = "consecutive_errors"
                 break
-        else:
-            rep.stop_reason = "max_steps"
         self.host.gateway.sweep()
         rep.finished_at = time.time()
         ledger.record(LedgerKind.NOTE, ref="loop", charged=False, note=f"stop: {rep.stop_reason}",
                       data={"steps": rep.steps, "errors": rep.errors, "rejected": rep.rejected})
+        self._trajectory_append(
+            "loop_stop",
+            stop_reason=rep.stop_reason,
+            steps=rep.steps,
+            errors=rep.errors,
+            rejected=rep.rejected,
+        )
         return rep
+
+    def _trajectory_append(self, event: str, **fields: object) -> None:
+        try:
+            self.host.trajectory_journal().append(event, **fields)
+        except OSError:
+            return
+
+    def _record_cycle(self, i: int, *, error: str | None = None) -> None:
+        try:
+            last = None if error else getattr(self.improver, "last", None)
+            note_harness_cycle(
+                self.host.trajectory_journal(),
+                cycle=i,
+                execution=getattr(last, "execution", None) if last is not None else None,
+                observation=getattr(last, "observation", None) if last is not None else None,
+                improvement=getattr(last, "improvement", None) if last is not None else None,
+                error=error,
+            )
+        except OSError:
+            return

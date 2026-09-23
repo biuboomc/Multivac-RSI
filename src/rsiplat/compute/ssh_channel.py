@@ -91,6 +91,8 @@ class SshSessionChannel:
             f"StrictHostKeyChecking={'yes' if self.target.strict_host_key_checking else 'no'}",
             "-o",
             "UserKnownHostsFile=/dev/null",
+            "-o",
+            "LogLevel=ERROR",
         ]
         ident = self._ensure_identity()
         if ident is not None:

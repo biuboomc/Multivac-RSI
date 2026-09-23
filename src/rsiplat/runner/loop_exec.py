@@ -12,9 +12,12 @@ is a persistent/resumable **harness session** (``HarnessExecutor`` →
 ``ConnectCliExecutor`` is scaffold / smoke only (``RSI_EXECUTE_MODE=connect-cli``).
 ``legacy-prompt`` remains rejected — no silent Host prompt-feed resurrection.
 
-Default observe/improve are real loop steps (workspace checks + next-plan
-prompt), still fully replaceable via ``tester`` / ``improver`` / planner
-strategy injection. They never request hidden HEVAL.
+Default wrapping is **agent-owned**: observe / iterate / eval are optional
+skills, not Host-forced next-prompt commands. ``KeepGoalImprover`` keeps the
+original execute goal instead of rewriting it to “Produce the next concrete
+improvement”. ``WorkspaceObserver`` still runs only if the agent (or a test)
+wrote checks. Pass ``agent_owned=False`` to restore ``TemplatePlanImprover``.
+They never request hidden HEVAL.
 
 When ``AgentContext.work`` is set, agent-visible internal checks may still run
 via ``WorkContainer.exec``.
@@ -376,6 +379,14 @@ def _default_next_prompt(
         lines.append(history_block.strip())
     lines.append("Produce the next concrete improvement and apply it in the workspace.")
     return "\n".join(lines)
+
+
+_KEEP_GOAL_TAIL = (
+    "Continue the same task goal. Observation, iteration, and eval are optional "
+    "skills (rsiplat-observe, rsiplat-iterate, rsiplat-eval, rsiplat-compute) — "
+    "not Host-forced steps. Do not stop after a compute probe. Host is not "
+    "rewriting this goal."
+)
 
 
 def _summarize(execution: Any, checks: Sequence[CheckResult]) -> str:
@@ -865,6 +876,60 @@ class NextPlanImprover:
         return observation
 
 
+class KeepGoalImprover:
+    """Keep the original execute goal; do not Host-rewrite the next prompt.
+
+    Product wrapping for the in-loop agent: iteration lives inside the harness
+    session (optional skills), not as InnerLoop-forced “next improvement” text.
+    """
+
+    def __init__(self, goal: str | None = None) -> None:
+        self._goal = (goal or "").strip() or None
+
+    def set_goal(self, goal: str | None) -> None:
+        g = (goal or "").strip()
+        if g:
+            self._goal = g
+
+    def reflect_improve(self, ctx: AgentContext, observation: Any) -> ImprovementPlan:
+        if not isinstance(observation, Observation):
+            observation = Observation(
+                execution=observation,
+                checks=(),
+                summary=_summarize(observation, ()),
+                ok=_execution_ok(observation),
+            )
+        selected_id: str | None = None
+        compat = getattr(ctx, "compatibility", None)
+        if compat is not None:
+            targets = getattr(compat, "targets", ()) or ()
+            resources = getattr(compat, "resources", None)
+            chosen = pick_selected_target(targets, available_resources=resources)
+            if chosen is not None:
+                selected_id = chosen.id
+        base = self._goal or "Continue the current task goal."
+        prompt = base + "\n\n" + _KEEP_GOAL_TAIL
+        meta: dict[str, object] = {
+            "planner": "keep-goal",
+            "heval_requested": False,
+        }
+        if selected_id is not None:
+            meta["selected_target"] = selected_id
+        plan = ImprovementPlan(
+            prompt=prompt,
+            rationale=observation.summary or "keep-goal",
+            based_on_ok=observation.ok,
+            meta=meta,
+        )
+        ctx.log(
+            "improve",
+            planner="keep-goal",
+            based_on_ok=plan.based_on_ok,
+            selected_target=selected_id,
+        )
+        return plan
+
+
 class TemplatePlanImprover:
     """Deterministic next-prompt from an Observation (no model vendor).
 
@@ -982,12 +1047,15 @@ class ExecutorPlanImprover:
 class KernelCycleImprover:
     """One ``InnerLoop.step`` = one Execute → Observe → Improve cycle.
 
-    Defaults:
-    * observe = ``WorkspaceObserver`` (workspace checks; no HEVAL)
-    * improve = ``TemplatePlanImprover`` (deterministic next prompt + history)
+    Defaults (agent-owned wrapping):
+    * observe = ``WorkspaceObserver`` (runs only if checks exist; no HEVAL)
+    * improve = ``KeepGoalImprover`` (does not replace the task goal)
     * persist = append ``.rsi/cycles.jsonl`` after each completed cycle
     * first plan = ``initial_plan`` arg, else ``.rsi/initial_plan.json`` from
       ``WorkplaceInitializer`` when ``seed_from_workplace=True``
+
+    Pass ``agent_owned=False`` for ``TemplatePlanImprover`` (Host-written next
+    prompt: “Produce the next concrete improvement”).
 
     Set ``planner_via_executor=True`` to refine the next prompt with one
     extra turn on the same harness (still no nested cycle / double-start).
@@ -1016,6 +1084,7 @@ class KernelCycleImprover:
         persist_cycles: bool = True,
         initial_plan: Any = None,
         seed_from_workplace: bool = True,
+        agent_owned: bool | None = None,
     ) -> None:
         if executor is not None:
             self.executor = executor
@@ -1025,6 +1094,15 @@ class KernelCycleImprover:
             self.executor = build_executor(engine_id)
         if tester is None:
             tester = WorkspaceObserver(checks=checks)
+        if agent_owned is None:
+            raw = (os.environ.get("RSI_AGENT_OWNED_LOOP") or "").strip().lower()
+            if raw in {"0", "false", "no", "off"}:
+                agent_owned = False
+            elif raw in {"1", "true", "yes", "on"}:
+                agent_owned = True
+            else:
+                agent_owned = True
+        self.agent_owned = bool(agent_owned)
         if improver is None:
             if planner_via_executor:
                 if not isinstance(self.executor, HarnessExecutor):
@@ -1033,8 +1111,14 @@ class KernelCycleImprover:
                         "got custom executor={0!r}".format(type(self.executor).__name__)
                     )
                 improver = ExecutorPlanImprover(self.executor)
+            elif self.agent_owned:
+                improver = KeepGoalImprover(
+                    goal=_plan_prompt(initial_plan) if initial_plan is not None else None
+                )
             else:
                 improver = TemplatePlanImprover()
+        elif self.agent_owned and isinstance(improver, KeepGoalImprover) and initial_plan is not None:
+            improver.set_goal(_plan_prompt(initial_plan))
         self.kernel = ThreeBlockKernel(self.executor, tester, improver)
         self.stop_on_executor_error = stop_on_executor_error
         self.persist_cycles = persist_cycles
@@ -1068,6 +1152,9 @@ class KernelCycleImprover:
             based_on_ok=None,
             meta=meta,
         )
+        keep = getattr(self.kernel, "improver", None)
+        if isinstance(keep, KeepGoalImprover):
+            keep.set_goal(loaded["prompt"])
         ctx.log(
             "seed_plan",
             source="workplace",
@@ -1110,6 +1197,7 @@ __all__ = [
     "ExecutorPlanImprover",
     "HarnessExecutor",
     "ImprovementPlan",
+    "KeepGoalImprover",
     "KernelCycleImprover",
     "NextPlanImprover",
     "Observation",

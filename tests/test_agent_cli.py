@@ -310,6 +310,31 @@ def test_mock_rjob_connect_entry(tmp_path):
 
 
 
+def test_train_request_without_image_uses_roll() -> None:
+    from rsiplat.agent_cli import image_for_role
+    from rsiplat.compute.backends.rjob_rlaunch import DEFAULT_RJOB_IMAGE
+
+    assert image_for_role("train", "local:agent") == DEFAULT_RJOB_IMAGE
+    assert image_for_role("train", "") == DEFAULT_RJOB_IMAGE
+    assert image_for_role("env", "local:agent") == "local:agent"
+    assert image_for_role("train", "registry.example/custom:tag") == "registry.example/custom:tag"
+
+
+def test_lease_lookup_accepts_a_bare_id() -> None:
+    from rsiplat.compute.gateway import lease_lookup_ids
+
+    assert lease_lookup_ids("lease-2be3772d5cfa") == ("lease-2be3772d5cfa",)
+    assert lease_lookup_ids("2be3772d5cfa") == ("2be3772d5cfa", "lease-2be3772d5cfa")
+
+
+def test_train_request_without_timeout_lasts_two_hours() -> None:
+    from rsiplat.agent_cli import lease_timeout_s
+
+    assert lease_timeout_s("train", None) == 7200
+    assert lease_timeout_s("train", 300) == 300
+    assert lease_timeout_s("env", None) == 300
+
+
 def test_agent_cannot_ops_on_host_heval_lease(gated_host):
     """AuthZ: leaked Host HEVAL lease id must not allow agent gate exec/connect/…"""
     from rsiplat.compute.lease import LeaseSpec, Role

@@ -55,6 +55,13 @@ def test_multi_step_writes_n_jsonl_lines(tmp_path: Path):
 
     last = json.loads((ws / LAST_CYCLE_REL).read_text(encoding="utf-8"))
     assert last["cycle"] == 2
+    traj = host.run_dir / "monitor_trajectory.jsonl"
+    assert traj.is_file()
+    events = [json.loads(ln)["event"] for ln in traj.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert events[0] == "loop_start"
+    assert events.count("cycle") == 3
+    assert events[-1] == "loop_stop"
+    assert not (ws / "monitor_trajectory.jsonl").exists()
     improver.stop()
     host.close()
 
@@ -64,7 +71,11 @@ def test_next_plan_mentions_prior_fail_or_pass(tmp_path: Path):
     ctx = host.agent_context()
     # Cycle 0: failing internal check → fail record.
     fail_checks = (CheckSpec(name="unit", argv=("python", "-c", "raise SystemExit(1)")),)
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=fail_checks)
+    improver = KernelCycleImprover(
+        executor=HarnessExecutor("stub"),
+        checks=fail_checks,
+        agent_owned=False,
+    )
     assert improver.step(ctx, 0) is True
     assert improver.last.observation.ok is False
 

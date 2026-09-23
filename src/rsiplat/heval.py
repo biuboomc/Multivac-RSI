@@ -87,6 +87,7 @@ AGENT_VISIBLE_TASK_FIELDS: frozenset[str] = frozenset(
         "stems",  # [{id, question}] — no answer
         "checker_name",  # high-level checker label, not gold
         "boundary",
+        "datasets",  # per-dataset ACL projection; no gold
     }
 )
 
@@ -146,6 +147,7 @@ class AgentTaskView:
     stems: tuple[AgentItemStem, ...]
     checker_name: str
     boundary: str = BOUNDARY_NOTE
+    datasets: tuple[Mapping[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -161,6 +163,7 @@ class AgentTaskView:
             "stems": [{"id": s.id, "question": s.question} for s in self.stems],
             "checker_name": self.checker_name,
             "boundary": self.boundary,
+            "datasets": [dict(x) for x in self.datasets],
         }
         # Enforce whitelist (drops accidental extras if schema grows).
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_TASK_FIELDS}
@@ -200,6 +203,29 @@ class AgentEvalResult:
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_RESULT_FIELDS}
 
 
+def _dataset_agent_view(ds: Any) -> dict[str, Any] | None:
+    """Project one dataset under its ACL. None ⇒ omit from agent view."""
+    acl = ds.acl
+    if not acl.any_visible():
+        return None
+    entry: dict[str, Any] = {"id": ds.id}
+    if acl.names:
+        entry["display_name"] = ds.display_name
+        entry["role"] = ds.role
+        entry["n_tasks"] = len(ds.items)
+        entry["primary_metric"] = ds.primary_metric
+        entry["checker_name"] = ds.checker
+    if acl.items:
+        entry["stems"] = [{"id": it.id, "question": it.question} for it in ds.items]
+    if acl.run_local:
+        entry["run_local"] = True
+    if acl.pass_fail:
+        entry["pass_fail"] = True
+    if acl.scores:
+        entry["scores_visible"] = True
+    return entry
+
+
 def sanitize_task_view(
     profile: EvalProfile,
     *,
@@ -211,6 +237,19 @@ def sanitize_task_view(
     stems: tuple[AgentItemStem, ...] = ()
     if expose_stems:
         stems = tuple(AgentItemStem(id=it.id, question=it.question) for it in src_items)
+    dataset_views: list[Mapping[str, Any]] = []
+    if profile.datasets:
+        for ds in profile.datasets:
+            view = _dataset_agent_view(ds)
+            if view is not None:
+                dataset_views.append(view)
+        # Multi-dataset profiles: stems only from datasets with items ACL.
+        if expose_stems:
+            acl_stems: list[AgentItemStem] = []
+            for ds in profile.datasets:
+                if ds.acl.items:
+                    acl_stems.extend(AgentItemStem(id=it.id, question=it.question) for it in ds.items)
+            stems = tuple(acl_stems)
     return AgentTaskView(
         profile_id=profile.profile_id,
         benchmark_key=profile.benchmark_key,
@@ -223,6 +262,7 @@ def sanitize_task_view(
         aliases=profile.aliases,
         stems=stems,
         checker_name=profile.locked_interfaces.checker,
+        datasets=tuple(dataset_views),
     )
 
 

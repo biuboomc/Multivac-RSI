@@ -17,10 +17,11 @@ Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
   off; ``keep_job_on_destroy=False`` does **not** mean ``rjob delete``.
   Hold (skip stop) still needs group approval.
 * First lease of an RSI may create the platform RSI directory
-  (``_create_platform_rsi_dir``). A subsequent ``Role.DEPLOY`` lease remounts
-  that same directory at ``/workspace/mount_space`` and must not mkdir a new
-  child. Worker / infer semantics are unchanged (still create a new child).
-  Agents cannot pass a mount path.
+  (``_create_platform_rsi_dir``). Subsequent ``Role.DEPLOY``, ``Role.TRAIN``,
+  and ``Role.INFER`` leases remount that same directory at
+  ``/workspace/mount_space`` and must not mkdir a new child (so Host-copied
+  ``self/<generation>/`` weights are visible to GPU SFT / Host score).
+  ``Role.WORKER`` still creates a new child. Agents cannot pass a mount path.
 
 GPU ceilings, mount refusal, and stop-vs-delete live on this adapter (and
 Host ``BudgetSpec`` / role policy). The kernel / harness loop only sees
@@ -189,8 +190,10 @@ class RjobRlaunchBackend:
         self._extra_submit_args = tuple(extra_submit_args)
         self._rsi_host_root = Path(rsi_host_root) if rsi_host_root else RSI_HOST_ROOT
         # Shared RSI directory name for this adapter instance. First lease may
-        # create it; Role.DEPLOY remounts it and must not mkdir a new child.
+        # create it; Role.DEPLOY / TRAIN / INFER remount it and must not mkdir
+        # a new child. WORKER still creates a new child.
         self._platform_rsi_name: str | None = None
+        self._remount_roles = frozenset({Role.DEPLOY, Role.TRAIN, Role.INFER})
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
 
@@ -289,19 +292,46 @@ class RjobRlaunchBackend:
             read_only=False,
         )
 
+    def ensure_platform_rsi_dir(self, name: str | None = None) -> str:
+        """Create or bind the platform RSI directory without submitting a lease.
+
+        Host copies ``self/<generation>/`` here *before* Role.TRAIN so the
+        worker remount sees the full checkpoint. ``name`` must be a direct
+        child of the platform root (same rules as ``_create_platform_rsi_dir``).
+        """
+        if name is not None:
+            raw = str(name).strip()
+            if not self._rsi_dir_name_ok(raw):
+                raise BackendError(f"refusing RSI directory name {name!r}")
+            path = self._rsi_host_root / raw
+            if path.parent != self._rsi_host_root:
+                raise BackendError("refusing an RSI directory that is not a direct child")
+            path.mkdir(mode=0o755, exist_ok=True)
+            self._platform_rsi_name = raw
+            return raw
+        if self._platform_rsi_name:
+            path = self._rsi_host_root / self._platform_rsi_name
+            if not path.is_dir():
+                raise BackendError(f"RSI directory missing: {path}")
+            return self._platform_rsi_name
+        name = self._create_platform_rsi_dir()
+        self._platform_rsi_name = name
+        return name
+
     def _resolve_platform_rsi_dir(self, role: Role) -> str:
         """Return the RSI directory name to mount.
 
-        * ``Role.DEPLOY`` with an existing platform dir → remount (no mkdir).
-        * Otherwise (first lease, or worker/infer) → create a new child as today.
+        * ``Role.DEPLOY`` / ``TRAIN`` / ``INFER`` with an existing platform dir
+          → remount (no mkdir).
+        * Otherwise (first lease, or ``Role.WORKER``) → create a new child.
         """
-        if role is Role.DEPLOY and self._platform_rsi_name:
+        if role in self._remount_roles and self._platform_rsi_name:
             name = self._platform_rsi_name
             path = self._rsi_host_root / name
             if not path.is_dir():
                 raise BackendError(
-                    f"RSI directory missing for deploy remount: {path}. "
-                    "Deploy must mount the existing directory, not mkdir a new child."
+                    f"RSI directory missing for {role.value} remount: {path}. "
+                    "Remount must use the existing directory, not mkdir a new child."
                 )
             return name
         name = self._create_platform_rsi_dir()
@@ -484,7 +514,8 @@ class RjobRlaunchBackend:
                     )
         args.extend(self._extra_submit_args)
         # Platform RSI directory. Not from the lease command, not from the agent.
-        # DEPLOY remounts the existing RSI dir; worker/infer still create a new child.
+        # DEPLOY / TRAIN / INFER remount the existing RSI dir; WORKER still
+        # creates a new child.
         platform_name = self._resolve_platform_rsi_dir(req.spec.role)
         platform_mount = self._platform_rsi_mount(platform_name)
         self._reject_mounts((platform_mount,), platform_name=platform_name)
@@ -521,8 +552,19 @@ class RjobRlaunchBackend:
                 job_name = actual
             self._log(job, f"[rjob submit] name={job_name} image={image} gpu={req.spec.gpu}")
             self._log(job, f"[rjob submit out] {text[:400]}")
-            wait_s = min(self._ready_timeout_s, float(req.spec.timeout_s or 300))
-            self._wait_running(job, timeout_s=wait_s)
+            # Do not block until Running. ready_timeout is up to 3600s and holds
+            # the lease lock, but `rsiplat lease request` aborts the RPC at 120s,
+            # so the model gets an empty id and never runs lease exec.
+            # One get: fail fast if the replica already died. STARTING/PENDING
+            # returns the handle; lease wait and exec poll for Running.
+            try:
+                st = self._refresh(job)
+            except BackendError:
+                st = job.state
+            if st in (BackendState.EXITED, BackendState.GONE, BackendState.PREEMPTED):
+                raise BackendError(
+                    f"rjob {job.job_name} left queue into {st.value} before READY"
+                )
         except Exception:
             try:
                 # Failed provision is not a silent delete. Same adapter switch
@@ -578,6 +620,17 @@ class RjobRlaunchBackend:
             raise BackendError(f"copy_in: source missing on control plane: {src}")
         if self._identity_file is None:
             raise BackendError("copy_in: adapter identity missing")
+        parent = str(Path(dst).parent)
+        if parent and parent not in {".", "/"}:
+            ch = self._channel_for(job)
+            try:
+                mk = ch.run(["mkdir", "-p", parent], timeout_s=30)
+            finally:
+                ch.close()
+            if mk.exit_code != 0:
+                raise BackendError(
+                    f"copy_in mkdir {parent} failed: {mk.stderr or mk.stdout}"
+                )
         remote = f"{job.ssh_user}@{job.ssh_host}:{dst}"
         argv = [
             "scp",

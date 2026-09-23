@@ -25,6 +25,7 @@ from rsiplat.runner.loop_exec import (
     ExecutorPlanImprover,
     HarnessExecutor,
     ImprovementPlan,
+    KeepGoalImprover,
     KernelCycleImprover,
     NextPlanImprover,
     Observation,
@@ -43,8 +44,11 @@ from rsiplat.runner.stub import StubHarness
 from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
 from rsiplat.runner.skills import (
     PLATFORM_COMPUTE_SKILL,
+    PLATFORM_SKILLS,
     load_platform_compute_skill,
+    load_platform_skill,
     seed_platform_skills,
+    seed_workspace_skill_docs,
     skill_loaded,
 )
 
@@ -78,8 +82,11 @@ __all__ = [
     "list_harnesses",
     "ensure_all_surfaces",
     "PLATFORM_COMPUTE_SKILL",
+    "PLATFORM_SKILLS",
     "load_platform_compute_skill",
+    "load_platform_skill",
     "seed_platform_skills",
+    "seed_workspace_skill_docs",
     "skill_loaded",
     "snapshot_surface",
     "restore_surface",
@@ -88,6 +95,7 @@ __all__ = [
     "ConnectCliExecutor",
     "EXECUTE_MODE_ENV",
     "HarnessExecutor",
+    "KeepGoalImprover",
     "KernelCycleImprover",
     "build_executor",
     "harness_session_env",

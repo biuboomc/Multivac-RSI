@@ -73,6 +73,7 @@ def test_reject_over_max_concurrent_gpus(tmp_path):
         assert ei.value.code == "resource_limit"
         assert "max_concurrent_gpus" in ei.value.reason
         assert "no silent clamp" in ei.value.reason
+        assert f"existing_train={a}" in ei.value.reason
         ctx.compute.release(a)
         # After release, another gpu=1 is allowed
         b = ctx.compute.request(_spec(Role.WORKER, gpu=1))
@@ -106,6 +107,28 @@ def test_max_concurrent_leases_still_enforced(tmp_path):
         assert ei.value.code == "quota"
         ctx.compute.release(a)
         ctx.compute.release(b)
+    finally:
+        h.close()
+
+
+def test_host_heval_one_gpu_past_train_ceiling(tmp_path):
+    """Two 1-GPU trains fill conc=2. Host HEVAL still gets one GPU; a third train does not."""
+    h = _host(tmp_path, max_gpu_per_lease=1, max_concurrent_gpus=2, max_concurrent_leases=8)
+    try:
+        ctx = h.agent_context()
+        trains = [ctx.compute.request(_spec(Role.TRAIN, gpu=1)) for _ in range(2)]
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(_spec(Role.TRAIN, gpu=1))
+        assert ei.value.code == "resource_limit"
+        assert "max_concurrent_gpus=2" in ei.value.reason
+        host = h.host_compute()
+        heval = host.request(_spec(Role.HEVAL, gpu=1))
+        with pytest.raises(LeaseRejected) as ei2:
+            host.request(_spec(Role.HEVAL, gpu=1))
+        assert ei2.value.code == "resource_limit"
+        host.release(heval)
+        for lid in trains:
+            ctx.compute.release(lid)
     finally:
         h.close()
 

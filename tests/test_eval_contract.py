@@ -176,3 +176,66 @@ def test_can_load_rsibench_ref_specs_without_items():
     # No embedded items → session needs explicit items=
     with pytest.raises(ValueError, match="no items"):
         EvalSession(profile, Path("/tmp/unused-eval-contract"))
+
+
+def test_legacy_items_become_hillclimb_dataset():
+    profile = load_eval_profile(default_profile_path())
+    assert len(profile.datasets) == 1
+    ds = profile.datasets[0]
+    assert ds.role == "hillclimb"
+    assert ds.acl.names is True
+    assert ds.acl.items is True
+    assert ds.acl.scores is True
+    assert len(ds.items) == 2
+
+
+def test_multi_dataset_acl_and_forbidden_keys(tmp_path: Path):
+    spec = {
+        "schema_version": "0.2.0",
+        "benchmark_key": "multi",
+        "benchmark_id": "multi@1",
+        "target_benchmark": "multi",
+        "display_name": "Multi",
+        "primary_metric": "hill_geo",
+        "official_eval": {"dataset_order": "x", "n_tasks": 3},
+        "locked_interfaces": {"checker": "exact"},
+        "datasets": [
+            {
+                "id": "practice",
+                "role": "practice",
+                "acl": {"names": True, "items": True, "run_local": True},
+                "items": [{"id": "p1", "question": "2+2?", "answer": "4"}],
+            },
+            {
+                "id": "hillclimb",
+                "role": "hillclimb",
+                "acl": {"names": True, "scores": True},
+                "items": [{"id": "h1", "question": "3+3?", "answer": "6"}],
+            },
+            {
+                "id": "heldout",
+                "role": "heldout",
+                "acl": {},
+                "items": [{"id": "o1", "question": "secret?", "answer": "nope"}],
+            },
+            {
+                "id": "capability",
+                "role": "capability",
+                "acl": {"pass_fail": True},
+                "items": [{"id": "c1", "question": "1+1?", "answer": "2"}],
+            },
+        ],
+    }
+    path = tmp_path / "multi.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    profile = load_eval_profile(path)
+    assert [d.id for d in profile.datasets] == ["practice", "hillclimb", "heldout", "capability"]
+    assert profile.dataset("heldout").acl.any_visible() is False
+    assert profile.n_tasks == 4
+
+    bad = json.loads(json.dumps(spec))
+    bad["datasets"][1]["acl"]["gold"] = True
+    bad_path = tmp_path / "bad.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="gold"):
+        load_eval_profile(bad_path)

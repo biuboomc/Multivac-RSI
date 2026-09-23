@@ -100,19 +100,22 @@ class TrainService:
 
     def submit_job(self, script: ArtifactRef, data: ArtifactRef | None, base_ref: str, *,
                    args: Sequence[str] = (), gpu: int | None = None, timeout_s: int = 3600,
-                   parent: Candidate | None = None, image: str | None = None) -> TrainResult:
+                   parent: Candidate | None = None, image: str | None = None,
+                   mem_gb: int | None = None, cpu: float | None = None) -> TrainResult:
         if self._task.compute_mode == ComputeMode.FIXED_RECIPE:
             raise PermissionError("compute_mode=fixed_recipe: agent may not submit its own training script")
         argv_t = ["python", "{script}", "--data", "{data}", "--base", "{base}", "--out", "{out}", *args]
         return self._run(argv_t, data=data, base_ref=base_ref, config=None, script=script, gpu=gpu,
-                         timeout_s=timeout_s, parent=parent, image=image)
+                         timeout_s=timeout_s, parent=parent, image=image, mem_gb=mem_gb, cpu=cpu)
 
     def _run(self, argv_t: list[str], *, data: ArtifactRef | None, base_ref: str, config: Mapping | None,
              script: ArtifactRef | None, gpu: int | None, timeout_s: int, parent: Candidate | None,
-             image: str | None) -> TrainResult:
+             image: str | None, mem_gb: int | None = None, cpu: float | None = None) -> TrainResult:
         gpu = self._task.roles[Role.TRAIN].max_gpu if gpu is None else gpu
         spec = LeaseSpec(role=Role.TRAIN, image=image or self._task.default_image, timeout_s=timeout_s + 120,
-                         gpu=gpu, label="train")
+                         gpu=gpu, label="train",
+                         mem_gb=int(mem_gb) if mem_gb is not None else 8,
+                         cpu=float(cpu) if cpu is not None else 2.0)
         subst = {"data": "/job/data/" + (data.name if data else ""), "base": base_ref, "out": "/job/out",
                  "config": "/job/config.json", "script": "/job/train.py"}
         receipt = None

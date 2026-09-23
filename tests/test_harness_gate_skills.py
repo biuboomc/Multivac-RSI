@@ -11,6 +11,7 @@ from rsiplat.host import Host
 from rsiplat.loop import InnerLoop
 from rsiplat.runner import (
     PLATFORM_COMPUTE_SKILL,
+    PLATFORM_SKILLS,
     HarnessExecutor,
     KernelCycleImprover,
     build_executor,
@@ -18,6 +19,7 @@ from rsiplat.runner import (
     load_harness,
     load_platform_compute_skill,
     seed_platform_skills,
+    seed_workspace_skill_docs,
     skill_loaded,
 )
 from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV
@@ -52,6 +54,15 @@ def test_seed_platform_skills_stub_and_opencode(tmp_path: Path):
     assert skill_loaded(oc)
     assert skill_loaded(codex)
     assert (stub.paths.skills / PLATFORM_COMPUTE_SKILL).read_text(encoding="utf-8") == body
+    for name in PLATFORM_SKILLS:
+        assert skill_loaded(stub, name)
+        assert skill_loaded(codex, name)
+    docs = seed_workspace_skill_docs(tmp_path)
+    assert len(docs) == len(PLATFORM_SKILLS)
+    assert (tmp_path / "docs" / "skill" / "rsiplat-eval.md").is_file()
+    assert "submit-attempt" in (tmp_path / "docs" / "skill" / "rsiplat-eval.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_stub_and_opencode_start_load_skill(tmp_path: Path):

@@ -290,6 +290,43 @@ def test_delete_and_keep_are_mutually_exclusive(identity: Path):
         )
 
 
+def test_provision_returns_while_starting(identity: Path) -> None:
+    """An Unschedulable STARTING replica must not burn ready_timeout inside provision."""
+    import time
+
+    class Starting(FakeTransport):
+        def run(self, argv, timeout_s=120, env=None, cwd=None):
+            cmd = argv[1] if len(argv) > 1 else ""
+            if cmd == "get":
+                name = argv[2] if len(argv) > 2 else "job"
+                body = (
+                    f"09-23 01:51:56 [INFO] rjob {name}: Unknown\n"
+                    f"09-23 01:51:56 [INFO]   |- task t0: 1 replicas\n"
+                    f"09-23 01:51:56 [INFO]        |- replica {name}-5zrrd: STARTING, \n"
+                )
+                self.calls.append(list(argv))
+                return CmdResult(0, body, "", 0.01)
+            return super().run(argv, timeout_s=timeout_s, env=env, cwd=cwd)
+
+    tr = Starting()
+    root = identity.parent / "rsi-starting"
+    root.mkdir()
+    b = RjobRlaunchBackend(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=30,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+    )
+    t0 = time.monotonic()
+    h = b.provision(_req(timeout_s=7200))
+    assert time.monotonic() - t0 < 2
+    assert b.status(h) == BackendState.STARTING
+    assert any(c[1] == "submit" for c in tr.calls)
+    assert not any(c[1] in ("stop", "delete") for c in tr.calls)
+    b.destroy(h)
+
+
 def test_provision_failure_stops_not_deletes(identity: Path):
     tr = FakeTransport(
         get_body=(
@@ -340,5 +377,72 @@ def test_reject_mounts_allows_only_the_directory_this_call_created(backend):
             (Mount(src=f"{RSI_GPFS_PREFIX}/test_mount", dst=RSI_MOUNT_DST, read_only=False),),
             platform_name=name,
         )
+
+
+def _role_req(role: Role, **kw):
+    return ResolvedLease(
+        id=new_lease_id(),
+        spec=LeaseSpec(
+            role=role,
+            image=kw.pop("image", "registry.example/img:1"),
+            timeout_s=kw.pop("timeout_s", 60),
+            gpu=kw.pop("gpu", 1),
+            **kw,
+        ),
+        policy=Policy(
+            network=NetworkMode.OPEN,
+            allow_session=True,
+            mounts=(),
+        ),
+        requester=Requester.AGENT,
+        task_id="t",
+        run_id="r",
+    )
+
+
+def test_ensure_platform_rsi_dir_then_train_remounts(backend):
+    b, tr = backend
+    name = b.ensure_platform_rsi_dir()
+    assert (b._rsi_host_root / name).is_dir()
+    kids0 = sorted(p.name for p in b._rsi_host_root.iterdir())
+    h = b.provision(_role_req(Role.TRAIN, gpu=1))
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    mount = next(p for p in submit if p.startswith("--mount="))
+    assert f"{RSI_GPFS_PREFIX}/{name}:{RSI_MOUNT_DST}" in mount
+    kids1 = sorted(p.name for p in b._rsi_host_root.iterdir())
+    assert kids1 == kids0
+    b.destroy(h)
+    assert not any(c[1] == "delete" for c in tr.calls)
+
+
+def test_train_and_infer_remount_existing_not_new_child(backend):
+    b, tr = backend
+    h1 = b.provision(_role_req(Role.TRAIN, gpu=1))
+    submit1 = next(c for c in tr.calls if c[1] == "submit")
+    mount1 = next(p for p in submit1 if p.startswith("--mount="))
+    kids1 = sorted(p.name for p in b._rsi_host_root.iterdir())
+    assert len(kids1) == 1
+    tr.calls.clear()
+    h2 = b.provision(_role_req(Role.INFER, gpu=1))
+    submit2 = next(c for c in tr.calls if c[1] == "submit")
+    mount2 = next(p for p in submit2 if p.startswith("--mount="))
+    kids2 = sorted(p.name for p in b._rsi_host_root.iterdir())
+    assert kids2 == kids1
+    assert mount2 == mount1
+    b.destroy(h1)
+    b.destroy(h2)
+
+
+def test_worker_still_creates_new_child(backend):
+    b, tr = backend
+    h1 = b.provision(_role_req(Role.TRAIN, gpu=1))
+    kids1 = sorted(p.name for p in b._rsi_host_root.iterdir())
+    tr.calls.clear()
+    h2 = b.provision(_req(gpu=0))  # default WORKER
+    kids2 = sorted(p.name for p in b._rsi_host_root.iterdir())
+    assert len(kids2) == 2
+    assert kids1[0] in kids2
+    b.destroy(h1)
+    b.destroy(h2)
 
 

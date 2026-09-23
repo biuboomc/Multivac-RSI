@@ -52,6 +52,14 @@ from rsiplat.generation import GenerationRegistry
 from rsiplat.spec import RolePolicySpec, TaskSpec
 
 
+def lease_lookup_ids(lid: str) -> tuple[str, ...]:
+    """Ids to try when the model drops the ``lease-`` prefix."""
+    text = str(lid).strip()
+    if text.startswith("lease-"):
+        return (text,)
+    return (text, f"lease-{text}")
+
+
 class SecretStore:
     """Maps secret names (from the role table) to values. Host-only."""
 
@@ -205,6 +213,53 @@ class PolicyGateway:
             return False
         return deploy_held == 1
 
+    def _is_heval_score_overlap(self, spec: LeaseSpec) -> bool:
+        """True when Host asks for the one HEVAL GPU beside a full ceiling.
+
+        A weights submit scores on a separate 1-GPU HEVAL lease. Two agent
+        TRAIN leases already fill ``max_concurrent_gpus=2``, so that request
+        was rejected and the run exited with no score. One HEVAL may sit one
+        GPU past the configured ceiling. A second HEVAL may not. The platform
+        cap of 4 still holds, and each lease is still at most one GPU.
+        """
+        if spec.role is not Role.HEVAL:
+            return False
+        if max(0, int(spec.gpu)) != 1:
+            return False
+        occupy = self._occupying_gpu_states()
+        for live in self._live.values():
+            if live.rec.state not in occupy:
+                continue
+            if live.rec.spec.role is not Role.HEVAL:
+                continue
+            if max(0, int(live.rec.spec.gpu)) > 0:
+                return False
+        return True
+
+    def _existing_agent_train_id(self) -> str | None:
+        """One live agent TRAIN lease that holds a GPU, if any.
+
+        Cap errors name that id so a follow-up can exec it. The host worker
+        lease is not a train lease and must not be named here.
+        """
+        for live in self._live.values():
+            if live.rec.state.terminal:
+                continue
+            if live.rec.spec.role is not Role.TRAIN:
+                continue
+            if live.resolved.requester is not Requester.AGENT:
+                continue
+            if max(0, int(live.rec.spec.gpu)) < 1:
+                continue
+            return str(live.rec.id)
+        return None
+
+    def _cap_reason(self, reason: str) -> str:
+        existing = self._existing_agent_train_id()
+        if not existing:
+            return reason
+        return f"{reason}; existing_train={existing}"
+
     def _enforce_resource_limits(self, rec: LeaseRecord, spec: LeaseSpec) -> None:
         """Unified Host ceilings from ``BudgetSpec`` — hard reject, no clamp.
 
@@ -228,11 +283,16 @@ class PolicyGateway:
         ceiling = conc
         if self._is_deploy_handover_overlap(spec):
             ceiling = max(conc, 2)
+        elif self._is_heval_score_overlap(spec):
+            # One host HEVAL GPU past the run ceiling, never past 4.
+            ceiling = min(4, conc + 1)
         if held + asked > ceiling:
             self._reject(
                 rec,
-                f"max_concurrent_gpus={conc} exceeded "
-                f"(held={held} + asked={asked}); refuse — no silent clamp",
+                self._cap_reason(
+                    f"max_concurrent_gpus={conc} exceeded "
+                    f"(held={held} + asked={asked}); refuse — no silent clamp"
+                ),
                 "resource_limit",
             )
 
@@ -257,7 +317,13 @@ class PolicyGateway:
                 self._reject(rec, "budget exhausted", "budget")
             active = sum(1 for l in self._live.values() if not l.rec.state.terminal)
             if active >= self.task.budget.max_concurrent_leases:
-                self._reject(rec, f"max concurrent leases ({self.task.budget.max_concurrent_leases}) reached", "quota")
+                self._reject(
+                    rec,
+                    self._cap_reason(
+                        f"max concurrent leases ({self.task.budget.max_concurrent_leases}) reached"
+                    ),
+                    "quota",
+                )
             # 3. resolve + capability check
             try:
                 resolved = self._resolve(lid, spec, requester)
@@ -310,10 +376,11 @@ class PolicyGateway:
         self.budget.ledger.record(LedgerKind.INFRA_FAILURE, ref=str(rec.id), charged=False, note=reason)
 
     def _live_of(self, lid: LeaseId) -> _Live:
-        live = self._live.get(lid)
-        if live is None:
-            raise KeyError(f"unknown or rejected lease {lid}")
-        return live
+        for candidate in lease_lookup_ids(str(lid)):
+            live = self._live.get(LeaseId(candidate))
+            if live is not None:
+                return live
+        raise KeyError(f"unknown or rejected lease {lid}")
 
     def add_path_sandbox_root(self, root: str | Path) -> None:
         """Allow agent put/get host paths under ``root`` (resolved)."""
