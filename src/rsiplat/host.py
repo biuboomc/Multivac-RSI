@@ -89,6 +89,8 @@ class Host:
     _agent_work: WorkContainer | None = field(default=None, repr=False)
     _init_result: InitializationResult | None = field(default=None, repr=False)
     _agent_gate: AgentGateServer | None = field(default=None, repr=False)
+    _eval_broker: object | None = field(default=None, repr=False)
+    _trajectory: object | None = field(default=None, repr=False)
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
@@ -241,7 +243,8 @@ class Host:
         ``RSI_AGENT_GATE`` in the process env and injects the same path into
         future lease policy env (via ``PolicyGateway.set_extra_policy_env``)
         so work units can discover the gate. Writes redacted op audit lines to
-        ``<run_dir>/gate_audit.jsonl``. Idempotent if already running
+        ``<run_dir>/gate_audit.jsonl`` and the same session's decision replay to
+        ``<run_dir>/monitor_trajectory.jsonl``. Idempotent if already running
         on the same path.
         """
         import os
@@ -250,6 +253,7 @@ class Host:
         existing = self._agent_gate
         if existing is not None and getattr(existing, "path", None) == path:
             if getattr(existing, "_thread", None) is not None:
+                existing.set_trajectory(self.trajectory_journal())
                 return path
         if existing is not None:
             existing.stop()
@@ -259,6 +263,7 @@ class Host:
             return self._compatibility
 
         audit = self.run_dir / "gate_audit.jsonl"
+        journal = self.trajectory_journal()
         gate = AgentGateServer(
             self.gateway,
             path,
@@ -266,8 +271,11 @@ class Host:
             describe_view=_describe,
             audit_path=audit,
         )
+        gate.set_trajectory(journal)
         gate.start()
         self._agent_gate = gate
+        if self._eval_broker is not None:
+            gate.set_eval_broker(self._eval_broker)
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
@@ -283,12 +291,71 @@ class Host:
                 raise
         return path
 
+    def trajectory_journal(self):
+        """Host-owned decision replay. Lives beside gate_audit, not in the agent workspace."""
+        from rsiplat.monitor import TrajectoryJournal
+
+        if self._trajectory is None:
+            self._trajectory = TrajectoryJournal(self.run_dir / "monitor_trajectory.jsonl")
+        return self._trajectory
+
     @property
     def agent_gate_path(self) -> Path | None:
         gate = self._agent_gate
         if gate is None:
             return None
         return getattr(gate, "path", None)
+
+    def bind_eval_session(
+        self,
+        profile: object | None = None,
+        *,
+        workroot: object | None = None,
+        run_dir: object | None = None,
+        broker: object | None = None,
+        weights_scorer: object | None = None,
+    ):
+        """Bind a Host-only EvalBroker to this run and to a running gate.
+
+        ``profile`` defaults to the vendored stub GPQA mini profile.
+        ``workroot`` defaults to ``self.workspace``. Agent-supplied profile
+        paths are ignored here — only Host binds the session.
+        """
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.eval_contract import default_profile_path, load_eval_profile
+
+        if broker is None:
+            from rsiplat.eval_contract import EvalProfile
+
+            prof = profile
+            if prof is None:
+                prof = load_eval_profile(default_profile_path())
+            elif not isinstance(prof, EvalProfile):
+                prof = load_eval_profile(prof)  # type: ignore[arg-type]
+            heval_dir = Path(run_dir) if run_dir is not None else (self.run_dir / "heval")
+            from rsiplat.eval_backends import resolve_dataset_scorer
+
+            dataset_scorer = resolve_dataset_scorer(
+                prof, run_dir=heval_dir, gate_getter=lambda: self._agent_gate
+            )
+            journal = self.trajectory_journal()
+            broker = EvalBroker.open(
+                prof,
+                workroot=Path(workroot) if workroot is not None else self.workspace,
+                run_dir=heval_dir,
+                weights_scorer=weights_scorer,  # type: ignore[arg-type]
+                dataset_scorer=dataset_scorer,
+                journal=journal,
+            )
+        else:
+            mon = getattr(broker, "monitor", None)
+            if mon is not None and getattr(mon, "journal", None) is None:
+                mon.journal = self.trajectory_journal()
+        self._eval_broker = broker
+        gate = self._agent_gate
+        if gate is not None:
+            gate.set_eval_broker(broker)
+        return broker
 
     # ---- generation / deploy handover (platform-owned) ----------------------
     @property

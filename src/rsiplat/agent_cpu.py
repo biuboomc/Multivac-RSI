@@ -1,0 +1,303 @@
+"""Host launches one CPU worker. The container owns the harness turns.
+
+The image is the shared agent-runner. The lease is ``Role.WORKER`` with
+``gpu=0``. One ``exec`` runs the container session. Release is
+``compute.release``. This module does not tick harness beats on the Host.
+
+A gate address enters the container only as ``tcp://``. A host socket path
+and the host home directory are refused.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Mapping
+
+from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
+from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
+
+AGENT_RUNNER_IMAGE = (
+    "registry.example/project-gpu/rsiplat-agent-runner:root_v2"
+)
+
+# Bound or loopback addresses are not a dial target for a remote container.
+_NOT_DIALABLE = frozenset({"0.0.0.0", "::", "::0", "localhost", "127.0.0.1"})
+
+
+def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
+    img = (image or AGENT_RUNNER_IMAGE).strip()
+    if not img:
+        raise ValueError("agent runner image is required")
+    spec = LeaseSpec(
+        role=Role.WORKER,
+        image=img,
+        timeout_s=max(1, int(timeout_s)),
+        gpu=0,
+        cpu=2.0,
+        mem_gb=8,
+        label="agent-cpu",
+    )
+    if spec.gpu != 0:
+        raise ValueError("agent CPU worker gpu must be 0")
+    return spec
+
+
+def agent_cpu_argv(
+    *,
+    prompt: str,
+    harness: str = "stub",
+    workdir: str = "/workspace",
+    max_turns: int | None = None,
+) -> list[str]:
+    # One harness process. The agent continues inside that process.
+    return [
+        "python3",
+        "-m",
+        "rsiplat.runner.main",
+        "--harness",
+        harness,
+        "--workdir",
+        workdir,
+        "--prompt",
+        prompt,
+    ]
+
+
+def _resolved_home(host_home: Path | None) -> Path:
+    return (Path(host_home) if host_home is not None else Path.home()).resolve()
+
+
+def _mentions_host_home(value: str, home: Path) -> bool:
+    """True when ``value`` hands the host home directory to the container."""
+    home_s = str(home)
+    if not home_s or home_s == os.sep:
+        return False
+    text = value
+    if value == "~":
+        text = home_s
+    elif value.startswith("~/") or value.startswith("~" + os.sep):
+        text = str(home / value[2:])
+    pieces = text.split(os.pathsep) if os.pathsep in text else [text]
+    for piece in pieces:
+        piece = piece.strip()
+        if not piece:
+            continue
+        start = 0
+        while True:
+            idx = piece.find(home_s, start)
+            if idx < 0:
+                break
+            end = idx + len(home_s)
+            before_ok = idx == 0 or piece[idx - 1] in {os.sep, "=", " ", ":", '"', "'"}
+            after_ok = end == len(piece) or piece[end] in {os.sep, ":", " ", '"', "'"}
+            if before_ok and after_ok:
+                return True
+            start = idx + 1
+    return False
+
+
+def _reject_host_home(label: str, value: str, home: Path) -> None:
+    if _mentions_host_home(value, home):
+        raise ValueError(f"{label} must not hand the host home directory to the agent")
+
+
+def _reject_unix_gate(value: str) -> None:
+    if parse_gate_endpoint(value)[0] != "tcp":
+        raise ValueError(
+            "container gate address must be tcp://; a host socket path cannot enter the container"
+        )
+
+
+def container_gate_endpoint(endpoint: str, *, advertise_host: str | None = None) -> str:
+    """Normalize a gate address the container can dial.
+
+    Unix socket paths stay on the host. ``0.0.0.0`` and loopback are not
+    dialable from the worker; pass ``advertise_host`` (hostname or IP, not
+    a filesystem path).
+    """
+    parsed = parse_gate_endpoint(str(endpoint).strip())
+    if parsed[0] != "tcp":
+        raise ValueError(
+            "agent CPU worker needs a tcp:// gate address the container can dial; "
+            "a host socket path stays on the host"
+        )
+    _kind, host, port = parsed
+    adv = (advertise_host or "").strip()
+    if adv:
+        if any(ch in adv for ch in "/\\") or adv.startswith("~") or ":" in adv:
+            raise ValueError("advertise host must be a hostname or IP, not a path")
+        host = adv
+    if host in _NOT_DIALABLE or host.startswith("127."):
+        raise ValueError(
+            "gate address is not dialable from the container; set advertise_host "
+            "to an address the worker can reach"
+        )
+    return f"tcp://{host}:{int(port)}"
+
+
+def agent_cpu_container_env(
+    *,
+    gate_endpoint: str,
+    gate_token: str,
+    advertise_host: str | None = None,
+    host_home: Path | None = None,
+) -> dict[str, str]:
+    """Env for the one container process. TCP gate only; no host home."""
+    home = _resolved_home(host_home)
+    endpoint = container_gate_endpoint(gate_endpoint, advertise_host=advertise_host)
+    token = (gate_token or "").strip()
+    if not token:
+        raise ValueError("TCP agent gate requires a token in the container environment")
+    env = {
+        AGENT_GATE_ENV: endpoint,
+        AGENT_GATE_TOKEN_ENV: token,
+    }
+    for key, value in env.items():
+        _reject_host_home(key, value, home)
+    return env
+
+
+def stage_agent_files(
+    compute: Any,
+    lease: Any,
+    src_dir: Path,
+    dest_root: str,
+    *,
+    host_home: Path | None = None,
+) -> int:
+    """Copy regular files into the container workdir.
+
+    Symlinks are skipped, so a host path is not followed. ``eval_profiles``
+    and any file that mentions the host home directory are skipped. The
+    destination path is inside the container, not a mount of the host home.
+    """
+    home = _resolved_home(host_home)
+    root = Path(src_dir).resolve()
+    dest_base = dest_root.rstrip("/") or "/workspace"
+    _reject_host_home("workdir", dest_base, home)
+    copied = 0
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        parts = rel.split("/")
+        if any(
+            part in {".codex", ".git", "__pycache__", "eval_profiles"}
+            or (part.startswith(".") and part != ".rsi")
+            for part in parts
+        ):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            text = ""
+        if text and _mentions_host_home(text, home):
+            continue
+        dest = f"{dest_base}/{rel}"
+        _reject_host_home("stage dest", dest, home)
+        compute.put(lease, path, dest)
+        copied += 1
+    return copied
+
+
+def _reject_resolved_policy(policy: Any, home: Path) -> None:
+    env = getattr(policy, "env", {}) or {}
+    for key, value in env.items():
+        _reject_host_home(str(key), str(value), home)
+        if str(key) == AGENT_GATE_ENV:
+            _reject_unix_gate(str(value))
+    for mount in getattr(policy, "mounts", ()) or ():
+        _reject_host_home("mount", str(getattr(mount, "src", "")), home)
+
+
+def run_agent_cpu_worker(
+    compute: Any,
+    *,
+    prompt: str,
+    timeout_s: int = 3600,
+    harness: str = "stub",
+    workdir: str = "/workspace",
+    image: str | None = None,
+    env: Mapping[str, str] | None = None,
+    gate_endpoint: str | None = None,
+    gate_token: str | None = None,
+    advertise_host: str | None = None,
+    max_turns: int | None = None,
+    host_home: Path | None = None,
+    stage_dir: Path | None = None,
+) -> ExecResult:
+    """One Host lease, one container process. The process decides the next turn.
+
+    ``gate_endpoint`` is copied into the container environment as ``tcp://``.
+    Policy env is snapshotted when the lease is requested, so a host socket
+    path already advertised by the gate is replaced for this lease only and
+    then restored. The host home directory is not passed through.
+    """
+    if compute is None:
+        raise RuntimeError("agent CPU worker requires a Host compute client")
+    home = _resolved_home(host_home)
+    work = workdir or "/workspace"
+    _reject_host_home("workdir", work, home)
+    merged: dict[str, str] = {str(k): str(v) for k, v in (env or {}).items()}
+    if gate_endpoint is not None or advertise_host:
+        if not gate_endpoint:
+            raise ValueError("agent CPU worker needs a tcp:// gate address")
+        merged.update(
+            agent_cpu_container_env(
+                gate_endpoint=gate_endpoint,
+                gate_token=gate_token or "",
+                advertise_host=advertise_host,
+                host_home=home,
+            )
+        )
+    for key, value in merged.items():
+        _reject_host_home(key, value, home)
+        if key == AGENT_GATE_ENV:
+            _reject_unix_gate(value)
+    gw = getattr(compute, "_gw", None)
+    extra = getattr(gw, "_extra_policy_env", {}) if gw is not None else {}
+    for key, value in extra.items():
+        if key == AGENT_GATE_ENV and AGENT_GATE_ENV in merged:
+            continue
+        text = str(value)
+        if key == AGENT_GATE_ENV:
+            _reject_unix_gate(text)
+        _reject_host_home(str(key), text, home)
+    spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image)
+    pushed = False
+    had_gate = False
+    previous_gate: str | None = None
+    try:
+        # Snapshot happens at request. Swap before lease, restore after.
+        if gw is not None and AGENT_GATE_ENV in merged:
+            had_gate = AGENT_GATE_ENV in extra
+            previous_gate = extra.get(AGENT_GATE_ENV) if had_gate else None
+            gw.set_extra_policy_env(**{AGENT_GATE_ENV: merged[AGENT_GATE_ENV]})
+            pushed = True
+        with compute.lease(spec, wait_timeout_s=float(timeout_s)) as lid:
+            if gw is not None:
+                live = getattr(gw, "_live", {}).get(lid)
+                if live is not None:
+                    _reject_resolved_policy(live.resolved.policy, home)
+            if stage_dir is not None:
+                stage_agent_files(
+                    compute, lid, stage_dir, work, host_home=home
+                )
+            return compute.exec(
+                lid,
+                agent_cpu_argv(
+                    prompt=prompt,
+                    harness=harness,
+                    workdir=work,
+                    max_turns=max_turns,
+                ),
+                timeout_s=timeout_s,
+                env=merged or None,
+            )
+    finally:
+        if pushed and gw is not None:
+            if had_gate and previous_gate is not None:
+                gw.set_extra_policy_env(**{AGENT_GATE_ENV: previous_gate})
+            else:
+                gw.clear_extra_policy_env(AGENT_GATE_ENV)

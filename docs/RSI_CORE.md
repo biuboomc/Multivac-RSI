@@ -104,8 +104,14 @@ Default: `WorkspaceObserver`.
 
 ### Reflect / Improve
 
-Default: `TemplatePlanImprover` — deterministic next `ImprovementPlan`
-(prompt + rationale) from the `Observation`. No model vendor is hard-coded.
+Default: `KeepGoalImprover` — keep the original execute goal. Host does **not**
+rewrite the next prompt to “Produce the next concrete improvement”. Observe /
+iterate / eval live as optional agent skills (`rsiplat-observe`,
+`rsiplat-iterate`, `rsiplat-eval`).
+
+`TemplatePlanImprover` remains available (`agent_owned=False`) — deterministic
+next `ImprovementPlan` (prompt + rationale) from the `Observation`. No model
+vendor is hard-coded.
 
 Optional:
 

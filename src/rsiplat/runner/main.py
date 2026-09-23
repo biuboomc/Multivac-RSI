@@ -25,6 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list", action="store_true", help="list known open-source harness ids")
     p.add_argument("--init-surfaces", action="store_true",
                    help="create harness/{stub,dsh,codex,opencode,pi}/ trees and exit")
+    p.add_argument("--own-loop", action="store_true",
+                   help="container decides the next turn; do not expect a Host beat")
+    p.add_argument("--max-turns", type=int, default=0,
+                   help="own-loop safety cap; 0 means only the agent stops")
     args = p.parse_args(argv)
 
     if args.list:
@@ -69,6 +73,20 @@ def main(argv: list[str] | None = None) -> int:
     harness.start(workdir=workdir, config=start_cfg)
     try:
         prompt = args.prompt or os.environ.get("RSI_PROMPT") or "health-check"
+        if args.own_loop:
+            from rsiplat.runner.own_loop import run_owned_session
+
+            cap = args.max_turns if args.max_turns > 0 else None
+            report = run_owned_session(
+                harness,
+                prompt=prompt,
+                workdir=workdir,
+                session_id=args.session_id,
+                max_turns=cap,
+            )
+            ok = report.get("stop") != "turn_error"
+            print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
+            return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)
         print(json.dumps({
             "ok": result.status == "ok",

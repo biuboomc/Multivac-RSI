@@ -1,0 +1,25 @@
+# Skill: rsiplat eval (optional)
+
+Use this skill when you want Host-scored feedback. It is **not** mandatory
+every turn. Host does not call eval for you.
+
+Requires `RSI_AGENT_GATE`. Do **not** pass `profile_path`. Do **not** call
+`heval.*`, `eval.score`, or `eval.observe`.
+
+```bash
+rsiplat eval task-view
+rsiplat eval submit-attempt --kind weights --path artifacts/ckpt-001 \
+  --rationale "what changed" --changed-surface weights
+rsiplat eval last-result
+```
+
+- `task-view` — hill-climb names only; no items, no held-out, no gold.
+- `submit-attempt` — `{kind: weights|answers|code, path: workroot-relative}`.
+  For weights, `path` is a checkpoint directory the Host can load.
+- `last-result` — projected aggregates + capability ok. No gold, no stems.
+
+`submit-attempt` may block while Host HEVAL runs. Wait for it; then
+`last-result`.
+
+Do **not** open HEVAL attempt dirs, `gold.json`, or other sealed Host paths.
+Do not search the Host home or shared FS for scores.

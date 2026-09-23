@@ -109,17 +109,54 @@ class AgentGateHandler:
         describe_view: Callable[[], CompatibilityView | None] | None = None,
         default_image: str = "local:agent",
         gateway: PolicyGateway | None = None,
+        eval_broker: Any | None = None,
     ):
         self._client = client
         self._resolve = artifacts_resolve
         self._describe_view = describe_view
         self._default_image = default_image
         self._gateway = gateway
+        self._eval_broker = eval_broker
+        self._as_host = False
+
+    def set_eval_broker(self, broker: Any | None) -> None:
+        self._eval_broker = broker
+
+    def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        """Host enters through this gate. Sealed roles such as HEVAL are allowed.
+
+        Uses its own client so a long eval lease does not block agent calls.
+        Agent connections keep using ``handle`` and cannot request those roles.
+        """
+        if self._gateway is None:
+            raise RuntimeError("host gate call requires the policy gateway")
+        host = AgentGateHandler(
+            ComputeClient(self._gateway, Requester.HOST),
+            artifacts_resolve=self._resolve,
+            describe_view=self._describe_view,
+            default_image=self._default_image,
+            gateway=self._gateway,
+            eval_broker=self._eval_broker,
+        )
+        host._as_host = True
+        return host._dispatch(req)
 
     def handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        return self._dispatch(req)
+
+    def _dispatch(self, req: Mapping[str, Any]) -> dict[str, Any]:
         op = str(req.get("op") or "").strip()
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
+        if op in {"eval.task_view", "eval.submit_attempt", "eval.last_result", "eval.request_final"}:
+            try:
+                return self._op_eval(op, req)
+            except LeaseRejected as e:
+                return _err(e, typ="LeaseRejected", code=e.code)
+            except PermissionError as e:
+                return _err(e, typ="LeaseRejected", code="policy")
+            except Exception as e:  # noqa: BLE001
+                return _err(e)
         if op.startswith("heval.") or op in {"heval", "eval.observe", "eval.score", "eval.final_submit"}:
             return _err(
                 LeaseRejected(
@@ -178,6 +215,20 @@ class AgentGateHandler:
             raise ValueError("missing lease id")
         return LeaseId(str(lid))
 
+    def _op_eval(self, op: str, req: Mapping[str, Any]) -> dict[str, Any]:
+        broker = self._eval_broker
+        if broker is None:
+            raise LeaseRejected("eval session not bound on this gate", "policy")
+        if op == "eval.task_view":
+            return _ok(broker.task_view(req))
+        if op == "eval.submit_attempt":
+            return _ok(broker.submit_attempt(req))
+        if op == "eval.last_result":
+            return _ok(broker.last_result(req))
+        if op == "eval.request_final":
+            return _ok(broker.request_final(req))
+        raise ValueError(f"unknown eval op: {op}")
+
     def _op_describe(self) -> dict[str, Any]:
         if self._describe_view is None:
             return _ok(None)
@@ -189,12 +240,8 @@ class AgentGateHandler:
     def _op_request(self, req: Mapping[str, Any]) -> dict[str, Any]:
         role_raw = req.get("role", "env")
         role = Role(str(role_raw))
-        if role is Role.DEPLOY:
-            raise LeaseRejected("agent may not request role deploy", "policy")
-        if role is Role.HEVAL:
-            raise LeaseRejected("agent may not request role heval", "policy")
-        if role is Role.JUDGE:
-            raise LeaseRejected("agent may not request role judge", "policy")
+        if not self._as_host and role in (Role.DEPLOY, Role.HEVAL, Role.JUDGE):
+            raise LeaseRejected(f"agent may not request role {role.value}", "policy")
         # No heval.* / score / gold ops on the agent gate — sealed Host surface.
         # (Scorer lives in rsiplat.heval; AgentGate never dispatches it.)
         image = str(req.get("image") or self._default_image)
@@ -430,6 +477,7 @@ class AgentGateServer:
             default_image=default_image,
             gateway=gateway,
         )
+        self._eval_broker = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listen: socket.socket | None = None
@@ -439,6 +487,28 @@ class AgentGateServer:
         self._tcp_address: tuple[str, int] | None = None
         self._audit_path = Path(audit_path) if audit_path else None
         self._audit_lock = threading.Lock()
+        self._trajectory = None
+
+    def set_eval_broker(self, broker: Any | None) -> None:
+        self._eval_broker = broker
+        self._handler.set_eval_broker(broker)
+
+    def set_trajectory(self, journal: Any | None) -> None:
+        """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""
+        self._trajectory = journal
+
+    def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        """Host starts leases, including HEVAL, through this gate."""
+        return self._handler.host_handle(req)
+
+    def _journal_event(self, event: str, **fields: Any) -> None:
+        journal = self._trajectory
+        if journal is None:
+            return
+        try:
+            journal.append(event, **fields)
+        except OSError:
+            return
 
     @property
     def path(self) -> Path:
@@ -449,9 +519,11 @@ class AgentGateServer:
         return self._audit_path
 
     def _audit(self, req: Mapping[str, Any], resp: Mapping[str, Any] | None) -> None:
-        """Append one redacted JSONL audit line (no secrets / argv bodies)."""
-        if self._audit_path is None:
-            return
+        """Append one redacted JSONL audit line (no secrets / argv bodies).
+
+        The Monitor trajectory receives the same op plus a short argv head.
+        stdout, stderr, and env stay out of both files.
+        """
         op = str(req.get("op") or "")
         if not op or op == "ping":
             return
@@ -466,10 +538,19 @@ class AgentGateServer:
             "mode": str(req["mode"]) if req.get("mode") else None,
             "error_type": None,
         }
+        kind = req.get("kind")
+        if kind:
+            row["kind"] = str(kind)[:32]
+        path = req.get("path")
+        if path:
+            row["path"] = str(path)[:200]
         if isinstance(resp, Mapping) and not resp.get("ok"):
             err = resp.get("error") or {}
             if isinstance(err, Mapping):
                 row["error_type"] = err.get("type")
+                msg = err.get("message")
+                if msg:
+                    row["error"] = str(msg)[:240]
         # Optional lease.entry fingerprint (never keys / private material).
         if isinstance(resp, Mapping) and resp.get("ok"):
             result = resp.get("result")
@@ -487,14 +568,39 @@ class AgentGateServer:
                     proto = entry.get("protocol")
                     if proto:
                         row["entry_protocol"] = str(proto)[:32]
-        try:
-            self._audit_path.parent.mkdir(parents=True, exist_ok=True)
-            line = json.dumps(row, ensure_ascii=False) + "\n"
-            with self._audit_lock:
-                with self._audit_path.open("a", encoding="utf-8") as fh:
-                    fh.write(line)
-        except OSError:
-            pass
+        if self._audit_path is not None:
+            try:
+                self._audit_path.parent.mkdir(parents=True, exist_ok=True)
+                line = json.dumps(row, ensure_ascii=False) + "\n"
+                with self._audit_lock:
+                    with self._audit_path.open("a", encoding="utf-8") as fh:
+                        fh.write(line)
+            except OSError:
+                pass
+        exit_code = None
+        timed_out = None
+        if isinstance(resp, Mapping):
+            result = resp.get("result")
+            if isinstance(result, Mapping):
+                code = result.get("exit_code")
+                if isinstance(code, int) and not isinstance(code, bool):
+                    exit_code = code
+                if isinstance(result.get("timed_out"), bool):
+                    timed_out = result["timed_out"]
+        self._journal_event(
+            op,
+            ok=row["ok"],
+            lease_id=row["id"],
+            role=row["role"],
+            kind=row.get("kind"),
+            path=row.get("path"),
+            image=row.get("image"),
+            mode=row.get("mode"),
+            error=row.get("error") or row.get("error_type"),
+            argv=req.get("argv"),
+            exit_code=exit_code,
+            timed_out=timed_out,
+        )
 
     def start(self) -> Path:
         if self._thread is not None and self._thread.is_alive():
@@ -780,6 +886,16 @@ class AgentGateServer:
                         "denied": False,
                         "error": f"{type(e).__name__}: {e}",
                     }
+                code = out.get("exit_code")
+                self._journal_event(
+                    "lease.shell",
+                    lease_id=str(lid),
+                    command=line,
+                    ok=bool(out.get("ok")),
+                    denied=bool(out.get("denied")),
+                    exit_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+                    error=out.get("error"),
+                )
                 conn.sendall(
                     (json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
                         "utf-8"

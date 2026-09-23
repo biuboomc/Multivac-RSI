@@ -1,8 +1,9 @@
-# Skill: rsiplat compute (lease → wait → connect → release)
+# Skill: rsiplat compute (optional)
 
 Use this skill when you need a machine from inside the harness session.
 You are the main agent (model + harness). Request compute yourself via the
 unified platform CLI; do **not** expect Host `ConnectCliExecutor` to do it.
+This flow is **optional** — skip it until you actually need a GPU/CPU unit.
 
 ## Prerequisites
 
@@ -12,34 +13,36 @@ unified platform CLI; do **not** expect Host `ConnectCliExecutor` to do it.
   host/port/user/protocol/lease_id — never keys.
 - `rsiplat` / `python -m rsiplat` must be on PATH (image entry points).
 
-## Flow (do this at least once when the gate is available)
+## Flow (when you need a machine)
 
 Call the CLI **step by step in this session** (separate tool/shell calls is
-fine). Do **not** depend on a bundled helper script.
+fine). Do **not** depend on a bundled helper script. Do **not** lease only
+to print `ok` and release.
 
 ```bash
 # 1. Request a lease (role from Task Spec; image is a label for the backend)
-ID=$(rsiplat lease request --role env --image local:agent --timeout 60)
+ID=$(rsiplat lease request --role train --gpu 1 --image "$TRAIN_IMAGE" --timeout 7200)
 # ID must be a non-empty string from the CLI — do not invent it
 
 # 2. Wait until READY; JSON includes "entry" (addressing only)
-rsiplat lease wait "$ID" --until READY
+rsiplat lease wait "$ID" --until READY --timeout 3600
 
-# 3a. One-shot command through the gate (preferred for scripted work)
-rsiplat connect "$ID" -- python -c 'print("ok")'
+# 3a. One-shot command through the gate (your real work, not a probe)
+rsiplat connect "$ID" -- <training or eval command>
 
 # 3b. Interactive Session REPL (needs allow_session / worker role)
 # rsiplat connect "$ID"
 
-# 4. Always release
+# 4. Release when the machine is no longer needed
 rsiplat lease release "$ID"
 ```
 
 Aliases: `rsiconnect <id> -- <cmd…>` for one-shot connect.
 
-After release, print `DONE` and stop — do not keep exploring.
+Do not print `DONE` and stop just because a lease connected. Stay on the
+task goal (eval / train / iterate as you choose).
 
-## Observability (required after connect)
+## Observability (after a real connect)
 
 **Do not hand-write** `.rsi/last_connect.json` with an empty `lease_id`.
 That is not proof of connect.
@@ -64,3 +67,5 @@ output — never leave `lease_id` empty.
   the same harness session.
 - Empty-`lease_id` `last_connect.json` without gate_audit traffic does **not**
   count as model-initiated connect.
+- Do not search Host home / shared FS for HEVAL gold. Eval scores are
+  `rsiplat eval last-result` only.

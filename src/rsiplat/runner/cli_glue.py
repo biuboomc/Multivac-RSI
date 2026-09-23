@@ -24,6 +24,29 @@ from rsiplat.runner.harness import (
 )
 from rsiplat.runner.workspace import HarnessSurface
 
+_PROXY_KEYS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+_BAD_PROXY_MARKERS = ("kubebrain", "httpproxy-headless", ":3128")
+
+
+def scrub_cluster_pip_proxy(env: dict[str, str] | None = None) -> tuple[str, ...]:
+    """Drop kubebrain pip-proxy env (hangs NewAPI/Codex). Never logs values."""
+    target = os.environ if env is None else env
+    dropped: list[str] = []
+    for key in _PROXY_KEYS:
+        val = target.get(key) or ""
+        low = val.lower()
+        if any(m in low for m in _BAD_PROXY_MARKERS):
+            target.pop(key, None)
+            dropped.append(key)
+    return tuple(dropped)
+
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
 
@@ -89,6 +112,7 @@ class CliHarnessGlue:
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         require_open_source(self.capabilities())
+        scrub_cluster_pip_proxy()
         self._workdir = Path(workdir)
         mr = config.get("mount_root") if config else None
         self._surface = HarnessSurface(self._workdir, self.engine_id, mount_root=mr)  # type: ignore[arg-type]
@@ -146,11 +170,20 @@ class CliHarnessGlue:
             )
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
-    def turn_timeout_s(self) -> int:
+    def turn_timeout_s(self) -> int | None:
+        """Wall kill for one harness exec. ``RSI_TURN_TIMEOUT_S<=0`` means no kill.
+
+        A positive value still bounds smoke/CI turns. Long agent-owned runs may
+        set ``RSI_TURN_TIMEOUT_S=0`` so a live session is not aborted mid-work.
+        """
+        raw = (os.environ.get("RSI_TURN_TIMEOUT_S") or "600").strip()
         try:
-            return max(1, int(os.environ.get("RSI_TURN_TIMEOUT_S", "600")))
+            n = int(raw)
         except ValueError:
             return 600
+        if n <= 0:
+            return None
+        return n
 
     def invoke(
         self,
@@ -167,12 +200,13 @@ class CliHarnessGlue:
         if want_pty:
             return self._invoke_pty(argv, timeout_s=timeout_s)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
+        limit = self.turn_timeout_s() if timeout_s is None else timeout_s
         return subprocess.run(
             list(argv),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
-            timeout=self.turn_timeout_s() if timeout_s is None else timeout_s,
+            timeout=limit,
             cwd=str(self._workdir),
             env=self._engine_env(),
         )
@@ -186,6 +220,7 @@ class CliHarnessGlue:
         """Run argv under a PTY so CLIs that require a TTY do not hang on pipes."""
         assert self._workdir is not None
         limit = self.turn_timeout_s() if timeout_s is None else timeout_s
+        unbounded = limit is None
         master, slave = pty.openpty()
         try:
             proc = subprocess.Popen(
@@ -200,18 +235,23 @@ class CliHarnessGlue:
         finally:
             os.close(slave)
 
-        chunks: list[bytes] = []
-        deadline = time.monotonic() + max(1, int(limit))
+        # Keep only a tail. A 4h Codex transcript in RAM OOMs a 15Gi host.
+        tail = bytearray()
+        tail_cap = 2 * 1024 * 1024
+        deadline = None if unbounded else time.monotonic() + max(1, int(limit))
         try:
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    proc.kill()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    raise subprocess.TimeoutExpired(list(argv), limit)
+                if deadline is None:
+                    remaining = 1.0
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        proc.kill()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        raise subprocess.TimeoutExpired(list(argv), limit)
                 ready, _, _ = select.select([master], [], [], min(1.0, remaining))
                 if ready:
                     try:
@@ -220,7 +260,9 @@ class CliHarnessGlue:
                         break
                     if not data:
                         break
-                    chunks.append(data)
+                    tail.extend(data)
+                    if len(tail) > tail_cap:
+                        del tail[: len(tail) - tail_cap]
                 if proc.poll() is not None:
                     # Drain remaining output briefly after exit.
                     while True:
@@ -233,7 +275,9 @@ class CliHarnessGlue:
                             break
                         if not data:
                             break
-                        chunks.append(data)
+                        tail.extend(data)
+                        if len(tail) > tail_cap:
+                            del tail[: len(tail) - tail_cap]
                     break
             rc = proc.wait(timeout=5)
         finally:
@@ -242,7 +286,7 @@ class CliHarnessGlue:
             except OSError:
                 pass
 
-        raw = b"".join(chunks).decode("utf-8", errors="replace")
+        raw = bytes(tail).decode("utf-8", errors="replace")
         text = _ANSI_RE.sub("", raw)
         return subprocess.CompletedProcess(list(argv), rc, text, "")
 
@@ -300,6 +344,7 @@ class CliHarnessGlue:
 
     def _engine_env(self) -> dict[str, str]:
         env = os.environ.copy()
+        scrub_cluster_pip_proxy(env)
         assert self._surface is not None
         # Common convention: point engines at the iterable surface when they
         # support config/project dirs. Specific engines may remap in subclasses.
@@ -314,7 +359,11 @@ class CliHarnessGlue:
         # So rsiplat connect writes .rsi/last_connect.json under the agent workspace
         # (Codex sandbox may reset cwd; prefer RSI_WORKDIR over getcwd()).
         env["RSI_WORKDIR"] = str(self._workdir)
+        # Lease exec drops OPENAI_*. The worker passes the key as RSI_LLM_API_KEY.
+        key = (os.environ.get("RSI_LLM_API_KEY") or "").strip()
+        if key and "OPENAI_API_KEY" not in env:
+            env["OPENAI_API_KEY"] = key
         return env
 
 
-__all__ = ["CliHarnessGlue"]
+__all__ = ["CliHarnessGlue", "scrub_cluster_pip_proxy"]

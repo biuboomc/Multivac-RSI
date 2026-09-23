@@ -24,6 +24,7 @@ from rsiplat.runner import (
 )
 from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
 from rsiplat.runner.loop_exec import (
+    KeepGoalImprover,
     NextPlanImprover,
     PassThroughObserver,
     TemplatePlanImprover,
@@ -125,13 +126,39 @@ def test_workspace_checks_capture_success_and_failure(tmp_path: Path):
     host.close()
 
 
+def test_keep_goal_improver_does_not_rewrite_goal(tmp_path: Path):
+    host = _host(tmp_path)
+    ctx = host.agent_context()
+    goal = "raise held-out metric via TRAIN+eval"
+    kci = KernelCycleImprover(
+        executor=HarnessExecutor("stub"),
+        initial_plan=goal,
+        checks=(),
+        agent_owned=True,
+    )
+    assert isinstance(kci.kernel.improver, KeepGoalImprover)
+    assert kci.step(ctx, 0) is True
+    plan = kci.last.improvement
+    assert isinstance(plan, ImprovementPlan)
+    assert "Produce the next concrete improvement" not in plan.prompt
+    assert "raise held-out metric via TRAIN+eval" in plan.prompt
+    assert plan.meta.get("planner") == "keep-goal"
+    assert plan.meta.get("heval_requested") is False
+    kci.stop()
+    host.close()
+
+
 def test_improvement_feeds_next_cycle_prompt(tmp_path: Path):
     host = _host(tmp_path)
     ctx = host.agent_context()
     checks = (
         CheckSpec(name="unit", argv=("python", "-c", "raise SystemExit(1)")),
     )
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"), checks=checks)
+    improver = KernelCycleImprover(
+        executor=HarnessExecutor("stub"),
+        checks=checks,
+        agent_owned=False,
+    )
     assert improver.step(ctx, 0) is True
     assert isinstance(improver.last.observation, Observation)
     assert improver.last.observation.ok is False

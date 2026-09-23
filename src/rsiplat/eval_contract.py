@@ -49,6 +49,7 @@ def default_profile_path() -> Path:
     return Path(__file__).resolve().parent / DEFAULT_PROFILE_REL
 
 
+
 # ---------------------------------------------------------------------------
 # Profile
 # ---------------------------------------------------------------------------
@@ -80,6 +81,49 @@ class EvalItem:
     id: str
     question: str
     answer: str
+    distractor: str = ""  # Host-only incorrect alternative; never projected to agent stems
+
+
+# Agent ACL bits. Gold / official scorer / HEVAL mounts are never agent-settable.
+AGENT_ACL_BITS = frozenset({"names", "items", "scores", "run_local", "pass_fail"})
+FORBIDDEN_AGENT_ACL_KEYS = frozenset({"gold", "scorer", "mount", "answer", "answers"})
+DATASET_ROLES = frozenset({"practice", "hillclimb", "heldout", "capability", "custom"})
+
+
+@dataclass(frozen=True)
+class AgentDatasetAcl:
+    """What the agent may receive for one dataset. All bits default false."""
+
+    names: bool = False
+    items: bool = False
+    scores: bool = False
+    run_local: bool = False
+    pass_fail: bool = False
+
+    def to_dict(self) -> dict[str, bool]:
+        return {
+            "names": self.names,
+            "items": self.items,
+            "scores": self.scores,
+            "run_local": self.run_local,
+            "pass_fail": self.pass_fail,
+        }
+
+    def any_visible(self) -> bool:
+        return bool(self.names or self.items or self.scores or self.run_local or self.pass_fail)
+
+
+@dataclass(frozen=True)
+class EvalDataset:
+    """One Host-scored dataset with an independent agent ACL."""
+
+    id: str
+    role: str
+    display_name: str
+    items: tuple[EvalItem, ...]
+    acl: AgentDatasetAcl = field(default_factory=AgentDatasetAcl)
+    checker: str = ""
+    primary_metric: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +140,7 @@ class EvalProfile:
     aliases: tuple[str, ...] = ()
     task_family: str = "qa"
     items: tuple[EvalItem, ...] = ()
+    datasets: tuple[EvalDataset, ...] = ()
     source_path: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict)
 
@@ -104,6 +149,12 @@ class EvalProfile:
         if self.items:
             return len(self.items)
         return int(self.official_eval.n_tasks)
+
+    def dataset(self, dataset_id: str) -> EvalDataset:
+        for ds in self.datasets:
+            if ds.id == dataset_id:
+                return ds
+        raise KeyError(f"unknown dataset_id={dataset_id!r}")
 
 
 def _string(value: Any, default: str = "") -> str:
@@ -182,15 +233,7 @@ def load_eval_profile(path: str | Path) -> EvalProfile:
     if items_raw is not None:
         if not isinstance(items_raw, list):
             raise ValueError(f"{p}: items must be a list")
-        for i, row in enumerate(items_raw):
-            if not isinstance(row, dict):
-                raise ValueError(f"{p}: items[{i}] must be an object")
-            iid = _string(row.get("id"), f"item-{i}")
-            q = _string(row.get("question"))
-            a = _string(row.get("answer"))
-            if not q or not a:
-                raise ValueError(f"{p}: items[{i}] needs question and answer")
-            items.append(EvalItem(id=iid, question=q, answer=a))
+        items.extend(_parse_items(items_raw, label=f"{p}: items"))
 
     items_path = raw.get("items_path")
     if items_path and not items:
@@ -200,16 +243,27 @@ def load_eval_profile(path: str | Path) -> EvalProfile:
         loaded = json.loads(ip.read_text(encoding="utf-8"))
         if not isinstance(loaded, list):
             raise ValueError(f"{ip}: items_path must point to a JSON list")
-        for i, row in enumerate(loaded):
-            if not isinstance(row, dict):
-                raise ValueError(f"{ip}: items[{i}] must be an object")
-            items.append(
-                EvalItem(
-                    id=_string(row.get("id"), f"item-{i}"),
-                    question=_string(row.get("question")),
-                    answer=_string(row.get("answer")),
-                )
-            )
+        items.extend(_parse_items(loaded, label=f"{ip}: items"))
+
+    datasets = _parse_datasets(
+        raw.get("datasets"),
+        path=p,
+        fallback_items=tuple(items),
+        fallback_id=benchmark_key,
+        fallback_name=display_name,
+        fallback_checker=locked.checker,
+        fallback_metric=primary_metric,
+    )
+    if datasets and not items:
+        merged: list[EvalItem] = []
+        seen: set[str] = set()
+        for ds in datasets:
+            for it in ds.items:
+                if it.id in seen:
+                    continue
+                seen.add(it.id)
+                merged.append(it)
+        items = merged
 
     return EvalProfile(
         profile_id=benchmark_id,
@@ -222,9 +276,118 @@ def load_eval_profile(path: str | Path) -> EvalProfile:
         aliases=aliases,
         task_family=_string(raw.get("task_family"), "qa"),
         items=tuple(items),
+        datasets=datasets,
         source_path=str(p.resolve()),
         raw=raw,
     )
+
+
+def _parse_items(rows: Sequence[Any], *, label: str) -> list[EvalItem]:
+    out: list[EvalItem] = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"{label}[{i}] must be an object")
+        iid = _string(row.get("id"), f"item-{i}")
+        q = _string(row.get("question"))
+        a = _string(row.get("answer") or row.get("correct_answer"))
+        if not q or not a:
+            raise ValueError(f"{label}[{i}] needs question and answer")
+        distractor = _string(row.get("distractor") or row.get("incorrect_answer"))
+        out.append(EvalItem(id=iid, question=q, answer=a, distractor=distractor))
+    return out
+
+
+def _parse_acl(raw: Any, *, label: str) -> AgentDatasetAcl:
+    if raw is None:
+        return AgentDatasetAcl()
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label}: acl must be an object")
+    forbidden = FORBIDDEN_AGENT_ACL_KEYS & {str(k) for k in raw}
+    if forbidden:
+        raise ValueError(
+            f"{label}: agent ACL cannot include {sorted(forbidden)}; "
+            "gold/scorer/mount stay Host-only"
+        )
+    unknown = {str(k) for k in raw} - AGENT_ACL_BITS
+    if unknown:
+        raise ValueError(f"{label}: unknown ACL bits {sorted(unknown)}")
+    return AgentDatasetAcl(
+        names=bool(raw.get("names", False)),
+        items=bool(raw.get("items", False)),
+        scores=bool(raw.get("scores", False)),
+        run_local=bool(raw.get("run_local", False)),
+        pass_fail=bool(raw.get("pass_fail", False)),
+    )
+
+
+def _parse_datasets(
+    raw: Any,
+    *,
+    path: Path,
+    fallback_items: tuple[EvalItem, ...],
+    fallback_id: str,
+    fallback_name: str,
+    fallback_checker: str,
+    fallback_metric: str,
+) -> tuple[EvalDataset, ...]:
+    if raw is None:
+        if not fallback_items:
+            return ()
+        return (
+            EvalDataset(
+                id=fallback_id or "hillclimb",
+                role="hillclimb",
+                display_name=fallback_name,
+                items=fallback_items,
+                acl=AgentDatasetAcl(names=True, items=True, scores=True),
+                checker=fallback_checker,
+                primary_metric=fallback_metric,
+            ),
+        )
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{path}: datasets must be a non-empty list when present")
+    out: list[EvalDataset] = []
+    seen: set[str] = set()
+    for i, row in enumerate(raw):
+        label = f"{path}: datasets[{i}]"
+        if not isinstance(row, dict):
+            raise ValueError(f"{label} must be an object")
+        ds_id = _string(row.get("id"), f"dataset-{i}")
+        if ds_id in seen:
+            raise ValueError(f"{label}: duplicate dataset id {ds_id!r}")
+        seen.add(ds_id)
+        role = _string(row.get("role"), "custom")
+        if role not in DATASET_ROLES:
+            raise ValueError(f"{label}: role must be one of {sorted(DATASET_ROLES)}")
+        items_raw = row.get("items")
+        ds_items: list[EvalItem] = []
+        if items_raw is not None:
+            if not isinstance(items_raw, list):
+                raise ValueError(f"{label}: items must be a list")
+            ds_items = _parse_items(items_raw, label=f"{label}.items")
+        items_path = row.get("items_path")
+        if items_path and not ds_items:
+            ip = Path(str(items_path))
+            if not ip.is_absolute():
+                ip = path.parent / ip
+            loaded = json.loads(ip.read_text(encoding="utf-8"))
+            if not isinstance(loaded, list):
+                raise ValueError(f"{ip}: items_path must point to a JSON list")
+            ds_items = _parse_items(loaded, label=f"{ip}")
+        if not ds_items:
+            raise ValueError(f"{label}: needs items or items_path")
+        out.append(
+            EvalDataset(
+                id=ds_id,
+                role=role,
+                display_name=_string(row.get("display_name"), ds_id),
+                items=tuple(ds_items),
+                acl=_parse_acl(row.get("acl"), label=label),
+                checker=_string(row.get("checker"), fallback_checker),
+                primary_metric=_string(row.get("primary_metric"), fallback_metric),
+            )
+        )
+    return tuple(out)
 
 
 def profile_to_target(
@@ -619,6 +782,8 @@ __all__ = [
     "BOUNDARY_NOTE",
     "AttemptIncompleteError",
     "AttemptRecord",
+    "AgentDatasetAcl",
+    "EvalDataset",
     "EvalItem",
     "EvalProfile",
     "EvalSession",

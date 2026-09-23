@@ -126,11 +126,68 @@ def cmd_describe(_args: argparse.Namespace) -> int:
     return _emit_response(_call("describe"))
 
 
+def cmd_eval_task_view(args: argparse.Namespace) -> int:
+    return _emit_response(
+        _call("eval.task_view", {}, timeout_s=float(args.timeout)),
+        raw=args.raw,
+    )
+
+
+def cmd_eval_submit_attempt(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "kind": args.kind,
+        "path": args.path,
+        "rationale": args.rationale or "",
+        "changed_surface": args.changed_surface or "",
+    }
+    if args.attempt_id:
+        payload["attempt_id"] = args.attempt_id
+    return _emit_response(
+        _call("eval.submit_attempt", payload, timeout_s=float(args.timeout)),
+        raw=args.raw,
+    )
+
+
+def cmd_eval_last_result(args: argparse.Namespace) -> int:
+    return _emit_response(
+        _call("eval.last_result", {}, timeout_s=float(args.timeout)),
+        raw=args.raw,
+    )
+
+
+def image_for_role(role: str, image: str) -> str:
+    """Train on the real cluster cannot use the local agent image.
+
+    ``rsiplat lease request --role train`` defaults ``--image`` to
+    ``local:agent``. The rjob backend rejects that before the replica
+    exists, so the lease is FAILED and ``lease exec`` never runs.
+    """
+    if str(role) == "train" and str(image).strip() in {"", "local:agent"}:
+        from rsiplat.compute.backends.rjob_rlaunch import DEFAULT_RJOB_IMAGE
+
+        return DEFAULT_RJOB_IMAGE
+    return image
+
+
+def lease_timeout_s(role: str, timeout: int | None) -> int:
+    """Seconds the lease may stay up after READY.
+
+    ``--timeout`` is always honored. Train without that flag is 7200s: the
+    old 300s default expired while the model was still writing the next
+    command, and ``lease wait`` then saw TIMEOUT.
+    """
+    if timeout is not None:
+        return int(timeout)
+    if str(role) == "train":
+        return 7200
+    return 300
+
+
 def cmd_lease_request(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {
         "role": args.role,
-        "image": args.image,
-        "timeout_s": args.timeout,
+        "image": image_for_role(args.role, args.image),
+        "timeout_s": lease_timeout_s(args.role, args.timeout),
         "gpu": args.gpu,
         "cpu": args.cpu,
         "mem_gb": args.mem,
@@ -140,7 +197,8 @@ def cmd_lease_request(args: argparse.Namespace) -> int:
     }
     if args.gpu_mem is not None:
         payload["gpu_mem_gb"] = args.gpu_mem
-    resp = _call("lease.request", payload)
+    # Submit plus one status get. Must outlive those RPCs or the id is dropped.
+    resp = _call("lease.request", payload, timeout_s=200.0)
     if args.raw:
         return _emit_response(resp, raw=True)
     if not resp.get("ok"):
@@ -440,7 +498,12 @@ def build_parser() -> argparse.ArgumentParser:
     req.add_argument("--cpu", type=float, default=2.0)
     req.add_argument("--mem", type=int, default=8, help="memory GiB")
     req.add_argument("--disk", type=int, default=20, help="disk GiB")
-    req.add_argument("--timeout", type=int, default=300, help="lease wall timeout seconds")
+    req.add_argument(
+        "--timeout",
+        type=int,
+        default=None,
+        help="lease wall timeout seconds after READY (train default 7200, else 300)",
+    )
     req.add_argument("--label", default="")
     req.add_argument("--shared", action="store_true", help="exclusive=False")
     req.add_argument("--json", action="store_true", help="print JSON {id} instead of bare id")
@@ -487,6 +550,34 @@ def build_parser() -> argparse.ArgumentParser:
     rel = lease_sub.add_parser("release", help="release lease; print receipt JSON")
     rel.add_argument("id")
     rel.set_defaults(func=cmd_lease_release)
+
+    ev = sub.add_parser("eval", help="Host-mediated eval tools (optional; no gold)")
+    ev_sub = ev.add_subparsers(dest="eval_cmd", required=True)
+
+    tv = ev_sub.add_parser("task-view", help="hill-climb names only")
+    tv.add_argument("--timeout", type=float, default=120)
+    tv.set_defaults(func=cmd_eval_task_view)
+
+    subm = ev_sub.add_parser(
+        "submit-attempt",
+        help="submit workroot-relative artifact; Host scores",
+    )
+    subm.add_argument("--kind", required=True, choices=("weights", "answers", "code"))
+    subm.add_argument("--path", required=True, help="workroot-relative path")
+    subm.add_argument("--rationale", default="")
+    subm.add_argument("--changed-surface", default="", dest="changed_surface")
+    subm.add_argument("--attempt-id", default="", dest="attempt_id")
+    subm.add_argument(
+        "--timeout",
+        type=float,
+        default=14400,
+        help="gate wait seconds (HEVAL on miss can be long)",
+    )
+    subm.set_defaults(func=cmd_eval_submit_attempt)
+
+    lr = ev_sub.add_parser("last-result", help="projected aggregates; no gold")
+    lr.add_argument("--timeout", type=float, default=120)
+    lr.set_defaults(func=cmd_eval_last_result)
 
     return p
 
