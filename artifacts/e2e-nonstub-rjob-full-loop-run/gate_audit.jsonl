@@ -1,11 +1,11 @@
-{"ts": "2026-09-23T17:29:33Z", "op": "lease.request", "ok": true, "id": "lease-8818d009ccf6", "role": "worker", "image": "registry.example/project-gpu/account_images:ROLL_0722", "has_argv": false, "mode": null, "error_type": null}
-{"ts": "2026-09-23T17:30:26Z", "op": "lease.wait", "ok": true, "id": "lease-8818d009ccf6", "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "has_entry": true, "entry_host": "cluster.example", "entry_protocol": "ssh"}
-{"ts": "2026-09-23T17:30:36Z", "op": "lease.connect", "ok": true, "id": "lease-8818d009ccf6", "role": null, "image": null, "has_argv": true, "mode": null, "error_type": null, "has_entry": true, "entry_host": "cluster.example", "entry_protocol": "ssh"}
-{"ts": "2026-09-23T17:30:40Z", "op": "lease.release", "ok": true, "id": "lease-8818d009ccf6", "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
-{"ts": "2026-09-23T17:30:43Z", "op": "eval.task_view", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
-{"ts": "2026-09-23T17:30:48Z", "op": "eval.submit_attempt", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "kind": "answers", "path": "answers.json"}
-{"ts": "2026-09-23T17:30:51Z", "op": "eval.last_result", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
-{"ts": "2026-09-23T17:31:02Z", "op": "eval.submit_attempt", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "kind": "answers", "path": "answers.json"}
-{"ts": "2026-09-23T17:31:07Z", "op": "eval.last_result", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
-{"ts": "2026-09-23T17:32:10Z", "op": "eval.submit_attempt", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "kind": "answers", "path": "answers.json"}
-{"ts": "2026-09-23T17:32:13Z", "op": "eval.last_result", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
+{"ts": "2026-09-23T17:45:06Z", "op": "lease.request", "ok": true, "id": "lease-42de8cd372f9", "role": "worker", "image": "registry.example/project-gpu/account_images:ROLL_0722", "has_argv": false, "mode": null, "error_type": null}
+{"ts": "2026-09-23T17:45:56Z", "op": "lease.wait", "ok": true, "id": "lease-42de8cd372f9", "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "has_entry": true, "entry_host": "cluster.example", "entry_protocol": "ssh"}
+{"ts": "2026-09-23T17:46:04Z", "op": "lease.connect", "ok": true, "id": "lease-42de8cd372f9", "role": null, "image": null, "has_argv": true, "mode": null, "error_type": null, "has_entry": true, "entry_host": "cluster.example", "entry_protocol": "ssh"}
+{"ts": "2026-09-23T17:46:10Z", "op": "eval.task_view", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
+{"ts": "2026-09-23T17:46:13Z", "op": "eval.submit_attempt", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "kind": "answers", "path": "answers.json"}
+{"ts": "2026-09-23T17:46:13Z", "op": "eval.last_result", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
+{"ts": "2026-09-23T17:46:25Z", "op": "eval.submit_attempt", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "kind": "answers", "path": "answers.json"}
+{"ts": "2026-09-23T17:46:25Z", "op": "eval.last_result", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
+{"ts": "2026-09-23T17:46:39Z", "op": "eval.submit_attempt", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null, "kind": "answers", "path": "answers.json"}
+{"ts": "2026-09-23T17:46:39Z", "op": "eval.last_result", "ok": true, "id": null, "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}
+{"ts": "2026-09-23T17:46:51Z", "op": "lease.release", "ok": true, "id": "lease-42de8cd372f9", "role": null, "image": null, "has_argv": false, "mode": null, "error_type": null}

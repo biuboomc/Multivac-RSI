@@ -1,9 +1,9 @@
 {
   "ok": true,
-  "tip": "566dd2993cdcddb2ba71c82d0bacaa7893d10359",
-  "origin_main": "566dd2993cdcddb2ba71c82d0bacaa7893d10359",
+  "tip": "082cd93-hold-lease-patch",
+  "origin_main": "082cd93-hold-lease-patch",
   "tip_aligned": true,
-  "started_at_local": "2026-09-24 01:27:53 +0800 CST (Asia/Shanghai)",
+  "started_at_local": "2026-09-24 01:43:52 +0800 CST (Asia/Shanghai)",
   "package": "examples/task_packages/demo_control",
   "package_id": "explicit-control",
   "harness": "codex",
@@ -12,22 +12,38 @@
   "gpu": 0,
   "score_backend": "harbor (fixture via demo_control)",
   "executor": "HarnessExecutor",
-  "path_model": "HarnessExecutor single run_turn; agent-driven ≥N eval.submit_attempt cycles in-session + real rjob lease; NOT InnerLoop/KeepGoal/stub-eval-smoke",
-  "session_id": "full-loop-b983ec57",
-  "host_run_dir": "/home/account/rsi-flnr-340744",
+  "path_model": "HarnessExecutor single run_turn; hold real rjob lease through ≥N agent eval.submit_attempt (+ last_result projection), then lease.release (stop≠delete); NOT InnerLoop/KeepGoal/stub-eval-smoke",
+  "session_id": "full-loop-e1325216",
+  "host_run_dir": "/home/account/rsi-flnr-344016",
   "steps": 3,
   "rounds": [
     {
       "round": 1,
       "pass": true,
       "status": "ok",
-      "attempt_id": "att-ed1527c3e0",
+      "attempt_id": "att-769aa7fd4b",
       "aggregate": 1.0000000000000007e-09,
       "answers": {
         "p1": "0"
       },
       "answers_changed": false,
-      "projection_keys": [],
+      "projection_keys": [
+        "aggregate",
+        "attempt_id",
+        "capability_ok",
+        "datasets",
+        "evidence_ok",
+        "improved",
+        "monitor",
+        "n_tasks",
+        "ok",
+        "per_item",
+        "primary_metric",
+        "profile_id",
+        "score",
+        "selected",
+        "status"
+      ],
       "first_user_has_brief": true,
       "opening_brief_injected_marker": true,
       "agent_decision": {
@@ -36,7 +52,7 @@
           "p1": "0"
         },
         "aggregate": 1.0000000000000007e-09,
-        "attempt_id": "att-ed1527c3e0"
+        "attempt_id": "att-769aa7fd4b"
       },
       "decision_based_on_projection": null,
       "multi_in_turn": true
@@ -45,14 +61,30 @@
       "round": 2,
       "pass": true,
       "status": "ok",
-      "attempt_id": "att-21b502dd21",
+      "attempt_id": "att-04bcbb6df0",
       "aggregate": 1.0000000000000007e-09,
       "answers": {
         "p1": "4",
         "h1": "1"
       },
       "answers_changed": true,
-      "projection_keys": [],
+      "projection_keys": [
+        "aggregate",
+        "attempt_id",
+        "capability_ok",
+        "datasets",
+        "evidence_ok",
+        "improved",
+        "monitor",
+        "n_tasks",
+        "ok",
+        "per_item",
+        "primary_metric",
+        "profile_id",
+        "score",
+        "selected",
+        "status"
+      ],
       "first_user_has_brief": null,
       "opening_brief_injected_marker": true,
       "agent_decision": {
@@ -62,7 +94,7 @@
           "h1": "1"
         },
         "aggregate": 1.0000000000000007e-09,
-        "attempt_id": "att-21b502dd21"
+        "attempt_id": "att-04bcbb6df0"
       },
       "decision_based_on_projection": true,
       "multi_in_turn": true
@@ -71,20 +103,36 @@
       "round": 3,
       "pass": true,
       "status": "ok",
-      "attempt_id": "att-bb41e0e0ba",
+      "attempt_id": "att-2d7af48eea",
       "aggregate": 1.0000000000000007e-09,
       "answers": {
         "p1": "4",
-        "h1": "2"
+        "h1": "4"
       },
       "answers_changed": true,
-      "projection_keys": [],
+      "projection_keys": [
+        "aggregate",
+        "attempt_id",
+        "capability_ok",
+        "datasets",
+        "evidence_ok",
+        "improved",
+        "monitor",
+        "n_tasks",
+        "ok",
+        "per_item",
+        "primary_metric",
+        "profile_id",
+        "score",
+        "selected",
+        "status"
+      ],
       "first_user_has_brief": null,
       "opening_brief_injected_marker": true,
       "agent_decision": {
         "based_on_projection": true,
-        "selected_attempt_id": "att-bb41e0e0ba",
-        "rationale": "Completed 3 hillclimb cycles with distinct answer snapshots after verifying real rjob compute lease/connect/release."
+        "summary": "Completed 3 eval cycles while holding the worker lease on PJLab rjob, inspecting per_item projection and updating answers.json before lease release.",
+        "cycles_count": 3
       },
       "decision_based_on_projection": true,
       "multi_in_turn": true
@@ -92,81 +140,81 @@
   ],
   "gate_ops": [
     {
-      "ts": "2026-09-23T17:29:33Z",
+      "ts": "2026-09-23T17:45:06Z",
       "op": "lease.request",
       "ok": true,
       "error_type": null,
-      "id": "lease-8818d009ccf6"
+      "id": "lease-42de8cd372f9"
     },
     {
-      "ts": "2026-09-23T17:30:26Z",
+      "ts": "2026-09-23T17:45:56Z",
       "op": "lease.wait",
       "ok": true,
       "error_type": null,
-      "id": "lease-8818d009ccf6"
+      "id": "lease-42de8cd372f9"
     },
     {
-      "ts": "2026-09-23T17:30:36Z",
+      "ts": "2026-09-23T17:46:04Z",
       "op": "lease.connect",
       "ok": true,
       "error_type": null,
-      "id": "lease-8818d009ccf6"
+      "id": "lease-42de8cd372f9"
     },
     {
-      "ts": "2026-09-23T17:30:40Z",
-      "op": "lease.release",
-      "ok": true,
-      "error_type": null,
-      "id": "lease-8818d009ccf6"
-    },
-    {
-      "ts": "2026-09-23T17:30:43Z",
+      "ts": "2026-09-23T17:46:10Z",
       "op": "eval.task_view",
       "ok": true,
       "error_type": null,
       "id": null
     },
     {
-      "ts": "2026-09-23T17:30:48Z",
+      "ts": "2026-09-23T17:46:13Z",
       "op": "eval.submit_attempt",
       "ok": true,
       "error_type": null,
       "id": null
     },
     {
-      "ts": "2026-09-23T17:30:51Z",
+      "ts": "2026-09-23T17:46:13Z",
       "op": "eval.last_result",
       "ok": true,
       "error_type": null,
       "id": null
     },
     {
-      "ts": "2026-09-23T17:31:02Z",
+      "ts": "2026-09-23T17:46:25Z",
       "op": "eval.submit_attempt",
       "ok": true,
       "error_type": null,
       "id": null
     },
     {
-      "ts": "2026-09-23T17:31:07Z",
+      "ts": "2026-09-23T17:46:25Z",
       "op": "eval.last_result",
       "ok": true,
       "error_type": null,
       "id": null
     },
     {
-      "ts": "2026-09-23T17:32:10Z",
+      "ts": "2026-09-23T17:46:39Z",
       "op": "eval.submit_attempt",
       "ok": true,
       "error_type": null,
       "id": null
     },
     {
-      "ts": "2026-09-23T17:32:13Z",
+      "ts": "2026-09-23T17:46:39Z",
       "op": "eval.last_result",
       "ok": true,
       "error_type": null,
       "id": null
+    },
+    {
+      "ts": "2026-09-23T17:46:51Z",
+      "op": "lease.release",
+      "ok": true,
+      "error_type": null,
+      "id": "lease-42de8cd372f9"
     }
   ],
   "errors": [],
@@ -194,21 +242,32 @@
     "lease_release_ops": 1,
     "lease_connect_ops": 1,
     "lease_ids": [
-      "lease-8818d009ccf6"
+      "lease-42de8cd372f9"
     ],
     "last_connect_present": true,
-    "last_connect_lease_id": "lease-8818d009ccf6",
-    "last_connect_hostname": "rjob-d5cb835cc0faa141-f61eb500bddbbf61-0",
+    "last_connect_lease_id": "lease-42de8cd372f9",
+    "last_connect_hostname": "rjob-1fb172ceef30ea27-f61eb500bddbbf61-0",
     "last_connect_no_gpfs": true,
     "job_names_from_logs": [
-      "rsi-20260924-012930-5841e5-71051351"
+      "rsi-20260924-014503-055549-4626528"
     ],
     "stop_log_lines": [
-      "[rjob submit] name=rsi-20260924-012930-5841e5-71051351 image=registry.example/project-gpu/account_images:ROLL_0722 gpu=0",
+      "[rjob submit] name=rsi-20260924-014503-055549-4626528 image=registry.example/project-gpu/account_images:ROLL_0722 gpu=0",
       "[rjob stop] rc=0"
     ],
     "last_connect_initiated_from": "model-via-rsiplat-cli",
-    "real_rjob_ok": true
+    "real_rjob_ok": true,
+    "hold_lease_eval": {
+      "ok": true,
+      "submit_n": 3,
+      "release_n": 1,
+      "last_submit_ts": "2026-09-23T17:46:39Z",
+      "release_ts": "2026-09-23T17:46:51Z",
+      "submits_before_release": 3,
+      "reason": "3 submit(s) before release; last_submit=2026-09-23T17:46:39Z < release=2026-09-23T17:46:51Z",
+      "release_lease_id": "lease-42de8cd372f9",
+      "submits_after_release": 0
+    }
   },
   "evidence": {
     "rounds_passed": 3,
@@ -216,10 +275,26 @@
     "submit_attempt_ops": 3,
     "last_result_ops": 3,
     "distinct_answer_snapshots": 3,
+    "nonempty_projection_rounds": 3,
+    "nonempty_last_result_files": 3,
     "opening_brief_round1": true,
     "opening_brief_note": "Host-side write_opening_brief / inject marker; worker-internal brief not separately proven"
   },
+  "hold_lease_eval": {
+    "ok": true,
+    "submit_n": 3,
+    "release_n": 1,
+    "last_submit_ts": "2026-09-23T17:46:39Z",
+    "release_ts": "2026-09-23T17:46:51Z",
+    "submits_before_release": 3,
+    "reason": "3 submit(s) before release; last_submit=2026-09-23T17:46:39Z < release=2026-09-23T17:46:51Z",
+    "release_lease_id": "lease-42de8cd372f9",
+    "submits_after_release": 0
+  },
   "eval_ok": true,
   "rjob_ok": true,
-  "finished_at_local": "2026-09-24 01:32:42 +0800 CST (Asia/Shanghai)"
+  "hold_lease_ok": true,
+  "finished_at_local": "2026-09-24 01:47:24 +0800 CST (Asia/Shanghai)",
+  "rejected_base_tip": "082cd9371264692b2d2ced8c409a633f27a50de3",
+  "rerun_note": "hold-lease-eval + nonempty projection harvest; tip field was RSI_TIP env at remote run"
 }

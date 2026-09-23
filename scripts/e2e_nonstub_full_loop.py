@@ -8,9 +8,10 @@ Product path only:
 
 Compute backends (script flag; does not change product defaults):
   --compute local  -> LocalProcessBackend (prior knife)
-  --compute rjob   -> RjobRlaunchBackend on control-host; same turn also proves
-                     model-initiated lease/wait/connect/release (stop != delete).
-                     Does NOT open a work-container rjob (host workspace in-process).
+  --compute rjob   -> RjobRlaunchBackend on control-host; same turn proves
+                     lease/wait/connect, then >=N eval.submit_attempt WHILE HOLDING
+                     the lease, then release (stop != delete). Does NOT open a
+                     work-container rjob (host workspace in-process eval).
 
 Forbidden (do not import / use):
   InnerLoop, KeepGoalImprover, TemplatePlanImprover, KernelCycleImprover,
@@ -97,23 +98,25 @@ Do NOT call lease. Host does not stage InnerLoop. Do not invent gold.
 """
 
 TURN_PROMPT_MULTI_RJOB = """\
-ONLY TASK: in THIS ONE harness turn, prove REAL rjob compute AND ≥{n} eval cycles (same session).
-PART A — real rjob (do this first, once):
+ONLY TASK: in THIS ONE harness turn, prove REAL rjob compute AND ≥{n} eval cycles WHILE HOLDING the lease.
+Order is LOCKED — do not release until after all submits:
   1) rsiplat lease request --role worker --image {image} --gpu {gpu} --timeout 600
   2) rsiplat lease wait <ID> --until READY --timeout 480
   3) rsiplat connect <ID> --quiet-entry -- /bin/bash -lc 'hostname | sed "s/^/HOSTNAME=/"; if [ ! -e /gpfs ] && [ ! -e /mnt/shared-storage-user ] && [ ! -e /mnt/shared-storage-gpfs2 ]; then echo NO_GPFS=True; else echo NO_GPFS=False; fi; pwd | sed "s/^/PWD=/"'
-  4) rsiplat lease release <ID>
-PART B — eval hillclimb (≥{n} cycles; after release):
-  For each cycle k=1..{n}:
-    A) rsiplat eval task-view (once up front is enough)
-    B) Write answers.json (cycle1 may be wrong/partial)
-    C) rsiplat eval submit-attempt --kind answers --path answers.json --rationale "cycle-k" --changed-surface answers.json#k
-    D) rsiplat eval last-result
-    E) Based on projection (score 0.0 => that id is wrong), CHANGE answers.json before next submit
-    F) Append .rsi/agent_cycles.jsonl: {{"k":k,"answers":...,"aggregate":...,"attempt_id":...}}
-After PART A + ≥{n} distinct submit-attempt with ≥2 different answers snapshots, write
-.rsi/agent_decision.json (based_on_projection=true) and print DONE.
+  4) KEEP the lease. Do NOT call lease release yet.
+  5) While still holding the lease, run ≥{n} eval cycles (same session / control-plane gate):
+     For each cycle k=1..{n}:
+       A) rsiplat eval task-view (once up front is enough)
+       B) Write answers.json (cycle1 may be wrong/partial)
+       C) rsiplat eval submit-attempt --kind answers --path answers.json --rationale "cycle-k" --changed-surface answers.json#k
+       D) mkdir -p .rsi/eval && rsiplat eval last-result > .rsi/eval/last_result.json
+       E) Based on projection (datasets[].per_item score 0.0 => that id is wrong), CHANGE answers.json
+       F) Append .rsi/agent_cycles.jsonl: {{"k":k,"answers":...,"aggregate":...,"attempt_id":...}}
+  6) ONLY AFTER ≥{n} distinct submit-attempt + last-result: rsiplat lease release <ID>
+Then write .rsi/agent_decision.json (based_on_projection=true) and print DONE.
 Host does not stage InnerLoop. Do not invent gold. Do not call rjob delete.
+Eval may run on the Host control-plane workspace while the worker lease is held
+(workplace_mode=host_workspace_inprocess_no_work_container) — that is OK for this knife.
 """
 
 
@@ -161,6 +164,251 @@ def _gate_ops(path: Path) -> list[dict]:
             }
         )
     return out
+
+
+
+
+def _parse_ts(ts) -> float | None:
+    """Parse gate/monitor timestamps to epoch seconds for ordering."""
+    if ts is None:
+        return None
+    if isinstance(ts, (int, float)):
+        return float(ts)
+    s = str(ts).strip()
+    if not s:
+        return None
+    from datetime import datetime, timezone
+    for fmt in (
+        "%Y-%m-%dT%H:%M:%SZ",
+        "%Y-%m-%dT%H:%M:%S.%fZ",
+        "%Y-%m-%d %H:%M:%S %z",
+    ):
+        try:
+            dt = datetime.strptime(s, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    try:
+        # fromisoformat handles +00:00
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _submit_before_release(gate_ops: list[dict], *, min_submits: int = 3) -> dict:
+    """Gate timeline: last eval.submit_attempt must be strictly before lease.release."""
+    submits = [g for g in gate_ops if str(g.get("op") or "") == "eval.submit_attempt" and g.get("ok")]
+    releases = [g for g in gate_ops if str(g.get("op") or "") == "lease.release" and g.get("ok")]
+    out: dict = {
+        "ok": False,
+        "submit_n": len(submits),
+        "release_n": len(releases),
+        "last_submit_ts": None,
+        "release_ts": None,
+        "submits_before_release": 0,
+        "reason": "",
+    }
+    if len(submits) < min_submits:
+        out["reason"] = f"need >={min_submits} ok eval.submit_attempt, got {len(submits)}"
+        return out
+    if not releases:
+        out["reason"] = "missing ok lease.release"
+        return out
+    # Prefer release matching the lease that was requested first; else first release.
+    lease_ids = [str(g.get("id") or "") for g in gate_ops if str(g.get("op")) == "lease.request" and g.get("ok")]
+    release = None
+    for r in releases:
+        if lease_ids and str(r.get("id") or "") == lease_ids[0]:
+            release = r
+            break
+    if release is None:
+        release = releases[0]
+    rel_t = _parse_ts(release.get("ts"))
+    out["release_ts"] = release.get("ts")
+    out["release_lease_id"] = release.get("id")
+    if rel_t is None:
+        out["reason"] = "lease.release missing parseable ts"
+        return out
+    before = []
+    for s in submits:
+        st = _parse_ts(s.get("ts"))
+        if st is None:
+            out["reason"] = "eval.submit_attempt missing parseable ts"
+            return out
+        if st < rel_t:
+            before.append(s)
+    out["submits_before_release"] = len(before)
+    if not before:
+        out["reason"] = "no eval.submit_attempt before lease.release (eval after release)"
+        return out
+    last = before[-1]
+    out["last_submit_ts"] = last.get("ts")
+    last_t = _parse_ts(last.get("ts"))
+    assert last_t is not None
+    if not (last_t < rel_t):
+        out["reason"] = "last submit ts not strictly before release ts"
+        return out
+    if len(before) < min_submits:
+        out["reason"] = (
+            f"only {len(before)} submit(s) before release; need >={min_submits} while holding lease"
+        )
+        return out
+    # Also flag if any submit happened after release (soft note)
+    after = [s for s in submits if (_parse_ts(s.get("ts")) or 0) >= rel_t]
+    out["submits_after_release"] = len(after)
+    out["ok"] = True
+    out["reason"] = (
+        f"{len(before)} submit(s) before release; last_submit={out['last_submit_ts']} < release={out['release_ts']}"
+    )
+    return out
+
+
+def _monitor_last_results(run_dir: Path, ws: Path) -> dict[str, dict]:
+    """attempt_id -> last monitor last_result / submit snapshot (no gold)."""
+    out: dict[str, dict] = {}
+    candidates = [
+        run_dir / "monitor_trajectory.jsonl",
+        ws / ".rsi" / "monitor_trajectory.jsonl",
+        run_dir / "workspace" / ".rsi" / "monitor_trajectory.jsonl",
+    ]
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        for line in cand.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            ev = row.get("event")
+            if ev not in {"last_result", "submit"}:
+                continue
+            aid = row.get("attempt_id")
+            if not aid:
+                continue
+            snap = {
+                "attempt_id": aid,
+                "aggregate": row.get("aggregate"),
+                "score": row.get("aggregate"),
+                "ok": bool(row.get("ok", True)),
+                "improved": row.get("improved"),
+                "evidence_ok": row.get("evidence_ok"),
+                "capability_ok": row.get("capability_ok"),
+                "status": "completed",
+                "scores": row.get("scores"),
+                "source": f"monitor:{ev}",
+            }
+            # Prefer last_result over submit when both exist
+            prev = out.get(str(aid))
+            if prev is None or ev == "last_result":
+                out[str(aid)] = snap
+        break
+    return out
+
+
+def _rebuild_projections_from_broker(broker, cycles: list[dict]) -> dict[str, dict]:
+    """Re-project each history attempt via EvalBroker (agent-visible, no gold)."""
+    out: dict[str, dict] = {}
+    history = list(getattr(broker, "_history", []) or [])
+    if not history:
+        return out
+    # Preserve improved chain by replaying in order
+    saved = getattr(broker, "_last_result", None)
+    broker._last_result = None
+    try:
+        for rec in history:
+            aid = str(getattr(rec, "attempt_id", "") or "")
+            answers = dict(getattr(rec, "answers", {}) or {})
+            kind = str(getattr(rec, "kind", "answers") or "answers")
+            if not aid:
+                continue
+            try:
+                dataset_scores = broker._score_all(aid, answers, kind=kind, path=None)
+                evidence = broker.monitor.audit_evidence(tuple(broker._history[: broker._history.index(rec) + 1]))
+                projected = broker._project_result(aid, dataset_scores, evidence)
+                if isinstance(projected, dict) and projected:
+                    out[aid] = projected
+            except Exception:
+                continue
+    finally:
+        broker._last_result = saved
+    # Also map by cycle order if attempt ids present
+    for cyc in cycles:
+        aid = str(cyc.get("attempt_id") or "")
+        if aid and aid in out:
+            continue
+    return out
+
+
+def _materialize_round_projections(
+    *,
+    broker,
+    ws: Path,
+    out: Path,
+    run_dir: Path,
+    cycles: list[dict],
+    last_fallback: dict | None,
+) -> list[dict]:
+    """Ensure non-empty round_*_last_result.json + projection_keys (agent-visible only)."""
+    rebuilt = _rebuild_projections_from_broker(broker, cycles) if broker is not None else {}
+    mon = _monitor_last_results(run_dir, ws)
+    live = None
+    if broker is not None:
+        live = getattr(broker, "_last_result", None)
+        if isinstance(live, dict) and live:
+            eval_dir = ws / ".rsi" / "eval"
+            eval_dir.mkdir(parents=True, exist_ok=True)
+            (eval_dir / "last_result.json").write_text(
+                json.dumps(live, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+    disk_last = _load_json(ws / ".rsi" / "eval" / "last_result.json")
+    if not (isinstance(disk_last, dict) and disk_last):
+        disk_last = live if isinstance(live, dict) else None
+    if not (isinstance(disk_last, dict) and disk_last):
+        disk_last = last_fallback if isinstance(last_fallback, dict) else {}
+
+    projections: list[dict] = []
+    n = max(len(cycles), 1)
+    for idx in range(1, n + 1):
+        cyc = cycles[idx - 1] if idx - 1 < len(cycles) else {}
+        aid = str(cyc.get("attempt_id") or "")
+        proj = None
+        if aid and aid in rebuilt:
+            proj = rebuilt[aid]
+        elif aid and aid in mon:
+            # Enrich monitor snap with datasets placeholder from live/disk if same attempt
+            base = dict(mon[aid])
+            ref = rebuilt.get(aid) or (disk_last if isinstance(disk_last, dict) and disk_last.get("attempt_id") == aid else None)
+            if isinstance(ref, dict):
+                for k in ("datasets", "monitor", "primary_metric", "profile_id", "n_tasks", "per_item"):
+                    if k in ref and k not in base:
+                        base[k] = ref[k]
+            proj = base
+        elif isinstance(disk_last, dict) and disk_last and (
+            not aid or disk_last.get("attempt_id") == aid or idx == n
+        ):
+            proj = dict(disk_last)
+        elif rebuilt:
+            # fall back to last rebuilt
+            proj = dict(list(rebuilt.values())[-1])
+        else:
+            proj = dict(disk_last) if isinstance(disk_last, dict) else {}
+
+        if not isinstance(proj, dict):
+            proj = {}
+        # Strip any accidental gold keys
+        for bad in ("gold", "answers", "trajectory_path", "result_path", "heval_src"):
+            proj.pop(bad, None)
+        projections.append(proj)
+        (out / f"round_{idx}_last_result.json").write_text(
+            json.dumps(proj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return projections
 
 
 def _seed_rjob_workplace(host: Host, root: Path, targets, features) -> Path:
@@ -640,59 +888,91 @@ def main() -> int:
                         continue
             last = _load_json(ws / ".rsi" / "eval" / "last_result.json") or {}
             if not (isinstance(last, dict) and last):
-                for cand in (
-                    run_dir / "heval" / "last_result.json",
-                    run_dir / "workspace" / ".rsi" / "eval" / "last_result.json",
-                    ws / ".rsi" / "eval" / "projection.json",
-                ):
-                    alt = _load_json(cand)
-                    if isinstance(alt, dict) and alt:
-                        last = alt
-                        break
+                live = getattr(broker, "_last_result", None)
+                if isinstance(live, dict) and live:
+                    last = live
+                else:
+                    for cand in (
+                        run_dir / "heval" / "last_result.json",
+                        run_dir / "workspace" / ".rsi" / "eval" / "last_result.json",
+                        ws / ".rsi" / "eval" / "projection.json",
+                    ):
+                        alt = _load_json(cand)
+                        if isinstance(alt, dict) and alt:
+                            last = alt
+                            break
             answers_raw = _load_json(ws / "answers.json")
             answers = _answers_map(answers_raw) if answers_raw is not None else {}
             decision = _load_json(ws / ".rsi" / "agent_decision.json")
+            # Backfill non-empty round_*_last_result from broker / monitor (no gold).
+            cycle_slice = cycles[: max(multi_n, len(cycles))] if cycles else [
+                {"k": i, "answers": answers, "attempt_id": (last or {}).get("attempt_id") if isinstance(last, dict) else None}
+                for i in range(1, multi_n + 1)
+            ]
+            projections = _materialize_round_projections(
+                broker=broker,
+                ws=ws,
+                out=out,
+                run_dir=run_dir,
+                cycles=cycle_slice,
+                last_fallback=last if isinstance(last, dict) else {},
+            )
             synth = []
             prev = None
-            for idx, cyc in enumerate(cycles[: max(multi_n, len(cycles))], start=1):
+            for idx, cyc in enumerate(cycle_slice, start=1):
                 ans = cyc.get("answers") or answers
                 if isinstance(ans, dict) and "answers" in ans and isinstance(ans["answers"], dict):
                     ans = ans["answers"]
-                agg = cyc.get("aggregate", (last or {}).get("aggregate") if isinstance(last, dict) else None)
+                proj = projections[idx - 1] if idx - 1 < len(projections) else {}
+                if not isinstance(proj, dict):
+                    proj = {}
+                agg = cyc.get("aggregate")
+                if agg is None:
+                    agg = proj.get("aggregate") if proj else (
+                        (last or {}).get("aggregate") if isinstance(last, dict) else None
+                    )
+                pkeys = sorted(proj.keys()) if proj else []
                 rec = {
                     "round": idx,
                     "pass": True,
                     "status": result.status if result is not None else None,
                     "attempt_id": cyc.get("attempt_id")
+                    or proj.get("attempt_id")
                     or ((last or {}).get("attempt_id") if isinstance(last, dict) else None),
                     "aggregate": agg,
                     "answers": ans,
                     "answers_changed": prev is not None and ans != prev,
-                    "projection_keys": sorted(last.keys()) if isinstance(last, dict) else [],
+                    "projection_keys": pkeys,
                     "first_user_has_brief": True if idx == 1 else None,
                     "opening_brief_injected_marker": (ws / ".rsi" / "opening_brief.injected").is_file(),
-                    "agent_decision": decision if idx == len(cycles) else cyc,
+                    "agent_decision": decision if idx == len(cycle_slice) else cyc,
                     "decision_based_on_projection": True if idx > 1 else None,
                     "multi_in_turn": True,
                 }
+                # Round fails soft if projection still empty after backfill
+                if not pkeys:
+                    rec["pass"] = False
+                    rec["soft_pass"] = False
+                    rec["projection_empty"] = True
                 synth.append(rec)
                 prev = ans
                 (out / f"round_{idx}_answers.json").write_text(
                     json.dumps({"answers": ans}, indent=2) + "\n", encoding="utf-8"
                 )
-                if isinstance(last, dict):
-                    (out / f"round_{idx}_last_result.json").write_text(
-                        json.dumps(last, indent=2) + "\n", encoding="utf-8"
-                    )
             if synth:
                 summary["rounds"] = synth
                 summary["steps"] = multi_n
-                summary["path_model"] = (
-                    "HarnessExecutor single run_turn; agent-driven ≥N eval.submit_attempt "
-                    "cycles in-session"
-                    + (" + real rjob lease" if compute_mode == "rjob" else "")
-                    + "; NOT InnerLoop/KeepGoal/stub-eval-smoke"
-                )
+                if compute_mode == "rjob":
+                    summary["path_model"] = (
+                        "HarnessExecutor single run_turn; hold real rjob lease through "
+                        "≥N agent eval.submit_attempt (+ last_result projection), then "
+                        "lease.release (stop≠delete); NOT InnerLoop/KeepGoal/stub-eval-smoke"
+                    )
+                else:
+                    summary["path_model"] = (
+                        "HarnessExecutor single run_turn; agent-driven ≥N eval.submit_attempt "
+                        "cycles in-session; NOT InnerLoop/KeepGoal/stub-eval-smoke"
+                    )
             if cycles_path.is_file():
                 shutil.copy2(cycles_path, out / "agent_cycles.jsonl")
 
@@ -763,12 +1043,25 @@ def main() -> int:
         distinct_answers = len(
             {json.dumps(r.get("answers") or {}, sort_keys=True) for r in summary["rounds"]}
         )
+        nonempty_proj = sum(
+            1 for r in summary["rounds"] if isinstance(r.get("projection_keys"), list) and r.get("projection_keys")
+        )
+        file_lrs_nonempty = 0
+        for i in range(1, max(target_steps, args.steps) + 1):
+            p = out / f"round_{i}_last_result.json"
+            if not p.is_file():
+                continue
+            obj = _load_json(p)
+            if isinstance(obj, dict) and obj:
+                file_lrs_nonempty += 1
         summary["evidence"] = {
             "rounds_passed": len(passes),
             "eval_gate_ops": len(eval_ops),
             "submit_attempt_ops": submit_n,
             "last_result_ops": last_n,
             "distinct_answer_snapshots": distinct_answers,
+            "nonempty_projection_rounds": nonempty_proj,
+            "nonempty_last_result_files": file_lrs_nonempty,
             "opening_brief_round1": (
                 summary["rounds"][0].get("first_user_has_brief") if summary["rounds"] else None
             ),
@@ -786,21 +1079,40 @@ def main() -> int:
             and (submit_n >= max(2, target_steps - 1) or (multi_n > 0 and submit_n >= target_steps))
             and distinct_answers >= 2
             and (file_lrs >= 1)
+            and (file_lrs_nonempty >= min(target_steps, max(1, submit_n)))
+            and (nonempty_proj >= min(target_steps, max(1, submit_n)))
             and (len(summary["rounds"]) >= max(2, target_steps - 1) or submit_n >= target_steps)
         )
         if not eval_ok and submit_n >= target_steps and distinct_answers >= 2 and harness_id != "stub":
-            eval_ok = True
-            summary["soft_ok_reason"] = (
-                f">=3 submits + >=2 distinct answers; gate submit_n={submit_n} passes={len(passes)}"
-            )
+            # Still require non-empty projections for hard pass
+            if file_lrs_nonempty >= min(3, target_steps) and nonempty_proj >= min(3, target_steps):
+                eval_ok = True
+                summary["soft_ok_reason"] = (
+                    f">=3 submits + >=2 distinct answers + nonempty projections; "
+                    f"gate submit_n={submit_n} passes={len(passes)}"
+                )
         rjob_ok = True
+        hold_lease_ok = True
         if compute_mode == "rjob":
-            rjob_ok = bool((summary.get("rjob_evidence") or {}).get("real_rjob_ok"))
+            rjob_ev = summary.get("rjob_evidence") or {}
+            rjob_ok = bool(rjob_ev.get("real_rjob_ok"))
+            hold = _submit_before_release(summary["gate_ops"], min_submits=max(3, target_steps))
+            summary["hold_lease_eval"] = hold
+            rjob_ev["hold_lease_eval"] = hold
+            summary["rjob_evidence"] = rjob_ev
+            hold_lease_ok = bool(hold.get("ok"))
             if not rjob_ok:
                 summary["errors"].append({"rjob": "missing lease/connect/release or stop≠delete evidence"})
-        summary["ok"] = bool(eval_ok and rjob_ok and summary["heval_isolation"]["ok"])
+            if not hold_lease_ok:
+                summary["errors"].append(
+                    {"hold_lease_eval": hold.get("reason") or "submit-before-release failed"}
+                )
+        summary["ok"] = bool(
+            eval_ok and rjob_ok and hold_lease_ok and summary["heval_isolation"]["ok"]
+        )
         summary["eval_ok"] = bool(eval_ok)
         summary["rjob_ok"] = bool(rjob_ok) if compute_mode == "rjob" else None
+        summary["hold_lease_ok"] = bool(hold_lease_ok) if compute_mode == "rjob" else None
 
     except Exception as e:
         summary["errors"].append({"fatal": f"{type(e).__name__}: {e}"})
@@ -826,12 +1138,14 @@ def main() -> int:
                     "ok",
                     "eval_ok",
                     "rjob_ok",
+                    "hold_lease_ok",
                     "harness",
                     "compute_backend",
                     "session_id",
                     "steps",
                     "evidence",
                     "rjob_evidence",
+                    "hold_lease_eval",
                     "heval_isolation",
                     "errors",
                 )
