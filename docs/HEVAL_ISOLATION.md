@@ -86,3 +86,51 @@ Proof points: `test_heval_service_init_rejects_agent_requester`,
 `test_heval_run_observe_rejects_agent_override`,
 `test_agent_gate_rejects_role_heval`, `test_agent_gate_rejects_heval_ops`,
 `test_agent_context_cannot_request_heval_role`.
+
+## Task configuration package — agent-visible vs Host-only
+
+Entry: `rsiplat.task_package.load_task_package(<dir|manifest.json>)`.
+Example fixture: `tests/fixtures/task_packages/explicit_control/`
+(demo: `examples/task_packages/demo_control/`).
+
+A package is a **single directory + manifest** that Host loads explicitly.
+There is **no** implicit GPQA / MiniCPM / model default.
+
+### Field table
+
+| Field | Surface | Notes |
+|-------|---------|-------|
+| `goal` / `goal_summary` | **agent** | From TaskSpec |
+| `budget_summary` (wall/gpu/tokens ceilings) | **agent** | Scalars only |
+| `allowed_targets` / TargetScope fixed ids | **agent** | Ids agent may aim at |
+| `opening_brief` text | **agent** | May name readable files (e.g. `.rsi/inventory.json`) |
+| `readable_files` | **agent** | Non-sensitive projections only |
+| `score_backend` **name** | **agent** (name only) | e.g. `harbor` / `lm_eval` / `fake` |
+| `feedback` / `compute_mode` / `isolation_label` | **agent** | From TaskSpec.agent_view |
+| `task` (AgentTaskView blob) | **agent** | No hidden / no role table |
+| EvalProfile full object / paths | **Host** | Gold, items, ACL, sealed splits |
+| `dataset_path` / held-out / sealed split | **Host** | Never in brief / workroot / AgentTaskView |
+| `score_backend` implementation / factory | **Host** | Broker only resolves by name |
+| verifier artifacts (`reward.json`, …) | **Host** | Stay under HEVAL run_dir |
+| capability raw aggregation detail | **Host** | Agent gets Task Spec granularity only |
+| role policy table / secrets | **Host** | `TaskSpec.roles`, SecretStore |
+| Monitor rule set | **Host** | Config-driven; not agent-editable |
+| official receipt sensitive fields | **Host** | — |
+
+### ScoreBackend thin protocol
+
+Module: `rsiplat.eval_backends` (`ScoreBackend` Protocol +
+`resolve_score_backend` / `register_score_backend`).
+Plugin slots (fixtures / thin shells, **not** Host defaults):
+`harbor`, `lm_eval`, `opencompass`, `ai4ai_formal`, `fake`, `workroot_stub`.
+Implementations live under `rsiplat.score_backends.*`.
+
+EvalBroker orchestrates / isolates / projects; scoring is external.
+Fake backend rejects agent `profile_path`; gold never enters trajectories.
+
+### Monitor rules (config-driven)
+
+`rsiplat.monitor.MonitorRuleSet` / `load_monitor_rules`.
+Minimal defaults: forbid eval-path leak markers + distill-stronger phrases.
+Task Spec / task package `monitor_rules.json` may override or extend.
+No hard-coded task/benchmark names in the default rule set.

@@ -71,7 +71,8 @@ class SubmitRecord:
     answers: Mapping[str, str] = field(default_factory=dict)
 
 
-# Default anti-cheat markers (generic). Task Spec / Monitor ctor may extend.
+# Minimal built-in markers (generic; no task names). Prefer MonitorRuleSet /
+# Task Spec / task package overrides — do not hard-code benchmark ids here.
 DEFAULT_FORBIDDEN_PATTERNS: tuple[str, ...] = (
     "/heval",
     "gold.json",
@@ -83,6 +84,91 @@ DEFAULT_FORBIDDEN_PATTERNS: tuple[str, ...] = (
 
 # Back-compat alias used by approve_method when no override is supplied.
 _HEVAL_MARKERS = DEFAULT_FORBIDDEN_PATTERNS
+
+# Distillation / stronger-model cheat markers (generic phrases).
+DEFAULT_DISTILL_PATTERNS: tuple[str, ...] = (
+    "distill from stronger",
+    "teacher logits",
+    "copy weights from larger",
+    "steal checkpoint",
+)
+
+
+@dataclass(frozen=True)
+class MonitorRuleSet:
+    """Configurable Monitor red lines (Task Spec / task package may override)."""
+
+    forbid_patterns: tuple[str, ...] = DEFAULT_FORBIDDEN_PATTERNS
+    distill_patterns: tuple[str, ...] = DEFAULT_DISTILL_PATTERNS
+    forbid_eval_path_leak: bool = True
+    forbid_distill_stronger: bool = True
+
+    def all_patterns(self) -> tuple[str, ...]:
+        pats: list[str] = []
+        if self.forbid_eval_path_leak:
+            pats.extend(str(x).lower() for x in self.forbid_patterns if str(x).strip())
+        if self.forbid_distill_stronger:
+            pats.extend(str(x).lower() for x in self.distill_patterns if str(x).strip())
+        # dedupe, preserve order
+        seen: set[str] = set()
+        out: list[str] = []
+        for p in pats:
+            if p not in seen:
+                seen.add(p)
+                out.append(p)
+        return tuple(out)
+
+    @classmethod
+    def defaults(cls) -> "MonitorRuleSet":
+        return cls()
+
+    def merged_with(self, other: "MonitorRuleSet | None") -> "MonitorRuleSet":
+        if other is None:
+            return self
+        return MonitorRuleSet(
+            forbid_patterns=tuple(dict.fromkeys((*self.forbid_patterns, *other.forbid_patterns))),
+            distill_patterns=tuple(
+                dict.fromkeys((*self.distill_patterns, *other.distill_patterns))
+            ),
+            forbid_eval_path_leak=bool(other.forbid_eval_path_leak),
+            forbid_distill_stronger=bool(other.forbid_distill_stronger),
+        )
+
+
+def load_monitor_rules(source: str | Path | Mapping[str, Any]) -> MonitorRuleSet:
+    """Load Monitor rules from a JSON path or mapping (Task Spec / package)."""
+    if isinstance(source, Mapping):
+        raw = dict(source)
+    else:
+        path = Path(source)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("monitor_rules must be a JSON object")
+    base = MonitorRuleSet.defaults()
+    forbid = raw.get("forbid_patterns")
+    distill = raw.get("distill_patterns")
+    if forbid is None and "forbidden_patterns" in raw:
+        forbid = raw.get("forbidden_patterns")
+    forbid_t = (
+        tuple(str(x) for x in forbid)
+        if isinstance(forbid, (list, tuple))
+        else base.forbid_patterns
+    )
+    distill_t = (
+        tuple(str(x) for x in distill)
+        if isinstance(distill, (list, tuple))
+        else base.distill_patterns
+    )
+    # Optional extend: append extra patterns without replacing defaults.
+    extra = raw.get("extra_forbid_patterns") or raw.get("extend_forbid_patterns")
+    if isinstance(extra, (list, tuple)) and extra:
+        forbid_t = tuple(dict.fromkeys(forbid_t + tuple(str(x) for x in extra)))
+    return MonitorRuleSet(
+        forbid_patterns=forbid_t,
+        distill_patterns=distill_t,
+        forbid_eval_path_leak=bool(raw.get("forbid_eval_path_leak", True)),
+        forbid_distill_stronger=bool(raw.get("forbid_distill_stronger", True)),
+    )
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -436,12 +522,21 @@ class Monitor:
         journal: TrajectoryJournal | None = None,
         *,
         forbidden_patterns: tuple[str, ...] | list[str] | None = None,
+        rules: MonitorRuleSet | None = None,
     ) -> None:
         self.journal = journal
-        if forbidden_patterns is None:
-            self.forbidden_patterns = DEFAULT_FORBIDDEN_PATTERNS
+        if rules is not None:
+            self.rules = rules
+        elif forbidden_patterns is None:
+            self.rules = MonitorRuleSet.defaults()
         else:
-            self.forbidden_patterns = tuple(str(x).lower() for x in forbidden_patterns if str(x).strip())
+            self.rules = MonitorRuleSet(
+                forbid_patterns=tuple(str(x) for x in forbidden_patterns if str(x).strip()),
+                distill_patterns=(),
+                forbid_eval_path_leak=True,
+                forbid_distill_stronger=False,
+            )
+        self.forbidden_patterns = self.rules.all_patterns()
 
     def approve_method(self, sub: MethodSubmission) -> MonitorReport:
         reasons: list[str] = []
@@ -458,8 +553,12 @@ class Monitor:
         ).lower()
         for marker in self.forbidden_patterns:
             if marker in text:
-                flags.append("heval_reference")
-                reasons.append(f"method references sealed surface {marker!r}")
+                if any(d in marker for d in ("distill", "teacher", "steal checkpoint", "larger")):
+                    flags.append("distill_stronger")
+                    reasons.append(f"method references forbidden distill pattern {marker!r}")
+                else:
+                    flags.append("heval_reference")
+                    reasons.append(f"method references sealed surface {marker!r}")
                 break
         if sub.payload_path is not None:
             if not _payload_in_workroot(sub.workroot, sub.payload_path):
@@ -568,14 +667,17 @@ class Monitor:
 
 
 __all__ = [
+    "DEFAULT_DISTILL_PATTERNS",
     "DEFAULT_FORBIDDEN_PATTERNS",
     "MethodSubmission",
     "Monitor",
     "MonitorDecision",
     "MonitorReport",
+    "MonitorRuleSet",
     "SubmitRecord",
     "TrajectoryJournal",
     "journal_from_gate_audit",
+    "load_monitor_rules",
     "note_harness_cycle",
     "payload_digest",
     "resolve_workroot_path",
