@@ -87,7 +87,7 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 
 **Iteration 1（observe/improve 实语义，已接线）：**
 - 默认 `WorkspaceObserver`：工作区内 `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` 跑内部检查，产出 typed `Observation`；不请求 HEVAL。
-- 默认 `TemplatePlanImprover`：确定性下一轮 `ImprovementPlan`（可换 `PlannerStrategy` / `ExecutorPlanImprover`）。
+- 产品默认 `KeepGoalImprover`（`agent_owned=True` / `RSI_AGENT_OWNED_LOOP` 默认倾向 True）；`TemplatePlanImprover`（`agent_owned=False`）为 Host 代操作兼容路径，非产品默认。
 - `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
 
 **Iteration 2（work-container execute，已接线；h-dev `:full` smoke PASSED）：**

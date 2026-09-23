@@ -491,21 +491,45 @@ def test_harness_config_for_exposes_serve_url(tmp_path):
 
 
 def test_request_deploy_binds_lease_and_uses_deploy_image(tmp_path):
-    from rsiplat.serve import DEFAULT_DEPLOY_IMAGE
+    img = "registry.example/rsi:deploy-test"
 
     h = _host(tmp_path)
     try:
         h.register_generation("gen-d")
-        lid = h.request_deploy("gen-d", gpu=1, timeout_s=60)
+        lid = h.request_deploy("gen-d", gpu=1, timeout_s=60, image=img)
         rec = h.generations.get("gen-d")
         assert rec is not None
         assert rec.deploy_lease_id == lid
         # FakeGpuBackend recorded the provisioned image
         provisioned = h.backend.provisioned
         assert provisioned, "expected a provisioned deploy lease"
-        assert provisioned[-1].spec.image == DEFAULT_DEPLOY_IMAGE
+        assert provisioned[-1].spec.image == img
         assert provisioned[-1].spec.role == Role.DEPLOY
         h.host_compute().release(lid)
+    finally:
+        h.close()
+
+
+def test_request_deploy_requires_explicit_image(tmp_path, monkeypatch):
+    monkeypatch.delenv("RSI_DEPLOY_IMAGE", raising=False)
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-req")
+        with pytest.raises(ValueError, match="deploy image required"):
+            h.request_deploy("gen-req", gpu=1, timeout_s=60)
+    finally:
+        h.close()
+
+
+def test_copy_base_model_into_requires_explicit_source(tmp_path, monkeypatch):
+    monkeypatch.delenv("RSI_BASE_MODEL_SOURCE", raising=False)
+    mount = tmp_path / "mount_space"
+    mount.mkdir()
+    h = _host(tmp_path)
+    try:
+        h.register_generation("gen-src")
+        with pytest.raises(ValueError, match="base model source required"):
+            h.copy_base_model_into("gen-src", mount_root=mount)
     finally:
         h.close()
 
@@ -516,7 +540,7 @@ def test_launch_vllm_serve_uses_injectable_exec_and_builds_url(tmp_path):
     h = _host(tmp_path)
     try:
         h.register_generation("gen-v")
-        lid = h.request_deploy("gen-v", gpu=1, timeout_s=60)
+        lid = h.request_deploy("gen-v", gpu=1, timeout_s=60, image="registry.example/rsi:v")
         seen: list[list[str]] = []
 
         def fake_exec(argv):
@@ -634,7 +658,7 @@ def test_request_deploy_raises_when_wait_fails(tmp_path, monkeypatch):
     try:
         h.register_generation("gen-fail")
         with pytest.raises(RuntimeError, match="timed out|not READY|terminal"):
-            h.request_deploy("gen-fail", gpu=1, timeout_s=60, wait_timeout_s=0.2)
+            h.request_deploy("gen-fail", gpu=1, timeout_s=60, wait_timeout_s=0.2, image="registry.example/rsi:fail")
         rec = h.generations.get("gen-fail")
         assert rec is not None
         # bind must not happen on failed wait

@@ -216,3 +216,49 @@ def test_eval_cli_and_audit_kind(fake_backend, tmp_path: Path, monkeypatch, caps
         assert "eval.last_result" in audit
     finally:
         h.close()
+
+
+def test_bind_eval_session_rejects_none_without_broker(fake_backend, tmp_path: Path):
+    from rsiplat.host import Host
+    from conftest import make_task
+
+    task = make_task(strict=False)
+    h = Host.create(task, fake_backend, tmp_path / "r")
+    try:
+        with pytest.raises(ValueError, match="explicit profile"):
+            h.bind_eval_session(None)
+        with pytest.raises(ValueError, match="explicit profile"):
+            h.bind_eval_session()
+    finally:
+        h.close()
+
+
+def test_bind_eval_session_accepts_explicit_profile(fake_backend, tmp_path: Path):
+    from rsiplat.host import Host
+    from conftest import make_task
+
+    task = make_task(strict=False)
+    h = Host.create(task, fake_backend, tmp_path / "r")
+    try:
+        profile = load_eval_profile(_multi_profile(tmp_path))
+        broker = h.bind_eval_session(profile, workroot=h.workspace, run_dir=h.run_dir / "heval")
+        assert broker is h._eval_broker
+        assert broker.task_view({})["benchmark_key"] == "ctrl_multi"
+    finally:
+        h.close()
+
+
+def test_bind_eval_session_accepts_prebuilt_broker(fake_backend, tmp_path: Path):
+    from rsiplat.host import Host
+    from conftest import make_task
+
+    task = make_task(strict=False)
+    h = Host.create(task, fake_backend, tmp_path / "r")
+    try:
+        profile = load_eval_profile(_multi_profile(tmp_path))
+        pre = EvalBroker.open(profile, workroot=h.workspace, run_dir=h.run_dir / "heval")
+        broker = h.bind_eval_session(broker=pre)
+        assert broker is pre
+        assert h._eval_broker is pre
+    finally:
+        h.close()

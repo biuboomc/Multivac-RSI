@@ -1,7 +1,8 @@
 # Skill: rsiplat observe (optional)
 
-Host does **not** force Test/Observe between harness turns. Official scores
-are `rsiplat eval`, not workspace checks.
+Host does **not** force Test/Observe between harness turns (product default:
+agent-owned KeepGoal / `--own-loop`). Official scores are `rsiplat eval`,
+not workspace checks.
 
 If you want agent-visible self-checks, write `.rsi/checks.json`:
 

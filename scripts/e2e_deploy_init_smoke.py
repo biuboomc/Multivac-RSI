@@ -3,8 +3,8 @@
 
 Steps (Host main path — same API as ``python -m rsiplat.self_boot``):
   Host.run_self_referential_boot / Host.start_self_referential:
-  1) ensure mount_space + copy MiniCPM into self/<gen>/
-  2) request_deploy(gen1, gpu=1, ROLL_0722)
+  1) ensure mount_space + copy base weights (EXAMPLE MiniCPM or --model-source) into self/<gen>/
+  2) request_deploy(gen1, gpu=1, explicit image)
   3) launch_vllm_serve
   4) health (urllib / worker python) + mark_generation_served
   5) attach_harness (on-disk .rsi/)
@@ -30,10 +30,14 @@ import traceback
 from pathlib import Path
 
 
-DEFAULT_DEPLOY_IMAGE = (
+# Script EXAMPLE only — not a rsiplat Host/platform default.
+# Prefer --image / RSI_DEPLOY_IMAGE in real runs.
+EXAMPLE_DEPLOY_IMAGE = (
     "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/chenguanxu_image:ROLL_0722"
 )
-MODEL_SOURCE = Path(
+# Script EXAMPLE MiniCPM path — not a platform default.
+# Prefer --model-source / RSI_BASE_MODEL_SOURCE.
+EXAMPLE_MODEL_SOURCE = Path(
     "/mnt/shared-storage-user/chenguanxu/rsi/models/models--openbmb--MiniCPM5-2B"
 )
 RSI_HOST_ROOT = Path("/mnt/shared-storage-user/chenguanxu/rsi")
@@ -55,8 +59,19 @@ def main() -> int:
     ap.add_argument("--health-attempts", type=int, default=60)
     ap.add_argument("--health-interval", type=float, default=10.0)
     ap.add_argument("--generation", default=GEN_ID)
-    ap.add_argument("--image", default=DEFAULT_DEPLOY_IMAGE)
-    ap.add_argument("--model-source", type=Path, default=MODEL_SOURCE)
+    ap.add_argument(
+        "--image",
+        default=None,
+        help="DEPLOY image (default: $RSI_DEPLOY_IMAGE or script EXAMPLE_DEPLOY_IMAGE; "
+             "not a rsiplat platform default)",
+    )
+    ap.add_argument(
+        "--model-source",
+        type=Path,
+        default=None,
+        help="base weights (default: $RSI_BASE_MODEL_SOURCE or script EXAMPLE_MODEL_SOURCE; "
+             "not a rsiplat platform default)",
+    )
     ap.add_argument(
         "--skip-copy",
         action="store_true",
@@ -73,6 +88,14 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    # Resolve smoke defaults: CLI > env > script EXAMPLE (documented, not platform).
+    import os as _os
+    if not args.image:
+        args.image = (_os.environ.get("RSI_DEPLOY_IMAGE") or "").strip() or EXAMPLE_DEPLOY_IMAGE
+    if args.model_source is None:
+        _env_src = (_os.environ.get("RSI_BASE_MODEL_SOURCE") or "").strip()
+        args.model_source = Path(_env_src) if _env_src else EXAMPLE_MODEL_SOURCE
+
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "src"))
 
@@ -83,7 +106,6 @@ def main() -> int:
         RjobRlaunchBackend,
     )
     from rsiplat.host import Host
-    from rsiplat.serve import DEFAULT_DEPLOY_IMAGE as SERVE_IMG
     from rsiplat.spec import (
         BudgetSpec,
         ComputeMode,
@@ -103,7 +125,7 @@ def main() -> int:
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "phase": "deploy_init",
         "charged_group": DEFAULT_CHARGED_GROUP,
-        "image": args.image or SERVE_IMG,
+        "image": args.image,
         "gpu": 1,
         "generation_id": args.generation,
         "model_source": str(args.model_source),
@@ -154,7 +176,7 @@ def main() -> int:
     task = TaskSpec(
         task_id="deploy-init-smoke",
         run_id=time.strftime("%Y%m%d-%H%M%S"),
-        goal="deploy init: copy MiniCPM + vLLM serve + mark_served",
+        goal="deploy init: copy base weights + vLLM serve + mark_served",
         domain="smoke",
         feedback=FeedbackGranularity.BIT,
         compute_mode=ComputeMode.INTERACTIVE_WORKER,
@@ -180,7 +202,7 @@ def main() -> int:
             boot = host.run_self_referential_boot(
                 args.generation,
                 mount_root=None,
-                model_source=MODEL_SOURCE if not args.skip_copy else None,
+                model_source=args.model_source if not args.skip_copy else None,
                 skip_copy=bool(getattr(args, "skip_copy", False)),
                 weight_dir=Path(args.weight_dir) if getattr(args, "weight_dir", None) else None,
                 image=args.image,

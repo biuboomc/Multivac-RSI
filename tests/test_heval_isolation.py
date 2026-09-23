@@ -178,7 +178,8 @@ def test_host_heval_helper_runs_stub(fake_backend, tmp_path):
         secrets={"AGENT_LLM_KEY": "k", "JUDGE_LLM_KEY": "j"},
     )
     try:
-        svc = h.heval()
+        from rsiplat.eval_contract import default_profile_path
+        svc = h.heval(default_profile_path())
         obs = svc.run_observe("host-att", stub_correct=True)
         assert obs.aggregate == pytest.approx(1.0)
         agent = svc.agent_result(observe=obs)

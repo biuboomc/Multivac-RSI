@@ -26,7 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--init-surfaces", action="store_true",
                    help="create harness/{stub,dsh,codex,opencode,pi}/ trees and exit")
     p.add_argument("--own-loop", action="store_true",
-                   help="container decides the next turn; do not expect a Host beat")
+                   help="recommended product path: container/agent decides the next "
+                        "turn (KeepGoal-style); do not expect a Host TemplatePlan beat")
     p.add_argument("--max-turns", type=int, default=0,
                    help="own-loop safety cap; 0 means only the agent stops")
     args = p.parse_args(argv)

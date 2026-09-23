@@ -41,12 +41,28 @@ BOUNDARY_NOTE = (
     "and does NOT invoke Tinker, E2B, Harbor, or any paid API."
 )
 
-DEFAULT_PROFILE_REL = Path("eval_profiles") / "stub_gpqa_mini.json"
+# Vendored stub GPQA mini — **test / fixture / example only**.
+# NOT a Host.bind_eval_session or Host.heval production default.
+FIXTURE_PROFILE_REL = Path("eval_profiles") / "stub_gpqa_mini.json"
+DEFAULT_PROFILE_REL = FIXTURE_PROFILE_REL  # backward-compat alias
+
+
+def fixture_profile_path() -> Path:
+    """Path to the vendored stub GPQA mini profile (tests/fixtures/examples).
+
+    Host APIs must receive an explicit ``profile=`` or ``broker=``; they do
+    not call this helper as a silent default.
+    """
+    return Path(__file__).resolve().parent / FIXTURE_PROFILE_REL
 
 
 def default_profile_path() -> Path:
-    """Path to the vendored stub profile shipped with rsiplat."""
-    return Path(__file__).resolve().parent / DEFAULT_PROFILE_REL
+    """Alias of ``fixture_profile_path`` for test/script compatibility.
+
+    Name retained so existing tests keep working. Do **not** treat this as a
+    Host production default.
+    """
+    return fixture_profile_path()
 
 
 
@@ -793,6 +809,8 @@ __all__ = [
     "ObserveResult",
     "OfficialEval",
     "default_profile_path",
+    "fixture_profile_path",
+    "FIXTURE_PROFILE_REL",
     "load_eval_profile",
     "normalize_answer",
     "profile_to_target",

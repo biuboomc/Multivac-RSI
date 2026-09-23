@@ -1,8 +1,10 @@
 # Skill: rsiplat iterate (optional)
 
-Hill-climb is **your** choice inside the harness session. Host will not
-rewrite your goal or chop you into “produce the next concrete improvement”
-turns.
+Hill-climb is **your** choice inside the harness session (product default:
+KeepGoal + `--own-loop` / agent_cpu). Host will not rewrite your goal or
+chop you into “produce the next concrete improvement” turns.
+`TemplatePlanImprover` / `agent_owned=False` is Host-operated compatibility,
+not the product path.
 
 When you want a round:
 

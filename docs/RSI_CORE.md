@@ -68,6 +68,10 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 `legacy-prompt` raises (no silent Host prompt-feed resurrection). Platform
 skill `rsiplat-compute` is seeded into stub / opencode surfaces.
 
+Recommended product entry for autonomous turns: runner `--own-loop` (agent
+decides the next turn; Host does not beat a TemplatePlan). Host `InnerLoop` +
+KeepGoal remains transitional compatibility.
+
 Product smoke (harness-side lease→connect→release, not Host ConnectCli):
 `bash scripts/e2e-harness-gate-smoke.sh` (local or `RSI_E2E_BACKEND=mock-rjob`).
 
@@ -104,14 +108,23 @@ Default: `WorkspaceObserver`.
 
 ### Reflect / Improve
 
-Default: `KeepGoalImprover` — keep the original execute goal. Host does **not**
-rewrite the next prompt to “Produce the next concrete improvement”. Observe /
-iterate / eval live as optional agent skills (`rsiplat-observe`,
-`rsiplat-iterate`, `rsiplat-eval`).
+**Product default:** agent-owned iteration — `KeepGoalImprover` + container
+`own_loop` / `agent_cpu` (see `python -m rsiplat.runner.main --own-loop`).
+The agent keeps the original execute goal; Host does **not** rewrite the next
+prompt to “Produce the next concrete improvement”. Observe / iterate / eval
+live as optional agent skills (`rsiplat-observe`, `rsiplat-iterate`,
+`rsiplat-eval`, `rsiplat-compute`).
 
-`TemplatePlanImprover` remains available (`agent_owned=False`) — deterministic
-next `ImprovementPlan` (prompt + rationale) from the `Observation`. No model
-vendor is hard-coded.
+**Transitional Host compat:** `InnerLoop` + `KernelCycleImprover(agent_owned=True)`
+still wires KeepGoal on the Host side for existing loops. Prefer moving new
+work to `--own-loop` / agent CPU when possible.
+
+**Host-operated (not product default):** `TemplatePlanImprover` /
+`agent_owned=False` — Host writes the next deterministic `ImprovementPlan`
+(prompt + rationale) from the `Observation`. No model vendor is hard-coded.
+
+Env: unset `RSI_AGENT_OWNED_LOOP` → `agent_owned=True`. Set `0`/`false`/`off`
+for TemplatePlan. See `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
 
 Optional:
 
