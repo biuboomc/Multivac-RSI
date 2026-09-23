@@ -1,0 +1,96 @@
+"""Opening brief hard step: harness start must feed brief naming inventory."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from rsiplat.compute.backends.local import LocalProcessBackend
+from rsiplat.host import Host
+from rsiplat.initialization import (
+    INVENTORY_REL,
+    OPENING_BRIEF_INJECTED_REL,
+    OPENING_BRIEF_REL,
+    build_opening_brief,
+    prepare_turn_prompt,
+)
+from rsiplat.runner.loop_exec import HarnessExecutor
+from rsiplat.targets import TargetDescriptor
+
+from conftest import make_task
+
+
+def _host(tmp_path: Path) -> Host:
+    return Host.create(
+        make_task(strict=False),
+        LocalProcessBackend(tmp_path / "u"),
+        tmp_path / "r",
+    )
+
+
+def test_build_opening_brief_names_inventory():
+    text = build_opening_brief(goal="demo goal", engine_id="stub")
+    assert ".rsi/inventory.json" in text
+    assert "harness/stub/skills/" in text
+    assert "docs/skill/" in text
+
+
+def test_workplace_initializer_writes_opening_brief(tmp_path: Path):
+    host = _host(tmp_path)
+    result = host.bootstrap_workplace(
+        targets=(TargetDescriptor("code", kind="algorithm"),),
+        features=("image.build",),
+    )
+    assert result.ready is True
+    ws = host.agent_context().workspace
+    assert (ws / INVENTORY_REL).is_file()
+    assert (ws / OPENING_BRIEF_REL).is_file()
+    brief = (ws / OPENING_BRIEF_REL).read_text(encoding="utf-8")
+    assert ".rsi/inventory.json" in brief
+    assert result.state.get("opening_brief_path") == str(OPENING_BRIEF_REL)
+    host.close()
+
+
+def test_harness_executor_first_turn_user_message_contains_brief(tmp_path: Path):
+    host = _host(tmp_path)
+    host.bootstrap_workplace(targets=(TargetDescriptor("code", kind="algorithm"),))
+    ctx = host.agent_context()
+    marker = ctx.workspace / OPENING_BRIEF_INJECTED_REL
+    if marker.is_file():
+        marker.unlink()
+
+    ex = HarnessExecutor("stub")
+    result = ex.run_turn(ctx, "caller follow-up")
+    assert result.status == "ok"
+    assert result.messages
+    first = result.messages[0]
+    assert first.role == "user"
+    assert ".rsi/inventory.json" in first.content
+    assert "caller follow-up" in first.content
+
+    result2 = ex.run_turn(ctx, "second-only")
+    assert result2.status == "ok"
+    assert result2.messages[0].role == "user"
+    assert result2.messages[0].content == "second-only"
+    ex.stop()
+    host.close()
+
+
+def test_prepare_turn_prompt_once(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    first = prepare_turn_prompt(ws, None, goal="g", engine_id="stub")
+    assert ".rsi/inventory.json" in first
+    second = prepare_turn_prompt(ws, "next", engine_id="stub")
+    assert second == "next"
+
+
+def test_runner_main_injects_brief(tmp_path: Path, capsys):
+    from rsiplat.runner.main import main
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    rc = main(["--harness", "stub", "--workdir", str(ws), "--prompt", "ping-brief"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert ".rsi/inventory.json" in out
+    assert (ws / OPENING_BRIEF_REL).is_file()

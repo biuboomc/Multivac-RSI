@@ -158,6 +158,7 @@ def test_improvement_feeds_next_cycle_prompt(tmp_path: Path):
         executor=HarnessExecutor("stub"),
         checks=checks,
         agent_owned=False,
+        improver=TemplatePlanImprover(),
     )
     assert improver.step(ctx, 0) is True
     assert isinstance(improver.last.observation, Observation)
@@ -302,7 +303,7 @@ def test_execute_uses_work_exec_when_container_present(tmp_path: Path, monkeypat
     argv = calls[0]
     assert argv[:3] == ["python", "-m", "rsiplat.runner.main"]
     assert "--harness" in argv and "stub" in argv
-    assert "--prompt" in argv and "via-container" in argv
+    assert "--prompt" in argv and any("via-container" in a for a in argv)
     assert ex._mode == "work"
     ex.stop()
     host.close()

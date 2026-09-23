@@ -20,6 +20,16 @@ from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_platform_skills, 
 from rsiplat.runner.workspace import HarnessSurface
 
 
+def _echo_prompt(prompt: str, *, limit: int = 240) -> str:
+    """Truncate for stub logs while keeping head (brief) and tail (caller)."""
+    text = prompt or ""
+    if len(text) <= limit:
+        return text
+    head = max(80, limit // 2)
+    tail = max(80, limit - head - 5)
+    return text[:head] + " ... " + text[-tail:]
+
+
 class StubHarness:
     """Deterministic harness used when RSI_HARNESS=stub."""
 
@@ -142,7 +152,7 @@ class StubHarness:
             f"skill={PLATFORM_COMPUTE_SKILL if skill_ok else 'missing'} "
             f"self_mod_wrote={wrote or '-'} "
             f"skills_read={len(digest)} "
-            f"echo={prompt[:200]}"
+            f"echo={_echo_prompt(prompt)}"
         )
         return HarnessTurnResult(
             messages=(

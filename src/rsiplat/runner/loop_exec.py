@@ -473,6 +473,7 @@ class HarnessExecutor:
         self._harness: AgentHarness | None = None
         self._workdir: Path | None = None
         self._mode: str | None = None  # "work" | "inprocess"
+        self._opening_brief_ready: bool = False
 
     def _ensure_started(self, ctx: AgentContext) -> AgentHarness:
         if self._harness is None:
@@ -493,6 +494,15 @@ class HarnessExecutor:
                 os.environ.setdefault(AGENT_GATE_ENV, gate)
             self._harness.start(workdir=self._workdir, config=config)
             self._mode = "inprocess"
+            # Product hard step: materialize opening brief on disk at session start.
+            # First run_turn still injects it as the leading user message.
+            try:
+                from rsiplat.initialization import write_opening_brief
+
+                write_opening_brief(self._workdir, ctx=ctx, engine_id=self.engine_id)
+                self._opening_brief_ready = True
+            except Exception:
+                self._opening_brief_ready = False
         return self._harness
 
     def _run_turn_in_work(self, work: Any, prompt: str) -> HarnessTurnResult:
@@ -536,6 +546,22 @@ class HarnessExecutor:
             timeout_s=timeout,
         )
 
+    def _with_opening_brief(self, ctx: AgentContext, prompt: str, workspace: Path) -> str:
+        """Prepend opening brief once per workspace session (product hard step)."""
+        from rsiplat.initialization import prepare_turn_prompt
+
+        goal = None
+        task = getattr(ctx, "task", None)
+        if task is not None:
+            goal = str(getattr(task, "goal", "") or "").strip() or None
+        return prepare_turn_prompt(
+            workspace,
+            prompt,
+            ctx=ctx,
+            engine_id=self.engine_id,
+            goal=goal,
+        )
+
     def run_turn(self, ctx: AgentContext, prompt: str) -> HarnessTurnResult:
         """One harness turn on the agent workspace (Option A same-session).
 
@@ -543,6 +569,9 @@ class HarnessExecutor:
         ``harness/<id>/`` stay the persistent session surface. Opt into the
         isolated ``work.exec(runner --prompt)`` path with ``RSI_HARNESS_IN_WORK=1``
         (agent-runner image / explicit container execute).
+
+        Product hard step: the first turn's user content includes the opening
+        brief (names ``.rsi/inventory.json``); later turns are unchanged.
         """
         in_work = (os.environ.get("RSI_HARNESS_IN_WORK") or "").strip() in {"1", "true", "yes"}
         if in_work and getattr(ctx, "work", None) is not None:
@@ -555,9 +584,15 @@ class HarnessExecutor:
                     error=f"work container start failed: {e}",
                 )
             if work is not None:
-                return self._run_turn_in_work(work, prompt)
+                # Container path: runner.main also prepares the brief; still
+                # prepend here so the argv prompt already carries it.
+                ws = _workspace_of(ctx)
+                turn_prompt = self._with_opening_brief(ctx, prompt, ws)
+                return self._run_turn_in_work(work, turn_prompt)
         harness = self._ensure_started(ctx)
-        return harness.run_turn(prompt, session_id=os.environ.get("RSI_SESSION_ID"))
+        assert self._workdir is not None
+        turn_prompt = self._with_opening_brief(ctx, prompt, self._workdir)
+        return harness.run_turn(turn_prompt, session_id=os.environ.get("RSI_SESSION_ID"))
 
     def execute(self, ctx: AgentContext, plan: Any) -> HarnessTurnResult:
         return self.run_turn(ctx, _plan_prompt(plan))
@@ -1002,8 +1037,8 @@ class KernelCycleImprover:
     * first plan = ``initial_plan`` arg, else ``.rsi/initial_plan.json`` from
       ``WorkplaceInitializer`` when ``seed_from_workplace=True``
 
-    Pass ``agent_owned=False`` for deprecated ``TemplatePlanImprover``
-    (``rsiplat.runner.legacy_improve`` — Host-written next prompt).
+    ``agent_owned=False`` no longer auto-selects ``TemplatePlanImprover``;
+    pass ``improver=`` explicitly for that shelved Host-written next-prompt path.
 
     Set ``planner_via_executor=True`` to refine the next prompt with one
     extra turn on the same harness (still no nested cycle / double-start).
@@ -1064,9 +1099,14 @@ class KernelCycleImprover:
                     goal=_plan_prompt(initial_plan) if initial_plan is not None else None
                 )
             else:
-                from rsiplat.runner.legacy_improve import TemplatePlanImprover
-
-                improver = TemplatePlanImprover()
+                # TemplatePlanImprover (Host-written next prompt) is shelved —
+                # not auto-selected via agent_owned=False / RSI_AGENT_OWNED_LOOP=0.
+                # Legacy tests must pass improver=TemplatePlanImprover() explicitly.
+                raise ValueError(
+                    "agent_owned=False no longer auto-wires TemplatePlanImprover "
+                    "(Host-written next prompt). Pass improver= explicitly for "
+                    "legacy tests, or leave agent_owned default (deprecated KeepGoal)."
+                )
         elif self.agent_owned and isinstance(improver, KeepGoalImprover) and initial_plan is not None:
             improver.set_goal(_plan_prompt(initial_plan))
         self.kernel = ThreeBlockKernel(self.executor, tester, improver)

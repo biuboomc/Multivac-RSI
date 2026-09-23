@@ -33,6 +33,15 @@ agent's `InitializationResult.state` is optional metadata owned by the agent.
 * `.rsi/cycles.jsonl` — created empty if absent; **never** wiped on re-init
 * `.rsi/initial_plan.json` + `state["plan_prompt"]` — first execute prompt
 
+
+### Opening brief (product hard step)
+
+Harness start **must** inject ``.rsi/opening_brief.md`` as the first user
+message (via ``HarnessExecutor`` / ``runner.main`` + ``prepare_turn_prompt``).
+The brief names ``.rsi/inventory.json`` and skills entry paths
+(``docs/skill/``, ``harness/<id>/skills/``). Inventory seeding without this
+inject is incomplete.
+
 Wire with `InnerLoop(..., initializer=WorkplaceInitializer())`.
 `KernelCycleImprover` seeds its first plan from `.rsi/initial_plan.json` when
 `seed_from_workplace=True` (default). `NoopInitializer` remains available.

@@ -76,6 +76,7 @@ def test_next_plan_mentions_prior_fail_or_pass(tmp_path: Path):
         executor=HarnessExecutor("stub"),
         checks=fail_checks,
         agent_owned=False,
+        improver=TemplatePlanImprover(),
     )
     assert improver.step(ctx, 0) is True
     assert improver.last.observation.ok is False

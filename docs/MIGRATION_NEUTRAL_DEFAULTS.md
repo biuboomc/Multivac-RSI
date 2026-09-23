@@ -69,5 +69,23 @@ next prompts.
 | ``TemplatePlanImprover`` | Moved to ``rsiplat.runner.legacy_improve``; **not** exported from ``rsiplat.runner`` ``__all__`` |
 | Host ``InnerLoop`` + ``KernelCycleImprover`` | Transitional / tests / recursive wrap — not product default |
 | ``RSI_AGENT_OWNED_LOOP`` | Legacy Host InnerLoop wiring only; unset still KeepGoal for that scaffolding |
+| ``agent_owned=False`` / ``RSI_AGENT_OWNED_LOOP=0`` | **No longer** auto-wires ``TemplatePlanImprover`` (Host-written next prompt). Pass ``improver=TemplatePlanImprover()`` explicitly for legacy tests |
 
 No Codex-specific nudge is introduced.
+
+## 4. Opening brief (hard step on harness start)
+
+Product harness start **must** inject an opening brief as the first user
+message. Seeding ``.rsi/inventory.json`` alone is not enough.
+
+| Piece | Behavior |
+|-------|----------|
+| ``build_opening_brief`` / ``write_opening_brief`` | Build/write ``.rsi/opening_brief.md`` (AI4AI/RSIBench-style: *Start by reading…* and **names** ``.rsi/inventory.json`` + skills paths) |
+| ``prepare_turn_prompt`` | Prepend brief once per workspace session (marker ``.rsi/opening_brief.injected``) |
+| ``HarnessExecutor.run_turn`` | First turn user content includes the brief |
+| ``python -m rsiplat.runner.main`` | After ``start``, injects brief before the first ``run_turn`` |
+| ``WorkplaceInitializer`` | Still seeds inventory/skills/checks; also writes ``opening_brief.md`` |
+
+Evidence: stub ``HarnessTurnResult.messages[0]`` (role=user) contains the brief
+and the literal ``.rsi/inventory.json``.
+
