@@ -484,7 +484,7 @@ def compile_cycle_plan(
             PlanStepKind.REFLECT_IMPROVE,
             medium,
             backend_id,
-            detail="TemplatePlanImprover / planner on cycle medium",
+            detail="reflect/improve planner on cycle medium (legacy TemplatePlan optional)",
         )
 
     if intent.include_persist:

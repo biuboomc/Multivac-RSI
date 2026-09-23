@@ -45,17 +45,29 @@ python -m rsiplat.self_boot --run-dir /tmp/run \
 Helpers: `rsiplat.serve.resolve_base_model_source`, `resolve_deploy_image`,
 plus `EXAMPLE_BASE_MODEL_SOURCE` / `EXAMPLE_DEPLOY_IMAGE` for docs only.
 
-## 3. Autonomous iteration product defaults (story clarification)
+## 3. Product iteration = free exploration (not KeepGoal / own_loop)
 
-| Role | Default |
-|------|---------|
-| **Product** | KeepGoal + agent-owned loop (`own_loop` / `agent_cpu`); skills drive observe/iterate/eval |
-| **Transitional Host compat** | `InnerLoop` + `KeepGoalImprover` (`KernelCycleImprover` with `agent_owned=True`) |
-| **Host-operated (non-product)** | `TemplatePlanImprover` / `agent_owned=False` |
+Product default matches AI4AI/RSIBench-Data **free exploration**:
 
-Env / CLI:
+| Layer | Role |
+|-------|------|
+| **Outer shell (fixed)** | Budget / lease / policy gate; HEVAL stays Host-hidden formal eval |
+| **Inner (agent)** | Free exploration inside a harness session (``.rsi/`` + ``harness/<id>/``) |
+| **Host** | Does **not** stage InnerLoop turns as the product path |
 
-* `RSI_AGENT_OWNED_LOOP` unset → `agent_owned=True` (KeepGoal). Set `0`/`false` for TemplatePlan.
-* Recommended runner entry: `python -m rsiplat.runner.main --own-loop` (container decides turns).
+Skills that matter: ``rsiplat-compute`` (lease/connect), ``rsiplat-eval``
+(submit-attempt / last-result), optional ``rsiplat-observe`` /
+``rsiplat-iterate``. Gate + lease + eval are the surface — not Host-written
+next prompts.
+
+### Deprecated / non-product (do not teach as main path)
+
+| Piece | Status |
+|-------|--------|
+| ``KeepGoalImprover`` | Code may remain; docstring marks **deprecated / non-product** |
+| ``python -m rsiplat.runner.main --own-loop`` | Flag retained; help marks **deprecated / non-product** |
+| ``TemplatePlanImprover`` | Moved to ``rsiplat.runner.legacy_improve``; **not** exported from ``rsiplat.runner`` ``__all__`` |
+| Host ``InnerLoop`` + ``KernelCycleImprover`` | Transitional / tests / recursive wrap — not product default |
+| ``RSI_AGENT_OWNED_LOOP`` | Legacy Host InnerLoop wiring only; unset still KeepGoal for that scaffolding |
 
 No Codex-specific nudge is introduced.

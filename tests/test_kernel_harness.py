@@ -23,11 +23,11 @@ from rsiplat.runner import (
     load_harness,
 )
 from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
+from rsiplat.runner.legacy_improve import TemplatePlanImprover
 from rsiplat.runner.loop_exec import (
     KeepGoalImprover,
     NextPlanImprover,
     PassThroughObserver,
-    TemplatePlanImprover,
 )
 
 from conftest import make_task

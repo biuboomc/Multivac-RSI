@@ -87,7 +87,7 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 
 **Iteration 1（observe/improve 实语义，已接线）：**
 - 默认 `WorkspaceObserver`：工作区内 `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` 跑内部检查，产出 typed `Observation`；不请求 HEVAL。
-- 产品默认 `KeepGoalImprover`（`agent_owned=True` / `RSI_AGENT_OWNED_LOOP` 默认倾向 True）；`TemplatePlanImprover`（`agent_owned=False`）为 Host 代操作兼容路径，非产品默认。
+- **产品默认 = 自由探索**（harness 会话内；外圈预算/lease/隐藏 HEVAL）。Host 不把 InnerLoop 当产品主路径。`KeepGoalImprover` / `--own-loop` 标 deprecated；`TemplatePlanImprover` 已迁至 `rsiplat.runner.legacy_improve`（主包不导出）。
 - `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
 
 **Iteration 2（work-container execute，已接线；h-dev `:full` smoke PASSED）：**
@@ -100,8 +100,7 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 - 每轮成功完成的 `KernelCycleImprover.step` 将轻量 Observation + ImprovementPlan
   （及 execution summary）追加写入工作区 `.rsi/cycles.jsonl`，并刷新
   `.rsi/last_cycle.json`；这是 agent 可见的 workplace 状态，不是 host `ledger.jsonl`。
-- `TemplatePlanImprover` 读取近期 cycle 摘要，确定性 enrichment 下一轮 prompt
-  （提及 prior pass/fail；无需 LLM）。
+- 废弃的 `legacy_improve.TemplatePlanImprover`（仅测试/过渡）可读近期 cycle 摘要做确定性 enrichment；产品路径不依赖它。
 - 库 API：`read_cycles(workspace) -> list[CycleRecord]`、`persist_cycle`、
   `format_history_for_prompt`（`rsiplat.runner.cycle_history`）。
 - 不写入 host secrets、不请求 HEVAL；`PassThroughObserver` / `NextPlanImprover` 仍可用。
@@ -167,7 +166,7 @@ Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）
 - `WorkplaceInitializer` / `build_inventory` 把能力字段写入
   `.rsi/inventory.json`；`build_initial_plan` 只列出 viable（mutable +
   resources ok）目标。
-- 可选：`TemplatePlanImprover` / `KernelCycleImprover` 在
+- 可选：`KernelCycleImprover` / deprecated legacy TemplatePlan 在
   `ImprovementPlan.meta["selected_target"]` 写入确定性首选目标 id（无 HEVAL）。
 - `FIXED` = allow-list ∩ `OPEN(available)`；单测覆盖 allow-list、OPEN、
   resource-unavailable、旧构造兼容。
@@ -182,9 +181,10 @@ Execute
   → Brainstorm / Reflect / Improve
 ```
 
-**部分完成（iteration 1）：** 默认 observe/improve 已从 pass-through 换成
-`WorkspaceObserver` + `TemplatePlanImprover`，块之间用 `Observation` /
-`ImprovementPlan` 衔接；实现仍可替换。内核不规定具体测试框架或模型厂商。
+**部分完成（iteration 1）：** observe 默认 `WorkspaceObserver`；improve 侧
+Host InnerLoop 脚手架仍可接线（deprecated KeepGoal / legacy TemplatePlan），
+但**产品主路径是 harness 自由探索**，不依赖 Host 代写下一轮。块之间用
+`Observation` / `ImprovementPlan` 衔接；实现仍可替换。
 
 **部分完成（iteration 2–4）：** work-container execute / checks 已接线；h-dev
 `:full` smoke 已通过；cycle 历史持久化到 `.rsi/cycles.jsonl` 供多轮 inspect；

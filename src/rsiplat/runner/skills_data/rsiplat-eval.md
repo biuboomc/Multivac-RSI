@@ -1,7 +1,8 @@
 # Skill: rsiplat eval (optional)
 
-Use this skill when you want Host-scored feedback. It is **not** mandatory
-every turn. Host does not call eval for you.
+Use this skill when you want Host-scored feedback during free exploration
+inside the harness session. It is **not** mandatory every turn. Host does
+not call eval for you.
 
 Requires `RSI_AGENT_GATE`. Do **not** pass `profile_path` (Host binds an
 explicit eval profile / broker — there is no silent stub-GPQA default).

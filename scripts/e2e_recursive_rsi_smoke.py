@@ -37,9 +37,9 @@ from rsiplat.runner import (
     ImprovementPlan,
     KernelCycleImprover,
     Observation,
-    TemplatePlanImprover,
     build_executor,
 )
+from rsiplat.runner.legacy_improve import TemplatePlanImprover
 from rsiplat.runner.cycle_history import read_cycles
 from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV, resolve_execute_mode
 from rsiplat.spec import (
