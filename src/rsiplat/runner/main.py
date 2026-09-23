@@ -74,7 +74,13 @@ def main(argv: list[str] | None = None) -> int:
         start_cfg["agent_gate"] = gate
     harness.start(workdir=workdir, config=start_cfg)
     try:
-        prompt = args.prompt or os.environ.get("RSI_PROMPT") or "health-check"
+        from rsiplat.initialization import prepare_turn_prompt, write_opening_brief
+
+        # Product hard step: always materialize + inject opening brief as first
+        # user content for this runner process (names .rsi/inventory.json).
+        write_opening_brief(workdir, engine_id=args.harness)
+        raw_prompt = args.prompt if args.prompt is not None else os.environ.get("RSI_PROMPT")
+        prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
         if args.own_loop:
             from rsiplat.runner.own_loop import run_owned_session
 

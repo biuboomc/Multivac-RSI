@@ -215,3 +215,10 @@ Deprecated / non-product (do not teach as main path): `--own-loop`,
 `KeepGoalImprover`, `legacy_improve.TemplatePlanImprover`, Host
 `InnerLoop` + `KernelCycleImprover`. See `docs/RSI_CORE.md` and
 `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
+
+
+Opening brief hard step: on harness start the runner injects
+``.rsi/opening_brief.md`` as the first user message (names
+``.rsi/inventory.json`` and skills paths). See
+``docs/MIGRATION_NEUTRAL_DEFAULTS.md``.
+

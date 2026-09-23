@@ -27,6 +27,8 @@ INVENTORY_REL = RSI_DIR / "inventory.json"
 CHECKS_REL = RSI_DIR / "checks.json"
 CYCLES_REL = RSI_DIR / "cycles.jsonl"
 INITIAL_PLAN_REL = RSI_DIR / "initial_plan.json"
+OPENING_BRIEF_REL = RSI_DIR / "opening_brief.md"
+OPENING_BRIEF_INJECTED_REL = RSI_DIR / "opening_brief.injected"
 
 # Default internal checks: compileall succeeds on empty / stub workspaces and
 # does not require project-specific tests. Never touches HEVAL.
@@ -190,14 +192,18 @@ def build_initial_plan(
     inventory: Mapping[str, object],
     checks: Sequence[Mapping[str, object]],
 ) -> dict[str, str]:
-    """Deterministic first-cycle plan prompt for ``KernelCycleImprover`` / execute."""
+    """First-cycle prompt aligned with free-exploration opening brief.
+
+    Product path injects ``.rsi/opening_brief.md`` as the harness session's
+    first user message (see ``build_opening_brief`` / ``prepare_turn_prompt``).
+    This text seeds transitional ``KernelCycleImprover`` only — it must not
+    teach Host InnerLoop / KeepGoal / TemplatePlan as the product path.
+    """
     goal = ""
     task = getattr(ctx, "task", None)
     if task is not None:
         goal = str(getattr(task, "goal", "") or "").strip()
 
-    # Prefer agent-facing viable targets: available + mutable + resources ok.
-    # Inventory is already secret-scrubbed; resource keys come from inventory.
     inv_resources = inventory.get("resources") or {}
     resource_keys = set(inv_resources.keys()) if isinstance(inv_resources, Mapping) else set()
     target_ids: list[str] = []
@@ -225,7 +231,9 @@ def build_initial_plan(
 
     lines = [
         "Workplace initialized under .rsi/.",
-        "Begin the first RSI improvement cycle.",
+        "Product mode: free exploration inside the harness session "
+        "(outer shell = budget / lease / hidden HEVAL).",
+        "Start by reading .rsi/opening_brief.md and .rsi/inventory.json.",
     ]
     if goal:
         lines.append(f"Task goal: {goal[:400]}")
@@ -234,18 +242,184 @@ def build_initial_plan(
     if target_ids:
         lines.append(f"Available targets: {', '.join(target_ids)}")
     else:
-        lines.append("Available targets: (none advertised; improve workspace code/workflow).")
+        lines.append("Available targets: (none advertised; explore workspace code/workflow).")
     if features:
         lines.append(f"Compatibility features: {', '.join(str(f) for f in features)}")
     if check_names:
         lines.append(f"Internal checks: {', '.join(check_names)}")
     lines.append(
-        "Inspect the workspace and .rsi/inventory.json, satisfy internal checks, "
-        "then apply one concrete improvement aligned with the goal."
+        "Read the named files, use skills under docs/skill/ or harness/<id>/skills/, "
+        "then explore and improve within budget — Host does not rewrite your next prompt."
     )
     prompt = "\n".join(lines)
-    rationale = "workplace bootstrap: inventory + default checks + first execute plan"
+    rationale = "workplace bootstrap: opening brief + inventory + free exploration"
     return {"prompt": prompt, "rationale": rationale}
+
+
+
+
+def build_opening_brief(
+    ctx: AgentContext | None = None,
+    *,
+    workspace: Path | str | None = None,
+    goal: str | None = None,
+    engine_id: str | None = None,
+    inventory: Mapping[str, object] | None = None,
+    budget_note: str | None = None,
+) -> str:
+    """Build an AI4AI / RSIBench-style opening brief that *names* files to read.
+
+    Always names ``.rsi/inventory.json`` and skills entry paths. Harness start
+    must feed this as the first user message — seeding inventory alone is not
+    enough for the product hard step.
+    """
+    import os
+
+    ws: Path | None = Path(workspace) if workspace is not None else None
+    if ws is None and ctx is not None:
+        ws = _workspace_of(ctx)
+
+    if goal is None and ctx is not None:
+        task = getattr(ctx, "task", None)
+        if task is not None:
+            goal = str(getattr(task, "goal", "") or "").strip() or None
+    goal_s = (goal or "").strip()
+
+    if budget_note is None and ctx is not None:
+        budget = getattr(ctx, "budget", None)
+        if budget is not None:
+            try:
+                rem = budget.remaining()
+                if isinstance(rem, Mapping) and rem:
+                    parts = [f"{k}={v}" for k, v in list(rem.items())[:8]]
+                    budget_note = "remaining: " + ", ".join(parts)
+            except Exception:
+                budget_note = None
+    budget_s = (budget_note or "Host outer shell enforces wall/lease/token budgets").strip()
+
+    eng = (engine_id or "").strip() or None
+    if eng is None:
+        eng = (os.environ.get("RSI_HARNESS") or "stub").strip() or "stub"
+
+    if inventory is None and ctx is not None:
+        try:
+            inventory = build_inventory(ctx)
+        except Exception:
+            inventory = {}
+    inv = inventory or {}
+    backend_name = ""
+    backend = inv.get("backend")
+    if isinstance(backend, Mapping):
+        backend_name = str(backend.get("name") or "")
+
+    skill_docs = "docs/skill/"
+    if ws is not None and (ws / "docs" / "skills").is_dir() and not (ws / "docs" / "skill").is_dir():
+        skill_docs = "docs/skills/"
+    skill_harness = f"harness/{eng}/skills/"
+
+    lines = [
+        "# RSI opening brief",
+        "",
+        "You are the RSI agent for this harness session.",
+        "Product mode is **free exploration** inside the session.",
+        "The Host outer shell fixes budget / lease / policy; HEVAL stays Host-hidden.",
+        "Host does **not** rewrite your next prompt or stage KeepGoal / TemplatePlan / InnerLoop turns.",
+        "",
+        f"Role: explorer + improver on this workspace (harness={eng}).",
+    ]
+    if goal_s:
+        lines.append(f"Goal: {goal_s[:500]}")
+    else:
+        lines.append("Goal: (none set — explore the workplace and improve what you can measure.)")
+    lines.append(f"Budget / boundary: {budget_s}")
+    if backend_name:
+        lines.append(f"Compute backend (from inventory): {backend_name}")
+    lines.extend(
+        [
+            "",
+            "Start by reading these workspace files (do not skip):",
+            "",
+            "1. `.rsi/inventory.json` — compatibility targets, features, backend summary",
+            "2. `.rsi/opening_brief.md` — this brief (on disk for re-read)",
+            "3. `.rsi/checks.json` — agent-visible internal checks (when present)",
+            f"4. `{skill_docs}` — optional skill docs (rsiplat-compute / eval / observe / iterate)",
+            f"5. `{skill_harness}` — harness-seeded skills for this engine",
+            "",
+            "`.rsi/` layout reminder: inventory.json, checks.json, cycles.jsonl, "
+            "opening_brief.md, optional last_connect.json / agent_next.json.",
+            "",
+            "After reading inventory + skills, explore freely: lease/connect via "
+            "`rsiplat` CLI when you need machines, submit-attempt for Host scores when useful.",
+            "Do not wait for Host to feed the next improvement prompt.",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def write_opening_brief(
+    workspace: Path | str,
+    brief: str | None = None,
+    *,
+    ctx: AgentContext | None = None,
+    engine_id: str | None = None,
+    goal: str | None = None,
+) -> Path:
+    """Write ``.rsi/opening_brief.md``; build from ctx when ``brief`` is omitted."""
+    ws = Path(workspace)
+    (ws / RSI_DIR).mkdir(parents=True, exist_ok=True)
+    if brief is None:
+        brief = build_opening_brief(ctx, workspace=ws, engine_id=engine_id, goal=goal)
+    path = ws / OPENING_BRIEF_REL
+    path.write_text(brief if brief.endswith("\n") else brief + "\n", encoding="utf-8")
+    return path
+
+
+def load_opening_brief(workspace: Path | str) -> str | None:
+    """Return opening brief text from disk, or None."""
+    path = Path(workspace) / OPENING_BRIEF_REL
+    if not path.is_file():
+        return None
+    try:
+        data = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return data if data.strip() else None
+
+
+def prepare_turn_prompt(
+    workspace: Path | str,
+    prompt: str | None,
+    *,
+    ctx: AgentContext | None = None,
+    engine_id: str | None = None,
+    goal: str | None = None,
+    force_brief: bool = False,
+) -> str:
+    """Ensure opening brief exists and prepend it once as the session's first user text.
+
+    Marker: ``.rsi/opening_brief.injected``. On the first turn the brief is the
+    leading user content (caller's prompt is appended when non-empty). Empty /
+    ``health-check`` placeholders are replaced by the brief alone.
+    """
+    ws = Path(workspace)
+    existing = load_opening_brief(ws)
+    if existing is None or force_brief:
+        written = write_opening_brief(ws, ctx=ctx, engine_id=engine_id, goal=goal)
+        brief = written.read_text(encoding="utf-8")
+    else:
+        brief = existing
+
+    marker = ws / OPENING_BRIEF_INJECTED_REL
+    raw = (prompt or "").strip()
+    placeholder = raw in {"", "health-check"}
+    if marker.is_file() and not force_brief:
+        return raw if not placeholder else brief.strip()
+
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1\n", encoding="utf-8")
+    if placeholder:
+        return brief.strip()
+    return brief.strip() + "\n\n---\n\n" + raw
 
 
 class WorkplaceInitializer:
@@ -319,6 +493,17 @@ class WorkplaceInitializer:
         plan_path = workspace / INITIAL_PLAN_REL
         _json_write(plan_path, plan)
 
+        # Seed optional skill docs; always materialize opening brief on disk.
+        # Harness product start must still inject the brief as the first user
+        # message (see prepare_turn_prompt) — file alone is not the hard step.
+        try:
+            from rsiplat.runner.skills import seed_workspace_skill_docs
+
+            seed_workspace_skill_docs(workspace, force=False)
+        except Exception:
+            pass
+        brief_path = write_opening_brief(workspace, ctx=ctx)
+
         # Soft touch: work container is ready (Host already started it); do not
         # exec HEVAL or forward host secrets. Optional ping is skipped — layout
         # alone is enough for readiness.
@@ -327,6 +512,7 @@ class WorkplaceInitializer:
         ctx.log(
             "workplace_init",
             inventory=str(INVENTORY_REL),
+            opening_brief=str(OPENING_BRIEF_REL),
             checks_written=checks_written,
             cycles_seeded=cycles_seeded,
             heval=False,
@@ -340,9 +526,10 @@ class WorkplaceInitializer:
             "checks_written": checks_written,
             "cycles_seeded": cycles_seeded,
             "initial_plan_path": str(INITIAL_PLAN_REL),
+            "opening_brief_path": str(OPENING_BRIEF_REL),
             "heval_requested": False,
         }
-        note = "workplace ready: inventory + checks + initial plan"
+        note = "workplace ready: inventory + checks + opening brief + initial plan"
         return InitializationResult(ready=True, note=note, state=state)
 
 
@@ -393,6 +580,8 @@ __all__ = [
     "CYCLES_REL",
     "INITIAL_PLAN_REL",
     "INVENTORY_REL",
+    "OPENING_BRIEF_INJECTED_REL",
+    "OPENING_BRIEF_REL",
     "Initializer",
     "InitializationResult",
     "NoopInitializer",
@@ -400,7 +589,11 @@ __all__ = [
     "WorkplaceInitializer",
     "build_initial_plan",
     "build_inventory",
+    "build_opening_brief",
     "default_check_manifest",
     "default_workplace_initializer",
+    "load_opening_brief",
     "load_workplace_initial_plan",
+    "prepare_turn_prompt",
+    "write_opening_brief",
 ]

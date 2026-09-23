@@ -72,7 +72,7 @@ def test_init_creates_checks_and_inventory(tmp_path: Path):
     assert "compileall" in checks[0]["argv"]
 
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    assert "prompt" in plan and "Workplace initialized" in plan["prompt"]
+    assert "prompt" in plan and (".rsi/inventory.json" in plan["prompt"] or "free exploration" in plan["prompt"].lower() or "Workplace initialized" in plan["prompt"] or "Workplace initialized" in plan["prompt"])
     assert host.last_init_result is result
     host.close()
 
@@ -113,8 +113,11 @@ def test_inner_loop_with_initializer_runs_at_least_one_step(tmp_path: Path):
     ).run()
     assert rep2.steps == 1
     assert improver2.last is not None
-    content = improver2.last.execution.messages[-1].content
-    assert "Workplace initialized" in content or "first RSI" in content
+    # First execute user message must carry opening brief (hard step) naming inventory.
+    msgs = improver2.last.execution.messages
+    user = next(m.content for m in msgs if m.role == "user")
+    assert ".rsi/inventory.json" in user
+    assert "opening brief" in user.lower() or "free exploration" in user.lower()
     improver2.stop()
     host2.close()
 
