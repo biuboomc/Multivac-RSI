@@ -166,12 +166,18 @@ class EvalBroker:
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         journal: TrajectoryJournal | None = None,
+        monitor_rules: object | None = None,
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
         if not isinstance(profile, EvalProfile):
             profile = load_eval_profile(profile)
         heval = HevalService.open(profile, run_dir, requester=Requester.HOST)
-        mon = monitor or Monitor(journal=journal)
+        if monitor is not None:
+            mon = monitor
+        elif monitor_rules is not None:
+            mon = Monitor(journal=journal, rules=monitor_rules)  # type: ignore[arg-type]
+        else:
+            mon = Monitor(journal=journal)
         if journal is not None and mon.journal is None:
             mon.journal = journal
         return cls(
@@ -182,6 +188,43 @@ class EvalBroker:
             requester=requester,
             weights_scorer=weights_scorer,
             dataset_scorer=dataset_scorer,
+        )
+
+    @classmethod
+    def open_from_package(
+        cls,
+        package: object,
+        *,
+        workroot: str | Path,
+        run_dir: str | Path,
+        requester: Requester = Requester.HOST,
+        journal: TrajectoryJournal | None = None,
+        weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+    ) -> "EvalBroker":
+        """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
+        from rsiplat.eval_backends import resolve_dataset_scorer
+        from rsiplat.task_package import TaskPackage
+
+        if not isinstance(package, TaskPackage):
+            raise TypeError("open_from_package expects TaskPackage")
+        profile = package.primary_profile
+        # Ensure profile.raw carries the package score_backend name when missing.
+        raw = dict(profile.raw or {})
+        if not str(raw.get("score_backend") or "").strip():
+            raw["score_backend"] = package.host.score_backend_name
+            from dataclasses import replace
+
+            profile = replace(profile, raw=raw)
+        scorer = resolve_dataset_scorer(profile, run_dir=Path(run_dir))
+        return cls.open(
+            profile,
+            workroot=workroot,
+            run_dir=run_dir,
+            requester=requester,
+            journal=journal,
+            weights_scorer=weights_scorer,
+            dataset_scorer=scorer,
+            monitor_rules=package.host.monitor_rules,
         )
 
     def task_view(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -359,7 +402,8 @@ class EvalBroker:
         if kind == "weights" and self.dataset_scorer is not None:
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")
-            return self.dataset_scorer(path, self.profile)
+            # ScoreBackend thin protocol: first arg is workroot (not payload path).
+            return self.dataset_scorer(self.workroot, self.profile)
         datasets = self.profile.datasets
         if not datasets:
             obs = self.heval.run_observe(attempt_id, answers, requester=Requester.HOST)

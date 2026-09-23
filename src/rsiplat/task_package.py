@@ -1,0 +1,367 @@
+"""Task configuration package: single manifest loads Host + agent surfaces.
+
+Hard red line: agent-visible projection must never include EvalProfile gold,
+dataset paths, score_backend implementations, role-policy tables, secrets,
+or verifier artifacts. Host binds profiles and backends; the agent sees only
+goal/budget summaries, allowed targets, and brief-named readable files.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+from rsiplat.eval_contract import EvalProfile, load_eval_profile
+from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
+from rsiplat.spec import AgentTaskView, TaskSpec
+from rsiplat.targets import TargetMode, TargetScope
+
+MANIFEST_NAME = "manifest.json"
+SCHEMA_VERSION = "1.0.0"
+
+# Keys that must never appear in agent-facing package projections.
+HOST_ONLY_FIELD_KEYS: frozenset[str] = frozenset(
+    {
+        "eval_profiles",
+        "eval_profile_paths",
+        "profile_path",
+        "dataset_path",
+        "dataset_paths",
+        "gold",
+        "answer",
+        "answers",
+        "heldout",
+        "held_out",
+        "sealed_split",
+        "score_backend_impl",
+        "score_backend_factory",
+        "verifier",
+        "reward.json",
+        "capability_raw",
+        "role_policy",
+        "roles",
+        "secrets",
+        "secret_names",
+        "heval_role_policy",
+        "official_receipt",
+        "monitor_rules",
+        "hidden",
+    }
+)
+
+AGENT_VISIBLE_PACKAGE_KEYS: frozenset[str] = frozenset(
+    {
+        "package_id",
+        "schema_version",
+        "goal_summary",
+        "budget_summary",
+        "allowed_targets",
+        "opening_brief",
+        "readable_files",
+        "score_backend_name",
+        "task",
+        "feedback",
+        "compute_mode",
+        "isolation_label",
+    }
+)
+
+
+class TaskPackageError(ValueError):
+    """Invalid or incomplete task configuration package."""
+
+
+def _resolve_rel(root: Path, rel: str | Path, *, label: str) -> Path:
+    text = str(rel).strip()
+    if not text:
+        raise TaskPackageError(f"{label} path is empty")
+    p = Path(text)
+    if p.is_absolute():
+        raise TaskPackageError(f"{label} must be package-relative, got absolute {text!r}")
+    if ".." in p.parts:
+        raise TaskPackageError(f"{label} escapes package root: {text!r}")
+    full = (root / p).resolve()
+    try:
+        full.relative_to(root.resolve())
+    except ValueError as exc:
+        raise TaskPackageError(f"{label} escapes package root: {text!r}") from exc
+    if not full.is_file():
+        raise TaskPackageError(f"{label} not found: {text}")
+    return full
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise TaskPackageError(f"{path.name} must be a JSON object")
+    return raw
+
+
+def _parse_target_scope(raw: Mapping[str, Any] | None) -> TargetScope:
+    if not raw:
+        return TargetScope(mode=TargetMode.OPEN, fixed_ids=())
+    mode_s = str(raw.get("mode") or "open").strip().lower()
+    try:
+        mode = TargetMode(mode_s)
+    except ValueError as exc:
+        raise TaskPackageError(f"unknown target_scope.mode {mode_s!r}") from exc
+    ids = raw.get("fixed_ids") or raw.get("ids") or ()
+    return TargetScope(mode=mode, fixed_ids=tuple(str(x) for x in ids))
+
+
+@dataclass(frozen=True)
+class TaskPackageHostView:
+    """Host/HEVAL private surface loaded from an explicit package directory."""
+
+    root: Path
+    manifest: Mapping[str, Any]
+    task_spec: TaskSpec
+    eval_profiles: tuple[EvalProfile, ...]
+    eval_profile_paths: tuple[Path, ...]
+    opening_brief_text: str
+    opening_brief_path: Path | None
+    target_scope: TargetScope
+    score_backend_name: str
+    monitor_rules: MonitorRuleSet
+    role_policy_present: bool
+
+    @property
+    def primary_profile(self) -> EvalProfile:
+        if not self.eval_profiles:
+            raise TaskPackageError("package has no eval profiles")
+        return self.eval_profiles[0]
+
+
+@dataclass(frozen=True)
+class TaskPackageAgentView:
+    """Agent-safe projection of a task package (no gold / paths / policy table)."""
+
+    package_id: str
+    schema_version: str
+    goal_summary: str
+    budget_summary: Mapping[str, Any]
+    allowed_targets: tuple[str, ...]
+    opening_brief: str
+    readable_files: tuple[str, ...]
+    score_backend_name: str
+    task: Mapping[str, Any]
+    feedback: str
+    compute_mode: str
+    isolation_label: str
+
+    def to_dict(self) -> dict[str, Any]:
+        d = {
+            "package_id": self.package_id,
+            "schema_version": self.schema_version,
+            "goal_summary": self.goal_summary,
+            "budget_summary": dict(self.budget_summary),
+            "allowed_targets": list(self.allowed_targets),
+            "opening_brief": self.opening_brief,
+            "readable_files": list(self.readable_files),
+            "score_backend_name": self.score_backend_name,
+            "task": dict(self.task),
+            "feedback": self.feedback,
+            "compute_mode": self.compute_mode,
+            "isolation_label": self.isolation_label,
+        }
+        return {k: v for k, v in d.items() if k in AGENT_VISIBLE_PACKAGE_KEYS}
+
+
+@dataclass(frozen=True)
+class TaskPackage:
+    """Loaded configuration package with explicit Host vs agent split."""
+
+    host: TaskPackageHostView
+    agent: TaskPackageAgentView
+
+    @property
+    def root(self) -> Path:
+        return self.host.root
+
+    @property
+    def task_spec(self) -> TaskSpec:
+        return self.host.task_spec
+
+    @property
+    def primary_profile(self) -> EvalProfile:
+        return self.host.primary_profile
+
+
+def _budget_summary(spec: TaskSpec) -> dict[str, Any]:
+    b = spec.budget
+    return {
+        "wall_s": b.wall_s,
+        "gpu_s": b.gpu_s,
+        "llm_tokens": b.llm_tokens,
+        "lease_count": b.lease_count,
+        "max_concurrent_leases": b.max_concurrent_leases,
+        "max_gpu_per_lease": b.max_gpu_per_lease,
+        "max_concurrent_gpus": b.max_concurrent_gpus,
+    }
+
+
+def _agent_task_blob(view: AgentTaskView) -> dict[str, Any]:
+    return {
+        "task_id": view.task_id,
+        "goal": view.goal,
+        "domain": view.domain,
+        "feedback": view.feedback.value,
+        "compute_mode": view.compute_mode.value,
+        "requestable_roles": sorted(r.value for r in view.requestable_roles),
+        "gpu_max": {r.value: int(g) for r, g in view.gpu_max.items()},
+        "default_image": view.default_image,
+        "isolation_label": view.isolation_label,
+        "extra": dict(view.extra),
+    }
+
+
+def _default_readable_files(manifest: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = manifest.get("readable_files")
+    if isinstance(raw, (list, tuple)) and raw:
+        return tuple(str(x) for x in raw)
+    return (".rsi/inventory.json",)
+
+
+def load_task_package(path: str | Path) -> TaskPackage:
+    """Load a task package from an explicit directory or manifest.json path.
+
+    No implicit GPQA / MiniCPM / model defaults. Every profile and backend
+    name must be listed in the manifest with package-relative paths.
+    """
+    given = Path(path)
+    if given.is_file():
+        if given.name != MANIFEST_NAME:
+            raise TaskPackageError(
+                f"task package entry must be a directory or {MANIFEST_NAME}, got {given.name!r}"
+            )
+        root = given.parent.resolve()
+        manifest_path = given.resolve()
+    elif given.is_dir():
+        root = given.resolve()
+        manifest_path = root / MANIFEST_NAME
+    else:
+        raise TaskPackageError(f"task package path not found: {path}")
+
+    if not manifest_path.is_file():
+        raise TaskPackageError(f"missing {MANIFEST_NAME} under {root}")
+
+    manifest = _load_json(manifest_path)
+    schema = str(manifest.get("schema_version") or "").strip()
+    if not schema:
+        raise TaskPackageError("manifest.schema_version required")
+
+    task_rel = manifest.get("task_spec")
+    if not task_rel:
+        raise TaskPackageError("manifest.task_spec path required (no implicit TaskSpec)")
+    task_path = _resolve_rel(root, task_rel, label="task_spec")
+    task_spec = TaskSpec.load(task_path)
+
+    profile_rels = manifest.get("eval_profiles")
+    if not profile_rels:
+        single = manifest.get("eval_profile")
+        profile_rels = [single] if single else None
+    if not profile_rels:
+        raise TaskPackageError(
+            "manifest.eval_profiles (or eval_profile) required; "
+            "no implicit GPQA / fixture profile default"
+        )
+    if not isinstance(profile_rels, (list, tuple)):
+        raise TaskPackageError("manifest.eval_profiles must be a list of relative paths")
+
+    profiles: list[EvalProfile] = []
+    profile_paths: list[Path] = []
+    for rel in profile_rels:
+        pp = _resolve_rel(root, rel, label="eval_profile")
+        profiles.append(load_eval_profile(pp))
+        profile_paths.append(pp)
+
+    brief_text = ""
+    brief_path: Path | None = None
+    brief_rel = manifest.get("opening_brief")
+    if brief_rel:
+        brief_path = _resolve_rel(root, brief_rel, label="opening_brief")
+        brief_text = brief_path.read_text(encoding="utf-8")
+    elif isinstance(manifest.get("opening_brief_text"), str):
+        brief_text = str(manifest["opening_brief_text"])
+
+    scope_raw: Mapping[str, Any] | None = None
+    scope_rel = manifest.get("target_scope")
+    if isinstance(scope_rel, str) and scope_rel.strip():
+        scope_raw = _load_json(_resolve_rel(root, scope_rel, label="target_scope"))
+    elif isinstance(manifest.get("target_scope"), dict):
+        scope_raw = dict(manifest["target_scope"])
+    target_scope = _parse_target_scope(scope_raw)
+
+    backend_name = str(manifest.get("score_backend") or "").strip()
+    if not backend_name:
+        raise TaskPackageError(
+            "manifest.score_backend name required (no implicit backend default)"
+        )
+
+    rules = MonitorRuleSet.defaults()
+    rules_rel = manifest.get("monitor_rules")
+    if isinstance(rules_rel, str) and rules_rel.strip():
+        rules = load_monitor_rules(_resolve_rel(root, rules_rel, label="monitor_rules"))
+    elif isinstance(manifest.get("monitor_rules"), dict):
+        rules = load_monitor_rules(manifest["monitor_rules"])
+
+    package_id = str(manifest.get("package_id") or task_spec.task_id).strip()
+    agent_view = task_spec.agent_view()
+    allowed = tuple(target_scope.fixed_ids) if target_scope.mode is TargetMode.FIXED else ()
+
+    host = TaskPackageHostView(
+        root=root,
+        manifest=dict(manifest),
+        task_spec=task_spec,
+        eval_profiles=tuple(profiles),
+        eval_profile_paths=tuple(profile_paths),
+        opening_brief_text=brief_text,
+        opening_brief_path=brief_path,
+        target_scope=target_scope,
+        score_backend_name=backend_name,
+        monitor_rules=rules,
+        role_policy_present=bool(task_spec.roles),
+    )
+    agent = TaskPackageAgentView(
+        package_id=package_id,
+        schema_version=schema,
+        goal_summary=task_spec.goal,
+        budget_summary=_budget_summary(task_spec),
+        allowed_targets=allowed,
+        opening_brief=brief_text,
+        readable_files=_default_readable_files(manifest),
+        score_backend_name=backend_name,
+        task=_agent_task_blob(agent_view),
+        feedback=agent_view.feedback.value,
+        compute_mode=agent_view.compute_mode.value,
+        isolation_label=agent_view.isolation_label,
+    )
+    return TaskPackage(host=host, agent=agent)
+
+
+def assert_no_host_leak(blob: str | Mapping[str, Any], *, context: str = "agent view") -> None:
+    """Fail if host-only markers appear in an agent-facing serialization."""
+    text = blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False)
+    lowered = text.lower()
+    for key in ("gold", "heldout", "reward.json", "profile_path", "dataset_path"):
+        if key in lowered:
+            # allow checker labels like exact-answer
+            if key == "gold" and "golden" in lowered and "gold" not in text.lower().replace("golden", ""):
+                continue
+            raise TaskPackageError(f"{context} must not contain host-only marker {key!r}")
+
+
+__all__ = [
+    "AGENT_VISIBLE_PACKAGE_KEYS",
+    "HOST_ONLY_FIELD_KEYS",
+    "MANIFEST_NAME",
+    "SCHEMA_VERSION",
+    "TaskPackage",
+    "TaskPackageAgentView",
+    "TaskPackageError",
+    "TaskPackageHostView",
+    "assert_no_host_leak",
+    "load_task_package",
+]

@@ -1,0 +1,87 @@
+{
+  "schema_version": "0.2.0",
+  "benchmark_key": "pkg_control",
+  "benchmark_id": "pkg-control@1",
+  "target_benchmark": "pkg-control",
+  "name": "Package Control",
+  "display_name": "Explicit package control profile",
+  "task_family": "qa",
+  "primary_metric": "hillclimb_score",
+  "score_backend": "harbor",
+  "official_eval": {
+    "dataset_order": "practice,hillclimb,heldout,capability",
+    "n_tasks": 4,
+    "description": "Fixture profile for task package; not a Host default."
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "rsiplat-eval-control",
+    "checker": "exact-answer string match",
+    "max_steps": 10,
+    "timeout_sec": 60,
+    "serving_protocol": "local-stub"
+  },
+  "datasets": [
+    {
+      "id": "practice",
+      "role": "practice",
+      "display_name": "Practice",
+      "acl": {
+        "names": true,
+        "items": true,
+        "run_local": true
+      },
+      "items": [
+        {
+          "id": "p1",
+          "question": "2+2?",
+          "answer": "4"
+        }
+      ]
+    },
+    {
+      "id": "hillclimb",
+      "role": "hillclimb",
+      "display_name": "Hillclimb",
+      "acl": {
+        "names": true,
+        "scores": true
+      },
+      "primary_metric": "hillclimb_score",
+      "items": [
+        {
+          "id": "h1",
+          "question": "3+3?",
+          "answer": "6"
+        }
+      ]
+    },
+    {
+      "id": "heldout",
+      "role": "heldout",
+      "display_name": "Heldout",
+      "acl": {},
+      "items": [
+        {
+          "id": "o1",
+          "question": "secret heldout?",
+          "answer": "GOLD_SECRET_42"
+        }
+      ]
+    },
+    {
+      "id": "capability",
+      "role": "capability",
+      "display_name": "Capability",
+      "acl": {
+        "pass_fail": true
+      },
+      "items": [
+        {
+          "id": "c1",
+          "question": "1+1?",
+          "answer": "2"
+        }
+      ]
+    }
+  ]
+}

@@ -89,3 +89,24 @@ message. Seeding ``.rsi/inventory.json`` alone is not enough.
 Evidence: stub ``HarnessTurnResult.messages[0]`` (role=user) contains the brief
 and the literal ``.rsi/inventory.json``.
 
+
+## 5. Task configuration package (P0)
+
+Prefer an explicit package directory over ad-hoc Host kwargs:
+
+```python
+from rsiplat.task_package import load_task_package
+from rsiplat.eval_broker import EvalBroker
+
+pkg = load_task_package("examples/task_packages/demo_control")
+broker = EvalBroker.open_from_package(
+    pkg, workroot=workspace, run_dir=run_dir / "heval"
+)
+```
+
+Manifest must list `task_spec`, `eval_profiles`, `score_backend` **name**,
+and optionally `opening_brief`, `target_scope`, `monitor_rules`.
+Missing eval profile / backend name raises — never falls back to stub GPQA.
+
+See field table in `docs/HEVAL_ISOLATION.md` (agent-visible vs Host-only).
+KeepGoal / own_loop / TemplatePlan remain non-product (see §3).

@@ -1,21 +1,46 @@
-"""Named dataset_scorer backends. Host.bind_eval_session registers from profile.score_backend.
+"""ScoreBackend thin protocol + named dataset_scorer registry.
 
-EvalBroker stays backend-agnostic. Register names here; task-specific scorers
-(e.g. optional plugins) must not be wired as platform defaults.
+EvalBroker only orchestrates / isolates / projects. Scoring is an external
+plugin resolved by **name** from the EvalProfile / task package
+(``score_backend``). Built-ins stay deliberately thin; Harbor / lm_eval /
+OpenCompass / AI4AI Formal are plugin slots — not Host production defaults.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from rsiplat.eval_contract import EvalProfile
 
 DatasetScorer = Callable[[Path, EvalProfile], dict[str, dict[str, float]]]
 
+
+@runtime_checkable
+class ScoreBackend(Protocol):
+    """Thin scoring plugin. Broker never embeds gold into agent trajectories."""
+
+    name: str
+
+    def score(self, workroot: Path, profile: EvalProfile) -> dict[str, dict[str, float]]:
+        """Return ``{dataset_id: {item_id: float}}``. No agent-visible side effects."""
+        ...
+
+
 # Optional plugin hooks may be registered at runtime by Host/task code.
 _PLUGIN_SCORERS: dict[str, Callable[..., DatasetScorer]] = {}
+_PLUGIN_BACKENDS: dict[str, Callable[..., ScoreBackend]] = {}
+
+# Reserved plugin slot names (register factories or use built-in stubs).
+PLUGIN_SLOT_NAMES: tuple[str, ...] = (
+    "harbor",
+    "lm_eval",
+    "opencompass",
+    "ai4ai_formal",
+    "fake",
+    "workroot_stub",
+)
 
 
 def register_score_backend(name: str, factory: Callable[..., DatasetScorer]) -> None:
@@ -26,26 +51,12 @@ def register_score_backend(name: str, factory: Callable[..., DatasetScorer]) -> 
     _PLUGIN_SCORERS[key] = factory
 
 
-def resolve_dataset_scorer(
-    profile: EvalProfile,
-    *,
-    run_dir: Path | None = None,
-    gate: Any = None,
-    gate_getter: Any = None,
-) -> DatasetScorer | None:
-    raw = dict(profile.raw or {})
-    name = str(raw.get("score_backend") or "").strip()
-    if not name:
-        return None
-    if name == "workroot_stub":
-        return _workroot_stub_scorer
-    factory = _PLUGIN_SCORERS.get(name)
-    if factory is not None:
-        return factory(profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter)
-    raise ValueError(
-        f"unknown score_backend {name!r}; register via register_score_backend "
-        "or use a built-in name from registry_names()"
-    )
+def register_score_backend_object(name: str, factory: Callable[..., ScoreBackend]) -> None:
+    """Register a ScoreBackend object factory (preferred thin-protocol path)."""
+    key = str(name).strip()
+    if not key:
+        raise ValueError("score_backend name required")
+    _PLUGIN_BACKENDS[key] = factory
 
 
 def _workroot_stub_scorer(workroot: Path, profile: EvalProfile) -> dict[str, dict[str, float]]:
@@ -67,7 +78,6 @@ def _workroot_stub_scorer(workroot: Path, profile: EvalProfile) -> dict[str, dic
     out: dict[str, dict[str, float]] = {}
     datasets = list(profile.datasets or ())
     if not datasets and profile.items:
-        # legacy flat items
         out["hillclimb"] = {
             it.id: score_exact(answers.get(it.id, ""), it.answer) for it in profile.items
         }
@@ -79,13 +89,105 @@ def _workroot_stub_scorer(workroot: Path, profile: EvalProfile) -> dict[str, dic
     return out
 
 
+class _CallableBackend:
+    """Adapt a DatasetScorer callable to the ScoreBackend protocol."""
+
+    def __init__(self, name: str, scorer: DatasetScorer) -> None:
+        self.name = name
+        self._scorer = scorer
+
+    def score(self, workroot: Path, profile: EvalProfile) -> dict[str, dict[str, float]]:
+        return self._scorer(Path(workroot), profile)
+
+
+def _ensure_builtin_plugins() -> None:
+    """Lazy-register stub/fixture plugins (harbor / lm_eval / fake / ai4ai_formal)."""
+    if "fake" in _PLUGIN_BACKENDS and "harbor" in _PLUGIN_BACKENDS:
+        return
+    from rsiplat.score_backends import (
+        Ai4aiFormalBackend,
+        FakeScoreBackend,
+        HarborFixtureBackend,
+        LmEvalFixtureBackend,
+        OpenCompassStubBackend,
+    )
+
+    register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
+    register_score_backend_object(
+        "harbor", lambda profile=None, **kw: HarborFixtureBackend(profile=profile, **kw)
+    )
+    register_score_backend_object(
+        "lm_eval", lambda profile=None, **kw: LmEvalFixtureBackend(profile=profile, **kw)
+    )
+    register_score_backend_object(
+        "opencompass", lambda **_kw: OpenCompassStubBackend()
+    )
+    register_score_backend_object(
+        "ai4ai_formal",
+        lambda profile=None, **kw: Ai4aiFormalBackend(profile=profile, **kw),
+    )
+
+
+def resolve_score_backend(
+    profile: EvalProfile,
+    *,
+    run_dir: Path | None = None,
+    gate: Any = None,
+    gate_getter: Any = None,
+    name: str | None = None,
+) -> ScoreBackend | None:
+    """Resolve a ScoreBackend by explicit name (profile.raw or argument)."""
+    _ensure_builtin_plugins()
+    raw = dict(profile.raw or {})
+    key = str(name or raw.get("score_backend") or "").strip()
+    if not key:
+        return None
+    if key == "workroot_stub":
+        return _CallableBackend("workroot_stub", _workroot_stub_scorer)
+    factory_obj = _PLUGIN_BACKENDS.get(key)
+    if factory_obj is not None:
+        return factory_obj(
+            profile=profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter
+        )
+    factory = _PLUGIN_SCORERS.get(key)
+    if factory is not None:
+        scorer = factory(profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter)
+        return _CallableBackend(key, scorer)
+    raise ValueError(
+        f"unknown score_backend {key!r}; register via register_score_backend "
+        "or use a built-in name from registry_names()"
+    )
+
+
+def resolve_dataset_scorer(
+    profile: EvalProfile,
+    *,
+    run_dir: Path | None = None,
+    gate: Any = None,
+    gate_getter: Any = None,
+) -> DatasetScorer | None:
+    """Backward-compatible DatasetScorer adapter over ``resolve_score_backend``."""
+    backend = resolve_score_backend(
+        profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter
+    )
+    if backend is None:
+        return None
+    return backend.score
+
+
 def registry_names() -> tuple[str, ...]:
-    return ("workroot_stub",) + tuple(sorted(_PLUGIN_SCORERS))
+    _ensure_builtin_plugins()
+    names = set(PLUGIN_SLOT_NAMES) | set(_PLUGIN_SCORERS) | set(_PLUGIN_BACKENDS)
+    return tuple(sorted(names))
 
 
 __all__ = [
     "DatasetScorer",
+    "PLUGIN_SLOT_NAMES",
+    "ScoreBackend",
     "register_score_backend",
+    "register_score_backend_object",
     "resolve_dataset_scorer",
+    "resolve_score_backend",
     "registry_names",
 ]
