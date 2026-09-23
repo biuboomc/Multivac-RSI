@@ -179,3 +179,18 @@ def test_host_only_field_table_documented():
     # sanity: table constants exist for docs / audits
     assert "gold" in HOST_ONLY_FIELD_KEYS
     assert "roles" in HOST_ONLY_FIELD_KEYS
+
+
+def test_opening_brief_with_gold_or_heldout_rejected(tmp_path: Path):
+    """Author putting gold/heldout into opening_brief must fail at load."""
+    import shutil
+
+    dest = tmp_path / "pkg"
+    shutil.copytree(FIXTURE, dest)
+    brief = dest / "opening_brief.md"
+    brief.write_text(
+        brief.read_text(encoding="utf-8") + "\nDo not open gold or heldout splits.\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(TaskPackageError, match="opening_brief|host-only|gold|heldout"):
+        load_task_package(dest)
