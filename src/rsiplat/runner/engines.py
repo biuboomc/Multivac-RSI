@@ -396,12 +396,15 @@ class CodexHarness(CliHarnessGlue):
         # sandbox_workspace_write.network_access=true (seccomp otherwise EPERM).
         # Prefer that over danger-full-access. RSI_CODEX_SANDBOX overrides mode.
         sandbox = (os.environ.get("RSI_CODEX_SANDBOX") or "workspace-write").strip() or "workspace-write"
-        argv = [
-            binary, "-a", "never", "exec",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--sandbox", sandbox,
-        ]
+        resume_mode = os.environ.get("RSI_CODEX_RESUME") == "1"
+        turn_i = int(getattr(self, "_codex_turn_count", 0) or 0)
+        if resume_mode and turn_i > 0:
+            argv = [binary, "-a", "never", "exec", "resume", "--last"]
+        else:
+            argv = [binary, "-a", "never", "exec"]
+            if not resume_mode:
+                argv.append("--ephemeral")
+            argv.extend(["--skip-git-repo-check", "--sandbox", sandbox])
         if base_url:
             # Custom provider config must be loaded — never --ignore-user-config.
             self._write_codex_provider_config(base_url=base_url)
@@ -430,6 +433,7 @@ class CodexHarness(CliHarnessGlue):
         argv.append(self._augment_prompt(prompt))
         try:
             proc = self.invoke(argv)
+            self._codex_turn_count = int(getattr(self, "_codex_turn_count", 0) or 0) + 1
             reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
             return self._codex_result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files, reply=reply or None,
