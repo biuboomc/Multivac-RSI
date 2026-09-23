@@ -204,3 +204,10 @@ no real rjob, sandboxctl, or PJLab keys.
 
 See also `docs/RSI_CORE.md` (pointer) and `docs/MOCK_PJLAB.md` (mock backends
 behind the same CLI).
+
+## Agent-owned loop (product default)
+
+Prefer `python -m rsiplat.runner.main --own-loop` so the container decides
+turns. Host `InnerLoop` + `KeepGoalImprover` is transitional compatibility;
+`TemplatePlanImprover` / `agent_owned=False` is Host-operated, not the
+product default. See `docs/RSI_CORE.md` and `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.

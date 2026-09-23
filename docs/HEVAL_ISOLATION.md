@@ -73,7 +73,7 @@ Or `host.heval()` on a live `Host`. Passing `Requester.AGENT` raises
 ## Local stub only
 
 No Tinker / E2B / Harbor / paid keys / new GPU jobs. Profile:
-`src/rsiplat/eval_profiles/stub_gpqa_mini.json`.
+`src/rsiplat/eval_profiles/stub_gpqa_mini.json` (test/fixture only — **not** a `Host.bind_eval_session` / `Host.heval` default; pass an explicit profile).
 
 ## Tests / smoke
 

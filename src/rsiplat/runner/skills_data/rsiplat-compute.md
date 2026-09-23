@@ -1,8 +1,9 @@
 # Skill: rsiplat compute (optional)
 
 Use this skill when you need a machine from inside the harness session.
-You are the main agent (model + harness). Request compute yourself via the
-unified platform CLI; do **not** expect Host `ConnectCliExecutor` to do it.
+You are the main agent (model + harness; product default KeepGoal /
+`--own-loop`). Request compute yourself via the unified platform CLI; do
+**not** expect Host `ConnectCliExecutor` to do it.
 This flow is **optional** — skip it until you actually need a GPU/CPU unit.
 
 ## Prerequisites

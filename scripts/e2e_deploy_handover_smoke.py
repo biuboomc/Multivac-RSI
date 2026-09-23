@@ -3,7 +3,7 @@
 
 Assumes gen1 deploy is already RUNNING (init keep=True). This script:
   1) request_deploy(gen2, gpu=1) remounting SAME platform RSI dir
-  2) copy MiniCPM into self/gen2 (or reuse if present)
+  2) copy base weights into self/gen2 (or reuse if present)
   3) launch_vllm_serve + health via worker_python (python3+urllib)
   4) mark_generation_served(gen2)
   5) attach_harness(gen2) with on-disk .rsi evidence (NOT URL-only)
@@ -34,10 +34,14 @@ import traceback
 from pathlib import Path
 
 
-DEFAULT_DEPLOY_IMAGE = (
+# Script EXAMPLE only — not a rsiplat Host/platform default.
+# Prefer --image / RSI_DEPLOY_IMAGE in real runs.
+EXAMPLE_DEPLOY_IMAGE = (
     "registry.example/project-gpu/account_image:ROLL_0722"
 )
-MODEL_SOURCE = Path(
+# Script EXAMPLE MiniCPM path — not a platform default.
+# Prefer --model-source / RSI_BASE_MODEL_SOURCE.
+EXAMPLE_MODEL_SOURCE = Path(
     "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B"
 )
 PROTECTED = (
@@ -125,8 +129,19 @@ def main() -> int:
     ap.add_argument("--health-interval", type=float, default=10.0)
     ap.add_argument("--generation", default=GEN_NEXT)
     ap.add_argument("--prev-generation", default=GEN_PREV)
-    ap.add_argument("--image", default=DEFAULT_DEPLOY_IMAGE)
-    ap.add_argument("--model-source", type=Path, default=MODEL_SOURCE)
+    ap.add_argument(
+        "--image",
+        default=None,
+        help="DEPLOY image (default: $RSI_DEPLOY_IMAGE or script EXAMPLE_DEPLOY_IMAGE; "
+             "not a rsiplat platform default)",
+    )
+    ap.add_argument(
+        "--model-source",
+        type=Path,
+        default=None,
+        help="base weights (default: $RSI_BASE_MODEL_SOURCE or script EXAMPLE_MODEL_SOURCE; "
+             "not a rsiplat platform default)",
+    )
     ap.add_argument(
         "--skip-copy",
         action="store_true",
@@ -144,6 +159,14 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    # Resolve smoke defaults: CLI > env > script EXAMPLE (documented, not platform).
+    import os as _os
+    if not args.image:
+        args.image = (_os.environ.get("RSI_DEPLOY_IMAGE") or "").strip() or EXAMPLE_DEPLOY_IMAGE
+    if args.model_source is None:
+        _env_src = (_os.environ.get("RSI_BASE_MODEL_SOURCE") or "").strip()
+        args.model_source = Path(_env_src) if _env_src else EXAMPLE_MODEL_SOURCE
+
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "src"))
 
@@ -155,7 +178,6 @@ def main() -> int:
     )
     from rsiplat.compute.lease import LeaseState
     from rsiplat.host import Host
-    from rsiplat.serve import DEFAULT_DEPLOY_IMAGE as SERVE_IMG
     from rsiplat.serve import harness_serve_config, worker_local_health_argv
     from rsiplat.spec import (
         BudgetSpec,
@@ -178,7 +200,7 @@ def main() -> int:
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "phase": "deploy_handover_gen2",
         "charged_group": DEFAULT_CHARGED_GROUP,
-        "image": args.image or SERVE_IMG,
+        "image": args.image,
         "gpu": 1,
         "generation_id": args.generation,
         "prev_generation": args.prev_generation,

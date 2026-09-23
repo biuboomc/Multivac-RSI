@@ -8,6 +8,7 @@ RecursiveSubject.
 
 from __future__ import annotations
 
+import os
 import shutil
 import time
 from pathlib import Path
@@ -15,15 +16,51 @@ from typing import Callable, Mapping, Sequence
 from urllib.error import URLError
 from urllib.request import urlopen as _stdlib_urlopen
 
-# Production MiniCPM weights (Host copies FROM here INTO allocate_weight_dir).
-DEFAULT_BASE_MODEL_SOURCE = Path(
+# Example MiniCPM path for smokes/docs only — NOT a Host / platform default.
+# Host.copy_base_model_into requires ``source=`` or env ``RSI_BASE_MODEL_SOURCE``.
+EXAMPLE_BASE_MODEL_SOURCE = Path(
     "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B"
 )
 
-# Prefer this image for Role.DEPLOY / serve (distinct from general rjob default).
-DEFAULT_DEPLOY_IMAGE = (
+# Example DEPLOY image for smokes/docs only — NOT welded as a platform default.
+# Host.request_deploy requires ``image=`` or env ``RSI_DEPLOY_IMAGE``.
+EXAMPLE_DEPLOY_IMAGE = (
     "registry.example/project-gpu/account_image:ROLL_0722"
 )
+
+# Legacy names: no longer hold production paths. Prefer resolve_* helpers.
+DEFAULT_BASE_MODEL_SOURCE = None
+DEFAULT_DEPLOY_IMAGE = None
+
+
+def resolve_base_model_source(source: str | Path | None = None) -> Path:
+    """Resolve base weights path: explicit ``source`` or ``RSI_BASE_MODEL_SOURCE``.
+
+    Raises ``ValueError`` when neither is set. MiniCPM EXAMPLE path is not used.
+    """
+    if source is not None:
+        return Path(source)
+    env = (os.environ.get("RSI_BASE_MODEL_SOURCE") or "").strip()
+    if env:
+        return Path(env)
+    raise ValueError(
+        "base model source required: pass source= to copy_base_model_into "
+        "or set RSI_BASE_MODEL_SOURCE; there is no platform MiniCPM default"
+    )
+
+
+def resolve_deploy_image(image: str | None = None) -> str:
+    """Resolve DEPLOY image: explicit ``image`` or ``RSI_DEPLOY_IMAGE``.
+
+    Raises ``ValueError`` when neither is set. EXAMPLE_DEPLOY_IMAGE is not used.
+    """
+    resolved = (image or os.environ.get("RSI_DEPLOY_IMAGE") or "").strip()
+    if not resolved:
+        raise ValueError(
+            "deploy image required: pass image= to request_deploy "
+            "or set RSI_DEPLOY_IMAGE; there is no welded production image default"
+        )
+    return resolved
 
 DEFAULT_VLLM_PORT = 8000
 DEFAULT_VLLM_BIND_HOST = "0.0.0.0"
@@ -195,6 +232,10 @@ def harness_serve_config(
 __all__ = [
     "DEFAULT_BASE_MODEL_SOURCE",
     "DEFAULT_DEPLOY_IMAGE",
+    "EXAMPLE_BASE_MODEL_SOURCE",
+    "EXAMPLE_DEPLOY_IMAGE",
+    "resolve_base_model_source",
+    "resolve_deploy_image",
     "DEFAULT_VLLM_BIND_HOST",
     "DEFAULT_VLLM_MODULE",
     "DEFAULT_VLLM_PORT",

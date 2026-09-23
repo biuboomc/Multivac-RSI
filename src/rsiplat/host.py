@@ -28,8 +28,6 @@ from rsiplat.feedback import FeedbackChannel
 from rsiplat.generation import GenerationRegistry, PLATFORM_MOUNT_ROOT
 from rsiplat.image import DockerRuntime
 from rsiplat.serve import (
-    DEFAULT_BASE_MODEL_SOURCE,
-    DEFAULT_DEPLOY_IMAGE,
     DEFAULT_VLLM_BIND_HOST,
     DEFAULT_VLLM_PORT,
     UrlOpener,
@@ -37,6 +35,8 @@ from rsiplat.serve import (
     copy_model_tree,
     harness_serve_config,
     health_check_serve,
+    resolve_base_model_source,
+    resolve_deploy_image,
     worker_local_health_argv,
     serve_url_for,
     wait_serve_healthy,
@@ -317,20 +317,27 @@ class Host:
     ):
         """Bind a Host-only EvalBroker to this run and to a running gate.
 
-        ``profile`` defaults to the vendored stub GPQA mini profile.
-        ``workroot`` defaults to ``self.workspace``. Agent-supplied profile
-        paths are ignored here — only Host binds the session.
+        Requires an explicit ``profile`` (EvalProfile or path) **or** a
+        pre-built ``broker``. There is no Host default eval profile
+        (``stub_gpqa_mini`` is a test fixture only). ``workroot`` defaults to
+        ``self.workspace``. Agent-supplied profile paths are ignored here —
+        only Host binds the session.
         """
         from rsiplat.eval_broker import EvalBroker
-        from rsiplat.eval_contract import default_profile_path, load_eval_profile
+        from rsiplat.eval_contract import load_eval_profile
 
         if broker is None:
             from rsiplat.eval_contract import EvalProfile
 
+            if profile is None:
+                raise ValueError(
+                    "bind_eval_session requires an explicit profile= "
+                    "(EvalProfile or path) or an already-constructed broker=; "
+                    "there is no Host default eval profile "
+                    "(stub GPQA mini is a test/fixture only)"
+                )
             prof = profile
-            if prof is None:
-                prof = load_eval_profile(default_profile_path())
-            elif not isinstance(prof, EvalProfile):
+            if not isinstance(prof, EvalProfile):
                 prof = load_eval_profile(prof)  # type: ignore[arg-type]
             heval_dir = Path(run_dir) if run_dir is not None else (self.run_dir / "heval")
             from rsiplat.eval_backends import resolve_dataset_scorer
@@ -386,14 +393,15 @@ class Host:
     ) -> Path:
         """Host-side copy of base weights INTO an allocated ``self/<gen>/`` dir.
 
-        Production default source is MiniCPM under ``rsi/models/…``. Tests inject
-        a tmp ``source``. Never mounts the parent ``rsi/models`` tree for the agent.
+        ``source`` must be passed explicitly or via env ``RSI_BASE_MODEL_SOURCE``.
+        There is no platform MiniCPM default. Never mounts the parent
+        ``rsi/models`` tree for the agent.
         """
         self.generations.register(generation_id)
         dest = Path(weight_dir) if weight_dir is not None else self.allocate_weight_dir(
             generation_id, mount_root=mount_root
         )
-        src = Path(source) if source is not None else DEFAULT_BASE_MODEL_SOURCE
+        src = resolve_base_model_source(source)
         copy_model_tree(src, dest)
         self.generations.set_weight_dir(generation_id, dest)
         return dest
@@ -409,13 +417,15 @@ class Host:
         wait_timeout_s: float = 3600,
         bind: bool = True,
     ) -> LeaseId:
-        """HOST-only ``Role.DEPLOY`` request; prefer ROLL_0722 deploy image; bind lease.
+        """HOST-only ``Role.DEPLOY`` request; bind lease.
 
-        Agent cannot call this path (uses ``host_compute``). ``bind=True`` records
+        ``image`` must be passed explicitly or via env ``RSI_DEPLOY_IMAGE``.
+        There is no welded production deploy-image default. Agent cannot call
+        this path (uses ``host_compute``). ``bind=True`` records
         ``deploy_lease_id`` on the generation via ``bind_deploy_lease``.
         """
         self.generations.register(generation_id)
-        img = (image or DEFAULT_DEPLOY_IMAGE).strip() or DEFAULT_DEPLOY_IMAGE
+        img = resolve_deploy_image(image)
         host_c = self.host_compute()
         rid = self.rsi_id
         lid = host_c.request(
@@ -634,7 +644,7 @@ class Host:
         """Self-referential init main path (platform Host API).
 
         Sequence: ensure mount_space + copy weights into ``self/<gen>`` →
-        ``request_deploy`` (ROLL image, gpu=1) → ``launch_vllm_serve`` →
+        ``request_deploy`` (explicit image / RSI_DEPLOY_IMAGE, gpu=1) → ``launch_vllm_serve`` →
         health (control-plane urllib and/or worker python+urllib) →
         ``mark_generation_served`` → ``attach_harness`` (on-disk ``.rsi/``).
         """
@@ -829,15 +839,23 @@ class Host:
     ):
         """Open a Host-only ``HevalService`` (agent / AgentGate cannot).
 
-        Defaults to the vendored stub GPQA mini profile under
-        ``<run_dir>/heval/``. Local stub only — no Tinker/E2B/GPU.
+        Requires an explicit ``profile`` (EvalProfile or path). There is no
+        Host default (``stub_gpqa_mini`` is a test fixture only). Local stub
+        only — no Tinker/E2B/GPU.
         """
         from rsiplat.compute.lease import Requester
-        from rsiplat.heval import HevalService, default_profile_path, load_eval_profile
+        from rsiplat.heval import HevalService, load_eval_profile
+        from rsiplat.eval_contract import EvalProfile
 
+        if profile is None:
+            raise ValueError(
+                "heval requires an explicit profile= (EvalProfile or path); "
+                "there is no Host default eval profile "
+                "(stub GPQA mini is a test/fixture only)"
+            )
         prof = profile
-        if prof is None:
-            prof = load_eval_profile(default_profile_path())
+        if not isinstance(prof, EvalProfile):
+            prof = load_eval_profile(prof)  # type: ignore[arg-type]
         out = Path(run_dir) if run_dir is not None else (self.run_dir / "heval")
         return HevalService.open(prof, out, requester=Requester.HOST)
 

@@ -8,7 +8,7 @@ Call chain (Review evidence)
   → ``Host.create``
   → ``Host.run_self_referential_boot``
       → mount_space / ``copy_base_model_into`` (``self/<gen>``)
-      → ``request_deploy`` (ROLL image, gpu=1)
+      → ``request_deploy`` (explicit image / RSI_DEPLOY_IMAGE, gpu=1)
       → ``launch_vllm_serve``
       → health (``health_check_serve`` and/or worker ``python+urllib``)
       → ``mark_generation_served``
@@ -26,9 +26,10 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
+    import os
+
     from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
-    from rsiplat.serve import DEFAULT_DEPLOY_IMAGE
     from rsiplat.spec import (
         BudgetSpec,
         ComputeMode,
@@ -42,15 +43,37 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--generation", default="gen1")
     p.add_argument("--rsi-id", default=None)
     p.add_argument("--mount-root", type=Path, default=None)
-    p.add_argument("--model-source", type=Path, default=None)
+    p.add_argument(
+        "--model-source",
+        type=Path,
+        default=None,
+        help="base weights path (or set RSI_BASE_MODEL_SOURCE); required unless --skip-copy",
+    )
     p.add_argument("--skip-copy", action="store_true")
     p.add_argument("--weight-dir", type=Path, default=None)
-    p.add_argument("--image", default=DEFAULT_DEPLOY_IMAGE)
+    p.add_argument(
+        "--image",
+        default=None,
+        help="DEPLOY image (or set RSI_DEPLOY_IMAGE); required — no platform default",
+    )
     p.add_argument("--health-attempts", type=int, default=60)
     p.add_argument("--health-interval", type=float, default=10.0)
     p.add_argument("--harness-workdir", type=Path, default=None)
     p.add_argument("--ready-timeout", type=float, default=3600)
     args = p.parse_args(argv)
+
+    image = (args.image or os.environ.get("RSI_DEPLOY_IMAGE") or "").strip() or None
+    if not image:
+        p.error("--image or RSI_DEPLOY_IMAGE is required (no platform deploy-image default)")
+    model_source = args.model_source
+    if model_source is None:
+        env_src = (os.environ.get("RSI_BASE_MODEL_SOURCE") or "").strip()
+        model_source = Path(env_src) if env_src else None
+    if not args.skip_copy and model_source is None:
+        p.error(
+            "--model-source or RSI_BASE_MODEL_SOURCE is required unless --skip-copy "
+            "(no platform MiniCPM default)"
+        )
 
     task = TaskSpec(
         task_id="self-referential-boot",
@@ -69,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             max_concurrent_gpus=4,
         ),
         roles=dev_open_role_table(train_gpu=1),
-        default_image=args.image,
+        default_image=image,
         isolation_label="self-referential-boot",
     )
     backend = RjobRlaunchBackend()
@@ -80,10 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         generation_id=args.generation,
         rsi_id=args.rsi_id,
         mount_root=args.mount_root,
-        model_source=args.model_source,
+        model_source=model_source,
         skip_copy=args.skip_copy,
         weight_dir=args.weight_dir,
-        image=args.image,
+        image=image,
         health_attempts=args.health_attempts,
         health_interval_s=args.health_interval,
         harness_workdir=args.harness_workdir,

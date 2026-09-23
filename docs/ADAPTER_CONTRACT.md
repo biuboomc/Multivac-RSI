@@ -106,12 +106,15 @@ model calling `lease.release` on the deploy lease.
 Host orchestration (`Host.copy_base_model_into`, `Host.request_deploy`,
 `Host.launch_vllm_serve`, `Host.mark_generation_served`):
 
-1. Copy base weights **from**
+1. Copy base weights **from an explicit source** (`source=` or env
+   `RSI_BASE_MODEL_SOURCE`) **into** `allocate_weight_dir` →
+   `/workspace/mount_space/self/<generation>/` (Host-side `shutil.copytree`
+   only). There is **no** platform MiniCPM default; smokes/docs may show
    `/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B`
-   **into** `allocate_weight_dir` → `/workspace/mount_space/self/<generation>/`
-   (Host-side `shutil.copytree` only; injectable source for tests). Do **not**
-   mount the parent `rsi/models` tree; the agent never sees the parent.
-2. Prefer deploy image
+   as an **example** only. Do **not** mount the parent `rsi/models` tree; the
+   agent never sees the parent.
+2. Deploy image must be passed explicitly (`image=` or env `RSI_DEPLOY_IMAGE`).
+   Example used in smokes (not a welded platform default):
    `registry.example/project-gpu/account_image:ROLL_0722`.
 3. Start vLLM on the deploy worker (`python -m vllm.entrypoints.openai.api_server`
    by default; argv injectable). Health-check `GET /v1/models` or `/health`
