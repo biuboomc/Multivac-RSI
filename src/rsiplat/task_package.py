@@ -338,6 +338,10 @@ def load_task_package(path: str | Path) -> TaskPackage:
         compute_mode=agent_view.compute_mode.value,
         isolation_label=agent_view.isolation_label,
     )
+    # Enforce agent/host split at load time (Review gate): reject packages that
+    # smuggle host-only markers into the agent-visible surface or opening brief.
+    assert_no_host_leak(agent.to_dict(), context="task package agent view")
+    assert_no_host_leak(agent.opening_brief, context="opening_brief")
     return TaskPackage(host=host, agent=agent)
 
 
