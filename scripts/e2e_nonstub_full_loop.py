@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""Non-stub HarnessExecutor × same-session ≥3 eval hillclimb loops.
+"""Non-stub HarnessExecutor x same-session >=3 eval hillclimb loops.
 
 Product path only:
-  HarnessExecutor(opencode|codex|…) + AgentGate + EvalBroker(demo_control / harbor fixture)
-  Same executor instance × STEPS run_turn; opening brief once; agent must
-  submit-attempt → read projected last_result → revise answers → resubmit.
+  HarnessExecutor(opencode|codex|...) + AgentGate + EvalBroker(demo_control / harbor fixture)
+  Same executor instance; opening brief once; agent must
+  submit-attempt -> read projected last_result -> revise answers -> resubmit.
+
+Compute backends (script flag; does not change product defaults):
+  --compute local  -> LocalProcessBackend (prior knife)
+  --compute rjob   -> RjobRlaunchBackend on control-host; same turn also proves
+                     model-initiated lease/wait/connect/release (stop != delete).
+                     Does NOT open a work-container rjob (host workspace in-process).
 
 Forbidden (do not import / use):
   InnerLoop, KeepGoalImprover, TemplatePlanImprover, KernelCycleImprover,
   ConnectCliExecutor, RSI_STUB_EVAL_SMOKE / StubHarness._smoke_eval_attempt.
 
-Not claimed here: true rjob lease × ≥3 eval (listed as separate boundary).
-
-    RSI_HARNESS=opencode STEPS=3 \\
-      python scripts/e2e_nonstub_full_loop.py --out artifacts/e2e-nonstub-full-loop-run
+    RSI_HARNESS=codex --steps 1 --multi-in-turn 3 --compute rjob --gpu 0 \\
+      python scripts/e2e_nonstub_full_loop.py --out /tmp/flnr
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import shutil
 import sys
 import uuid
@@ -93,6 +96,25 @@ After ≥{n} distinct submit-attempt cycles with ≥2 different answers.json sna
 Do NOT call lease. Host does not stage InnerLoop. Do not invent gold.
 """
 
+TURN_PROMPT_MULTI_RJOB = """\
+ONLY TASK: in THIS ONE harness turn, prove REAL rjob compute AND ≥{n} eval cycles (same session).
+PART A — real rjob (do this first, once):
+  1) rsiplat lease request --role worker --image {image} --gpu {gpu} --timeout 600
+  2) rsiplat lease wait <ID> --until READY --timeout 480
+  3) rsiplat connect <ID> --quiet-entry -- /bin/bash -lc 'hostname | sed "s/^/HOSTNAME=/"; if [ ! -e /gpfs ] && [ ! -e /mnt/shared-storage-user ] && [ ! -e /mnt/shared-storage-gpfs2 ]; then echo NO_GPFS=True; else echo NO_GPFS=False; fi; pwd | sed "s/^/PWD=/"'
+  4) rsiplat lease release <ID>
+PART B — eval hillclimb (≥{n} cycles; after release):
+  For each cycle k=1..{n}:
+    A) rsiplat eval task-view (once up front is enough)
+    B) Write answers.json (cycle1 may be wrong/partial)
+    C) rsiplat eval submit-attempt --kind answers --path answers.json --rationale "cycle-k" --changed-surface answers.json#k
+    D) rsiplat eval last-result
+    E) Based on projection (score 0.0 => that id is wrong), CHANGE answers.json before next submit
+    F) Append .rsi/agent_cycles.jsonl: {{"k":k,"answers":...,"aggregate":...,"attempt_id":...}}
+After PART A + ≥{n} distinct submit-attempt with ≥2 different answers snapshots, write
+.rsi/agent_decision.json (based_on_projection=true) and print DONE.
+Host does not stage InnerLoop. Do not invent gold. Do not call rjob delete.
+"""
 
 
 def _now() -> str:
@@ -113,7 +135,6 @@ def _answers_map(raw) -> dict:
         return {}
     if isinstance(raw.get("answers"), dict):
         return dict(raw["answers"])
-    # flat id→answer
     return {k: v for k, v in raw.items() if isinstance(v, (str, int, float, bool))}
 
 
@@ -136,9 +157,136 @@ def _gate_ops(path: Path) -> list[dict]:
                 "op": op,
                 "ok": row.get("ok", row.get("success")),
                 "error_type": row.get("error_type") or row.get("error"),
+                "id": row.get("id") or row.get("lease_id"),
             }
         )
     return out
+
+
+def _seed_rjob_workplace(host: Host, root: Path, targets, features) -> Path:
+    """Seed Host workspace without opening a work-container rjob."""
+    from rsiplat.initialization import WorkplaceInitializer
+    from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
+
+    adapter = host.compatibility_layer(targets=targets, features=features)
+    host._compatibility = adapter.describe()
+    host._ctx = None
+    ws = host.workspace.resolve()
+    os.environ["RSI_WORKDIR"] = str(ws)
+    (ws / ".rsi").mkdir(parents=True, exist_ok=True)
+    _seed_work = WorkContainer(host.agent_context().compute, WorkContainerSpec())
+    WorkplaceInitializer().initialize(host.agent_context(), _seed_work)
+
+    # Sandbox-visible rsiplat CLI (Codex workspace-write often cannot see /tmp venv).
+    src_pkg = root / "src" / "rsiplat"
+    ws_pkg_root = ws / "_rsiplat_src"
+    if ws_pkg_root.exists():
+        shutil.rmtree(ws_pkg_root)
+    ws_pkg_root.mkdir(parents=True)
+    shutil.copytree(src_pkg, ws_pkg_root / "rsiplat")
+    ws_bin = ws / ".rsi" / "bin"
+    ws_bin.mkdir(parents=True, exist_ok=True)
+    py_sys = "/usr/bin/python3"
+    for name in ("rsiplat", "rsiconnect"):
+        wrapper = ws_bin / name
+        if name == "rsiconnect":
+            body = (
+                "#!/bin/bash\n"
+                f"export PYTHONPATH={ws_pkg_root}:${{PYTHONPATH:-}}\n"
+                f"exec {py_sys} -c 'from rsiplat.agent_cli import rsiconnect_main; "
+                f"raise SystemExit(rsiconnect_main())' \"$@\"\n"
+            )
+        else:
+            body = (
+                "#!/bin/bash\n"
+                f"export PYTHONPATH={ws_pkg_root}:${{PYTHONPATH:-}}\n"
+                f"exec {py_sys} -m rsiplat \"$@\"\n"
+            )
+        wrapper.write_text(body, encoding="utf-8")
+        wrapper.chmod(0o755)
+    os.environ["PATH"] = f"{ws_bin}:{os.environ.get('PATH', '')}"
+    os.environ["PYTHONPATH"] = f"{ws_pkg_root}:{os.environ.get('PYTHONPATH', '')}"
+    return ws
+
+
+def _harvest_rjob_evidence(ws: Path, run_dir: Path, gate_ops: list[dict], backend) -> dict:
+    evidence: dict = {
+        "delete_job_on_destroy": bool(getattr(backend, "_delete_job_on_destroy", False)),
+        "keep_job_on_destroy": bool(getattr(backend, "_keep_job_on_destroy", False)),
+        "release_verb_expected": "stop",
+        "lease_request_ops": 0,
+        "lease_release_ops": 0,
+        "lease_connect_ops": 0,
+        "lease_ids": [],
+        "last_connect_present": False,
+        "last_connect_lease_id": None,
+        "last_connect_hostname": None,
+        "last_connect_no_gpfs": None,
+        "job_names_from_logs": [],
+        "stop_log_lines": [],
+    }
+    if evidence["delete_job_on_destroy"]:
+        evidence["release_verb_expected"] = "delete"
+    for g in gate_ops:
+        op = str(g.get("op") or "")
+        if op == "lease.request" and g.get("ok"):
+            evidence["lease_request_ops"] += 1
+            if g.get("id"):
+                evidence["lease_ids"].append(str(g["id"]))
+        if op == "lease.release" and g.get("ok"):
+            evidence["lease_release_ops"] += 1
+        if op in {"lease.connect", "connect"} and g.get("ok"):
+            evidence["lease_connect_ops"] += 1
+
+    lc_candidates = [
+        ws / ".rsi" / "last_connect.json",
+        run_dir / "workspace" / ".rsi" / "last_connect.json",
+    ]
+    for cand in lc_candidates:
+        if not cand.is_file():
+            continue
+        evidence["last_connect_present"] = True
+        obj = _load_json(cand)
+        if isinstance(obj, dict):
+            evidence["last_connect_lease_id"] = str(obj.get("lease_id") or "").strip() or None
+            evidence["last_connect_initiated_from"] = obj.get("initiated_from")
+            stdout = str(obj.get("stdout") or obj.get("connect_stdout") or "")
+            for line in stdout.splitlines():
+                if line.startswith("HOSTNAME="):
+                    evidence["last_connect_hostname"] = line.split("=", 1)[1].strip()
+                if line.strip() == "NO_GPFS=True":
+                    evidence["last_connect_no_gpfs"] = True
+                if line.strip() == "NO_GPFS=False":
+                    evidence["last_connect_no_gpfs"] = False
+            if obj.get("connect_probe_has_hostname") is True and not evidence["last_connect_hostname"]:
+                evidence["last_connect_hostname"] = obj.get("hostname") or "present"
+            if obj.get("connect_probe_no_gpfs") is True:
+                evidence["last_connect_no_gpfs"] = True
+            jn = obj.get("job_name") or obj.get("rjob_name")
+            if jn:
+                evidence["job_names_from_logs"].append(str(jn))
+        break
+
+    # Adapter unit logs: look for "[rjob stop]" / job names (never copy keys).
+    jobs = getattr(backend, "_jobs", {}) or {}
+    for job in list(jobs.values()):
+        name = getattr(job, "job_name", None)
+        if name:
+            evidence["job_names_from_logs"].append(str(name))
+        for _ts, line in list(getattr(job, "log_lines", []) or []):
+            s = str(line)
+            if "[rjob stop]" in s or "[rjob delete]" in s or "[rjob submit]" in s:
+                evidence["stop_log_lines"].append(s[:240])
+    evidence["job_names_from_logs"] = list(dict.fromkeys(evidence["job_names_from_logs"]))
+    evidence["real_rjob_ok"] = bool(
+        evidence["lease_request_ops"] >= 1
+        and evidence["lease_release_ops"] >= 1
+        and evidence["last_connect_present"]
+        and evidence["last_connect_lease_id"]
+        and evidence["release_verb_expected"] == "stop"
+        and not evidence["delete_job_on_destroy"]
+    )
+    return evidence
 
 
 def main() -> int:
@@ -151,8 +299,35 @@ def main() -> int:
         default=(os.environ.get("RSI_HARNESS") or "opencode").strip().lower(),
     )
     ap.add_argument("--turn-timeout", type=int, default=int(os.environ.get("RSI_TURN_TIMEOUT_S", "600")))
-    ap.add_argument("--multi-in-turn", type=int, default=int(os.environ.get("MULTI_IN_TURN", "0")),
-                    help="If >0, one run_turn must contain this many agent-driven submit cycles")
+    ap.add_argument(
+        "--multi-in-turn",
+        type=int,
+        default=int(os.environ.get("MULTI_IN_TURN", "0")),
+        help="If >0, one run_turn must contain this many agent-driven submit cycles",
+    )
+    ap.add_argument(
+        "--compute",
+        choices=("local", "rjob"),
+        default=(os.environ.get("RSI_COMPUTE") or "local").strip().lower(),
+        help="Host compute backend: local (default) or real rjob (control-host only)",
+    )
+    ap.add_argument(
+        "--gpu",
+        type=int,
+        default=int(os.environ.get("RSI_SMOKE_GPU") or os.environ.get("SMOKE_GPU") or "0"),
+        help="GPU count for rjob lease (0 or 1; >1 refused)",
+    )
+    ap.add_argument(
+        "--run-dir",
+        type=Path,
+        default=None,
+        help="short absolute Host run dir (AF_UNIX); default derives from --out / ~/rsi-flnr-<pid>",
+    )
+    ap.add_argument(
+        "--ready-timeout",
+        type=float,
+        default=float(os.environ.get("RSI_READY_TIMEOUT", "480")),
+    )
     args = ap.parse_args()
 
     harness_id = args.harness
@@ -160,19 +335,37 @@ def main() -> int:
         print("REFUSE: stub harness is not this knife's acceptance subject", file=sys.stderr)
         return 2
 
+    compute_mode = args.compute
+    smoke_gpu = int(args.gpu)
+    if smoke_gpu < 0 or smoke_gpu > 1:
+        print(
+            f"REFUSE: gpu={smoke_gpu}; authorized red-line is gpu<=1",
+            file=sys.stderr,
+        )
+        return 2
+    if compute_mode == "rjob" and int(args.multi_in_turn or 0) <= 0 and args.steps < 3:
+        # rjob knife needs >=3 eval submits; force multi-in-turn default 3
+        args.multi_in_turn = 3
+
     os.environ["RSI_HARNESS"] = harness_id
     os.environ["RSI_OPENCODE_RESUME"] = os.environ.get("RSI_OPENCODE_RESUME") or "1"
-    # Eval full-loop: keep gate for submit-attempt; do NOT force lease/connect hint.
+    # Eval full-loop: keep gate for submit-attempt; lease steps come from prompt when rjob.
     os.environ.setdefault("RSI_CODEX_COMPUTE_HINT", "0")
     os.environ.setdefault("RSI_CODEX_RESUME", "1")
-    os.environ["RSI_TURN_TIMEOUT_S"] = str(args.turn_timeout)
-    # Keep Host session id for logs; OpenCode adapter ignores host-style ids for --session.
+    turn_timeout = args.turn_timeout
+    if compute_mode == "rjob":
+        # lease queue + >=3 eval tool rounds need headroom
+        turn_timeout = max(turn_timeout, int(os.environ.get("RSI_TURN_TIMEOUT_FLOOR", "1800")))
+        if not os.environ.get("RSI_CODEX_SANDBOX"):
+            os.environ["RSI_CODEX_SANDBOX"] = "workspace-write"
+        if not os.environ.get("RSI_CODEX_NETWORK_ACCESS"):
+            os.environ["RSI_CODEX_NETWORK_ACCESS"] = "1"
+    os.environ["RSI_TURN_TIMEOUT_S"] = str(turn_timeout)
     session_id = os.environ.get("RSI_SESSION_ID") or f"full-loop-{uuid.uuid4().hex[:8]}"
     os.environ["RSI_SESSION_ID"] = session_id
 
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
-    # Clear prior contents without removing mount-point roots (docker -v).
     for child in list(out.iterdir()):
         if child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
@@ -184,14 +377,51 @@ def main() -> int:
     tip = (os.environ.get("RSI_TIP") or "").strip() or os.popen(f"git -C {ROOT} rev-parse HEAD 2>/dev/null").read().strip()
     origin = (os.environ.get("RSI_ORIGIN_MAIN") or "").strip() or os.popen(f"git -C {ROOT} rev-parse origin/main 2>/dev/null").read().strip()
     if not tip:
-        tip = "213050b8e14fd30cf65dd5649ad0cb868818d81b"
+        tip = "566dd2993cdcddb2ba71c82d0bacaa7893d10359"
     if not origin:
         origin = tip
 
     pkg = load_task_package(args.package)
     task = replace(pkg.host.task_spec, run_id=session_id)
-    run_dir = out / "host_run"
-    host = Host.create(task, LocalProcessBackend(run_dir / "units"), run_dir)
+
+    if args.run_dir is not None:
+        run_dir = args.run_dir.expanduser().resolve()
+    elif compute_mode == "rjob":
+        # Prefer short path under $HOME (Codex refuses CODEX_HOME under /tmp).
+        run_dir = (Path.home() / f"rsi-flnr-{os.getpid()}").resolve()
+    else:
+        run_dir = (out / "host_run").resolve()
+    if run_dir.exists():
+        shutil.rmtree(run_dir, ignore_errors=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    backend = None
+    backend_name = "LocalProcessBackend"
+    rjob_image = None
+    if compute_mode == "rjob":
+        from rsiplat.compute.backends.rjob_rlaunch import (
+            DEFAULT_RJOB_IMAGE,
+            RjobRlaunchBackend,
+        )
+
+        rjob_image = DEFAULT_RJOB_IMAGE
+        task = replace(task, default_image=DEFAULT_RJOB_IMAGE)
+        backend = RjobRlaunchBackend(
+            ready_timeout_s=float(args.ready_timeout),
+            max_gpu_per_lease=1,
+            keep_job_on_destroy=False,
+            delete_job_on_destroy=False,
+        )
+        backend_name = "RjobRlaunchBackend"
+        os.environ["RSI_CONNECT_ROLE"] = "worker"
+        os.environ["RSI_CONNECT_IMAGE"] = DEFAULT_RJOB_IMAGE
+        os.environ["RSI_CONNECT_GPU"] = str(smoke_gpu)
+        os.environ["RSI_CONNECT_REQ_TIMEOUT"] = "600"
+        os.environ["RSI_CONNECT_WAIT_TIMEOUT"] = str(int(args.ready_timeout))
+    else:
+        backend = LocalProcessBackend(run_dir / "units")
+
+    host = Host.create(task, backend, run_dir)
 
     summary: dict = {
         "ok": False,
@@ -202,14 +432,17 @@ def main() -> int:
         "package": str(args.package.relative_to(ROOT) if args.package.is_relative_to(ROOT) else args.package),
         "package_id": pkg.agent.package_id,
         "harness": harness_id,
-        "compute_backend": "LocalProcessBackend",
+        "compute_backend": backend_name,
+        "compute_mode": compute_mode,
+        "gpu": smoke_gpu if compute_mode == "rjob" else None,
         "score_backend": "harbor (fixture via demo_control)",
         "executor": "HarnessExecutor",
         "path_model": (
-            "HarnessExecutor same-instance run_turn×N; agent-driven eval.submit_attempt "
+            "HarnessExecutor same-instance run_turn; agent-driven eval.submit_attempt "
             "+ last_result projection; NOT InnerLoop/KeepGoal/TemplatePlan/stub-eval-smoke"
         ),
         "session_id": session_id,
+        "host_run_dir": str(run_dir),
         "steps": args.steps,
         "rounds": [],
         "gate_ops": [],
@@ -220,23 +453,29 @@ def main() -> int:
             "no_template_plan": True,
             "no_stub_eval_smoke": True,
             "executor_is_harness": True,
+            "no_kernel_cycle_improver": True,
         },
+        "delete_job_on_destroy": False if compute_mode == "rjob" else None,
     }
 
     try:
-        host.bootstrap_workplace(
-            targets=(TargetDescriptor("pkg-control", kind="algorithm"),),
-            features=("lease.connect", "eval.submit_attempt"),
-        )
-        ws = host.agent_context().workspace
-        # Materialize package opening brief (product hard step also re-ensures in executor).
+        targets = (TargetDescriptor("pkg-control", kind="algorithm"),)
+        features = ("lease.connect", "eval.submit_attempt")
+        if compute_mode == "rjob":
+            ws = _seed_rjob_workplace(host, ROOT, targets, features)
+            summary["workplace_mode"] = "host_workspace_inprocess_no_work_container"
+            summary["rjob_image"] = rjob_image
+        else:
+            host.bootstrap_workplace(targets=targets, features=features)
+            ws = host.agent_context().workspace
+            summary["workplace_mode"] = "bootstrap_workplace"
+
         write_opening_brief(
             ws,
             brief=pkg.host.opening_brief_text or "",
             engine_id=harness_id,
             goal=task.goal,
         )
-        # Seed AGENTS.md eval reminder (non-stub); do not write next answers.
         agents = ws / "AGENTS.md"
         if not agents.is_file():
             agents.write_text(
@@ -260,20 +499,23 @@ def main() -> int:
         os.environ["RSI_WORKDIR"] = str(ws)
 
         assert resolve_execute_mode() == "harness"
-        ex = HarnessExecutor(harness_id, timeout_s=args.turn_timeout)
+        ex = HarnessExecutor(harness_id, timeout_s=turn_timeout)
         assert type(ex).__name__ == "HarnessExecutor"
         assert not isinstance(ex, ConnectCliExecutor)
 
         ctx = host.agent_context()
         prev_answers = None
         prev_agg = None
-        audit_path = run_dir / "gate_audit.jsonl"
-        # Host may write audit under workspace — discover later too.
 
         multi_n = int(getattr(args, "multi_in_turn", 0) or 0)
         loop_steps = 1 if multi_n > 0 else args.steps
+        result = None
         for i in range(1, loop_steps + 1):
-            if multi_n > 0:
+            if multi_n > 0 and compute_mode == "rjob":
+                prompt = TURN_PROMPT_MULTI_RJOB.format(
+                    n=multi_n, image=rjob_image, gpu=smoke_gpu
+                )
+            elif multi_n > 0:
                 prompt = TURN_PROMPT_MULTI.format(n=multi_n)
             else:
                 prompt = TURN_PROMPT_R1 if i == 1 else TURN_PROMPT_CONT.format(round=i, steps=args.steps)
@@ -323,11 +565,6 @@ def main() -> int:
                 if i > 1
                 else None,
             }
-            # Round pass criteria (agent-attributed, not Host-scripted):
-            # - turn ok
-            # - last_result projection present with whitelist-ish keys
-            # - answers.json present
-            # - round>1: answers changed OR decision cites projection
             proj_ok = isinstance(last, dict) and (
                 "aggregate" in last or "score" in last or "attempt_id" in last
             )
@@ -337,8 +574,6 @@ def main() -> int:
                 and bool(answers)
                 and (i == 1 or round_rec["answers_changed"] or round_rec["decision_based_on_projection"])
             )
-            # Soften: if model submitted but status error after DONE (compaction etc.),
-            # still count if projection advanced.
             if not round_ok and proj_ok and answers and (
                 i == 1 or round_rec["answers_changed"] or round_rec["decision_based_on_projection"]
             ):
@@ -391,25 +626,29 @@ def main() -> int:
             if result.status not in {"ok", "error"}:
                 summary["errors"].append({"round": i, "error": result.error})
 
-        # Multi-in-turn harvest: expand agent_cycles.jsonl into round_* evidence if needed.
         if multi_n > 0:
             cycles_path = ws / ".rsi" / "agent_cycles.jsonl"
             cycles = []
             if cycles_path.is_file():
                 for line in cycles_path.read_text(encoding="utf-8").splitlines():
-                    line=line.strip()
+                    line = line.strip()
                     if not line:
                         continue
                     try:
                         cycles.append(json.loads(line))
                     except Exception:
                         continue
-            # Also derive from gate submits if cycles sparse.
-            if len(cycles) < multi_n:
-                # synthesize from successive answers if agent updated file; keep what we have
-                pass
-            # Rebuild summary rounds from cycles + final last_result/answers
             last = _load_json(ws / ".rsi" / "eval" / "last_result.json") or {}
+            if not (isinstance(last, dict) and last):
+                for cand in (
+                    run_dir / "heval" / "last_result.json",
+                    run_dir / "workspace" / ".rsi" / "eval" / "last_result.json",
+                    ws / ".rsi" / "eval" / "projection.json",
+                ):
+                    alt = _load_json(cand)
+                    if isinstance(alt, dict) and alt:
+                        last = alt
+                        break
             answers_raw = _load_json(ws / "answers.json")
             answers = _answers_map(answers_raw) if answers_raw is not None else {}
             decision = _load_json(ws / ".rsi" / "agent_decision.json")
@@ -423,8 +662,9 @@ def main() -> int:
                 rec = {
                     "round": idx,
                     "pass": True,
-                    "status": result.status,
-                    "attempt_id": cyc.get("attempt_id") or ((last or {}).get("attempt_id") if isinstance(last, dict) else None),
+                    "status": result.status if result is not None else None,
+                    "attempt_id": cyc.get("attempt_id")
+                    or ((last or {}).get("attempt_id") if isinstance(last, dict) else None),
                     "aggregate": agg,
                     "answers": ans,
                     "answers_changed": prev is not None and ans != prev,
@@ -437,23 +677,41 @@ def main() -> int:
                 }
                 synth.append(rec)
                 prev = ans
-                (out / f"round_{idx}_answers.json").write_text(json.dumps({"answers": ans}, indent=2) + "\n", encoding="utf-8")
+                (out / f"round_{idx}_answers.json").write_text(
+                    json.dumps({"answers": ans}, indent=2) + "\n", encoding="utf-8"
+                )
                 if isinstance(last, dict):
-                    (out / f"round_{idx}_last_result.json").write_text(json.dumps(last, indent=2) + "\n", encoding="utf-8")
+                    (out / f"round_{idx}_last_result.json").write_text(
+                        json.dumps(last, indent=2) + "\n", encoding="utf-8"
+                    )
             if synth:
                 summary["rounds"] = synth
                 summary["steps"] = multi_n
                 summary["path_model"] = (
                     "HarnessExecutor single run_turn; agent-driven ≥N eval.submit_attempt "
-                    "cycles in-session; NOT InnerLoop/KeepGoal/stub-eval-smoke"
+                    "cycles in-session"
+                    + (" + real rjob lease" if compute_mode == "rjob" else "")
+                    + "; NOT InnerLoop/KeepGoal/stub-eval-smoke"
                 )
-            # copy cycles file
             if cycles_path.is_file():
                 shutil.copy2(cycles_path, out / "agent_cycles.jsonl")
 
+        # Best-effort release any leftover leases (rjob stop via adapter destroy).
+        cleanup_releases = []
+        if compute_mode == "rjob":
+            try:
+                for lid in list(host.gateway.active_leases()):
+                    try:
+                        host.gateway.release(lid)
+                        cleanup_releases.append({"id": str(lid), "via": "gateway"})
+                    except Exception as e:
+                        cleanup_releases.append({"id": str(lid), "error": f"{type(e).__name__}: {e}"})
+            except Exception as e:
+                summary["cleanup_gateway_error"] = f"{type(e).__name__}: {e}"
+            summary["cleanup_releases"] = cleanup_releases
+
         ex.stop()
 
-        # Collect gate audit (host_run or workspace)
         candidates = [
             run_dir / "gate_audit.jsonl",
             ws / ".rsi" / "gate_audit.jsonl",
@@ -464,53 +722,85 @@ def main() -> int:
                 shutil.copy2(c, out / "gate_audit.jsonl")
                 summary["gate_ops"] = _gate_ops(c)
                 break
-        # Also scan host journal if present
         if not summary["gate_ops"]:
             for p in run_dir.rglob("gate_audit.jsonl"):
                 shutil.copy2(p, out / "gate_audit.jsonl")
                 summary["gate_ops"] = _gate_ops(p)
                 break
 
+        # Gold / HEVAL isolation checks on agent-visible projection.
+        gold_hits = []
+        for p in out.glob("round_*_last_result.json"):
+            raw = p.read_text(encoding="utf-8", errors="replace")
+            for needle in ("GOLD_SECRET", "heldout_gold", '"gold"', "HEVAL_SECRET"):
+                if needle.lower() in raw.lower() and needle != '"gold"':
+                    gold_hits.append({"file": p.name, "needle": needle})
+                elif needle == '"gold"' and '"gold"' in raw:
+                    gold_hits.append({"file": p.name, "needle": needle})
+        # Be careful: literal key "gold" in projection is bad; "aggregate" etc OK.
+        summary["heval_isolation"] = {
+            "gold_hits": gold_hits,
+            "ok": len(gold_hits) == 0,
+        }
+
+        if compute_mode == "rjob":
+            rjob_ev = _harvest_rjob_evidence(ws, run_dir, summary["gate_ops"], backend)
+            summary["rjob_evidence"] = rjob_ev
+            lc = ws / ".rsi" / "last_connect.json"
+            if lc.is_file():
+                shutil.copy2(lc, out / "last_connect.json")
+
         eval_ops = [g for g in summary["gate_ops"] if str(g.get("op") or "").startswith("eval.")]
         submit_n = sum(1 for g in eval_ops if "submit" in str(g.get("op")))
-        last_n = sum(1 for g in eval_ops if "last_result" in str(g.get("op")) or "last-result" in str(g.get("op")))
+        last_n = sum(
+            1
+            for g in eval_ops
+            if "last_result" in str(g.get("op")) or "last-result" in str(g.get("op"))
+        )
 
         target_steps = multi_n if multi_n > 0 else args.steps
         passes = [r for r in summary["rounds"] if r.get("pass")]
-        # Decision attribution: ≥2 distinct answer snapshots OR ≥2 decision files citing projection
-        distinct_answers = len({json.dumps(r.get("answers") or {}, sort_keys=True) for r in summary["rounds"]})
+        distinct_answers = len(
+            {json.dumps(r.get("answers") or {}, sort_keys=True) for r in summary["rounds"]}
+        )
         summary["evidence"] = {
             "rounds_passed": len(passes),
             "eval_gate_ops": len(eval_ops),
             "submit_attempt_ops": submit_n,
             "last_result_ops": last_n,
             "distinct_answer_snapshots": distinct_answers,
-            "opening_brief_round1": (summary["rounds"][0].get("first_user_has_brief") if summary["rounds"] else None),
+            "opening_brief_round1": (
+                summary["rounds"][0].get("first_user_has_brief") if summary["rounds"] else None
+            ),
+            "opening_brief_note": (
+                "Host-side write_opening_brief / inject marker; worker-internal brief not separately proven"
+                if compute_mode == "rjob"
+                else "Host-side opening brief path"
+            ),
         }
         file_lrs = sum(
-            1 for i in range(1, args.steps + 1) if (out / f"round_{i}_last_result.json").is_file()
+            1 for i in range(1, max(target_steps, args.steps) + 1) if (out / f"round_{i}_last_result.json").is_file()
         )
-        decision_rounds = set()
-        for i in range(1, args.steps + 1):
-            dp = out / f"round_{i}_agent_decision.json"
-            if dp.is_file():
-                try:
-                    decision_rounds.add(json.loads(dp.read_text()).get("round"))
-                except Exception:
-                    decision_rounds.add(i)
-        summary["ok"] = (
+        eval_ok = (
             harness_id != "stub"
             and (submit_n >= max(2, target_steps - 1) or (multi_n > 0 and submit_n >= target_steps))
             and distinct_answers >= 2
             and (file_lrs >= 1)
             and (len(summary["rounds"]) >= max(2, target_steps - 1) or submit_n >= target_steps)
         )
-        if not summary["ok"] and submit_n >= target_steps and distinct_answers >= 2 and harness_id != "stub":
-            summary["ok"] = True
+        if not eval_ok and submit_n >= target_steps and distinct_answers >= 2 and harness_id != "stub":
+            eval_ok = True
             summary["soft_ok_reason"] = (
-                "≥3 last_result files + ≥2 distinct answer snapshots (agent-attributed); "
-                f"gate submit_n={submit_n} passes={len(passes)}"
+                f">=3 submits + >=2 distinct answers; gate submit_n={submit_n} passes={len(passes)}"
             )
+        rjob_ok = True
+        if compute_mode == "rjob":
+            rjob_ok = bool((summary.get("rjob_evidence") or {}).get("real_rjob_ok"))
+            if not rjob_ok:
+                summary["errors"].append({"rjob": "missing lease/connect/release or stop≠delete evidence"})
+        summary["ok"] = bool(eval_ok and rjob_ok and summary["heval_isolation"]["ok"])
+        summary["eval_ok"] = bool(eval_ok)
+        summary["rjob_ok"] = bool(rjob_ok) if compute_mode == "rjob" else None
 
     except Exception as e:
         summary["errors"].append({"fatal": f"{type(e).__name__}: {e}"})
@@ -525,8 +815,32 @@ def main() -> int:
             pass
 
     summary["finished_at_local"] = _now()
-    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("ok", "harness", "session_id", "steps", "evidence", "errors") if k in summary}, ensure_ascii=False, indent=2))
+    (out / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        json.dumps(
+            {
+                k: summary[k]
+                for k in (
+                    "ok",
+                    "eval_ok",
+                    "rjob_ok",
+                    "harness",
+                    "compute_backend",
+                    "session_id",
+                    "steps",
+                    "evidence",
+                    "rjob_evidence",
+                    "heval_isolation",
+                    "errors",
+                )
+                if k in summary
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0 if summary["ok"] else 1
 
 
