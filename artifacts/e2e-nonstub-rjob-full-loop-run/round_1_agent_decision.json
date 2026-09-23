@@ -1,5 +1,5 @@
 {
   "based_on_projection": true,
-  "selected_attempt_id": "att-bb41e0e0ba",
-  "rationale": "Completed 3 hillclimb cycles with distinct answer snapshots after verifying real rjob compute lease/connect/release."
+  "summary": "Completed 3 eval cycles while holding the worker lease on PJLab rjob, inspecting per_item projection and updating answers.json before lease release.",
+  "cycles_count": 3
 }

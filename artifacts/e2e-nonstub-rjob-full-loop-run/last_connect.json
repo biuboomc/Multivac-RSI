@@ -2,15 +2,15 @@
   "execute_mode": "harness",
   "initiated_from": "model-via-rsiplat-cli",
   "op": "lease.connect",
-  "lease_id": "lease-8818d009ccf6",
+  "lease_id": "lease-42de8cd372f9",
   "ok": true,
   "heval_requested": false,
-  "ts": "2026-09-23T17:30:36Z",
-  "rsi_workdir": "/home/chenguanxu/rsi-flnr-340744/workspace",
-  "cwd": "/home/chenguanxu/rsi-flnr-340744/workspace",
+  "ts": "2026-09-23T17:46:04Z",
+  "rsi_workdir": "/home/chenguanxu/rsi-flnr-344016/workspace",
+  "cwd": "/home/chenguanxu/rsi-flnr-344016/workspace",
   "exit_code": 0,
   "has_argv": true,
-  "stdout_tail": "HOSTNAME=rjob-d5cb835cc0faa141-f61eb500bddbbf61-0\nNO_GPFS=True\nPWD=/root\n",
+  "stdout_tail": "HOSTNAME=rjob-1fb172ceef30ea27-f61eb500bddbbf61-0\nNO_GPFS=True\nPWD=/root\n",
   "stderr_tail": "",
-  "stdout": "HOSTNAME=rjob-d5cb835cc0faa141-f61eb500bddbbf61-0\nNO_GPFS=True\nPWD=/root\n"
+  "stdout": "HOSTNAME=rjob-1fb172ceef30ea27-f61eb500bddbbf61-0\nNO_GPFS=True\nPWD=/root\n"
 }

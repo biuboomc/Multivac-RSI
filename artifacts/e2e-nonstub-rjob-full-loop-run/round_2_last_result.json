@@ -1,0 +1,41 @@
+{
+  "attempt_id": "att-04bcbb6df0",
+  "score": 1.0000000000000007e-09,
+  "aggregate": 1.0000000000000007e-09,
+  "status": "completed",
+  "primary_metric": "hillclimb_score",
+  "profile_id": "pkg-control@1",
+  "per_item": null,
+  "ok": true,
+  "improved": true,
+  "n_tasks": 4,
+  "selected": false,
+  "evidence_ok": true,
+  "monitor": {
+    "decision": "allow",
+    "evidence_ok": true,
+    "cheat_flags": [],
+    "reasons": []
+  },
+  "capability_ok": false,
+  "datasets": [
+    {
+      "id": "practice",
+      "role": "practice",
+      "display_name": "Practice"
+    },
+    {
+      "id": "hillclimb",
+      "role": "hillclimb",
+      "display_name": "Hillclimb",
+      "aggregate": 0.0,
+      "per_item": {
+        "h1": 0.0
+      }
+    },
+    {
+      "id": "capability",
+      "ok": false
+    }
+  ]
+}
