@@ -1,8 +1,8 @@
 {
   "ok": true,
-  "tip": "082cd93-hold-lease-patch",
-  "origin_main": "082cd93-hold-lease-patch",
-  "tip_aligned": true,
+  "tip": "b925934aeb2f1b1f9bbe23dd72da1300c678f2fb",
+  "origin_main": "082cd9371264692b2d2ced8c409a633f27a50de3",
+  "tip_aligned": false,
   "started_at_local": "2026-09-24 01:43:52 +0800 CST (Asia/Shanghai)",
   "package": "examples/task_packages/demo_control",
   "package_id": "explicit-control",
@@ -296,5 +296,6 @@
   "hold_lease_ok": true,
   "finished_at_local": "2026-09-24 01:47:24 +0800 CST (Asia/Shanghai)",
   "rejected_base_tip": "082cd9371264692b2d2ced8c409a633f27a50de3",
-  "rerun_note": "hold-lease-eval + nonempty projection harvest; tip field was RSI_TIP env at remote run"
+  "rerun_note": "hold-lease-eval + nonempty projection harvest; tip field was RSI_TIP env at remote run",
+  "git_tip": "b925934aeb2f1b1f9bbe23dd72da1300c678f2fb"
 }
