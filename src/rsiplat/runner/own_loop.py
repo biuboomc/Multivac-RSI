@@ -1,4 +1,8 @@
-"""In-container session. The agent names the next prompt; the Host does not.
+"""DEPRECATED / non-product: in-container multi-turn own-loop helper.
+
+Product default is free exploration inside a harness session (budget / lease /
+HEVAL outer shell); Host does not stage InnerLoop or require ``--own-loop``.
+This module remains for ``--own-loop`` CLI tests and explicit callers.
 
 A turn continues only when the harness writes ``.rsi/agent_next.json``
 (``{"prompt": "..."}``) or sets ``message.meta["next_prompt"]``. Anything else

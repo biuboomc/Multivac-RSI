@@ -4,20 +4,19 @@ The loop owns semantics. A harness (stub/dsh/codex/opencode/pi) is the
 execute-step worker: ``run_turn`` does one unit of work inside the workspace.
 This is not a Host chatting with an agent.
 
-**Product Option A (weld-back):** main agent = model + harness. Default execute
-is a persistent/resumable **harness session** (``HarnessExecutor`` →
-``harness/<id>/`` + ``.rsi/``). That agent itself requests machines via
-``rsiplat lease|wait|connect|release`` through the Host agent gate
-(``RSI_AGENT_GATE`` injected into the harness session env). Host
-``ConnectCliExecutor`` is scaffold / smoke only (``RSI_EXECUTE_MODE=connect-cli``).
-``legacy-prompt`` remains rejected — no silent Host prompt-feed resurrection.
+**Product default (free exploration):** outer shell = budget / lease / hidden
+HEVAL. Inner = agent free exploration inside a persistent harness session
+(``HarnessExecutor`` → ``harness/<id>/`` + ``.rsi/``). The agent requests
+machines via ``rsiplat lease|wait|connect|release`` through the Host agent
+gate (``RSI_AGENT_GATE``). Host does **not** stage InnerLoop turns as the
+product story. Host ``ConnectCliExecutor`` is scaffold / smoke only
+(``RSI_EXECUTE_MODE=connect-cli``). ``legacy-prompt`` remains rejected.
 
-Default wrapping is **agent-owned**: observe / iterate / eval are optional
-skills, not Host-forced next-prompt commands. ``KeepGoalImprover`` keeps the
-original execute goal instead of rewriting it to “Produce the next concrete
-improvement”. ``WorkspaceObserver`` still runs only if the agent (or a test)
-wrote checks. Pass ``agent_owned=False`` to restore ``TemplatePlanImprover``.
-They never request hidden HEVAL.
+**Deprecated / non-product (Host InnerLoop scaffolding):**
+``KeepGoalImprover``, ``KernelCycleImprover`` default KeepGoal wiring, and
+``TemplatePlanImprover`` (in ``rsiplat.runner.legacy_improve``) exist for
+tests and transitional Host loops. They never request hidden HEVAL. Product
+docs/skills/CLI must not teach them as the main path.
 
 When ``AgentContext.work`` is set, agent-visible internal checks may still run
 via ``WorkContainer.exec``.
@@ -877,10 +876,12 @@ class NextPlanImprover:
 
 
 class KeepGoalImprover:
-    """Keep the original execute goal; do not Host-rewrite the next prompt.
+    """DEPRECATED — non-product Host InnerLoop path.
 
-    Product wrapping for the in-loop agent: iteration lives inside the harness
-    session (optional skills), not as InnerLoop-forced “next improvement” text.
+    Keeps the original execute goal instead of Host-rewriting the next prompt.
+    Product default is free exploration in the harness session; do not teach
+    KeepGoal as the main path. Retained for transitional ``KernelCycleImprover``
+    wiring and tests.
     """
 
     def __init__(self, goal: str | None = None) -> None:
@@ -930,67 +931,6 @@ class KeepGoalImprover:
         return plan
 
 
-class TemplatePlanImprover:
-    """Deterministic next-prompt from an Observation (no model vendor).
-
-    When ``use_history`` is true (default), recent lines from
-    ``<workspace>/.rsi/cycles.jsonl`` enrich the prompt so multi-round
-    InnerLoop can refer to prior pass/fail without an LLM.
-    """
-
-    def __init__(self, *, use_history: bool = True, history_limit: int = 5) -> None:
-        self.use_history = use_history
-        self.history_limit = max(0, int(history_limit))
-
-    def reflect_improve(self, ctx: AgentContext, observation: Any) -> ImprovementPlan:
-        if not isinstance(observation, Observation):
-            observation = Observation(
-                execution=observation,
-                checks=(),
-                summary=_summarize(observation, ()),
-                ok=_execution_ok(observation),
-            )
-        history_block = ""
-        n_history = 0
-        if self.use_history and self.history_limit > 0:
-            prior = read_cycles(_workspace_of(ctx), limit=self.history_limit)
-            n_history = len(prior)
-            history_block = format_history_for_prompt(prior, max_cycles=self.history_limit)
-        selected_id: str | None = None
-        compat = getattr(ctx, "compatibility", None)
-        if compat is not None:
-            targets = getattr(compat, "targets", ()) or ()
-            resources = getattr(compat, "resources", None)
-            chosen = pick_selected_target(targets, available_resources=resources)
-            if chosen is not None:
-                selected_id = chosen.id
-        prompt = _default_next_prompt(
-            observation,
-            history_block=history_block,
-            selected_target=selected_id,
-        )
-        meta: dict[str, object] = {
-            "planner": "template",
-            "history_cycles": n_history,
-            "heval_requested": False,
-        }
-        if selected_id is not None:
-            meta["selected_target"] = selected_id
-        plan = ImprovementPlan(
-            prompt=prompt,
-            rationale=observation.summary,
-            based_on_ok=observation.ok,
-            meta=meta,
-        )
-        ctx.log(
-            "improve",
-            planner="template",
-            based_on_ok=plan.based_on_ok,
-            history_cycles=plan.meta.get("history_cycles", 0),
-            selected_target=selected_id,
-        )
-        return plan
-
 
 class StrategyPlanImprover:
     """Reflect/improve via an injectable ``PlannerStrategy`` (no nested loop)."""
@@ -1014,10 +954,13 @@ class ExecutorPlanImprover:
 
     Reuses the *same* ``HarnessExecutor`` instance (already started by execute)
     so there is no second ``start`` and no nested ``KernelCycleImprover``.
-    Falls back to the template plan if the planner turn errors.
+    Falls back to the deprecated template plan if the planner turn errors.
+    Non-product Host scaffolding.
     """
 
     def __init__(self, executor: HarnessExecutor) -> None:
+        from rsiplat.runner.legacy_improve import TemplatePlanImprover
+
         self.executor = executor
         self._template = TemplatePlanImprover()
 
@@ -1047,15 +990,20 @@ class ExecutorPlanImprover:
 class KernelCycleImprover:
     """One ``InnerLoop.step`` = one Execute → Observe → Improve cycle.
 
-    Defaults (agent-owned wrapping):
+    **Not the product default.** Product path is free exploration inside a
+    harness session; Host does not stage this InnerLoop as the main story.
+    This class remains for tests, recursive wrapping, and transitional Host
+    loops.
+
+    Defaults when used (deprecated KeepGoal wrapping):
     * observe = ``WorkspaceObserver`` (runs only if checks exist; no HEVAL)
-    * improve = ``KeepGoalImprover`` (does not replace the task goal)
+    * improve = ``KeepGoalImprover`` (deprecated; does not replace the goal)
     * persist = append ``.rsi/cycles.jsonl`` after each completed cycle
     * first plan = ``initial_plan`` arg, else ``.rsi/initial_plan.json`` from
       ``WorkplaceInitializer`` when ``seed_from_workplace=True``
 
-    Pass ``agent_owned=False`` for ``TemplatePlanImprover`` (Host-written next
-    prompt: “Produce the next concrete improvement”).
+    Pass ``agent_owned=False`` for deprecated ``TemplatePlanImprover``
+    (``rsiplat.runner.legacy_improve`` — Host-written next prompt).
 
     Set ``planner_via_executor=True`` to refine the next prompt with one
     extra turn on the same harness (still no nested cycle / double-start).
@@ -1116,6 +1064,8 @@ class KernelCycleImprover:
                     goal=_plan_prompt(initial_plan) if initial_plan is not None else None
                 )
             else:
+                from rsiplat.runner.legacy_improve import TemplatePlanImprover
+
                 improver = TemplatePlanImprover()
         elif self.agent_owned and isinstance(improver, KeepGoalImprover) and initial_plan is not None:
             improver.set_goal(_plan_prompt(initial_plan))
@@ -1204,7 +1154,6 @@ __all__ = [
     "PassThroughObserver",
     "PlannerStrategy",
     "StrategyPlanImprover",
-    "TemplatePlanImprover",
     "WorkspaceObserver",
     "build_executor",
     "discover_checks",

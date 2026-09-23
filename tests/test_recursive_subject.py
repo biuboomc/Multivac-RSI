@@ -19,7 +19,8 @@ from rsiplat.recursive import (
     RecursiveSubject,
     wrap_improver_as_subject,
 )
-from rsiplat.runner import HarnessExecutor, KernelCycleImprover, PassThroughObserver, TemplatePlanImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover, PassThroughObserver
+from rsiplat.runner.legacy_improve import TemplatePlanImprover
 from rsiplat.runner.cycle_history import persist_cycle, read_cycles
 from rsiplat.runner.loop_exec import Observation
 from rsiplat.spec import BudgetSpec

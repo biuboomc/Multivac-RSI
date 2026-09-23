@@ -68,9 +68,11 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 `legacy-prompt` raises (no silent Host prompt-feed resurrection). Platform
 skill `rsiplat-compute` is seeded into stub / opencode surfaces.
 
-Recommended product entry for autonomous turns: runner `--own-loop` (agent
-decides the next turn; Host does not beat a TemplatePlan). Host `InnerLoop` +
-KeepGoal remains transitional compatibility.
+Product default is **free exploration** inside the harness session (budget /
+lease / hidden HEVAL as the outer shell). Host does **not** stage InnerLoop
+turns as the product path. Deprecated scaffolding (`KeepGoalImprover`,
+`--own-loop`, `legacy_improve.TemplatePlanImprover`) must not be taught as the
+main path — see `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
 
 Product smoke (harness-side lease→connect→release, not Host ConnectCli):
 `bash scripts/e2e-harness-gate-smoke.sh` (local or `RSI_E2E_BACKEND=mock-rjob`).
@@ -108,35 +110,36 @@ Default: `WorkspaceObserver`.
 
 ### Reflect / Improve
 
-**Product default:** agent-owned iteration — `KeepGoalImprover` + container
-`own_loop` / `agent_cpu` (see `python -m rsiplat.runner.main --own-loop`).
-The agent keeps the original execute goal; Host does **not** rewrite the next
-prompt to “Produce the next concrete improvement”. Observe / iterate / eval
-live as optional agent skills (`rsiplat-observe`, `rsiplat-iterate`,
-`rsiplat-eval`, `rsiplat-compute`).
+**Product default:** free exploration inside the harness session. The agent
+uses optional skills (`rsiplat-compute`, `rsiplat-eval`, `rsiplat-observe`,
+`rsiplat-iterate`) under a fixed outer shell (budget / lease / hidden HEVAL).
+Host does **not** rewrite the next execute prompt or stage InnerLoop beats as
+the product story.
 
-**Transitional Host compat:** `InnerLoop` + `KernelCycleImprover(agent_owned=True)`
-still wires KeepGoal on the Host side for existing loops. Prefer moving new
-work to `--own-loop` / agent CPU when possible.
+**Deprecated / non-product (Host InnerLoop scaffolding):**
 
-**Host-operated (not product default):** `TemplatePlanImprover` /
-`agent_owned=False` — Host writes the next deterministic `ImprovementPlan`
-(prompt + rationale) from the `Observation`. No model vendor is hard-coded.
+* `KeepGoalImprover` — retained in code; marked deprecated; do not teach as main path.
+* `KernelCycleImprover` + `InnerLoop` — transitional / tests / recursive wrap.
+* `TemplatePlanImprover` — moved to `rsiplat.runner.legacy_improve`; not in
+  `rsiplat.runner` `__all__`. Host-written next `ImprovementPlan` only for
+  legacy tests.
+* `python -m rsiplat.runner.main --own-loop` — flag retained; help marks deprecated.
 
-Env: unset `RSI_AGENT_OWNED_LOOP` → `agent_owned=True`. Set `0`/`false`/`off`
-for TemplatePlan. See `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
+Env `RSI_AGENT_OWNED_LOOP` only affects that Host scaffolding (unset → KeepGoal
+wiring; `0`/`false` → legacy TemplatePlan). See `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
 
-Optional:
+Optional (also non-product scaffolding unless you inject them explicitly):
 
 * `StrategyPlanImprover(PlannerStrategy)` — inject any planner that returns
   an `ImprovementPlan` (must **not** nest `KernelCycleImprover`).
 * `ExecutorPlanImprover` / `planner_via_executor=True` — one extra
   `run_turn` on the **same** already-started executor to refine the prompt
-  (no second `start`, no nested cycle). Falls back to the template on error.
+  (no second `start`, no nested cycle). Falls back to legacy template on error.
 * Legacy `NextPlanImprover` still returns the observation unchanged.
 
-The next cycle’s execute prompt is `_next_plan = last.improvement`. Executor
-errors (`HarnessTurnResult.status != "ok"`) stop the improver safely when
+When Host InnerLoop scaffolding is used, the next cycle’s execute prompt is
+`_next_plan = last.improvement`. Executor errors
+(`HarnessTurnResult.status != "ok"`) stop the improver safely when
 `stop_on_executor_error=True` (default).
 
 ### Cycle persistence (agent workplace)
@@ -149,11 +152,11 @@ After each completed `KernelCycleImprover.step`, a light record is appended to
   plan prompt/rationale — no host secrets, no HEVAL payloads.
 * Library API: `read_cycles(workspace) -> list[CycleRecord]` (also
   `persist_cycle`, `format_history_for_prompt` in `rsiplat.runner.cycle_history`).
-* `TemplatePlanImprover` reads recent lines to mention prior pass/fail in the
-  next deterministic prompt (`use_history=True` by default).
+* Deprecated `legacy_improve.TemplatePlanImprover` (tests only) may read recent
+  lines to mention prior pass/fail (`use_history=True` by default).
 
 Disable with `KernelCycleImprover(..., persist_cycles=False)` or
-`TemplatePlanImprover(use_history=False)`.
+`legacy_improve.TemplatePlanImprover(use_history=False)` (non-product).
 
 ## DockerSiblingBackend (host-side isolation)
 

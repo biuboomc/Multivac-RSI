@@ -10,8 +10,9 @@ Principles
 * **Append-only JSONL** keeps history durable and easy to ``tail`` / replay.
 * **Light summaries only**: execution status/error, check name/ok/exit, plan
   prompt/rationale — no env dumps, no credentials, no hidden evaluator output.
-* **Deterministic consumers**: ``TemplatePlanImprover`` (or any planner) may
-  call ``read_cycles`` / ``format_history_for_prompt`` without an LLM.
+* **Deterministic consumers**: any planner (including deprecated
+  ``legacy_improve.TemplatePlanImprover``) may call ``read_cycles`` /
+  ``format_history_for_prompt`` without an LLM.
 * **No circular imports**: this module depends only on stdlib + harness types;
   ``loop_exec`` imports it, never the reverse for ENGINE_CLASSES.
 """

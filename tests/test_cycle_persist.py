@@ -24,7 +24,8 @@ from rsiplat.runner import (
 )
 from rsiplat.runner.cycle_history import format_history_for_prompt, persist_cycle
 from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
-from rsiplat.runner.loop_exec import TemplatePlanImprover, WorkspaceObserver
+from rsiplat.runner.legacy_improve import TemplatePlanImprover
+from rsiplat.runner.loop_exec import WorkspaceObserver
 
 from conftest import make_task
 

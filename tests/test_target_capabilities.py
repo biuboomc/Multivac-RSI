@@ -9,7 +9,8 @@ from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
 from rsiplat.initialization import INVENTORY_REL
 from rsiplat.loop import InnerLoop
-from rsiplat.runner import HarnessExecutor, KernelCycleImprover, TemplatePlanImprover
+from rsiplat.runner import HarnessExecutor, KernelCycleImprover
+from rsiplat.runner.legacy_improve import TemplatePlanImprover
 from rsiplat.runner.loop_exec import Observation
 from rsiplat.targets import (
     TargetCatalog,
