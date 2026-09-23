@@ -134,8 +134,11 @@ the product story.
   legacy tests.
 * `python -m rsiplat.runner.main --own-loop` — flag retained; help marks deprecated.
 
-Env `RSI_AGENT_OWNED_LOOP` only affects that Host scaffolding (unset → KeepGoal
-wiring; `0`/`false` → legacy TemplatePlan). See `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
+Env `RSI_AGENT_OWNED_LOOP` only affects that Host scaffolding (unset /
+truthy → deprecated KeepGoal wiring). `0`/`false` / `agent_owned=False` does
+**not** auto-wire `TemplatePlanImprover` (Host-written next prompt is shelved);
+legacy tests must pass `improver=TemplatePlanImprover()` explicitly. See
+`docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
 
 Optional (also non-product scaffolding unless you inject them explicitly):
 
