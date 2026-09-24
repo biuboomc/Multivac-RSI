@@ -13,6 +13,14 @@ them via ``env=`` (see ``collect_worker_env``).
 Refuses Host HarnessExecutor / Host answers / close_loop-as-closing modes.
 Does **not** change AgentGate semantics or DEFAULT_RJOB_IMAGE.
 
+Timeouts / compute hint (pack1)
+--------------------------------
+  Launch ``--timeout`` is the agent_cpu **lease wall**. Codex turn wall clock is
+  ``RSI_TURN_TIMEOUT_S`` (pack1 default ``0`` = no turn kill; see
+  ``cli_glue.turn_timeout_s``). Pack1 also defaults ``RSI_CODEX_COMPUTE_HINT=0``
+  so opening_brief / skill ``role=train`` is not overridden by the env-lease
+  FIRST four-step probe in ``CodexHarness._augment_prompt``.
+
 Usage
 -----
   PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py --check
@@ -119,6 +127,12 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
       If Host has none of the HTTP(S)_PROXY variants, nail defaults to
       ``100.96.226.167:17890`` (http) and ``:17891`` (socks5h ALL_PROXY).
       Never inject RSI_DISABLE_PROXY; assert_proxy_policy fails if Host sets it.
+
+    Turn timeout / Codex compute hint (pack1):
+      Pass through Host ``RSI_TURN_TIMEOUT_S`` / ``RSI_CODEX_COMPUTE_HINT`` when
+      set (non-empty after strip). If unset, nail ``RSI_TURN_TIMEOUT_S=0``
+      (no turn wall kill) and ``RSI_CODEX_COMPUTE_HINT=0`` (skip env four-step
+      probe so opening_brief / skill role=train stays authoritative).
     """
     src = dict(environ) if environ is not None else dict(os.environ)
     assert_proxy_policy(src)
@@ -163,6 +177,14 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
         if v:
             out[k] = v
 
+    # Pack1: nail turn wall + compute hint when Host unset.
+    # RSI_TURN_TIMEOUT_S<=0 → cli_glue.turn_timeout_s returns None (no wall kill).
+    # RSI_CODEX_COMPUTE_HINT in {0,false,no,off} → CodexHarness skips env four-step.
+    turn_to = (src.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    out["RSI_TURN_TIMEOUT_S"] = turn_to if turn_to else "0"
+    hint = (src.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+    out["RSI_CODEX_COMPUTE_HINT"] = hint if hint else "0"
+
     return out
 
 
@@ -192,6 +214,8 @@ def redact_env_for_plan(env: Mapping[str, str]) -> dict[str, Any]:
         "proxy_all_host": _proxy_host_only(all_url),
         # Success path never injects RSI_DISABLE_PROXY; Host truthy value fails earlier.
         "rsi_disable_proxy_set": False,
+        "rsi_turn_timeout_s": (env.get("RSI_TURN_TIMEOUT_S") or "").strip(),
+        "rsi_codex_compute_hint": (env.get("RSI_CODEX_COMPUTE_HINT") or "").strip(),
         "keys_present": sorted(str(k) for k in env.keys()),
     }
 
