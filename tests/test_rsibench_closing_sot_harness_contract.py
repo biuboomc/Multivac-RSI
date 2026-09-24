@@ -360,6 +360,11 @@ def test_collect_worker_env_and_redact_no_secret_leak():
     assert public["proxy_all_host"] == "198.51.100.11"
     assert public["rsi_disable_proxy_set"] is False
     assert "RSI_DISABLE_PROXY" not in env
+    # Pack1 tip: unset Host → nail turn timeout 0 + compute hint 0.
+    assert env["RSI_TURN_TIMEOUT_S"] == "0"
+    assert env["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert public["rsi_turn_timeout_s"] == "0"
+    assert public["rsi_codex_compute_hint"] == "0"
 
 
 def test_collect_worker_env_host_http_proxy_wins():
@@ -404,6 +409,94 @@ def test_collect_worker_env_rejects_rsi_disable_proxy():
         mod.collect_worker_env({"RSI_DISABLE_PROXY": "1"})
     with pytest.raises(mod.ProxyPolicyError):
         mod.assert_proxy_policy({"RSI_DISABLE_PROXY": "true"})
+
+
+def _load_launch_mod():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rsibench_gpqa_agent_cpu_launch", LAUNCH
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_collect_worker_env_nails_timeout_and_compute_hint_defaults():
+    """No Host RSI_TURN_TIMEOUT_S / RSI_CODEX_COMPUTE_HINT → nail 0 / 0."""
+    mod = _load_launch_mod()
+    env = mod.collect_worker_env(
+        {
+            "RSI_CODEX_MODEL": "m",
+            "RSI_LLM_API_KEY": "k",
+        }
+    )
+    assert env["RSI_TURN_TIMEOUT_S"] == "0"
+    assert env["RSI_CODEX_COMPUTE_HINT"] == "0"
+    public = mod.redact_env_for_plan(env)
+    assert public["rsi_turn_timeout_s"] == "0"
+    assert public["rsi_codex_compute_hint"] == "0"
+
+
+def test_collect_worker_env_passthrough_turn_timeout_and_compute_hint():
+    """Host non-empty values pass through into worker env + redact public view."""
+    mod = _load_launch_mod()
+    env = mod.collect_worker_env(
+        {
+            "RSI_CODEX_MODEL": "m",
+            "RSI_LLM_API_KEY": "k",
+            "RSI_TURN_TIMEOUT_S": "7200",
+            "RSI_CODEX_COMPUTE_HINT": "1",
+        }
+    )
+    assert env["RSI_TURN_TIMEOUT_S"] == "7200"
+    assert env["RSI_CODEX_COMPUTE_HINT"] == "1"
+    public = mod.redact_env_for_plan(env)
+    assert public["rsi_turn_timeout_s"] == "7200"
+    assert public["rsi_codex_compute_hint"] == "1"
+
+    # Blank / whitespace Host values still nail defaults.
+    env2 = mod.collect_worker_env(
+        {
+            "RSI_CODEX_MODEL": "m",
+            "RSI_LLM_API_KEY": "k",
+            "RSI_TURN_TIMEOUT_S": "  ",
+            "RSI_CODEX_COMPUTE_HINT": "",
+        }
+    )
+    assert env2["RSI_TURN_TIMEOUT_S"] == "0"
+    assert env2["RSI_CODEX_COMPUTE_HINT"] == "0"
+
+
+def test_cli_glue_turn_timeout_zero_means_none(monkeypatch):
+    """RSI_TURN_TIMEOUT_S=0 → CliHarnessGlue.turn_timeout_s() is None (no wall kill)."""
+    from rsiplat.runner.cli_glue import CliHarnessGlue
+
+    glue = CliHarnessGlue()
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    assert glue.turn_timeout_s() is None
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "7200")
+    assert glue.turn_timeout_s() == 7200
+
+
+def test_codex_augment_prompt_skips_env_probe_when_hint_zero(monkeypatch, tmp_path):
+    """RSI_CODEX_COMPUTE_HINT=0 → _augment_prompt does not append env four-step."""
+    from rsiplat.runner.engines import CodexHarness
+
+    monkeypatch.setenv("RSI_AGENT_GATE", "1")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    h = CodexHarness()
+    h.start(workdir=tmp_path, config={})
+    out = h._augment_prompt("base prompt only")
+    assert out == "base prompt only"
+    assert "FIRST tool actions" not in out
+    assert "rsiplat lease request" not in out
+
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "1")
+    out2 = h._augment_prompt("base prompt only")
+    assert "FIRST tool actions" in out2
+    assert "rsiplat lease request" in out2
 
 
 def test_dry_run_launch_fails_when_rsi_disable_proxy():
