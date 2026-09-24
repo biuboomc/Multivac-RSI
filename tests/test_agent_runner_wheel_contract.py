@@ -70,6 +70,9 @@ assert CliHarnessGlue._normalize_invoke_limit(0, fallback=600) is None
 from rsiplat.runner import main as runner_main
 assert hasattr(runner_main, "dump_worker_live_env")
 assert hasattr(runner_main, "assert_timeout_nail_matches_glue")
+assert hasattr(runner_main, "assert_pack1_nails_effective")
+assert hasattr(runner_main, "live_env_stdout_line")
+assert "WORKER_LIVE_ENV_JSON" in open(runner_main.__file__).read()
 print("wheel-contract-ok")
 """
 

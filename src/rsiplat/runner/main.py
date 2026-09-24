@@ -13,7 +13,7 @@ from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
 from rsiplat.runner.engines import KNOWN_ENGINES
 
 
-def dump_worker_live_env(workdir: Path) -> Path:
+def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
     """Write redacted live-env evidence under ``workdir/.rsi/worker_live_env.json``.
 
     Post-run collect (pack1): copy from worker workdir
@@ -63,7 +63,12 @@ def dump_worker_live_env(workdir: Path) -> Path:
             (art / "worker_live_env.json").write_text(blob, encoding="utf-8")
         except OSError:
             pass
-    return out
+    return out, payload
+
+
+def live_env_stdout_line(payload: dict) -> str:
+    """Single stdout line Host can scrape from exec_result even after RELEASE."""
+    return "WORKER_LIVE_ENV_JSON=" + json.dumps(payload, ensure_ascii=False)
 
 
 def assert_timeout_nail_matches_glue() -> None:
@@ -91,6 +96,46 @@ def assert_timeout_nail_matches_glue() -> None:
             "pre-tip cli_glue under nail). Rebuild agent-runner image with tip "
             "wheel; see docs/AGENT_RUNNER_IMAGE.md. Evidence: "
             ".rsi/worker_live_env.json" % (raw, resolved)
+        )
+
+
+def assert_pack1_nails_effective() -> None:
+    """Fail closed for pack1 TIMEOUT=0 + GATE when HINT missing or four-step still injects.
+
+    db8fd42-r1: Host nails reached worker but stale wheel ignored HINT skip and
+    crushed TIMEOUT=0→1s. Also catches nails dropping from worker os.environ
+    while GATE still arrives (HINT defaults to \"1\" → four-step).
+    """
+    assert_timeout_nail_matches_glue()
+    turn_raw = (os.environ.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    if not turn_raw:
+        return
+    try:
+        turn_n = int(turn_raw)
+    except ValueError:
+        return
+    if turn_n > 0:
+        return
+    gate = (os.environ.get("RSI_AGENT_GATE") or "").strip()
+    if not gate:
+        return
+    hint = (os.environ.get("RSI_CODEX_COMPUTE_HINT") or "").strip().lower()
+    if hint not in {"0", "false", "no", "off"}:
+        raise RuntimeError(
+            "ENV_NAIL fail-closed: RSI_TURN_TIMEOUT_S=0 + RSI_AGENT_GATE set but "
+            "RSI_CODEX_COMPUTE_HINT=%r (want 0/false/no/off). Missing HINT "
+            "defaults to four-step env-lease probe. Evidence: "
+            ".rsi/worker_live_env.json / WORKER_LIVE_ENV_JSON stdout" % (hint,)
+        )
+    from rsiplat.runner.engines import CodexHarness
+
+    out = CodexHarness()._augment_prompt("nail-probe")
+    if "FIRST tool actions" in out or "[rsiplat-compute]" in out:
+        raise RuntimeError(
+            "ENV_NAIL fail-closed: RSI_CODEX_COMPUTE_HINT=0 but CodexHarness "
+            "still injects env-lease FIRST four-step (stale engines in image "
+            "wheel). Rebuild root_v2 with --no-cache tip wheel; see "
+            "docs/AGENT_RUNNER_IMAGE.md."
         )
 
 
@@ -129,14 +174,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # A: live env evidence first — unlocks Host post-run classification even on
-    # early harness failure. C: fail-closed when nail=0 but glue still kills.
+    # early harness failure. C: fail-closed when nail=0 but glue still kills /
+    # HINT missing under GATE (four-step). Stdout line survives RELEASE.
     try:
-        dump_worker_live_env(workdir)
+        _live_path, live_payload = dump_worker_live_env(workdir)
     except OSError as e:
         print(json.dumps({"ok": False, "error": f"worker_live_env dump failed: {e}"}), file=sys.stderr)
         return 2
+    print(live_env_stdout_line(live_payload), flush=True)
     try:
-        assert_timeout_nail_matches_glue()
+        assert_pack1_nails_effective()
     except RuntimeError as e:
         print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
         return 2

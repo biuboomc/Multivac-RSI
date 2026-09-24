@@ -40,7 +40,7 @@ registry.example/project-gpu/rsiplat-agent-runner:root_v2
 pip wheel . -w docker/agent-runner/wheels
 # 本地契约：pytest tests/test_agent_runner_wheel_contract.py
 # 2) 在有 Docker 的机器（control-host）build/push；建议 stamp tip sha
-sudo docker build -f docker/agent-runner/Dockerfile --target full \
+sudo docker build --no-cache -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
   -t registry.example/project-gpu/rsiplat-agent-runner:root_v2 .
 # lean 同理 --target lean
@@ -48,6 +48,9 @@ sudo docker push registry.example/project-gpu/rsiplat-agent-runner:root_v2
 ```
 
 本仓库提交 wheel + 文档 + 契约测试；**不在助手环境真 docker build/push**。
+
+**硬门（db8fd42-r1）：** 仅验 `LABEL rsi.tip_sha` 不够 — 必须 `docker build --no-cache` 打断 wheels/`pip install` 层，并用 `rsiplat.agent_runner_gate.assert_image_tip_semantics(image)` / `assert_committed_wheel_tip_semantics()` 确认 `TIMEOUT=0→turn_timeout_s() is None`、存在 `dump_worker_live_env`、`HINT=0` 不注入四步。过硬门再请批窗；本 tip 不在助手环境 docker push。
+
 
 ## 构建
 
