@@ -8,7 +8,7 @@ Modes
 -----
 * Default / ``--dry-run``: 箱内可跑。合成 JSONL + trainer dry-run 落 checkpoint 布局，
   探测硬阻塞，写 STATUS（**不伪造分数**）。
-* ``--submit-rjob``: 控制面 h-dev-new + ``RSI_BASE_MODEL_SOURCE`` 真训（gpu≤1）。
+* ``--submit-rjob``: 控制面 h-dev-new + ``RSI_BASE_MODEL_SOURCE``（仅 Host 拷贝源） → ``copy_base_model_into`` → worker ``--base=/workspace/mount_space/self/<gen>`` 真训（gpu≤1；零挂载 shared-storage 整层）。
 * ``--base-url``: 对已起的 vLLM/OpenAI-compatible 端点做 infer→answers→HEVAL
   （before=base serve，after=训后 serve；需调用方分别传入）。
 
@@ -45,7 +45,10 @@ BOUNDARY = (
     "BOUNDARY: package-1 MiniCPM close-loop = synth train → fixed trainer → "
     "checkpoint → rsibench_gpqa_heval; NOT opus/full-agent/improve-loop; "
     "NOT harbor_scores.json fixture; NOT eval-gold distillation; "
-    "MiniCPM via RSI_BASE_MODEL_SOURCE / --model-source (no platform default)"
+    "MiniCPM via RSI_BASE_MODEL_SOURCE / --model-source (no platform default); "
+    "RSI_BASE_MODEL_SOURCE is control-plane copy source only — Host.copy_base_model_into "
+    "into mount_space/self/<gen>; worker --base must NOT be /mnt/shared-storage-user/... "
+    "(zero whole-layer shared-storage mount)"
 )
 
 
@@ -187,10 +190,23 @@ def _train_submit_rjob(
     """Best-effort TrainService.submit_job on RjobRlaunchBackend.
 
     Requires control-plane env. On failure returns ok=False + error (no fake ckpt).
+
+    Zero-mount red line (PM): ``RSI_BASE_MODEL_SOURCE`` / ``base`` is **control-plane
+    only** — Host copies weights into the platform RSI dir ``self/<gen>/`` via
+    ``Host.copy_base_model_into``. Worker ``--base`` / ``base_ref`` must be the
+    remount path under ``PLATFORM_MOUNT_ROOT`` (typically
+    ``/workspace/mount_space/self/<gen>``). Never pass
+    ``/mnt/shared-storage-user/...`` as worker ``--base``, and never mount the
+    whole shared-storage layer into the job.
+
+    Order (must match remount): ``ensure_platform_rsi_dir`` → copy into that
+    ``name`` → ``submit_job`` so TRAIN remounts the same RSI child (see
+    ``rjob_rlaunch._resolve_platform_rsi_dir`` remount comments).
     """
     os.environ.setdefault("RSI_BASE_MODEL_SOURCE", str(base))
     try:
         from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+        from rsiplat.generation import PLATFORM_MOUNT_ROOT
         from rsiplat.host import Host
         from rsiplat.task_package import load_task_package
     except Exception as exc:  # noqa: BLE001
@@ -211,14 +227,57 @@ def _train_submit_rjob(
         or task.default_image
     )
     host = Host.create(task, backend, run_dir)
+    generation_id = "close-loop-minicpm"
     try:
+        # 1) Control-plane ``base`` already resolved by caller (Host-visible only).
+        # 2) Occupy platform RSI dir BEFORE copy+TRAIN so remount uses same name.
+        rsi_name = backend.ensure_platform_rsi_dir()
+        host_root = Path(backend._rsi_host_root)
+        root = host_root / rsi_name
+        if not root.is_dir():
+            return {
+                "ok": False,
+                "error": f"platform RSI dir missing after ensure: {root}",
+            }
+
+        # 3) Copy MiniCPM into self/<gen>/ under that RSI child (no whole-layer mount).
+        dest = host.copy_base_model_into(
+            generation_id,
+            source=base,
+            mount_root=root,
+        )
+
+        # 4) Worker-visible path (same tree via GPFS remount at PLATFORM_MOUNT_ROOT).
+        try:
+            rel = dest.resolve().relative_to(root.resolve())
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "error": (
+                    f"copied weight dir {dest} is not under platform RSI root {root}: {exc}"
+                ),
+            }
+        worker_base_path = PLATFORM_MOUNT_ROOT / rel
+        # Refuse leaking shared-storage host paths into worker argv.
+        worker_base_s = str(worker_base_path)
+        if worker_base_s.startswith("/mnt/shared-storage-user"):
+            return {
+                "ok": False,
+                "error": (
+                    "refuse worker base_ref under /mnt/shared-storage-user "
+                    f"(got {worker_base_s!r}); expected mount_space/self/..."
+                ),
+            }
+
         ctx = host.agent_context()
+        # artifacts.add: data + trainer script only; weights via copy_base_model_into.
         data_ref = ctx.artifacts.add_bytes(data_jsonl.read_bytes(), data_jsonl.name)
         script_ref = ctx.artifacts.add_bytes(TRAINER.read_bytes(), TRAINER.name)
+        # 5) --base only points inside self/ (worker remount), never control-plane source.
         r = ctx.train.submit_job(
             script_ref,
             data_ref,
-            base_ref=str(base),
+            base_ref=worker_base_s,
             args=["--steps", str(steps)],
             gpu=1,
             timeout_s=3600,
@@ -230,14 +289,22 @@ def _train_submit_rjob(
             "stderr_tail": (r.exec.stderr or "")[-1500:],
             "log_tail": (r.log_tail or "")[-1500:],
             "image": img,
+            "rsi_name": rsi_name,
+            "host_weight_dir": str(dest),
+            "worker_base_ref": worker_base_s,
+            "control_plane_base_source": str(base),
+            "NOTE": (
+                "control_plane_base_source is Host copy input only; "
+                "worker --base = worker_base_ref under mount_space/self/"
+            ),
         }
         if r.ok and r.candidate is not None:
             # Materialize candidate artifact into out_ckpt
             out_ckpt.mkdir(parents=True, exist_ok=True)
             for art in r.candidate.artifacts:
-                dest = out_ckpt / art.name
+                art_dest = out_ckpt / art.name
                 raw = ctx.artifacts.read_bytes(art)
-                dest.write_bytes(raw)
+                art_dest.write_bytes(raw)
             result["candidate_id"] = r.candidate.id
             result["checkpoint"] = str(out_ckpt)
         else:

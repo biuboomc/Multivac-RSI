@@ -5,6 +5,7 @@
 - 固定 trainer：`fixed_trainer/train_minicpm_sft_smoke.py`
 - 合成：`scripts/synthesize_rsibench_train_smoke.py`
 - Harbor / E2B / Tinker：**非前置**
+- 权重红线：`RSI_BASE_MODEL_SOURCE` 仅控制面拷贝；worker `--base`=`mount_space/self/<gen>`；零挂载 shared-storage 整层
 - opus / full-agent / improve-loop：**非关单**
 
 ## 箱内 dry-run（2026-09-24 14:53 CST / Asia/Shanghai）

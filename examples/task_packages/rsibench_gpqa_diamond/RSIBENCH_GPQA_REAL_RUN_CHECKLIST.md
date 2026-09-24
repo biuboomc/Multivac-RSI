@@ -14,6 +14,13 @@
 | 本地 GPU（控制面节点） | 无 | 控制面无 `nvidia-smi`；GPU 在 rjob worker |
 | `TINKER_API_KEY` / `E2B_API_KEY` | 无关单前置 | 无关单前置 |
 
+## 权重路径红线（零挂载）
+
+- 控制面：`RSI_BASE_MODEL_SOURCE` / `--model-source` 仅作 Host `copy_base_model_into` 源。
+- worker：`--base` / `base_ref` = `/workspace/mount_space/self/<gen>`（平台 RSI remount）。
+- **禁止** worker 直接吃 `/mnt/shared-storage-user/...`；**禁止**挂整层 shared-storage。
+- close_loop 顺序：`ensure_platform_rsi_dir` → copy → `submit_job`（TRAIN remount 同一 `name`）。
+
 ## 最小真跑步骤（关单）
 
 1. 在 **h-dev-new**（或 Mac→ssh）准备显式环境（**勿**依赖平台焊死默认）：

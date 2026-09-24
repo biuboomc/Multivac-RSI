@@ -1,0 +1,17 @@
+{
+  "BOUNDARY": "BOUNDARY: synthetic train for MiniCPM SFT smoke; NOT eval-profile gold; NOT seed23_random_100 distillation; NOT Host solve.sh answers",
+  "n": 4,
+  "ids": [
+    "synth_smoke_001",
+    "synth_smoke_002",
+    "synth_smoke_003",
+    "synth_smoke_004"
+  ],
+  "forbidden": [
+    "eval profile gold",
+    "gpqa_001/gpqa_004 labels",
+    "seed23_random_100 distillation",
+    "harbor solve.sh answers"
+  ],
+  "train_jsonl": "/workspace/rsi-platform/artifacts/rsibench-gpqa-minicpm-close-loop/train/train.jsonl"
+}

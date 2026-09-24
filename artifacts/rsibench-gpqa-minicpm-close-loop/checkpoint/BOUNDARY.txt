@@ -1,0 +1,1 @@
+BOUNDARY: fixed MiniCPM SFT smoke; train JSONL is synthetic (no eval-gold distillation); base via --base / RSI_BASE_MODEL_SOURCE; out = checkpoint dir
