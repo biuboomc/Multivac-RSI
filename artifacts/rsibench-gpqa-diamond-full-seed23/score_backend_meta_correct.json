@@ -1,0 +1,8 @@
+{
+  "path": "rsiplat.heval.HevalService.run_observe",
+  "NOT": "HarborFixtureBackend / harbor_scores.json",
+  "aggregate": 1.0,
+  "n_per_item": 100,
+  "agent_open_denied": true,
+  "harbor_n": 100
+}

@@ -7,7 +7,8 @@ Load:
 ```bash
 PYTHONPATH=src .venv/bin/python -c "from rsiplat.task_package import load_task_package; \
 p=load_task_package('examples/task_packages/rsibench_gpqa_diamond'); \
-print(p.agent.to_dict()['package_id'], p.host.score_backend_name)"
+print(p.agent.to_dict()['package_id'], p.host.score_backend_name, \
+      [(len(ep.items), (ep.raw or {}).get('rsibench',{}).get('scope')) for ep in p.host.eval_profiles])"
 ```
 
 ## ScoreBackend
@@ -22,10 +23,12 @@ Gold stays Host-only (profile items / Harbor `solve.sh`+`test.sh`). Agent projec
 
 ## Subset smoke vs full closing
 
-| Scope | Split | n | This knife |
+| Scope | Split / profile | n | Script / artifacts |
 |---|---|---|---|
-| **Subset smoke** (shipped profile) | `smoke_subset` = `gpqa_001` + `gpqa_004` | ≤5 (here 2) | **Yes** — package load + HEVAL/Harbor score path |
-| **Full closing** | `seed23_random_100` | ≈100 | **No** — run separately; do **not** treat subset as full-benchmark evidence |
+| **Subset smoke** (primary profile) | `smoke_subset` = `gpqa_001` + `gpqa_004` (`eval/profile.json`) | 2 | `scripts/smoke_rsibench_gpqa_diamond_package.py` → `artifacts/rsibench-gpqa-diamond-package-smoke*` |
+| **Full closing** (2nd profile) | `seed23_random_100` (`eval/profile_seed23_random_100.json`) | ≈100 | `scripts/smoke_rsibench_gpqa_diamond_full.py` → `artifacts/rsibench-gpqa-diamond-full-seed23/` |
+
+**Do not** treat subset smoke as full-benchmark evidence. Tips that close the full knife must point at the full script + `seed23_random_100` actual_n≈100.
 
 Full Harbor dataset path (Host):
 
@@ -33,16 +36,30 @@ Full Harbor dataset path (Host):
 
 Env: `RSIBENCH_DATA` (default `/workspace/RSIBench-Data`).
 
-## Smoke
+Primary profile stays **subset_smoke** (product default unchanged). Full closing selects the second package profile by `rsibench.scope=full_seed23_random_100` (same `load_task_package` path).
+
+## Smoke (subset)
 
 ```bash
 RSIBENCH_DATA=/workspace/RSIBench-Data \
   PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_package.py \
   --out artifacts/rsibench-gpqa-diamond-package-smoke
-# optional non-stub harness (codex preferred when env allows):
+# optional non-stub harness:
 RSI_HARNESS=codex RSIBENCH_DATA=/workspace/RSIBench-Data \
   PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_package.py \
   --harness codex --out artifacts/rsibench-gpqa-diamond-package-smoke
 ```
 
-Acceptance must go through **configuration package** (`load_task_package` → `EvalBroker.open_from_package` / ScoreBackend). Do not treat Host-only scripts that bypass the package as a pass.
+## Full closing (`seed23_random_100`)
+
+```bash
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
+  --harness codex --out artifacts/rsibench-gpqa-diamond-full-seed23
+# Host path only:
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
+  --harness none --out artifacts/rsibench-gpqa-diamond-full-seed23
+```
+
+Acceptance must go through **configuration package** (`load_task_package` → ScoreBackend / EvalBroker on the full profile). Do not treat Host-only scripts that bypass the package (`batch_gpqa_heval_host.py` alone) as a pass.

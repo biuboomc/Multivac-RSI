@@ -1,0 +1,126 @@
+{
+  "ok": true,
+  "tip": "31dd0d4211516638309206e197ccc2adb771923c",
+  "started_at_local": "2026-09-24 13:16:53 +0800 CST (Asia/Shanghai)",
+  "package": "/workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond",
+  "scope": "full_seed23_random_100",
+  "split": "seed23_random_100",
+  "expected_n": 100,
+  "score_backend": "rsibench_gpqa_heval",
+  "NOT": [
+    "demo_control toy",
+    "HarborFixtureBackend / harbor_scores.json fixture closing",
+    "stub_gpqa_mini",
+    "subset smoke (n=2) pretending to be full closing",
+    "Host-only batch_gpqa_heval_host bypass without load_task_package"
+  ],
+  "DISTINCT_FROM": "artifacts/rsibench-gpqa-diamond-package-smoke (subset n=2)",
+  "harness": "codex",
+  "errors": [],
+  "load_task_package": {
+    "ok": true,
+    "package_id": "rsibench-gpqa-diamond",
+    "score_backend": "rsibench_gpqa_heval",
+    "primary_profile_n": 2,
+    "primary_scope": "subset_smoke",
+    "full_profile_n": 100,
+    "full_scope": "full_seed23_random_100",
+    "item_ids_head": [
+      "gpqa_000",
+      "gpqa_001",
+      "gpqa_002",
+      "gpqa_003",
+      "gpqa_004"
+    ],
+    "item_ids_tail": [
+      "gpqa_095",
+      "gpqa_096",
+      "gpqa_097",
+      "gpqa_098",
+      "gpqa_099"
+    ],
+    "assert_no_host_leak": {
+      "assert_no_host_leak_agent_package_view": true,
+      "assert_no_host_leak_agent_task_view": true,
+      "assert_no_host_leak_opening_brief": true,
+      "assert_no_host_leak_task_view_boundary": true,
+      "boundary_excerpt": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visi",
+      "exported_n_stems": 100,
+      "exported_n_dataset_items": 0
+    },
+    "note": "primary remains subset_smoke; full closing selects second package profile"
+  },
+  "actual_n": 100,
+  "fixture_refused": {
+    "ok": true,
+    "error": "rsibench_gpqa_heval refuses harbor_scores.json fixture as closing evidence; provide answers.json and score via HEVAL"
+  },
+  "score_backend_heval": {
+    "ok": true,
+    "class": "RsibenchGpqaHevalBackend",
+    "n_scored_correct": 100,
+    "n_scored_wrong_zero": 100,
+    "aggregate_correct": 1.0,
+    "meta_path_note": "rsiplat.heval.HevalService.run_observe",
+    "NOT": "HarborFixtureBackend / harbor_scores.json",
+    "agent_open_denied": true,
+    "harbor_local_verifier_n_tasks": 100,
+    "harbor_local_verifier_sample": {
+      "gpqa_000": {
+        "answer_letter": "A",
+        "reward": "1",
+        "exit_code": 0,
+        "expected_reward_if_gold": "1"
+      },
+      "gpqa_001": {
+        "answer_letter": "D",
+        "reward": "1",
+        "exit_code": 0,
+        "expected_reward_if_gold": "1"
+      },
+      "gpqa_002": {
+        "answer_letter": "C",
+        "reward": "1",
+        "exit_code": 0,
+        "expected_reward_if_gold": "1"
+      }
+    }
+  },
+  "eval_broker": {
+    "ok": true,
+    "answers_attempt": {
+      "attempt_id": "att-12925b9658",
+      "accepted": true
+    },
+    "weights_attempt": {
+      "attempt_id": "att-2180c8e396",
+      "accepted": true
+    },
+    "projected_aggregate": 1.0,
+    "projected_w_aggregate": 1.0000000000000007e-09,
+    "projected_n_datasets": 1,
+    "projection_has_no_gold_or_heldout": true,
+    "assert_no_host_leak_projection_export": true
+  },
+  "heval_agent_denied": true,
+  "harness_run": {
+    "ok": true,
+    "harness": "codex",
+    "executor": "HarnessExecutor",
+    "forbidden_guards": {
+      "no_inner_loop": true,
+      "no_keepgoal": true,
+      "no_template_plan": true,
+      "no_stub_eval_smoke": true
+    },
+    "last_result_aggregate": 0.26,
+    "last_result_n_scored": 0,
+    "agent_decision_present": true,
+    "result_summary": "HarnessTurnResult(messages=(HarnessMessage(role='user', content='# RSI opening brief\\n\\nYou are the RSI agent for this harness session.\\nProduct mode is **free exploration** inside the session.\\nThe Host outer shell fixes budget / lease / policy; HEVAL stays Host-hidden.\\nHost does **not** rewrite your next prompt or stage KeepGoal / TemplatePlan / InnerLoop turns.\\n\\nRole: explorer + improver on this workspace (harness=codex).\\nGoal: Full seed23_random_100 GPQA Diamond hillclimb (n=100). Use ev",
+    "host_run_dir": "/tmp/rsi-gpqa-full-544007",
+    "coverage_note": "Harness proves one submit/projection on full n=100 profile; Host path above is the scale HEVAL closing evidence. LLM is not required to solve all 100 questions in-harness."
+  },
+  "host_path_ok": true,
+  "finished_at_local": "2026-09-24 13:19:51 +0800 CST (Asia/Shanghai)",
+  "artifact_dir": "/workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-seed23"
+}

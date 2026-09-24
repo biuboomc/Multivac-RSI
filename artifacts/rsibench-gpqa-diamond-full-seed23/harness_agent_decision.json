@@ -1,0 +1,4 @@
+{
+  "based_on_projection": true,
+  "note": "Evaluation performed on n≈100 tasks (seed23_random_100 GPQA Diamond full hillclimb split). Initial attempt scored 0.26 aggregate accuracy."
+}
