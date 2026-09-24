@@ -163,9 +163,9 @@ def image_for_role(role: str, image: str) -> str:
     exists, so the lease is FAILED and ``lease exec`` never runs.
     """
     if str(role) == "train" and str(image).strip() in {"", "local:agent"}:
-        from rsiplat.compute.backends.rjob_rlaunch import DEFAULT_RJOB_IMAGE
+        from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
 
-        return DEFAULT_RJOB_IMAGE
+        return AGENT_RUNNER_IMAGE
     return image
 
 

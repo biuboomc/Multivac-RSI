@@ -310,12 +310,16 @@ def test_mock_rjob_connect_entry(tmp_path):
 
 
 
-def test_train_request_without_image_uses_roll() -> None:
+def test_train_request_without_image_uses_agent_runner() -> None:
     from rsiplat.agent_cli import image_for_role
+    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
     from rsiplat.compute.backends.rjob_rlaunch import DEFAULT_RJOB_IMAGE
 
-    assert image_for_role("train", "local:agent") == DEFAULT_RJOB_IMAGE
-    assert image_for_role("train", "") == DEFAULT_RJOB_IMAGE
+    assert image_for_role("train", "local:agent") == AGENT_RUNNER_IMAGE
+    assert image_for_role("train", "") == AGENT_RUNNER_IMAGE
+    assert "root_v2" in AGENT_RUNNER_IMAGE
+    assert "ROLL_0722" not in AGENT_RUNNER_IMAGE
+    assert AGENT_RUNNER_IMAGE != DEFAULT_RJOB_IMAGE
     assert image_for_role("env", "local:agent") == "local:agent"
     assert image_for_role("train", "registry.example/custom:tag") == "registry.example/custom:tag"
 
