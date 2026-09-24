@@ -1,4 +1,4 @@
-# tip=791ee712de7c0ad466b80f07297d25c3d88fe354
+# tip=bf4756e5d80c2accc3155ec4a3874bbbde154107
 # actual_n=100 split=seed23_random_100 B_closing agent-autonomous
 # model=claude-opus-5 channel=newapi-final-validation
 # source /home/box/.secrets/newapi-final-validation.env  # channel only; no keys in artifacts

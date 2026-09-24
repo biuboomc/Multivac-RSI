@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "tip": "791ee712de7c0ad466b80f07297d25c3d88fe354",
+  "tip": "bf4756e5d80c2accc3155ec4a3874bbbde154107",
   "started_at_local": "2026-09-24 14:24:26 +0800 CST (Asia/Shanghai)",
   "package": "/workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond",
   "scope": "full_seed23_random_100",
