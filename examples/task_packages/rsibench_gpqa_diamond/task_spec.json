@@ -199,6 +199,7 @@
     "NOTE_what_to_change": "WHAT to change: synth non-GPQA train data + LoRA/SFT on fixed MiniCPM via AgentGate-leased platform GPU/rjob (gpu<=1); not host-proxy submit.",
     "NOTE_what_to_eval": "WHAT to eval: post-train MiniCPM checkpoint @ seed23_random_100 ≈100 (rsibench_gpqa_heval).",
     "NOTE_what_not": "NOT: main-agent self-modifying its own scaffold/code; NOT narrating Tinker as closing.",
-    "NOTE_agentgate_gpu": "Pack1 closing: main agent on CPU Session self-declares GPU<=1 via AgentGate (rsiplat lease request --role train --gpu 1 → wait → connect fixed trainer → release). Outer-ring/host proxy rjob GPU submit without AgentGate is forbidden for closing. scripts/*_close_loop.py --submit-rjob = pathway-only."
+    "NOTE_agentgate_gpu": "Pack1 closing: main agent on CPU Session self-declares GPU<=1 via AgentGate (rsiplat lease request --role train --gpu 1 → wait → connect fixed trainer → release). Outer-ring/host proxy rjob GPU submit without AgentGate is forbidden for closing. scripts/*_close_loop.py --submit-rjob = pathway-only.",
+    "agent_runner_image": "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2"
   }
 }

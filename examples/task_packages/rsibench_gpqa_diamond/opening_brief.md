@@ -3,6 +3,8 @@
 > **Dean 硬纠偏（2026-09-24）：包1关单 ≠ 脚本 close_loop。**
 > `rsibench_gpqa_minicpm_close_loop.py` / serve_heval artifacts（含任意 before→after 分）= **pathway-only**，**不算关单**。
 
+**Session 配置：** agent CPU worker 使用 `extra.agent_runner_image` / `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` = `registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2`；train/deploy 镜像仍按显式配置。**身份：** Host/control-plane 设置 `RSIPLAT_RJOB_SSH_IDENTITY` 或提供 `~/.ssh/id_ed25519`；密钥不进入 agent workspace（见 `docs/TEST_SAFETY.md`）。
+
 ## 关单（你必须走的路径）
 
 你是 harness **主 agent**（`harness_model=platform-owned` 自由探索）。**`self_modify_agent=false`**：不要改自己的 scaffold / KeepGoal / own-loop。

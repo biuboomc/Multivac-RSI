@@ -21,6 +21,8 @@ print(sum(len(list(ds.items)) for ds in p.host.primary_profile.datasets))"
 # → 100
 ```
 
+**Agent CPU image:** `extra.agent_runner_image` pins the CPU Session worker to `registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2`; `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` is already this value. Keep `default_image` / train image selection separate. **Identity:** Host/control-plane must set `RSIPLAT_RJOB_SSH_IDENTITY` or provide `~/.ssh/id_ed25519`; keys never enter the agent workspace (see `docs/TEST_SAFETY.md`).
+
 ## ScoreBackend
 
 - **Name**: `rsibench_gpqa_heval`
