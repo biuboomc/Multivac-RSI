@@ -114,6 +114,11 @@ class AgentGateHandler:
         self._client = client
         self._resolve = artifacts_resolve
         self._describe_view = describe_view
+        # legacy default ``local:agent`` 会在真实 rjob 上被拒；钉到当前 worker pin。
+        if not default_image or default_image == "local:agent":
+            from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
+
+            default_image = AGENT_RUNNER_IMAGE
         self._default_image = default_image
         self._gateway = gateway
         self._eval_broker = eval_broker
@@ -245,6 +250,21 @@ class AgentGateHandler:
         # No heval.* / score / gold ops on the agent gate — sealed Host surface.
         # (Scorer lives in rsiplat.heval; AgentGate never dispatches it.)
         image = str(req.get("image") or self._default_image)
+        if not self._as_host:
+            # Fail-closed at gate: agent cannot pick wrong / non-registry image.
+            # Evidence c5d16e0-r1: train used stale 6a9742e9; env used local:agent.
+            from rsiplat.agent_cpu import (
+                assert_agent_registry_lease_image,
+                assert_agent_train_lease_image,
+            )
+
+            try:
+                if role is Role.TRAIN:
+                    image = assert_agent_train_lease_image(image)
+                else:
+                    image = assert_agent_registry_lease_image(image)
+            except ValueError as e:
+                raise LeaseRejected(str(e), "policy") from e
         timeout_s = int(req.get("timeout_s", 300))
         spec = LeaseSpec(
             role=role,

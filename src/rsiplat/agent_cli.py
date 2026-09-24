@@ -156,13 +156,16 @@ def cmd_eval_last_result(args: argparse.Namespace) -> int:
 
 
 def image_for_role(role: str, image: str) -> str:
-    """Train on the real cluster cannot use the local agent image.
+    """Agent-visible leases cannot use the local agent image on real rjob.
 
-    ``rsiplat lease request --role train`` defaults ``--image`` to
+    ``rsiplat lease request`` historically defaulted ``--image`` to
     ``local:agent``. The rjob backend rejects that before the replica
-    exists, so the lease is FAILED and ``lease exec`` never runs.
+    exists (env lease FAILED); train also must match the worker pin.
+    Empty / ``local:agent`` → current ``AGENT_RUNNER_IMAGE`` digest pin.
+    Explicit wrong digests are still rejected at AgentGate (fail-closed).
     """
-    if str(role) == "train" and str(image).strip() in {"", "local:agent"}:
+    img = str(image).strip()
+    if img in {"", "local:agent"}:
         from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
 
         return AGENT_RUNNER_IMAGE

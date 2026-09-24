@@ -65,6 +65,69 @@ def resolve_agent_runner_image(image: str | None = None) -> str:
     return assert_image_digest_pinned(raw)
 
 
+def image_sha256_digest(image: str) -> str | None:
+    """Return ``sha256:<hex>`` from a digest-pinned ref, else None."""
+    img = (image or "").strip()
+    marker = "@sha256:"
+    if marker not in img:
+        return None
+    hexpart = img.rsplit(marker, 1)[-1].strip()
+    hexpart = hexpart.split("/", 1)[0].split("@", 1)[0].split()[0]
+    if not hexpart:
+        return None
+    return f"sha256:{hexpart}"
+
+
+def assert_agent_train_lease_image(image: str) -> str:
+    """Fail-closed: agent ``role=train`` image must match current AGENT_RUNNER_IMAGE pin.
+
+    Rejects bare tags (``:root_v2``), stale digests (e.g. ``6a9742e9…``), and any
+    image whose digest ≠ the pinned worker ``AGENT_RUNNER_IMAGE`` digest.
+    Accepts exact pin string or same ``@sha256:`` digest (tag@digest form OK).
+    """
+    img = assert_image_digest_pinned(image)
+    pinned = resolve_agent_runner_image()
+    want = image_sha256_digest(pinned)
+    got = image_sha256_digest(img)
+    if img == pinned or (want is not None and got == want):
+        return img
+    raise ValueError(
+        "agent train lease image must match AGENT_RUNNER_IMAGE pin "
+        f"({pinned}); refusing {img!r}"
+    )
+
+
+def assert_agent_registry_lease_image(image: str) -> str:
+    """Fail-closed: agent-visible lease image must be a registry ``@sha256:`` pin.
+
+    Rejects ``local:`` / ``mock:`` and other non-registry schemes (rjob refuses
+    them at provision; gate rejects earlier so gate_audit shows LeaseRejected).
+    Requires a registry-looking hostname and ``@sha256:`` digest.
+    """
+    img = (image or "").strip()
+    if not img:
+        raise ValueError("lease image is required")
+    lower = img.lower()
+    if lower.startswith("local:") or lower.startswith("mock:"):
+        raise ValueError(
+            f"agent lease refuses non-registry image {img!r}; "
+            "pass a registry image (registry..../...@sha256:...)"
+        )
+    # hostname = segment before first / (strip tag/digest for host check)
+    host = img.split("/", 1)[0]
+    if "@" in host:
+        host = host.split("@", 1)[0]
+    if ":" in host and not host.startswith("["):
+        # host:port — drop port; keep IPv6 bracket form as-is
+        host = host.rsplit(":", 1)[0]
+    if "." not in host and not host.lower().startswith("registry"):
+        raise ValueError(
+            f"agent lease refuses non-registry image {img!r}; "
+            "expected registry hostname (e.g. registry..../...@sha256:...)"
+        )
+    return assert_image_digest_pinned(img)
+
+
 def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
     img = resolve_agent_runner_image(image)
     spec = LeaseSpec(
