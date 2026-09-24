@@ -1,63 +1,51 @@
-# STATUS — package rsibench-gpqa-diamond（MiniCPM + rjob 关单）
+# STATUS — package rsibench-gpqa-diamond
 
-- **Primary / closing eval**：**full seed23_random_100（n≈100）**（`eval/profile_seed23_random_100.json` / alias `eval/profile.json`；scope `full_seed23_random_100`）
-- **medium n=16 / smoke n=2**：**SMOKE ONLY**，**不是** package closing 证据（Dean 2026-09-24）
-- 关单定义：合成 train → 固定 trainer（rjob **gpu≤1**）训 MiniCPM → `rsibench_gpqa_heval` checkpoint 前后分；**closing 只认 full≈100**
-- 入口：`scripts/rsibench_gpqa_minicpm_close_loop.py`
-- 固定 trainer：`fixed_trainer/train_minicpm_sft_smoke.py`
-- 合成：`scripts/synthesize_rsibench_train_smoke.py`（已扩至 ~24 行 FINAL-letter STEM MCQ；**禁评测集蒸馏**）
-- Harbor / E2B / Tinker：**非前置**
-- 红线不变：`gpu≤1`；`stop≠delete`；权重 **copy into `self/`**；零挂载 shared-storage 整层；**禁** fixture/`harbor_scores.json`、**禁** opus 刷题当关单；synth **禁** eval distillation
+> **Dean 硬纠偏（2026-09-24）：** `scripts/rsibench_gpqa_minicpm_close_loop.py` 及 artifacts
+> （含 before/after 如 0.5→0.43）= **通路参考（pathway-only）**，**不算包1关单**。
 
-## Profiles
+## 包1关单（唯一口径）
 
-| Order | Path | Scope | n | Role |
-|---|---|---|---|---|
-| 1 (primary / closing) | `eval/profile_seed23_random_100.json` (+ `eval/profile.json` alias) | `full_seed23_random_100` | ≈100 | **closing only** |
-| 2 | `eval/profile_medium_n16.json` | `medium_n16_smoke_only` | 16 | **SMOKE ONLY** — not closing |
-| 3 | `eval/profile_smoke_n2.json` | `smoke_n2_only` | 2 | **SMOKE ONLY** — not closing |
+关单只认 **harness 主 agent 自由探索** 闭环：
 
-Closing path: `--profile primary` **OR** `--profile full` → n≈100（identity lookup，不靠 list index）。
+1. `observe` / task-view（金标 **Host-only**，agent 面不可见）
+2. 主 agent **合成 train**（**禁评测集蒸馏**）→ 经固定 trainer / rjob 训 **target=MiniCPM**
+3. Host `answers.json` → `eval submit-attempt` / **`eval last-result`**（真 `rsibench_gpqa_heval`）
 
-## 箱内 dry-run（closing path）
+关键钉死：
+
+- **自改对象 = target MiniCPM 权重**，**不是**主 agent 自身 scaffold / KeepGoal / own-loop 自改
+- **禁**把 KeepGoal、agent own-loop、脚本 `*_close_loop.py` artifacts 单独当作关单 SoT
+- 关单 SoT **必须含 harness 轨迹**；仅有 close_loop / serve_heval artifacts → **FAIL**（验证契约）
+
+## pathway-only（非关单）
+
+| 材料 | 角色 |
+|---|---|
+| `scripts/rsibench_gpqa_minicpm_close_loop.py` + `artifacts/rsibench-gpqa-minicpm-close-loop/**` | 通路 / 算力冒烟；**≠关单** |
+| tip 链 close_loop HEVAL（如 0.5→0.43、n=100） | 通路分数参考；**≠关单**、**非涨分叙事** |
+| medium n16 / smoke n2 | **SMOKE ONLY** |
+| opus / full-agent / improve-loop / tip `bf4756e` | 通路参考；**≠关单** |
+
+红线（通路与关单共用）：`gpu≤1`；`stop≠delete`；权重 Host→`mount_space/self/...`；零挂载 shared-storage 整层；禁 fixture/`harbor_scores.json`；synth **禁** eval distillation。
+
+## Profiles（评测规模）
+
+| Order | Path | n | Role |
+|---|---|---|---|
+| 1 | `eval/profile_seed23_random_100.json` | ≈100 | 关单评测规模（仍须经 harness 轨迹） |
+| 2 | `eval/profile_medium_n16.json` | 16 | SMOKE ONLY |
+| 3 | `eval/profile_smoke_n2.json` | 2 | SMOKE ONLY |
+
+## 通路复现（非关单）
 
 ```bash
+# pathway-only — NOT package-1 closing evidence
 PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \
-  --out artifacts/rsibench-gpqa-minicpm-close-loop --dry-run --steps 1 --n-train 16 \
-  --profile full
+  --out artifacts/rsibench-gpqa-minicpm-close-loop --dry-run --profile primary
 ```
 
-CLI `--steps` 默认仍为 **1**（不破坏 dry-run CI）。
+## 关单入口（harness）
 
-## 控制面复现（control-host，closing = full≈100）
-
-```bash
-export RSI_BASE_MODEL_SOURCE=/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B
-export RSI_DEPLOY_IMAGE=registry.example/project-gpu/account_image:ROLL_0722
-RSIBENCH_DATA=/workspace/RSIBench-Data PYTHONPATH=src \
-  python scripts/rsibench_gpqa_minicpm_close_loop.py \
-  --out artifacts/rsibench-gpqa-minicpm-close-loop \
-  --profile full --steps 8 --n-train 16 --submit-rjob
-# 起 vLLM 后补真评（serve HEVAL + raw jsonl）：
-#   --before-base-url http://.../v1 --base-url http://.../v1
-# summary 含 letter_nonempty_rate_before/after；infer/raw_{before,after}.jsonl
-```
-
-`--profile primary` 与 `--profile full` 等价指向 n≈100。
-
-### Smoke only（非关单）
-
-```bash
-# medium n16 — SMOKE ONLY, NOT closing evidence
-PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \
-  --out artifacts/rsibench-gpqa-minicpm-close-loop-medium-smoke \
-  --profile medium --dry-run --steps 1 --n-train 16
-```
-
-**不宣称涨分**；关单证据必须是 full≈100 HEVAL，不是 n16/n2 smoke。
-
-## 硬阻塞 / 未证
-
-- 箱上无 `RSI_BASE_MODEL_SOURCE` / 无 GPU / 无 `rjob` / 无法解析 `control-host`
-- 真 rjob SFT 出 WEIGHTS + 训后 serve → before/after HEVAL on full≈100
-- TRAIN 镜像 torch/transformers/peft 可用性
+加载本 package → harness 会话 → 主 agent 自由探索至 `eval last-result`。
+固定 trainer：`fixed_trainer/train_minicpm_sft_smoke.py`。
+合成参考：`scripts/synthesize_rsibench_train_smoke.py`（可被主 agent 调用，**不可**替代 harness 轨迹）。
