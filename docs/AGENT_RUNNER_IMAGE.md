@@ -63,6 +63,19 @@ sudo docker push registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-age
 
 **硬门（db8fd42-r1）：** 仅验 `LABEL rsi.tip_sha` 不够 — 必须 `docker build --no-cache` 打断 wheels/`pip install` 层，并用 `rsiplat.agent_runner_gate.assert_image_tip_semantics(image)` / `assert_committed_wheel_tip_semantics()` 确认 `TIMEOUT=0→turn_timeout_s() is None`、存在 `dump_worker_live_env`、`HINT=0` 不注入四步。过硬门再请批窗；本 tip 不在助手环境 docker push。
 
+### Codex bwrap digest（BWRAP_DIGEST_MISMATCH）
+
+Codex CLI（如 `@openai/codex@0.154.0`）把期望的 bubblewrap sha256 **编进二进制**；sandbox 启动时校验 `/opt/harness/bin/bwrap`。digest 不符 → `BWRAP_DIGEST_MISMATCH`，`approval=never` **无法绕过**。
+
+- **钉文件（进仓库）：** `docker/agent-runner/bwrap.codex-digest` → `sha256:01fb705f067bd5365b63d8ad2323a61c8d007733ca5e649437e086f3fb9935d8`
+- **正确二进制：** 与镜像内 Codex **同版**的 `codex-resources/bwrap`（npm `@openai/codex-linux-x64` … `/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap`，约 530KB musl）
+- **禁止：** 系统 `/usr/bin/bwrap` / distro bubblewrap 0.6.x（约 72KB；本仓库曾误 vendor，got=`d7880722…`）
+- **本地同步：** `bash scripts/sync-codex-bwrap.sh`（写 `vendor/bin/bwrap`，gitignore；对钉校验）
+- **构建硬门：** `:full` Dockerfile 在 COPY 后 `sha256sum` 与钉比对，不匹配则 build fail
+- **重建：** bwrap 变更必须 `docker build --no-cache --target full`（COPY 层缓存会留下旧二进制），再 push `:root_v2` 并更新 `AGENT_RUNNER_IMAGE` `@sha256:` pin
+- **契约：** `pytest tests/test_bwrap_codex_digest.py`
+
+
 
 ## 构建
 
@@ -144,7 +157,8 @@ scripts, and the rsiplat wheel under `docker/agent-runner/wheels/` when needed.
    # expect: chord, pi-agent-core, pi-ai, pi-tui (e.g. 0.85.1)
    ```
 3. **Also required for `:full`** (unchanged): `vendor/bin/{codex,opencode,node,pi,bwrap}`,
-   (`bwrap` = bubblewrap; Codex `--sandbox workspace-write` needs it on PATH).
+   (`bwrap` = **Codex-bundled** `codex-resources/bwrap` matching `bwrap.codex-digest`;
+   **never** system `/usr/bin/bwrap` — see § Codex bwrap digest). Sync: `bash scripts/sync-codex-bwrap.sh`.
    `vendor/wheels/` (DSH SDK + deps), and `docker/agent-runner/wheels/rsiplat-*.whl`.
 4. **Dockerfile**: `COPY docker/agent-runner/vendor/pi/` → `/opt/harness/pi/`
    (includes `node_modules/...`). Build verifies the four packages exist.
@@ -177,6 +191,7 @@ sudo docker run --rm --entrypoint bash rsiplat-agent-runner:full -c \
 把下面放到 `docker/agent-runner/vendor/`（已 gitignore，不进仓库）：
 
 - `bin/codex`、`bin/opencode`、`bin/node`、`bin/pi`（Linux x64 原生/包装）
+- `bin/bwrap`：**必须** Codex 同版 `codex-resources/bwrap`（`scripts/sync-codex-bwrap.sh`），禁系统 bubblewrap；钉见 `bwrap.codex-digest`
 - `pi/`（`@earendil-works/pi-coding-agent` 解包目录）
 - `wheels/`：`deepseek-harness-sdk` + `deepseek-harness-runtime-bin`（manylinux x86_64）及其依赖（pydantic 等）
 
@@ -250,7 +265,8 @@ Prefer **codex** first (script default):
 HARNESS=codex STEPS=2 bash scripts/e2e-option-a-nonstub-smoke.sh
 ```
 
-`:full` must include `/opt/harness/bin/bwrap`. The smoke adds
-`--cap-add=SYS_ADMIN --security-opt seccomp=unconfined` for nested bwrap on
-h-dev kernels that deny unprivileged userns. Credentials: host
+`:full` must include `/opt/harness/bin/bwrap` whose sha256 matches
+`docker/agent-runner/bwrap.codex-digest` (Codex-bundled, not system bwrap).
+The smoke adds `--cap-add=SYS_ADMIN --security-opt seccomp=unconfined` for
+nested bwrap on h-dev kernels that deny unprivileged userns. Credentials: host
 `~/newapi-harness.env` only — never commit or log keys.

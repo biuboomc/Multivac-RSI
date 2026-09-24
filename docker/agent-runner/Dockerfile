@@ -67,7 +67,11 @@ COPY docker/agent-runner/vendor/bin/opencode  /opt/harness/bin/opencode
 COPY docker/agent-runner/vendor/bin/node      /opt/harness/bin/node
 COPY docker/agent-runner/vendor/bin/pi        /opt/harness/bin/pi
 # Codex sandbox (workspace-write) needs bubblewrap on PATH.
+# MUST be Codex-bundled codex-resources/bwrap (same Codex version as vendor/bin/codex),
+# NOT system /usr/bin/bwrap — Codex embeds expected sha256 and rejects mismatch
+# (BWRAP_DIGEST_MISMATCH; approval=never cannot bypass). See bwrap.codex-digest.
 COPY docker/agent-runner/vendor/bin/bwrap     /opt/harness/bin/bwrap
+COPY docker/agent-runner/bwrap.codex-digest   /opt/harness/bin/bwrap.codex-digest
 # vendor/pi/ includes node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}
 # (gitignored; prepare via docs bake checklist / rsi-full-vendor-sync.tgz).
 COPY docker/agent-runner/vendor/pi/           /opt/harness/pi/
@@ -78,6 +82,9 @@ COPY docker/agent-runner/vendor/wheels/       /opt/wheels-dsh/
 COPY docker/agent-runner/vendor/lib/ /opt/harness/lib/
 RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
              /opt/harness/bin/node /opt/harness/bin/pi /opt/harness/bin/bwrap \
+ && expected="$(sed 's/^sha256://' /opt/harness/bin/bwrap.codex-digest | tr -d '[:space:]')" \
+ && got="$(sha256sum /opt/harness/bin/bwrap | awk '{print $1}')" \
+ && test -n "$expected" && test "$got" = "$expected" \
  && /opt/harness/bin/bwrap --version \
  && if [ -f /opt/harness/lib/libatomic.so.1 ]; then \
       ln -sf /opt/harness/lib/libatomic.so.1 /usr/local/lib/libatomic.so.1; \
