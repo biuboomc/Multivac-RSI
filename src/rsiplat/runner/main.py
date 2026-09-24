@@ -13,6 +13,87 @@ from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
 from rsiplat.runner.engines import KNOWN_ENGINES
 
 
+def dump_worker_live_env(workdir: Path) -> Path:
+    """Write redacted live-env evidence under ``workdir/.rsi/worker_live_env.json``.
+
+    Post-run collect (pack1): copy from worker workdir
+    ``.rsi/worker_live_env.json`` (or ``artifacts/worker_live_env.json`` fallback).
+    Never writes secret values — only present/absent + public nail strings.
+    """
+    from rsiplat.runner.cli_glue import CliHarnessGlue
+
+    turn_raw = (os.environ.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    hint_raw = (os.environ.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+    gate = (os.environ.get("RSI_AGENT_GATE") or "").strip()
+    model_id = (
+        os.environ.get("RSI_CODEX_MODEL") or os.environ.get("OPENAI_MODEL") or ""
+    ).strip()
+    api_key_set = bool(
+        (os.environ.get("RSI_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+    )
+    resolved = CliHarnessGlue().turn_timeout_s()
+    try:
+        import rsiplat as _rp
+
+        rsiplat_file = str(getattr(_rp, "__file__", "") or "")
+        rsiplat_version = str(getattr(_rp, "__version__", "") or "")
+    except Exception:  # noqa: BLE001 — evidence must not crash runner
+        rsiplat_file = ""
+        rsiplat_version = ""
+    payload = {
+        "RSI_TURN_TIMEOUT_S": turn_raw,
+        "RSI_CODEX_COMPUTE_HINT": hint_raw,
+        "RSI_AGENT_GATE_present": bool(gate),
+        "model_id": model_id,
+        "api_key_set": api_key_set,
+        "resolved_turn_timeout_s": resolved,
+        "rsiplat_file": rsiplat_file,
+        "rsiplat_version": rsiplat_version,
+        "sys_path_0": str(sys.path[0]) if sys.path else "",
+    }
+    rsi = workdir / ".rsi"
+    rsi.mkdir(parents=True, exist_ok=True)
+    out = rsi / "worker_live_env.json"
+    blob = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    out.write_text(blob, encoding="utf-8")
+    # Optional mirror when artifacts/ already exists (Host collect convenience).
+    art = workdir / "artifacts"
+    if art.is_dir():
+        try:
+            (art / "worker_live_env.json").write_text(blob, encoding="utf-8")
+        except OSError:
+            pass
+    return out
+
+
+def assert_timeout_nail_matches_glue() -> None:
+    """Fail closed when nail says no-kill but glue still returns a positive wall.
+
+    Detects a stale agent-runner wheel (pre-tip cli_glue) under a Host that
+    already nails ``RSI_TURN_TIMEOUT_S=0``.
+    """
+    from rsiplat.runner.cli_glue import CliHarnessGlue
+
+    raw = (os.environ.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    if not raw:
+        return
+    try:
+        n = int(raw)
+    except ValueError:
+        return
+    if n > 0:
+        return
+    resolved = CliHarnessGlue().turn_timeout_s()
+    if resolved is not None:
+        raise RuntimeError(
+            "ENV_NAIL fail-closed: RSI_TURN_TIMEOUT_S=%r nails no turn kill but "
+            "CliHarnessGlue.turn_timeout_s() returned %r (stale rsiplat wheel / "
+            "pre-tip cli_glue under nail). Rebuild agent-runner image with tip "
+            "wheel; see docs/AGENT_RUNNER_IMAGE.md. Evidence: "
+            ".rsi/worker_live_env.json" % (raw, resolved)
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rsi-agent-runner", description="RSI agent runner (pluggable open-source harness)")
     p.add_argument("--harness", default=os.environ.get("RSI_HARNESS", "stub"),
@@ -46,6 +127,19 @@ def main(argv: list[str] | None = None) -> int:
             "engines": {k: s.list_files() for k, s in surfaces.items()},
         }, ensure_ascii=False))
         return 0
+
+    # A: live env evidence first — unlocks Host post-run classification even on
+    # early harness failure. C: fail-closed when nail=0 but glue still kills.
+    try:
+        dump_worker_live_env(workdir)
+    except OSError as e:
+        print(json.dumps({"ok": False, "error": f"worker_live_env dump failed: {e}"}), file=sys.stderr)
+        return 2
+    try:
+        assert_timeout_nail_matches_glue()
+    except RuntimeError as e:
+        print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
+        return 2
 
     harness = load_harness(args.harness)
     caps = harness.capabilities()

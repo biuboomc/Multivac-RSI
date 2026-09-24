@@ -185,6 +185,25 @@ class CliHarnessGlue:
             return None
         return n
 
+    @staticmethod
+    def _normalize_invoke_limit(timeout_s: int | None, *, fallback: int | None) -> int | None:
+        """Resolve wall limit; ``<=0`` means unbounded (never ``max(1, 0)`` → 1s).
+
+        Callers that pass ``timeout_s=0`` (or a glue that mis-forwards nail 0)
+        must not invent a 1-second PTY deadline — that matches the r1 FAIL
+        ``timed out after 1 seconds`` symptom (H1).
+        """
+        limit = fallback if timeout_s is None else timeout_s
+        if limit is None:
+            return None
+        try:
+            n = int(limit)
+        except (TypeError, ValueError):
+            return fallback
+        if n <= 0:
+            return None
+        return n
+
     def invoke(
         self,
         argv: Sequence[str],
@@ -200,7 +219,7 @@ class CliHarnessGlue:
         if want_pty:
             return self._invoke_pty(argv, timeout_s=timeout_s)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
-        limit = self.turn_timeout_s() if timeout_s is None else timeout_s
+        limit = self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s())
         return subprocess.run(
             list(argv),
             capture_output=True,
@@ -219,7 +238,8 @@ class CliHarnessGlue:
     ) -> subprocess.CompletedProcess[str]:
         """Run argv under a PTY so CLIs that require a TTY do not hang on pipes."""
         assert self._workdir is not None
-        limit = self.turn_timeout_s() if timeout_s is None else timeout_s
+        # H1: limit<=0 / None → unbounded. Never ``max(1, int(0))`` → 1s kill.
+        limit = self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s())
         unbounded = limit is None
         master, slave = pty.openpty()
         try:
@@ -238,7 +258,7 @@ class CliHarnessGlue:
         # Keep only a tail. A 4h Codex transcript in RAM OOMs a 15Gi host.
         tail = bytearray()
         tail_cap = 2 * 1024 * 1024
-        deadline = None if unbounded else time.monotonic() + max(1, int(limit))
+        deadline = None if unbounded else time.monotonic() + int(limit)
         try:
             while True:
                 if deadline is None:

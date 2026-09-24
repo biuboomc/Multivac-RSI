@@ -13,13 +13,21 @@ them via ``env=`` (see ``collect_worker_env``).
 Refuses Host HarnessExecutor / Host answers / close_loop-as-closing modes.
 Does **not** change AgentGate semantics or DEFAULT_RJOB_IMAGE.
 
-Timeouts / compute hint (pack1)
---------------------------------
+Timeouts / compute hint (pack1) — ENV_NAIL
+-----------------------------------------
   Launch ``--timeout`` is the agent_cpu **lease wall**. Codex turn wall clock is
   ``RSI_TURN_TIMEOUT_S`` (pack1 default ``0`` = no turn kill; see
   ``cli_glue.turn_timeout_s``). Pack1 also defaults ``RSI_CODEX_COMPUTE_HINT=0``
   so opening_brief / skill ``role=train`` is not overridden by the env-lease
   FIRST four-step probe in ``CodexHarness._augment_prompt``.
+
+  Delivery: ``collect_worker_env`` nails → ``run_agent_cpu_worker`` promotes
+  TIMEOUT/HINT via ``set_extra_policy_env`` (same Host path as GATE) **and**
+  ``compute.exec(..., env=)``. Live evidence at worker start:
+  ``.rsi/worker_live_env.json`` (TIMEOUT/HINT, resolved turn_timeout,
+  rsiplat.__file__/version, sys.path[0]; never secrets). Post-run: copy that
+  file from the worker workdir. Fail-closed if nail=0 but glue still returns a
+  positive turn_timeout (stale wheel).
 
 Usage
 -----
