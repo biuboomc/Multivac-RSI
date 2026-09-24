@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Host thin wrapper: launch pack1 harness ONLY via run_agent_cpu_worker.
 
-Worker-resident product path (Dean / lead 2026-09-24):
+Worker-resident product path (Dean / lead 2026-09-24; tip A):
   Host opens AgentGate + stages files → run_agent_cpu_worker →
   container ``python -m rsiplat.runner.main`` (pid/logs in replica).
+
+Tip A wires the real path (Host ``ComputeClient`` + worker ``env=`` injection).
+Operators must not unsupervised-run without a PM window; ``--dry-run-launch``
+is the safe verify. Host process must supply model id + API key; launch injects
+them via ``env=`` (see ``collect_worker_env``).
 
 Refuses Host HarnessExecutor / Host answers / close_loop-as-closing modes.
 Does **not** change AgentGate semantics or DEFAULT_RJOB_IMAGE.
@@ -11,16 +16,21 @@ Does **not** change AgentGate semantics or DEFAULT_RJOB_IMAGE.
 Usage
 -----
   PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py --check
-  # real run (PM-approved only; not today by default):
-  # PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py --harness codex ...
+  PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py --dry-run-launch \\
+    --gate-endpoint tcp://10.1.2.3:9400 --advertise-host 10.1.2.3 --gate-token tok
+  # real run (PM-approved only):
+  # PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py \\
+  #   --harness codex --run-dir /path/run --gate-endpoint tcp://… \\
+  #   --advertise-host … --gate-token … [--backend rjob|local]
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -44,10 +54,69 @@ FORBIDDEN_HOST_MODES = frozenset(
     }
 )
 
+# Keep Host (and its AgentGate) alive across the worker call.
+_HOST_KEEPALIVE: list[Any] = []
+
 
 def _fail(msg: str) -> int:
     print(f"FAIL: {msg}", file=sys.stderr)
     return 2
+
+
+def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Collect Host-process env keys to inject into the agent_cpu worker.
+
+    Model / base URL / key equivalents:
+      - RSI_CODEX_MODEL or OPENAI_MODEL
+      - RSI_CODEX_BASE_URL or OPENAI_BASE_URL
+      - RSI_LLM_API_KEY or OPENAI_API_KEY → always set RSI_LLM_API_KEY in worker
+        env (cli_glue maps it to OPENAI_API_KEY); also set OPENAI_API_KEY when
+        available so engines.py Codex path works.
+    Optional defaults when unset: RSI_CODEX_SANDBOX=workspace-write,
+    RSI_CODEX_NETWORK_ACCESS=1.
+    """
+    src = dict(environ) if environ is not None else dict(os.environ)
+    out: dict[str, str] = {}
+
+    model = (src.get("RSI_CODEX_MODEL") or src.get("OPENAI_MODEL") or "").strip()
+    if model:
+        out["RSI_CODEX_MODEL"] = model
+        openai_model = (src.get("OPENAI_MODEL") or "").strip()
+        out["OPENAI_MODEL"] = openai_model or model
+
+    base = (src.get("RSI_CODEX_BASE_URL") or src.get("OPENAI_BASE_URL") or "").strip()
+    if base:
+        out["RSI_CODEX_BASE_URL"] = base
+        openai_base = (src.get("OPENAI_BASE_URL") or "").strip()
+        out["OPENAI_BASE_URL"] = openai_base or base
+
+    key = (src.get("RSI_LLM_API_KEY") or src.get("OPENAI_API_KEY") or "").strip()
+    if key:
+        out["RSI_LLM_API_KEY"] = key
+        out["OPENAI_API_KEY"] = key
+
+    sandbox = (src.get("RSI_CODEX_SANDBOX") or "").strip() or "workspace-write"
+    out["RSI_CODEX_SANDBOX"] = sandbox
+    net = (src.get("RSI_CODEX_NETWORK_ACCESS") or "").strip() or "1"
+    out["RSI_CODEX_NETWORK_ACCESS"] = net
+
+    return out
+
+
+def redact_env_for_plan(env: Mapping[str, str]) -> dict[str, Any]:
+    """Public view of worker env for dry-run / result JSON — never secret values."""
+    model_id = (env.get("RSI_CODEX_MODEL") or env.get("OPENAI_MODEL") or "").strip()
+    api_key_set = bool(
+        (env.get("RSI_LLM_API_KEY") or env.get("OPENAI_API_KEY") or "").strip()
+    )
+    return {
+        "model_id": model_id,
+        "api_key_set": api_key_set,
+        "base_url_set": bool(
+            (env.get("RSI_CODEX_BASE_URL") or env.get("OPENAI_BASE_URL") or "").strip()
+        ),
+        "keys_present": sorted(str(k) for k in env.keys()),
+    }
 
 
 def check_contracts(*, package: Path = PKG) -> list[str]:
@@ -150,6 +219,84 @@ def refuse_host_mode(mode: str | None) -> str | None:
     return None
 
 
+def resolve_gate_token(args: argparse.Namespace) -> str:
+    return (
+        (args.gate_token or "").strip()
+        or (os.environ.get("RSI_AGENT_GATE_TOKEN") or "").strip()
+    )
+
+
+def build_launch_plan(args: argparse.Namespace) -> dict[str, Any]:
+    """Call-site plan for run_agent_cpu_worker (safe for dry-run JSON)."""
+    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, agent_cpu_argv
+
+    worker_env = collect_worker_env()
+    token = resolve_gate_token(args)
+    plan: dict[str, Any] = {
+        "fn": "run_agent_cpu_worker",
+        "harness": args.harness,
+        "prompt": args.prompt,
+        "timeout_s": args.timeout,
+        "workdir": args.workdir,
+        "gate_endpoint": args.gate_endpoint,
+        "gate_token_set": bool(token),
+        "advertise_host": args.advertise_host,
+        "image": AGENT_RUNNER_IMAGE,
+        "argv": agent_cpu_argv(
+            prompt=args.prompt, harness=args.harness, workdir=args.workdir
+        ),
+        "env_public": redact_env_for_plan(worker_env),
+        "backend": getattr(args, "backend", "rjob"),
+        "run_dir": str(args.run_dir) if getattr(args, "run_dir", None) else None,
+        "NOTE": (
+            "Host must supply model id + API key in process env; launch injects "
+            "via env=. Secrets never appear in this plan. This script never calls "
+            "HarnessExecutor.run_turn or submits Host answers."
+        ),
+    }
+    stage = getattr(args, "stage_dir", None)
+    if stage is not None:
+        plan["stage_dir"] = str(stage)
+    return plan
+
+
+def open_host_compute(
+    package: Path,
+    run_dir: Path,
+    backend: str,
+) -> Any:
+    """Build Host + backend; return Host ComputeClient (keep Host alive).
+
+    Does not pass a custom image that mutates DEFAULT_RJOB_IMAGE; Rjob uses
+    constructor defaults / package task_spec like other scripts.
+    """
+    from rsiplat.compute.backends.local import LocalProcessBackend
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from rsiplat.host import Host
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(package)
+    task = pkg.host.task_spec
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    be = str(backend or "rjob").strip().lower()
+    if be == "local":
+        backend_obj: Any = LocalProcessBackend(run_dir / "units")
+    elif be in {"rjob", "rjob_rlaunch"}:
+        # Constructor defaults — do not override image / DEFAULT_RJOB_IMAGE.
+        backend_obj = RjobRlaunchBackend()
+    else:
+        raise ValueError(f"unsupported backend {backend!r}; use rjob or local")
+
+    host = Host.create(task, backend_obj, run_dir)
+    # Token already in env (or set by caller); listen opens TCP when configured.
+    if (os.environ.get("RSI_AGENT_GATE_LISTEN") or "").strip():
+        host.start_agent_gate()
+    _HOST_KEEPALIVE.append(host)
+    return host.host_compute()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=(
@@ -182,14 +329,54 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="tcp:// gate for container (required for real run)",
     )
-    p.add_argument("--gate-token", default=None)
+    p.add_argument(
+        "--gate-token",
+        default=None,
+        help="AgentGate token (falls back to RSI_AGENT_GATE_TOKEN)",
+    )
     p.add_argument("--advertise-host", default=None)
+    p.add_argument(
+        "--run-dir",
+        type=Path,
+        default=None,
+        help="Host run directory (required for real non-dry-run launch)",
+    )
+    p.add_argument(
+        "--stage-dir",
+        type=Path,
+        default=None,
+        help="optional host dir to stage into worker workdir",
+    )
+    p.add_argument(
+        "--backend",
+        default="rjob",
+        choices=("rjob", "local"),
+        help="compute backend (local = LocalProcessBackend smoke; default rjob)",
+    )
     p.add_argument(
         "--dry-run-launch",
         action="store_true",
         help="after checks, print planned run_agent_cpu_worker kwargs; do not call compute",
     )
     return p
+
+
+def _require_worker_env(worker_env: Mapping[str, str]) -> str | None:
+    model = (worker_env.get("RSI_CODEX_MODEL") or worker_env.get("OPENAI_MODEL") or "").strip()
+    key = (
+        worker_env.get("RSI_LLM_API_KEY") or worker_env.get("OPENAI_API_KEY") or ""
+    ).strip()
+    if not model:
+        return (
+            "worker env missing model id: set RSI_CODEX_MODEL or OPENAI_MODEL "
+            "on the Host process before launch"
+        )
+    if not key:
+        return (
+            "worker env missing API key: set RSI_LLM_API_KEY or OPENAI_API_KEY "
+            "on the Host process before launch"
+        )
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -199,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     if refused:
         return _fail(refused)
     mode = str(args.mode).strip().lower().replace("-", "_")
-    if mode not in {"agent_cpu", "worker_resident", "worker-resident".replace("-", "_")}:
+    if mode not in {"agent_cpu", "worker_resident"}:
         return _fail(
             f"unsupported --mode {args.mode!r}; only agent_cpu / worker_resident "
             "(Host wrapper must ONLY call run_agent_cpu_worker)"
@@ -211,68 +398,96 @@ def main(argv: list[str] | None = None) -> int:
             for e in errors:
                 print(f"FAIL: {e}", file=sys.stderr)
             return 2
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "mode": "agent_cpu",
-                    "worker_resident": True,
-                    "train_role_available": True,
-                    "void_session": VOID_SESSION_ID,
-                    "launch": "run_agent_cpu_worker",
-                    "runner": "python -m rsiplat.runner.main",
-                    "close_loop_as_closing": False,
-                    "host_answers_as_closing": False,
-                },
-                ensure_ascii=False,
-            )
-        )
         if args.check and not args.dry_run_launch:
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "mode": "agent_cpu",
+                        "worker_resident": True,
+                        "train_role_available": True,
+                        "void_session": VOID_SESSION_ID,
+                        "launch": "run_agent_cpu_worker",
+                        "runner": "python -m rsiplat.runner.main",
+                        "close_loop_as_closing": False,
+                        "host_answers_as_closing": False,
+                    },
+                    ensure_ascii=False,
+                )
+            )
             return 0
 
-    if args.check and not args.dry_run_launch:
-        return 0
-
-    # Real launch path — requires compute client; not used in --check.
-    from rsiplat.agent_cpu import agent_cpu_argv, run_agent_cpu_worker
-
-    planned: dict[str, Any] = {
-        "fn": "run_agent_cpu_worker",
-        "harness": args.harness,
-        "prompt": args.prompt,
-        "timeout_s": args.timeout,
-        "workdir": args.workdir,
-        "gate_endpoint": args.gate_endpoint,
-        "argv": agent_cpu_argv(
-            prompt=args.prompt, harness=args.harness, workdir=args.workdir
-        ),
-        "NOTE": (
-            "Host must supply a ComputeClient; this script never calls "
-            "HarnessExecutor.run_turn or submits Host answers."
-        ),
-    }
     if args.dry_run_launch:
-        print(json.dumps(planned, ensure_ascii=False, indent=2))
+        plan = build_launch_plan(args)
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
+
+    if args.check:
+        return 0
+
+    # Real launch path — Host ComputeClient + run_agent_cpu_worker.
+    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, run_agent_cpu_worker
 
     if not args.gate_endpoint:
-        return _fail("real launch requires --gate-endpoint tcp://… (or use --check)")
+        return _fail("real launch requires --gate-endpoint tcp://… (or use --check / --dry-run-launch)")
+    if not str(args.gate_endpoint).strip().lower().startswith("tcp://"):
+        return _fail("real launch requires --gate-endpoint tcp://…")
 
-    # Import compute only when actually launching (keeps --check GPU-free).
-    try:
-        from rsiplat.compute.client import ComputeClient  # type: ignore
-    except Exception:
-        ComputeClient = None  # type: ignore
-
-    if ComputeClient is None:
+    token = resolve_gate_token(args)
+    if not token:
         return _fail(
-            "ComputeClient unavailable in this environment; use --check / --dry-run-launch"
+            "real launch requires --gate-token or RSI_AGENT_GATE_TOKEN in the Host env"
         )
+    if not args.advertise_host:
+        return _fail("real launch requires --advertise-host (dialable Host address)")
+    if args.run_dir is None:
+        return _fail("real launch requires --run-dir")
 
-    return _fail(
-        "refusing unsupervised real cluster launch from this tip "
-        "(no real cluster run today; PM must approve a separate run window)"
+    worker_env = collect_worker_env()
+    missing = _require_worker_env(worker_env)
+    if missing:
+        return _fail(missing)
+
+    # Ensure gate token is in process env before optional start_agent_gate TCP.
+    os.environ.setdefault("RSI_AGENT_GATE_TOKEN", token)
+
+    try:
+        compute = open_host_compute(
+            package=Path(args.package),
+            run_dir=Path(args.run_dir),
+            backend=str(args.backend),
+        )
+    except Exception as exc:  # noqa: BLE001 — surface clearly to operators
+        return _fail(f"open_host_compute failed: {exc}")
+
+    result = run_agent_cpu_worker(
+        compute,
+        prompt=args.prompt,
+        timeout_s=args.timeout,
+        harness=args.harness,
+        workdir=args.workdir,
+        image=AGENT_RUNNER_IMAGE,
+        env=worker_env,
+        gate_endpoint=args.gate_endpoint,
+        gate_token=token,
+        advertise_host=args.advertise_host,
+        stage_dir=args.stage_dir,
     )
+
+    env_public = redact_env_for_plan(worker_env)
+    exit_code = int(getattr(result, "exit_code", 1))
+    summary = {
+        "ok": exit_code == 0,
+        "exit_code": exit_code,
+        "harness": args.harness,
+        "model_id": env_public.get("model_id") or "",
+        "api_key_set": env_public.get("api_key_set"),
+        "fn": "run_agent_cpu_worker",
+        "image": AGENT_RUNNER_IMAGE,
+        "backend": args.backend,
+    }
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if exit_code == 0 else 1
 
 
 if __name__ == "__main__":
