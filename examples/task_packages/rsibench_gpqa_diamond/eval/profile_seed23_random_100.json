@@ -20,7 +20,7 @@
     "n_tasks": 100,
     "n_concurrent": 1,
     "step_limit": 200,
-    "description": "FULL closing split: all 100 Harbor tasks under gpqa_diamond/datasets/seed23_random_100. Distinct from smoke_subset (gpqa_001+gpqa_004). Do not confuse with subset smoke evidence.",
+    "description": "FULL-profile pathway split (NOT package-1 closing): all 100 Harbor tasks under gpqa_diamond/datasets/seed23_random_100. Distinct from smoke_subset (gpqa_001+gpqa_004). Do not confuse with subset smoke evidence.",
     "n_attempts": 1
   },
   "locked_interfaces": {

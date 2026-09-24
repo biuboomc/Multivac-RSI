@@ -6,7 +6,7 @@ Acceptance path:
   → real HevalService + optional Harbor local verifier.
 
 NOT demo_control toy. NOT HarborFixtureBackend / harbor_scores.json closing.
-NOT full seed23_random_100 (~100) — that closing run is separate.
+NOT full seed23_random_100 (~100) — that full-profile pathway is separate and NOT package-1 closing.
 
 Optional --harness codex|opencode runs one non-stub HarnessExecutor turn
 (LocalProcessBackend). Default --harness none is Host package path only.
@@ -409,7 +409,7 @@ tip: `{tip}`
 package: `{args.package}`
 score_backend: `rsibench_gpqa_heval` ({type(backend).__name__})
 subset: {list(SUBSET_IDS)} (n={len(SUBSET_IDS)})
-full closing: seed23_random_100 ≈100 — **NOT this knife**
+full-profile pathway: seed23_random_100 ≈100 — **NOT package-1 closing**
 
 ## Proven
 - load_task_package + assert_no_host_leak on agent_package_view / agent_task_view / opening_brief / boundary
@@ -419,7 +419,7 @@ full closing: seed23_random_100 ≈100 — **NOT this knife**
 - harness={harness}
 
 ## NOT proven
-- Full seed23_random_100 (~100) closing
+- Full seed23_random_100 (~100) pathway / NOT package-1 closing
 - E2B / Tinker / paid Harbor cloud runner
 """,
         encoding="utf-8",

@@ -20,7 +20,7 @@
     "n_tasks": 2,
     "n_concurrent": 1,
     "step_limit": 200,
-    "description": "SUBSET smoke only: gpqa_001 + gpqa_004 from RSIBench-Data Harbor trees. NOT full seed23_random_100 (~100). Full closing run is separate — do not treat this subset as full-benchmark evidence.",
+    "description": "SUBSET smoke only: gpqa_001 + gpqa_004 from RSIBench-Data Harbor trees. NOT full seed23_random_100 (~100). Full-profile pathway is separate and is NOT package-1 closing — do not treat this subset as full-benchmark evidence.",
     "n_attempts": 1
   },
   "locked_interfaces": {

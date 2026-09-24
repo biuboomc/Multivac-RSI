@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
-"""Full B-closing evidence for RSIBench GPQA Diamond — seed23_random_100 (n≈100).
+"""Pathway evidence for RSIBench GPQA Diamond — seed23_random_100 (n≈100).
 
-Acceptance path (PM/Review lock):
-  load_task_package('examples/task_packages/rsibench_gpqa_diamond')
-  → select package eval profile scope=full_seed23_random_100 (n=100)
-  → ScoreBackend rsibench_gpqa_heval (HevalService + Harbor local verifier)
-  → EvalBroker open on that profile (Host plumbing: answers + weights)
-  → non-stub HarnessExecutor (codex preferred) multi-turn: agent AUTONOMOUSLY
-    answers all ~100 items and eval.submit_attempt
+This is a pathway / **NOT package-1 closing** script. It exercises:
+  load_task_package → full profile → rsibench_gpqa_heval / EvalBroker
+  → non-stub HarnessExecutor agent trajectory and answer submission.
 
-FORBIDDEN as closing evidence:
-  Host writing answers.json / all-A seed then harness-only-submit
-  (deleted seeded = {i: "A" ...} path). Answers MUST come from harness
-  agent trajectory (gate audit / agent_decision / agent_cycles).
+The agent-answer and projection evidence here (including the full-agent artifact)
+is not the package-1 closure object. True package-1 closure is synthetic train →
+Tinker training of the official Qwen3.5-35B-A3B-Base → post-training checkpoint
+→ E2B/Harbor evaluation of the checkpoint score.
 
-Distinct from subset smoke (n=2). Do NOT treat subset artifacts as this knife.
+Pathway guard: Host must not seed answers.json or turn harness-only submission
+into closure evidence; answers should come from the harness trajectory.
+Distinct from subset smoke (n=2). Neither subset nor this pathway closes package 1.
 """
 from __future__ import annotations
 
@@ -173,7 +171,7 @@ def _prompt_turn(
         f"EVAL ONLY — harness turn {turn}/{steps} seed23_random_100 (n={EXPECTED_N}).\n"
         "FORBIDDEN: lease.*/heval.*/eval.score. FORBIDDEN: Host-seeded answers (there are NONE).\n"
         "SPEED: best-effort letter guesses OK — do NOT deep-solve each GPQA item.\n"
-        "MANDATORY gate ops this closing: eval.task_view (turn1) + eval.submit_attempt (final).\n\n"
+        "MANDATORY gate ops for this pathway: eval.task_view (turn1) + eval.submit_attempt (final).\n\n"
     )
     if turn == 1:
         body = (
@@ -223,7 +221,7 @@ def main() -> int:
         "--harness",
         default=os.environ.get("RSI_HARNESS_FORCE")
         or os.environ.get("RSI_HARNESS")
-        or "opencode",  # B-closing mainline: opencode+chat (Codex blocked on final-validation)
+        or "opencode",  # pathway mainline: opencode+chat (Codex blocked on final-validation)
         help="opencode|codex (default: opencode). Codex blocked when channel lacks /v1/responses.",
     )
     ap.add_argument(
@@ -280,23 +278,23 @@ def main() -> int:
         "split": SPLIT,
         "expected_n": EXPECTED_N,
         "score_backend": "rsibench_gpqa_heval",
-        "B_closing": True,
+        "pathway_not_package1_close": True,
         "seeded_answers_forbidden": True,
         "model": model_stamp,
         "channel": channel_stamp,
         "wire_api": wire_api_stamp,
         "NOT": [
             "demo_control toy",
-            "HarborFixtureBackend / harbor_scores.json fixture closing",
+            "HarborFixtureBackend / harbor_scores.json as package-1 closing",
             "stub_gpqa_mini",
-            "subset smoke (n=2) pretending to be full closing",
+            "subset smoke (n=2) pretending to be package-1 closure",
             "Host-only batch_gpqa_heval_host bypass without load_task_package",
             "Host seeded all-A answers.json then harness-only-submit",
-            "harness_answers_seeded.json as closing evidence",
+            "harness_answers_seeded.json as package-1 closing evidence",
         ],
         "DISTINCT_FROM": [
             "artifacts/rsibench-gpqa-diamond-package-smoke (subset n=2)",
-            "artifacts/rsibench-gpqa-diamond-full-seed23 (seeded all-A plumbing only — NOT B close)",
+            "artifacts/rsibench-gpqa-diamond-full-seed23 (seeded all-A plumbing only — NOT package-1 close)",
         ],
         "harness": args.harness,
         "steps": int(args.steps),
@@ -375,7 +373,7 @@ def main() -> int:
         "item_ids_head": item_ids[:5],
         "item_ids_tail": item_ids[-5:],
         "assert_no_host_leak": leak_checks,
-        "note": "primary remains subset_smoke; full closing selects second package profile",
+        "note": "primary remains subset_smoke; pathway selects second package profile; NOT package-1 closing",
     }
     summary["actual_n"] = n_items
     summary["split"] = SPLIT
@@ -554,9 +552,9 @@ def main() -> int:
         summary["harness_run"] = {
             "skipped": True,
             "ok": False,
-            "reason": "harness=none — B closing REQUIRES non-stub agent autonomous answers",
+            "reason": "harness=none — pathway requires non-stub agent autonomous answers",
         }
-        summary["errors"].append("B closing refused: harness=none")
+        summary["errors"].append("pathway refused: harness=none")
     else:
         if harness == "stub":
             raise SystemExit("refusing stub harness")
@@ -595,7 +593,7 @@ def main() -> int:
             hws,
             brief=(
                 (pkg.host.opening_brief_text or "")
-                + "\n\n## This session (B closing)\n"
+                + "\n\n## This session (pathway; NOT package-1 closing)\n"
                 "Full split `seed23_random_100` (n=100). "
                 "**No Host-seeded answers.json.** You author every letter, "
                 "then submit-attempt + last-result.\n"
@@ -605,7 +603,7 @@ def main() -> int:
         )
         (hws / "AGENTS.md").write_text(
             "# Agent notes\n\n"
-            "EVAL-ONLY B closing. Do NOT call lease/request/wait/connect/release.\n"
+            "EVAL-ONLY pathway evidence (NOT package-1 closing). Do NOT call lease/request/wait/connect/release.\n"
             "Use rsiplat eval task-view / submit-attempt / last-result only.\n"
             "You MUST write answers.json yourself — Host does not seed it.\n",
             encoding="utf-8",
@@ -829,7 +827,7 @@ def main() -> int:
             "turn_results": turn_results,
             "host_run_dir": str(hrun),
             "coverage_note": (
-                "B closing: non-stub agent autonomously authored answers for all "
+                "Pathway: non-stub agent autonomously authored answers for all "
                 f"{EXPECTED_N} items across {steps} harness turns; "
                 "Host HEVAL gold/wrong above is ScoreBackend plumbing only."
             ),
@@ -869,7 +867,7 @@ def main() -> int:
         and bool(summary.get("eval_broker", {}).get("ok"))
         and int(summary.get("actual_n") or 0) == EXPECTED_N
     )
-    harness_req = True  # B closing always requires harness agent answers
+    harness_req = True  # pathway run requires harness agent answers
     harness_ok = bool((summary.get("harness_run") or {}).get("ok"))
     summary["ok"] = bool(host_ok and harness_ok)
     summary["host_path_ok"] = host_ok
@@ -883,7 +881,10 @@ def main() -> int:
     )
     hr = summary.get("harness_run") or {}
     (out / "STATUS.md").write_text(
-        f"""# STATUS — RSIBench GPQA Diamond **B closing** (`seed23_random_100` agent)
+        f"""> **Pathway evidence / NOT package-1 closing.** True package-1 closure is
+> Tinker post-training checkpoint evaluation through E2B/Harbor, not agent GPQA answers.
+
+# STATUS — RSIBench GPQA Diamond **pathway / NOT package-1 closing** (`seed23_random_100` agent)
 
 Time: {summary['started_at_local']} → {summary['finished_at_local']}
 tip: `{tip}`
@@ -894,9 +895,9 @@ package: `{args.package}`
 score_backend: `rsibench_gpqa_heval` ({type(backend).__name__})
 **split / n: `{SPLIT}` / actual_n={n_items}** (expected {EXPECTED_N})
 harness: `{harness}` steps={hr.get('steps')} ok={hr.get('ok')}
-B mainline: harness=`opencode` + chat/completions + model=`claude-opus-5` + channel=`newapi-final-validation`. Codex path BLOCKED/未证 (CLI rejects wire_api=chat; channel `/v1/responses` not implemented).
+Pathway mainline: harness=`opencode` + chat/completions + model=`claude-opus-5` + channel=`newapi-final-validation`. Codex path BLOCKED/未证 (CLI rejects wire_api=chat; channel `/v1/responses` not implemented).
 
-## B 关单锁死
+## 通路证据（NOT package-1 closing）
 
 - 非 stub agent（codex 优先）在 seed23_random_100≈100 上**自主作答**（多 turn）
 - answers **禁止** Host seeded / 脚本灌答案（已删除 `seeded = {{i: "A" ...}}` 路径）
@@ -923,14 +924,14 @@ B mainline: harness=`opencode` + chat/completions + model=`claude-opus-5` + chan
 ## NOT / boundaries
 - E2B / Tinker / paid Harbor cloud runner
 - Changing product defaults (primary profile remains subset_smoke)
-- Prior `full-seed23` seeded all-A tip is plumbing only — **not** this B close
+- Prior `full-seed23` seeded all-A tip is plumbing only — **not** package-1 closing
 """,
         encoding="utf-8",
     )
     repro = "\n".join(
         [
             f"# tip={tip}",
-            f"# actual_n={n_items} split={SPLIT} B_closing agent-autonomous",
+            f"# actual_n={n_items} split={SPLIT} pathway agent-autonomous; NOT package-1 closing",
             f"# model={model_stamp} channel={channel_stamp}",
             "# source /home/box/.secrets/newapi-final-validation.env  # channel only; no keys in artifacts",
             "RSIBENCH_DATA=/workspace/RSIBench-Data \\",
