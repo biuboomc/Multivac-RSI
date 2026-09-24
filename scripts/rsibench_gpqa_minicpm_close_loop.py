@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Package-1 closure loop: synth train → MiniCPM fixed trainer → checkpoint HEVAL.
+
+关单对象 = MiniCPM checkpoint 前后分（真 rsibench_gpqa_heval）。
+禁：harbor_scores.json fixture、opus/full-agent/improve-loop 刷题、评测集蒸馏。
+
+Modes
+-----
+* Default / ``--dry-run``: 箱内可跑。合成 JSONL + trainer dry-run 落 checkpoint 布局，
+  探测硬阻塞，写 STATUS（**不伪造分数**）。
+* ``--submit-rjob``: 控制面 control-host + ``RSI_BASE_MODEL_SOURCE`` 真训（gpu≤1）。
+* ``--base-url``: 对已起的 vLLM/OpenAI-compatible 端点做 infer→answers→HEVAL
+  （before=base serve，after=训后 serve；需调用方分别传入）。
+
+Harbor/E2B/Tinker 非前置。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+TZ = ZoneInfo("Asia/Shanghai")
+PKG_DEFAULT = ROOT / "examples/task_packages/rsibench_gpqa_diamond"
+TRAINER = PKG_DEFAULT / "fixed_trainer" / "train_minicpm_sft_smoke.py"
+SYNTH = ROOT / "scripts" / "synthesize_rsibench_train_smoke.py"
+EXAMPLE_BASE = (
+    "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B"
+)
+
+BOUNDARY = (
+    "BOUNDARY: package-1 MiniCPM close-loop = synth train → fixed trainer → "
+    "checkpoint → rsibench_gpqa_heval; NOT opus/full-agent/improve-loop; "
+    "NOT harbor_scores.json fixture; NOT eval-gold distillation; "
+    "MiniCPM via RSI_BASE_MODEL_SOURCE / --model-source (no platform default)"
+)
+
+
+def _now() -> str:
+    return datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S %z %Z (Asia/Shanghai)")
+
+
+def _git_tip() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
+        ).strip()
+    except Exception:
+        return ""
+
+
+def _resolve_base(explicit: str | None) -> Path | None:
+    if explicit:
+        return Path(explicit)
+    env = (os.environ.get("RSI_BASE_MODEL_SOURCE") or "").strip()
+    if env:
+        return Path(env)
+    return None
+
+
+def _probe_blockers(base: Path | None, submit_rjob: bool) -> list[str]:
+    blockers: list[str] = []
+    if base is None:
+        blockers.append(
+            "RSI_BASE_MODEL_SOURCE / --model-source unset "
+            "(no platform MiniCPM default; EXAMPLE path is docs-only)"
+        )
+    elif not base.is_dir():
+        blockers.append(f"base weights not visible at {base}")
+    try:
+        subprocess.check_output(
+            ["bash", "-lc", "command -v nvidia-smi"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except Exception:
+        blockers.append("no local nvidia-smi (box/control-plane node may lack GPU)")
+    # control-host / rjob
+    try:
+        subprocess.check_output(
+            ["bash", "-lc", "command -v rjob"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except Exception:
+        if submit_rjob:
+            blockers.append("rjob CLI missing; --submit-rjob needs control-host control plane")
+        else:
+            blockers.append("rjob CLI missing on this host (expected on box; ok for --dry-run)")
+    try:
+        subprocess.check_output(
+            ["getent", "hosts", "control-host"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        if submit_rjob:
+            blockers.append(
+                "cannot resolve control-host; real rjob must run on control plane "
+                "(docs/TEST_SAFETY.md)"
+            )
+    return blockers
+
+
+def _run(cmd: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    print("+", " ".join(cmd), flush=True)
+    return subprocess.run(
+        cmd, cwd=str(cwd or ROOT), text=True, capture_output=True, check=False
+    )
+
+
+def _synth(out_train: Path, n: int) -> dict[str, Any]:
+    out_train.mkdir(parents=True, exist_ok=True)
+    cp = _run(
+        [sys.executable, str(SYNTH), "--out", str(out_train), "--n", str(n)]
+    )
+    if cp.returncode != 0:
+        raise SystemExit(f"synth failed:\n{cp.stdout}\n{cp.stderr}")
+    manifest = json.loads((out_train / "synth_manifest.json").read_text(encoding="utf-8"))
+    return manifest
+
+
+def _train_dry_or_local(
+    *,
+    data_jsonl: Path,
+    base: Path | None,
+    out_ckpt: Path,
+    steps: int,
+    dry_run: bool,
+) -> dict[str, Any]:
+    out_ckpt.mkdir(parents=True, exist_ok=True)
+    argv = [
+        sys.executable,
+        str(TRAINER),
+        "--data",
+        str(data_jsonl),
+        "--out",
+        str(out_ckpt),
+        "--steps",
+        str(steps),
+    ]
+    if base is not None:
+        argv.extend(["--base", str(base)])
+    if dry_run or base is None or not base.is_dir():
+        argv.append("--dry-run")
+        # dry-run still needs a base string for meta; use EXAMPLE as docs label only
+        if base is None:
+            argv.extend(["--base", EXAMPLE_BASE])
+    cp = _run(argv)
+    if cp.returncode != 0:
+        return {
+            "ok": False,
+            "stdout": cp.stdout[-2000:],
+            "stderr": cp.stderr[-2000:],
+            "dry_run": "--dry-run" in argv,
+        }
+    meta_path = out_ckpt / "trainer_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    meta["ok"] = True
+    meta["dry_run"] = "--dry-run" in argv or meta.get("mode") == "dry_run"
+    meta["stdout_tail"] = (cp.stdout or "")[-500:]
+    return meta
+
+
+def _train_submit_rjob(
+    *,
+    data_jsonl: Path,
+    base: Path,
+    out_ckpt: Path,
+    steps: int,
+    image: str | None,
+) -> dict[str, Any]:
+    """Best-effort TrainService.submit_job on RjobRlaunchBackend.
+
+    Requires control-plane env. On failure returns ok=False + error (no fake ckpt).
+    """
+    os.environ.setdefault("RSI_BASE_MODEL_SOURCE", str(base))
+    try:
+        from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+        from rsiplat.host import Host
+        from rsiplat.task_package import load_task_package
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"import failed: {exc}"}
+
+    pkg = load_task_package(PKG_DEFAULT)
+    run_dir = out_ckpt.parent / "rjob_host_run"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    backend = RjobRlaunchBackend()
+    # Mutate task image if provided
+    task = pkg.host.task_spec
+    img = (
+        image
+        or (os.environ.get("RSI_TRAIN_IMAGE") or "").strip()
+        or (os.environ.get("RSI_DEPLOY_IMAGE") or "").strip()
+        or task.default_image
+    )
+    host = Host.create(task, backend, run_dir)
+    try:
+        ctx = host.agent_context()
+        data_ref = ctx.artifacts.add_bytes(data_jsonl.read_bytes(), data_jsonl.name)
+        script_ref = ctx.artifacts.add_bytes(TRAINER.read_bytes(), TRAINER.name)
+        r = ctx.train.submit_job(
+            script_ref,
+            data_ref,
+            base_ref=str(base),
+            args=["--steps", str(steps)],
+            gpu=1,
+            timeout_s=3600,
+            image=img,
+        )
+        result: dict[str, Any] = {
+            "ok": bool(r.ok),
+            "exit_code": r.exec.exit_code,
+            "stderr_tail": (r.exec.stderr or "")[-1500:],
+            "log_tail": (r.log_tail or "")[-1500:],
+            "image": img,
+        }
+        if r.ok and r.candidate is not None:
+            # Materialize candidate artifact into out_ckpt
+            out_ckpt.mkdir(parents=True, exist_ok=True)
+            for art in r.candidate.artifacts:
+                dest = out_ckpt / art.name
+                raw = ctx.artifacts.read_bytes(art)
+                dest.write_bytes(raw)
+            result["candidate_id"] = r.candidate.id
+            result["checkpoint"] = str(out_ckpt)
+        else:
+            result["error"] = "train lease failed or produced no WEIGHTS candidate"
+        return result
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": repr(exc)}
+    finally:
+        try:
+            host.close()
+        except Exception:
+            pass
+
+
+def _profile_items(profile_name: str) -> tuple[Any, list[dict[str, str]]]:
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(PKG_DEFAULT)
+    if profile_name == "primary":
+        profile = pkg.host.primary_profile
+    else:
+        # second profile if present
+        profiles = list(pkg.host.eval_profiles)
+        profile = profiles[1] if len(profiles) > 1 else profiles[0]
+    items: list[dict[str, str]] = []
+    for ds in profile.datasets or ():
+        for it in ds.items:
+            q = getattr(it, "question", None) or ""
+            items.append({"id": str(it.id), "question": str(q)})
+    return profile, items
+
+
+def _extract_letter(text: str) -> str | None:
+    if not text:
+        return None
+    # Prefer trailing "Answer: X" / last standalone A-D
+    m = re.search(r"(?i)\b(?:answer|final)\s*(?:is|:)?\s*\(?([ABCD])\)?\b", text)
+    if m:
+        return m.group(1).upper()
+    ms = re.findall(r"\b([ABCD])\b", text)
+    return ms[-1].upper() if ms else None
+
+
+def _infer_openai(base_url: str, items: list[dict[str, str]], model: str) -> dict[str, str]:
+    url = base_url.rstrip("/") + "/chat/completions"
+    answers: dict[str, str] = {}
+    for it in items:
+        body = json.dumps(
+            {
+                "model": model,
+                "temperature": 0,
+                "max_tokens": 256,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": (
+                            f"{it['question']}\n\n"
+                            "Reply with ONLY one letter A, B, C, or D."
+                        ),
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"infer failed for {it['id']}: {exc}") from exc
+        content = (
+            (((payload.get("choices") or [{}])[0]).get("message") or {}).get("content")
+            or ""
+        )
+        letter = _extract_letter(content) or ""
+        if letter:
+            answers[it["id"]] = letter
+        else:
+            answers[it["id"]] = ""
+    return answers
+
+
+def _heval(answers: dict[str, str], work: Path, profile: Any) -> dict[str, Any]:
+    from rsiplat.score_backends.rsibench_gpqa_heval import RsibenchGpqaHevalBackend
+
+    # Refuse fixture path as closing evidence
+    if (work / "harbor_scores.json").exists():
+        raise SystemExit("refuse harbor_scores.json fixture as closing evidence")
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "answers.json").write_text(
+        json.dumps({"answers": answers}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    backend = RsibenchGpqaHevalBackend(profile=profile, run_dir=work / ".heval")
+    scores = backend.score(work, profile)
+    meta = dict(backend.last_meta or {})
+    return {
+        "aggregate": meta.get("aggregate"),
+        "per_item": meta.get("per_item"),
+        "scores": scores,
+        "attempt_dir": meta.get("attempt_dir"),
+        "path": meta.get("path"),
+        "NOT": meta.get("NOT"),
+    }
+
+
+def _write_status(out: Path, summary: dict[str, Any]) -> None:
+    lines = [
+        "# STATUS — rsibench GPQA MiniCPM close-loop",
+        "",
+        f"- time: `{summary.get('time')}`",
+        f"- tip: `{summary.get('tip')}`",
+        f"- BOUNDARY: {BOUNDARY}",
+        f"- mode: `{summary.get('mode')}`",
+        "",
+        "## Stages",
+        "",
+        f"- synth: `{summary.get('synth_ok')}` n={summary.get('synth_n')}",
+        f"- train: `{summary.get('train_ok')}` dry_run={summary.get('train_dry_run')}",
+        f"- checkpoint: `{summary.get('checkpoint')}`",
+        f"- infer_before: `{summary.get('infer_before_ok')}`",
+        f"- infer_after: `{summary.get('infer_after_ok')}`",
+        f"- heval_before_agg: `{summary.get('before_agg')}`",
+        f"- heval_after_agg: `{summary.get('after_agg')}`",
+        "",
+        "## Hard blockers",
+        "",
+    ]
+    blockers = summary.get("blockers") or []
+    if blockers:
+        for b in blockers:
+            lines.append(f"- {b}")
+    else:
+        lines.append("- (none recorded)")
+    lines.extend(
+        [
+            "",
+            "## Reproduce",
+            "",
+            "```bash",
+            "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
+            "  --out artifacts/rsibench-gpqa-minicpm-close-loop --dry-run",
+            "# control plane (control-host):",
+            "export RSI_BASE_MODEL_SOURCE=" + EXAMPLE_BASE,
+            "export RSI_DEPLOY_IMAGE=registry.example/project-gpu/account_image:ROLL_0722",
+            "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
+            "  --out artifacts/rsibench-gpqa-minicpm-close-loop --steps 1 --submit-rjob",
+            "```",
+            "",
+            "## Unproven",
+            "",
+            "- Real before/after HEVAL on trained MiniCPM checkpoint (needs control-host + weights + GPU lease).",
+            "- TRAIN image torch/transformers/peft availability on ROLL_0722.",
+            "",
+        ]
+    )
+    (out / "STATUS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "summary.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    (out / "BOUNDARY.txt").write_text(BOUNDARY + "\n", encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="rsibench_gpqa_minicpm_close_loop")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--steps", type=int, default=1)
+    p.add_argument("--n-train", type=int, default=4)
+    p.add_argument("--profile", choices=("primary", "full"), default="primary")
+    p.add_argument("--model-source", default=None, help="MiniCPM weights (or RSI_BASE_MODEL_SOURCE)")
+    p.add_argument("--dry-run", action="store_true", help="synth + trainer dry-run; no fake scores")
+    p.add_argument("--submit-rjob", action="store_true", help="TrainService on RjobRlaunchBackend")
+    p.add_argument("--image", default=None, help="TRAIN/DEPLOY image (explicit)")
+    p.add_argument("--base-url", default=None, help="OpenAI-compatible base for AFTER infer")
+    p.add_argument(
+        "--before-base-url",
+        default=None,
+        help="OpenAI-compatible base for BEFORE infer (baseline checkpoint/serve)",
+    )
+    p.add_argument("--served-model", default="MiniCPM5-2B")
+    args = p.parse_args(argv)
+
+    out: Path = args.out
+    if not out.is_absolute():
+        out = ROOT / out
+    if out.exists():
+        # keep prior runs; wipe only known stage dirs
+        for name in ("train", "checkpoint", "heval_before", "heval_after", "infer"):
+            d = out / name
+            if d.exists():
+                shutil.rmtree(d)
+    out.mkdir(parents=True, exist_ok=True)
+
+    base = _resolve_base(args.model_source)
+    # Force dry-run on box when no usable base / explicit flag / no submit
+    dry = bool(args.dry_run) or not args.submit_rjob
+    if args.submit_rjob and (base is None or not base.is_dir()):
+        dry = True  # cannot truly train
+
+    blockers = _probe_blockers(base, submit_rjob=bool(args.submit_rjob))
+    mode = "submit_rjob" if args.submit_rjob and not dry else ("dry_run" if dry else "local_train")
+
+    summary: dict[str, Any] = {
+        "schema": "rsiplat.rsibench_gpqa_minicpm_close_loop.v1",
+        "BOUNDARY": BOUNDARY,
+        "time": _now(),
+        "tip": _git_tip(),
+        "mode": mode,
+        "blockers": blockers,
+        "synth_ok": False,
+        "synth_n": 0,
+        "train_ok": False,
+        "train_dry_run": dry,
+        "checkpoint": None,
+        "infer_before_ok": False,
+        "infer_after_ok": False,
+        "before_agg": None,
+        "after_agg": None,
+        "NOTE": "null aggregates mean not run — never fabricated",
+    }
+
+    # 1) synth
+    train_dir = out / "train"
+    synth_meta = _synth(train_dir, args.n_train)
+    summary["synth_ok"] = True
+    summary["synth_n"] = synth_meta.get("n")
+    summary["synth"] = synth_meta
+    data_jsonl = Path(synth_meta["train_jsonl"])
+
+    # 2) train
+    ckpt = out / "checkpoint"
+    if args.submit_rjob and base is not None and base.is_dir() and not args.dry_run:
+        train_meta = _train_submit_rjob(
+            data_jsonl=data_jsonl,
+            base=base,
+            out_ckpt=ckpt,
+            steps=args.steps,
+            image=args.image,
+        )
+        summary["train"] = train_meta
+        summary["train_ok"] = bool(train_meta.get("ok"))
+        summary["train_dry_run"] = False
+        if not train_meta.get("ok"):
+            blockers.append(f"submit-rjob train failed: {train_meta.get('error') or train_meta}")
+            # fall back dry-run layout so artifact tree exists
+            train_meta = _train_dry_or_local(
+                data_jsonl=data_jsonl, base=base, out_ckpt=ckpt, steps=args.steps, dry_run=True
+            )
+            summary["train_fallback_dry_run"] = train_meta
+            summary["train_dry_run"] = True
+    else:
+        train_meta = _train_dry_or_local(
+            data_jsonl=data_jsonl, base=base, out_ckpt=ckpt, steps=args.steps, dry_run=True
+        )
+        summary["train"] = train_meta
+        summary["train_ok"] = bool(train_meta.get("ok"))
+        summary["train_dry_run"] = True
+        if args.submit_rjob:
+            blockers.append(
+                "submit-rjob skipped or degraded to dry-run: missing visible MiniCPM base "
+                "or --dry-run set"
+            )
+
+    summary["checkpoint"] = str(ckpt) if ckpt.exists() else None
+    if summary["train_dry_run"]:
+        blockers.append(
+            "trainer ran in dry-run only — checkpoint is NOT real WEIGHTS / not closing evidence"
+        )
+
+    # 3) infer + HEVAL (only with live base-url; never fixture)
+    profile, items = _profile_items(args.profile)
+    summary["profile_n"] = len(items)
+    summary["profile_ids"] = [x["id"] for x in items]
+
+    before_url = args.before_base_url
+    after_url = args.base_url
+
+    if before_url:
+        try:
+            ans_b = _infer_openai(before_url, items, args.served_model)
+            (out / "infer").mkdir(parents=True, exist_ok=True)
+            (out / "infer" / "answers_before.json").write_text(
+                json.dumps({"answers": ans_b}, indent=2) + "\n", encoding="utf-8"
+            )
+            heval_b = _heval(ans_b, out / "heval_before", profile)
+            summary["infer_before_ok"] = True
+            summary["before_agg"] = heval_b.get("aggregate")
+            summary["heval_before"] = heval_b
+        except SystemExit as exc:
+            blockers.append(f"before infer/heval blocked: {exc}")
+    else:
+        blockers.append(
+            "before HEVAL not run: pass --before-base-url to a served baseline MiniCPM"
+        )
+
+    if after_url:
+        try:
+            ans_a = _infer_openai(after_url, items, args.served_model)
+            (out / "infer").mkdir(parents=True, exist_ok=True)
+            (out / "infer" / "answers_after.json").write_text(
+                json.dumps({"answers": ans_a}, indent=2) + "\n", encoding="utf-8"
+            )
+            heval_a = _heval(ans_a, out / "heval_after", profile)
+            summary["infer_after_ok"] = True
+            summary["after_agg"] = heval_a.get("aggregate")
+            summary["heval_after"] = heval_a
+        except SystemExit as exc:
+            blockers.append(f"after infer/heval blocked: {exc}")
+    else:
+        blockers.append(
+            "after HEVAL not run: pass --base-url to a served post-train MiniCPM "
+            "(or serve checkpoint on control plane first)"
+        )
+
+    # de-dupe blockers preserving order
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for b in blockers:
+        if b not in seen:
+            seen.add(b)
+            uniq.append(b)
+    summary["blockers"] = uniq
+
+    _write_status(out, summary)
+    print(json.dumps({k: summary[k] for k in (
+        "mode", "synth_ok", "train_ok", "train_dry_run", "before_agg", "after_agg",
+        "checkpoint", "blockers", "tip", "time"
+    )}, indent=2, ensure_ascii=False))
+    print(f"STATUS={out / 'STATUS.md'}")
+    # Exit 0 on successful dry-run scaffolding; 2 if submit-rjob requested but failed hard
+    if args.submit_rjob and not summary["train_ok"] and not summary["train_dry_run"]:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

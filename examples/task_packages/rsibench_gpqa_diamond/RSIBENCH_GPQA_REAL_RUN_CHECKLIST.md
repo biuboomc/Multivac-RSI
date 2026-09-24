@@ -1,45 +1,51 @@
-# RSIBench GPQA Diamond 真跑 checklist
+# RSIBench GPQA Diamond 真跑 checklist（MiniCPM + rjob 关单）
 
-> 本清单只描述真实训练/评测通路的启动门槛。`smoke_rsibench_gpqa_diamond_full.py`、full-agent 通路、improve-loop 和 tip `bf4756e` 都是通路证据，**不是包1关单**。
+> 本清单描述 **包1关单**：合成 train → rjob 训 MiniCPM → checkpoint 前后真 HEVAL。
+> `smoke_rsibench_gpqa_diamond_full.py`、full-agent、improve-loop、tip `bf4756e` 是通路证据，**不是关单**。
+> Harbor / E2B / Tinker **非前置**（缺 key 不阻塞本关单路径）。
 
-## 本机实测状态（2026-09-24，UTC+8）
+## 本机 / 控制面状态（2026-09-24，Asia/Shanghai）
 
-- 数据目录：`/workspace/RSIBench-Data`（存在）
-- `TINKER_API_KEY`：**UNSET**
-- `E2B_API_KEY`：**UNSET**
-- Python 包 `tinker`：**MISSING**
-- Python 包 `e2b`：**MISSING**
-- Python 包 `harbor`：**MISSING**
-- 本地 GPU：**无**
-- 环境检查：已执行，失败；除上述缺项外还报告 `tinker_cookbook` 缺失，以及 `backend.e2b_eval` 因 `harbor` 缺失无法导入。
+| 检查项 | 箱（Cursor box） | 控制面 `control-host`（经 Mac） |
+|---|---|---|
+| `RSI_BASE_MODEL_SOURCE` / MiniCPM 权重 | **不可见**（无 `/mnt/shared-storage-user/...`） | **可见**（≈4.7G MiniCPM5-2B） |
+| `rjob` CLI | 无 | 有（`~/.local/bin/rjob`） |
+| 解析 `control-host` | 失败 | 本机即控制面 |
+| 本地 GPU（控制面节点） | 无 | 控制面无 `nvidia-smi`；GPU 在 rjob worker |
+| `TINKER_API_KEY` / `E2B_API_KEY` | 无关单前置 | 无关单前置 |
 
-## 最小真跑步骤
+## 最小真跑步骤（关单）
 
-1. 配置 `TINKER_API_KEY`、`E2B_API_KEY`（或写入 `/workspace/RSIBench-Data/.env`）。
-2. 安装并激活上游要求的运行环境及 `tinker` / `e2b` / `harbor` Python 包。
-3. 执行环境检查：
-
-   ```bash
-   cd /workspace/RSIBench-Data && bash tools/check_environment.sh
-   ```
-
-4. 先做一条付费 smoke（命令摘自上游 README，勿改命令语义）：
+1. 在 **control-host**（或 Mac→ssh）准备显式环境（**勿**依赖平台焊死默认）：
 
    ```bash
-   cd /workspace/RSIBench-Data
-   set -a; source .env; set +a
-   python3 -m backend.e2b_eval \
-     --model-path Qwen/Qwen3.5-35B-A3B-Base \
-     --run-dir artifacts/runs/smoke-base-qwen35 \
-     --base-model Qwen/Qwen3.5-35B-A3B-Base \
-     --n-tasks 1 --n-concurrent 1
+   export RSI_BASE_MODEL_SOURCE=/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B
+   export RSI_DEPLOY_IMAGE=registry.example/project-gpu/account_image:ROLL_0722
    ```
 
-5. 包1真正关单：合成 train → Tinker 训练官方 `Qwen/Qwen3.5-35B-A3B-Base` → 保存训后 checkpoint → Harbor/E2B 评测该 checkpoint，并比较 checkpoint 前后对象分数。对象是 checkpoint，不是主 agent 的 GPQA answers。
+2. 同步本仓库到控制面工作目录（勿把密钥写入 git / artifacts）。
 
-## 当前硬阻塞
+3. 跑闭环 smoke（primary profile n=2，1 step SFT）：
 
-- 两个 API key 均未配置，不能启动真实 Tinker/E2B 付费路径。
-- `tinker`、`e2b`、`harbor`（以及环境检查报告的 `tinker_cookbook`）均未安装，环境检查不通过。
-- 当前没有本地 GPU；本通路依赖 Tinker/E2B 云服务，不能以本地 GPU 缺失替代云端依赖。
-- 在上述阻塞解除且 `check_environment.sh` 通过前，**不跑付费 smoke**；本次未运行付费 smoke。
+   ```bash
+   cd /path/to/rsi-platform
+   RSIBENCH_DATA=/workspace/RSIBench-Data PYTHONPATH=src \
+     python scripts/rsibench_gpqa_minicpm_close_loop.py \
+     --out artifacts/rsibench-gpqa-minicpm-close-loop \
+     --steps 1 --profile primary --submit-rjob
+   ```
+
+4. 验收：`STATUS.md` / `summary.json` 含 **before_agg** 与 **after_agg**（真 `rsibench_gpqa_heval`，禁 `harbor_scores.json` fixture）。
+
+## 硬阻塞（箱内执行时）
+
+- 箱无法解析 / SSH 到 `control-host`（见 `docs/TEST_SAFETY.md`：真 rjob 须控制面）。
+- 箱上 MiniCPM 权重路径不可见；`RSI_BASE_MODEL_SOURCE` 未设且无平台默认。
+- 箱无 GPU；1-step 真训须 rjob TRAIN lease（gpu=1）。
+- 训练镜像须含 `torch` / `transformers`（及可选 `peft`）；若 `ROLL_0722` 缺依赖，需另备 TRAIN 镜像并经 `RSI_TRAIN_IMAGE` / `--image` 显式传入。
+
+## 非关单（勿当作关单证）
+
+- opus / full-agent / improve-loop 刷 `answers.json`
+- 未训 MiniCPM serve 基线（`artifacts/rsibench-gpqa-framework-model-score-*`）
+- Tinker 训 Qwen + E2B/Harbor 评测叙事（已废弃为关单定义）

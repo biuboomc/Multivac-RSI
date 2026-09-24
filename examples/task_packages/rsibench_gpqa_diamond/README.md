@@ -2,16 +2,11 @@
 
 Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` toy).
 
-> **Package-1 closure boundary (important):** `scripts/smoke_rsibench_gpqa_diamond_full.py`,
-> the `artifacts/rsibench-gpqa-diamond-full-agent/` pathway,
-> `scripts/smoke_rsibench_gpqa_diamond_improve_loop.py`, and tip `bf4756e`
-> are **pathway evidence / NOT package-1 closing evidence**. They exercise agent
-> answer/projection paths; they do not close the checkpoint-training target.
+> **Package-1 closure (关单定义):** 主 agent **合成 train**（**禁评测集蒸馏** / 禁用 eval profile gold 当训练标签）→ **固定 trainer** 在集群 **rjob** TRAIN lease（GPU≤1、stop≠delete、零额外挂载，仅平台 RSI 目录 remount）上训 **target=MiniCPM** → 平台内真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint**，比较 checkpoint **前后** aggregate。
 >
-> **真正关单定义：** 合成 train → Tinker 训练官方
-> `Qwen/Qwen3.5-35B-A3B-Base` → 得到 **Tinker 训后 checkpoint** → 用
-> E2B/Harbor 测该 checkpoint 的对象分数。关单对象是 checkpoint 前后分，不是
-> 主 agent 刷 GPQA answers。
+> Target 明示 **MiniCPM5-2B**：须经环境变量 `RSI_BASE_MODEL_SOURCE` 或 package `extra.base_model_source` / `--model-source` **显式**给出。EXAMPLE 历史路径仅作文档参考：`/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B`。**无平台默认焊死。**
+>
+> **非关单通路（勿交差）：** `scripts/smoke_rsibench_gpqa_diamond_full.py`、`artifacts/rsibench-gpqa-diamond-full-agent/`、`scripts/smoke_rsibench_gpqa_diamond_improve_loop.py`、tip `bf4756e`（opus×answers）、以及 `artifacts/rsibench-gpqa-framework-model-score-*`（**未训** MiniCPM serve+HEVAL 基线参考）均为 pathway / 基线证据，**不是**包1关单。
 
 Load:
 
@@ -26,51 +21,43 @@ print(p.agent.to_dict()['package_id'], p.host.score_backend_name, \
 
 - **Name**: `rsibench_gpqa_heval`
 - **Class**: `rsiplat.score_backends.rsibench_gpqa_heval.RsibenchGpqaHevalBackend`
-- **Registration**: `rsiplat.eval_backends._ensure_builtin_plugins` → `register_score_backend_object("rsibench_gpqa_heval", …)`
-- **Path**: `HevalService.run_observe` (Host) + optional path-adapted Harbor `tests/test.sh`
-- **Forbidden as closing evidence**: `harbor_scores.json` fixture strings (`HarborFixtureBackend`)
+- **Path**: checkpoint/weights → infer → `answers.json` → `HevalService.run_observe`（Host）
+- **Forbidden as closing evidence**: `harbor_scores.json` fixture / stub scores；opus 刷题 / Host 灌答
 
-Gold stays Host-only (profile items / Harbor `solve.sh`+`test.sh`). Agent projections must pass `assert_no_host_leak`.
+Gold stays Host-only. Agent projections must pass `assert_no_host_leak`.
+
+## Harbor / E2B / Tinker
+
+**非前置。** 关单不依赖 `TINKER_API_KEY` / `E2B_API_KEY` / Harbor 云评。上游 RSIBench-Data 的 Tinker/E2B 工具链可作旁路实验，但**不能**替代平台内 rjob 训 MiniCPM + `rsibench_gpqa_heval` 关单路径。
 
 ## Subset smoke vs full-profile pathway
 
 | Scope | Split / profile | n | Script / artifacts |
 |---|---|---|---|
-| **Subset smoke** (primary profile) | `smoke_subset` = `gpqa_001` + `gpqa_004` (`eval/profile.json`) | 2 | `scripts/smoke_rsibench_gpqa_diamond_package.py` → `artifacts/rsibench-gpqa-diamond-package-smoke*` |
-| **Full-profile pathway** (2nd profile; **NOT package-1 closing**) | `seed23_random_100` (`eval/profile_seed23_random_100.json`) | ≈100 | `scripts/smoke_rsibench_gpqa_diamond_full.py` / `artifacts/rsibench-gpqa-diamond-full-agent/` |
+| **Package-1 closure smoke** | primary `smoke_subset` | 2 | `scripts/rsibench_gpqa_minicpm_close_loop.py` → synth → rjob SFT → before/after HEVAL |
+| **Subset package smoke**（通路） | `gpqa_001`+`gpqa_004` | 2 | `scripts/smoke_rsibench_gpqa_diamond_package.py` |
+| **Full-profile pathway**（**非关单**） | `seed23_random_100` | ≈100 | `scripts/smoke_rsibench_gpqa_diamond_full.py` |
 
-**Do not** treat subset smoke or the full-agent/improve-loop pathway as package-1 closure. They are only pathway checks; package-1 closure is the post-training checkpoint evaluation defined above.
+Full Harbor dataset path (Host): `/workspace/RSIBench-Data/benchmarks/gpqa_diamond/datasets/seed23_random_100`  
+Env: `RSIBENCH_DATA`（默认 `/workspace/RSIBench-Data`）。
 
-Full Harbor dataset path (Host):
+## Closure loop（复现）
 
-`/workspace/RSIBench-Data/benchmarks/gpqa_diamond/datasets/seed23_random_100`
-
-Env: `RSIBENCH_DATA` (default `/workspace/RSIBench-Data`).
-
-Primary profile stays **subset_smoke** (product default unchanged). The pathway script selects the second package profile by `rsibench.scope=full_seed23_random_100` (same `load_task_package` path); this remains **NOT package-1 closing**.
-
-## Smoke (subset)
+在 **control-host** 控制面（见 `docs/TEST_SAFETY.md`；agent box 通常无法解析集群）：
 
 ```bash
-RSIBENCH_DATA=/workspace/RSIBench-Data \
-  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_package.py \
-  --out artifacts/rsibench-gpqa-diamond-package-smoke
-# optional non-stub harness:
-RSI_HARNESS=codex RSIBENCH_DATA=/workspace/RSIBench-Data \
-  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_package.py \
-  --harness codex --out artifacts/rsibench-gpqa-diamond-package-smoke
+export RSI_BASE_MODEL_SOURCE=/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B
+export RSI_DEPLOY_IMAGE=registry.example/project-gpu/account_image:ROLL_0722
+RSIBENCH_DATA=/workspace/RSIBench-Data PYTHONPATH=src \
+  python scripts/rsibench_gpqa_minicpm_close_loop.py \
+  --out artifacts/rsibench-gpqa-minicpm-close-loop \
+  --steps 1 --profile primary
 ```
 
-## Full-profile pathway (`seed23_random_100`) — NOT package-1 closing
+箱内无 GPU / 无权重 / 无 control-host 时：同一脚本会落盘合成数据 + 配置，并在 `STATUS.md` 写明硬阻塞（**不伪造分数**）。
 
-```bash
-RSIBENCH_DATA=/workspace/RSIBench-Data \
-  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
-  --harness codex --out artifacts/rsibench-gpqa-diamond-full-seed23
-# Host path only:
-RSIBENCH_DATA=/workspace/RSIBench-Data \
-  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
-  --harness none --out artifacts/rsibench-gpqa-diamond-full-seed23
-```
+## Fixed trainer
 
-These commands validate the **configuration-package pathway** (`load_task_package` → ScoreBackend / EvalBroker on the full profile). They are not package-1 closure. Do not treat Host-only scripts that bypass the package (`batch_gpqa_heval_host.py` alone) as a pass.
+- 入口：`examples/task_packages/rsibench_gpqa_diamond/fixed_trainer/train_minicpm_sft_smoke.py`
+- Task Spec：`fixed_recipe_cmd` + `roles.train.max_gpu=1`（agent 仍 `max_gpu=0`）
+- 契约：跟 `docs/ADAPTER_CONTRACT.md` / `TEST_SAFETY.md` / `RjobRlaunchBackend`（GPU≤1、release=stop、仅平台 RSI remount）
