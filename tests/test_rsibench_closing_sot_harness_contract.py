@@ -1,5 +1,8 @@
 """Contract: package-1 closing SoT requires harness trajectory (close_loop ≠ closing).
 
+Also nails worker-resident harness, voided Host-answers session, and
+AgentGate lease+--role train as the usable train path.
+
 Pure verification-side tests — no GPU, no live HEVAL, no package-2–4 changes.
 Does **not** claim package-1 is closed.
 """
@@ -7,22 +10,31 @@ Does **not** claim package-1 is closed.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from rsiplat.closing_sot import (
     CLOSE_LOOP_SUMMARY_SCHEMA,
+    VOIDED_HOST_ANSWERS_SESSIONS,
     assert_closing_sot_has_harness_trajectory,
     assess_closing_sot,
+    close_loop_script_forbidden_as_closing_sot,
     detect_close_loop_artifacts,
+    detect_host_answers_proxy,
     has_harness_trajectory,
+    is_voided_host_answers_session,
     package_docs_closing_contract_phrases,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "examples" / "task_packages" / "rsibench_gpqa_diamond"
 LIVE_CLOSE_LOOP = ROOT / "artifacts" / "rsibench-gpqa-minicpm-close-loop"
+LAUNCH = ROOT / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+CLOSE_LOOP_SCRIPT = ROOT / "scripts" / "rsibench_gpqa_minicpm_close_loop.py"
+VOID_SESSION = "t2-fe-rjob-f6f8011b"
 
 
 def _write_close_loop_only(tmp: Path) -> Path:
@@ -149,6 +161,7 @@ def test_docs_forbid_keepgoal_own_loop_as_closing_narrative():
     assert "pathway-only" in blob
     assert "harness" in blob.lower()
 
+
 def test_pack1_agentgate_gpu_self_declare_surface():
     """Pack1: CPU-session main agent may lease train GPU<=1 via AgentGate; docs nail it."""
     from rsiplat.spec import Role
@@ -176,3 +189,145 @@ def test_pack1_agentgate_gpu_self_declare_surface():
     assert "AgentGate" in skill or "RSI_AGENT_GATE" in skill
     assert "proxy-submit" in skill or "outer" in skill.lower()
 
+
+def test_close_loop_script_forbidden_as_closing_package_sot():
+    assert CLOSE_LOOP_SCRIPT.is_file()
+    assert close_loop_script_forbidden_as_closing_sot(CLOSE_LOOP_SCRIPT) is True
+    assert close_loop_script_forbidden_as_closing_sot("foo_close_loop.py") is True
+    assert close_loop_script_forbidden_as_closing_sot("harmless.py") is False
+    v = assess_closing_sot(CLOSE_LOOP_SCRIPT)
+    assert v.closing_eligible is False
+    assert "close_loop" in v.reason
+
+
+def test_voided_host_answers_session_contract():
+    assert VOID_SESSION in VOIDED_HOST_ANSWERS_SESSIONS
+    assert is_voided_host_answers_session(VOID_SESSION) is True
+    assert is_voided_host_answers_session("other-session") is False
+
+    for doc in ("STATUS.md", "opening_brief.md", "RSIBENCH_GPQA_REAL_RUN_CHECKLIST.md"):
+        text = (PKG / doc).read_text(encoding="utf-8")
+        assert VOID_SESSION in text
+        assert "作废" in text
+
+
+def test_host_answers_proxy_dir_not_closing(tmp_path: Path):
+    art = tmp_path / "t2-fe-rjob-f6f8011b-host"
+    art.mkdir()
+    (art / "answers.json").write_text("{}", encoding="utf-8")
+    (art / "PROGRESS_SUMMARY.json").write_text(
+        json.dumps(
+            {
+                "session_id": VOID_SESSION,
+                "NOT_package1_closed": True,
+                "note": "Host answers proxy",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (art / "driver_free_explore_agentcpu.py").write_text("# host driver\n", encoding="utf-8")
+    assert detect_host_answers_proxy(art) is True
+    v = assess_closing_sot(art)
+    assert v.closing_eligible is False
+    assert "Host answers" in v.reason or "voided" in v.reason.lower()
+
+
+def test_worker_resident_and_train_role_surface_in_spec_skill_cli():
+    """lease+--role train must be agent-usable (not mere wording)."""
+    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, agent_cpu_argv
+    from rsiplat.spec import Role
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(PKG)
+    ts = pkg.host.task_spec
+    assert Role.TRAIN in ts.agent_requestable
+    assert "root_v2" in str(ts.extra.get("agent_runner_image") or "")
+    assert "root_v2" in AGENT_RUNNER_IMAGE
+    assert "run_agent_cpu_worker" in str(ts.extra.get("NOTE_agent_cpu_residence") or "")
+    orch = str(ts.extra.get("NOTE_train_orchestration") or "")
+    assert "lease" in orch and "train" in orch
+    assert "tools_missing" in orch
+
+    skill = (
+        ROOT / "src" / "rsiplat" / "runner" / "skills_data" / "rsiplat-compute.md"
+    ).read_text(encoding="utf-8")
+    assert "--role train" in skill
+    assert "train_orchestration_tools_missing" in skill
+    assert "kind weights" in skill or "--kind weights" in skill
+
+    cli = (ROOT / "src" / "rsiplat" / "agent_cli.py").read_text(encoding="utf-8")
+    assert "AgentGate GPU self-declare" in cli
+
+    argv = agent_cpu_argv(prompt="x", harness="stub")
+    assert "rsiplat.runner.main" in argv
+
+    # CLI --help surface for lease request --role
+    proc = subprocess.run(
+        [sys.executable, "-m", "rsiplat.agent_cli", "lease", "request", "--help"],
+        cwd=str(ROOT),
+        env={**dict(**{k: v for k, v in __import__("os").environ.items()}), "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    help_text = (proc.stdout or "") + (proc.stderr or "")
+    assert proc.returncode == 0
+    assert "AgentGate GPU self-declare" in help_text
+    assert "train" in help_text
+
+
+def test_launch_check_asserts_train_role_and_refuses_host_answers():
+    assert LAUNCH.is_file()
+    env = {**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")}
+    ok = subprocess.run(
+        [sys.executable, str(LAUNCH), "--check"],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    payload = json.loads(ok.stdout.strip().splitlines()[-1])
+    assert payload["ok"] is True
+    assert payload["worker_resident"] is True
+    assert payload["train_role_available"] is True
+    assert payload["void_session"] == VOID_SESSION
+    assert payload["launch"] == "run_agent_cpu_worker"
+    assert payload["close_loop_as_closing"] is False
+    assert payload["host_answers_as_closing"] is False
+
+    bad = subprocess.run(
+        [sys.executable, str(LAUNCH), "--mode", "answers", "--check"],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    assert "refusing" in (bad.stderr + bad.stdout).lower() or "FAIL" in bad.stderr
+
+    bad2 = subprocess.run(
+        [sys.executable, str(LAUNCH), "--mode", "harness_executor", "--check"],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad2.returncode != 0
+
+
+def test_readme_and_task_spec_nail_worker_resident_weights():
+    readme = (PKG / "README.md").read_text(encoding="utf-8")
+    assert "agent_cpu" in readme or "root_v2" in readme
+    assert "kind weights" in readme or "--kind weights" in readme
+    assert VOID_SESSION in readme or "close_loop" in readme
+
+    from rsiplat.task_package import load_task_package
+
+    ts = load_task_package(PKG).host.task_spec
+    assert "NOTE_agent_cpu_residence" in ts.extra
+    assert "NOTE_train_orchestration" in ts.extra
+    assert "weights" in str(ts.extra.get("NOTE_what_to_eval") or "").lower()

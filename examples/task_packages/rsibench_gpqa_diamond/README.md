@@ -2,7 +2,7 @@
 
 Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` toy).
 
-> **Package-1 closure (关单定义):** 主 agent（**CPU Session**）**合成 train**（**禁评测集蒸馏**）→ 经 **AgentGate 自申领** TRAIN lease（`rsiplat lease request --role train --gpu 1`；**GPU≤1**、**stop≠delete**、零额外挂载，仅平台 RSI 目录 remount / **copy into `self/`**）跑 **固定 trainer** 训 **target=MiniCPM** → 平台内真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint** 前后 aggregate。**禁止外环代 submit rjob GPU。**
+> **Package-1 closure (关单定义):** harness **住在** `agent_cpu`/`root_v2` worker（Host 仅 `run_agent_cpu_worker`；**禁** Host HarnessExecutor/answers）。主 agent **合成 train**（**禁评测集蒸馏**）→ 经 **AgentGate 自申领** TRAIN lease（`rsiplat lease request --role train --gpu 1`；**GPU≤1**、**stop≠delete**、零额外挂载，仅平台 RSI 目录 remount / **copy into `self/`**）跑 **固定 trainer** 训 **target=MiniCPM** → `eval submit-attempt --kind weights` + 真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint**。**禁止外环代 submit rjob GPU。** Session `t2-fe-rjob-f6f8011b` / `*_close_loop.py` = **≠关单**。
 >
 > **Closing primary = full seed23_random_100（n≈100）**。`--profile primary` **OR** `--profile full` → n≈100。**medium n16 / smoke n2 = SMOKE ONLY**，不得当作 closing 证据（Dean 2026-09-24）。
 >
@@ -20,6 +20,8 @@ print(sum(len(list(ds.items)) for ds in p.host.primary_profile.datasets))"
 # → rsibench-gpqa-diamond rsibench_gpqa_heval
 # → 100
 ```
+
+**Worker-resident launch:** `PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py --check` (Host thin wrapper → `run_agent_cpu_worker` only; refuses Host answers mode).
 
 **Agent CPU image:** `extra.agent_runner_image` pins the CPU Session worker to `registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2`; `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` is already this value. Keep `default_image` / train image selection separate. **Identity:** Host/control-plane must set `RSIPLAT_RJOB_SSH_IDENTITY` or provide `~/.ssh/id_ed25519`; keys never enter the agent workspace (see `docs/TEST_SAFETY.md`).
 

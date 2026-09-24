@@ -491,7 +491,14 @@ def build_parser() -> argparse.ArgumentParser:
     lease_sub = lease.add_subparsers(dest="lease_cmd", required=True)
 
     req = lease_sub.add_parser("request", help="request a lease; prints opaque id")
-    req.add_argument("--role", default="env", help="role (default: env)")
+    req.add_argument(
+        "--role",
+        default="env",
+        help=(
+            "role (default: env); train = AgentGate GPU self-declare "
+            "(pack1 train path — lease.* + --role train, not a missing tool)"
+        ),
+    )
     req.add_argument("--image", default="local:agent", help="image ref (backend-interpreted)")
     req.add_argument("--gpu", type=int, default=0)
     req.add_argument("--gpu-mem", type=int, default=None, dest="gpu_mem")
