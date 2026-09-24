@@ -244,6 +244,8 @@ def stage_agent_files(
 # Host stage_agent_files deliberately skips real host .git (no history leak).
 _GIT_PLACEHOLDER_HEAD = "ref: refs/heads/rsi-agent\n"
 _GIT_PLACEHOLDER_REL = ".git/HEAD"
+_AGENTS_PLACEHOLDER_CONTENT = "Codex workspace sandbox marker\n"
+_AGENTS_PLACEHOLDER_REL = ".agents/.rsi-keep"
 
 
 def ensure_workspace_git_for_codex_sandbox(
@@ -268,6 +270,30 @@ def ensure_workspace_git_for_codex_sandbox(
         head = Path(td) / "HEAD"
         head.write_text(_GIT_PLACEHOLDER_HEAD, encoding="utf-8")
         compute.put(lease, head, dest)
+    return dest
+
+
+def ensure_workspace_agents_for_codex_sandbox(
+    compute: Any,
+    lease: Any,
+    dest_root: str,
+    *,
+    host_home: Path | None = None,
+) -> str:
+    """Put a minimal ``{workdir}/.agents`` marker before harness exec.
+
+    Host staging skips dot-directories, including real ``.agents`` contents;
+    this marker only creates the bwrap read-mount point and copies no secrets.
+    """
+    home = _resolved_home(host_home)
+    dest_base = dest_root.rstrip("/") or "/workspace"
+    _reject_host_home("workdir", dest_base, home)
+    dest = f"{dest_base}/{_AGENTS_PLACEHOLDER_REL}"
+    _reject_host_home("agents placeholder dest", dest, home)
+    with tempfile.TemporaryDirectory(prefix="rsi-agents-placeholder-") as td:
+        marker = Path(td) / ".rsi-keep"
+        marker.write_text(_AGENTS_PLACEHOLDER_CONTENT, encoding="utf-8")
+        compute.put(lease, marker, dest)
     return dest
 
 
@@ -511,6 +537,11 @@ def run_agent_cpu_worker(
             # Always seed .git before harness: stage skips host .git; Codex
             # bwrap still needs the path for workspace-write read-mount.
             ensure_workspace_git_for_codex_sandbox(
+                compute, lid, work, host_home=home
+            )
+            # stage_agent_files skips host dot-directories; Codex bwrap still
+            # needs .agents to exist as a read-mount point.
+            ensure_workspace_agents_for_codex_sandbox(
                 compute, lid, work, host_home=home
             )
             result = compute.exec(
