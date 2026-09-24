@@ -327,13 +327,13 @@ def test_assert_image_digest_pinned_accepts_digest():
     assert pinned == AGENT_RUNNER_IMAGE
     assert "@sha256:" in pinned
     assert pinned.endswith(
-        "sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+        "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
     )
     # docker-compatible tag@digest also ok
     tag_digest = (
         "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
         "rsiplat-agent-runner:root_v2@sha256:"
-        "6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+        "a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
     )
     assert assert_image_digest_pinned(tag_digest) == tag_digest
 

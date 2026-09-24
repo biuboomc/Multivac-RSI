@@ -582,7 +582,7 @@ def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
     assert "@sha256:" in plan["image"]
     assert "rsiplat-agent-runner" in plan["image"]
     assert plan["image"].endswith(
-        "sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+        "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
     )
     assert plan["gate_endpoint"] == "tcp://10.1.2.3:9400"
     assert plan["advertise_host"] == "10.1.2.3"

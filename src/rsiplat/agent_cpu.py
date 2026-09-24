@@ -21,7 +21,7 @@ from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
 # Host-inspected tip digest (7a38b08-r1). Floating :root_v2 alone can leave a
 # stale wheel on replica nodes (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0).
 AGENT_RUNNER_IMAGE_DIGEST = (
-    "sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+    "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
 )
 AGENT_RUNNER_IMAGE = (
     "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
