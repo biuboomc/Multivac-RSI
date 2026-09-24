@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "rsibench-gpqa-diamond",
+  "task_spec": "task_spec.json",
+  "eval_profiles": [
+    "eval/profile.json"
+  ],
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "rsibench_gpqa_heval",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [
+    ".rsi/inventory.json"
+  ]
+}

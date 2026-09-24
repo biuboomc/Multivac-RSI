@@ -1,0 +1,8 @@
+{
+  "forbid_eval_path_leak": true,
+  "forbid_distill_stronger": true,
+  "extra_forbid_patterns": [
+    "/sealed/eval",
+    "harbor_scores.json"
+  ]
+}

@@ -5,6 +5,7 @@ from rsiplat.score_backends.fake import FakeScoreBackend
 from rsiplat.score_backends.harbor_fixture import HarborFixtureBackend
 from rsiplat.score_backends.lm_eval_fixture import LmEvalFixtureBackend
 from rsiplat.score_backends.opencompass_stub import OpenCompassStubBackend
+from rsiplat.score_backends.rsibench_gpqa_heval import RsibenchGpqaHevalBackend
 
 __all__ = [
     "Ai4aiFormalBackend",
@@ -12,4 +13,5 @@ __all__ = [
     "HarborFixtureBackend",
     "LmEvalFixtureBackend",
     "OpenCompassStubBackend",
+    "RsibenchGpqaHevalBackend",
 ]
