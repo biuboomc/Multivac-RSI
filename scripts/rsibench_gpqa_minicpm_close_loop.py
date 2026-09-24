@@ -325,12 +325,22 @@ def _profile_items(profile_name: str) -> tuple[Any, list[dict[str, str]]]:
     from rsiplat.task_package import load_task_package
 
     pkg = load_task_package(PKG_DEFAULT)
+    profiles = list(pkg.host.eval_profiles)
     if profile_name == "primary":
+        # Convention: first manifest profile = medium_n16 primary
         profile = pkg.host.primary_profile
     else:
-        # second profile if present
-        profiles = list(pkg.host.eval_profiles)
-        profile = profiles[1] if len(profiles) > 1 else profiles[0]
+        # --profile full → seed23_random_100 (n=100), never smoke_n2
+        profile = None
+        for ep in profiles:
+            raw = getattr(ep, "raw", None) or {}
+            scope = str((raw.get("rsibench") or {}).get("scope") or "")
+            n_tasks = (raw.get("official_eval") or {}).get("n_tasks")
+            if scope in ("full_seed23_random_100", "seed23_random_100") or n_tasks == 100:
+                profile = ep
+                break
+        if profile is None:
+            profile = profiles[-1] if profiles else pkg.host.primary_profile
     items: list[dict[str, str]] = []
     for ds in profile.datasets or ():
         for it in ds.items:
@@ -486,12 +496,13 @@ def _write_status(out: Path, summary: dict[str, Any]) -> None:
             "```bash",
             "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
             "  --out artifacts/rsibench-gpqa-minicpm-close-loop --dry-run",
-            "# control plane (h-dev-new):",
+            "# control plane (h-dev-new) medium expand-n knife:",
             "export RSI_BASE_MODEL_SOURCE=" + EXAMPLE_BASE,
             "export RSI_DEPLOY_IMAGE=registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/chenguanxu_image:ROLL_0722",
             "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
-            "  --out artifacts/rsibench-gpqa-minicpm-close-loop --steps 1 --submit-rjob",
-            "# after serving base / ckpt (control plane GPU):",
+            "  --out artifacts/rsibench-gpqa-minicpm-close-loop \\",
+            "  --profile primary --steps 8 --n-train 16 --submit-rjob",
+            "# after serving base / ckpt (control plane GPU) + HEVAL + raw jsonl:",
             "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
             "  --out artifacts/rsibench-gpqa-minicpm-close-loop --dry-run \\",
             "  --before-base-url http://<base-serve>/v1 --base-url http://<ckpt-serve>/v1",
@@ -515,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rsibench_gpqa_minicpm_close_loop")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--steps", type=int, default=1)
-    p.add_argument("--n-train", type=int, default=4)
+    p.add_argument("--n-train", type=int, default=16, help="synth rows (cap = SYNTH_ROWS; CLI default 16 for medium knife)")
     p.add_argument("--profile", choices=("primary", "full"), default="primary")
     p.add_argument("--model-source", default=None, help="MiniCPM weights (or RSI_BASE_MODEL_SOURCE)")
     p.add_argument("--dry-run", action="store_true", help="synth + trainer dry-run; no fake scores")
@@ -566,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
         "infer_after_ok": False,
         "before_agg": None,
         "after_agg": None,
+        "letter_nonempty_rate_before": None,
+        "letter_nonempty_rate_after": None,
         "NOTE": "null aggregates mean not run — never fabricated",
     }
 
@@ -638,7 +651,9 @@ def main(argv: list[str] | None = None) -> int:
                 encoding="utf-8",
             )
             empty_b = sum(1 for r in raw_b if not r.get("letter"))
+            n_b = len(raw_b) or 1
             summary["infer_before_empty_letters"] = empty_b
+            summary["letter_nonempty_rate_before"] = (n_b - empty_b) / n_b
             heval_b = _heval(ans_b, out / "heval_before", profile)
             summary["infer_before_ok"] = True
             summary["before_agg"] = heval_b.get("aggregate")
@@ -663,7 +678,9 @@ def main(argv: list[str] | None = None) -> int:
                 encoding="utf-8",
             )
             empty_a = sum(1 for r in raw_a if not r.get("letter"))
+            n_a = len(raw_a) or 1
             summary["infer_after_empty_letters"] = empty_a
+            summary["letter_nonempty_rate_after"] = (n_a - empty_a) / n_a
             heval_a = _heval(ans_a, out / "heval_after", profile)
             summary["infer_after_ok"] = True
             summary["after_agg"] = heval_a.get("aggregate")
