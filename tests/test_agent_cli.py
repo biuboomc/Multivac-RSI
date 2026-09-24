@@ -317,7 +317,8 @@ def test_train_request_without_image_uses_agent_runner() -> None:
 
     assert image_for_role("train", "local:agent") == AGENT_RUNNER_IMAGE
     assert image_for_role("train", "") == AGENT_RUNNER_IMAGE
-    assert "root_v2" in AGENT_RUNNER_IMAGE
+    assert "@sha256:" in AGENT_RUNNER_IMAGE
+    assert "rsiplat-agent-runner" in AGENT_RUNNER_IMAGE
     assert "ROLL_0722" not in AGENT_RUNNER_IMAGE
     assert AGENT_RUNNER_IMAGE != DEFAULT_RJOB_IMAGE
     assert image_for_role("env", "local:agent") == "local:agent"

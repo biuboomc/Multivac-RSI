@@ -47,6 +47,7 @@ class FakeGpuBackend:
         self.fail_next_provision = False
         self.last_exec_timeout_s: int | None = None
         self.exec_timeouts: list[int] = []
+        self.omit_live_env: bool = False
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -113,7 +114,8 @@ class FakeGpuBackend:
             "sys_path_0": "",
         }
         live_blob = (_json.dumps(live, ensure_ascii=False, indent=2) + "\n").encode()
-        u.files.setdefault("/workspace/.rsi/worker_live_env.json", live_blob)
+        if not self.omit_live_env:
+            u.files.setdefault("/workspace/.rsi/worker_live_env.json", live_blob)
         marker = "WORKER_LIVE_ENV_JSON=" + _json.dumps(live, ensure_ascii=False)
         out = marker + "\n" + " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
         return ExecResult(exit_code=0, stdout=out, stderr="", duration_s=0.001)

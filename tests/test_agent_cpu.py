@@ -115,7 +115,10 @@ def test_own_loop_cli_one_stub_turn(tmp_path: Path, monkeypatch, capsys):
         ]
     )
     assert rc == 0
-    body = json.loads(capsys.readouterr().out)
+    out = capsys.readouterr().out
+    # live_env marker may precede the final report JSON
+    report_line = [ln for ln in out.splitlines() if ln.strip().startswith("{")][-1]
+    body = json.loads(report_line)
     assert body["ok"] is True
     assert body["stop"] == "agent"
     assert body["turns"] == 1
@@ -197,7 +200,9 @@ def test_cpu_worker_injects_tcp_gate_not_host_home(gpu_host, tmp_path: Path, mon
     assert policy_env[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
     assert "sekrit-token" not in "".join(policy_env.values())
     assert all(not str(getattr(m, "src", "")).startswith(str(home)) for m in provisioned[-1].policy.mounts)
-    argv_line, _, env_blob = res.stdout.partition("\n")
+    lines = res.stdout.splitlines()
+    argv_line = next(ln for ln in lines if "rsiplat.runner.main" in ln or "--harness" in ln)
+    env_blob = res.stdout
     assert "--own-loop" not in argv_line
     assert "--harness codex" in argv_line
     assert "--workdir /workspace" in argv_line

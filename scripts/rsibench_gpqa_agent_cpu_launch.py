@@ -254,10 +254,16 @@ def check_contracts(*, package: Path = PKG) -> list[str]:
     if ts.roles[Role.AGENT].max_gpu != 0:
         errors.append("roles.agent.max_gpu must be 0 (CPU session)")
     img = str(ts.extra.get("agent_runner_image") or "")
-    if "root_v2" not in img:
-        errors.append("extra.agent_runner_image must pin root_v2")
-    if "root_v2" not in AGENT_RUNNER_IMAGE:
-        errors.append("AGENT_RUNNER_IMAGE must pin root_v2")
+    if "@sha256:" not in img:
+        errors.append(
+            "extra.agent_runner_image must be digest-pinned (@sha256:...); "
+            "floating :root_v2 alone is refused"
+        )
+    if "@sha256:" not in AGENT_RUNNER_IMAGE:
+        errors.append("AGENT_RUNNER_IMAGE must be digest-pinned (@sha256:...)")
+    # Genealogy: tip family still named root_v2; digest pin is the hard gate.
+    if "root_v2" not in img and "rsiplat-agent-runner" not in img:
+        errors.append("extra.agent_runner_image must name rsiplat-agent-runner")
     residence = str(ts.extra.get("NOTE_agent_cpu_residence") or "")
     if "run_agent_cpu_worker" not in residence and "agent_cpu" not in residence:
         errors.append("NOTE_agent_cpu_residence missing worker-resident language")
@@ -377,6 +383,16 @@ def build_launch_plan(args: argparse.Namespace) -> dict[str, Any]:
         "env_public": redact_env_for_plan(worker_env),
         "backend": getattr(args, "backend", "rjob"),
         "run_dir": str(args.run_dir) if getattr(args, "run_dir", None) else None,
+        "evidence_dir": (
+            str(args.evidence_dir)
+            if getattr(args, "evidence_dir", None)
+            else (
+                str(Path(args.run_dir) / "artifacts")
+                if getattr(args, "run_dir", None)
+                else None
+            )
+        ),
+        "require_live_env": bool(getattr(args, "require_live_env", True)),
         "NOTE": (
             "Host must supply model id + API key in process env; launch injects "
             "via env=. Secrets never appear in this plan. Proxy host is public "
@@ -488,6 +504,25 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="after checks, print planned run_agent_cpu_worker kwargs; do not call compute",
     )
+    p.add_argument(
+        "--evidence-dir",
+        type=Path,
+        default=None,
+        help="Host dir for worker_live_env + exec stdout/stderr on live_env miss "
+        "(default: <run-dir>/artifacts when --run-dir set)",
+    )
+    p.add_argument(
+        "--require-live-env",
+        action="store_true",
+        default=True,
+        help="fail-loud if worker_live_env.json missing after exec (default on)",
+    )
+    p.add_argument(
+        "--no-require-live-env",
+        action="store_false",
+        dest="require_live_env",
+        help="disable live_env fail-loud (debug only)",
+    )
     return p
 
 
@@ -595,6 +630,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 — surface clearly to operators
         return _fail(f"open_host_compute failed: {exc}")
 
+    evid = args.evidence_dir
+    if evid is None and args.run_dir is not None:
+        evid = Path(args.run_dir) / "artifacts"
     result = run_agent_cpu_worker(
         compute,
         prompt=args.prompt,
@@ -607,6 +645,8 @@ def main(argv: list[str] | None = None) -> int:
         gate_token=token,
         advertise_host=args.advertise_host,
         stage_dir=args.stage_dir,
+        evidence_dir=evid,
+        require_live_env=bool(args.require_live_env),
     )
 
     env_public = redact_env_for_plan(worker_env)

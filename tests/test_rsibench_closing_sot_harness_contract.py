@@ -241,8 +241,8 @@ def test_worker_resident_and_train_role_surface_in_spec_skill_cli():
     pkg = load_task_package(PKG)
     ts = pkg.host.task_spec
     assert Role.TRAIN in ts.agent_requestable
-    assert "root_v2" in str(ts.extra.get("agent_runner_image") or "")
-    assert "root_v2" in AGENT_RUNNER_IMAGE
+    assert "@sha256:" in str(ts.extra.get("agent_runner_image") or "")
+    assert "@sha256:" in AGENT_RUNNER_IMAGE
     assert "run_agent_cpu_worker" in str(ts.extra.get("NOTE_agent_cpu_residence") or "")
     orch = str(ts.extra.get("NOTE_train_orchestration") or "")
     assert "lease" in orch and "train" in orch
@@ -579,8 +579,11 @@ def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
     assert secret not in out
     plan = json.loads(proc.stdout)
     assert plan["fn"] == "run_agent_cpu_worker"
-    assert plan["image"].endswith("rsiplat-agent-runner:root_v2")
-    assert "root_v2" in plan["image"]
+    assert "@sha256:" in plan["image"]
+    assert "rsiplat-agent-runner" in plan["image"]
+    assert plan["image"].endswith(
+        "sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+    )
     assert plan["gate_endpoint"] == "tcp://10.1.2.3:9400"
     assert plan["advertise_host"] == "10.1.2.3"
     assert plan["gate_token_set"] is True
