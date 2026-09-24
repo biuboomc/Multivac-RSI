@@ -547,7 +547,7 @@ def apply_serve_heval_to_summary(summary: dict, evidence: dict) -> dict:
     }
     summary["NOTE"] = (
         "before/after aggregates from live MiniCPM serve + rsibench_gpqa_heval; "
-        "source_of_truth=serve_heval_summary.json; NOT score-rise narrative"
+        "source_of_truth=serve_heval_summary.json; NOT score-rise narrative; train_dry_run coexists with Host→self real train; weight tip≈72111ac × serve tip≈cd83429 (cross)"
     )
     # Remove blockers that claim HEVAL not run
     blockers = []
