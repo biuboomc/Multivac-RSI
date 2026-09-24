@@ -39,3 +39,7 @@ PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \
 - 真 rjob 1-step SFT 成功出 WEIGHTS
 - 训后 serve → infer → before/after aggregate
 - TRAIN 镜像是否含 torch/transformers/peft
+## Infer prompt+parser（刀 B，parse-fix）
+
+- `scripts/rsibench_gpqa_minicpm_close_loop.py`：user prompt 强制末行 `FINAL: X`；`max_tokens=2048`；`temperature=0.0`；`chat_template_kwargs.enable_thinking=false`；`_extract_letter` 优先 `FINAL:` → Answer/Final → 末尾独立字母；写出 `infer/raw_{before,after}.jsonl`。 **仍非涨分叙事**（只修空 letter / 可解析性）。
+

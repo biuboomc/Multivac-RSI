@@ -41,3 +41,15 @@ PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \
 - Real before/after HEVAL on trained MiniCPM checkpoint (needs control-host + weights + GPU lease).
 - TRAIN image torch/transformers/peft availability on ROLL_0722.
 
+## Serve HEVAL (control-plane synced)
+
+- source: `serve_heval_summary.json` + updated `summary.json`
+- before_agg / after_agg: **0.0 / 0.0** (HevalService.run_observe; NOT harbor_scores.json)
+- served roots: `/workspace/mount_space/self/g0` → `/workspace/mount_space/self/g1_merged`
+- gpu=1; rjob=`rsi-20260924-155744-92baa0-65679449`; lease=`lease-f999d8a377f3`; released=true
+- unproven: empty-letter samples; explicit stop≠delete log not in JSON
+## Infer prompt+parser（刀 B，叠 tip）
+
+- 改动：`_infer_openai` 强制末行 `FINAL: X`、`max_tokens=2048`、T=0、`chat_template_kwargs.enable_thinking=false`；`_extract_letter` 优先 `FINAL:` → Answer/Final → 末尾独立字母；写出 `infer/raw_before.jsonl` / `raw_after.jsonl`。
+- BOUNDARY：仍为 parse-fix / 空 letter 修复，**非涨分叙事**。
+

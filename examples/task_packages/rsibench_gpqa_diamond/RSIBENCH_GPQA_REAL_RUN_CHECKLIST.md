@@ -56,3 +56,7 @@
 - opus / full-agent / improve-loop 刷 `answers.json`
 - 未训 MiniCPM serve 基线（`artifacts/rsibench-gpqa-framework-model-score-*`）
 - Tinker 训 Qwen + E2B/Harbor 评测叙事（已废弃为关单定义）
+## Infer prompt+parser（刀 B）
+
+关单 infer 用 `FINAL: X` + `max_tokens≥2048` + T=0 + `enable_thinking=false`；parser 优先 FINAL；`artifacts/.../infer/raw_{before,after}.jsonl` 验空 letter。 **仍非涨分叙事**。
+
