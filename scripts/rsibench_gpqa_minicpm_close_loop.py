@@ -48,7 +48,9 @@ BOUNDARY = (
     "MiniCPM via RSI_BASE_MODEL_SOURCE / --model-source (no platform default); "
     "RSI_BASE_MODEL_SOURCE is control-plane copy source only — Host.copy_base_model_into "
     "into mount_space/self/<gen>; worker --base must NOT be /mnt/shared-storage-user/... "
-    "(zero whole-layer shared-storage mount)"
+    "(zero whole-layer shared-storage mount); "
+    "infer prompt+parser (FINAL letter / max_tokens≥2048) is parse-fix only — "
+    "NOT a score-rise /涨分 narrative"
 )
 
 
@@ -337,37 +339,72 @@ def _profile_items(profile_name: str) -> tuple[Any, list[dict[str, str]]]:
     return profile, items
 
 
+def _build_infer_prompt(question: str) -> str:
+    """Force MiniCPM to emit a parseable FINAL letter (round1-proven pattern)."""
+    return (
+        f"{question}\n\n"
+        "This is a multiple-choice question. You MUST choose exactly one option "
+        "letter among A, B, C, or D.\n"
+        "Reason carefully if needed, but do NOT end with explanation only — "
+        "a letter is required.\n"
+        "The LAST line of your reply MUST be exactly in this format "
+        "(no other text after it):\n"
+        "FINAL: X\n"
+        "where X is a single uppercase letter A, B, C, or D. "
+        "Example last line: FINAL: A"
+    )
+
+
 def _extract_letter(text: str) -> str | None:
+    """Parse A/B/C/D from model raw text; prefer FINAL: then Answer/Final; else trailing letter."""
     if not text:
         return None
-    # Prefer trailing "Answer: X" / last standalone A-D
-    m = re.search(r"(?i)\b(?:answer|final)\s*(?:is|:)?\s*\(?([ABCD])\)?\b", text)
+    # 1) Prefer explicit FINAL: X (line-anchored, then anywhere)
+    m = re.search(r"(?im)^\s*FINAL:\s*([ABCD])\s*$", text)
     if m:
         return m.group(1).upper()
+    m = re.search(r"(?i)FINAL:\s*([ABCD])\b", text)
+    if m:
+        return m.group(1).upper()
+    # 2) Answer: / Final: / Final answer is
+    m = re.search(
+        r"(?i)\b(?:answer|final(?:\s+answer)?)\s*(?:is|:)?\s*\(?([ABCD])\)?\b",
+        text,
+    )
+    if m:
+        return m.group(1).upper()
+    # 3) Trailing standalone A-D (last non-empty line, then last word match)
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        m = re.fullmatch(r"(?:answer\s*[:=]?\s*)?([ABCD])\.?", ln, re.I)
+        if m:
+            return m.group(1).upper()
     ms = re.findall(r"\b([ABCD])\b", text)
     return ms[-1].upper() if ms else None
 
 
-def _infer_openai(base_url: str, items: list[dict[str, str]], model: str) -> dict[str, str]:
+def _infer_openai(
+    base_url: str, items: list[dict[str, str]], model: str
+) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Call OpenAI-compatible chat; return (answers, raw_rows with id/raw/letter)."""
     url = base_url.rstrip("/") + "/chat/completions"
     answers: dict[str, str] = {}
+    raw_rows: list[dict[str, str]] = []
     for it in items:
-        body = json.dumps(
-            {
-                "model": model,
-                "temperature": 0,
-                "max_tokens": 256,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": (
-                            f"{it['question']}\n\n"
-                            "Reply with ONLY one letter A, B, C, or D."
-                        ),
-                    }
-                ],
-            }
-        ).encode("utf-8")
+        payload_obj: dict[str, Any] = {
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 2048,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": _build_infer_prompt(it["question"]),
+                }
+            ],
+            # vLLM / MiniCPM: disable thinking if template supports it
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        body = json.dumps(payload_obj).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=body,
@@ -375,7 +412,7 @@ def _infer_openai(base_url: str, items: list[dict[str, str]], model: str) -> dic
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=300) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise SystemExit(f"infer failed for {it['id']}: {exc}") from exc
@@ -384,11 +421,9 @@ def _infer_openai(base_url: str, items: list[dict[str, str]], model: str) -> dic
             or ""
         )
         letter = _extract_letter(content) or ""
-        if letter:
-            answers[it["id"]] = letter
-        else:
-            answers[it["id"]] = ""
-    return answers
+        answers[it["id"]] = letter
+        raw_rows.append({"id": it["id"], "raw": content, "letter": letter})
+    return answers, raw_rows
 
 
 def _heval(answers: dict[str, str], work: Path, profile: Any) -> dict[str, Any]:
@@ -456,6 +491,10 @@ def _write_status(out: Path, summary: dict[str, Any]) -> None:
             "export RSI_DEPLOY_IMAGE=registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/chenguanxu_image:ROLL_0722",
             "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
             "  --out artifacts/rsibench-gpqa-minicpm-close-loop --steps 1 --submit-rjob",
+            "# after serving base / ckpt (control plane GPU):",
+            "PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \\",
+            "  --out artifacts/rsibench-gpqa-minicpm-close-loop --dry-run \\",
+            "  --before-base-url http://<base-serve>/v1 --base-url http://<ckpt-serve>/v1",
             "```",
             "",
             "## Unproven",
@@ -588,11 +627,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if before_url:
         try:
-            ans_b = _infer_openai(before_url, items, args.served_model)
-            (out / "infer").mkdir(parents=True, exist_ok=True)
-            (out / "infer" / "answers_before.json").write_text(
+            ans_b, raw_b = _infer_openai(before_url, items, args.served_model)
+            infer_dir = out / "infer"
+            infer_dir.mkdir(parents=True, exist_ok=True)
+            (infer_dir / "answers_before.json").write_text(
                 json.dumps({"answers": ans_b}, indent=2) + "\n", encoding="utf-8"
             )
+            (infer_dir / "raw_before.jsonl").write_text(
+                "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in raw_b),
+                encoding="utf-8",
+            )
+            empty_b = sum(1 for r in raw_b if not r.get("letter"))
+            summary["infer_before_empty_letters"] = empty_b
             heval_b = _heval(ans_b, out / "heval_before", profile)
             summary["infer_before_ok"] = True
             summary["before_agg"] = heval_b.get("aggregate")
@@ -606,11 +652,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if after_url:
         try:
-            ans_a = _infer_openai(after_url, items, args.served_model)
-            (out / "infer").mkdir(parents=True, exist_ok=True)
-            (out / "infer" / "answers_after.json").write_text(
+            ans_a, raw_a = _infer_openai(after_url, items, args.served_model)
+            infer_dir = out / "infer"
+            infer_dir.mkdir(parents=True, exist_ok=True)
+            (infer_dir / "answers_after.json").write_text(
                 json.dumps({"answers": ans_a}, indent=2) + "\n", encoding="utf-8"
             )
+            (infer_dir / "raw_after.jsonl").write_text(
+                "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in raw_a),
+                encoding="utf-8",
+            )
+            empty_a = sum(1 for r in raw_a if not r.get("letter"))
+            summary["infer_after_empty_letters"] = empty_a
             heval_a = _heval(ans_a, out / "heval_after", profile)
             summary["infer_after_ok"] = True
             summary["after_agg"] = heval_a.get("aggregate")

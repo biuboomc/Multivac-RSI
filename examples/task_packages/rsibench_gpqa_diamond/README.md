@@ -25,6 +25,7 @@ print(p.agent.to_dict()['package_id'], p.host.score_backend_name, \
 - **Class**: `rsiplat.score_backends.rsibench_gpqa_heval.RsibenchGpqaHevalBackend`
 - **Path**: checkpoint/weights → infer → `answers.json` → `HevalService.run_observe`（Host）
 - **Forbidden as closing evidence**: `harbor_scores.json` fixture / stub scores；opus 刷题 / Host 灌答
+- **Infer prompt+parser**: close_loop `_infer_openai` 强制末行 `FINAL: X`、`max_tokens≥2048`、T=0、尽量关 thinking；`_extract_letter` 优先 FINAL；落盘 `infer/raw_*.jsonl`（**parse-fix，非涨分叙事**）。
 
 Gold stays Host-only. Agent projections must pass `assert_no_host_leak`.
 
