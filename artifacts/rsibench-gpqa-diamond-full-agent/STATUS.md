@@ -1,7 +1,8 @@
 # STATUS — RSIBench GPQA Diamond **B closing** (`seed23_random_100` agent)
 
 Time: 2026-09-24 14:24:26 +0800 CST (Asia/Shanghai) → 2026-09-24 14:33:49 +0800 CST (Asia/Shanghai)
-tip: `bf4756e5d80c2accc3155ec4a3874bbbde154107`
+tip: `bf4756e5d80c2accc3155ec4a3874bbbde154107` (feat B-close)
+HEAD: `e2bd8b65c26df5a0793d06036e16cbbed7658703` (tip-stamp; **not pushed**)
 model: `claude-opus-5`
 channel: `newapi-final-validation`
 wire_api: `chat`
