@@ -95,7 +95,27 @@ class FakeGpuBackend:
         self.last_exec_timeout_s = int(timeout_s)
         self.exec_timeouts.append(int(timeout_s))
         u.logs.append(" ".join(argv))
-        out = " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
+        # Simulate tip runner.main dump so Host pull-before-RELEASE tests work.
+        import json as _json
+        live = {
+            "RSI_TURN_TIMEOUT_S": str(env.get("RSI_TURN_TIMEOUT_S") or ""),
+            "RSI_CODEX_COMPUTE_HINT": str(env.get("RSI_CODEX_COMPUTE_HINT") or ""),
+            "RSI_AGENT_GATE_present": bool(str(env.get("RSI_AGENT_GATE") or "").strip()),
+            "model_id": str(env.get("RSI_CODEX_MODEL") or env.get("OPENAI_MODEL") or ""),
+            "api_key_set": bool(str(env.get("RSI_LLM_API_KEY") or env.get("OPENAI_API_KEY") or "").strip()),
+            "resolved_turn_timeout_s": (
+                None
+                if str(env.get("RSI_TURN_TIMEOUT_S") or "").strip() in {"0", "-1"}
+                else 600
+            ),
+            "rsiplat_file": "fake",
+            "rsiplat_version": "test",
+            "sys_path_0": "",
+        }
+        live_blob = (_json.dumps(live, ensure_ascii=False, indent=2) + "\n").encode()
+        u.files.setdefault("/workspace/.rsi/worker_live_env.json", live_blob)
+        marker = "WORKER_LIVE_ENV_JSON=" + _json.dumps(live, ensure_ascii=False)
+        out = marker + "\n" + " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
         return ExecResult(exit_code=0, stdout=out, stderr="", duration_s=0.001)
 
     def copy_in(self, h: Handle, src: str, dst: str) -> None:

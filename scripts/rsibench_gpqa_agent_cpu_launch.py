@@ -304,7 +304,27 @@ def check_contracts(*, package: Path = PKG) -> list[str]:
     if run_agent_cpu_worker is None:  # pragma: no cover
         errors.append("run_agent_cpu_worker import failed")
 
-    # 5) close_loop script forbidden as closing SoT
+    # 5) committed wheel tip hard gate (TIMEOUT=0→None, dump helper, HINT skip)
+    try:
+        from rsiplat.agent_runner_gate import (
+            AgentRunnerImageGateError,
+            assert_committed_wheel_tip_semantics,
+            wheel_contains_dump_helper,
+        )
+
+        if not wheel_contains_dump_helper():
+            errors.append(
+                "committed agent-runner wheel missing dump_worker_live_env / "
+                "WORKER_LIVE_ENV_JSON (refresh docker/agent-runner/wheels)"
+            )
+        else:
+            assert_committed_wheel_tip_semantics()
+    except AgentRunnerImageGateError as e:
+        errors.append(f"agent-runner wheel tip gate: {e}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"agent-runner wheel tip gate error: {e}")
+
+    # 6) close_loop script forbidden as closing SoT
     close_loop = ROOT / "scripts" / "rsibench_gpqa_minicpm_close_loop.py"
     if not close_loop_script_forbidden_as_closing_sot(close_loop):
         errors.append("closing_sot must forbid *_close_loop.py as closing SoT")

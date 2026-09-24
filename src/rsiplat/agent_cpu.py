@@ -10,6 +10,7 @@ and the host home directory are refused.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -219,6 +220,113 @@ def _reject_resolved_policy(policy: Any, home: Path) -> None:
         _reject_host_home("mount", str(getattr(mount, "src", "")), home)
 
 
+
+_LIVE_ENV_REL = ".rsi/worker_live_env.json"
+_LIVE_ENV_ART_REL = "artifacts/worker_live_env.json"
+
+_DIAG_LIVE_ENV_PY = (
+    "import json,os,sys;"
+    "from rsiplat.runner.cli_glue import CliHarnessGlue;"
+    "print(json.dumps({"
+    "'rsiplat_file': __import__('rsiplat').__file__,"
+    "'turn_timeout_s': CliHarnessGlue().turn_timeout_s(),"
+    "'RSI_TURN_TIMEOUT_S': (os.environ.get('RSI_TURN_TIMEOUT_S') or ''),"
+    "'RSI_CODEX_COMPUTE_HINT': (os.environ.get('RSI_CODEX_COMPUTE_HINT') or ''),"
+    "'RSI_AGENT_GATE_present': bool((os.environ.get('RSI_AGENT_GATE') or '').strip()),"
+    "}))"
+)
+
+
+def _worker_live_env_paths(workdir: str) -> tuple[str, str]:
+    base = (workdir or "/workspace").rstrip("/") or "/workspace"
+    return f"{base}/{_LIVE_ENV_REL}", f"{base}/{_LIVE_ENV_ART_REL}"
+
+
+def _pull_worker_live_env(
+    compute: Any,
+    lid: Any,
+    *,
+    workdir: str,
+    evidence_dir: Path | None,
+    nails_required: bool,
+    merged_env: Mapping[str, str],
+    timeout_s: int,
+) -> Path | None:
+    """Copy worker_live_env.json to Host before RELEASE. Fail loud if nails required."""
+    primary, mirror = _worker_live_env_paths(workdir)
+    last_err: Exception | None = None
+    ref = None
+    for src in (primary, mirror):
+        try:
+            ref = compute.get(lid, src)
+            break
+        except FileNotFoundError as e:
+            last_err = e
+        except Exception as e:  # noqa: BLE001 — try mirror / diagnostic
+            last_err = e
+    host_path: Path | None = None
+    if ref is not None:
+        gw = getattr(compute, "_gw", None)
+        store = getattr(gw, "artifacts", None) if gw is not None else None
+        if store is not None:
+            host_path = Path(store.resolve(ref))
+        if evidence_dir is not None and host_path is not None and host_path.is_file():
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            dest = evidence_dir / "worker_live_env.json"
+            dest.write_bytes(host_path.read_bytes())
+            host_path = dest
+        if host_path is not None and nails_required:
+            try:
+                body = json.loads(host_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as e:
+                raise RuntimeError(
+                    f"worker_live_env pulled but unreadable at {host_path}: {e}"
+                ) from e
+            turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
+            hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+            want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()
+            want_hint = str(merged_env.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+            if want_turn and turn != want_turn:
+                raise RuntimeError(
+                    f"ENV_NAIL: live_env RSI_TURN_TIMEOUT_S={turn!r} != Host nail "
+                    f"{want_turn!r} (stale wheel or env strip). path={host_path}"
+                )
+            if want_hint and hint != want_hint:
+                raise RuntimeError(
+                    f"ENV_NAIL: live_env RSI_CODEX_COMPUTE_HINT={hint!r} != Host nail "
+                    f"{want_hint!r}. path={host_path}"
+                )
+            if want_turn in {"0", "-1"} and body.get("resolved_turn_timeout_s") not in (None,):
+                raise RuntimeError(
+                    f"ENV_NAIL: live_env resolved_turn_timeout_s="
+                    f"{body.get('resolved_turn_timeout_s')!r} want null under "
+                    f"TIMEOUT={want_turn!r} (stale cli_glue). path={host_path}"
+                )
+        return host_path
+
+    # Missing file — diagnostic exec then fail if nails were requested.
+    diag_out = ""
+    try:
+        diag = compute.exec(
+            lid,
+            ["python3", "-c", _DIAG_LIVE_ENV_PY],
+            timeout_s=min(120, max(30, int(timeout_s))),
+            env=dict(merged_env) or None,
+        )
+        diag_out = (getattr(diag, "stdout", "") or "")[:2000]
+    except Exception as diag_exc:  # noqa: BLE001
+        diag_out = f"diagnostic exec failed: {diag_exc!r}"
+    if nails_required:
+        raise RuntimeError(
+            "ENV_NAIL: worker_live_env.json missing after exec (old runner.main "
+            "without dump, wrong workdir, or non-runner.main argv). "
+            f"tried={primary!r},{mirror!r}; last_err={last_err!r}; "
+            f"diagnostic={diag_out!r}. Rebuild root_v2 with --no-cache tip wheel "
+            "and pass pre-launch agent_runner_gate before lease."
+        )
+    return None
+
+
 def run_agent_cpu_worker(
     compute: Any,
     *,
@@ -234,6 +342,8 @@ def run_agent_cpu_worker(
     max_turns: int | None = None,
     host_home: Path | None = None,
     stage_dir: Path | None = None,
+    evidence_dir: Path | None = None,
+    require_live_env: bool | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -245,7 +355,10 @@ def run_agent_cpu_worker(
     worker process ``os.environ`` sees them for CodexHarness / cli_glue — not
     only as ``compute.exec(..., env=)`` merge. The host home directory is not
     passed through. Live evidence: worker writes
-    ``.rsi/worker_live_env.json`` at ``rsiplat.runner.main`` start.
+    ``.rsi/worker_live_env.json`` at ``rsiplat.runner.main`` start; Host
+    ``compute.get`` pulls it **before RELEASE**. Optional ``evidence_dir``
+    keeps a Host-side copy. When nails are in ``env``, missing/wrong live_env
+    fails loud (db8fd42-r1: tip LABEL + stale wheel left no evidence).
     """
     if compute is None:
         raise RuntimeError("agent CPU worker requires a Host compute client")
@@ -304,7 +417,7 @@ def run_agent_cpu_worker(
                 stage_agent_files(
                     compute, lid, stage_dir, work, host_home=home
                 )
-            return compute.exec(
+            result = compute.exec(
                 lid,
                 agent_cpu_argv(
                     prompt=prompt,
@@ -315,6 +428,31 @@ def run_agent_cpu_worker(
                 timeout_s=timeout_s,
                 env=merged or None,
             )
+            # Pull live_env BEFORE lease RELEASE (replica gone afterward).
+            nails_requested = any(
+                k in merged and str(merged[k]).strip() != ""
+                for k in WORKER_POLICY_NAIL_KEYS
+            )
+            must_live = (
+                bool(require_live_env)
+                if require_live_env is not None
+                else nails_requested
+            )
+            evid = Path(evidence_dir) if evidence_dir is not None else None
+            if evid is None and stage_dir is not None:
+                # Convenience: drop next to staged package run if Host passed stage_dir
+                # without evidence_dir (launch wrappers often have a RUN dir separately).
+                evid = None
+            _pull_worker_live_env(
+                compute,
+                lid,
+                workdir=work,
+                evidence_dir=evid,
+                nails_required=must_live,
+                merged_env=merged,
+                timeout_s=timeout_s,
+            )
+            return result
     finally:
         if gw is not None and pushed_keys:
             restore = {k: previous_extra[k] for k in pushed_keys if previous_extra.get(k) is not None}
