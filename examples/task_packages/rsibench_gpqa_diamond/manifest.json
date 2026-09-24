@@ -4,6 +4,7 @@
   "task_spec": "task_spec.json",
   "eval_profiles": [
     "eval/profile.json",
+    "eval/profile_smoke_n2.json",
     "eval/profile_seed23_random_100.json"
   ],
   "opening_brief": "opening_brief.md",

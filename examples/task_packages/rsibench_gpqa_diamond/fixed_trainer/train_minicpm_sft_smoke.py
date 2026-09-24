@@ -125,9 +125,16 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
     losses: list[float] = []
     for step in range(max(1, steps)):
         row = rows[step % len(rows)]
+        # Reinforce FINAL: X format used by close-loop infer parser.
+        ans = str(row["answer"]).strip()
+        if not ans.upper().startswith("FINAL:"):
+            letter = ans[-1].upper() if ans else "?"
+            if letter not in "ABCD":
+                letter = ans.upper().strip()[:1]
+            ans = f"FINAL: {letter}"
         prompt = (
             f"Question:\n{row['question']}\n\n"
-            f"Answer with a single letter.\nAnswer: {row['answer']}"
+            f"End with FINAL: X where X is A, B, C, or D.\n{ans}"
         )
         batch = tok(prompt, return_tensors="pt", truncation=True, max_length=1024)
         batch = {k: v.to(device) for k, v in batch.items()}
