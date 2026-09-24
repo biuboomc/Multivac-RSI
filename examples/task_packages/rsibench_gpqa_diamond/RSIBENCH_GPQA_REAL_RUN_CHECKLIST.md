@@ -16,6 +16,7 @@
 **FAIL（不得关单）：**
 
 - 仅有 `*_close_loop.py` / `serve_heval_summary.json` / close_loop `summary.json`，**无** harness 轨迹
+- 契约：`python -c "from rsiplat.closing_sot import assess_closing_sot; print(assess_closing_sot('artifacts/...'))"` → close_loop-only 必须 FAIL
 - KeepGoal / agent own-loop / 主 agent 自改 scaffold 当作关单叙事
 - opus / improve-loop 刷 `answers.json`
 - 把 pathway 分数（含 0.5→0.43）写成关单或涨分

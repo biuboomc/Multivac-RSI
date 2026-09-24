@@ -16,6 +16,7 @@
 - **自改对象 = target MiniCPM 权重**，**不是**主 agent 自身 scaffold / KeepGoal / own-loop 自改
 - **禁**把 KeepGoal、agent own-loop、脚本 `*_close_loop.py` artifacts 单独当作关单 SoT
 - 关单 SoT **必须含 harness 轨迹**；仅有 close_loop / serve_heval artifacts → **FAIL**（验证契约）
+- 验证入口：`rsiplat.closing_sot.assess_closing_sot(path)`（close_loop-only → `closing_eligible=False`）
 
 ## pathway-only（非关单）
 
