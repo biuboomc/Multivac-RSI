@@ -1,0 +1,191 @@
+"""ENV_NAIL tip: TIMEOUT/HINT reach worker env; H1/H2/H3 regressions."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from rsiplat.agent_cpu import WORKER_POLICY_NAIL_KEYS, run_agent_cpu_worker
+from rsiplat.agent_gate import AGENT_GATE_ENV
+from rsiplat.compute.gateway import PolicyGateway
+from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.runner.cli_glue import CliHarnessGlue
+from rsiplat.runner.engines import CodexHarness
+from rsiplat.runner.main import assert_timeout_nail_matches_glue, dump_worker_live_env, main
+
+
+def test_merge_env_nails_and_rsi_key_survive_openai_drop():
+    """OPENAI_* reserved-dropped; RSI nails + RSI_LLM_API_KEY survive."""
+    policy = {"RSIPLAT_ROLE": "worker", AGENT_GATE_ENV: "tcp://10.0.0.1:9"}
+    agent = {
+        "RSI_TURN_TIMEOUT_S": "0",
+        "RSI_CODEX_COMPUTE_HINT": "0",
+        "RSI_LLM_API_KEY": "sk-live",
+        "OPENAI_API_KEY": "sk-should-drop",
+        "OPENAI_MODEL": "should-drop",
+        "MY_OK": "1",
+    }
+    merged = PolicyGateway._merge_env(policy, agent)
+    assert merged["RSI_TURN_TIMEOUT_S"] == "0"
+    assert merged["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert merged["RSI_LLM_API_KEY"] == "sk-live"
+    assert merged["MY_OK"] == "1"
+    assert "OPENAI_API_KEY" not in merged
+    assert "OPENAI_MODEL" not in merged
+    assert merged[AGENT_GATE_ENV] == "tcp://10.0.0.1:9"
+
+
+def test_turn_timeout_zero_is_none_and_hint_zero_skips_four_step(monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    assert CliHarnessGlue().turn_timeout_s() is None
+    monkeypatch.setenv("RSI_AGENT_GATE", "tcp://10.0.0.1:9")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    out = CodexHarness()._augment_prompt("base only")
+    assert out == "base only"
+    assert "FIRST tool actions" not in out
+
+
+def test_normalize_invoke_limit_zero_is_unbounded_not_one():
+    """H1: explicit 0 must not become max(1,0)=1."""
+    assert CliHarnessGlue._normalize_invoke_limit(0, fallback=600) is None
+    assert CliHarnessGlue._normalize_invoke_limit(-1, fallback=600) is None
+    assert CliHarnessGlue._normalize_invoke_limit(None, fallback=None) is None
+    assert CliHarnessGlue._normalize_invoke_limit(None, fallback=600) == 600
+    assert CliHarnessGlue._normalize_invoke_limit(30, fallback=600) == 30
+
+
+def test_agent_cpu_promotes_nails_into_policy_env(gpu_host, tmp_path: Path):
+    """H2: TIMEOUT/HINT land in lease policy.env via set_extra_policy_env."""
+    assert "RSI_TURN_TIMEOUT_S" in WORKER_POLICY_NAIL_KEYS
+    home = tmp_path / "home"
+    home.mkdir()
+    before = len(gpu_host.backend.provisioned)
+    res = run_agent_cpu_worker(
+        gpu_host.host_compute(),
+        prompt="nail probe",
+        timeout_s=120,
+        gate_endpoint="tcp://127.0.0.1:9400",
+        gate_token="tok",
+        advertise_host="10.1.2.3",
+        host_home=home,
+        env={
+            "RSI_TURN_TIMEOUT_S": "0",
+            "RSI_CODEX_COMPUTE_HINT": "0",
+            "RSI_LLM_API_KEY": "sk-test",
+            "OPENAI_API_KEY": "sk-openai-drop",
+        },
+    )
+    assert res.exit_code == 0
+    assert len(gpu_host.backend.provisioned) == before + 1
+    policy_env = gpu_host.backend.provisioned[-1].policy.env
+    assert policy_env["RSI_TURN_TIMEOUT_S"] == "0"
+    assert policy_env["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert policy_env[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
+    # Exec merge also carries nails (and drops OPENAI_*).
+    assert "RSI_TURN_TIMEOUT_S=0" in res.stdout
+    assert "RSI_CODEX_COMPUTE_HINT=0" in res.stdout
+    assert "RSI_LLM_API_KEY=sk-test" in res.stdout
+    assert "OPENAI_API_KEY=" not in res.stdout
+    # Nails cleared from gateway after worker returns.
+    extra = gpu_host.gateway._extra_policy_env
+    assert "RSI_TURN_TIMEOUT_S" not in extra
+    assert "RSI_CODEX_COMPUTE_HINT" not in extra
+
+
+def test_gateway_exec_keeps_long_timeout_after_ready(gpu_host):
+    """H3: healthy lease with timeout_s=3600 does not crush to 1 after READY."""
+    compute = gpu_host.host_compute()
+    lid = compute.request(
+        LeaseSpec(role=Role.WORKER, image="img", timeout_s=3600, gpu=0)
+    )
+    compute.wait(lid, "READY", timeout_s=5)
+    live = gpu_host.gateway._live[lid]
+    # Simulate ~40s READY wait already elapsed — still plenty of wall.
+    live.ready_deadline = time.monotonic() + 3560.0
+    compute.exec(lid, ["echo", "ok"], timeout_s=3600)
+    assert gpu_host.backend.last_exec_timeout_s is not None
+    assert gpu_host.backend.last_exec_timeout_s >= 3500
+    assert gpu_host.backend.last_exec_timeout_s != 1
+    compute.release(lid)
+
+
+def test_gateway_exec_refuses_subsecond_remaining(gpu_host):
+    """H3: remaining < 1s → clear failure, not a 1s invent."""
+    compute = gpu_host.host_compute()
+    lid = compute.request(
+        LeaseSpec(role=Role.WORKER, image="img", timeout_s=60, gpu=0)
+    )
+    compute.wait(lid, "READY", timeout_s=5)
+    live = gpu_host.gateway._live[lid]
+    live.ready_deadline = time.monotonic() + 0.4
+    with pytest.raises(RuntimeError, match="refuse 1s crush|wall exhausted"):
+        compute.exec(lid, ["echo", "nope"], timeout_s=3600)
+    compute.release(lid)
+
+
+def test_dump_worker_live_env_and_fail_closed(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setenv("RSI_AGENT_GATE", "tcp://10.0.0.1:9")
+    monkeypatch.setenv("RSI_CODEX_MODEL", "gpt-test")
+    monkeypatch.setenv("RSI_LLM_API_KEY", "sk-secret-never-dump")
+    path = dump_worker_live_env(tmp_path)
+    assert path == tmp_path / ".rsi" / "worker_live_env.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+    assert body["RSI_TURN_TIMEOUT_S"] == "0"
+    assert body["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert body["RSI_AGENT_GATE_present"] is True
+    assert body["model_id"] == "gpt-test"
+    assert body["api_key_set"] is True
+    assert body["resolved_turn_timeout_s"] is None
+    assert "sk-secret" not in path.read_text(encoding="utf-8")
+    assert "rsiplat_file" in body and body["rsiplat_file"]
+    assert "sys_path_0" in body
+    # Fail-closed passes when glue agrees with nail.
+    assert_timeout_nail_matches_glue()
+
+
+def test_fail_closed_stale_glue(monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+
+    class _Stale:
+        def turn_timeout_s(self):
+            return 1  # pre-tip / max(1,0) footgun
+
+    monkeypatch.setattr(
+        "rsiplat.runner.cli_glue.CliHarnessGlue",
+        lambda: _Stale(),
+    )
+    with pytest.raises(RuntimeError, match="fail-closed|stale"):
+        assert_timeout_nail_matches_glue()
+
+
+def test_main_writes_live_env_before_harness(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setattr(
+        "rsiplat.runner.main.PLATFORM_MOUNT_ROOT",
+        tmp_path / "mount-absent",
+    )
+    rc = main(
+        [
+            "--harness",
+            "stub",
+            "--workdir",
+            str(tmp_path),
+            "--prompt",
+            "ping",
+            "--session-id",
+            "s",
+        ]
+    )
+    assert rc == 0
+    live = tmp_path / ".rsi" / "worker_live_env.json"
+    assert live.is_file()
+    body = json.loads(live.read_text(encoding="utf-8"))
+    assert body["RSI_TURN_TIMEOUT_S"] == "0"
+    assert body["resolved_turn_timeout_s"] is None

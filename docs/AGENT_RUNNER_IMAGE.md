@@ -12,9 +12,11 @@ Gemini models are clamped to **65536** (API upper bound exclusive 65537).
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
 平台不绑定 DeepSeek Harness 或 Codex；通过环境变量选择适配器。
 
-## Tip 刷新（Host `4ce37be` → 预构建 wheel → 镜像）
+## Tip 刷新（ENV_NAIL / Host timeout·hint → 预构建 wheel → 镜像）
 
-Host tip `4ce37be`（`RSI_TURN_TIMEOUT_S=0` → `turn_timeout_s() is None`；`RSI_CODEX_COMPUTE_HINT=0` 跳过 CodexHarness env 四步 probe）已在**源码**落地，但镜像 `root_v2` 仍可能装的是旧 `rsiplat` wheel。
+Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级注入 + live env 证据 + fail-closed + cli_glue/gateway 1s 夹修复）。源码落地后镜像 `root_v2` 仍可能装旧 wheel — **必须**重建。
+
+内容基线 LABEL 默认仍可 stamp `4ce37be`（timeout/hint 语义）；ENV_NAIL tip 重建时建议 `--build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD)`。
 
 **必须**在 tip 后重建并推送：
 
@@ -28,6 +30,8 @@ registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2
 
 - `RSI_TURN_TIMEOUT_S<=0` → `CliHarnessGlue.turn_timeout_s()` 返回 `None`（不杀 turn）
 - `RSI_CODEX_COMPUTE_HINT=0`（且 `RSI_AGENT_GATE` 已设）→ `CodexHarness._augment_prompt` **不**追加 env 四步 lease/connect 块；`HINT=1` 时追加
+- Worker 启动写 `.rsi/worker_live_env.json`（TIMEOUT/HINT / resolved_turn_timeout_s / rsiplat.__file__·version / sys.path[0]；无密钥）。验活：拷回 Host 看 `resolved_turn_timeout_s` 是否为 `null`
+- nail=`0` 但 `turn_timeout_s()` 非 `None` → runner **fail-closed**（侦测 stale wheel）
 
 重建步骤（仓库根）：
 

@@ -21,6 +21,14 @@ AGENT_RUNNER_IMAGE = (
     "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2"
 )
 
+# Non-secret nails promoted into lease policy.env (same Host path as GATE).
+# Exec-merge alone is not enough for harness-visible worker os.environ on all
+# backends; policy injection is snapshotted at request time (H2 / ENV_NAIL).
+WORKER_POLICY_NAIL_KEYS = (
+    "RSI_TURN_TIMEOUT_S",
+    "RSI_CODEX_COMPUTE_HINT",
+)
+
 # Bound or loopback addresses are not a dial target for a remote container.
 _NOT_DIALABLE = frozenset({"0.0.0.0", "::", "::0", "localhost", "127.0.0.1"})
 
@@ -232,7 +240,12 @@ def run_agent_cpu_worker(
     ``gate_endpoint`` is copied into the container environment as ``tcp://``.
     Policy env is snapshotted when the lease is requested, so a host socket
     path already advertised by the gate is replaced for this lease only and
-    then restored. The host home directory is not passed through.
+    then restored. Pack1 nails ``RSI_TURN_TIMEOUT_S`` / ``RSI_CODEX_COMPUTE_HINT``
+    are promoted via the same ``set_extra_policy_env`` path as GATE (H2) so the
+    worker process ``os.environ`` sees them for CodexHarness / cli_glue — not
+    only as ``compute.exec(..., env=)`` merge. The host home directory is not
+    passed through. Live evidence: worker writes
+    ``.rsi/worker_live_env.json`` at ``rsiplat.runner.main`` start.
     """
     if compute is None:
         raise RuntimeError("agent CPU worker requires a Host compute client")
@@ -265,16 +278,23 @@ def run_agent_cpu_worker(
             _reject_unix_gate(text)
         _reject_host_home(str(key), text, home)
     spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image)
-    pushed = False
-    had_gate = False
-    previous_gate: str | None = None
+    # Keys we temporarily push into policy env; restore previous or clear.
+    pushed_keys: list[str] = []
+    previous_extra: dict[str, str | None] = {}
     try:
         # Snapshot happens at request. Swap before lease, restore after.
-        if gw is not None and AGENT_GATE_ENV in merged:
-            had_gate = AGENT_GATE_ENV in extra
-            previous_gate = extra.get(AGENT_GATE_ENV) if had_gate else None
-            gw.set_extra_policy_env(**{AGENT_GATE_ENV: merged[AGENT_GATE_ENV]})
-            pushed = True
+        if gw is not None:
+            promote: dict[str, str] = {}
+            if AGENT_GATE_ENV in merged:
+                promote[AGENT_GATE_ENV] = merged[AGENT_GATE_ENV]
+            for nail in WORKER_POLICY_NAIL_KEYS:
+                if nail in merged and merged[nail] is not None:
+                    promote[nail] = str(merged[nail])
+            if promote:
+                for k, v in promote.items():
+                    previous_extra[k] = extra.get(k) if k in extra else None
+                    pushed_keys.append(k)
+                gw.set_extra_policy_env(**promote)
         with compute.lease(spec, wait_timeout_s=float(timeout_s)) as lid:
             if gw is not None:
                 live = getattr(gw, "_live", {}).get(lid)
@@ -296,8 +316,10 @@ def run_agent_cpu_worker(
                 env=merged or None,
             )
     finally:
-        if pushed and gw is not None:
-            if had_gate and previous_gate is not None:
-                gw.set_extra_policy_env(**{AGENT_GATE_ENV: previous_gate})
-            else:
-                gw.clear_extra_policy_env(AGENT_GATE_ENV)
+        if gw is not None and pushed_keys:
+            restore = {k: previous_extra[k] for k in pushed_keys if previous_extra.get(k) is not None}
+            clear = [k for k in pushed_keys if previous_extra.get(k) is None]
+            if restore:
+                gw.set_extra_policy_env(**{k: str(v) for k, v in restore.items()})
+            if clear:
+                gw.clear_extra_policy_env(*clear)

@@ -64,6 +64,12 @@ os.environ["RSI_CODEX_COMPUTE_HINT"] = "1"
 out1 = h._augment_prompt("base prompt only")
 assert "FIRST tool actions" in out1, out1
 assert "rsiplat lease request" in out1, out1
+
+# ENV_NAIL: explicit 0 must not become 1s; live dump helpers present
+assert CliHarnessGlue._normalize_invoke_limit(0, fallback=600) is None
+from rsiplat.runner import main as runner_main
+assert hasattr(runner_main, "dump_worker_live_env")
+assert hasattr(runner_main, "assert_timeout_nail_matches_glue")
 print("wheel-contract-ok")
 """
 

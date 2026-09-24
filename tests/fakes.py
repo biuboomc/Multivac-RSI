@@ -45,6 +45,8 @@ class FakeGpuBackend:
         self._polls: dict[Handle, int] = {}
         self.provisioned: list[ResolvedLease] = []
         self.fail_next_provision = False
+        self.last_exec_timeout_s: int | None = None
+        self.exec_timeouts: list[int] = []
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -90,6 +92,8 @@ class FakeGpuBackend:
         u = self._u(h)
         if u.state != BackendState.RUNNING:
             raise BackendError("unit not running")
+        self.last_exec_timeout_s = int(timeout_s)
+        self.exec_timeouts.append(int(timeout_s))
         u.logs.append(" ".join(argv))
         out = " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
         return ExecResult(exit_code=0, stdout=out, stderr="", duration_s=0.001)
