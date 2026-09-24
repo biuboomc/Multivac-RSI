@@ -4,15 +4,26 @@ Dean hard rule (2026-09-24):
 - ``*_close_loop.py`` / close-loop artifacts (incl. before→after scores) = pathway-only
 - Package-1 closing SoT MUST include a harness main-agent trajectory
 - Close-loop-only directories → FAIL / not closing
+- Host answers / voided session ``t2-fe-rjob-f6f8011b`` → FAIL / not closing
+- Closing evidence shape: worker-resident ``runner.main`` + gate_audit ``role=train``
+  GPU≤1 + ``eval --kind weights`` (documented in pack docs; trajectory gate here)
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 CLOSE_LOOP_SUMMARY_SCHEMA = "rsiplat.rsibench_gpqa_minicpm_close_loop.v1"
+
+# Sessions whose Host-answers / driver_free_explore path is VOID for closing.
+VOIDED_HOST_ANSWERS_SESSIONS = frozenset(
+    {
+        "t2-fe-rjob-f6f8011b",
+    }
+)
 
 # Filenames that mark a pathway close_loop artifact dump (not closing SoT alone).
 _CLOSE_LOOP_MARKER_FILES = frozenset(
@@ -40,6 +51,8 @@ _HARNESS_TRAJECTORY_FILES = (
 _HARNESS_TRAJECTORY_DIRS = (
     "harness",
 )
+
+_CLOSE_LOOP_SCRIPT_RE = re.compile(r".*_close_loop\.py$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -96,6 +109,89 @@ def detect_close_loop_artifacts(root: Path) -> bool:
         data = _read_json(summary)
         if data and _looks_like_close_loop_summary(data):
             return True
+    return False
+
+
+def close_loop_script_forbidden_as_closing_sot(path: Path | str) -> bool:
+    """True when ``path`` is a ``*_close_loop.py`` script (never closing package SoT).
+
+    Pathway scripts may exist for smoke; they MUST NOT be accepted as closing SoT.
+    """
+    p = Path(path)
+    name = p.name
+    if _CLOSE_LOOP_SCRIPT_RE.match(name):
+        return True
+    # Also treat the known pack1 pathway script by basename.
+    if name == "rsibench_gpqa_minicpm_close_loop.py":
+        return True
+    return False
+
+
+def is_voided_host_answers_session(session_id: str | None) -> bool:
+    """True if ``session_id`` is a VOID Host-answers / driver_free_explore session."""
+    if not session_id:
+        return False
+    return str(session_id).strip() in VOIDED_HOST_ANSWERS_SESSIONS
+
+
+def detect_host_answers_proxy(root: Path) -> bool:
+    """True if ``root`` looks like Host answers-proxy evidence (not worker-resident close).
+
+    Heuristics (any → True):
+    - voided session id mentioned in STATUS / PROGRESS / blocker
+    - ``driver_free_explore*.py`` present
+    - ``answers.json`` without gate_audit ``role=train`` / weights submit
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return False
+
+    for name in (
+        "STATUS_NOW.md",
+        "PROGRESS_SUMMARY.json",
+        "agent_blocker.json",
+        "session_boot.json",
+        "CONNECT_SUMMARY.json",
+    ):
+        p = root / name
+        if not p.is_file():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for sid in VOIDED_HOST_ANSWERS_SESSIONS:
+            if sid in text:
+                return True
+        if "driver_free_explore" in text and "answers" in text.lower():
+            return True
+
+    for p in root.glob("driver_free_explore*.py"):
+        if p.is_file():
+            return True
+
+    answers = root / "answers.json"
+    gate = root / "gate_audit.jsonl"
+    if answers.is_file():
+        if not gate.is_file():
+            return True
+        try:
+            gtext = gate.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return True
+        has_train = (
+            '"role": "train"' in gtext
+            or '"role":"train"' in gtext
+            or "role=train" in gtext
+        )
+        has_weights = "kind" in gtext and "weights" in gtext
+        # Host answers submit without train/weights → answers-proxy.
+        if ("answers" in gtext or '"kind": "answers"' in gtext) and not (
+            has_train and has_weights
+        ):
+            # answers-only trail without train role
+            if not has_train:
+                return True
     return False
 
 
@@ -176,8 +272,21 @@ def assess_closing_sot(path: Path | str) -> ClosingSotVerdict:
 
     This checks the *harness-trajectory presence* contract only — it does **not**
     claim package-1 is closed. Scores from close_loop are never treated as closing.
+    Host answers-proxy / voided sessions are never closing-eligible.
     """
     root = Path(path)
+
+    # A ``*_close_loop.py`` path is never closing SoT (fold script check here).
+    if root.is_file() and close_loop_script_forbidden_as_closing_sot(root):
+        return ClosingSotVerdict(
+            closing_eligible=False,
+            reason=(
+                "FAIL: *_close_loop.py is pathway-only — forbidden as closing package SoT"
+            ),
+            has_close_loop_artifacts=True,
+            has_harness_trajectory=False,
+        )
+
     if not root.exists():
         return ClosingSotVerdict(
             closing_eligible=False,
@@ -191,6 +300,18 @@ def assess_closing_sot(path: Path | str) -> ClosingSotVerdict:
             reason="path is not a directory",
             has_close_loop_artifacts=False,
             has_harness_trajectory=False,
+        )
+
+    if detect_host_answers_proxy(root):
+        return ClosingSotVerdict(
+            closing_eligible=False,
+            reason=(
+                "FAIL: Host answers-proxy / voided session "
+                f"({', '.join(sorted(VOIDED_HOST_ANSWERS_SESSIONS))}) — "
+                "not package-1 closing SoT"
+            ),
+            has_close_loop_artifacts=detect_close_loop_artifacts(root),
+            has_harness_trajectory=has_harness_trajectory(root),
         )
 
     close_only = detect_close_loop_artifacts(root)
@@ -225,7 +346,26 @@ def assess_closing_sot(path: Path | str) -> ClosingSotVerdict:
 
 
 def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
-    """Required substrings in package-1 Dean docs (script ≠ closing; GPU via AgentGate)."""
+    """Required substrings in package-1 Dean docs (script ≠ closing; GPU via AgentGate).
+
+    Worker-resident tip (DRAFT 2026-09-24 §5) — phrases taken from live pack1 docs:
+    harness on agent_cpu/root_v2, forbid Host answers as closing, lease+--role train
+    (not tools_missing false positive), void session f6f8011b + 作废.
+    """
+    # Shared tip §5 short needles (stable substrings present in STATUS/brief/checklist).
+    tip = (
+        "t2-fe-rjob-f6f8011b",
+        "f6f8011b",
+        "作废",
+        "role=train",
+        "--role train",
+        "kind weights",
+        "agent_cpu",
+        "root_v2",
+        "worker-resident",
+        "Host answers",
+        "train_orchestration_tools_missing",
+    )
     return {
         "STATUS.md": (
             "pathway-only",
@@ -236,7 +376,8 @@ def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
             "必须含 harness 轨迹",
             "AgentGate",
             "禁外环代 submit",
-        ),
+        )
+        + tip,
         "opening_brief.md": (
             "pathway-only",
             "不算关单",
@@ -246,7 +387,8 @@ def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
             "必须含 harness 轨迹",
             "AgentGate",
             "禁止外环",
-        ),
+        )
+        + tip,
         "RSIBENCH_GPQA_REAL_RUN_CHECKLIST.md": (
             "pathway-only",
             "不算包1关单",
@@ -256,17 +398,22 @@ def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
             "无 harness 轨迹",
             "AgentGate",
             "禁外环代 submit",
-        ),
+        )
+        + tip,
     }
 
 
 __all__ = [
     "CLOSE_LOOP_SUMMARY_SCHEMA",
     "ClosingSotVerdict",
+    "VOIDED_HOST_ANSWERS_SESSIONS",
     "assert_closing_sot_has_harness_trajectory",
     "assess_closing_sot",
+    "close_loop_script_forbidden_as_closing_sot",
     "detect_close_loop_artifacts",
+    "detect_host_answers_proxy",
     "has_harness_trajectory",
+    "is_voided_host_answers_session",
     "list_harness_trajectory_hits",
     "package_docs_closing_contract_phrases",
 ]
