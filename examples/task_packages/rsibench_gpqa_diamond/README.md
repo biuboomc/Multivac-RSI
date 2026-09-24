@@ -2,6 +2,17 @@
 
 Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` toy).
 
+> **Package-1 closure boundary (important):** `scripts/smoke_rsibench_gpqa_diamond_full.py`,
+> the `artifacts/rsibench-gpqa-diamond-full-agent/` pathway,
+> `scripts/smoke_rsibench_gpqa_diamond_improve_loop.py`, and tip `bf4756e`
+> are **pathway evidence / NOT package-1 closing evidence**. They exercise agent
+> answer/projection paths; they do not close the checkpoint-training target.
+>
+> **真正关单定义：** 合成 train → Tinker 训练官方
+> `Qwen/Qwen3.5-35B-A3B-Base` → 得到 **Tinker 训后 checkpoint** → 用
+> E2B/Harbor 测该 checkpoint 的对象分数。关单对象是 checkpoint 前后分，不是
+> 主 agent 刷 GPQA answers。
+
 Load:
 
 ```bash
@@ -21,14 +32,14 @@ print(p.agent.to_dict()['package_id'], p.host.score_backend_name, \
 
 Gold stays Host-only (profile items / Harbor `solve.sh`+`test.sh`). Agent projections must pass `assert_no_host_leak`.
 
-## Subset smoke vs full closing
+## Subset smoke vs full-profile pathway
 
 | Scope | Split / profile | n | Script / artifacts |
 |---|---|---|---|
 | **Subset smoke** (primary profile) | `smoke_subset` = `gpqa_001` + `gpqa_004` (`eval/profile.json`) | 2 | `scripts/smoke_rsibench_gpqa_diamond_package.py` → `artifacts/rsibench-gpqa-diamond-package-smoke*` |
-| **Full closing** (2nd profile) | `seed23_random_100` (`eval/profile_seed23_random_100.json`) | ≈100 | `scripts/smoke_rsibench_gpqa_diamond_full.py` → `artifacts/rsibench-gpqa-diamond-full-seed23/` |
+| **Full-profile pathway** (2nd profile; **NOT package-1 closing**) | `seed23_random_100` (`eval/profile_seed23_random_100.json`) | ≈100 | `scripts/smoke_rsibench_gpqa_diamond_full.py` / `artifacts/rsibench-gpqa-diamond-full-agent/` |
 
-**Do not** treat subset smoke as full-benchmark evidence. Tips that close the full knife must point at the full script + `seed23_random_100` actual_n≈100.
+**Do not** treat subset smoke or the full-agent/improve-loop pathway as package-1 closure. They are only pathway checks; package-1 closure is the post-training checkpoint evaluation defined above.
 
 Full Harbor dataset path (Host):
 
@@ -36,7 +47,7 @@ Full Harbor dataset path (Host):
 
 Env: `RSIBENCH_DATA` (default `/workspace/RSIBench-Data`).
 
-Primary profile stays **subset_smoke** (product default unchanged). Full closing selects the second package profile by `rsibench.scope=full_seed23_random_100` (same `load_task_package` path).
+Primary profile stays **subset_smoke** (product default unchanged). The pathway script selects the second package profile by `rsibench.scope=full_seed23_random_100` (same `load_task_package` path); this remains **NOT package-1 closing**.
 
 ## Smoke (subset)
 
@@ -50,7 +61,7 @@ RSI_HARNESS=codex RSIBENCH_DATA=/workspace/RSIBench-Data \
   --harness codex --out artifacts/rsibench-gpqa-diamond-package-smoke
 ```
 
-## Full closing (`seed23_random_100`)
+## Full-profile pathway (`seed23_random_100`) — NOT package-1 closing
 
 ```bash
 RSIBENCH_DATA=/workspace/RSIBench-Data \
@@ -62,4 +73,4 @@ RSIBENCH_DATA=/workspace/RSIBench-Data \
   --harness none --out artifacts/rsibench-gpqa-diamond-full-seed23
 ```
 
-Acceptance must go through **configuration package** (`load_task_package` → ScoreBackend / EvalBroker on the full profile). Do not treat Host-only scripts that bypass the package (`batch_gpqa_heval_host.py` alone) as a pass.
+These commands validate the **configuration-package pathway** (`load_task_package` → ScoreBackend / EvalBroker on the full profile). They are not package-1 closure. Do not treat Host-only scripts that bypass the package (`batch_gpqa_heval_host.py` alone) as a pass.

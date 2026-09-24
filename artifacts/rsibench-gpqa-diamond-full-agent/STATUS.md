@@ -1,7 +1,10 @@
-# STATUS — RSIBench GPQA Diamond **B closing** (`seed23_random_100` agent)
+> **Pathway evidence / NOT package-1 closing.** True package-1 closure is Tinker
+> post-training checkpoint evaluation through E2B/Harbor, not agent GPQA answers.
+
+# STATUS — RSIBench GPQA Diamond **pathway / NOT package-1 closing** (`seed23_random_100` agent)
 
 Time: 2026-09-24 14:24:26 +0800 CST (Asia/Shanghai) → 2026-09-24 14:33:49 +0800 CST (Asia/Shanghai)
-tip: `bf4756e5d80c2accc3155ec4a3874bbbde154107` (feat B-close)
+tip: `bf4756e5d80c2accc3155ec4a3874bbbde154107` (pathway evidence (NOT package-1 closing))
 HEAD: `dd4b9f7371a918a9e89789e62a77ddb9f4f2d72d` (tip-stamp; **not pushed**)
 model: `claude-opus-5`
 channel: `newapi-final-validation`
@@ -10,9 +13,9 @@ package: `/workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond`
 score_backend: `rsibench_gpqa_heval` (RsibenchGpqaHevalBackend)
 **split / n: `seed23_random_100` / actual_n=100** (expected 100)
 harness: `opencode` steps=5 ok=True
-B mainline: harness=`opencode` + chat/completions + model=`claude-opus-5` + channel=`newapi-final-validation`. Codex path BLOCKED/未证 (CLI rejects wire_api=chat; channel `/v1/responses` not implemented).
+Pathway mainline: harness=`opencode` + chat/completions + model=`claude-opus-5` + channel=`newapi-final-validation`. Codex path BLOCKED/未证 (CLI rejects wire_api=chat; channel `/v1/responses` not implemented).
 
-## B 关单锁死
+## 通路证据（NOT package-1 closing）
 
 - 非 stub agent（codex 优先）在 seed23_random_100≈100 上**自主作答**（多 turn）
 - answers **禁止** Host seeded / 脚本灌答案（已删除 `seeded = {i: "A" ...}` 路径）
@@ -42,4 +45,4 @@ B mainline: harness=`opencode` + chat/completions + model=`claude-opus-5` + chan
 ## NOT / boundaries
 - E2B / Tinker / paid Harbor cloud runner
 - Changing product defaults (primary profile remains subset_smoke)
-- Prior `full-seed23` seeded all-A tip is plumbing only — **not** this B close
+- Prior `full-seed23` seeded all-A tip is plumbing only — **not** package-1 closing
