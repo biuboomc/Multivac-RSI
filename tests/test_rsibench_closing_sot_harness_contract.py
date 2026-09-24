@@ -319,6 +319,99 @@ def test_launch_check_asserts_train_role_and_refuses_host_answers():
     assert bad2.returncode != 0
 
 
+
+
+def test_collect_worker_env_and_redact_no_secret_leak():
+    """Unit: collect_worker_env + redact_env_for_plan never expose key material."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rsibench_gpqa_agent_cpu_launch", LAUNCH
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    secret = "super-secret-do-not-leak"
+    env = mod.collect_worker_env(
+        {
+            "RSI_CODEX_MODEL": "test-model-id",
+            "RSI_LLM_API_KEY": secret,
+            "OPENAI_BASE_URL": "https://example.invalid/v1",
+        }
+    )
+    assert env["RSI_CODEX_MODEL"] == "test-model-id"
+    assert env["RSI_LLM_API_KEY"] == secret
+    assert env["OPENAI_API_KEY"] == secret  # engines.py Codex path
+    assert env["RSI_CODEX_SANDBOX"] == "workspace-write"
+    assert env["RSI_CODEX_NETWORK_ACCESS"] == "1"
+
+    public = mod.redact_env_for_plan(env)
+    blob = json.dumps(public)
+    assert secret not in blob
+    assert public["model_id"] == "test-model-id"
+    assert public["api_key_set"] is True
+    assert public["base_url_set"] is True
+
+
+def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
+    """--dry-run-launch reaches call-site plan; secrets never printed."""
+    import os
+
+    secret = "super-secret-do-not-leak"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "RSI_CODEX_MODEL": "test-model-id",
+        "RSI_LLM_API_KEY": secret,
+    }
+    # Drop any inherited keys that could confuse assertions.
+    env.pop("OPENAI_API_KEY", None)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(LAUNCH),
+            "--dry-run-launch",
+            "--gate-endpoint",
+            "tcp://10.1.2.3:9400",
+            "--advertise-host",
+            "10.1.2.3",
+            "--gate-token",
+            "tok",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = (proc.stdout or "") + (proc.stderr or "")
+    assert proc.returncode == 0, out
+    assert secret not in out
+    plan = json.loads(proc.stdout)
+    assert plan["fn"] == "run_agent_cpu_worker"
+    assert plan["image"].endswith("rsiplat-agent-runner:root_v2")
+    assert "root_v2" in plan["image"]
+    assert plan["gate_endpoint"] == "tcp://10.1.2.3:9400"
+    assert plan["advertise_host"] == "10.1.2.3"
+    assert plan["gate_token_set"] is True
+    assert plan["env_public"]["model_id"] == "test-model-id"
+    assert plan["env_public"]["api_key_set"] is True
+    assert "rsiplat.runner.main" in plan["argv"]
+    # Forbidden modes still refused even with dry-run.
+    bad = subprocess.run(
+        [sys.executable, str(LAUNCH), "--mode", "answers", "--dry-run-launch"],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    assert "refusing" in (bad.stderr + bad.stdout).lower() or "FAIL" in bad.stderr
+
+
 def test_readme_and_task_spec_nail_worker_resident_weights():
     readme = (PKG / "README.md").read_text(encoding="utf-8")
     assert "agent_cpu" in readme or "root_v2" in readme
