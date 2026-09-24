@@ -12,6 +12,7 @@ from rsiplat.agent_cpu import (
     agent_cpu_argv,
     agent_cpu_lease_spec,
     container_gate_endpoint,
+    ensure_workspace_agents_for_codex_sandbox,
     ensure_workspace_git_for_codex_sandbox,
     run_agent_cpu_worker,
     stage_agent_files,
@@ -303,6 +304,8 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     (stage / "artifacts" / "gen0").symlink_to(outside)
     (stage / ".codex" / "plugins").mkdir(parents=True)
     (stage / ".codex" / "plugins" / "secret.yaml").write_text("do-not-copy\n", encoding="utf-8")
+    (stage / ".agents").mkdir()
+    (stage / ".agents" / "history.json").write_text("do-not-copy-agents\n", encoding="utf-8")
     (stage / ".git").mkdir()
     (stage / ".git" / "config").write_text(
         "[core]\n\trepositoryformatversion = 0\n# host-secret-git\n",
@@ -331,7 +334,9 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     assert not any("Keanu Reeves" in str(raw) for raw in files.values())
     assert not any("eval_profiles" in key for key in files)
     assert not any(".codex" in key for key in files)
+    assert not any("history.json" in key for key in files)
     assert not any(b"do-not-copy" in raw for raw in files.values())
+    assert not any(b"do-not-copy-agents" in raw for raw in files.values())
     assert not any(str(home).encode() in raw for raw in files.values())
     assert str(home) not in res.stdout
     # feeddce-r1: placeholder .git exists; host .git history never staged
@@ -354,6 +359,22 @@ def test_ensure_workspace_git_placeholder_put(gpu_host, tmp_path: Path):
     for unit in gpu_host.backend.units.values():
         files.update(unit.files)
     assert files["/workspace/.git/HEAD"] == b"ref: refs/heads/rsi-agent\n"
+
+
+def test_ensure_workspace_agents_placeholder_put(gpu_host, tmp_path: Path):
+    """Direct put path used before harness exec (Codex bwrap needs .agents)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    compute = gpu_host.host_compute()
+    with compute.lease(agent_cpu_lease_spec(timeout_s=60), wait_timeout_s=30.0) as lid:
+        dest = ensure_workspace_agents_for_codex_sandbox(
+            compute, lid, "/workspace", host_home=home
+        )
+        assert dest == "/workspace/.agents/.rsi-keep"
+    files = {}
+    for unit in gpu_host.backend.units.values():
+        files.update(unit.files)
+    assert files["/workspace/.agents/.rsi-keep"] == b"Codex workspace sandbox marker\n"
 
 
 def test_run_agent_cpu_seeds_git_without_stage_dir(gpu_host, tmp_path: Path):
