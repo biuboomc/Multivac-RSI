@@ -12,6 +12,7 @@ from rsiplat.agent_cpu import (
     agent_cpu_argv,
     agent_cpu_lease_spec,
     container_gate_endpoint,
+    ensure_workspace_git_for_codex_sandbox,
     run_agent_cpu_worker,
     stage_agent_files,
 )
@@ -302,6 +303,11 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     (stage / "artifacts" / "gen0").symlink_to(outside)
     (stage / ".codex" / "plugins").mkdir(parents=True)
     (stage / ".codex" / "plugins" / "secret.yaml").write_text("do-not-copy\n", encoding="utf-8")
+    (stage / ".git").mkdir()
+    (stage / ".git" / "config").write_text(
+        "[core]\n\trepositoryformatversion = 0\n# host-secret-git\n",
+        encoding="utf-8",
+    )
     (stage / ".rsi" / "bin").mkdir(parents=True)
     (stage / ".rsi" / "bin" / "rsiplat").write_text(
         f"#!/bin/bash\nexport PYTHONPATH={home}/ws\n", encoding="utf-8"
@@ -328,5 +334,65 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     assert not any(b"do-not-copy" in raw for raw in files.values())
     assert not any(str(home).encode() in raw for raw in files.values())
     assert str(home) not in res.stdout
+    # feeddce-r1: placeholder .git exists; host .git history never staged
+    assert files["/workspace/.git/HEAD"] == b"ref: refs/heads/rsi-agent\n"
+    assert "/workspace/.git/config" not in files
+    assert not any(b"host-secret-git" in raw for raw in files.values())
 
 
+def test_ensure_workspace_git_placeholder_put(gpu_host, tmp_path: Path):
+    """Direct put path used before harness exec (Codex bwrap needs .git)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    compute = gpu_host.host_compute()
+    with compute.lease(agent_cpu_lease_spec(timeout_s=60), wait_timeout_s=30.0) as lid:
+        dest = ensure_workspace_git_for_codex_sandbox(
+            compute, lid, "/workspace", host_home=home
+        )
+        assert dest == "/workspace/.git/HEAD"
+    files = {}
+    for unit in gpu_host.backend.units.values():
+        files.update(unit.files)
+    assert files["/workspace/.git/HEAD"] == b"ref: refs/heads/rsi-agent\n"
+
+
+def test_run_agent_cpu_seeds_git_without_stage_dir(gpu_host, tmp_path: Path):
+    """Even with no stage_dir, worker gets .git before exec (feeddce-r1)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    res = run_agent_cpu_worker(
+        gpu_host.host_compute(),
+        prompt="explore",
+        timeout_s=60,
+        gate_endpoint="tcp://10.1.2.3:9400",
+        gate_token="sekrit-token",
+        host_home=home,
+    )
+    assert res.exit_code == 0
+    files = {}
+    for unit in gpu_host.backend.units.values():
+        files.update(unit.files)
+    assert files["/workspace/.git/HEAD"] == b"ref: refs/heads/rsi-agent\n"
+
+
+def test_stage_agent_files_still_skips_host_git(gpu_host, tmp_path: Path):
+    """stage_agent_files must not copy host .git; ensure_* adds placeholder separately."""
+    home = tmp_path / "home"
+    stage = home / "ws"
+    stage.mkdir(parents=True)
+    (stage / "README.md").write_text("ok\n", encoding="utf-8")
+    (stage / ".git").mkdir()
+    (stage / ".git" / "HEAD").write_text("ref: refs/heads/host-main\n", encoding="utf-8")
+    compute = gpu_host.host_compute()
+    with compute.lease(agent_cpu_lease_spec(timeout_s=60), wait_timeout_s=30.0) as lid:
+        n = stage_agent_files(compute, lid, stage, "/workspace", host_home=home)
+        assert n == 1
+        ensure_workspace_git_for_codex_sandbox(
+            compute, lid, "/workspace", host_home=home
+        )
+    files = {}
+    for unit in gpu_host.backend.units.values():
+        files.update(unit.files)
+    assert files["/workspace/README.md"] == b"ok\n"
+    assert files["/workspace/.git/HEAD"] == b"ref: refs/heads/rsi-agent\n"
+    assert b"host-main" not in files["/workspace/.git/HEAD"]

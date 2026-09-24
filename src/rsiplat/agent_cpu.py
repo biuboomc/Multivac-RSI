@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -238,6 +239,38 @@ def stage_agent_files(
     return copied
 
 
+# Minimal placeholder so Codex workspace-write bwrap can --ro-bind .git without
+# mkdir (feeddce-r1: "bwrap: Can't mkdir /workspace/.git: Permission denied").
+# Host stage_agent_files deliberately skips real host .git (no history leak).
+_GIT_PLACEHOLDER_HEAD = "ref: refs/heads/rsi-agent\n"
+_GIT_PLACEHOLDER_REL = ".git/HEAD"
+
+
+def ensure_workspace_git_for_codex_sandbox(
+    compute: Any,
+    lease: Any,
+    dest_root: str,
+    *,
+    host_home: Path | None = None,
+) -> str:
+    """Put a minimal ``{workdir}/.git/HEAD`` before harness exec (zero-mount).
+
+    Does **not** copy host ``.git`` history. Codex ``--skip-git-repo-check``
+    still profiles ``.git`` as a read mount under workspace-write; missing
+    path makes bwrap mkdir fail when the outer FS denies create-at-mount.
+    """
+    home = _resolved_home(host_home)
+    dest_base = dest_root.rstrip("/") or "/workspace"
+    _reject_host_home("workdir", dest_base, home)
+    dest = f"{dest_base}/{_GIT_PLACEHOLDER_REL}"
+    _reject_host_home("git placeholder dest", dest, home)
+    with tempfile.TemporaryDirectory(prefix="rsi-git-placeholder-") as td:
+        head = Path(td) / "HEAD"
+        head.write_text(_GIT_PLACEHOLDER_HEAD, encoding="utf-8")
+        compute.put(lease, head, dest)
+    return dest
+
+
 def _reject_resolved_policy(policy: Any, home: Path) -> None:
     env = getattr(policy, "env", {}) or {}
     for key, value in env.items():
@@ -414,6 +447,9 @@ def run_agent_cpu_worker(
     ``compute.get`` pulls it **before RELEASE**. Optional ``evidence_dir``
     keeps a Host-side copy. When nails are in ``env``, missing/wrong live_env
     fails loud (db8fd42-r1: tip LABEL + stale wheel left no evidence).
+    Before harness exec, Host seeds ``{workdir}/.git/HEAD`` (feeddce-r1) so
+    Codex workspace-write bwrap can ro-bind without mkdir; host ``.git`` is
+    still never staged.
     """
     if compute is None:
         raise RuntimeError("agent CPU worker requires a Host compute client")
@@ -472,6 +508,11 @@ def run_agent_cpu_worker(
                 stage_agent_files(
                     compute, lid, stage_dir, work, host_home=home
                 )
+            # Always seed .git before harness: stage skips host .git; Codex
+            # bwrap still needs the path for workspace-write read-mount.
+            ensure_workspace_git_for_codex_sandbox(
+                compute, lid, work, host_home=home
+            )
             result = compute.exec(
                 lid,
                 agent_cpu_argv(
