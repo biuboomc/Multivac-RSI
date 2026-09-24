@@ -1,16 +1,17 @@
 # Opening brief — RSIBench GPQA Diamond
 
-> **通路提示：** subset/full-agent/improve-loop 与 tip `bf4756e` 均为 pathway evidence，**NOT package-1 closing**。真正关单是合成 train → Tinker 训练官方 `Qwen/Qwen3.5-35B-A3B-Base` → 训后 checkpoint → E2B/Harbor checkpoint 评测；对象是 checkpoint 前后分，不是主 agent 刷 GPQA answers。
+> **关单对象 = MiniCPM checkpoint 前后分。** 合成 train（禁评测集蒸馏 / 禁评测标签当训练标签）→ 固定 trainer 经 rjob（GPU≤1）训 target MiniCPM → 平台 `rsibench_gpqa_heval` 评训后权重。MiniCPM 须经 `RSI_BASE_MODEL_SOURCE` / package 显式配置，**无平台默认**。
+>
+> **非关单：** subset/full-agent/improve-loop、tip `bf4756e`（opus×answers）、未训 MiniCPM serve 基线均为 pathway / 参考证据。Harbor/E2B/Tinker **非前置**。
 
 Start by reading `.rsi/inventory.json`.
-Use `rsiplat eval task-view`, write `answers.json`, then `eval submit-attempt` / `eval last-result`.
-Improve the Host-bound hillclimb profile (subset smoke or full `seed23_random_100` — Host selects). Do not seek sealed eval paths.
+Use `rsiplat eval task-view`, produce candidate WEIGHTS via the fixed trainer, then score via Host `answers.json` → `eval submit-attempt` / `eval last-result`（真 HEVAL，禁 fixture）。
 
 This package ships two Host-bound profiles:
 
-1. **Subset smoke** (primary): `gpqa_001` + `gpqa_004` (n=2) — quick path only.
-2. **Full-profile pathway (NOT package-1 closing)**: `seed23_random_100` (n≈100) — distinct pathway evidence; do not confuse with subset smoke or checkpoint closure.
+1. **Subset smoke** (primary): `gpqa_001` + `gpqa_004` (n=2) — package-1 closure smoke 可用。
+2. **Full-profile pathway (NOT package-1 closing)**: `seed23_random_100` (n≈100) — pathway only.
 
-Do not call `heval.*` / `eval.score` directly. Host-only held answers stay off the agent surface.
+Do not call `heval.*` / `eval.score` directly. Host-only held labels stay off the agent surface.
 
 ScoreBackend name: `rsibench_gpqa_heval` (real HEVAL; not fixture `harbor_scores.json`).

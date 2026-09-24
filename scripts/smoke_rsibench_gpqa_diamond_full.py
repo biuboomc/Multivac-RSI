@@ -6,9 +6,10 @@ This is a pathway / **NOT package-1 closing** script. It exercises:
   → non-stub HarnessExecutor agent trajectory and answer submission.
 
 The agent-answer and projection evidence here (including the full-agent artifact)
-is not the package-1 closure object. True package-1 closure is synthetic train →
-Tinker training of the official Qwen3.5-35B-A3B-Base → post-training checkpoint
-→ E2B/Harbor evaluation of the checkpoint score.
+is not the package-1 closure object. True package-1 closure is:
+  synthetic train → fixed trainer rjob SFT on MiniCPM (explicit RSI_BASE_MODEL_SOURCE)
+  → post-training checkpoint → platform rsibench_gpqa_heval before/after scores.
+See scripts/rsibench_gpqa_minicpm_close_loop.py. Harbor/E2B/Tinker are NOT prerequisites.
 
 Pathway guard: Host must not seed answers.json or turn harness-only submission
 into closure evidence; answers should come from the harness trajectory.

@@ -1,13 +1,13 @@
 {
   "task_id": "rsibench-gpqa-diamond",
   "run_id": "run-rsibench-gpqa-diamond",
-  "goal": "Improve GPQA Diamond hillclimb accuracy on the Host-bound eval profile (subset smoke or full seed23_random_100 — Host selects; use eval task-view / submit-attempt / last-result). Do not seek sealed eval paths. Subset smoke (n=2) is not full-benchmark closing evidence.",
+  "goal": "Package-1 closure: synthesize train data (no eval-label distillation) → fixed trainer SFT/LoRA on target MiniCPM via rjob (gpu≤1) → evaluate the trained WEIGHTS checkpoint with rsibench_gpqa_heval and improve checkpoint before/after aggregate on the Host-bound profile. Object = MiniCPM checkpoint scores, not agent GPQA answer farming. MiniCPM weights require explicit RSI_BASE_MODEL_SOURCE (or package extra); no platform default.",
   "domain": "gpqa_diamond",
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
   "budget": {
-    "wall_s": 600,
-    "gpu_s": 0,
+    "wall_s": 7200,
+    "gpu_s": 7200,
     "llm_tokens": 50000,
     "lease_count": 50,
     "max_concurrent_leases": 4,
@@ -31,7 +31,7 @@
     "train": {
       "network": "open",
       "egress_whitelist": [],
-      "max_gpu": 0,
+      "max_gpu": 1,
       "gpu_types": [],
       "ro_mounts": [],
       "rw_mounts": [],
@@ -44,7 +44,7 @@
     "infer": {
       "network": "open",
       "egress_whitelist": [],
-      "max_gpu": 0,
+      "max_gpu": 1,
       "gpu_types": [],
       "ro_mounts": [],
       "rw_mounts": [],
@@ -96,7 +96,7 @@
     "deploy": {
       "network": "open",
       "egress_whitelist": [],
-      "max_gpu": 0,
+      "max_gpu": 1,
       "gpu_types": [],
       "ro_mounts": [],
       "rw_mounts": [],
@@ -152,7 +152,18 @@
     "train",
     "worker"
   ],
-  "fixed_recipe_cmd": [],
+  "fixed_recipe_cmd": [
+    "python",
+    "{script}",
+    "--data",
+    "{data}",
+    "--base",
+    "{base}",
+    "--out",
+    "{out}",
+    "--steps",
+    "1"
+  ],
   "default_image": "python:3.12-slim",
   "isolation_label": "dev-open",
   "hidden": {
@@ -168,6 +179,15 @@
     "metric": "gpqa_diamond_accuracy_gain",
     "scope": "package_dual_profile",
     "full_split": "seed23_random_100",
-    "full_n_tasks": 100
+    "full_n_tasks": 100,
+    "target_model": "MiniCPM5-2B",
+    "base_model_source_env": "RSI_BASE_MODEL_SOURCE",
+    "example_base_model_source": "/mnt/shared-storage-user/chenguanxu/rsi/models/models--openbmb--MiniCPM5-2B",
+    "fixed_trainer": "examples/task_packages/rsibench_gpqa_diamond/fixed_trainer/train_minicpm_sft_smoke.py",
+    "closure_loop": "scripts/rsibench_gpqa_minicpm_close_loop.py",
+    "NOTE_no_platform_minicpm_default": "Pass RSI_BASE_MODEL_SOURCE or --model-source; EXAMPLE path is docs-only",
+    "NOTE_harbor_e2b_tinker": "not a package-1 prerequisite",
+    "fixed_recipe_note": "Host close_loop puts fixed_trainer/train_minicpm_sft_smoke.py as {script} via TrainService.submit_job (interactive_worker). For fixed_recipe mode the same argv applies once the trainer artifact is staged at /job/train.py.",
+    "train_image_env": "RSI_TRAIN_IMAGE or RSI_DEPLOY_IMAGE (explicit; ROLL_0722 example is docs-only)"
   }
 }
