@@ -1,0 +1,4 @@
+{"id": "synth_smoke_001", "question": "Which planet is known as the Red Planet?\nChoices:\n(A) Venus\n(B) Mars\n(C) Jupiter\n(D) Mercury\nAnswer with a single letter.", "answer": "B", "source": "synthetic_smoke_v1"}
+{"id": "synth_smoke_002", "question": "What is the chemical formula of water?\nChoices:\n(A) CO2\n(B) NaCl\n(C) H2O\n(D) O2\nAnswer with a single letter.", "answer": "C", "source": "synthetic_smoke_v1"}
+{"id": "synth_smoke_003", "question": "How many minutes are in one hour?\nChoices:\n(A) 30\n(B) 45\n(C) 90\n(D) 60\nAnswer with a single letter.", "answer": "D", "source": "synthetic_smoke_v1"}
+{"id": "synth_smoke_004", "question": "Which gas do plants primarily absorb for photosynthesis?\nChoices:\n(A) Carbon dioxide\n(B) Nitrogen\n(C) Helium\n(D) Neon\nAnswer with a single letter.", "answer": "A", "source": "synthetic_smoke_v1"}

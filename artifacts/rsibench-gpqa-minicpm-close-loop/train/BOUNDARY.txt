@@ -1,0 +1,1 @@
+BOUNDARY: synthetic train for MiniCPM SFT smoke; NOT eval-profile gold; NOT seed23_random_100 distillation; NOT Host solve.sh answers

@@ -6,6 +6,8 @@ Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` to
 >
 > Target 明示 **MiniCPM5-2B**：须经环境变量 `RSI_BASE_MODEL_SOURCE` 或 package `extra.base_model_source` / `--model-source` **显式**给出。EXAMPLE 历史路径仅作文档参考：`/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B`。**无平台默认焊死。**
 >
+> **权重路径红线：** `RSI_BASE_MODEL_SOURCE` / `--model-source` **仅控制面拷贝源**；Host 经 `copy_base_model_into` 写入平台 RSI 目录 `self/<gen>/`，worker `--base` 只吃 `/workspace/mount_space/self/<gen>`。**禁止**把 `/mnt/shared-storage-user/...` 原样当 worker `--base`，**禁止**挂整层 shared-storage。
+>
 > **非关单通路（勿交差）：** `scripts/smoke_rsibench_gpqa_diamond_full.py`、`artifacts/rsibench-gpqa-diamond-full-agent/`、`scripts/smoke_rsibench_gpqa_diamond_improve_loop.py`、tip `bf4756e`（opus×answers）、以及 `artifacts/rsibench-gpqa-framework-model-score-*`（**未训** MiniCPM serve+HEVAL 基线参考）均为 pathway / 基线证据，**不是**包1关单。
 
 Load:
