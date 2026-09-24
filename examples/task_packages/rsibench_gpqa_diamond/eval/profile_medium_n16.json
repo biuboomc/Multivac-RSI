@@ -3,8 +3,8 @@
   "benchmark_key": "gpqa_diamond",
   "benchmark_id": "gpqa-diamond@1.0",
   "target_benchmark": "gpqa-diamond",
-  "name": "GPQA Diamond medium",
-  "display_name": "GPQA Diamond (medium n=16)",
+  "name": "GPQA Diamond medium SMOKE ONLY",
+  "display_name": "GPQA Diamond (SMOKE ONLY medium n=16 — NOT closing)",
   "aliases": [
     "gpqa",
     "gpqa-diamond",
@@ -20,7 +20,7 @@
     "n_tasks": 16,
     "n_concurrent": 1,
     "step_limit": 200,
-    "description": "Package medium PRIMARY for expand-n knife: gpqa_000..gpqa_015 (n=16) sliced from seed23_random_100. NOT full n=100; NOT smoke n=2 alone. Full remains eval/profile_seed23_random_100.json (--profile full). Smoke retained as eval/profile_smoke_n2.json.",
+    "description": "SMOKE ONLY (Dean 2026-09-24): gpqa_000..gpqa_015 (n=16) sliced from seed23_random_100. NOT package closing. Closing only accepts full seed23_random_100 (n≈100) via --profile primary/--profile full. Do not treat n16 alone as closing evidence.",
     "n_attempts": 1
   },
   "locked_interfaces": {
@@ -60,8 +60,8 @@
     ],
     "full_split": "seed23_random_100",
     "full_n_tasks": 100,
-    "scope": "medium_n16",
-    "NOT": "full_100 / smoke_n2_alone / stub_gpqa_mini fixture closing"
+    "scope": "medium_n16_smoke_only",
+    "NOT": "package_closing / full_100_primary / treat_as_closing_evidence"
   },
   "datasets": [
     {

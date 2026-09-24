@@ -326,21 +326,58 @@ def _profile_items(profile_name: str) -> tuple[Any, list[dict[str, str]]]:
 
     pkg = load_task_package(PKG_DEFAULT)
     profiles = list(pkg.host.eval_profiles)
-    if profile_name == "primary":
-        # Convention: first manifest profile = medium_n16 primary
-        profile = pkg.host.primary_profile
-    else:
-        # --profile full → seed23_random_100 (n=100), never smoke_n2
-        profile = None
+
+    def _raw(ep: Any) -> dict[str, Any]:
+        return dict(getattr(ep, "raw", None) or {})
+
+    def _n_items(ep: Any) -> int:
+        return sum(len(list(ds.items)) for ds in (ep.datasets or ()))
+
+    def _find_full() -> Any:
+        # Resolve by identity (n_tasks / scope / item count), NEVER list index.
+        # medium/smoke also cite harbor seed23_random_100 — harbor path alone ≠ full.
         for ep in profiles:
-            raw = getattr(ep, "raw", None) or {}
-            scope = str((raw.get("rsibench") or {}).get("scope") or "")
+            raw = _raw(ep)
+            rsi = raw.get("rsibench") or {}
+            scope = str(rsi.get("scope") or "")
             n_tasks = (raw.get("official_eval") or {}).get("n_tasks")
-            if scope in ("full_seed23_random_100", "seed23_random_100") or n_tasks == 100:
-                profile = ep
-                break
-        if profile is None:
-            profile = profiles[-1] if profiles else pkg.host.primary_profile
+            n_items = _n_items(ep)
+            subset_n = len(rsi.get("subset_ids") or ())
+            if (
+                n_tasks == 100
+                or n_items == 100
+                or subset_n == 100
+                or scope in ("full_seed23_random_100", "seed23_random_100", "full")
+            ):
+                return ep
+        raise ValueError(
+            "no full≈100 profile found (n_tasks==100 / scope full / 100 items)"
+        )
+
+    def _find_medium() -> Any:
+        for ep in profiles:
+            raw = _raw(ep)
+            rsi = raw.get("rsibench") or {}
+            scope = str(rsi.get("scope") or "")
+            n_tasks = (raw.get("official_eval") or {}).get("n_tasks")
+            if (
+                n_tasks == 16
+                or "medium_n16" in scope
+                or scope == "medium"
+            ):
+                return ep
+        raise ValueError("no medium_n16 smoke profile found")
+
+    if profile_name == "primary":
+        # Manifest first profile = closing primary (full seed23_random_100).
+        profile = pkg.host.primary_profile
+    elif profile_name == "full":
+        profile = _find_full()
+    elif profile_name == "medium":
+        profile = _find_medium()
+    else:
+        raise ValueError(f"unknown --profile {profile_name!r}")
+
     items: list[dict[str, str]] = []
     for ds in profile.datasets or ():
         for it in ds.items:
@@ -527,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--steps", type=int, default=1)
     p.add_argument("--n-train", type=int, default=16, help="synth rows (cap = SYNTH_ROWS; CLI default 16 for medium knife)")
-    p.add_argument("--profile", choices=("primary", "full"), default="primary")
+    p.add_argument("--profile", choices=("primary", "full", "medium"), default="primary")
     p.add_argument("--model-source", default=None, help="MiniCPM weights (or RSI_BASE_MODEL_SOURCE)")
     p.add_argument("--dry-run", action="store_true", help="synth + trainer dry-run; no fake scores")
     p.add_argument("--submit-rjob", action="store_true", help="TrainService on RjobRlaunchBackend")

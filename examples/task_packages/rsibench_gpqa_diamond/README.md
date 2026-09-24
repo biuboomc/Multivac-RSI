@@ -4,19 +4,21 @@ Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` to
 
 > **Package-1 closure (关单定义):** 主 agent **合成 train**（**禁评测集蒸馏**）→ **固定 trainer** 在集群 **rjob** TRAIN lease（**GPU≤1**、**stop≠delete**、零额外挂载，仅平台 RSI 目录 remount / **copy into `self/`**）上训 **target=MiniCPM** → 平台内真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint** 前后 aggregate。
 >
-> **Primary eval = medium n=16**（`gpqa_000`..`gpqa_015`）。smoke_n2 保留为非主；full n=100 仅 `--profile full`（**非本 expand-n knife**）。
+> **Closing primary = full seed23_random_100（n≈100）**。`--profile primary` **OR** `--profile full` → n≈100。**medium n16 / smoke n2 = SMOKE ONLY**，不得当作 closing 证据（Dean 2026-09-24）。
 >
 > Target 明示 **MiniCPM5-2B**：须经 `RSI_BASE_MODEL_SOURCE` / `--model-source` **显式**给出。EXAMPLE：`/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B`。**无平台默认焊死。**
 >
-> **红线：** 权重控制面拷贝 → worker `--base`=`/workspace/mount_space/self/<gen>`；禁整层 shared-storage；禁 fixture/`harbor_scores.json`、禁 opus 刷题当关单。**不宣称涨分。**
+> **红线：** 权重控制面拷贝 → worker `--base`=`/workspace/mount_space/self/<gen>`；禁整层 shared-storage；禁 fixture/`harbor_scores.json`、禁 opus 刷题当关单；synth **禁** eval distillation。**不宣称涨分。**
 
-Load:
+Load / primary count check:
 
 ```bash
-PYTHONPATH=src .venv/bin/python -c "from rsiplat.task_package import load_task_package; \
-p=load_task_package('examples/task_packages/rsibench_gpqa_diamond'); \
-print(p.agent.to_dict()['package_id'], p.host.score_backend_name, \
-      [(len(ep.items), (ep.raw or {}).get('rsibench',{}).get('scope')) for ep in p.host.eval_profiles])"
+PYTHONPATH=src python -c "from rsiplat.task_package import load_task_package as L; \
+p=L('examples/task_packages/rsibench_gpqa_diamond'); \
+print(p.agent.to_dict()['package_id'], p.host.score_backend_name); \
+print(sum(len(list(ds.items)) for ds in p.host.primary_profile.datasets))"
+# → rsibench-gpqa-diamond rsibench_gpqa_heval
+# → 100
 ```
 
 ## ScoreBackend
@@ -28,14 +30,14 @@ print(p.agent.to_dict()['package_id'], p.host.score_backend_name, \
 
 | Scope | Profile | n | Role |
 |---|---|---|---|
-| **medium_n16 (primary)** | `eval/profile.json` | 16 | expand-n knife 主评 |
-| **smoke_n2** | `eval/profile_smoke_n2.json` | 2 | 非主 smoke |
-| **full_seed23_random_100** | `eval/profile_seed23_random_100.json` | 100 | `--profile full` only |
+| **full_seed23_random_100 (primary / closing)** | `eval/profile_seed23_random_100.json` (+ `eval/profile.json` alias) | ≈100 | **closing only** (`--profile primary` or `--profile full`) |
+| **medium_n16_smoke_only** | `eval/profile_medium_n16.json` | 16 | **SMOKE ONLY** — not closing |
+| **smoke_n2_only** | `eval/profile_smoke_n2.json` | 2 | **SMOKE ONLY** — not closing |
 
 Full Harbor dataset (Host): `/workspace/RSIBench-Data/benchmarks/gpqa_diamond/datasets/seed23_random_100`  
 Env: `RSIBENCH_DATA`（默认 `/workspace/RSIBench-Data`）。
 
-## Closure loop（control-host 复现）
+## Closure loop（control-host 复现，full≈100）
 
 ```bash
 export RSI_BASE_MODEL_SOURCE=/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B
@@ -43,12 +45,23 @@ export RSI_DEPLOY_IMAGE=registry.example/project-gpu/account_image:ROLL_0722
 RSIBENCH_DATA=/workspace/RSIBench-Data PYTHONPATH=src \
   python scripts/rsibench_gpqa_minicpm_close_loop.py \
   --out artifacts/rsibench-gpqa-minicpm-close-loop \
-  --profile primary --steps 8 --n-train 16 --submit-rjob
+  --profile full --steps 8 --n-train 16 --submit-rjob
 # serve HEVAL + raw jsonl:
 #   --before-base-url http://.../v1 --base-url http://.../v1
 ```
 
-CLI 默认 `--steps 1`（dry-run CI）；medium 文档命令用 `--steps 8`。`--n-train` 默认 16（synth 已扩至 ~24 行 FINAL-letter STEM）。
+`--profile primary` 与 `--profile full` 均解析到 n≈100（按 profile identity / `n_tasks==100`，**不**依赖 manifest 下标）。
+
+### Smoke only（非关单）
+
+```bash
+# medium n16 — SMOKE ONLY, NOT closing evidence
+PYTHONPATH=src python scripts/rsibench_gpqa_minicpm_close_loop.py \
+  --out artifacts/rsibench-gpqa-minicpm-close-loop-medium-smoke \
+  --profile medium --dry-run --steps 1 --n-train 16
+```
+
+CLI 默认 `--steps 1`（dry-run CI）。`--n-train` 默认 16（synth 已扩至 ~24 行 FINAL-letter STEM；**禁评测集蒸馏**）。
 
 ## Fixed trainer
 
