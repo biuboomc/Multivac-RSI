@@ -1,7 +1,7 @@
 # STATUS — RSIBench GPQA Diamond **full** closing (`seed23_random_100`)
 
 Time: 2026-09-24 13:16:53 +0800 CST (Asia/Shanghai) → 2026-09-24 13:19:51 +0800 CST (Asia/Shanghai)
-tip: `31dd0d4211516638309206e197ccc2adb771923c`
+tip: `68ffa9e01167b866c08cd6aafa229e3f9a0518e2`
 package: `/workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond`
 score_backend: `rsibench_gpqa_heval` (RsibenchGpqaHevalBackend)
 **split / n: `seed23_random_100` / actual_n=100** (expected 100)

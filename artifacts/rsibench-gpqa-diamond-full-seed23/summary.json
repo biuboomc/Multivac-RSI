@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "tip": "5aa26e9f3b8764f045d0846482ac3746f861b79a",
+  "tip": "68ffa9e01167b866c08cd6aafa229e3f9a0518e2",
   "started_at_local": "2026-09-24 13:16:53 +0800 CST (Asia/Shanghai)",
   "package": "/workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond",
   "scope": "full_seed23_random_100",
@@ -123,5 +123,5 @@
   "host_path_ok": true,
   "finished_at_local": "2026-09-24 13:19:51 +0800 CST (Asia/Shanghai)",
   "artifact_dir": "/workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-seed23",
-  "tip_note": "stamped after evidence commit; pre-stamp tip was 31dd0d4211516638309206e197ccc2adb771923c"
+  "tip_note": "stamped to branch HEAD after evidence commits; run tip during smoke was 5aa26e9f3b8764f045d0846482ac3746f861b79a"
 }
