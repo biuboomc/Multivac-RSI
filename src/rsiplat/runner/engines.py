@@ -352,7 +352,14 @@ class CodexHarness(CliHarnessGlue):
         lines.append(f"name = {_toml_string(display)}")
         lines.append(f"base_url = {_toml_string(base_url)}")
         lines.append('env_key = "OPENAI_API_KEY"')
-        lines.append('wire_api = "responses"')
+        # Codex CLI ≥0.154: only wire_api="responses" is accepted.
+        # RSI_CODEX_WIRE_API=chat is REJECTED ("no longer supported") — do not set it
+        # expecting chat/completions. If the channel lacks /v1/responses
+        # (newapi-final-validation + claude-opus-5), use OpenCodeHarness (chat path).
+        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "responses").strip().lower() or "responses"
+        if wire != "responses":
+            wire = "responses"
+        lines.append(f"wire_api = {_toml_string(wire)}")
         lines.append("")
         # Avoid remote_compaction_v2 → NewAPI/Gemini model-turn 400 after DONE.
         lines.append("[features]")
@@ -588,7 +595,7 @@ class OpenCodeHarness(CliHarnessGlue):
         # otherwise --continue after the first turn (RSI_SESSION_ID is a Host
         # id and must NOT be passed as --session or OpenCode errors).
         if os.environ.get("RSI_OPENCODE_RESUME") == "1":
-            if session_id and not str(session_id).startswith(("full-loop-", "rsi-", "session-")):
+            if session_id and not str(session_id).startswith(("full-loop-", "rsi-", "session-", "gpqa-")):
                 argv.extend(["--session", session_id])
             elif int(getattr(self, "_opencode_turn_count", 0) or 0) > 0:
                 argv.append("--continue")

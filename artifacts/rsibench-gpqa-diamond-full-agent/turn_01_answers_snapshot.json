@@ -1,0 +1,36 @@
+{
+  "turn": 1,
+  "batch": [
+    0,
+    20
+  ],
+  "n_answers": 20,
+  "unique_letters": [
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "answers": {
+    "gpqa_000": "A",
+    "gpqa_001": "D",
+    "gpqa_002": "C",
+    "gpqa_003": "C",
+    "gpqa_004": "C",
+    "gpqa_005": "C",
+    "gpqa_006": "D",
+    "gpqa_007": "C",
+    "gpqa_008": "A",
+    "gpqa_009": "A",
+    "gpqa_010": "B",
+    "gpqa_011": "A",
+    "gpqa_012": "C",
+    "gpqa_013": "A",
+    "gpqa_014": "D",
+    "gpqa_015": "B",
+    "gpqa_016": "B",
+    "gpqa_017": "D",
+    "gpqa_018": "D",
+    "gpqa_019": "C"
+  }
+}
