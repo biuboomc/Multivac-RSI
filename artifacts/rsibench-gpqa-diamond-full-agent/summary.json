@@ -237,5 +237,6 @@
   },
   "host_path_ok": true,
   "finished_at_local": "2026-09-24 14:33:49 +0800 CST (Asia/Shanghai)",
-  "artifact_dir": "/workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-agent"
+  "artifact_dir": "/workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-agent",
+  "tip_note": "feat B-close commit; HEAD may be tip-stamp"
 }
