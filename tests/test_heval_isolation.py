@@ -11,6 +11,7 @@ from rsiplat.agent_gate import AgentGateHandler
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
 from rsiplat.eval_contract import default_profile_path, load_eval_profile
+from rsiplat.task_package import TaskPackageError, assert_no_host_leak
 from rsiplat.heval import (
     AGENT_VISIBLE_RESULT_FIELDS,
     AGENT_VISIBLE_TASK_FIELDS,
@@ -197,3 +198,32 @@ def test_project_agent_result_no_path_leak(tmp_path: Path):
     assert "trajectory_path" not in d
     assert obs.trajectory_path  # host still has it
     assert Path(obs.trajectory_path).is_file()
+
+
+def test_agent_task_view_boundary_passes_no_host_leak():
+    """HEVAL agent boundary must not contain host-only marker 'gold'."""
+    profile = load_eval_profile(default_profile_path())
+    view = sanitize_task_view(profile, expose_stems=True)
+    blob = view.to_dict()
+    assert_no_host_leak(blob, context="agent_task_view")
+    assert_no_host_leak(blob.get("boundary") or "", context="boundary")
+    # New wording: Host-only held answers (not the forbidden substring "gold").
+    assert "gold" not in (blob.get("boundary") or "").lower()
+    assert "Host-only" in (blob.get("boundary") or "")
+
+
+def test_legacy_read_gold_answers_boundary_fails_leak_scan():
+    """Old HEVAL disclaimer 'read gold answers' must fail assert_no_host_leak."""
+    legacy = (
+        "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, "
+        "and harness main loop cannot call the scorer, read gold answers, or "
+        "request Role.HEVAL."
+    )
+    with pytest.raises(TaskPackageError, match="host-only marker 'gold'"):
+        assert_no_host_leak(legacy, context="legacy boundary")
+    with pytest.raises(TaskPackageError, match="host-only marker 'gold'"):
+        assert_no_host_leak({"boundary": legacy}, context="legacy task view")
+    # Replacement wording must pass.
+    fixed = legacy.replace("read gold answers", "read Host-only held answers")
+    assert_no_host_leak(fixed, context="fixed boundary")
+    assert_no_host_leak({"boundary": fixed}, context="fixed task view")

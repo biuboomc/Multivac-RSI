@@ -128,16 +128,18 @@ def main() -> int:
 
     task_view = sanitize_task_view(pkg.primary_profile)
     tv = task_view.to_dict()
-    # Stems are public questions only — no answer/gold keys on stem objects.
+    # Stems are public questions only — no answer/held-answer keys on stem objects.
     for stem in tv.get("stems") or []:
         assert isinstance(stem, dict)
         assert "answer" not in stem and "gold" not in stem
-    # Host gold letters must not appear as structured answer fields (boundary
-    # disclaimer text may mention the word "gold" — that is not a leak).
     for ds in tv.get("datasets") or []:
         assert "answer" not in ds and "gold" not in ds
         for it in ds.get("items") or []:
             assert "answer" not in it and "gold" not in it
+    # Agent-visible HEVAL boundary / task_view / opening must pass leak scan
+    # (forbids substring "gold", including old "read gold answers" wording).
+    assert_no_host_leak(tv, context="smoke agent_task_view")
+    assert_no_host_leak(tv.get("boundary") or "", context="smoke task_view.boundary")
 
     (out / "agent_package_view.json").write_text(
         json.dumps(agent_blob, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -145,12 +147,28 @@ def main() -> int:
     (out / "agent_task_view.json").write_text(
         json.dumps(tv, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    # Re-read exported blobs and record explicit leak-assert evidence.
+    exported_pkg = json.loads((out / "agent_package_view.json").read_text(encoding="utf-8"))
+    exported_tv = json.loads((out / "agent_task_view.json").read_text(encoding="utf-8"))
+    assert_no_host_leak(exported_pkg, context="exported agent_package_view.json")
+    assert_no_host_leak(exported_tv, context="exported agent_task_view.json")
+    assert_no_host_leak(
+        exported_pkg.get("opening_brief") or "", context="exported opening_brief"
+    )
+    leak_checks = {
+        "assert_no_host_leak_agent_package_view": True,
+        "assert_no_host_leak_agent_task_view": True,
+        "assert_no_host_leak_opening_brief": True,
+        "assert_no_host_leak_task_view_boundary": True,
+        "boundary_excerpt": (exported_tv.get("boundary") or "")[:180],
+    }
     summary["load_task_package"] = {
         "ok": True,
         "package_id": pkg.agent.package_id,
         "score_backend": pkg.host.score_backend_name,
         "n_items": len(pkg.primary_profile.items),
         "item_ids": [it.id for it in pkg.primary_profile.items],
+        "assert_no_host_leak": leak_checks,
     }
 
     # --- 2) ScoreBackend resolve + real HEVAL score (correct / wrong) ---
@@ -394,7 +412,7 @@ subset: {list(SUBSET_IDS)} (n={len(SUBSET_IDS)})
 full closing: seed23_random_100 ≈100 — **NOT this knife**
 
 ## Proven
-- load_task_package + assert_no_host_leak
+- load_task_package + assert_no_host_leak on agent_package_view / agent_task_view / opening_brief / boundary
 - ScoreBackend → HevalService (fixture harbor_scores.json refused)
 - EvalBroker.open_from_package answers + weights paths
 - AGENT HevalService.open denied
