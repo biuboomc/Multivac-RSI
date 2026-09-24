@@ -3,7 +3,7 @@
   "package_id": "rsibench-gpqa-diamond",
   "task_spec": "task_spec.json",
   "eval_profiles": [
-    "eval/profile.json",
+    "eval/profile_medium_n16.json",
     "eval/profile_smoke_n2.json",
     "eval/profile_seed23_random_100.json"
   ],
