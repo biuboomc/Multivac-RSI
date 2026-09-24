@@ -27,6 +27,12 @@ from rsiplat.heval import (
     require_host,
     sanitize_task_view,
 )
+from rsiplat.score_backends.rsibench_gpqa_projection import (
+    diagnostics_from_host_meta,
+    is_rsibench_gpqa_profile,
+    project_rsibench_last_result,
+    project_rsibench_task_view,
+)
 from rsiplat.monitor import (
     MethodSubmission,
     Monitor,
@@ -229,8 +235,12 @@ class EvalBroker:
 
     def task_view(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
-        view = sanitize_task_view(self.profile)
-        payload = view.to_dict()
+        if is_rsibench_gpqa_profile(self.profile):
+            # Pack1 §1.D: no GPQA stems/options/gold on the agent surface.
+            payload = project_rsibench_task_view(self.profile)
+        else:
+            view = sanitize_task_view(self.profile)
+            payload = view.to_dict()
         self.monitor.note_gate(
             "task_view",
             ok=True,
@@ -477,7 +487,22 @@ class EvalBroker:
         # Whitelist plus the extra ACL-safe fields this broker adds.
         extra = {"evidence_ok", "monitor", "capability_ok", "datasets"}
         allowed = AGENT_VISIBLE_RESULT_FIELDS | extra
-        return {k: v for k, v in payload.items() if k in allowed}
+        projected = {k: v for k, v in payload.items() if k in allowed}
+        if is_rsibench_gpqa_profile(self.profile):
+            # Pack1 §1.D agent projection (diagnostics + forbid gold/stem/options).
+            host_meta = None
+            scorer = getattr(self, "dataset_scorer", None) or getattr(self, "dataset_scorer", None)
+            # ScoreBackend instance may stash last_meta on the bound callable's self.
+            backend = getattr(self, "_score_backend", None)
+            if backend is not None:
+                host_meta = getattr(backend, "last_meta", None)
+            elif scorer is not None:
+                host_meta = getattr(getattr(scorer, "__self__", None), "last_meta", None)
+            projected = project_rsibench_last_result(
+                projected,
+                diagnostics=diagnostics_from_host_meta(host_meta),
+            )
+        return projected
 
 
 __all__ = ["EvalBroker", "EvalBrokerError"]

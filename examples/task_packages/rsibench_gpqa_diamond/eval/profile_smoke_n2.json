@@ -56,7 +56,7 @@
       "display_name": "GPQA Diamond smoke n=2",
       "acl": {
         "names": true,
-        "items": true,
+        "items": false,
         "scores": true
       },
       "primary_metric": "gpqa_diamond_accuracy_gain",

@@ -7,5 +7,8 @@
   "target_model": "MiniCPM5-2B",
   "base_model_source_env": "RSI_BASE_MODEL_SOURCE",
   "example_base_model_source": "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B",
-  "NOTE": "Target is the MiniCPM checkpoint (before/after HEVAL). MiniCPM path must be explicit via RSI_BASE_MODEL_SOURCE or package extra — no platform default. example_* is docs-only."
+  "NOTE": "Target = MiniCPM checkpoint (before/after HEVAL). Explicit RSI_BASE_MODEL_SOURCE (or package extra); no platform Qwen/Tinker default. self_modify_agent=false (pack1). harness_model=platform-owned free-exploration main agent.",
+  "self_modify_agent": false,
+  "harness_model": "platform-owned",
+  "target_locked": true
 }

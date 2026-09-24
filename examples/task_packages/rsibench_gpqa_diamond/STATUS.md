@@ -3,6 +3,10 @@
 > **Dean 硬纠偏（2026-09-24）：** `scripts/rsibench_gpqa_minicpm_close_loop.py` 及 artifacts
 > （含 before/after 如 0.5→0.43）= **通路参考（pathway-only）**，**不算包1关单**。
 
+
+> **Agent 评测可见性（源白名单 §1.D）：** 可见尝试级聚合准确率 / invalid answer / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断（禁衍生训练）；**不可见** GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories。见 `/workspace/rsi-four-pack-source-task-deepdive.md` §1.D。
+>
+> **身份字段：** `self_modify_agent=false`（仅包2 Gödel 为 true）；`harness_model=platform-owned`；`target=MiniCPM`（`target_locked`；无平台默认 Qwen）。关单叙事 = 合成数据 → 自有 GPU/rjob + 固定 trainer 训 MiniCPM；**Tinker/Qwen 不是关单必要条件**。**未宣称包1已关单。**
 ## 包1关单（唯一口径）
 
 关单只认 **harness 主 agent 自由探索** 闭环：

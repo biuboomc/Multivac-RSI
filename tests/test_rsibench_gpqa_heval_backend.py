@@ -52,20 +52,30 @@ def test_backend_scores_via_heval(tmp_path: Path, pkg, monkeypatch):
     data = Path("/workspace/RSIBench-Data")
     if not data.is_dir():
         pytest.skip("RSIBench-Data not present")
-    backend = resolve_score_backend(
-        pkg.primary_profile, name="rsibench_gpqa_heval", run_dir=tmp_path / "heval"
+    from rsiplat.eval_contract import load_eval_profile
+
+    smoke = load_eval_profile(
+        Path(__file__).resolve().parents[1]
+        / "examples"
+        / "task_packages"
+        / "rsibench_gpqa_diamond"
+        / "eval"
+        / "profile_smoke_n2.json"
     )
-    golds = {it.id: it.answer for it in pkg.primary_profile.items}
+    backend = resolve_score_backend(
+        smoke, name="rsibench_gpqa_heval", run_dir=tmp_path / "heval"
+    )
+    golds = {it.id: it.answer for it in smoke.items}
     (tmp_path / "answers.json").write_text(
         json.dumps({"answers": golds}), encoding="utf-8"
     )
     # Fixture present must still be ignored (answers drive HEVAL).
     (tmp_path / "harbor_scores.json").write_text(
-        json.dumps({"smoke_subset": {"gpqa_001": 0.0, "gpqa_004": 0.0}}),
+        json.dumps({"smoke_n2": {"gpqa_001": 0.0, "gpqa_004": 0.0}}),
         encoding="utf-8",
     )
-    scores = backend.score(tmp_path, pkg.primary_profile)
-    assert scores["smoke_subset"]["gpqa_001"] == 1.0
-    assert scores["smoke_subset"]["gpqa_004"] == 1.0
+    scores = backend.score(tmp_path, smoke)
+    assert scores["smoke_n2"]["gpqa_001"] == 1.0
+    assert scores["smoke_n2"]["gpqa_004"] == 1.0
     assert backend.last_meta.get("path", "").startswith("rsiplat.heval")
     assert not (tmp_path / "gold.json").exists()

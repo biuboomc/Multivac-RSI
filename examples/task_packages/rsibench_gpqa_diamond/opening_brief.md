@@ -5,20 +5,22 @@
 
 ## 关单（你必须走的路径）
 
-你是 harness **主 agent**。自由探索：
+你是 harness **主 agent**（`harness_model=platform-owned` 自由探索）。**`self_modify_agent=false`**：不要改自己的 scaffold / KeepGoal / own-loop。
 
-1. 读 `.rsi/inventory.json`；用 `rsiplat eval task-view` **observe**（金标 Host-only，勿窥探）
-2. **合成 train**（禁评测集蒸馏 / 禁评测标签当训练标签）
-3. 经固定 trainer + rjob（GPU≤1、stop≠delete、copy into `self/`）训 **target=MiniCPM**
-   - MiniCPM 经 `RSI_BASE_MODEL_SOURCE` 显式配置，**无平台默认**
-   - **自改 = 改 target 权重**，不是改你自己的 scaffold / KeepGoal / own-loop
+1. 读 `.rsi/inventory.json`；用 `rsiplat eval task-view` **observe**（金标/题干/选项 Host-only，勿窥探）
+2. **合成 train**（禁评测集蒸馏 / 禁评测标签当训练标签）— **WHAT to change = 合成数据 + 固定 trainer 上的 MiniCPM LoRA/SFT**（平台自有 GPU/rjob 栈）
+3. 经固定 trainer + rjob（GPU≤1、stop≠delete、copy into `self/`）训 **target=MiniCPM**（`target_locked=true`）
+   - MiniCPM 经 `RSI_BASE_MODEL_SOURCE` 显式配置，**无平台默认 Qwen**；**Tinker / Harbor / E2B 不是关单必要条件**
+   - **自改 = 改 target 权重**，不是主 agent 自改代码
 4. 产出 Host `answers.json` → `eval submit-attempt` / **`eval last-result`**（`rsibench_gpqa_heval`，禁 fixture）
+   - **WHAT to eval** = 训后 MiniCPM checkpoint @ `seed23_random_100` ≈100
+   - Agent 可见性遵循源白名单（`rsi-four-pack-source-task-deepdive.md` §1.D）：尝试级聚合分 / invalid / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断；**不可见** GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories
 
-关单 SoT **必须含 harness 轨迹**。禁止：仅提交 close_loop artifacts、KeepGoal/own-loop 自改叙事、opus 刷 `answers.json`。
+关单 SoT **必须含 harness 轨迹**。禁止：仅提交 close_loop artifacts、KeepGoal/own-loop 自改叙事、opus 刷 `answers.json`、把「跑 Tinker」写成关单。
 
 ## pathway-only（参考，非关单）
 
 - 脚本 close_loop、medium n16、smoke n2、full-agent/improve-loop、未训 serve 基线
-- Harbor / E2B / Tinker **非前置**
+- Harbor / E2B / Tinker **非前置**（可替换上游栈，**不得**写进关单必要条件）
 
 ScoreBackend：`rsibench_gpqa_heval`。勿直接调 `heval.*` / `eval.score`。
