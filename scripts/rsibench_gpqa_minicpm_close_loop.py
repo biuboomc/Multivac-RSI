@@ -497,6 +497,112 @@ def _heval(answers: dict[str, str], work: Path, profile: Any) -> dict[str, Any]:
     }
 
 
+
+def _letter_nonempty_rate_from_raw(raw_path: Path) -> float | None:
+    """Compute letter nonempty rate from infer/raw_*.jsonl if present."""
+    if not raw_path.is_file():
+        return None
+    rows: list[dict[str, Any]] = []
+    for line in raw_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    if not rows:
+        return None
+    nonempty = sum(1 for r in rows if r.get("letter"))
+    return nonempty / len(rows)
+
+
+def apply_serve_heval_to_summary(summary: dict, evidence: dict) -> dict:
+    """Align close_loop summary with serve_heval evidence. Source of truth = serve_heval."""
+    summary = dict(summary)
+    summary["mode"] = "serve_heval"
+    summary["source_of_truth"] = "serve_heval_summary.json"
+    summary["profile_n"] = evidence.get("profile_n") or summary.get("profile_n")
+    if evidence.get("profile_ids"):
+        summary["profile_ids"] = evidence["profile_ids"]
+    for k in ("before_agg", "after_agg", "heval_before", "heval_after"):
+        if evidence.get(k) is not None:
+            summary[k] = evidence[k]
+    summary["infer_before_ok"] = evidence.get("before_agg") is not None
+    summary["infer_after_ok"] = evidence.get("after_agg") is not None
+    # Keep train_dry_run as factual for the *train* stage if still true, but add flag:
+    summary["heval_is_live"] = True
+    summary["DEPRECATED_fields_if_stale"] = (
+        "If mode was dry_run while aggs present, prefer serve_heval_summary.json"
+    )
+    summary["serve_heval"] = {
+        **(summary.get("serve_heval") or {}),
+        "ok": evidence.get("ok"),
+        "phase": evidence.get("phase"),
+        "infer_mode": evidence.get("infer_mode"),
+        "jobs": evidence.get("jobs"),
+        "lease_id": evidence.get("lease_id"),
+        "platform_rsi_name": evidence.get("platform_rsi_name"),
+        "NOTE": evidence.get("NOTE") or "live serve HEVAL; not fixture",
+    }
+    summary["NOTE"] = (
+        "before/after aggregates from live MiniCPM serve + rsibench_gpqa_heval; "
+        "source_of_truth=serve_heval_summary.json; NOT score-rise narrative"
+    )
+    # Remove blockers that claim HEVAL not run
+    blockers = []
+    for b in summary.get("blockers") or []:
+        s = str(b)
+        if any(
+            x in s
+            for x in (
+                "before HEVAL not run",
+                "after HEVAL not run",
+                "pass --before-base-url",
+                "pass --base-url",
+            )
+        ):
+            continue
+        blockers.append(b)
+    summary["blockers"] = blockers
+    return summary
+
+
+def sync_summary_from_serve_heval(out: Path) -> dict:
+    """Rewrite summary.json + STATUS.md from serve_heval_summary.json (source of truth)."""
+    serve_path = out / "serve_heval_summary.json"
+    summary_path = out / "summary.json"
+    if not serve_path.is_file():
+        raise FileNotFoundError(f"missing {serve_path}")
+    evidence = json.loads(serve_path.read_text(encoding="utf-8"))
+    prev: dict[str, Any] = {}
+    if summary_path.is_file():
+        try:
+            prev = json.loads(summary_path.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+    merged = apply_serve_heval_to_summary(prev, evidence)
+    # letter_nonempty_rate from infer/raw_*.jsonl if present
+    rate_b = _letter_nonempty_rate_from_raw(out / "infer" / "raw_before.jsonl")
+    rate_a = _letter_nonempty_rate_from_raw(out / "infer" / "raw_after.jsonl")
+    if rate_b is not None:
+        merged["letter_nonempty_rate_before"] = rate_b
+    if rate_a is not None:
+        merged["letter_nonempty_rate_after"] = rate_a
+    if not merged.get("time"):
+        merged["time"] = _now()
+    else:
+        merged["time"] = _now()
+    if not merged.get("tip"):
+        merged["tip"] = _git_tip()
+    if not merged.get("BOUNDARY"):
+        merged["BOUNDARY"] = BOUNDARY
+    if not merged.get("schema"):
+        merged["schema"] = "rsiplat.rsibench_gpqa_minicpm_close_loop.v1"
+    _write_status(out, merged)
+    return merged
+
+
 def _write_status(out: Path, summary: dict[str, Any]) -> None:
     lines = [
         "# STATUS — rsibench GPQA MiniCPM close-loop",
@@ -505,6 +611,9 @@ def _write_status(out: Path, summary: dict[str, Any]) -> None:
         f"- tip: `{summary.get('tip')}`",
         f"- BOUNDARY: {BOUNDARY}",
         f"- mode: `{summary.get('mode')}`",
+        f"- profile_n: `{summary.get('profile_n')}`",
+        f"- source_of_truth: `{summary.get('source_of_truth')}`",
+        f"- heval_is_live: `{summary.get('heval_is_live')}`",
         "",
         "## Stages",
         "",
@@ -576,11 +685,42 @@ def main(argv: list[str] | None = None) -> int:
         help="OpenAI-compatible base for BEFORE infer (baseline checkpoint/serve)",
     )
     p.add_argument("--served-model", default="MiniCPM5-2B")
+    p.add_argument(
+        "--sync-serve-heval",
+        action="store_true",
+        help="Only align summary.json/STATUS.md from serve_heval_summary.json and exit",
+    )
     args = p.parse_args(argv)
 
     out: Path = args.out
     if not out.is_absolute():
         out = ROOT / out
+
+    if args.sync_serve_heval:
+        merged = sync_summary_from_serve_heval(out)
+        print(
+            json.dumps(
+                {
+                    k: merged.get(k)
+                    for k in (
+                        "mode",
+                        "profile_n",
+                        "before_agg",
+                        "after_agg",
+                        "source_of_truth",
+                        "heval_is_live",
+                        "train_dry_run",
+                        "tip",
+                        "time",
+                    )
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        print(f"STATUS={out / 'STATUS.md'}")
+        return 0
+
     if out.exists():
         # keep prior runs; wipe only known stage dirs
         for name in ("train", "checkpoint", "heval_before", "heval_after", "infer"):
@@ -740,13 +880,28 @@ def main(argv: list[str] | None = None) -> int:
     summary["blockers"] = uniq
 
     _write_status(out, summary)
-    print(json.dumps({k: summary[k] for k in (
+
+    # If live serve HEVAL evidence exists, it is source of truth — do not leave
+    # dry_run / profile_n=2 misleading Review after a full HEVAL.
+    serve_path = out / "serve_heval_summary.json"
+    if serve_path.is_file():
+        try:
+            evidence = json.loads(serve_path.read_text(encoding="utf-8"))
+        except Exception:
+            evidence = {}
+        if evidence.get("ok") or (
+            evidence.get("before_agg") is not None and evidence.get("after_agg") is not None
+        ):
+            summary = sync_summary_from_serve_heval(out)
+
+    print(json.dumps({k: summary.get(k) for k in (
         "mode", "synth_ok", "train_ok", "train_dry_run", "before_agg", "after_agg",
+        "profile_n", "source_of_truth", "heval_is_live",
         "checkpoint", "blockers", "tip", "time"
     )}, indent=2, ensure_ascii=False))
     print(f"STATUS={out / 'STATUS.md'}")
     # Exit 0 on successful dry-run scaffolding; 2 if submit-rjob requested but failed hard
-    if args.submit_rjob and not summary["train_ok"] and not summary["train_dry_run"]:
+    if args.submit_rjob and not summary.get("train_ok") and not summary.get("train_dry_run"):
         return 2
     return 0
 
