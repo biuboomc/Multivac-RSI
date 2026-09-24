@@ -4,6 +4,8 @@
 > `scripts/rsibench_gpqa_minicpm_close_loop.py` 与 `artifacts/rsibench-gpqa-minicpm-close-loop/**`
 > （含 0.5→0.43 等）= **pathway-only**，**不算包1关单**。
 
+
+> **§1.D 可见性白名单：** agent 仅见尝试级聚合分 / invalid / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断；不见 GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories（`/workspace/rsi-four-pack-source-task-deepdive.md` §1.D）。 `self_modify_agent=false`；`harness_model=platform-owned`；target=MiniCPM；关单 = 合成数据→自有 GPU/rjob 训 MiniCPM（Tinker/Qwen 非必要条件）。**未宣称包1已关。**
 ## 包1关单验收（验证 SoT）
 
 **PASS 必须同时满足：**

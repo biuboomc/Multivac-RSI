@@ -188,6 +188,16 @@
     "NOTE_no_platform_minicpm_default": "Pass RSI_BASE_MODEL_SOURCE or --model-source; EXAMPLE path is docs-only",
     "NOTE_harbor_e2b_tinker": "not a package-1 prerequisite",
     "fixed_recipe_note": "Host close_loop puts fixed_trainer/train_minicpm_sft_smoke.py as {script} via TrainService.submit_job (interactive_worker). For fixed_recipe mode the same argv applies once the trainer artifact is staged at /job/train.py.",
-    "train_image_env": "RSI_TRAIN_IMAGE or RSI_DEPLOY_IMAGE (explicit; ROLL_0722 example is docs-only)"
+    "train_image_env": "RSI_TRAIN_IMAGE or RSI_DEPLOY_IMAGE (explicit; ROLL_0722 example is docs-only)",
+    "self_modify_agent": false,
+    "harness_model": "platform-owned",
+    "target_locked": true,
+    "NOTE_self_modify_agent": "Pack1 = false (data/checkpoint researcher). Only pack2 Gödel is self_modify_agent=true.",
+    "NOTE_harness_model": "Free-exploration main agent uses the platform-owned harness model; not part of closing identity.",
+    "NOTE_target_not_tinker_qwen": "Closing path = synth data → own GPU/rjob + fixed trainer on MiniCPM. Tinker/Qwen/Harbor/E2B are NOT necessary conditions for package-1 closing.",
+    "NOTE_agent_projection_whitelist": "Agent last-result/submit-attempt visibility follows /workspace/rsi-four-pack-source-task-deepdive.md §1.D (aggregate/invalid/timeout/token-cost/trajectory-structure/harbor-errors + baseline read-only diagnostics; NO GPQA stem/options/held-labels/task/verifier/oracle/eval trajectories).",
+    "NOTE_what_to_change": "WHAT to change: synth non-GPQA train data + LoRA/SFT on fixed MiniCPM via platform GPU/rjob stack.",
+    "NOTE_what_to_eval": "WHAT to eval: post-train MiniCPM checkpoint @ seed23_random_100 ≈100 (rsibench_gpqa_heval).",
+    "NOTE_what_not": "NOT: main-agent self-modifying its own scaffold/code; NOT narrating Tinker as closing."
   }
 }

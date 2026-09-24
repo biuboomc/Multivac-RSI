@@ -154,7 +154,7 @@
       "display_name": "GPQA Diamond seed23_random_100",
       "acl": {
         "names": true,
-        "items": true,
+        "items": false,
         "scores": true
       },
       "primary_metric": "gpqa_diamond_accuracy_gain",

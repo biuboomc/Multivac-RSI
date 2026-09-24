@@ -70,7 +70,7 @@
       "display_name": "GPQA Diamond medium n=16 (000-015)",
       "acl": {
         "names": true,
-        "items": true,
+        "items": false,
         "scores": true
       },
       "primary_metric": "gpqa_diamond_accuracy_gain",
