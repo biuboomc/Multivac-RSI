@@ -148,3 +148,31 @@ def test_docs_forbid_keepgoal_own_loop_as_closing_narrative():
     assert "不算包1关单" in status or "不算关单" in brief
     assert "pathway-only" in blob
     assert "harness" in blob.lower()
+
+def test_pack1_agentgate_gpu_self_declare_surface():
+    """Pack1: CPU-session main agent may lease train GPU<=1 via AgentGate; docs nail it."""
+    from rsiplat.spec import Role
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(PKG)
+    ts = pkg.host.task_spec
+    assert Role.TRAIN in ts.agent_requestable
+    assert ts.roles[Role.TRAIN].max_gpu == 1
+    assert ts.roles[Role.AGENT].max_gpu == 0
+    assert ts.budget.max_gpu_per_lease == 1
+    note = str(ts.extra.get("NOTE_agentgate_gpu") or "")
+    assert "AgentGate" in note
+    assert "forbidden" in note.lower() or "禁止" in note
+
+    brief = (PKG / "opening_brief.md").read_text(encoding="utf-8")
+    assert "AgentGate" in brief
+    assert "lease request" in brief
+    assert "禁止外环" in brief or "外环" in brief
+
+    skill = (
+        ROOT / "src" / "rsiplat" / "runner" / "skills_data" / "rsiplat-compute.md"
+    ).read_text(encoding="utf-8")
+    assert "rsiplat lease" in skill
+    assert "AgentGate" in skill or "RSI_AGENT_GATE" in skill
+    assert "proxy-submit" in skill or "outer" in skill.lower()
+

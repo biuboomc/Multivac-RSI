@@ -6,13 +6,13 @@
 
 > **Agent 评测可见性（源白名单 §1.D）：** 可见尝试级聚合准确率 / invalid answer / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断（禁衍生训练）；**不可见** GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories。见 `/workspace/rsi-four-pack-source-task-deepdive.md` §1.D。
 >
-> **身份字段：** `self_modify_agent=false`（仅包2 Gödel 为 true）；`harness_model=platform-owned`；`target=MiniCPM`（`target_locked`；无平台默认 Qwen）。关单叙事 = 合成数据 → 自有 GPU/rjob + 固定 trainer 训 MiniCPM；**Tinker/Qwen 不是关单必要条件**。**未宣称包1已关单。**
+> **身份字段：** `self_modify_agent=false`（仅包2 Gödel 为 true）；`harness_model=platform-owned`；`target=MiniCPM`（`target_locked`；无平台默认 Qwen）。关单叙事 = 合成数据 → **主 agent 经 AgentGate 自申领 GPU≤1**（`lease request --role train`）+ 固定 trainer 训 MiniCPM；**禁止外环代 submit rjob GPU**；**Tinker/Qwen 不是关单必要条件**。**未宣称包1已关单。**
 ## 包1关单（唯一口径）
 
 关单只认 **harness 主 agent 自由探索** 闭环：
 
 1. `observe` / task-view（金标 **Host-only**，agent 面不可见）
-2. 主 agent **合成 train**（**禁评测集蒸馏**）→ 经固定 trainer / rjob 训 **target=MiniCPM**
+2. 主 agent **合成 train**（**禁评测集蒸馏**）→ **AgentGate** `lease request --role train --gpu 1` → 固定 trainer 训 **target=MiniCPM**（禁外环代 submit）
 3. Host `answers.json` → `eval submit-attempt` / **`eval last-result`**（真 `rsibench_gpqa_heval`）
 
 关键钉死：
@@ -31,7 +31,7 @@
 | medium n16 / smoke n2 | **SMOKE ONLY** |
 | opus / full-agent / improve-loop / tip `bf4756e` | 通路参考；**≠关单** |
 
-红线（通路与关单共用）：`gpu≤1`；`stop≠delete`；权重 Host→`mount_space/self/...`；零挂载 shared-storage 整层；禁 fixture/`harbor_scores.json`；synth **禁** eval distillation。
+红线（通路与关单共用）：`gpu≤1`；`stop≠delete`；权重 Host→`mount_space/self/...`；零挂载 shared-storage 整层；禁 fixture/`harbor_scores.json`；synth **禁** eval distillation；**关单 GPU = AgentGate 自申领**（外环代 submit 禁止）。
 
 ## Profiles（评测规模）
 

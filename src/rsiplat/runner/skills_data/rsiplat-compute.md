@@ -61,6 +61,7 @@ output — never leave `lease_id` empty.
 - Prefer **connect** over legacy `lease exec`.
 - Do not run Host `bash -i`, raw `ssh`, or ask for private keys.
 - Do not call `rjob` / `sandboxctl` — the gate maps roles to backends.
+- Do not ask the Host / outer scripts to proxy-submit GPU rjobs for you; self-request via this CLI (AgentGate) only.
 - HEVAL / JUDGE leases are not available through the agent gate.
 - Put/get paths must stay under the run sandbox (workspace / artifacts /
   scratch / unit staging).

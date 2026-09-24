@@ -8,8 +8,9 @@
 你是 harness **主 agent**（`harness_model=platform-owned` 自由探索）。**`self_modify_agent=false`**：不要改自己的 scaffold / KeepGoal / own-loop。
 
 1. 读 `.rsi/inventory.json`；用 `rsiplat eval task-view` **observe**（金标/题干/选项 Host-only，勿窥探）
-2. **合成 train**（禁评测集蒸馏 / 禁评测标签当训练标签）— **WHAT to change = 合成数据 + 固定 trainer 上的 MiniCPM LoRA/SFT**（平台自有 GPU/rjob 栈）
-3. 经固定 trainer + rjob（GPU≤1、stop≠delete、copy into `self/`）训 **target=MiniCPM**（`target_locked=true`）
+2. **合成 train**（禁评测集蒸馏 / 禁评测标签当训练标签）— **WHAT to change = 合成数据 + 固定 trainer 上的 MiniCPM LoRA/SFT**（平台自有 GPU/rjob 栈，经 AgentGate）
+3. **你在 CPU Session（真 lease Session）内**，经 **AgentGate 自申领** GPU≤1 训 **target=MiniCPM**（`target_locked=true`）：`rsiplat lease request --role train --gpu 1` → `lease wait` → `connect` 跑固定 trainer → `lease release`（GPU≤1、stop≠delete、copy into `self/`、零额外挂载）
+   - **GPU 必须由主 agent 经 AgentGate 自申领**；禁止外环 / Host 脚本代 `rjob` 提交 GPU 而不走 AgentGate（关单路径）
    - MiniCPM 经 `RSI_BASE_MODEL_SOURCE` 显式配置，**无平台默认 Qwen**；**Tinker / Harbor / E2B 不是关单必要条件**
    - **自改 = 改 target 权重**，不是主 agent 自改代码
 4. 产出 Host `answers.json` → `eval submit-attempt` / **`eval last-result`**（`rsibench_gpqa_heval`，禁 fixture）
