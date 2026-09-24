@@ -25,10 +25,10 @@ Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级�
 默认钉死（Host inspect PASS digest）：
 
 ```text
-registry.example/project-gpu/rsiplat-agent-runner@sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d
+registry.example/project-gpu/rsiplat-agent-runner@sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677
 ```
 
-（docker 兼容亦可 `…:root_v2@sha256:6a9742e9…`；浮动 tag alone 禁止（必须带 @sha256:）。）
+（docker 兼容亦可 `…:root_v2@sha256:a398b660…`；浮动 tag alone 禁止（必须带 @sha256:）。）
 
 **必须**在 tip 后重建并推送（tag 仍可用；LeaseSpec 用 digest）：
 
