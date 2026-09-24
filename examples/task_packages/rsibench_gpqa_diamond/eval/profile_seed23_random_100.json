@@ -3,8 +3,8 @@
   "benchmark_key": "gpqa_diamond",
   "benchmark_id": "gpqa-diamond@1.0",
   "target_benchmark": "gpqa-diamond",
-  "name": "GPQA Diamond",
-  "display_name": "GPQA Diamond (seed23_random_100 full)",
+  "name": "GPQA Diamond (full primary)",
+  "display_name": "GPQA Diamond (PRIMARY closing: seed23_random_100 full n≈100)",
   "aliases": [
     "gpqa",
     "gpqa-diamond",
@@ -20,7 +20,7 @@
     "n_tasks": 100,
     "n_concurrent": 1,
     "step_limit": 200,
-    "description": "FULL-profile pathway split (NOT package-1 closing): all 100 Harbor tasks under gpqa_diamond/datasets/seed23_random_100. Distinct from smoke_subset (gpqa_001+gpqa_004). Do not confuse with subset smoke evidence.",
+    "description": "PACKAGE CLOSING PRIMARY (Dean 2026-09-24): full Harbor seed23_random_100 (n≈100). Closing only accepts this full≈100 profile via --profile primary OR --profile full. medium_n16 and smoke_n2 are SMOKE ONLY and are NOT package closing evidence.",
     "n_attempts": 1
   },
   "locked_interfaces": {
@@ -145,7 +145,7 @@
     "full_split": "seed23_random_100",
     "full_n_tasks": 100,
     "scope": "full_seed23_random_100",
-    "NOT": "stub_gpqa_mini / harbor_scores.json fixture closing / subset_smoke pretending full"
+    "NOT": "smoke_medium_n16 / smoke_n2 / stub_gpqa_mini / harbor_scores.json fixture / subset smoke pretending closing"
   },
   "datasets": [
     {
