@@ -2,7 +2,7 @@
 
 Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` toy).
 
-> **Package-1 closure (关单定义):** 主 agent **合成 train**（**禁评测集蒸馏**）→ **固定 trainer** 在集群 **rjob** TRAIN lease（**GPU≤1**、**stop≠delete**、零额外挂载，仅平台 RSI 目录 remount / **copy into `self/`**）上训 **target=MiniCPM** → 平台内真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint** 前后 aggregate。
+> **Package-1 closure (关单定义):** 主 agent（**CPU Session**）**合成 train**（**禁评测集蒸馏**）→ 经 **AgentGate 自申领** TRAIN lease（`rsiplat lease request --role train --gpu 1`；**GPU≤1**、**stop≠delete**、零额外挂载，仅平台 RSI 目录 remount / **copy into `self/`**）跑 **固定 trainer** 训 **target=MiniCPM** → 平台内真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint** 前后 aggregate。**禁止外环代 submit rjob GPU。**
 >
 > **Closing primary = full seed23_random_100（n≈100）**。`--profile primary` **OR** `--profile full` → n≈100。**medium n16 / smoke n2 = SMOKE ONLY**，不得当作 closing 证据（Dean 2026-09-24）。
 >
@@ -37,7 +37,7 @@ print(sum(len(list(ds.items)) for ds in p.host.primary_profile.datasets))"
 Full Harbor dataset (Host): `/workspace/RSIBench-Data/benchmarks/gpqa_diamond/datasets/seed23_random_100`  
 Env: `RSIBENCH_DATA`（默认 `/workspace/RSIBench-Data`）。
 
-## Closure loop（control-host 复现，full≈100）
+## Closure loop（**pathway-only**，control-host 复现，full≈100；≠关单 — 关单 GPU 走 AgentGate）
 
 ```bash
 export RSI_BASE_MODEL_SOURCE=/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B

@@ -5,13 +5,13 @@
 > （含 0.5→0.43 等）= **pathway-only**，**不算包1关单**。
 
 
-> **§1.D 可见性白名单：** agent 仅见尝试级聚合分 / invalid / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断；不见 GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories（`/workspace/rsi-four-pack-source-task-deepdive.md` §1.D）。 `self_modify_agent=false`；`harness_model=platform-owned`；target=MiniCPM；关单 = 合成数据→自有 GPU/rjob 训 MiniCPM（Tinker/Qwen 非必要条件）。**未宣称包1已关。**
+> **§1.D 可见性白名单：** agent 仅见尝试级聚合分 / invalid / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断；不见 GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories（`/workspace/rsi-four-pack-source-task-deepdive.md` §1.D）。 `self_modify_agent=false`；`harness_model=platform-owned`；target=MiniCPM；关单 = 合成数据→**AgentGate 自申领 GPU≤1** 训 MiniCPM（Tinker/Qwen 非必要条件；**禁外环代 submit**）。**未宣称包1已关。**
 ## 包1关单验收（验证 SoT）
 
 **PASS 必须同时满足：**
 
 1. **harness 主 agent 轨迹**（会话 / trajectory / 工具调用记录可复核）
-2. 路径形态：`observe` → 合成 train（禁蒸馏）→ 训 **target MiniCPM**（非主 agent 自改）→ **`eval last-result`**
+2. 路径形态：`observe` → 合成 train（禁蒸馏）→ **AgentGate** `lease request --role train --gpu 1` 训 **target MiniCPM**（非主 agent 自改；禁外环代 submit）→ **`eval last-result`**
 3. 金标 **Host-only**；真 `rsibench_gpqa_heval`；禁 fixture / `harbor_scores.json`
 4. 评测规模：closing 认 **full seed23_random_100 ≈100**（n16/n2 最多冒烟）
 
@@ -25,7 +25,7 @@
 
 ## pathway-only 通路（算力冒烟，非关单）
 
-红线仍适用：`gpu≤1`、`stop≠delete`、Host→`self/`、零挂载整层 shared-storage、synth 禁蒸馏。
+红线仍适用：`gpu≤1`、`stop≠delete`、Host→`self/`、零挂载整层 shared-storage、synth 禁蒸馏；**关单 GPU 仅 AgentGate 自申领**（pathway 脚本 `--submit-rjob` ≠ 关单）。
 
 ```bash
 # PATHWAY ONLY — NOT package-1 closing
@@ -45,4 +45,4 @@ RSIBENCH_DATA=/workspace/RSIBench-Data PYTHONPATH=src \
 ## 自改边界
 
 - **允许关单叙事：** 主 agent 驱动对 **target=MiniCPM** 的训/合并权重
-- **禁止关单叙事：** 主 agent KeepGoal / own-loop 自改自身；脚本代跑无 harness 轨迹
+- **禁止关单叙事：** 主 agent KeepGoal / own-loop 自改自身；脚本代跑无 harness 轨迹；**外环 / Host 代 submit rjob GPU 而不经 AgentGate**

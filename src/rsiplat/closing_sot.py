@@ -225,7 +225,7 @@ def assess_closing_sot(path: Path | str) -> ClosingSotVerdict:
 
 
 def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
-    """Required substrings in package-1 Dean docs (script ≠ closing)."""
+    """Required substrings in package-1 Dean docs (script ≠ closing; GPU via AgentGate)."""
     return {
         "STATUS.md": (
             "pathway-only",
@@ -234,6 +234,8 @@ def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
             "KeepGoal",
             "own-loop",
             "必须含 harness 轨迹",
+            "AgentGate",
+            "禁外环代 submit",
         ),
         "opening_brief.md": (
             "pathway-only",
@@ -242,6 +244,8 @@ def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
             "KeepGoal",
             "own-loop",
             "必须含 harness 轨迹",
+            "AgentGate",
+            "禁止外环",
         ),
         "RSIBENCH_GPQA_REAL_RUN_CHECKLIST.md": (
             "pathway-only",
@@ -250,6 +254,8 @@ def package_docs_closing_contract_phrases() -> dict[str, tuple[str, ...]]:
             "KeepGoal",
             "own-loop",
             "无 harness 轨迹",
+            "AgentGate",
+            "禁外环代 submit",
         ),
     }
 
