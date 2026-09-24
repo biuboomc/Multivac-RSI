@@ -137,11 +137,11 @@ Mac 上可从 npm / PyPI 下载后经 SSH 同步到 h-dev 再 `docker build --ta
 
 | 变量 | 默认 |
 |---|---|
-| `HTTP_PROXY` / `HTTPS_PROXY` / `http_proxy` / `https_proxy` | `http://100.96.226.140:17890` |
-| `ALL_PROXY` / `all_proxy` | `socks5h://100.96.226.140:17891` |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `http_proxy` / `https_proxy` | `http://100.96.226.167:17890` |
+| `ALL_PROXY` / `all_proxy` | `socks5h://100.96.226.167:17891` |
 | `NO_PROXY` / `no_proxy` | 本机 + `10.0.0.0/8` + `.pjlab.org.cn` 等 |
 
-对应 h-dev-new 宿主机 IP `100.96.226.140` 上的 mihomo mixed / SOCKS（`allow-lan` + `bind-address: 0.0.0.0`）。容器默认桥接网络也可直连该地址，**不必**再手动传 `-e HTTP_PROXY`：
+对应 h-dev-new 宿主机 IP `100.96.226.167` 上的 mihomo mixed / SOCKS（`allow-lan` + `bind-address: 0.0.0.0`）。容器默认桥接网络也可直连该地址，**不必**再手动传 `-e HTTP_PROXY`：
 
 ```bash
 # mihomo 需在宿主机运行中；镜像已内置代理地址
@@ -150,7 +150,9 @@ sudo docker run --rm \
   rsiplat-agent-runner:full --prompt "ping"
 ```
 
-关闭代理：`-e RSI_DISABLE_PROXY=1`。换地址：`-e HTTP_PROXY=...` 覆盖。IP 若变更，重建镜像或运行时覆盖环境变量。
+换地址：`-e HTTP_PROXY=...` 覆盖（Host `collect_worker_env` / 启动 `-e` 优先于镜像 ENV）。IP 若变更，重建镜像或运行时覆盖环境变量。
+
+一般镜像用途可 `-e RSI_DISABLE_PROXY=1` 关闭代理；**pack1** `scripts/rsibench_gpqa_agent_cpu_launch.py` **禁止** `RSI_DISABLE_PROXY`（launch / `--dry-run-launch` / `--check` 会失败），worker 须走 mihomo `100.96.226.167:17890` / `:17891`。
 
 `docker build` 拉外网时可 `-e`/`--build-arg` 使用同一代理，或 `--network=host`。
 
@@ -174,7 +176,7 @@ sudo docker run --rm \
 ### NewAPI / Codex / OpenCode / DSH / Pi notes
 
 - **Codex + NewAPI**：必须写自定义 `model_providers.<id>`（`base_url` + `env_key = "OPENAI_API_KEY"` + `wire_api = "responses"`），并由 runner 设置 `CODEX_HOME=<workdir>/.codex`。不要用内置 `openai_base_url`（会走 ChatGPT 登录路径 → 401）。有 base URL 时**不要**传 `--ignore-user-config`。
-- **直连 NewAPI**：关闭镜像内置 mihomo 代理，`-e RSI_DISABLE_PROXY=1`。
+- **直连 NewAPI**（非 pack1 launch）：关闭镜像内置 mihomo 代理，`-e RSI_DISABLE_PROXY=1`。pack1 agent_cpu launch **forbid** `RSI_DISABLE_PROXY`。
 - **OpenCode**：需要可写的 `XDG_CONFIG`（或等价配置目录），否则 provider 配置无法落盘。
 - **DSH**：用默认 `deepseek-official` + `OPENAI_BASE_URL`/`DEEPSEEK_BASE_URL` + key；**禁止** `DSH_PROVIDER=openai`。有 base URL 时默认 `max_tokens=8192`（Gemini 上限 <65537）。
 - **Pi vendor**：需 `node_modules/@earendil-works/chord`（及 `pi-agent-core`/`pi-ai`/`pi-tui`）+ `libatomic`；详见 [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md)。
