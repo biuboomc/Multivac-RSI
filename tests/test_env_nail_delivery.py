@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_cpu import WORKER_POLICY_NAIL_KEYS, run_agent_cpu_worker
+from rsiplat.agent_cpu import (
+    AGENT_RUNNER_IMAGE,
+    WORKER_POLICY_NAIL_KEYS,
+    assert_image_digest_pinned,
+    resolve_agent_runner_image,
+    run_agent_cpu_worker,
+)
 from rsiplat.agent_gate import AGENT_GATE_ENV
 from rsiplat.compute.gateway import PolicyGateway
 from rsiplat.compute.lease import LeaseSpec, Role
@@ -304,3 +310,96 @@ def test_committed_wheel_tip_gate_and_dump_marker():
     assert wheel_contains_dump_helper()
     whl = assert_committed_wheel_tip_semantics()
     assert whl.name.startswith("rsiplat-")
+
+def test_assert_image_digest_pinned_rejects_floating_tag():
+    """Pure :root_v2 (no @sha256:) must fail-closed before lease."""
+    with pytest.raises(ValueError, match="@sha256"):
+        assert_image_digest_pinned(
+            "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+            "rsiplat-agent-runner:root_v2"
+        )
+    with pytest.raises(ValueError, match="required"):
+        assert_image_digest_pinned("")
+
+
+def test_assert_image_digest_pinned_accepts_digest():
+    pinned = assert_image_digest_pinned(AGENT_RUNNER_IMAGE)
+    assert pinned == AGENT_RUNNER_IMAGE
+    assert "@sha256:" in pinned
+    assert pinned.endswith(
+        "sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+    )
+    # docker-compatible tag@digest also ok
+    tag_digest = (
+        "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+        "rsiplat-agent-runner:root_v2@sha256:"
+        "6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
+    )
+    assert assert_image_digest_pinned(tag_digest) == tag_digest
+
+
+def test_resolve_agent_runner_image_env_override_must_pin(monkeypatch):
+    monkeypatch.setenv(
+        "RSI_AGENT_RUNNER_IMAGE",
+        "registry.example/rsiplat-agent-runner:root_v2",
+    )
+    with pytest.raises(ValueError, match="@sha256"):
+        resolve_agent_runner_image(None)
+    monkeypatch.setenv(
+        "RSI_AGENT_RUNNER_IMAGE",
+        "registry.example/rsiplat-agent-runner@sha256:deadbeef",
+    )
+    assert resolve_agent_runner_image(None).endswith("@sha256:deadbeef")
+
+
+def test_agent_cpu_lease_refuses_unpinned_image_before_lease(gpu_host, tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    before = len(gpu_host.backend.provisioned)
+    with pytest.raises(ValueError, match="@sha256"):
+        run_agent_cpu_worker(
+            gpu_host.host_compute(),
+            prompt="no pin",
+            timeout_s=60,
+            image="registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+            "rsiplat-agent-runner:root_v2",
+            host_home=home,
+            env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0"},
+        )
+    assert len(gpu_host.backend.provisioned) == before
+
+
+def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
+    """7a38b08-r1: when compute.get live_env fails, exec stdout still lands under evidence_dir."""
+    evid = tmp_path / "evid"
+    home = tmp_path / "home"
+    home.mkdir()
+    gpu_host.backend.omit_live_env = True
+    with pytest.raises(RuntimeError, match="worker_live_env|ENV_NAIL"):
+        run_agent_cpu_worker(
+            gpu_host.host_compute(),
+            prompt="miss live_env",
+            timeout_s=120,
+            gate_endpoint="tcp://127.0.0.1:9400",
+            gate_token="tok",
+            advertise_host="10.1.2.3",
+            host_home=home,
+            evidence_dir=evid,
+            require_live_env=True,
+            env={
+                "RSI_TURN_TIMEOUT_S": "0",
+                "RSI_CODEX_COMPUTE_HINT": "0",
+                "RSI_LLM_API_KEY": "sk-test",
+            },
+        )
+    out = evid / "exec_stdout.txt"
+    assert out.is_file(), "evidence_dir must receive exec_stdout.txt on live_env miss"
+    body = out.read_text(encoding="utf-8")
+    assert "WORKER_LIVE_ENV_JSON=" in body or "rsiplat.runner.main" in body
+    assert (evid / "exec_stderr.txt").is_file()
+    # Fake still echoes WORKER_LIVE_ENV_JSON= on stdout even when file omitted
+    line = evid / "worker_live_env_stdout_line.txt"
+    if "WORKER_LIVE_ENV_JSON=" in body:
+        assert line.is_file()
+        assert line.read_text(encoding="utf-8").startswith("WORKER_LIVE_ENV_JSON=")
+

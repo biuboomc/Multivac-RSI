@@ -18,9 +18,17 @@ from typing import Any, Mapping
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
 
-AGENT_RUNNER_IMAGE = (
-    "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2"
+# Host-inspected tip digest (7a38b08-r1). Floating :root_v2 alone can leave a
+# stale wheel on replica nodes (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0).
+AGENT_RUNNER_IMAGE_DIGEST = (
+    "sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d"
 )
+AGENT_RUNNER_IMAGE = (
+    "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+    f"rsiplat-agent-runner@{AGENT_RUNNER_IMAGE_DIGEST}"
+)
+# Env override name (must still contain @sha256: — see assert_image_digest_pinned).
+_AGENT_RUNNER_IMAGE_ENV = "RSI_AGENT_RUNNER_IMAGE"
 
 # Non-secret nails promoted into lease policy.env (same Host path as GATE).
 # Exec-merge alone is not enough for harness-visible worker os.environ on all
@@ -34,10 +42,30 @@ WORKER_POLICY_NAIL_KEYS = (
 _NOT_DIALABLE = frozenset({"0.0.0.0", "::", "::0", "localhost", "127.0.0.1"})
 
 
-def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
-    img = (image or AGENT_RUNNER_IMAGE).strip()
+def assert_image_digest_pinned(image: str) -> str:
+    """Fail-closed: agent-cpu / nails path refuses floating tags without @sha256:."""
+    img = (image or "").strip()
     if not img:
         raise ValueError("agent runner image is required")
+    if "@sha256:" not in img:
+        raise ValueError(
+            "AGENT_RUNNER_IMAGE must be digest-pinned (@sha256:...); "
+            f"refusing floating tag {img!r}. Replica nodes may keep a stale "
+            ":root_v2 wheel (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0). "
+            f"Set {_AGENT_RUNNER_IMAGE_ENV} or pass image=...@sha256:<digest>."
+        )
+    return img
+
+
+def resolve_agent_runner_image(image: str | None = None) -> str:
+    """Resolve image for LeaseSpec: explicit > env > default; always digest-pinned."""
+    env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
+    raw = (image or env_img or AGENT_RUNNER_IMAGE).strip()
+    return assert_image_digest_pinned(raw)
+
+
+def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
+    img = resolve_agent_runner_image(image)
     spec = LeaseSpec(
         role=Role.WORKER,
         image=img,
@@ -242,6 +270,33 @@ def _worker_live_env_paths(workdir: str) -> tuple[str, str]:
     return f"{base}/{_LIVE_ENV_REL}", f"{base}/{_LIVE_ENV_ART_REL}"
 
 
+def _dump_exec_evidence(evidence_dir: Path, result: ExecResult) -> None:
+    """Persist exec stdout/stderr (+ WORKER_LIVE_ENV_JSON line) before fail-loud raise."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    stdout = getattr(result, "stdout", "") or ""
+    stderr = getattr(result, "stderr", "") or ""
+    (evidence_dir / "exec_stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
+    (evidence_dir / "exec_stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
+    live_line = ""
+    for line in stdout.splitlines():
+        if line.startswith("WORKER_LIVE_ENV_JSON="):
+            live_line = line
+            break
+    if live_line:
+        (evidence_dir / "worker_live_env_stdout_line.txt").write_text(
+            live_line + "\n", encoding="utf-8", errors="replace"
+        )
+        payload = live_line.split("=", 1)[1]
+        try:
+            body = json.loads(payload)
+            (evidence_dir / "worker_live_env_from_stdout.json").write_text(
+                json.dumps(body, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except json.JSONDecodeError:
+            pass
+
+
 def _pull_worker_live_env(
     compute: Any,
     lid: Any,
@@ -440,18 +495,28 @@ def run_agent_cpu_worker(
             )
             evid = Path(evidence_dir) if evidence_dir is not None else None
             if evid is None and stage_dir is not None:
-                # Convenience: drop next to staged package run if Host passed stage_dir
-                # without evidence_dir (launch wrappers often have a RUN dir separately).
-                evid = None
-            _pull_worker_live_env(
-                compute,
-                lid,
-                workdir=work,
-                evidence_dir=evid,
-                nails_required=must_live,
-                merged_env=merged,
-                timeout_s=timeout_s,
-            )
+                # Sensible default when Host staged files but forgot evidence_dir
+                # (launch wrappers often have a RUN dir separately — prefer explicit).
+                evid = Path(stage_dir) / "artifacts"
+            try:
+                _pull_worker_live_env(
+                    compute,
+                    lid,
+                    workdir=work,
+                    evidence_dir=evid,
+                    nails_required=must_live,
+                    merged_env=merged,
+                    timeout_s=timeout_s,
+                )
+            except Exception:
+                # 7a38b08-r1: pull raise happened before wrapper could scrape stdout;
+                # dump exec tails so Codex/1s / WORKER_LIVE_ENV_JSON evidence is not lost.
+                if evid is not None:
+                    try:
+                        _dump_exec_evidence(evid, result)
+                    except OSError:
+                        pass
+                raise
             return result
     finally:
         if gw is not None and pushed_keys:

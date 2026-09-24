@@ -18,13 +18,25 @@ Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级�
 
 内容基线 LABEL 默认仍可 stamp `4ce37be`（timeout/hint 语义）；ENV_NAIL tip 重建时建议 `--build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD)`。
 
-**必须**在 tip 后重建并推送：
+### Digest pin（7a38b08-r1 硬门）
+
+**Checklist:** LeaseSpec / `AGENT_RUNNER_IMAGE` / pack `extra.agent_runner_image` **必须**含 `@sha256:`；纯 `:root_v2` 在 agent_cpu / nails 路径 **fail-closed**（`assert_image_digest_pinned`，lease 前 raise）。Env 覆盖 `RSI_AGENT_RUNNER_IMAGE` 允许，但同样必须含 `@sha256:`。live_env `compute.get` 失败时，若设 `evidence_dir`，先落盘 `exec_stdout.txt` / `exec_stderr.txt`（及 `WORKER_LIVE_ENV_JSON=` 行）再 raise。
+
+默认钉死（Host inspect PASS digest）：
+
+```text
+registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner@sha256:6a9742e9ef9198aab576e19dd51056bcc524c9830615096612e7ca7950d66c7d
+```
+
+（docker 兼容亦可 `…:root_v2@sha256:6a9742e9…`；浮动 tag alone 禁止（必须带 @sha256:）。）
+
+**必须**在 tip 后重建并推送（tag 仍可用；LeaseSpec 用 digest）：
 
 ```text
 registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2
 ```
 
-（或新 tag，并同步更新 `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` / pack `extra.agent_runner_image`）。
+（push tag 后同步更新 `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` 的 `@sha256:` / pack `extra.agent_runner_image`。）
 
 容器内安装的代码须满足：
 
