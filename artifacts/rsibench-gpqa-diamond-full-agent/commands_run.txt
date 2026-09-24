@@ -1,0 +1,14 @@
+# tip=791ee712de7c0ad466b80f07297d25c3d88fe354
+# actual_n=100 split=seed23_random_100 B_closing agent-autonomous
+# model=claude-opus-5 channel=newapi-final-validation
+# source /home/box/.secrets/newapi-final-validation.env  # channel only; no keys in artifacts
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+RSI_API_CHANNEL=newapi-final-validation RSI_CODEX_COMPUTE_HINT=0 RSI_HARNESS_FORCE=codex \
+OPENAI_MODEL=claude-opus-5 RSI_CODEX_MODEL=claude-opus-5 RSI_HARNESS_MODEL=claude-opus-5 \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
+  --package /workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond --out /workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-agent --harness codex \
+  --steps 5 --turn-timeout 1800.0
+
+# Proof non-seeded: harness_answers_meta.json seeded_by_host=false;
+# gate audit has eval.task_view+submit_attempt; letter_histogram not all-A;
+# no harness_answers_seeded.json; agent_cycles / agent_decision present.
