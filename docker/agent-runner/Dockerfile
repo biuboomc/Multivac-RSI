@@ -12,6 +12,9 @@ FROM python:3.12-slim AS base
 
 LABEL org.opencontainers.image.title="rsiplat-agent-runner"
 LABEL org.opencontainers.image.description="Pluggable open-source harness runner for rsi-platform"
+# Stamp Host tip sha at rebuild (override: --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD))
+ARG RSI_TIP_SHA=4ce37be
+LABEL rsi.tip_sha=$RSI_TIP_SHA
 
 # Default outbound proxy = control-host mihomo at 198.51.100.11. Engines honor HTTP(S)_PROXY
 # automatically; callers should not need to export proxy themselves.

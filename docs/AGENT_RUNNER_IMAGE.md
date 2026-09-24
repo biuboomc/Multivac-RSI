@@ -12,6 +12,39 @@ Gemini models are clamped to **65536** (API upper bound exclusive 65537).
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
 平台不绑定 DeepSeek Harness 或 Codex；通过环境变量选择适配器。
 
+## Tip 刷新（Host `4ce37be` → 预构建 wheel → 镜像）
+
+Host tip `4ce37be`（`RSI_TURN_TIMEOUT_S=0` → `turn_timeout_s() is None`；`RSI_CODEX_COMPUTE_HINT=0` 跳过 CodexHarness env 四步 probe）已在**源码**落地，但镜像 `root_v2` 仍可能装的是旧 `rsiplat` wheel。
+
+**必须**在 tip 后重建并推送：
+
+```text
+registry.example/project-gpu/rsiplat-agent-runner:root_v2
+```
+
+（或新 tag，并同步更新 `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` / pack `extra.agent_runner_image`）。
+
+容器内安装的代码须满足：
+
+- `RSI_TURN_TIMEOUT_S<=0` → `CliHarnessGlue.turn_timeout_s()` 返回 `None`（不杀 turn）
+- `RSI_CODEX_COMPUTE_HINT=0`（且 `RSI_AGENT_GATE` 已设）→ `CodexHarness._augment_prompt` **不**追加 env 四步 lease/connect 块；`HINT=1` 时追加
+
+重建步骤（仓库根）：
+
+```bash
+# 1) 刷新离线 wheel（覆盖 docker/agent-runner/wheels/rsiplat-*.whl）
+pip wheel . -w docker/agent-runner/wheels
+# 本地契约：pytest tests/test_agent_runner_wheel_contract.py
+# 2) 在有 Docker 的机器（control-host）build/push；建议 stamp tip sha
+sudo docker build -f docker/agent-runner/Dockerfile --target full \
+  --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
+  -t registry.example/project-gpu/rsiplat-agent-runner:root_v2 .
+# lean 同理 --target lean
+sudo docker push registry.example/project-gpu/rsiplat-agent-runner:root_v2
+```
+
+本仓库提交 wheel + 文档 + 契约测试；**不在助手环境真 docker build/push**。
+
 ## 构建
 
 在有 Docker 的机器上（例如 `control-host`），于仓库根目录：
