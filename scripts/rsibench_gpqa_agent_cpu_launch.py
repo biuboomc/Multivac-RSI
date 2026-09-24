@@ -63,6 +63,45 @@ def _fail(msg: str) -> int:
     return 2
 
 
+# mihomo on control-host (moved 140 → 167). Pack1 launch forbids RSI_DISABLE_PROXY.
+_DEFAULT_HTTP_PROXY = "http://198.51.100.11:17890"
+_DEFAULT_ALL_PROXY = "socks5h://198.51.100.11:17891"
+_HTTP_PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+_ALL_PROXY_KEYS = ("ALL_PROXY", "all_proxy")
+_NO_PROXY_KEYS = ("NO_PROXY", "no_proxy")
+_PROXY_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+class ProxyPolicyError(ValueError):
+    """Raised when pack1 agent_cpu launch would disable the required mihomo proxy."""
+
+
+def assert_proxy_policy(environ: Mapping[str, str] | None = None) -> None:
+    """Fail if Host sets RSI_DISABLE_PROXY; pack1 must keep mihomo proxy on.
+
+    Never inject ``RSI_DISABLE_PROXY`` into worker env.
+    """
+    src = dict(environ) if environ is not None else dict(os.environ)
+    raw = (src.get("RSI_DISABLE_PROXY") or "").strip()
+    if raw.lower() in _PROXY_TRUTHY:
+        raise ProxyPolicyError(
+            "pack1 agent_cpu launch forbids RSI_DISABLE_PROXY "
+            f"(Host set RSI_DISABLE_PROXY={raw!r}); worker must use mihomo "
+            f"proxy at {_DEFAULT_HTTP_PROXY} / {_DEFAULT_ALL_PROXY}"
+        )
+
+
+def _proxy_host_only(url: str) -> str:
+    """Parse host from a proxy URL without printing userinfo/secrets."""
+    from urllib.parse import urlparse
+
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    return (parsed.hostname or "").strip()
+
+
 def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """Collect Host-process env keys to inject into the agent_cpu worker.
 
@@ -74,8 +113,15 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
         available so engines.py Codex path works.
     Optional defaults when unset: RSI_CODEX_SANDBOX=workspace-write,
     RSI_CODEX_NETWORK_ACCESS=1.
+
+    Proxy (mihomo 198.51.100.11):
+      Pass through Host HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (any case) when set.
+      If Host has none of the HTTP(S)_PROXY variants, nail defaults to
+      ``198.51.100.11:17890`` (http) and ``:17891`` (socks5h ALL_PROXY).
+      Never inject RSI_DISABLE_PROXY; assert_proxy_policy fails if Host sets it.
     """
     src = dict(environ) if environ is not None else dict(os.environ)
+    assert_proxy_policy(src)
     out: dict[str, str] = {}
 
     model = (src.get("RSI_CODEX_MODEL") or src.get("OPENAI_MODEL") or "").strip()
@@ -100,6 +146,23 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
     net = (src.get("RSI_CODEX_NETWORK_ACCESS") or "").strip() or "1"
     out["RSI_CODEX_NETWORK_ACCESS"] = net
 
+    # Proxy pass-through / default nail (never RSI_DISABLE_PROXY).
+    http_present = any((src.get(k) or "").strip() for k in _HTTP_PROXY_KEYS)
+    if http_present:
+        for k in _HTTP_PROXY_KEYS + _ALL_PROXY_KEYS:
+            v = (src.get(k) or "").strip()
+            if v:
+                out[k] = v
+    else:
+        for k in _HTTP_PROXY_KEYS:
+            out[k] = _DEFAULT_HTTP_PROXY
+        for k in _ALL_PROXY_KEYS:
+            out[k] = _DEFAULT_ALL_PROXY
+    for k in _NO_PROXY_KEYS:
+        v = (src.get(k) or "").strip()
+        if v:
+            out[k] = v
+
     return out
 
 
@@ -109,12 +172,26 @@ def redact_env_for_plan(env: Mapping[str, str]) -> dict[str, Any]:
     api_key_set = bool(
         (env.get("RSI_LLM_API_KEY") or env.get("OPENAI_API_KEY") or "").strip()
     )
+    http_url = (
+        (env.get("HTTP_PROXY") or "").strip()
+        or (env.get("HTTPS_PROXY") or "").strip()
+        or (env.get("http_proxy") or "").strip()
+        or (env.get("https_proxy") or "").strip()
+    )
+    all_url = (
+        (env.get("ALL_PROXY") or "").strip()
+        or (env.get("all_proxy") or "").strip()
+    )
     return {
         "model_id": model_id,
         "api_key_set": api_key_set,
         "base_url_set": bool(
             (env.get("RSI_CODEX_BASE_URL") or env.get("OPENAI_BASE_URL") or "").strip()
         ),
+        "proxy_http_host": _proxy_host_only(http_url),
+        "proxy_all_host": _proxy_host_only(all_url),
+        # Success path never injects RSI_DISABLE_PROXY; Host truthy value fails earlier.
+        "rsi_disable_proxy_set": False,
         "keys_present": sorted(str(k) for k in env.keys()),
     }
 
@@ -250,8 +327,9 @@ def build_launch_plan(args: argparse.Namespace) -> dict[str, Any]:
         "run_dir": str(args.run_dir) if getattr(args, "run_dir", None) else None,
         "NOTE": (
             "Host must supply model id + API key in process env; launch injects "
-            "via env=. Secrets never appear in this plan. This script never calls "
-            "HarnessExecutor.run_turn or submits Host answers."
+            "via env=. Secrets never appear in this plan. Proxy host is public "
+            "(mihomo 198.51.100.11); RSI_DISABLE_PROXY is forbidden for pack1. "
+            "This script never calls HarnessExecutor.run_turn or submits Host answers."
         ),
     }
     stage = getattr(args, "stage_dir", None)
@@ -391,6 +469,11 @@ def main(argv: list[str] | None = None) -> int:
             f"unsupported --mode {args.mode!r}; only agent_cpu / worker_resident "
             "(Host wrapper must ONLY call run_agent_cpu_worker)"
         )
+
+    try:
+        assert_proxy_policy()
+    except ProxyPolicyError as exc:
+        return _fail(str(exc))
 
     if args.check or args.dry_run_launch:
         errors = check_contracts(package=Path(args.package))

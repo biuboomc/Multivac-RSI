@@ -352,6 +352,91 @@ def test_collect_worker_env_and_redact_no_secret_leak():
     assert public["model_id"] == "test-model-id"
     assert public["api_key_set"] is True
     assert public["base_url_set"] is True
+    # Empty Host HTTP(S)_PROXY → nail mihomo 167 defaults.
+    assert env["HTTP_PROXY"] == "http://198.51.100.11:17890"
+    assert env["HTTPS_PROXY"] == "http://198.51.100.11:17890"
+    assert env["ALL_PROXY"] == "socks5h://198.51.100.11:17891"
+    assert public["proxy_http_host"] == "198.51.100.11"
+    assert public["proxy_all_host"] == "198.51.100.11"
+    assert public["rsi_disable_proxy_set"] is False
+    assert "RSI_DISABLE_PROXY" not in env
+
+
+def test_collect_worker_env_host_http_proxy_wins():
+    """Host HTTP_PROXY wins; do not overwrite with 167 defaults."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rsibench_gpqa_agent_cpu_launch", LAUNCH
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    env = mod.collect_worker_env(
+        {
+            "RSI_CODEX_MODEL": "m",
+            "RSI_LLM_API_KEY": "k",
+            "HTTP_PROXY": "http://10.9.9.9:1111",
+            "HTTPS_PROXY": "http://10.9.9.9:1111",
+        }
+    )
+    assert env["HTTP_PROXY"] == "http://10.9.9.9:1111"
+    assert env["HTTPS_PROXY"] == "http://10.9.9.9:1111"
+    # ALL_PROXY not on Host and HTTP family present → do not force-fill defaults.
+    assert "ALL_PROXY" not in env
+    public = mod.redact_env_for_plan(env)
+    assert public["proxy_http_host"] == "10.9.9.9"
+    assert public["rsi_disable_proxy_set"] is False
+
+
+def test_collect_worker_env_rejects_rsi_disable_proxy():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rsibench_gpqa_agent_cpu_launch", LAUNCH
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    with pytest.raises(mod.ProxyPolicyError):
+        mod.collect_worker_env({"RSI_DISABLE_PROXY": "1"})
+    with pytest.raises(mod.ProxyPolicyError):
+        mod.assert_proxy_policy({"RSI_DISABLE_PROXY": "true"})
+
+
+def test_dry_run_launch_fails_when_rsi_disable_proxy():
+    import os
+
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src"),
+        "RSI_CODEX_MODEL": "test-model-id",
+        "RSI_LLM_API_KEY": "k",
+        "RSI_DISABLE_PROXY": "1",
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(LAUNCH),
+            "--dry-run-launch",
+            "--gate-endpoint",
+            "tcp://10.1.2.3:9400",
+            "--advertise-host",
+            "10.1.2.3",
+            "--gate-token",
+            "tok",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = (proc.stdout or "") + (proc.stderr or "")
+    assert proc.returncode != 0, out
+    assert "RSI_DISABLE_PROXY" in out or "forbid" in out.lower()
 
 
 def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
@@ -367,6 +452,16 @@ def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
     }
     # Drop any inherited keys that could confuse assertions.
     env.pop("OPENAI_API_KEY", None)
+    env.pop("RSI_DISABLE_PROXY", None)
+    for _pk in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ):
+        env.pop(_pk, None)
 
     proc = subprocess.run(
         [
@@ -398,6 +493,10 @@ def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
     assert plan["gate_token_set"] is True
     assert plan["env_public"]["model_id"] == "test-model-id"
     assert plan["env_public"]["api_key_set"] is True
+    assert plan["env_public"]["proxy_http_host"] == "198.51.100.11"
+    assert plan["env_public"]["proxy_all_host"] == "198.51.100.11"
+    assert plan["env_public"]["rsi_disable_proxy_set"] is False
+    assert secret not in json.dumps(plan["env_public"])
     assert "rsiplat.runner.main" in plan["argv"]
     # Forbidden modes still refused even with dry-run.
     bad = subprocess.run(

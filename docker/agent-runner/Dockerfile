@@ -13,22 +13,23 @@ FROM python:3.12-slim AS base
 LABEL org.opencontainers.image.title="rsiplat-agent-runner"
 LABEL org.opencontainers.image.description="Pluggable open-source harness runner for rsi-platform"
 
-# Default outbound proxy = control-host mihomo at 198.51.100.14. Engines honor HTTP(S)_PROXY
+# Default outbound proxy = control-host mihomo at 198.51.100.11. Engines honor HTTP(S)_PROXY
 # automatically; callers should not need to export proxy themselves.
-# Default points at control-host eth0 198.51.100.14 (not loopback).
-# Override with -e HTTP_PROXY=... or disable via RSI_DISABLE_PROXY=1.
+# Default points at control-host 198.51.100.11 (not loopback; old .140 is dead).
+# Runtime Host collect_worker_env / -e HTTP_PROXY=... overrides apply.
+# General image may disable via RSI_DISABLE_PROXY=1; pack1 agent_cpu launch forbids it.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     RSI_HARNESS=stub \
     RSI_WORKDIR=/workspace \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PATH="/opt/harness/bin:${PATH}" \
-    HTTP_PROXY=http://198.51.100.14:17890 \
-    HTTPS_PROXY=http://198.51.100.14:17890 \
-    http_proxy=http://198.51.100.14:17890 \
-    https_proxy=http://198.51.100.14:17890 \
-    ALL_PROXY=socks5h://198.51.100.14:17891 \
-    all_proxy=socks5h://198.51.100.14:17891 \
+    HTTP_PROXY=http://198.51.100.11:17890 \
+    HTTPS_PROXY=http://198.51.100.11:17890 \
+    http_proxy=http://198.51.100.11:17890 \
+    https_proxy=http://198.51.100.11:17890 \
+    ALL_PROXY=socks5h://198.51.100.11:17891 \
+    all_proxy=socks5h://198.51.100.11:17891 \
     NO_PROXY=127.0.0.1,localhost,::1,10.0.0.0/8,198.51.100.0/12,.example \
     no_proxy=127.0.0.1,localhost,::1,10.0.0.0/8,198.51.100.0/12,.example
 
