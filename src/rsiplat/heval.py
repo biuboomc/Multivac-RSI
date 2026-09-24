@@ -7,7 +7,7 @@ ISOLATION
 be driven by Host / platform code (``Requester.HOST``).
 
 * Agent tool surface (``AgentContext``), AgentGate, and harness main loop
-  must **not** call the scorer, read gold answers/keys, or request
+  must **not** call the scorer, read Host-only held answers/keys, or request
   ``Role.HEVAL``.
 * Agent may see a **sanitized** task description (stems only) and a
   **whitelisted** projection of observe/submit results.
@@ -48,8 +48,8 @@ BOUNDARY = (
 
 BOUNDARY_NOTE = (
     "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, "
-    "and harness main loop cannot call the scorer, read gold answers, or "
-    "request Role.HEVAL. Agent-visible fields are whitelisted; item stems may "
+    "and harness main loop cannot call the scorer, read Host-only held answers, "
+    "or request Role.HEVAL. Agent-visible fields are whitelisted; item stems may "
     "be exposed via a sanitized view. Local stub only (no Tinker/E2B)."
 )
 
