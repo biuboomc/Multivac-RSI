@@ -524,6 +524,11 @@ def bind_gpqa_run(
     dest = rsi_root / "fixed_trainer" / trainer.name
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(trainer, dest)
+    # GPFS may squash container root to an unprivileged uid. The per-run
+    # writable surfaces must be created by Host before the worker starts.
+    for writable in (rsi_root / "train", rsi_root / "self" / "candidate"):
+        writable.mkdir(parents=True, exist_ok=True)
+        writable.chmod(0o777)
     scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image)
     broker = EvalBroker.open_from_package(
         load_task_package(package),
@@ -537,6 +542,26 @@ def bind_gpqa_run(
         encoding="utf-8",
     )
     return rsi_root
+
+
+def persist_agent_exec(run_dir: Path, result: Any) -> None:
+    """Keep the main Agent's final output for diagnosing incomplete runs."""
+    dest = run_dir / "artifacts"
+    dest.mkdir(parents=True, exist_ok=True)
+    secrets = tuple(
+        value for value in (
+            os.environ.get("RSI_LLM_API_KEY"),
+            os.environ.get("OPENAI_API_KEY"),
+            os.environ.get("RSI_AGENT_GATE_TOKEN"),
+        ) if value
+    )
+    for field in ("stdout", "stderr"):
+        body = str(getattr(result, field, "") or "")
+        for secret in secrets:
+            body = body.replace(secret, "[REDACTED]")
+        (dest / f"agent_exec_{field}.txt").write_text(
+            body, encoding="utf-8"
+        )
 
 
 def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
@@ -861,6 +886,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         host.close()
 
+    persist_agent_exec(Path(args.run_dir), result)
     env_public = redact_env_for_plan(worker_env)
     exit_code = int(getattr(result, "exit_code", 1))
     closing = assess_gpqa_live_run(Path(args.run_dir))
