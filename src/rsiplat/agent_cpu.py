@@ -190,8 +190,8 @@ def _mentions_host_home(value: str, home: Path) -> bool:
             if idx < 0:
                 break
             end = idx + len(home_s)
-            before_ok = idx == 0 or piece[idx - 1] in {os.sep, "=", " ", ":", '"', "'"}
-            after_ok = end == len(piece) or piece[end] in {os.sep, ":", " ", '"', "'"}
+            before_ok = idx == 0 or piece[idx - 1] in {"/", "\\", "=", " ", ":", '"', "'"}
+            after_ok = end == len(piece) or piece[end] in {"/", "\\", ":", " ", '"', "'"}
             if before_ok and after_ok:
                 return True
             start = idx + 1
