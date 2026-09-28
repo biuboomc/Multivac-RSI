@@ -88,6 +88,9 @@ def test_agent_stage_contains_task_brief_but_no_eval_assets(tmp_path: Path):
     assert "MiniCPM" in brief and "--kind weights" in brief
     assert "synthetic.jsonl" in brief and "before requesting a GPU" in brief
     assert len(brief) < 2000
+    inventory = (stage / ".rsi/inventory.json").read_text(encoding="utf-8")
+    assert len(inventory) < 2000
+    assert "opening_brief" not in inventory
     assert not (stage / "eval").exists()
     assert not (stage / "task_spec.json").exists()
     assert not (stage / "monitor_rules.json").exists()
