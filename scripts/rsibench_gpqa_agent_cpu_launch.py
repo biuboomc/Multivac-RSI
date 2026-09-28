@@ -498,10 +498,16 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
     (rsi / "opening_brief.md").write_text(brief, encoding="utf-8")
     inventory = {
         "package_id": pkg.agent.package_id,
-        "task": pkg.agent.to_dict(),
+        "goal": "Improve MiniCPM5-2B weights with independent synthetic data, then evaluate the trained checkpoint on GPQA.",
+        "max_gpu_per_lease": 1,
+        "agent_requestable_role": "train",
         "train_image": train_image,
         "base_model": "/workspace/mount_space/self/base",
         "trainer": "/workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py",
+        "train_data": "/workspace/mount_space/train/synthetic.jsonl",
+        "checkpoint": "/workspace/mount_space/self/candidate",
+        "eval_profile": "rsibench_gpqa_heval",
+        "eval_n_tasks": 100,
     }
     (rsi / "inventory.json").write_text(
         json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
