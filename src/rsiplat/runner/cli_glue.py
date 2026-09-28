@@ -7,7 +7,6 @@ this module (unless a future overlay explicitly allows it).
 from __future__ import annotations
 
 import os
-import pty
 import re
 import select
 import shutil
@@ -15,6 +14,11 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Mapping, Sequence
+
+try:
+    import pty
+except ImportError:  # Windows has no termios/PTY; use the pipe path below.
+    pty = None
 
 from rsiplat.runner.harness import (
     HarnessCapabilities,
@@ -216,7 +220,7 @@ class CliHarnessGlue:
         # RSI_HARNESS_PTY=0 forces pipes even when needs_pty (debug / CI).
         if os.environ.get("RSI_HARNESS_PTY", "1").strip().lower() in {"0", "false", "no", "off"}:
             want_pty = False
-        if want_pty:
+        if want_pty and pty is not None:
             return self._invoke_pty(argv, timeout_s=timeout_s)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
         limit = self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s())
