@@ -295,7 +295,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     stage = home / "ws"
     (stage / "docs" / "skill").mkdir(parents=True)
     (stage / "AGENTS.md").write_bytes(b"improve the task metric\n")
-    (stage / "docs" / "skill" / "rsiplat-eval.md").write_text("eval skill\n", encoding="utf-8")
+    (stage / "docs" / "skill" / "rsiplat-eval.md").write_bytes(b"eval skill\n")
     (stage / "eval_profiles").mkdir()
     (stage / "eval_profiles" / "secret.json").write_text('{"answer": "Keanu Reeves"}\n', encoding="utf-8")
     outside = tmp_path / "weights"
