@@ -1,5 +1,7 @@
 # STATUS — package rsibench-gpqa-diamond
 
+**2026-09-29 live run：未关单。** 主 Agent 在 CPU worker 中调用了 `eval.task_view`，并经 AgentGate 自行申请 `role=train` 的 1 GPU lease。H 集群训练 rjob `rsi-20260929-015436-9f696c-77441813` 持续 `Unschedulable`，`lease.wait` 在 `PROVISIONING` 状态超时 3600 秒，随后 lease 已释放、rjob 已停止。该次没有训练数据、CUDA checkpoint 或权重 HEVAL；Host 证据目录 `runs/gpqa-live-20260928T175038Z/closing_status.json` 明确记录 `closed=false`。代码中的 `assess_gpqa_live_run` 现要求上述真实环节及 100 题评测反馈全部完成，不能仅凭 harness 进程退出码宣称成功。
+
 > **Dean 硬纠偏（2026-09-24）：** `scripts/rsibench_gpqa_minicpm_close_loop.py` 及 artifacts
 > （含 before/after 如 0.5→0.43）= **通路参考（pathway-only）**，**不算包1关单**。
 > **作废 Session：** `t2-fe-rjob-f6f8011b`（Host answers / `driver_free_explore_agentcpu`）— **不得**作关单证据。
