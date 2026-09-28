@@ -40,6 +40,7 @@ PLUGIN_SLOT_NAMES: tuple[str, ...] = (
     "ai4ai_formal",
     "fake",
     "workroot_stub",
+    "rsibench_gpqa_heval",
 )
 
 
@@ -102,7 +103,11 @@ class _CallableBackend:
 
 def _ensure_builtin_plugins() -> None:
     """Lazy-register stub/fixture plugins (harbor / lm_eval / fake / ai4ai_formal)."""
-    if "fake" in _PLUGIN_BACKENDS and "harbor" in _PLUGIN_BACKENDS:
+    if (
+        "fake" in _PLUGIN_BACKENDS
+        and "harbor" in _PLUGIN_BACKENDS
+        and "rsibench_gpqa_heval" in _PLUGIN_BACKENDS
+    ):
         return
     from rsiplat.score_backends import (
         Ai4aiFormalBackend,
@@ -110,6 +115,7 @@ def _ensure_builtin_plugins() -> None:
         HarborFixtureBackend,
         LmEvalFixtureBackend,
         OpenCompassStubBackend,
+        RsibenchGpqaHevalBackend,
     )
 
     register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
@@ -125,6 +131,12 @@ def _ensure_builtin_plugins() -> None:
     register_score_backend_object(
         "ai4ai_formal",
         lambda profile=None, **kw: Ai4aiFormalBackend(profile=profile, **kw),
+    )
+    register_score_backend_object(
+        "rsibench_gpqa_heval",
+        lambda profile=None, run_dir=None, **kw: RsibenchGpqaHevalBackend(
+            profile=profile, run_dir=run_dir, **kw
+        ),
     )
 
 

@@ -1,0 +1,25 @@
+# tip=bf4756e5d80c2accc3155ec4a3874bbbde154107 (feat B-close)
+# HEAD tip-stamp chain on pr/rsibench-gpqa-diamond (not pushed)
+# actual_n=100 split=seed23_random_100 B_closing agent-autonomous
+# model=claude-opus-5 channel=newapi-final-validation wire_api=chat harness=opencode
+# Codex BLOCKED on this channel (CLI rejects wire_api=chat; /v1/responses not implemented)
+#
+# source secrets (do not commit keys):
+#   set -a; source /home/box/.secrets/newapi-final-validation.env; set +a
+# normalize OpenAI-compatible base to .../v1; force:
+#   OPENAI_MODEL=claude-opus-5 RSI_OPENCODE_MODEL=claude-opus-5 RSI_HARNESS_MODEL=claude-opus-5
+#   RSI_API_CHANNEL=newapi-final-validation RSI_HARNESS=opencode RSI_HARNESS_FORCE=opencode
+#   RSI_OPENCODE_RESUME=0 RSI_CODEX_COMPUTE_HINT=0
+
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+RSI_API_CHANNEL=newapi-final-validation RSI_HARNESS_FORCE=opencode RSI_OPENCODE_RESUME=0 \
+OPENAI_MODEL=claude-opus-5 RSI_OPENCODE_MODEL=claude-opus-5 RSI_HARNESS_MODEL=claude-opus-5 \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
+  --package examples/task_packages/rsibench_gpqa_diamond \
+  --out artifacts/rsibench-gpqa-diamond-full-agent \
+  --harness opencode --steps 5 --batch-size 20 --turn-timeout 1800
+
+# Proof non-seeded: harness_answers_meta.json seeded_by_host=false;
+# gate: eval.task_view + eval.submit_attempt + eval.last_result;
+# letter_histogram not all-A; agent_cycles + agent_decision present;
+# no harness_answers_seeded.json.
