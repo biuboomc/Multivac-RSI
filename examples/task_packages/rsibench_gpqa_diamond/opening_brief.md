@@ -13,6 +13,7 @@
 
 1. 读 `.rsi/inventory.json`；用 `rsiplat eval task-view` **observe**（金标/题干/选项 Host-only，勿窥探）
 2. **合成 train**（禁评测集蒸馏 / 禁评测标签当训练标签）— **WHAT to change = 合成数据 + 固定 trainer 上的 MiniCPM LoRA/SFT**（平台自有 GPU/rjob 栈，经 AgentGate）
+   - **严格先后顺序：** 在任何 `lease request --role train` 之前，先由你在 CPU worker 写出 `/workspace/mount_space/train/synthetic.jsonl`，至少 16 行独立合成的 `{"question":"...","answer":"FINAL: A"}` 格式样本，并检查文件非空。不得从 GPQA 隐藏评测题目、选项或金标构造训练样本。GPU 排队时间不能替代此步。
 3. **你在 CPU Session（真 lease Session / agent_cpu worker）内**，经 **AgentGate 自申领** GPU≤1 训 **target=MiniCPM**（`target_locked=true`）：`rsiplat lease request --role train --gpu 1` → `lease wait` → `connect` 跑固定 trainer → `lease release`（GPU≤1、stop≠delete、copy into `self/`、零额外挂载）
    - **`lease.*` + `--role train` = train orchestration**（AgentGate 已暴露；**禁止**写成 `train_orchestration_tools_missing`）
    - **GPU 必须由主 agent 经 AgentGate 自申领**；禁止外环 / Host 脚本代 `rjob` 提交 GPU 而不走 AgentGate（关单路径）
