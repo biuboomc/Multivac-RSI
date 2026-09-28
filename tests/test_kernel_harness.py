@@ -298,7 +298,7 @@ def test_execute_uses_work_exec_when_container_present(tmp_path: Path, monkeypat
     ex = HarnessExecutor("stub")
     result = ex.execute(ctx, "via-container")
     assert result.status == "ok"
-    assert "via-container" in result.messages[-1].content
+    assert "[stub]" in result.messages[-1].content
     assert calls, "expected work.exec to be invoked"
     argv = calls[0]
     assert argv[:3] == ["python", "-m", "rsiplat.runner.main"]

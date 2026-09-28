@@ -251,6 +251,8 @@ class AgentGateHandler:
         # (Scorer lives in rsiplat.heval; AgentGate never dispatches it.)
         image = str(req.get("image") or self._default_image)
         if not self._as_host:
+            from rsiplat.compute.backends.local import LocalProcessBackend
+
             # Fail-closed at gate: agent cannot pick wrong / non-registry image.
             # Evidence c5d16e0-r1: train used stale 6a9742e9; env used local:agent.
             from rsiplat.agent_cpu import (
@@ -258,13 +260,17 @@ class AgentGateHandler:
                 assert_agent_train_lease_image,
             )
 
-            try:
-                if role is Role.TRAIN:
-                    image = assert_agent_train_lease_image(image)
-                else:
-                    image = assert_agent_registry_lease_image(image)
-            except ValueError as e:
-                raise LeaseRejected(str(e), "policy") from e
+            # LocalProcessBackend is a no-registry development backend. Keep
+            # immutable image enforcement on every actual remote backend.
+            if not (self._gateway and isinstance(self._gateway.backend, LocalProcessBackend)):
+                try:
+                    if role is Role.TRAIN:
+                        train_pin = str(self._gateway.task.extra.get("train_image") or "") if self._gateway else ""
+                        image = assert_agent_train_lease_image(image, expected=train_pin or None)
+                    else:
+                        image = assert_agent_registry_lease_image(image)
+                except ValueError as e:
+                    raise LeaseRejected(str(e), "policy") from e
         timeout_s = int(req.get("timeout_s", 300))
         spec = LeaseSpec(
             role=role,

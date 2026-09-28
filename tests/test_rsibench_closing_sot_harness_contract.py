@@ -395,6 +395,29 @@ def test_collect_worker_env_host_http_proxy_wins():
     assert public["rsi_disable_proxy_set"] is False
 
 
+def test_collect_worker_env_replaces_cluster_pip_proxy_with_mihomo():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rsibench_gpqa_agent_cpu_launch", LAUNCH
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    env = mod.collect_worker_env(
+        {
+            "HTTP_PROXY": "http://httpproxy-headless.kubebrain.svc.pjlab.local:3128",
+            "HTTPS_PROXY": "http://httpproxy-headless.kubebrain.svc.pjlab.local:3128",
+            "http_proxy": "http://httpproxy-headless.kubebrain.svc.pjlab.local:3128",
+            "https_proxy": "http://httpproxy-headless.kubebrain.svc.pjlab.local:3128",
+        }
+    )
+    assert env["HTTP_PROXY"] == "http://100.96.226.167:17890"
+    assert env["https_proxy"] == "http://100.96.226.167:17890"
+    assert env["ALL_PROXY"] == "socks5h://100.96.226.167:17891"
+
+
 def test_collect_worker_env_rejects_rsi_disable_proxy():
     import importlib.util
 
@@ -581,9 +604,10 @@ def test_dry_run_launch_plan_wires_run_agent_cpu_worker_without_secrets():
     assert plan["fn"] == "run_agent_cpu_worker"
     assert "@sha256:" in plan["image"]
     assert "rsiplat-agent-runner" in plan["image"]
-    assert plan["image"].endswith(
-        "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
-    )
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(ROOT / "examples/task_packages/rsibench_gpqa_diamond")
+    assert plan["image"] == pkg.host.task_spec.extra["agent_runner_image"]
     assert plan["gate_endpoint"] == "tcp://10.1.2.3:9400"
     assert plan["advertise_host"] == "10.1.2.3"
     assert plan["gate_token_set"] is True

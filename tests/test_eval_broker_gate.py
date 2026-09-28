@@ -100,6 +100,7 @@ def test_two_submits_evidence_and_acl_projection(tmp_path: Path):
     ack = broker.submit_attempt({"kind": "weights", "path": "w1.json", "rationale": "seed", "changed_surface": "weights"})
     r1 = broker.last_result({})
     assert r1["attempt_id"] == ack["attempt_id"]
+    assert r1["improved"] is None  # no prior score to compare against
     ds_ids = [d["id"] for d in r1["datasets"]]
     assert "heldout" not in ds_ids
     hill = next(d for d in r1["datasets"] if d["id"] == "hillclimb")
