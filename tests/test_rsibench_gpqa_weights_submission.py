@@ -124,3 +124,51 @@ def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
         assert "gpqa_001" not in json.dumps(view)
     finally:
         host.close()
+
+
+def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Path):
+    import importlib.util
+
+    entry = PKG.parents[2] / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("gpqa_launch_status", entry)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    run = tmp_path / "run"
+    run.mkdir()
+    audit = run / "gate_audit.jsonl"
+    audit.write_text(
+        json.dumps({"op": "lease.request", "ok": True, "role": "train"}) + "\n"
+    )
+    first = module.assess_gpqa_live_run(run)
+    assert first["closed"] is False
+    assert first["checks"]["train_requested"] is True
+    assert first["checks"]["heval_full_100"] is False
+
+    root = tmp_path / "rsi"
+    candidate = root / "self" / "candidate"
+    candidate.mkdir(parents=True)
+    (candidate / "config.json").write_text("{}", encoding="utf-8")
+    (candidate / "model.safetensors").write_bytes(b"model")
+    (candidate / "trainer_meta.json").write_text(
+        json.dumps({"mode": "sft_smoke", "device": "cuda", "n_train": 1}), encoding="utf-8"
+    )
+    train = root / "train"
+    train.mkdir()
+    (train / "synthetic.jsonl").write_text('{"question":"q","answer":"a"}\n', encoding="utf-8")
+    (run / "rsi_mount.json").write_text(json.dumps({"host_root": str(root)}), encoding="utf-8")
+    heval = run / "heval" / "attempt"
+    heval.mkdir(parents=True)
+    (heval / "candidate.json").write_text(json.dumps({"n_items": 100}), encoding="utf-8")
+    with audit.open("a", encoding="utf-8") as out:
+        for row in (
+            {"op": "lease.connect", "ok": True, "has_argv": True},
+            {"op": "lease.release", "ok": True},
+            {"op": "eval.submit_attempt", "ok": True, "kind": "weights"},
+            {"op": "eval.last_result", "ok": True},
+        ):
+            out.write(json.dumps(row) + "\n")
+    done = module.assess_gpqa_live_run(run)
+    assert done["closed"] is True
+    assert all(done["checks"].values())
