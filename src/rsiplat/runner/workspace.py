@@ -24,6 +24,7 @@ what the agent may edit across RSI cycles. Snapshot/restore is plain bytes
 from __future__ import annotations
 
 import io
+import inspect
 import json
 import tarfile
 import time
@@ -147,9 +148,20 @@ class HarnessSurface:
             # Safety: only extract under expected engine name prefix.
             for m in tar.getmembers():
                 name = m.name.replace("\\", "/")
-                if name.startswith("../") or "/../" in name:
+                if (
+                    name.startswith("/")
+                    or name.startswith("../")
+                    or "/../" in name
+                    or ":" in name.split("/", 1)[0]
+                    or not (name == self.engine or name.startswith(self.engine + "/"))
+                ):
                     raise ValueError(f"refusing unsafe tar member: {name}")
-            tar.extractall(self._harness_base, filter="data")
+                if not (m.isfile() or m.isdir()):
+                    raise ValueError(f"refusing non-file tar member: {name}")
+            if "filter" in inspect.signature(tar.extractall).parameters:
+                tar.extractall(self._harness_base, filter="data")
+            else:  # Python 3.10 on Windows lacks extraction filters.
+                tar.extractall(self._harness_base)
         self.ensure()
 
 

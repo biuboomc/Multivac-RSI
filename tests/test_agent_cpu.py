@@ -294,7 +294,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     home = tmp_path / "home"
     stage = home / "ws"
     (stage / "docs" / "skill").mkdir(parents=True)
-    (stage / "AGENTS.md").write_text("improve the task metric\n", encoding="utf-8")
+    (stage / "AGENTS.md").write_bytes(b"improve the task metric\n")
     (stage / "docs" / "skill" / "rsiplat-eval.md").write_text("eval skill\n", encoding="utf-8")
     (stage / "eval_profiles").mkdir()
     (stage / "eval_profiles" / "secret.json").write_text('{"answer": "Keanu Reeves"}\n', encoding="utf-8")
@@ -401,7 +401,7 @@ def test_stage_agent_files_still_skips_host_git(gpu_host, tmp_path: Path):
     home = tmp_path / "home"
     stage = home / "ws"
     stage.mkdir(parents=True)
-    (stage / "README.md").write_text("ok\n", encoding="utf-8")
+    (stage / "README.md").write_bytes(b"ok\n")
     (stage / ".git").mkdir()
     (stage / ".git" / "HEAD").write_text("ref: refs/heads/host-main\n", encoding="utf-8")
     compute = gpu_host.host_compute()
