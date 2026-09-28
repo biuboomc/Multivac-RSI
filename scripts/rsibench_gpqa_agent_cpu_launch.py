@@ -538,6 +538,79 @@ def bind_gpqa_run(
     return rsi_root
 
 
+def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
+    """Require actual training and full checkpoint HEVAL before claiming closure."""
+    from rsiplat.closing_sot import assess_closing_sot
+
+    rows: list[dict[str, Any]] = []
+    audit = run_dir / "gate_audit.jsonl"
+    if audit.is_file():
+        for line in audit.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+
+    def saw(op: str, **fields: Any) -> bool:
+        return any(
+            row.get("op") == op and row.get("ok") is True
+            and all(row.get(k) == v for k, v in fields.items())
+            for row in rows
+        )
+
+    mount = run_dir / "rsi_mount.json"
+    root = None
+    if mount.is_file():
+        try:
+            root = Path(json.loads(mount.read_text(encoding="utf-8"))["host_root"])
+        except (KeyError, ValueError, TypeError):
+            pass
+    candidate = root / "self" / "candidate" if root is not None else None
+    trainer_meta: dict[str, Any] = {}
+    if candidate is not None and (candidate / "trainer_meta.json").is_file():
+        try:
+            trainer_meta = json.loads((candidate / "trainer_meta.json").read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            pass
+    checkpoint_ok = bool(
+        candidate is not None
+        and (candidate / "config.json").is_file()
+        and any(candidate.glob("*.safetensors"))
+        and trainer_meta.get("mode") == "sft_smoke"
+        and trainer_meta.get("device") == "cuda"
+        and isinstance(trainer_meta.get("n_train"), int)
+        and trainer_meta["n_train"] > 0
+    )
+    train_data_ok = bool(
+        root is not None and any(p.stat().st_size > 0 for p in (root / "train").rglob("*.jsonl"))
+    )
+    heval_full = False
+    for evidence in (run_dir / "heval").glob("*/candidate.json"):
+        try:
+            item = json.loads(evidence.read_text(encoding="utf-8"))
+            heval_full |= int(item.get("n_items") or 0) >= 100
+        except (ValueError, OSError, TypeError):
+            continue
+    checks = {
+        "harness_trajectory": assess_closing_sot(run_dir).closing_eligible,
+        "train_requested": saw("lease.request", role="train"),
+        "train_exec": saw("lease.connect", has_argv=True) or saw("lease.exec", has_argv=True),
+        "train_released": saw("lease.release"),
+        "train_data": train_data_ok,
+        "cuda_checkpoint": checkpoint_ok,
+        "weights_submitted": saw("eval.submit_attempt", kind="weights"),
+        "heval_full_100": heval_full,
+        "feedback_read": saw("eval.last_result"),
+    }
+    result = {"closed": all(checks.values()), "checks": checks}
+    (run_dir / "closing_status.json").write_text(
+        json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return result
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=(
@@ -789,9 +862,11 @@ def main(argv: list[str] | None = None) -> int:
 
     env_public = redact_env_for_plan(worker_env)
     exit_code = int(getattr(result, "exit_code", 1))
+    closing = assess_gpqa_live_run(Path(args.run_dir))
     summary = {
-        "ok": exit_code == 0,
+        "ok": exit_code == 0 and closing["closed"],
         "exit_code": exit_code,
+        "closing": closing,
         "harness": args.harness,
         "model_id": env_public.get("model_id") or "",
         "api_key_set": env_public.get("api_key_set"),
@@ -800,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
         "backend": args.backend,
     }
     print(json.dumps(summary, ensure_ascii=False))
-    return 0 if exit_code == 0 else 1
+    return 0 if exit_code == 0 and closing["closed"] else 1
 
 
 if __name__ == "__main__":
