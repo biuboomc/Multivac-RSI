@@ -1,0 +1,22 @@
+{
+  "seeded_by_host": false,
+  "n_answered": 100,
+  "unique_letters": [
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "letter_histogram": {
+    "A": 31,
+    "B": 20,
+    "C": 26,
+    "D": 23
+  },
+  "proof": [
+    "answers.json absent before first harness turn",
+    "gate audit contains eval.task_view + eval.submit_attempt",
+    "agent_decision / agent_cycles present when agent complied",
+    "letter distribution not uniform all-A Host seed"
+  ]
+}

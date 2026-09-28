@@ -7,6 +7,10 @@ cd "$ROOT"
 test -f docker/agent-runner/Dockerfile
 test -f docker/agent-runner/vendor/lib/libatomic.so.1
 test -x docker/agent-runner/vendor/bin/bwrap
+test -f docker/agent-runner/bwrap.codex-digest
+expected="$(sed 's/^sha256://' docker/agent-runner/bwrap.codex-digest | tr -d '[:space:]')"
+got="$(sha256sum docker/agent-runner/vendor/bin/bwrap | awk '{print $1}')"
+test -n "$expected" && test "$got" = "$expected"
 test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/chord
 test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/pi-agent-core
 test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/pi-ai

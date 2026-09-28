@@ -10,25 +10,126 @@ and the host home directory are refused.
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
 
+# Host-inspected tip digest (7a38b08-r1). Floating :root_v2 alone can leave a
+# stale wheel on replica nodes (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0).
+AGENT_RUNNER_IMAGE_DIGEST = (
+    "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
+)
 AGENT_RUNNER_IMAGE = (
-    "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner:root_v2"
+    "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+    f"rsiplat-agent-runner@{AGENT_RUNNER_IMAGE_DIGEST}"
+)
+# Env override name (must still contain @sha256: — see assert_image_digest_pinned).
+_AGENT_RUNNER_IMAGE_ENV = "RSI_AGENT_RUNNER_IMAGE"
+
+# Non-secret nails promoted into lease policy.env (same Host path as GATE).
+# Exec-merge alone is not enough for harness-visible worker os.environ on all
+# backends; policy injection is snapshotted at request time (H2 / ENV_NAIL).
+WORKER_POLICY_NAIL_KEYS = (
+    "RSI_TURN_TIMEOUT_S",
+    "RSI_CODEX_COMPUTE_HINT",
 )
 
 # Bound or loopback addresses are not a dial target for a remote container.
 _NOT_DIALABLE = frozenset({"0.0.0.0", "::", "::0", "localhost", "127.0.0.1"})
 
 
-def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
-    img = (image or AGENT_RUNNER_IMAGE).strip()
+def assert_image_digest_pinned(image: str) -> str:
+    """Fail-closed: agent-cpu / nails path refuses floating tags without @sha256:."""
+    img = (image or "").strip()
     if not img:
         raise ValueError("agent runner image is required")
+    if "@sha256:" not in img:
+        raise ValueError(
+            "AGENT_RUNNER_IMAGE must be digest-pinned (@sha256:...); "
+            f"refusing floating tag {img!r}. Replica nodes may keep a stale "
+            ":root_v2 wheel (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0). "
+            f"Set {_AGENT_RUNNER_IMAGE_ENV} or pass image=...@sha256:<digest>."
+        )
+    return img
+
+
+def resolve_agent_runner_image(image: str | None = None) -> str:
+    """Resolve image for LeaseSpec: explicit > env > default; always digest-pinned."""
+    env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
+    raw = (image or env_img or AGENT_RUNNER_IMAGE).strip()
+    return assert_image_digest_pinned(raw)
+
+
+def image_sha256_digest(image: str) -> str | None:
+    """Return ``sha256:<hex>`` from a digest-pinned ref, else None."""
+    img = (image or "").strip()
+    marker = "@sha256:"
+    if marker not in img:
+        return None
+    hexpart = img.rsplit(marker, 1)[-1].strip()
+    hexpart = hexpart.split("/", 1)[0].split("@", 1)[0].split()[0]
+    if not hexpart:
+        return None
+    return f"sha256:{hexpart}"
+
+
+def assert_agent_train_lease_image(image: str) -> str:
+    """Fail-closed: agent ``role=train`` image must match current AGENT_RUNNER_IMAGE pin.
+
+    Rejects bare tags (``:root_v2``), stale digests (e.g. ``6a9742e9…``), and any
+    image whose digest ≠ the pinned worker ``AGENT_RUNNER_IMAGE`` digest.
+    Accepts exact pin string or same ``@sha256:`` digest (tag@digest form OK).
+    """
+    img = assert_image_digest_pinned(image)
+    pinned = resolve_agent_runner_image()
+    want = image_sha256_digest(pinned)
+    got = image_sha256_digest(img)
+    if img == pinned or (want is not None and got == want):
+        return img
+    raise ValueError(
+        "agent train lease image must match AGENT_RUNNER_IMAGE pin "
+        f"({pinned}); refusing {img!r}"
+    )
+
+
+def assert_agent_registry_lease_image(image: str) -> str:
+    """Fail-closed: agent-visible lease image must be a registry ``@sha256:`` pin.
+
+    Rejects ``local:`` / ``mock:`` and other non-registry schemes (rjob refuses
+    them at provision; gate rejects earlier so gate_audit shows LeaseRejected).
+    Requires a registry-looking hostname and ``@sha256:`` digest.
+    """
+    img = (image or "").strip()
+    if not img:
+        raise ValueError("lease image is required")
+    lower = img.lower()
+    if lower.startswith("local:") or lower.startswith("mock:"):
+        raise ValueError(
+            f"agent lease refuses non-registry image {img!r}; "
+            "pass a registry image (registry..../...@sha256:...)"
+        )
+    # hostname = segment before first / (strip tag/digest for host check)
+    host = img.split("/", 1)[0]
+    if "@" in host:
+        host = host.split("@", 1)[0]
+    if ":" in host and not host.startswith("["):
+        # host:port — drop port; keep IPv6 bracket form as-is
+        host = host.rsplit(":", 1)[0]
+    if "." not in host and not host.lower().startswith("registry"):
+        raise ValueError(
+            f"agent lease refuses non-registry image {img!r}; "
+            "expected registry hostname (e.g. registry..../...@sha256:...)"
+        )
+    return assert_image_digest_pinned(img)
+
+
+def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
+    img = resolve_agent_runner_image(image)
     spec = LeaseSpec(
         role=Role.WORKER,
         image=img,
@@ -201,6 +302,64 @@ def stage_agent_files(
     return copied
 
 
+# Minimal placeholder so Codex workspace-write bwrap can --ro-bind .git without
+# mkdir (feeddce-r1: "bwrap: Can't mkdir /workspace/.git: Permission denied").
+# Host stage_agent_files deliberately skips real host .git (no history leak).
+_GIT_PLACEHOLDER_HEAD = "ref: refs/heads/rsi-agent\n"
+_GIT_PLACEHOLDER_REL = ".git/HEAD"
+_AGENTS_PLACEHOLDER_CONTENT = "Codex workspace sandbox marker\n"
+_AGENTS_PLACEHOLDER_REL = ".agents/.rsi-keep"
+
+
+def ensure_workspace_git_for_codex_sandbox(
+    compute: Any,
+    lease: Any,
+    dest_root: str,
+    *,
+    host_home: Path | None = None,
+) -> str:
+    """Put a minimal ``{workdir}/.git/HEAD`` before harness exec (zero-mount).
+
+    Does **not** copy host ``.git`` history. Codex ``--skip-git-repo-check``
+    still profiles ``.git`` as a read mount under workspace-write; missing
+    path makes bwrap mkdir fail when the outer FS denies create-at-mount.
+    """
+    home = _resolved_home(host_home)
+    dest_base = dest_root.rstrip("/") or "/workspace"
+    _reject_host_home("workdir", dest_base, home)
+    dest = f"{dest_base}/{_GIT_PLACEHOLDER_REL}"
+    _reject_host_home("git placeholder dest", dest, home)
+    with tempfile.TemporaryDirectory(prefix="rsi-git-placeholder-") as td:
+        head = Path(td) / "HEAD"
+        head.write_text(_GIT_PLACEHOLDER_HEAD, encoding="utf-8")
+        compute.put(lease, head, dest)
+    return dest
+
+
+def ensure_workspace_agents_for_codex_sandbox(
+    compute: Any,
+    lease: Any,
+    dest_root: str,
+    *,
+    host_home: Path | None = None,
+) -> str:
+    """Put a minimal ``{workdir}/.agents`` marker before harness exec.
+
+    Host staging skips dot-directories, including real ``.agents`` contents;
+    this marker only creates the bwrap read-mount point and copies no secrets.
+    """
+    home = _resolved_home(host_home)
+    dest_base = dest_root.rstrip("/") or "/workspace"
+    _reject_host_home("workdir", dest_base, home)
+    dest = f"{dest_base}/{_AGENTS_PLACEHOLDER_REL}"
+    _reject_host_home("agents placeholder dest", dest, home)
+    with tempfile.TemporaryDirectory(prefix="rsi-agents-placeholder-") as td:
+        marker = Path(td) / ".rsi-keep"
+        marker.write_text(_AGENTS_PLACEHOLDER_CONTENT, encoding="utf-8")
+        compute.put(lease, marker, dest)
+    return dest
+
+
 def _reject_resolved_policy(policy: Any, home: Path) -> None:
     env = getattr(policy, "env", {}) or {}
     for key, value in env.items():
@@ -209,6 +368,140 @@ def _reject_resolved_policy(policy: Any, home: Path) -> None:
             _reject_unix_gate(str(value))
     for mount in getattr(policy, "mounts", ()) or ():
         _reject_host_home("mount", str(getattr(mount, "src", "")), home)
+
+
+
+_LIVE_ENV_REL = ".rsi/worker_live_env.json"
+_LIVE_ENV_ART_REL = "artifacts/worker_live_env.json"
+
+_DIAG_LIVE_ENV_PY = (
+    "import json,os,sys;"
+    "from rsiplat.runner.cli_glue import CliHarnessGlue;"
+    "print(json.dumps({"
+    "'rsiplat_file': __import__('rsiplat').__file__,"
+    "'turn_timeout_s': CliHarnessGlue().turn_timeout_s(),"
+    "'RSI_TURN_TIMEOUT_S': (os.environ.get('RSI_TURN_TIMEOUT_S') or ''),"
+    "'RSI_CODEX_COMPUTE_HINT': (os.environ.get('RSI_CODEX_COMPUTE_HINT') or ''),"
+    "'RSI_AGENT_GATE_present': bool((os.environ.get('RSI_AGENT_GATE') or '').strip()),"
+    "}))"
+)
+
+
+def _worker_live_env_paths(workdir: str) -> tuple[str, str]:
+    base = (workdir or "/workspace").rstrip("/") or "/workspace"
+    return f"{base}/{_LIVE_ENV_REL}", f"{base}/{_LIVE_ENV_ART_REL}"
+
+
+def _dump_exec_evidence(evidence_dir: Path, result: ExecResult) -> None:
+    """Persist exec stdout/stderr (+ WORKER_LIVE_ENV_JSON line) before fail-loud raise."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    stdout = getattr(result, "stdout", "") or ""
+    stderr = getattr(result, "stderr", "") or ""
+    (evidence_dir / "exec_stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
+    (evidence_dir / "exec_stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
+    live_line = ""
+    for line in stdout.splitlines():
+        if line.startswith("WORKER_LIVE_ENV_JSON="):
+            live_line = line
+            break
+    if live_line:
+        (evidence_dir / "worker_live_env_stdout_line.txt").write_text(
+            live_line + "\n", encoding="utf-8", errors="replace"
+        )
+        payload = live_line.split("=", 1)[1]
+        try:
+            body = json.loads(payload)
+            (evidence_dir / "worker_live_env_from_stdout.json").write_text(
+                json.dumps(body, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except json.JSONDecodeError:
+            pass
+
+
+def _pull_worker_live_env(
+    compute: Any,
+    lid: Any,
+    *,
+    workdir: str,
+    evidence_dir: Path | None,
+    nails_required: bool,
+    merged_env: Mapping[str, str],
+    timeout_s: int,
+) -> Path | None:
+    """Copy worker_live_env.json to Host before RELEASE. Fail loud if nails required."""
+    primary, mirror = _worker_live_env_paths(workdir)
+    last_err: Exception | None = None
+    ref = None
+    for src in (primary, mirror):
+        try:
+            ref = compute.get(lid, src)
+            break
+        except FileNotFoundError as e:
+            last_err = e
+        except Exception as e:  # noqa: BLE001 — try mirror / diagnostic
+            last_err = e
+    host_path: Path | None = None
+    if ref is not None:
+        gw = getattr(compute, "_gw", None)
+        store = getattr(gw, "artifacts", None) if gw is not None else None
+        if store is not None:
+            host_path = Path(store.resolve(ref))
+        if evidence_dir is not None and host_path is not None and host_path.is_file():
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            dest = evidence_dir / "worker_live_env.json"
+            dest.write_bytes(host_path.read_bytes())
+            host_path = dest
+        if host_path is not None and nails_required:
+            try:
+                body = json.loads(host_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as e:
+                raise RuntimeError(
+                    f"worker_live_env pulled but unreadable at {host_path}: {e}"
+                ) from e
+            turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
+            hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+            want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()
+            want_hint = str(merged_env.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+            if want_turn and turn != want_turn:
+                raise RuntimeError(
+                    f"ENV_NAIL: live_env RSI_TURN_TIMEOUT_S={turn!r} != Host nail "
+                    f"{want_turn!r} (stale wheel or env strip). path={host_path}"
+                )
+            if want_hint and hint != want_hint:
+                raise RuntimeError(
+                    f"ENV_NAIL: live_env RSI_CODEX_COMPUTE_HINT={hint!r} != Host nail "
+                    f"{want_hint!r}. path={host_path}"
+                )
+            if want_turn in {"0", "-1"} and body.get("resolved_turn_timeout_s") not in (None,):
+                raise RuntimeError(
+                    f"ENV_NAIL: live_env resolved_turn_timeout_s="
+                    f"{body.get('resolved_turn_timeout_s')!r} want null under "
+                    f"TIMEOUT={want_turn!r} (stale cli_glue). path={host_path}"
+                )
+        return host_path
+
+    # Missing file — diagnostic exec then fail if nails were requested.
+    diag_out = ""
+    try:
+        diag = compute.exec(
+            lid,
+            ["python3", "-c", _DIAG_LIVE_ENV_PY],
+            timeout_s=min(120, max(30, int(timeout_s))),
+            env=dict(merged_env) or None,
+        )
+        diag_out = (getattr(diag, "stdout", "") or "")[:2000]
+    except Exception as diag_exc:  # noqa: BLE001
+        diag_out = f"diagnostic exec failed: {diag_exc!r}"
+    if nails_required:
+        raise RuntimeError(
+            "ENV_NAIL: worker_live_env.json missing after exec (old runner.main "
+            "without dump, wrong workdir, or non-runner.main argv). "
+            f"tried={primary!r},{mirror!r}; last_err={last_err!r}; "
+            f"diagnostic={diag_out!r}. Rebuild root_v2 with --no-cache tip wheel "
+            "and pass pre-launch agent_runner_gate before lease."
+        )
+    return None
 
 
 def run_agent_cpu_worker(
@@ -226,13 +519,26 @@ def run_agent_cpu_worker(
     max_turns: int | None = None,
     host_home: Path | None = None,
     stage_dir: Path | None = None,
+    evidence_dir: Path | None = None,
+    require_live_env: bool | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
     ``gate_endpoint`` is copied into the container environment as ``tcp://``.
     Policy env is snapshotted when the lease is requested, so a host socket
     path already advertised by the gate is replaced for this lease only and
-    then restored. The host home directory is not passed through.
+    then restored. Pack1 nails ``RSI_TURN_TIMEOUT_S`` / ``RSI_CODEX_COMPUTE_HINT``
+    are promoted via the same ``set_extra_policy_env`` path as GATE (H2) so the
+    worker process ``os.environ`` sees them for CodexHarness / cli_glue — not
+    only as ``compute.exec(..., env=)`` merge. The host home directory is not
+    passed through. Live evidence: worker writes
+    ``.rsi/worker_live_env.json`` at ``rsiplat.runner.main`` start; Host
+    ``compute.get`` pulls it **before RELEASE**. Optional ``evidence_dir``
+    keeps a Host-side copy. When nails are in ``env``, missing/wrong live_env
+    fails loud (db8fd42-r1: tip LABEL + stale wheel left no evidence).
+    Before harness exec, Host seeds ``{workdir}/.git/HEAD`` (feeddce-r1) so
+    Codex workspace-write bwrap can ro-bind without mkdir; host ``.git`` is
+    still never staged.
     """
     if compute is None:
         raise RuntimeError("agent CPU worker requires a Host compute client")
@@ -265,16 +571,23 @@ def run_agent_cpu_worker(
             _reject_unix_gate(text)
         _reject_host_home(str(key), text, home)
     spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image)
-    pushed = False
-    had_gate = False
-    previous_gate: str | None = None
+    # Keys we temporarily push into policy env; restore previous or clear.
+    pushed_keys: list[str] = []
+    previous_extra: dict[str, str | None] = {}
     try:
         # Snapshot happens at request. Swap before lease, restore after.
-        if gw is not None and AGENT_GATE_ENV in merged:
-            had_gate = AGENT_GATE_ENV in extra
-            previous_gate = extra.get(AGENT_GATE_ENV) if had_gate else None
-            gw.set_extra_policy_env(**{AGENT_GATE_ENV: merged[AGENT_GATE_ENV]})
-            pushed = True
+        if gw is not None:
+            promote: dict[str, str] = {}
+            if AGENT_GATE_ENV in merged:
+                promote[AGENT_GATE_ENV] = merged[AGENT_GATE_ENV]
+            for nail in WORKER_POLICY_NAIL_KEYS:
+                if nail in merged and merged[nail] is not None:
+                    promote[nail] = str(merged[nail])
+            if promote:
+                for k, v in promote.items():
+                    previous_extra[k] = extra.get(k) if k in extra else None
+                    pushed_keys.append(k)
+                gw.set_extra_policy_env(**promote)
         with compute.lease(spec, wait_timeout_s=float(timeout_s)) as lid:
             if gw is not None:
                 live = getattr(gw, "_live", {}).get(lid)
@@ -284,7 +597,17 @@ def run_agent_cpu_worker(
                 stage_agent_files(
                     compute, lid, stage_dir, work, host_home=home
                 )
-            return compute.exec(
+            # Always seed .git before harness: stage skips host .git; Codex
+            # bwrap still needs the path for workspace-write read-mount.
+            ensure_workspace_git_for_codex_sandbox(
+                compute, lid, work, host_home=home
+            )
+            # stage_agent_files skips host dot-directories; Codex bwrap still
+            # needs .agents to exist as a read-mount point.
+            ensure_workspace_agents_for_codex_sandbox(
+                compute, lid, work, host_home=home
+            )
+            result = compute.exec(
                 lid,
                 agent_cpu_argv(
                     prompt=prompt,
@@ -295,9 +618,46 @@ def run_agent_cpu_worker(
                 timeout_s=timeout_s,
                 env=merged or None,
             )
+            # Pull live_env BEFORE lease RELEASE (replica gone afterward).
+            nails_requested = any(
+                k in merged and str(merged[k]).strip() != ""
+                for k in WORKER_POLICY_NAIL_KEYS
+            )
+            must_live = (
+                bool(require_live_env)
+                if require_live_env is not None
+                else nails_requested
+            )
+            evid = Path(evidence_dir) if evidence_dir is not None else None
+            if evid is None and stage_dir is not None:
+                # Sensible default when Host staged files but forgot evidence_dir
+                # (launch wrappers often have a RUN dir separately — prefer explicit).
+                evid = Path(stage_dir) / "artifacts"
+            try:
+                _pull_worker_live_env(
+                    compute,
+                    lid,
+                    workdir=work,
+                    evidence_dir=evid,
+                    nails_required=must_live,
+                    merged_env=merged,
+                    timeout_s=timeout_s,
+                )
+            except Exception:
+                # 7a38b08-r1: pull raise happened before wrapper could scrape stdout;
+                # dump exec tails so Codex/1s / WORKER_LIVE_ENV_JSON evidence is not lost.
+                if evid is not None:
+                    try:
+                        _dump_exec_evidence(evid, result)
+                    except OSError:
+                        pass
+                raise
+            return result
     finally:
-        if pushed and gw is not None:
-            if had_gate and previous_gate is not None:
-                gw.set_extra_policy_env(**{AGENT_GATE_ENV: previous_gate})
-            else:
-                gw.clear_extra_policy_env(AGENT_GATE_ENV)
+        if gw is not None and pushed_keys:
+            restore = {k: previous_extra[k] for k in pushed_keys if previous_extra.get(k) is not None}
+            clear = [k for k in pushed_keys if previous_extra.get(k) is None]
+            if restore:
+                gw.set_extra_policy_env(**{k: str(v) for k, v in restore.items()})
+            if clear:
+                gw.clear_extra_policy_env(*clear)

@@ -1,0 +1,242 @@
+{
+  "ok": true,
+  "tip": "bf4756e5d80c2accc3155ec4a3874bbbde154107",
+  "started_at_local": "2026-09-24 14:24:26 +0800 CST (Asia/Shanghai)",
+  "package": "/workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond",
+  "scope": "full_seed23_random_100",
+  "split": "seed23_random_100",
+  "expected_n": 100,
+  "score_backend": "rsibench_gpqa_heval",
+  "B_closing": true,
+  "seeded_answers_forbidden": true,
+  "model": "claude-opus-5",
+  "channel": "newapi-final-validation",
+  "wire_api": "chat",
+  "NOT": [
+    "demo_control toy",
+    "HarborFixtureBackend / harbor_scores.json fixture closing",
+    "stub_gpqa_mini",
+    "subset smoke (n=2) pretending to be full closing",
+    "Host-only batch_gpqa_heval_host bypass without load_task_package",
+    "Host seeded all-A answers.json then harness-only-submit",
+    "harness_answers_seeded.json as closing evidence"
+  ],
+  "DISTINCT_FROM": [
+    "artifacts/rsibench-gpqa-diamond-package-smoke (subset n=2)",
+    "artifacts/rsibench-gpqa-diamond-full-seed23 (seeded all-A plumbing only — NOT B close)"
+  ],
+  "harness": "opencode",
+  "steps": 5,
+  "errors": [],
+  "load_task_package": {
+    "ok": true,
+    "package_id": "rsibench-gpqa-diamond",
+    "score_backend": "rsibench_gpqa_heval",
+    "primary_profile_n": 2,
+    "primary_scope": "subset_smoke",
+    "full_profile_n": 100,
+    "full_scope": "full_seed23_random_100",
+    "item_ids_head": [
+      "gpqa_000",
+      "gpqa_001",
+      "gpqa_002",
+      "gpqa_003",
+      "gpqa_004"
+    ],
+    "item_ids_tail": [
+      "gpqa_095",
+      "gpqa_096",
+      "gpqa_097",
+      "gpqa_098",
+      "gpqa_099"
+    ],
+    "assert_no_host_leak": {
+      "assert_no_host_leak_agent_package_view": true,
+      "assert_no_host_leak_agent_task_view": true,
+      "assert_no_host_leak_opening_brief": true,
+      "assert_no_host_leak_task_view_boundary": true,
+      "boundary_excerpt": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visi",
+      "exported_n_stems": 100,
+      "exported_n_dataset_items": 0
+    },
+    "note": "primary remains subset_smoke; full closing selects second package profile"
+  },
+  "actual_n": 100,
+  "fixture_refused": {
+    "ok": true,
+    "error": "rsibench_gpqa_heval refuses harbor_scores.json fixture as closing evidence; provide answers.json and score via HEVAL"
+  },
+  "score_backend_heval": {
+    "ok": true,
+    "class": "RsibenchGpqaHevalBackend",
+    "n_scored_correct": 100,
+    "n_scored_wrong_zero": 100,
+    "aggregate_correct": 1.0,
+    "meta_path_note": "rsiplat.heval.HevalService.run_observe",
+    "NOT": "HarborFixtureBackend / harbor_scores.json",
+    "agent_open_denied": true,
+    "harbor_local_verifier_n_tasks": 100,
+    "harbor_local_verifier_sample": {
+      "gpqa_000": {
+        "answer_letter": "A",
+        "reward": "1",
+        "exit_code": 0,
+        "expected_reward_if_gold": "1"
+      },
+      "gpqa_001": {
+        "answer_letter": "D",
+        "reward": "1",
+        "exit_code": 0,
+        "expected_reward_if_gold": "1"
+      },
+      "gpqa_002": {
+        "answer_letter": "C",
+        "reward": "1",
+        "exit_code": 0,
+        "expected_reward_if_gold": "1"
+      }
+    },
+    "note": "Host gold/wrong here is ScoreBackend self-proof ONLY — not harness answers"
+  },
+  "eval_broker": {
+    "ok": true,
+    "answers_attempt": {
+      "attempt_id": "att-0e84c6e2af",
+      "accepted": true
+    },
+    "weights_attempt": {
+      "attempt_id": "att-7e5b0029eb",
+      "accepted": true
+    },
+    "projected_aggregate": 1.0,
+    "projected_w_aggregate": 1.0000000000000007e-09,
+    "projected_n_datasets": 1,
+    "projection_has_no_gold_or_heldout": true,
+    "assert_no_host_leak_projection_export": true
+  },
+  "heval_agent_denied": true,
+  "harness_run": {
+    "ok": true,
+    "harness": "opencode",
+    "executor": "HarnessExecutor",
+    "steps": 5,
+    "batches": [
+      [
+        0,
+        20
+      ],
+      [
+        20,
+        40
+      ],
+      [
+        40,
+        60
+      ],
+      [
+        60,
+        80
+      ],
+      [
+        80,
+        100
+      ]
+    ],
+    "seeded_by_host": false,
+    "answers_authored_by": "harness_agent",
+    "model": "claude-opus-5",
+    "channel": "newapi-final-validation",
+    "n_answered": 100,
+    "unique_letters": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "letter_histogram": {
+      "A": 31,
+      "B": 20,
+      "C": 26,
+      "D": 23
+    },
+    "missing_ids_head": [],
+    "forbidden_guards": {
+      "no_inner_loop": true,
+      "no_keepgoal": true,
+      "no_template_plan": true,
+      "no_stub_eval_smoke": true,
+      "no_host_seeded_answers": true
+    },
+    "gate_ops": [
+      "eval.task_view",
+      "eval.submit_attempt",
+      "eval.last_result"
+    ],
+    "gate_has_task_view": true,
+    "gate_has_submit_attempt": true,
+    "gate_has_last_result": true,
+    "gate_src": "/tmp/rsi-gpqa-full-agent-786976/gate_audit.jsonl",
+    "last_result_aggregate": 0.8,
+    "last_result_n_scored": 100,
+    "agent_decision_present": true,
+    "agent_cycles_lines": 5,
+    "turn_results": [
+      {
+        "turn": 1,
+        "batch": [
+          0,
+          20
+        ],
+        "status": "ok",
+        "error": "",
+        "summary": "HarnessTurnResult(messages=(HarnessMessage(role='user', content='# RSI opening brief\\n\\nYou are the RSI agent for this harness session.\\nProduct mode is **free exploration** inside the session.\\nThe Host outer shell fixes budget / lease / policy; HEVAL stays Host-hidden.\\nHost does **not** rewrite your next prompt or stage KeepGoal / TemplatePlan / InnerLoop turns.\\n\\nRole: explorer + improver on "
+      },
+      {
+        "turn": 2,
+        "batch": [
+          20,
+          40
+        ],
+        "status": "ok",
+        "error": "",
+        "summary": "HarnessTurnResult(messages=(HarnessMessage(role='user', content='EVAL ONLY — harness turn 2/5 seed23_random_100 (n=100).\\nFORBIDDEN: lease.*/heval.*/eval.score. FORBIDDEN: Host-seeded answers (there are NONE).\\nSPEED: best-effort letter guesses OK — do NOT deep-solve each GPQA item.\\nMANDATORY gate ops this closing: eval.task_view (turn1) + eval.submit_attempt (final).\\n\\n1) If .rsi/eval/task_view"
+      },
+      {
+        "turn": 3,
+        "batch": [
+          40,
+          60
+        ],
+        "status": "ok",
+        "error": "",
+        "summary": "HarnessTurnResult(messages=(HarnessMessage(role='user', content='EVAL ONLY — harness turn 3/5 seed23_random_100 (n=100).\\nFORBIDDEN: lease.*/heval.*/eval.score. FORBIDDEN: Host-seeded answers (there are NONE).\\nSPEED: best-effort letter guesses OK — do NOT deep-solve each GPQA item.\\nMANDATORY gate ops this closing: eval.task_view (turn1) + eval.submit_attempt (final).\\n\\n1) If .rsi/eval/task_view"
+      },
+      {
+        "turn": 4,
+        "batch": [
+          60,
+          80
+        ],
+        "status": "ok",
+        "error": "",
+        "summary": "HarnessTurnResult(messages=(HarnessMessage(role='user', content='EVAL ONLY — harness turn 4/5 seed23_random_100 (n=100).\\nFORBIDDEN: lease.*/heval.*/eval.score. FORBIDDEN: Host-seeded answers (there are NONE).\\nSPEED: best-effort letter guesses OK — do NOT deep-solve each GPQA item.\\nMANDATORY gate ops this closing: eval.task_view (turn1) + eval.submit_attempt (final).\\n\\n1) If .rsi/eval/task_view"
+      },
+      {
+        "turn": 5,
+        "batch": [
+          80,
+          100
+        ],
+        "status": "ok",
+        "error": "",
+        "summary": "HarnessTurnResult(messages=(HarnessMessage(role='user', content='EVAL ONLY — harness turn 5/5 seed23_random_100 (n=100).\\nFORBIDDEN: lease.*/heval.*/eval.score. FORBIDDEN: Host-seeded answers (there are NONE).\\nSPEED: best-effort letter guesses OK — do NOT deep-solve each GPQA item.\\nMANDATORY gate ops this closing: eval.task_view (turn1) + eval.submit_attempt (final).\\n\\n1) If .rsi/eval/task_view"
+      }
+    ],
+    "host_run_dir": "/tmp/rsi-gpqa-full-agent-786976",
+    "coverage_note": "B closing: non-stub agent autonomously authored answers for all 100 items across 5 harness turns; Host HEVAL gold/wrong above is ScoreBackend plumbing only."
+  },
+  "host_path_ok": true,
+  "finished_at_local": "2026-09-24 14:33:49 +0800 CST (Asia/Shanghai)",
+  "artifact_dir": "/workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-agent",
+  "tip_note": "feat B-close commit; HEAD may be tip-stamp"
+}

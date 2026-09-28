@@ -1,0 +1,405 @@
+"""ENV_NAIL tip: TIMEOUT/HINT reach worker env; H1/H2/H3 regressions."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from rsiplat.agent_cpu import (
+    AGENT_RUNNER_IMAGE,
+    WORKER_POLICY_NAIL_KEYS,
+    assert_image_digest_pinned,
+    resolve_agent_runner_image,
+    run_agent_cpu_worker,
+)
+from rsiplat.agent_gate import AGENT_GATE_ENV
+from rsiplat.compute.gateway import PolicyGateway
+from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.runner.cli_glue import CliHarnessGlue
+from rsiplat.runner.engines import CodexHarness
+from rsiplat.agent_runner_gate import (
+    assert_committed_wheel_tip_semantics,
+    rjob_style_exec_export,
+    wheel_contains_dump_helper,
+)
+from rsiplat.runner.main import (
+    assert_pack1_nails_effective,
+    assert_timeout_nail_matches_glue,
+    dump_worker_live_env,
+    live_env_stdout_line,
+    main,
+)
+
+
+def test_merge_env_nails_and_rsi_key_survive_openai_drop():
+    """OPENAI_* reserved-dropped; RSI nails + RSI_LLM_API_KEY survive."""
+    policy = {"RSIPLAT_ROLE": "worker", AGENT_GATE_ENV: "tcp://10.0.0.1:9"}
+    agent = {
+        "RSI_TURN_TIMEOUT_S": "0",
+        "RSI_CODEX_COMPUTE_HINT": "0",
+        "RSI_LLM_API_KEY": "sk-live",
+        "OPENAI_API_KEY": "sk-should-drop",
+        "OPENAI_MODEL": "should-drop",
+        "MY_OK": "1",
+    }
+    merged = PolicyGateway._merge_env(policy, agent)
+    assert merged["RSI_TURN_TIMEOUT_S"] == "0"
+    assert merged["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert merged["RSI_LLM_API_KEY"] == "sk-live"
+    assert merged["MY_OK"] == "1"
+    assert "OPENAI_API_KEY" not in merged
+    assert "OPENAI_MODEL" not in merged
+    assert merged[AGENT_GATE_ENV] == "tcp://10.0.0.1:9"
+
+
+def test_turn_timeout_zero_is_none_and_hint_zero_skips_four_step(monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    assert CliHarnessGlue().turn_timeout_s() is None
+    monkeypatch.setenv("RSI_AGENT_GATE", "tcp://10.0.0.1:9")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    out = CodexHarness()._augment_prompt("base only")
+    assert out == "base only"
+    assert "FIRST tool actions" not in out
+
+
+def test_normalize_invoke_limit_zero_is_unbounded_not_one():
+    """H1: explicit 0 must not become max(1,0)=1."""
+    assert CliHarnessGlue._normalize_invoke_limit(0, fallback=600) is None
+    assert CliHarnessGlue._normalize_invoke_limit(-1, fallback=600) is None
+    assert CliHarnessGlue._normalize_invoke_limit(None, fallback=None) is None
+    assert CliHarnessGlue._normalize_invoke_limit(None, fallback=600) == 600
+    assert CliHarnessGlue._normalize_invoke_limit(30, fallback=600) == 30
+
+
+def test_agent_cpu_promotes_nails_into_policy_env(gpu_host, tmp_path: Path):
+    """H2: TIMEOUT/HINT land in lease policy.env via set_extra_policy_env."""
+    assert "RSI_TURN_TIMEOUT_S" in WORKER_POLICY_NAIL_KEYS
+    home = tmp_path / "home"
+    home.mkdir()
+    before = len(gpu_host.backend.provisioned)
+    res = run_agent_cpu_worker(
+        gpu_host.host_compute(),
+        prompt="nail probe",
+        timeout_s=120,
+        gate_endpoint="tcp://127.0.0.1:9400",
+        gate_token="tok",
+        advertise_host="10.1.2.3",
+        host_home=home,
+        env={
+            "RSI_TURN_TIMEOUT_S": "0",
+            "RSI_CODEX_COMPUTE_HINT": "0",
+            "RSI_LLM_API_KEY": "sk-test",
+            "OPENAI_API_KEY": "sk-openai-drop",
+        },
+    )
+    assert res.exit_code == 0
+    assert len(gpu_host.backend.provisioned) == before + 1
+    policy_env = gpu_host.backend.provisioned[-1].policy.env
+    assert policy_env["RSI_TURN_TIMEOUT_S"] == "0"
+    assert policy_env["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert policy_env[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
+    # Exec merge also carries nails (and drops OPENAI_*).
+    assert "RSI_TURN_TIMEOUT_S=0" in res.stdout
+    assert "RSI_CODEX_COMPUTE_HINT=0" in res.stdout
+    assert "RSI_LLM_API_KEY=sk-test" in res.stdout
+    assert "OPENAI_API_KEY=" not in res.stdout
+    # Nails cleared from gateway after worker returns.
+    extra = gpu_host.gateway._extra_policy_env
+    assert "RSI_TURN_TIMEOUT_S" not in extra
+    assert "RSI_CODEX_COMPUTE_HINT" not in extra
+
+
+def test_gateway_exec_keeps_long_timeout_after_ready(gpu_host):
+    """H3: healthy lease with timeout_s=3600 does not crush to 1 after READY."""
+    compute = gpu_host.host_compute()
+    lid = compute.request(
+        LeaseSpec(role=Role.WORKER, image="img", timeout_s=3600, gpu=0)
+    )
+    compute.wait(lid, "READY", timeout_s=5)
+    live = gpu_host.gateway._live[lid]
+    # Simulate ~40s READY wait already elapsed — still plenty of wall.
+    live.ready_deadline = time.monotonic() + 3560.0
+    compute.exec(lid, ["echo", "ok"], timeout_s=3600)
+    assert gpu_host.backend.last_exec_timeout_s is not None
+    assert gpu_host.backend.last_exec_timeout_s >= 3500
+    assert gpu_host.backend.last_exec_timeout_s != 1
+    compute.release(lid)
+
+
+def test_gateway_exec_refuses_subsecond_remaining(gpu_host):
+    """H3: remaining < 1s → clear failure, not a 1s invent."""
+    compute = gpu_host.host_compute()
+    lid = compute.request(
+        LeaseSpec(role=Role.WORKER, image="img", timeout_s=60, gpu=0)
+    )
+    compute.wait(lid, "READY", timeout_s=5)
+    live = gpu_host.gateway._live[lid]
+    live.ready_deadline = time.monotonic() + 0.4
+    with pytest.raises(RuntimeError, match="refuse 1s crush|wall exhausted"):
+        compute.exec(lid, ["echo", "nope"], timeout_s=3600)
+    compute.release(lid)
+
+
+def test_dump_worker_live_env_and_fail_closed(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setenv("RSI_AGENT_GATE", "tcp://10.0.0.1:9")
+    monkeypatch.setenv("RSI_CODEX_MODEL", "gpt-test")
+    monkeypatch.setenv("RSI_LLM_API_KEY", "sk-secret-never-dump")
+    path, payload = dump_worker_live_env(tmp_path)
+    assert path == tmp_path / ".rsi" / "worker_live_env.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["RSI_TURN_TIMEOUT_S"] == "0"
+    assert live_env_stdout_line(payload).startswith("WORKER_LIVE_ENV_JSON=")
+    assert body["RSI_TURN_TIMEOUT_S"] == "0"
+    assert body["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert body["RSI_AGENT_GATE_present"] is True
+    assert body["model_id"] == "gpt-test"
+    assert body["api_key_set"] is True
+    assert body["resolved_turn_timeout_s"] is None
+    assert "sk-secret" not in path.read_text(encoding="utf-8")
+    assert "rsiplat_file" in body and body["rsiplat_file"]
+    assert "sys_path_0" in body
+    # Fail-closed passes when glue agrees with nail.
+    assert_timeout_nail_matches_glue()
+
+
+def test_fail_closed_stale_glue(monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+
+    class _Stale:
+        def turn_timeout_s(self):
+            return 1  # pre-tip / max(1,0) footgun
+
+    monkeypatch.setattr(
+        "rsiplat.runner.cli_glue.CliHarnessGlue",
+        lambda: _Stale(),
+    )
+    with pytest.raises(RuntimeError, match="fail-closed|stale"):
+        assert_timeout_nail_matches_glue()
+
+
+def test_main_writes_live_env_before_harness(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setattr(
+        "rsiplat.runner.main.PLATFORM_MOUNT_ROOT",
+        tmp_path / "mount-absent",
+    )
+    rc = main(
+        [
+            "--harness",
+            "stub",
+            "--workdir",
+            str(tmp_path),
+            "--prompt",
+            "ping",
+            "--session-id",
+            "s",
+        ]
+    )
+    assert rc == 0
+    live = tmp_path / ".rsi" / "worker_live_env.json"
+    assert live.is_file()
+    body = json.loads(live.read_text(encoding="utf-8"))
+    assert body["RSI_TURN_TIMEOUT_S"] == "0"
+    assert body["resolved_turn_timeout_s"] is None
+    captured = capsys.readouterr()
+    assert "WORKER_LIVE_ENV_JSON=" in captured.out
+    assert '"RSI_TURN_TIMEOUT_S": "0"' in captured.out or '"RSI_TURN_TIMEOUT_S":"0"' in captured.out.replace(" ", "")
+
+
+def test_pack1_fail_closed_hint_missing_under_gate(monkeypatch):
+    """TIMEOUT=0 + GATE but HINT unset → fail (four-step default)."""
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    monkeypatch.setenv("RSI_AGENT_GATE", "tcp://10.0.0.1:9")
+    monkeypatch.delenv("RSI_CODEX_COMPUTE_HINT", raising=False)
+    with pytest.raises(RuntimeError, match="COMPUTE_HINT|four-step|fail-closed"):
+        assert_pack1_nails_effective()
+
+
+def test_pack1_fail_closed_stale_augment(monkeypatch):
+    monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
+    monkeypatch.setenv("RSI_AGENT_GATE", "tcp://10.0.0.1:9")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+
+    class _StaleCodex:
+        def _augment_prompt(self, prompt: str) -> str:
+            return prompt + "\n[rsiplat-compute] FIRST tool actions: lease"
+
+    monkeypatch.setattr(
+        "rsiplat.runner.engines.CodexHarness",
+        lambda: _StaleCodex(),
+    )
+    with pytest.raises(RuntimeError, match="four-step|stale engines|fail-closed"):
+        assert_pack1_nails_effective()
+
+
+def test_merge_and_rjob_export_carry_nails_and_gate():
+    """Nails + GATE survive policy merge and rjob-style export string."""
+    from rsiplat.agent_cpu import agent_cpu_container_env
+    from rsiplat.compute.gateway import PolicyGateway
+
+    gate_env = agent_cpu_container_env(
+        gate_endpoint="tcp://0.0.0.0:9400",
+        gate_token="tok",
+        advertise_host="10.1.2.3",
+        host_home=Path("/tmp/rsi-fake-home-no-match"),
+    )
+    policy = {
+        AGENT_GATE_ENV: gate_env[AGENT_GATE_ENV],
+        "RSI_TURN_TIMEOUT_S": "0",
+        "RSI_CODEX_COMPUTE_HINT": "0",
+    }
+    agent = {
+        "RSI_TURN_TIMEOUT_S": "0",
+        "RSI_CODEX_COMPUTE_HINT": "0",
+        "RSI_LLM_API_KEY": "sk-live",
+        "OPENAI_API_KEY": "sk-drop",
+        "MY_OK": "1",
+    }
+    # Simulate set_extra_policy_env snapshot then exec merge.
+    merged = PolicyGateway._merge_env(policy, agent)
+    assert merged["RSI_TURN_TIMEOUT_S"] == "0"
+    assert merged["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert merged[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
+    assert "OPENAI_API_KEY" not in merged
+    export = rjob_style_exec_export(merged)
+    assert "RSI_TURN_TIMEOUT_S=0" in export
+    assert "RSI_CODEX_COMPUTE_HINT=0" in export
+    assert "RSI_AGENT_GATE=" in export
+    assert "10.1.2.3" in export
+
+
+def test_agent_cpu_pulls_live_env_before_release(gpu_host, tmp_path: Path):
+    """Host copy_out of worker_live_env happens inside lease (before RELEASE)."""
+    evid = tmp_path / "evid"
+    home = tmp_path / "home"
+    home.mkdir()
+    res = run_agent_cpu_worker(
+        gpu_host.host_compute(),
+        prompt="nail pull",
+        timeout_s=120,
+        gate_endpoint="tcp://127.0.0.1:9400",
+        gate_token="tok",
+        advertise_host="10.1.2.3",
+        host_home=home,
+        evidence_dir=evid,
+        env={
+            "RSI_TURN_TIMEOUT_S": "0",
+            "RSI_CODEX_COMPUTE_HINT": "0",
+            "RSI_LLM_API_KEY": "sk-test",
+        },
+    )
+    assert res.exit_code == 0
+    assert "WORKER_LIVE_ENV_JSON=" in res.stdout
+    live = evid / "worker_live_env.json"
+    assert live.is_file(), "evidence_dir must receive live_env before RELEASE"
+    body = json.loads(live.read_text(encoding="utf-8"))
+    assert body["RSI_TURN_TIMEOUT_S"] == "0"
+    assert body["RSI_CODEX_COMPUTE_HINT"] == "0"
+    assert body["resolved_turn_timeout_s"] is None
+
+
+def test_committed_wheel_tip_gate_and_dump_marker():
+    """Pre-launch wheel hard gate (no docker): tip TIMEOUT/HINT/dump semantics."""
+    assert wheel_contains_dump_helper()
+    whl = assert_committed_wheel_tip_semantics()
+    assert whl.name.startswith("rsiplat-")
+
+def test_assert_image_digest_pinned_rejects_floating_tag():
+    """Pure :root_v2 (no @sha256:) must fail-closed before lease."""
+    with pytest.raises(ValueError, match="@sha256"):
+        assert_image_digest_pinned(
+            "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+            "rsiplat-agent-runner:root_v2"
+        )
+    with pytest.raises(ValueError, match="required"):
+        assert_image_digest_pinned("")
+
+
+def test_assert_image_digest_pinned_accepts_digest():
+    pinned = assert_image_digest_pinned(AGENT_RUNNER_IMAGE)
+    assert pinned == AGENT_RUNNER_IMAGE
+    assert "@sha256:" in pinned
+    assert pinned.endswith(
+        "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
+    )
+    # docker-compatible tag@digest also ok
+    tag_digest = (
+        "registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+        "rsiplat-agent-runner:root_v2@sha256:"
+        "a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
+    )
+    assert assert_image_digest_pinned(tag_digest) == tag_digest
+
+
+def test_resolve_agent_runner_image_env_override_must_pin(monkeypatch):
+    monkeypatch.setenv(
+        "RSI_AGENT_RUNNER_IMAGE",
+        "registry.example/rsiplat-agent-runner:root_v2",
+    )
+    with pytest.raises(ValueError, match="@sha256"):
+        resolve_agent_runner_image(None)
+    monkeypatch.setenv(
+        "RSI_AGENT_RUNNER_IMAGE",
+        "registry.example/rsiplat-agent-runner@sha256:deadbeef",
+    )
+    assert resolve_agent_runner_image(None).endswith("@sha256:deadbeef")
+
+
+def test_agent_cpu_lease_refuses_unpinned_image_before_lease(gpu_host, tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    before = len(gpu_host.backend.provisioned)
+    with pytest.raises(ValueError, match="@sha256"):
+        run_agent_cpu_worker(
+            gpu_host.host_compute(),
+            prompt="no pin",
+            timeout_s=60,
+            image="registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/"
+            "rsiplat-agent-runner:root_v2",
+            host_home=home,
+            env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0"},
+        )
+    assert len(gpu_host.backend.provisioned) == before
+
+
+def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
+    """7a38b08-r1: when compute.get live_env fails, exec stdout still lands under evidence_dir."""
+    evid = tmp_path / "evid"
+    home = tmp_path / "home"
+    home.mkdir()
+    gpu_host.backend.omit_live_env = True
+    with pytest.raises(RuntimeError, match="worker_live_env|ENV_NAIL"):
+        run_agent_cpu_worker(
+            gpu_host.host_compute(),
+            prompt="miss live_env",
+            timeout_s=120,
+            gate_endpoint="tcp://127.0.0.1:9400",
+            gate_token="tok",
+            advertise_host="10.1.2.3",
+            host_home=home,
+            evidence_dir=evid,
+            require_live_env=True,
+            env={
+                "RSI_TURN_TIMEOUT_S": "0",
+                "RSI_CODEX_COMPUTE_HINT": "0",
+                "RSI_LLM_API_KEY": "sk-test",
+            },
+        )
+    out = evid / "exec_stdout.txt"
+    assert out.is_file(), "evidence_dir must receive exec_stdout.txt on live_env miss"
+    body = out.read_text(encoding="utf-8")
+    assert "WORKER_LIVE_ENV_JSON=" in body or "rsiplat.runner.main" in body
+    assert (evid / "exec_stderr.txt").is_file()
+    # Fake still echoes WORKER_LIVE_ENV_JSON= on stdout even when file omitted
+    line = evid / "worker_live_env_stdout_line.txt"
+    if "WORKER_LIVE_ENV_JSON=" in body:
+        assert line.is_file()
+        assert line.read_text(encoding="utf-8").startswith("WORKER_LIVE_ENV_JSON=")
+

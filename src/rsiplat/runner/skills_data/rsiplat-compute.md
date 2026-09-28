@@ -6,6 +6,19 @@ hidden HEVAL). Request compute yourself via the unified platform CLI; do
 **not** expect Host `ConnectCliExecutor` to do it.
 This flow is **optional** — skip it until you actually need a GPU/CPU unit.
 
+## Train path (AgentGate — already exposed)
+
+**Training MiniCPM / GPU work IS this lease flow.** There is no separate
+TrainService feature to wait for.
+
+- `rsiplat lease request --role train --gpu 1 …` = AgentGate GPU self-declare
+- Then `lease wait` → `connect` (fixed trainer) → `lease release`
+- **Do not** write `.rsi/blocker.json` with `train_orchestration_tools_missing`
+  when `lease.*` + `--role train` are available — that is a false positive
+
+Pack-1 closing continues with `rsiplat eval submit-attempt --kind weights`
+(not Host `answers.json` farming).
+
 ## Prerequisites
 
 - `RSI_AGENT_GATE` is set to the Host Unix JSON gate socket (injected when
@@ -13,6 +26,8 @@ This flow is **optional** — skip it until you actually need a GPU/CPU unit.
 - Keys / SSH private material stay on the Host. Machine `entry` has only
   host/port/user/protocol/lease_id — never keys.
 - `rsiplat` / `python -m rsiplat` must be on PATH (image entry points).
+- You are running **inside** the `agent_cpu` / `root_v2` worker
+  (`python -m rsiplat.runner.main`), not on the Host driver.
 
 ## Flow (when you need a machine)
 
@@ -22,6 +37,7 @@ to print `ok` and release.
 
 ```bash
 # 1. Request a lease (role from Task Spec; image is a label for the backend)
+#    --role train = AgentGate GPU self-declare (pack1 train path)
 ID=$(rsiplat lease request --role train --gpu 1 --image "$TRAIN_IMAGE" --timeout 7200)
 # ID must be a non-empty string from the CLI — do not invent it
 
@@ -61,6 +77,7 @@ output — never leave `lease_id` empty.
 - Prefer **connect** over legacy `lease exec`.
 - Do not run Host `bash -i`, raw `ssh`, or ask for private keys.
 - Do not call `rjob` / `sandboxctl` — the gate maps roles to backends.
+- Do not ask the Host / outer scripts to proxy-submit GPU rjobs for you; self-request via this CLI (AgentGate) only.
 - HEVAL / JUDGE leases are not available through the agent gate.
 - Put/get paths must stay under the run sandbox (workspace / artifacts /
   scratch / unit staging).
@@ -70,3 +87,5 @@ output — never leave `lease_id` empty.
   count as model-initiated connect.
 - Do not search Host home / shared FS for HEVAL gold. Eval scores are
   `rsiplat eval last-result` only.
+- Do not treat Host `answers.json` / Session `t2-fe-rjob-f6f8011b` /
+  `*_close_loop.py` as package-1 closing evidence.

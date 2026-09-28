@@ -156,16 +156,19 @@ def cmd_eval_last_result(args: argparse.Namespace) -> int:
 
 
 def image_for_role(role: str, image: str) -> str:
-    """Train on the real cluster cannot use the local agent image.
+    """Agent-visible leases cannot use the local agent image on real rjob.
 
-    ``rsiplat lease request --role train`` defaults ``--image`` to
+    ``rsiplat lease request`` historically defaulted ``--image`` to
     ``local:agent``. The rjob backend rejects that before the replica
-    exists, so the lease is FAILED and ``lease exec`` never runs.
+    exists (env lease FAILED); train also must match the worker pin.
+    Empty / ``local:agent`` → current ``AGENT_RUNNER_IMAGE`` digest pin.
+    Explicit wrong digests are still rejected at AgentGate (fail-closed).
     """
-    if str(role) == "train" and str(image).strip() in {"", "local:agent"}:
-        from rsiplat.compute.backends.rjob_rlaunch import DEFAULT_RJOB_IMAGE
+    img = str(image).strip()
+    if img in {"", "local:agent"}:
+        from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
 
-        return DEFAULT_RJOB_IMAGE
+        return AGENT_RUNNER_IMAGE
     return image
 
 
@@ -491,7 +494,14 @@ def build_parser() -> argparse.ArgumentParser:
     lease_sub = lease.add_subparsers(dest="lease_cmd", required=True)
 
     req = lease_sub.add_parser("request", help="request a lease; prints opaque id")
-    req.add_argument("--role", default="env", help="role (default: env)")
+    req.add_argument(
+        "--role",
+        default="env",
+        help=(
+            "role (default: env); train = AgentGate GPU self-declare "
+            "(pack1 train path — lease.* + --role train, not a missing tool)"
+        ),
+    )
     req.add_argument("--image", default="local:agent", help="image ref (backend-interpreted)")
     req.add_argument("--gpu", type=int, default=0)
     req.add_argument("--gpu-mem", type=int, default=None, dest="gpu_mem")

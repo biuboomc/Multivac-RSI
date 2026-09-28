@@ -506,6 +506,38 @@ class PolicyGateway:
             self._receipt(live, infra_failure=False, usage=usage)
 
     # ------------------------------------------------------------------- exec
+    def _exec_timeout_s(self, live: "_Live", timeout_s: int) -> int:
+        """Cap exec wall by lease ready_deadline without inventing a 1s run (H3).
+
+        Old ``max(1, int(remaining))`` crushed nearly-exhausted (or float<1)
+        walls to a useless 1s SSH/exec — matches outer ``ssh timed out after 1s``
+        (distinct from Codex ``timed out after 1 seconds`` / H1). Healthy
+        agent_cpu leases with ``timeout_s=3600`` keep a long exec budget after
+        a ~40s READY wait. If remaining wall is under 1s, fail clearly.
+        """
+        try:
+            want = int(timeout_s)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"exec timeout_s must be int-like, got {timeout_s!r}") from e
+        if want < 1:
+            raise ValueError(
+                f"exec timeout_s must be >= 1 (got {want}); "
+                "refusing to crush into a 1s SSH/exec wall"
+            )
+        if live.ready_deadline is None:
+            return want
+        remaining = float(live.ready_deadline) - time.monotonic()
+        if remaining < 1.0:
+            raise RuntimeError(
+                f"lease {live.rec.id} wall exhausted before exec "
+                f"(remaining={remaining:.3f}s < 1s); refuse 1s crush — "
+                "extend LeaseSpec.timeout_s or exec sooner after READY"
+            )
+        rem_s = int(remaining)  # floor; remaining>=1 so rem_s>=1
+        if rem_s < 1:
+            rem_s = 1
+        return min(want, rem_s)
+
     def exec(
         self,
         lid: LeaseId,
@@ -521,9 +553,9 @@ class PolicyGateway:
             merged = self._merge_env(live.resolved.policy.env, env or {})
             if live.rec.state == LeaseState.READY:
                 live.rec.transition(LeaseState.RUNNING)
-            remaining = max(1, int(live.ready_deadline - time.monotonic())) if live.ready_deadline else timeout_s
+            effective = self._exec_timeout_s(live, timeout_s)
             try:
-                res = self.backend.exec(h, argv, merged, min(timeout_s, remaining))
+                res = self.backend.exec(h, argv, merged, effective)
             except BackendError as e:
                 self._fail(live, str(e))
                 raise
@@ -533,6 +565,13 @@ class PolicyGateway:
 
     @staticmethod
     def _merge_env(policy_env: Mapping[str, str], agent_env: Mapping[str, str]) -> dict[str, str]:
+        """Merge agent exec env under policy. ``OPENAI_*`` etc. reserved-dropped.
+
+        Non-secret nails (``RSI_TURN_TIMEOUT_S``, ``RSI_CODEX_COMPUTE_HINT``,
+        ``RSI_LLM_API_KEY``, …) are NOT reserved and survive into backend.exec.
+        Prefer also promoting TIMEOUT/HINT via ``set_extra_policy_env`` so they
+        land in policy.env at lease resolve (same path as GATE).
+        """
         out: dict[str, str] = {}
         for k, v in agent_env.items():
             if k in policy_env or k.startswith(RESERVED_ENV_PREFIXES):

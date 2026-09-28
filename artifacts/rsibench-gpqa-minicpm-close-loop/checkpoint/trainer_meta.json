@@ -1,0 +1,9 @@
+{
+  "BOUNDARY": "BOUNDARY: fixed MiniCPM SFT smoke; train JSONL is synthetic (no eval-gold distillation); base via --base / RSI_BASE_MODEL_SOURCE; out = checkpoint dir",
+  "mode": "dry_run",
+  "base": "/mnt/shared-storage-user/chenguanxu/rsi/models/models--openbmb--MiniCPM5-2B",
+  "data": "/workspace/rsi-platform/artifacts/rsibench-gpqa-minicpm-close-loop/train/train.jsonl",
+  "n_train": 4,
+  "steps": 1,
+  "NOTE": "dry-run only — no optimizer step; not closing evidence"
+}

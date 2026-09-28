@@ -1,0 +1,16 @@
+# tip=68ffa9e01167b866c08cd6aafa229e3f9a0518e2
+# actual_n=100 split=seed23_random_100
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
+  --package /workspace/rsi-platform/examples/task_packages/rsibench_gpqa_diamond --out /workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-seed23 --harness codex
+
+# Host-only scale path (same script, no harness):
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_full.py \
+  --harness none --out /workspace/rsi-platform/artifacts/rsibench-gpqa-diamond-full-seed23
+
+# Package load check:
+PYTHONPATH=src .venv/bin/python -c "from rsiplat.task_package import load_task_package; \
+p=load_task_package('examples/task_packages/rsibench_gpqa_diamond'); \
+print(p.agent.package_id, p.host.score_backend_name, len(p.host.eval_profiles), \
+      [len(ep.items) for ep in p.host.eval_profiles])"

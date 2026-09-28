@@ -15,6 +15,7 @@ from rsiplat.score_backends.fake import FakeScoreBackend, FakeScoreBackendError
 from rsiplat.task_package import (
     HOST_ONLY_FIELD_KEYS,
     TaskPackageError,
+    assert_no_host_leak,
     load_task_package,
 )
 
@@ -194,3 +195,11 @@ def test_opening_brief_with_gold_or_heldout_rejected(tmp_path: Path):
     )
     with pytest.raises(TaskPackageError, match="opening_brief|host-only|gold|heldout"):
         load_task_package(dest)
+
+
+def test_sanitize_task_view_passes_assert_no_host_leak():
+    pkg = load_task_package(FIXTURE)
+    view = sanitize_task_view(pkg.primary_profile)
+    assert_no_host_leak(view.to_dict(), context="fixture agent_task_view")
+    assert_no_host_leak(view.boundary, context="fixture boundary")
+    assert_no_host_leak(pkg.agent.opening_brief, context="fixture opening_brief")

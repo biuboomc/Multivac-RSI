@@ -1,0 +1,7 @@
+{
+  "attempt_id": "score-backend",
+  "status": "completed",
+  "n_tasks": 100,
+  "primary_metric": "gpqa_diamond_accuracy_gain",
+  "per_item_n": 0
+}
