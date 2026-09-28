@@ -9,6 +9,7 @@ import pytest
 
 from rsiplat.agent_cpu import (
     AGENT_RUNNER_IMAGE,
+    _mentions_host_home,
     agent_cpu_argv,
     agent_cpu_lease_spec,
     container_gate_endpoint,
@@ -23,6 +24,11 @@ from rsiplat.compute.lease import ExecResult, Role
 from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
 from rsiplat.runner.main import main
 from rsiplat.runner.own_loop import next_prompt_from_turn, run_owned_session
+
+
+def test_host_home_filter_accepts_mixed_path_separators(tmp_path: Path):
+    home = tmp_path / "home"
+    assert _mentions_host_home(f"export PYTHONPATH={home}\\ws", home)
 
 
 class _Turns:
