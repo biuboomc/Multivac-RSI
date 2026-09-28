@@ -120,6 +120,8 @@ def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
         )
         assert (root / "self/base/config.json").is_file()
         assert (root / "fixed_trainer/train_minicpm_sft_smoke.py").is_file()
+        assert (root / "train").is_dir()
+        assert (root / "self/candidate").is_dir()
         view = host._eval_broker.task_view({})
         assert view["n_tasks"] == 100
         assert "gpqa_001" not in json.dumps(view)
@@ -173,3 +175,19 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     done = module.assess_gpqa_live_run(run)
     assert done["closed"] is True
     assert all(done["checks"].values())
+
+
+def test_agent_output_is_persisted_with_credentials_redacted(tmp_path: Path, monkeypatch):
+    import importlib.util
+    from types import SimpleNamespace
+
+    entry = PKG.parents[2] / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("gpqa_launch_output", entry)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("RSI_LLM_API_KEY", "test-secret-value")
+    module.persist_agent_exec(
+        tmp_path, SimpleNamespace(stdout="failed: test-secret-value", stderr="error")
+    )
+    assert (tmp_path / "artifacts/agent_exec_stdout.txt").read_text() == "failed: [REDACTED]"
