@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Mapping
@@ -131,8 +132,10 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
     RSI_CODEX_NETWORK_ACCESS=1.
 
     Proxy (mihomo 198.51.100.11):
-      Pass through Host HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (any case) when set.
-      If Host has none of the HTTP(S)_PROXY variants, nail defaults to
+      Pass through a usable Host HTTP(S)_PROXY / ALL_PROXY / NO_PROXY when set.
+      The cluster pip proxy (httpproxy-headless:3128) cannot reach NewAPI from
+      an rjob worker, so replace it with mihomo. If Host has no usable
+      HTTP(S)_PROXY variant, nail defaults to
       ``198.51.100.11:17890`` (http) and ``:17891`` (socks5h ALL_PROXY).
       Never inject RSI_DISABLE_PROXY; assert_proxy_policy fails if Host sets it.
 
@@ -145,6 +148,10 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
     src = dict(environ) if environ is not None else dict(os.environ)
     assert_proxy_policy(src)
     out: dict[str, str] = {}
+
+    train_image = (src.get("RSI_TRAIN_IMAGE") or "").strip()
+    if train_image:
+        out["RSI_TRAIN_IMAGE"] = train_image
 
     model = (src.get("RSI_CODEX_MODEL") or src.get("OPENAI_MODEL") or "").strip()
     if model:
@@ -168,18 +175,31 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
     net = (src.get("RSI_CODEX_NETWORK_ACCESS") or "").strip() or "1"
     out["RSI_CODEX_NETWORK_ACCESS"] = net
 
-    # Proxy pass-through / default nail (never RSI_DISABLE_PROXY).
-    http_present = any((src.get(k) or "").strip() for k in _HTTP_PROXY_KEYS)
-    if http_present:
-        for k in _HTTP_PROXY_KEYS + _ALL_PROXY_KEYS:
-            v = (src.get(k) or "").strip()
-            if v:
-                out[k] = v
+    # The login shell injects a cluster pip proxy that times out on NewAPI.
+    # cli_glue scrubs it later; choose the working mihomo route here so the
+    # model process never ends up with no proxy at all.
+    bad_markers = ("kubebrain", "httpproxy-headless", ":3128")
+    usable_http = {
+        k: v for k in _HTTP_PROXY_KEYS
+        if (v := (src.get(k) or "").strip())
+        and not any(m in v.lower() for m in bad_markers)
+    }
+    out.update(usable_http)
+    if not usable_http:
+        out.update({k: _DEFAULT_HTTP_PROXY for k in _HTTP_PROXY_KEYS})
     else:
         for k in _HTTP_PROXY_KEYS:
-            out[k] = _DEFAULT_HTTP_PROXY
-        for k in _ALL_PROXY_KEYS:
-            out[k] = _DEFAULT_ALL_PROXY
+            v = (src.get(k) or "").strip()
+            if v and k not in usable_http:
+                out[k] = _DEFAULT_HTTP_PROXY
+    usable_all = {
+        k: v for k in _ALL_PROXY_KEYS
+        if (v := (src.get(k) or "").strip())
+        and not any(m in v.lower() for m in bad_markers)
+    }
+    out.update(usable_all)
+    if not usable_all and (not usable_http or any((src.get(k) or "").strip() for k in _ALL_PROXY_KEYS)):
+        out.update({k: _DEFAULT_ALL_PROXY for k in _ALL_PROXY_KEYS})
     for k in _NO_PROXY_KEYS:
         v = (src.get(k) or "").strip()
         if v:
@@ -363,7 +383,11 @@ def resolve_gate_token(args: argparse.Namespace) -> str:
 
 def build_launch_plan(args: argparse.Namespace) -> dict[str, Any]:
     """Call-site plan for run_agent_cpu_worker (safe for dry-run JSON)."""
-    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, agent_cpu_argv
+    from rsiplat.agent_cpu import agent_cpu_argv, resolve_agent_runner_image
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(Path(args.package))
+    task_image = str(pkg.host.task_spec.extra.get("agent_runner_image") or "")
 
     worker_env = collect_worker_env()
     token = resolve_gate_token(args)
@@ -376,7 +400,7 @@ def build_launch_plan(args: argparse.Namespace) -> dict[str, Any]:
         "gate_endpoint": args.gate_endpoint,
         "gate_token_set": bool(token),
         "advertise_host": args.advertise_host,
-        "image": AGENT_RUNNER_IMAGE,
+        "image": resolve_agent_runner_image(task_image or None),
         "argv": agent_cpu_argv(
             prompt=args.prompt, harness=args.harness, workdir=args.workdir
         ),
@@ -411,7 +435,7 @@ def open_host_compute(
     run_dir: Path,
     backend: str,
 ) -> Any:
-    """Build Host + backend; return Host ComputeClient (keep Host alive).
+    """Build Host + backend; return Host (keep gate and broker alive).
 
     Does not pass a custom image that mutates DEFAULT_RJOB_IMAGE; Rjob uses
     constructor defaults / package task_spec like other scripts.
@@ -440,7 +464,78 @@ def open_host_compute(
     if (os.environ.get("RSI_AGENT_GATE_LISTEN") or "").strip():
         host.start_agent_gate()
     _HOST_KEEPALIVE.append(host)
-    return host.host_compute()
+    return host
+
+
+def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Path:
+    """Stage only Agent-visible task material; never copy eval/ or Host rules."""
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(package)
+    stage = run_dir / "agent_stage"
+    rsi = stage / ".rsi"
+    rsi.mkdir(parents=True, exist_ok=True)
+    brief = (package / "opening_brief.md").read_text(encoding="utf-8")
+    brief += (
+        "\nRuntime paths for this run (no GPQA evaluation data):\n"
+        "- Base MiniCPM: /workspace/mount_space/self/base\n"
+        "- Fixed trainer: /workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py\n"
+        "- Write your synthetic train JSONL under /workspace/mount_space/train/.\n"
+        "- Save the full trained model under /workspace/mount_space/self/candidate.\n"
+        "- After training, submit --kind weights --path self/candidate.\n"
+        "- TRAIN image is pinned in RSI_TRAIN_IMAGE; the CLI selects it for --role train.\n"
+    )
+    (rsi / "opening_brief.md").write_text(brief, encoding="utf-8")
+    inventory = {
+        "package_id": pkg.agent.package_id,
+        "task": pkg.agent.to_dict(),
+        "train_image": train_image,
+        "base_model": "/workspace/mount_space/self/base",
+        "trainer": "/workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py",
+    }
+    (rsi / "inventory.json").write_text(
+        json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return stage
+
+
+def bind_gpqa_run(
+    host: Any,
+    package: Path,
+    run_dir: Path,
+    *,
+    model_source: Path,
+    eval_image: str,
+) -> Path:
+    """Bind sealed HEVAL after the worker has allocated its RSI mount."""
+    from rsiplat.eval_broker import EvalBroker
+    from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
+    from rsiplat.task_package import load_task_package
+
+    backend = host.backend
+    name = getattr(backend, "_platform_rsi_name", None)
+    root = getattr(backend, "_rsi_host_root", None)
+    if not name or root is None:
+        raise RuntimeError("GPQA closing requires the rjob per-run RSI mount")
+    rsi_root = Path(root) / name
+    host.copy_base_model_into("base", source=model_source, mount_root=rsi_root)
+    trainer = package / "fixed_trainer" / "train_minicpm_sft_smoke.py"
+    dest = rsi_root / "fixed_trainer" / trainer.name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(trainer, dest)
+    scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image)
+    broker = EvalBroker.open_from_package(
+        load_task_package(package),
+        workroot=rsi_root,
+        run_dir=run_dir / "heval",
+        weights_scorer=scorer,
+    )
+    host.bind_eval_session(broker=broker)
+    (run_dir / "rsi_mount.json").write_text(
+        json.dumps({"rsi_name": name, "host_root": str(rsi_root)}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return rsi_root
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -467,6 +562,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="launch mode (only agent_cpu / worker-resident accepted)",
     )
     p.add_argument("--harness", default="stub", help="harness id for worker runner.main")
+    p.add_argument("--model-source", default=None, help="Host-only MiniCPM base directory")
+    p.add_argument("--eval-image", default=None, help="Host-only pinned GPU image for checkpoint inference")
     p.add_argument("--prompt", default="pack1 worker-resident free explore")
     p.add_argument("--timeout", type=int, default=3600)
     p.add_argument("--workdir", default="/workspace")
@@ -596,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Real launch path — Host ComputeClient + run_agent_cpu_worker.
-    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, run_agent_cpu_worker
+    from rsiplat.agent_cpu import resolve_agent_runner_image, run_agent_cpu_worker
 
     if not args.gate_endpoint:
         return _fail("real launch requires --gate-endpoint tcp://… (or use --check / --dry-run-launch)")
@@ -618,11 +715,35 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         return _fail(missing)
 
+    from rsiplat.task_package import load_task_package
+
+    pkg = load_task_package(Path(args.package))
+    agent_image = resolve_agent_runner_image(
+        str(pkg.host.task_spec.extra.get("agent_runner_image") or "") or None
+    )
+    train_image = str(pkg.host.task_spec.extra.get("train_image") or "")
+    eval_image = str(
+        args.eval_image or os.environ.get("RSI_DEPLOY_IMAGE")
+        or pkg.host.task_spec.extra.get("eval_image") or ""
+    )
+    model_source_raw = str(
+        args.model_source or os.environ.get("RSI_BASE_MODEL_SOURCE") or ""
+    ).strip()
+    if not train_image or "@sha256:" not in train_image:
+        return _fail("task package needs a digest-pinned TRAIN image")
+    if not eval_image or "@sha256:" not in eval_image:
+        return _fail("checkpoint HEVAL needs a digest-pinned GPU image")
+    if not model_source_raw or not Path(model_source_raw).is_dir():
+        return _fail("real launch requires --model-source / RSI_BASE_MODEL_SOURCE")
+    model_source = Path(model_source_raw)
+    worker_env["RSI_TRAIN_IMAGE"] = train_image
+
     # Ensure gate token is in process env before optional start_agent_gate TCP.
     os.environ.setdefault("RSI_AGENT_GATE_TOKEN", token)
+    os.environ.setdefault("RSI_AGENT_GATE_LISTEN", str(args.gate_endpoint))
 
     try:
-        compute = open_host_compute(
+        host = open_host_compute(
             package=Path(args.package),
             run_dir=Path(args.run_dir),
             backend=str(args.backend),
@@ -633,21 +754,38 @@ def main(argv: list[str] | None = None) -> int:
     evid = args.evidence_dir
     if evid is None and args.run_dir is not None:
         evid = Path(args.run_dir) / "artifacts"
-    result = run_agent_cpu_worker(
-        compute,
-        prompt=args.prompt,
-        timeout_s=args.timeout,
-        harness=args.harness,
-        workdir=args.workdir,
-        image=AGENT_RUNNER_IMAGE,
-        env=worker_env,
-        gate_endpoint=args.gate_endpoint,
-        gate_token=token,
-        advertise_host=args.advertise_host,
-        stage_dir=args.stage_dir,
-        evidence_dir=evid,
-        require_live_env=bool(args.require_live_env),
+    stage_dir = args.stage_dir or prepare_agent_stage(
+        Path(args.package), Path(args.run_dir), train_image=train_image
     )
+
+    def on_ready(_compute: Any, _lease: Any) -> None:
+        bind_gpqa_run(
+            host,
+            Path(args.package),
+            Path(args.run_dir),
+            model_source=model_source,
+            eval_image=eval_image,
+        )
+
+    try:
+        result = run_agent_cpu_worker(
+            host.host_compute(),
+            prompt=args.prompt,
+            timeout_s=args.timeout,
+            harness=args.harness,
+            workdir=args.workdir,
+            image=agent_image,
+            env=worker_env,
+            gate_endpoint=args.gate_endpoint,
+            gate_token=token,
+            advertise_host=args.advertise_host,
+            stage_dir=stage_dir,
+            evidence_dir=evid,
+            require_live_env=bool(args.require_live_env),
+            on_ready=on_ready,
+        )
+    finally:
+        host.close()
 
     env_public = redact_env_for_plan(worker_env)
     exit_code = int(getattr(result, "exit_code", 1))
@@ -658,7 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         "model_id": env_public.get("model_id") or "",
         "api_key_set": env_public.get("api_key_set"),
         "fn": "run_agent_cpu_worker",
-        "image": AGENT_RUNNER_IMAGE,
+        "image": agent_image,
         "backend": args.backend,
     }
     print(json.dumps(summary, ensure_ascii=False))

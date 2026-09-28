@@ -80,7 +80,7 @@ def test_codex_argv_shape(tmp_path: Path, monkeypatch):
     assert "exec" in calls[0]
     assert "-a" in calls[0] and "never" in calls[0]
     assert "--ignore-user-config" in calls[0]
-    assert "fix task" in calls[0]
+    assert calls[0][-1].startswith("fix task")
 
 
 def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
@@ -161,7 +161,7 @@ def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeyp
     assert "--disable" in argv and "remote_compaction_v2" in argv
     assert "model_auto_compact_token_limit=100000000" in argv
     assert "openai_base_url" not in " ".join(argv)
-    assert argv[-1] == "fix task"
+    assert argv[-1].startswith("fix task")
     cfg = tmp_path / ".codex" / "config.toml"
     assert cfg.is_file()
     body = cfg.read_text(encoding="utf-8")

@@ -391,6 +391,16 @@ class EvalBroker:
         if kind in {"weights", "code"}:
             if path is None:
                 raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
+            if kind == "weights" and is_rsibench_gpqa_profile(self.profile):
+                # A GPQA weight submission must run inference on that exact
+                # checkpoint. Scoring a sibling answers.json silently turns a
+                # weight experiment into answer-file evaluation.
+                if self.weights_scorer is None:
+                    raise EvalBrokerError(
+                        "GPQA weights submission requires a Host checkpoint scorer",
+                        "policy",
+                    )
+                return self.weights_scorer(path, self.profile)
             if kind == "weights" and self.dataset_scorer is not None:
                 return {}
             if kind == "weights" and self.weights_scorer is not None:
@@ -409,7 +419,7 @@ class EvalBroker:
         kind: str = "answers",
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
-        if kind == "weights" and self.dataset_scorer is not None:
+        if kind == "weights" and self.dataset_scorer is not None and not is_rsibench_gpqa_profile(self.profile):
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")
             # ScoreBackend thin protocol: first arg is workroot (not payload path).
@@ -465,8 +475,6 @@ class EvalBroker:
         improved = None
         if aggregate is not None and self._last_result and self._last_result.get("aggregate") is not None:
             improved = aggregate > float(self._last_result["aggregate"])
-        elif aggregate is not None:
-            improved = True
         payload = {
             "attempt_id": attempt_id,
             "score": aggregate,

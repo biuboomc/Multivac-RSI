@@ -14,7 +14,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
@@ -78,21 +78,21 @@ def image_sha256_digest(image: str) -> str | None:
     return f"sha256:{hexpart}"
 
 
-def assert_agent_train_lease_image(image: str) -> str:
-    """Fail-closed: agent ``role=train`` image must match current AGENT_RUNNER_IMAGE pin.
+def assert_agent_train_lease_image(image: str, *, expected: str | None = None) -> str:
+    """Fail-closed: agent ``role=train`` image must match the task's TRAIN pin.
 
     Rejects bare tags (``:root_v2``), stale digests (e.g. ``6a9742e9…``), and any
-    image whose digest ≠ the pinned worker ``AGENT_RUNNER_IMAGE`` digest.
+    image whose digest differs from the configured task TRAIN image.
     Accepts exact pin string or same ``@sha256:`` digest (tag@digest form OK).
     """
     img = assert_image_digest_pinned(image)
-    pinned = resolve_agent_runner_image()
+    pinned = assert_image_digest_pinned(expected) if expected else resolve_agent_runner_image()
     want = image_sha256_digest(pinned)
     got = image_sha256_digest(img)
     if img == pinned or (want is not None and got == want):
         return img
     raise ValueError(
-        "agent train lease image must match AGENT_RUNNER_IMAGE pin "
+        "agent train lease image must match the configured TRAIN image pin "
         f"({pinned}); refusing {img!r}"
     )
 
@@ -521,6 +521,7 @@ def run_agent_cpu_worker(
     stage_dir: Path | None = None,
     evidence_dir: Path | None = None,
     require_live_env: bool | None = None,
+    on_ready: Callable[[Any, Any], None] | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -593,6 +594,10 @@ def run_agent_cpu_worker(
                 live = getattr(gw, "_live", {}).get(lid)
                 if live is not None:
                     _reject_resolved_policy(live.resolved.policy, home)
+            if on_ready is not None:
+                # Host can bind a task's sealed evaluation to the freshly
+                # allocated per-run mount before the agent process starts.
+                on_ready(compute, lid)
             if stage_dir is not None:
                 stage_agent_files(
                     compute, lid, stage_dir, work, host_home=home

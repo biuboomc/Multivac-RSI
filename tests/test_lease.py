@@ -17,7 +17,7 @@ def test_leasespec_has_no_policy_fields():
     names = {f.name for f in dataclasses.fields(LeaseSpec)}
     forbidden = {"network", "mounts", "volumes", "env", "secrets", "privileged", "host_path", "keys"}
     assert not (names & forbidden), names & forbidden
-    assert names == {"role", "image", "timeout_s", "gpu", "gpu_mem_gb", "cpu", "mem_gb", "disk_gb", "exclusive", "label"}
+    assert names == {"role", "image", "timeout_s", "gpu", "gpu_mem_gb", "cpu", "mem_gb", "disk_gb", "exclusive", "label", "rsi_id"}
 
 
 def test_leasespec_validation():

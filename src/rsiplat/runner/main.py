@@ -173,6 +173,21 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False))
         return 0
 
+    if args.health:
+        harness = load_harness(args.harness)
+        caps = harness.capabilities()
+        print(json.dumps({
+            "ok": True,
+            "harness": caps.name,
+            "open_source": caps.open_source,
+            "sessions": caps.sessions,
+            "tools": caps.tools,
+            "subagents": caps.subagents,
+            "notes": list(caps.notes),
+            "known": list_harnesses(),
+        }, ensure_ascii=False))
+        return 0
+
     # A: live env evidence first — unlocks Host post-run classification even on
     # early harness failure. C: fail-closed when nail=0 but glue still kills /
     # HINT missing under GATE (four-step). Stdout line survives RELEASE.
@@ -194,19 +209,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": "harness not open source", "name": caps.name}), file=sys.stderr)
         return 2
 
-    if args.health:
-        print(json.dumps({
-            "ok": True,
-            "harness": caps.name,
-            "open_source": caps.open_source,
-            "sessions": caps.sessions,
-            "tools": caps.tools,
-            "subagents": caps.subagents,
-            "notes": list(caps.notes),
-            "known": list_harnesses(),
-        }, ensure_ascii=False))
-        return 0
-
     gate = os.environ.get("RSI_AGENT_GATE")
     # Production default mount root. If absent, HarnessSurface falls back to workdir/harness.
     # Unit tests omit mount_root so they never accidentally follow a host /workspace/mount_space.
@@ -215,11 +217,14 @@ def main(argv: list[str] | None = None) -> int:
         start_cfg["agent_gate"] = gate
     harness.start(workdir=workdir, config=start_cfg)
     try:
-        from rsiplat.initialization import prepare_turn_prompt, write_opening_brief
+        from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief
 
         # Product hard step: always materialize + inject opening brief as first
         # user content for this runner process (names .rsi/inventory.json).
-        write_opening_brief(workdir, engine_id=args.harness)
+        # A task package may stage a scoped opening brief before the harness
+        # starts. Keep it; the generic brief is only a fallback.
+        if load_opening_brief(workdir) is None:
+            write_opening_brief(workdir, engine_id=args.harness)
         raw_prompt = args.prompt if args.prompt is not None else os.environ.get("RSI_PROMPT")
         prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
         if args.own_loop:

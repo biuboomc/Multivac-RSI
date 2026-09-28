@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -160,12 +161,17 @@ def image_for_role(role: str, image: str) -> str:
 
     ``rsiplat lease request`` historically defaulted ``--image`` to
     ``local:agent``. The rjob backend rejects that before the replica
-    exists (env lease FAILED); train also must match the worker pin.
-    Empty / ``local:agent`` → current ``AGENT_RUNNER_IMAGE`` digest pin.
+    exists (env lease FAILED); train must match the task's TRAIN pin.
+    Empty / ``local:agent`` → ``RSI_TRAIN_IMAGE`` for train, otherwise the
+    general ``AGENT_RUNNER_IMAGE`` digest pin.
     Explicit wrong digests are still rejected at AgentGate (fail-closed).
     """
     img = str(image).strip()
     if img in {"", "local:agent"}:
+        if str(role) == "train":
+            train_image = (os.environ.get("RSI_TRAIN_IMAGE") or "").strip()
+            if train_image:
+                return train_image
         from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
 
         return AGENT_RUNNER_IMAGE

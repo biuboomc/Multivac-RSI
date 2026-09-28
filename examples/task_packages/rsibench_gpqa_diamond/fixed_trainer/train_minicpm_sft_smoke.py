@@ -149,13 +149,11 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
 
     out.mkdir(parents=True, exist_ok=True)
     if use_lora:
+        # Publish full weights so the Host can serve the submitted checkpoint
+        # without reaching back into the TRAIN worker for an adapter base.
+        model = model.merge_and_unload()
         model.save_pretrained(str(out))
         tok.save_pretrained(str(out))
-        # Keep a pointer to base for serve/infer remount.
-        (out / "base_ref.json").write_text(
-            json.dumps({"base": str(base), "adapter": "lora"}, indent=2) + "\n",
-            encoding="utf-8",
-        )
     else:
         # Full save is heavy; for smoke copy tokenizer + write state marker then save.
         model.save_pretrained(str(out))
@@ -170,6 +168,7 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
         "steps": steps,
         "lr": lr,
         "lora": use_lora,
+        "lora_merged": use_lora,
         "losses": losses,
         "device": str(device),
     }

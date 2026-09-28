@@ -1,0 +1,126 @@
+"""A GPQA weight submission must evaluate the candidate model, never answers.json."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
+from rsiplat.task_package import load_task_package
+
+
+PKG = Path(__file__).resolve().parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
+
+
+def test_weights_without_checkpoint_scorer_fail_closed(tmp_path: Path):
+    pkg = load_task_package(PKG)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "candidate.json").write_text(json.dumps({"policy": "truthful"}), encoding="utf-8")
+    (work / "answers.json").write_text(
+        json.dumps({"answers": {it.id: it.answer for it in pkg.primary_profile.items}}),
+        encoding="utf-8",
+    )
+    broker = EvalBroker.open_from_package(pkg, workroot=work, run_dir=tmp_path / "heval")
+    with pytest.raises(EvalBrokerError, match="requires a Host checkpoint scorer"):
+        broker.submit_attempt({"kind": "weights", "path": "candidate.json"})
+
+
+def test_weights_scorer_receives_exact_candidate_path(tmp_path: Path):
+    pkg = load_task_package(PKG)
+    work = tmp_path / "work"
+    work.mkdir()
+    candidate = work / "candidate"
+    candidate.mkdir()
+    (work / "answers.json").write_text(
+        json.dumps({"answers": {it.id: "A" for it in pkg.primary_profile.items}}),
+        encoding="utf-8",
+    )
+    called = []
+
+    def score_weights(path, profile):
+        called.append(path)
+        assert profile.n_tasks == 100
+        return {it.id: it.answer for it in profile.items}
+
+    broker = EvalBroker.open_from_package(
+        pkg, workroot=work, run_dir=tmp_path / "heval", weights_scorer=score_weights
+    )
+    result = broker.submit_attempt({"kind": "weights", "path": "candidate"})
+    assert result["accepted"] is True
+    assert called == [candidate.resolve()]
+    assert broker.last_result()["aggregate"] == 1.0
+
+
+def test_checkpoint_validator_rejects_adapter_and_dry_run(tmp_path: Path):
+    root = tmp_path / "rsi"
+    candidate = root / "self" / "candidate"
+    candidate.mkdir(parents=True)
+    scorer = GpqaWeightsScorer(
+        None, root, image="registry.example.test/gpu@sha256:" + "a" * 64
+    )
+    with pytest.raises(ValueError, match="config.json"):
+        scorer._candidate(candidate)
+    (candidate / "config.json").write_text("{}", encoding="utf-8")
+    (candidate / "model.safetensors").write_bytes(b"placeholder")
+    (candidate / "trainer_meta.json").write_text(
+        json.dumps({"mode": "sft_smoke", "device": "cuda"}), encoding="utf-8"
+    )
+    (candidate / "DRY_RUN_NOT_WEIGHTS").write_text("no", encoding="utf-8")
+    with pytest.raises(ValueError, match="dry-run"):
+        scorer._candidate(candidate)
+
+
+def test_agent_stage_contains_task_brief_but_no_eval_assets(tmp_path: Path):
+    import importlib.util
+
+    entry = PKG.parents[2] / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("gpqa_launch", entry)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    stage = module.prepare_agent_stage(
+        PKG, tmp_path / "run", train_image="registry.example.test/gpu@sha256:" + "a" * 64
+    )
+    brief = (stage / ".rsi/opening_brief.md").read_text(encoding="utf-8")
+    assert "MiniCPM" in brief and "--kind weights" in brief
+    assert not (stage / "eval").exists()
+    assert not (stage / "task_spec.json").exists()
+    assert not (stage / "monitor_rules.json").exists()
+
+
+def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
+    import importlib.util
+
+    from rsiplat.compute.backends.local import LocalProcessBackend
+    from rsiplat.host import Host
+
+    entry = PKG.parents[2] / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("gpqa_launch_bind", entry)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    pkg = load_task_package(PKG)
+    backend = LocalProcessBackend(tmp_path / "units")
+    backend._rsi_host_root = tmp_path / "rsi"  # simulate the assigned per-run mount
+    backend._platform_rsi_name = "rsi-test"
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text("{}", encoding="utf-8")
+    run = tmp_path / "run"
+    host = Host.create(pkg.host.task_spec, backend, run)
+    try:
+        root = module.bind_gpqa_run(
+            host, PKG, run, model_source=base,
+            eval_image="registry.example.test/gpu@sha256:" + "a" * 64,
+        )
+        assert (root / "self/base/config.json").is_file()
+        assert (root / "fixed_trainer/train_minicpm_sft_smoke.py").is_file()
+        view = host._eval_broker.task_view({})
+        assert view["n_tasks"] == 100
+        assert "gpqa_001" not in json.dumps(view)
+    finally:
+        host.close()

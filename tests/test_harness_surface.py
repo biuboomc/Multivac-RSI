@@ -39,7 +39,9 @@ def test_ensure_all_surfaces(tmp_path: Path):
         assert (tmp_path / "harness" / eng / "skills").is_dir()
 
 
-def test_cli_engines_start_without_binary(tmp_path: Path):
+def test_cli_engines_start_without_binary(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("RSI_HARNESS_SURFACE_ONLY", "1")
+    monkeypatch.delenv("DSH_PROVIDER", raising=False)
     for name in ("dsh", "codex", "opencode", "pi"):
         h = load_harness(name)
         h.start(workdir=tmp_path, config={})

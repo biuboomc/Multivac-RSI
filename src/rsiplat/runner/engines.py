@@ -120,6 +120,8 @@ class DshHarness(CliHarnessGlue):
         )
 
     def resolve_binary(self) -> str | None:
+        if (os.environ.get("RSI_HARNESS_SURFACE_ONLY") or "").strip().lower() in {"1", "true", "yes"}:
+            return None
         if _dsh_sdk_available():
             return "deepseek_harness.sdk"
         return super().resolve_binary()
@@ -565,7 +567,9 @@ class OpenCodeHarness(CliHarnessGlue):
                 provider: {
                     "npm": "@ai-sdk/openai-compatible",
                     "name": "NewAPI" if provider.lower() == "newapi" else provider,
-                    "options": {"baseURL": base_url, "apiKey": api_key},
+                    # OpenCode resolves this at runtime; the credential must
+                    # not be persisted in the worker workspace or artifacts.
+                    "options": {"baseURL": base_url, "apiKey": "{env:OPENAI_API_KEY}"},
                     "models": {model: {"name": model}},
                 }
             },
