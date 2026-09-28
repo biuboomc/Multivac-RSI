@@ -331,7 +331,7 @@ def test_harness_self_mod_with_mount_writes_mount_harness(tmp_path):
     wd = tmp_path / "wd"
     wd.mkdir()
     # Documented production root: /workspace/mount_space/harness
-    assert str(PLATFORM_MOUNT_ROOT / "harness") == "/workspace/mount_space/harness"
+    assert (PLATFORM_MOUNT_ROOT / "harness").as_posix() == "/workspace/mount_space/harness"
 
     surf = HarnessSurface(wd, "stub", mount_root=mount)
     assert surf.root == mount / "harness" / "stub"

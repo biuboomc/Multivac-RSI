@@ -331,7 +331,7 @@ def ensure_workspace_git_for_codex_sandbox(
     _reject_host_home("git placeholder dest", dest, home)
     with tempfile.TemporaryDirectory(prefix="rsi-git-placeholder-") as td:
         head = Path(td) / "HEAD"
-        head.write_text(_GIT_PLACEHOLDER_HEAD, encoding="utf-8")
+        head.write_bytes(_GIT_PLACEHOLDER_HEAD.encode("utf-8"))
         compute.put(lease, head, dest)
     return dest
 
@@ -355,7 +355,7 @@ def ensure_workspace_agents_for_codex_sandbox(
     _reject_host_home("agents placeholder dest", dest, home)
     with tempfile.TemporaryDirectory(prefix="rsi-agents-placeholder-") as td:
         marker = Path(td) / ".rsi-keep"
-        marker.write_text(_AGENTS_PLACEHOLDER_CONTENT, encoding="utf-8")
+        marker.write_bytes(_AGENTS_PLACEHOLDER_CONTENT.encode("utf-8"))
         compute.put(lease, marker, dest)
     return dest
 

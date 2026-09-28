@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import socket
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,30 @@ from rsiplat.spec import (
 )
 
 from fakes import FakeGpuBackend
+
+
+def pytest_collection_modifyitems(items):
+    """The local Unix-socket gate is exercised on Linux, not Windows."""
+    if hasattr(socket, "AF_UNIX"):
+        return
+    unix_modules = (
+        "tests/test_agent_cli.py::",
+        "tests/test_agent_gate_tcp.py::",
+        "tests/test_connect_cli_executor.py::",
+    )
+    unix_cases = {
+        "tests/test_agent_cpu.py::test_cpu_worker_injects_tcp_gate_not_host_home",
+        "tests/test_agent_cpu.py::test_cpu_worker_refuses_home_and_unix_gate_before_lease",
+        "tests/test_deploy_handover.py::test_agent_gate_rejects_deploy_request",
+        "tests/test_deploy_handover.py::test_agent_gate_handover_stop_requires_initiator_eq_next_gen",
+        "tests/test_eval_broker_gate.py::test_eval_cli_and_audit_kind",
+        "tests/test_harness_gate_skills.py::test_harness_side_lease_connect_smoke",
+    }
+    mark = pytest.mark.skip(reason="requires Unix-domain AgentGate sockets")
+    for item in items:
+        nodeid = item.nodeid.replace("\\", "/")
+        if nodeid.startswith(unix_modules) or nodeid in unix_cases:
+            item.add_marker(mark)
 
 
 def make_task(*, strict: bool, feedback=FeedbackGranularity.AGGREGATE,
