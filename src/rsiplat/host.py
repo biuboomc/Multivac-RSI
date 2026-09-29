@@ -314,6 +314,7 @@ class Host:
         run_dir: object | None = None,
         broker: object | None = None,
         weights_scorer: object | None = None,
+        code_scorer: object | None = None,
     ):
         """Bind a Host-only EvalBroker to this run and to a running gate.
 
@@ -351,6 +352,7 @@ class Host:
                 workroot=Path(workroot) if workroot is not None else self.workspace,
                 run_dir=heval_dir,
                 weights_scorer=weights_scorer,  # type: ignore[arg-type]
+                code_scorer=code_scorer,  # type: ignore[arg-type]
                 dataset_scorer=dataset_scorer,
                 journal=journal,
             )

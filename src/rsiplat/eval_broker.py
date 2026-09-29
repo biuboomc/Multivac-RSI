@@ -152,6 +152,7 @@ class EvalBroker:
     monitor: Monitor = field(default_factory=Monitor)
     requester: Requester = Requester.HOST
     weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
+    code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
     dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
     iteration_stop: IterationStop = field(default_factory=IterationStop)
     _started_at: float = field(default_factory=time.monotonic, repr=False)
@@ -174,6 +175,7 @@ class EvalBroker:
         requester: Requester = Requester.HOST,
         monitor: Monitor | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
@@ -198,6 +200,7 @@ class EvalBroker:
             monitor=mon,
             requester=requester,
             weights_scorer=weights_scorer,
+            code_scorer=code_scorer,
             dataset_scorer=dataset_scorer,
             iteration_stop=iteration_stop or IterationStop(),
         )
@@ -212,6 +215,7 @@ class EvalBroker:
         requester: Requester = Requester.HOST,
         journal: TrajectoryJournal | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
     ) -> "EvalBroker":
         """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
         from rsiplat.eval_backends import resolve_dataset_scorer
@@ -235,6 +239,7 @@ class EvalBroker:
             requester=requester,
             journal=journal,
             weights_scorer=weights_scorer,
+            code_scorer=code_scorer,
             dataset_scorer=scorer,
             iteration_stop=IterationStop.from_mapping(
                 package.host.task_spec.extra.get("iteration_stop")
@@ -425,6 +430,14 @@ class EvalBroker:
         if kind in {"weights", "code"}:
             if path is None:
                 raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
+            if kind == "code":
+                if self.code_scorer is None:
+                    raise EvalBrokerError(
+                        "code submission requires a Host-bound source scorer", "policy"
+                    )
+                if not path.is_file():
+                    raise EvalBrokerError("code submission needs a patch file", "policy")
+                return {}
             if kind == "weights" and is_rsibench_gpqa_profile(self.profile):
                 # A GPQA weight submission must run inference on that exact
                 # checkpoint. Scoring a sibling answers.json silently turns a
@@ -453,6 +466,15 @@ class EvalBroker:
         kind: str = "answers",
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
+        if kind == "code":
+            if path is None or self.code_scorer is None:
+                raise EvalBrokerError("code scorer is not bound", "policy")
+            try:
+                return self.code_scorer(path, self.profile)
+            except Exception as exc:
+                # The Host keeps the detailed phase log. A worker path or
+                # evaluator exception must not cross the AgentGate surface.
+                raise EvalBrokerError("source evaluation failed; inspect Host phase receipt", "execution") from exc
         if kind == "weights" and self.dataset_scorer is not None and not is_rsibench_gpqa_profile(self.profile):
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")

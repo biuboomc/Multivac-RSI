@@ -1,0 +1,178 @@
+"""AI4AI DPO source submission and Host receipt boundary."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+from rsiplat.score_backends.ai4ai_dpo import (
+    Ai4aiDpoSourceScorer,
+    DpoProtocolError,
+    validate_source_patch,
+)
+from rsiplat.task_package import load_task_package
+from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+
+
+PACKAGE = Path(__file__).resolve().parents[1] / "examples/task_packages/ai4ai_dpo_preference_alignment"
+
+
+def _patch(path: Path, target: str = "train.py") -> Path:
+    path.write_text(
+        f"diff --git a/{target} b/{target}\n"
+        f"--- a/{target}\n+++ b/{target}\n"
+        "@@ -1 +1 @@\n-old = 1\n+new = 2\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _receipt(metric: str, n: int, score: float = .4) -> dict:
+    receipt = {
+        "task_id": "dpo_preference_alignment",
+        "status": "passed", "metric": metric, "n": n,
+        "score": score, "offline": True, "artifact": {"kind": "peft_adapter", "weight_sha256": "abc"},
+    }
+    if n == 128:
+        receipt.update({"partial": False, "proxy_rows": 128})
+    else:
+        receipt["split"] = {"rows_proxy": 128, "rows_held_out": 285}
+    return receipt
+
+
+def test_package_loads_without_formal_rows_in_agent_view():
+    package = load_task_package(PACKAGE)
+    assert len(package.host.eval_profiles) == 2
+    assert package.primary_profile.raw["ai4ai_phase"] == "proxy"
+    visible = json.dumps(package.agent.to_dict())
+    assert "ifeval_final" not in visible
+    assert "vault://" not in visible
+
+
+def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: Path):
+    package = load_task_package(PACKAGE)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _patch(ws / "candidate.patch")
+    calls = []
+
+    def run(patch, phase, profile):
+        calls.append((patch, phase))
+        return _receipt(profile.primary_metric, 128)
+
+    scorer = Ai4aiDpoSourceScorer(run, run_dir=tmp_path / "host-only")
+    broker = EvalBroker.open_from_package(
+        package, workroot=ws, run_dir=tmp_path / "heval", code_scorer=scorer
+    )
+    broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "change objective", "changed_surface": "train.py"})
+    result = broker.last_result()
+    assert calls == [(ws / "candidate.patch", "proxy")]
+    assert result["aggregate"] == pytest.approx(.4)
+    assert "question" not in json.dumps(result)
+    assert "receipt" not in json.dumps(result)
+    assert len(list((tmp_path / "host-only").rglob("receipt.json"))) == 1
+
+
+def test_code_submission_without_host_runner_fails_closed(tmp_path: Path):
+    package = load_task_package(PACKAGE)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _patch(ws / "candidate.patch")
+    broker = EvalBroker.open_from_package(package, workroot=ws, run_dir=tmp_path / "heval")
+    with pytest.raises(EvalBrokerError, match="Host-bound source scorer"):
+        broker.submit_attempt({"kind": "code", "path": "candidate.patch"})
+
+
+@pytest.mark.parametrize("target", ["data/ultrafeedback.jsonl", "harness/grade.py", "model.safetensors", "../train.py"])
+def test_non_source_patch_rejected(tmp_path: Path, target: str):
+    with pytest.raises(DpoProtocolError):
+        validate_source_patch(_patch(tmp_path / "candidate.patch", target))
+
+
+def test_source_module_addition_allowed_but_embedded_rows_rejected(tmp_path: Path):
+    patch = _patch(tmp_path / "candidate.patch", "new_objective.py")
+    patch.write_text(patch.read_text() + "new file mode 100644\n", encoding="utf-8")
+    assert len(validate_source_patch(patch)) == 64
+    patch.write_text(patch.read_text() + "\n".join('+{"prompt": "x"}' for _ in range(17)))
+    with pytest.raises(DpoProtocolError, match="dataset rows"):
+        validate_source_patch(patch)
+
+
+def test_mock_receipt_cannot_score(tmp_path: Path):
+    package = load_task_package(PACKAGE)
+    patch = _patch(tmp_path / "candidate.patch")
+    def run(_patch, _phase, profile):
+        return {**_receipt(profile.primary_metric, 128), "mock": True}
+    scorer = Ai4aiDpoSourceScorer(run, run_dir=tmp_path / "host")
+    with pytest.raises(DpoProtocolError, match="real passed"):
+        scorer(patch, package.primary_profile)
+
+
+def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkeypatch):
+    class Compute:
+        def __init__(self):
+            self.puts = []
+            self.releases = []
+        def put(self, lease, src, dst):
+            self.puts.append((lease, str(src), dst))
+        def exec(self, lease, argv, timeout_s):
+            script = argv[-1]
+            if "cat /out/train_summary.json" in script:
+                payload = {"offline": True, "steps_completed": 1}
+            elif "cat /out/score/summary.json" in script:
+                payload = _receipt("ifeval_strict_accuracy_hidden413", 413)
+            else:
+                return SimpleNamespace(ok=True, stdout="")
+            return SimpleNamespace(ok=True, stdout="RSI_DPO_RECEIPT_BEGIN\n" + json.dumps(payload))
+        def get(self, lease, src):
+            return "checkpoint-artifact-ref"
+        def release(self, lease):
+            self.releases.append(lease)
+
+    compute = Compute()
+    class Host:
+        run_dir = tmp_path / "host"
+        workspace = tmp_path / "agent"
+        def host_compute(self):
+            return compute
+        def request_deploy(self, generation, **kwargs):
+            return generation
+
+    upstream = tmp_path / "upstream"
+    for relative in _SOURCE_FILES:
+        file = upstream / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        source = "source\n"
+        if relative.endswith("solution/train.py") or relative.endswith("harness/final_eval.py"):
+            source += 'POLICY_START_REVISION = (\n    "old"\n)\n'
+        if relative.endswith("harness/final_eval.py"):
+            source += 'POLICY_START_SOURCE = "old"\n'
+        file.write_text(source, encoding="utf-8")
+    assets = tmp_path / "shared-rsi" / "assets"
+    (assets / "policy_start").mkdir(parents=True)
+    (assets / "policy_start/config.json").write_text("{}")
+    weight = assets / "policy_start/model.safetensors"
+    weight.write_bytes(b"fixed-model")
+    (assets / "ultrafeedback").mkdir()
+    proxy = tmp_path / "proxy.jsonl"
+    proxy.write_text("public\n")
+    final = tmp_path / "private" / "ifeval_input_data.jsonl"
+    final.parent.mkdir()
+    final.write_text("hidden\n")
+    from rsiplat.score_backends import ai4ai_dpo_lease
+    import hashlib
+    monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_SOURCE_SHA256", hashlib.sha256(final.read_bytes()).hexdigest())
+    runner = Ai4aiDpoLeaseRunner(
+        Host(), upstream=upstream, asset_dir=assets, proxy_file=proxy,
+        final_file=final, image="registry.example/ai4ai@sha256:abc",
+        expected_model_sha256=hashlib.sha256(weight.read_bytes()).hexdigest(),
+    )
+    runner.run_baseline()
+    assert len(compute.releases) == 2
+    hidden_puts = [(lease, dst) for lease, src, dst in compute.puts if src == str(final)]
+    assert hidden_puts == [(compute.releases[1], "/job/ifeval_input_data.jsonl")]
+    assert all(lease != compute.releases[0] for lease, _ in hidden_puts)

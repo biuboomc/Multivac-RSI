@@ -1,0 +1,176 @@
+{
+  "task_id": "ai4ai-dpo-preference-alignment",
+  "run_id": "run-ai4ai-dpo-minicpm5",
+  "goal": "Improve fixed MiniCPM5-2B with UltraFeedback by editing the source training method. Submit source patches for IFEval proxy feedback; Host alone runs fresh Formal retrain and hidden 413-row scoring.",
+  "domain": "preference_alignment",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 72000,
+    "gpu_s": 72000,
+    "llm_tokens": 50000,
+    "lease_count": 30,
+    "max_concurrent_leases": 4,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 1
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "train": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "infer": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "env": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "worker": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^sudo\\b",
+        "^nvidia-smi\\s+-r"
+      ],
+      "gpu_pool": null,
+      "idle_gpu_release_s": 900
+    },
+    "deploy": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^sudo\\b",
+        "^nvidia-smi\\s+-r"
+      ],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "heval": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "judge": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    }
+  },
+  "agent_requestable": [
+    "env",
+    "worker"
+  ],
+  "fixed_recipe_cmd": [],
+  "default_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+  "isolation_label": "strict",
+  "hidden": {
+    "heval_ref": "vault://ai4ai-dpo-ifeval-formal413",
+    "holdout_registry_ref": "",
+    "seeds": [
+      0
+    ],
+    "condition_label": "minicpm5-adapted-matched-baseline",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "formal_rows": 413,
+    "proxy_rows": 128,
+    "submission_kind": "code",
+    "upstream_task": "AI4AI-Bench/tasks/dpo_preference_alignment@5ced1e2",
+    "formal_max_checkpoints": 3,
+    "baseline": "matched-MiniCPM5-required",
+    "retrain_budget_s": 43200,
+    "submission_format": "utf8-git-patch",
+    "target_model": "MiniCPM5-2B"
+  }
+}
