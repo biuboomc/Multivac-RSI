@@ -44,7 +44,7 @@ def test_rjob_env_is_sent_via_ssh_stdin(monkeypatch):
     monkeypatch.setattr(backend, "_channel_for", lambda job: Channel())
     result = backend.exec("fake", ["python3", "-V"], {"OPENAI_API_KEY": "sensitive-test-key"}, 60)
     assert result.exit_code == 0
-    assert seen["argv"] == ["bash", "-s"]
+    assert seen["argv"] == ["bash", "-l", "-s"]
     assert "OPENAI_API_KEY=sensitive-test-key" in seen["stdin_text"]
     assert "sensitive-test-key" not in " ".join(seen["argv"])
     assert seen["closed"] is True
@@ -468,4 +468,3 @@ def test_worker_still_creates_new_child(backend):
     assert kids1[0] in kids2
     b.destroy(h1)
     b.destroy(h2)
-
