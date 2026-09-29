@@ -215,6 +215,9 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
     out["RSI_TURN_TIMEOUT_S"] = turn_to if turn_to else "0"
     hint = (src.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
     out["RSI_CODEX_COMPUTE_HINT"] = hint if hint else "0"
+    # The worker-resident iteration scheduler resumes the same Codex session
+    # after a turn ends before the task's configured stop condition.
+    out["RSI_CODEX_RESUME"] = (src.get("RSI_CODEX_RESUME") or "1").strip()
 
     return out
 

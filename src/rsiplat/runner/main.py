@@ -227,6 +227,29 @@ def main(argv: list[str] | None = None) -> int:
             write_opening_brief(workdir, engine_id=args.harness)
         raw_prompt = args.prompt if args.prompt is not None else os.environ.get("RSI_PROMPT")
         prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
+        inventory_path = workdir / ".rsi" / "inventory.json"
+        inventory = {}
+        if inventory_path.is_file():
+            try:
+                inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                inventory = {}
+        iteration_raw = inventory.get("iteration_stop") if isinstance(inventory, dict) else None
+        if iteration_raw:
+            from rsiplat.iteration_stop import IterationStop
+            from rsiplat.runner.iteration_session import run_iteration_session
+
+            stop = IterationStop.from_mapping(iteration_raw)
+            report = run_iteration_session(
+                harness, prompt=prompt, workdir=workdir,
+                session_id=args.session_id, stop=stop,
+            )
+            ok = (
+                report.get("stop") in {"attempts", "wall_time", "agent"}
+                and int(report.get("completed_attempts") or 0) >= stop.min_attempts
+            )
+            print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
+            return 0 if ok else 1
         if args.own_loop:
             from rsiplat.runner.own_loop import run_owned_session
 
