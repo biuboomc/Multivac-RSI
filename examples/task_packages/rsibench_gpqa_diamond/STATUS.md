@@ -13,7 +13,7 @@
 > **Agent 评测可见性（源白名单 §1.D）：** 可见尝试级聚合准确率 / invalid answer / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断（禁衍生训练）；**不可见** GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories。见 `/workspace/rsi-four-pack-source-task-deepdive.md` §1.D。
 >
 > **身份字段：** `self_modify_agent=false`（仅包2 Gödel 为 true）；`harness_model=platform-owned`；`target=MiniCPM`（`target_locked`；无平台默认 Qwen）。关单叙事 = 合成数据 → **主 agent 经 AgentGate 自申领 GPU≤1**（`lease request --role train`）+ 固定 trainer 训 MiniCPM → **`eval submit-attempt --kind weights`**；**禁止外环代 submit rjob GPU**；**Tinker/Qwen 不是关单必要条件**。**未宣称包1已关单。**
-**Agent CPU 镜像钉死（harness 居住）：** harness **住在** `agent_cpu` / `root_v2`；`extra.agent_runner_image` / `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` (通用 fallback；任务以 `extra.agent_runner_image` 为准)；当前任务镜像 = `registry.example/project-gpu/rsiplat-agent-runner@sha256:a47c81d95bc796b2a10e558b66d4f8eff2266da26ee194342a095e1f9a5f60fe`；容器内 `python -m rsiplat.runner.main`（pid/logs 在 worker）。不改用于 train/infer/env 的 `default_image`。**身份：** Host/control-plane 必须设置 `RSIPLAT_RJOB_SSH_IDENTITY` 或提供 `~/.ssh/id_ed25519`；密钥不得进入 agent workspace（见 `docs/TEST_SAFETY.md`）。
+**Agent CPU 镜像钉死（harness 居住）：** harness **住在** `agent_cpu` / `root_v2`；`extra.agent_runner_image` / `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` (通用 fallback；任务以 `extra.agent_runner_image` 为准)；当前任务镜像 = `registry.example/project-gpu/rsiplat-agent-runner@sha256:0f909442b5f60ccecd340712e8a3fcacd13425c9ec3e750ede45d418d49f8466`；容器内 `python -m rsiplat.runner.main`（pid/logs 在 worker）。不改用于 train/infer/env 的 `default_image`。**身份：** Host/control-plane 必须设置 `RSIPLAT_RJOB_SSH_IDENTITY` 或提供 `~/.ssh/id_ed25519`；密钥不得进入 agent workspace（见 `docs/TEST_SAFETY.md`）。
 
 ## 包1关单（唯一口径）
 
