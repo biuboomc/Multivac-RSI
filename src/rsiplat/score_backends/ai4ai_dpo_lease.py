@@ -205,6 +205,7 @@ class Ai4aiDpoLeaseRunner:
                         "setup", compute=compute, lease=lease, token=token)
             train = (
                 "set -euo pipefail; cd /workspace; "
+                "export PATH=/opt/conda/bin:$PATH; "
                 "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1; "
                 f"export MAX_WALL_TIME_SECONDS={budget} OUTPUT_DIR=/out "
                 "POLICY_START=/assets/models/policy_start TRAIN_DATA=/assets/data/ultrafeedback; "
@@ -222,7 +223,8 @@ class Ai4aiDpoLeaseRunner:
             checkpoint = compute.get(lease, "/job/checkpoint.tar.gz")
             if phase == "proxy":
                 evaluate = (
-                    "set -euo pipefail; export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
+                    "set -euo pipefail; export PATH=/opt/conda/bin:$PATH; "
+                    "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
                     "unshare -n python3 /opt/harness/fast_eval.py "
                     "--checkpoint /out/checkpoint --reference /assets/models/policy_start "
                     "--data /assets/data/ifeval_proxy --out /out/proxy.json --gpus 1 "
@@ -255,7 +257,8 @@ class Ai4aiDpoLeaseRunner:
             self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
                         "score setup", compute=compute, lease=lease, token=token)
             command = (
-                "set -euo pipefail; export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
+                "set -euo pipefail; export PATH=/opt/conda/bin:$PATH; "
+                "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
                 "unshare -n python3 /opt/harness/final_eval.py "
                 "--checkpoint /ckpt --assets /assets --output /out/score "
                 "--reward-path /out/reward --gpus 1 > /out/score.log 2>&1; "
