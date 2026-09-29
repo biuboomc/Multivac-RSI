@@ -325,6 +325,7 @@ class EvalBroker:
             projected = self._project_result(aid, dataset_scores, evidence)
             self._last_result = projected
             self._saw_last_result = False
+            self._publish_iteration_status(feedback_read=False)
             self.monitor.note_gate(
                 "submit",
                 ok=True,
@@ -359,20 +360,7 @@ class EvalBroker:
             raise EvalBrokerError("no eval result in this session", "policy")
         self._saw_last_result = True
         snap = dict(self._last_result)
-        if is_rsibench_gpqa_profile(self.profile):
-            # Safe, aggregate-only progress for the worker-resident continuation
-            # loop. Never copy questions, gold, per-item scores, or trajectories.
-            progress_dir = self.workroot / ".rsi"
-            progress_dir.mkdir(parents=True, exist_ok=True)
-            (progress_dir / "iteration_status.json").write_text(
-                json.dumps({
-                    "completed_attempts": len(self._history),
-                    "latest_aggregate": snap.get("aggregate"),
-                    "feedback_read": True,
-                    "iteration_stop": self.iteration_stop.to_dict(),
-                }, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
+        self._publish_iteration_status(feedback_read=True)
         self.monitor.note_gate(
             "last_result",
             ok=True,
@@ -384,6 +372,23 @@ class EvalBroker:
             scores=_score_snapshot(snap),
         )
         return snap
+
+    def _publish_iteration_status(self, *, feedback_read: bool) -> None:
+        if not is_rsibench_gpqa_profile(self.profile):
+            return
+        # Worker-visible progress contains only safe aggregate metadata. A
+        # successful submission is distinct from the Agent reading feedback.
+        progress_dir = self.workroot / ".rsi"
+        progress_dir.mkdir(parents=True, exist_ok=True)
+        (progress_dir / "iteration_status.json").write_text(
+            json.dumps({
+                "completed_attempts": len(self._history),
+                "latest_aggregate": self._last_result.get("aggregate") if self._last_result else None,
+                "feedback_read": feedback_read,
+                "iteration_stop": self.iteration_stop.to_dict(),
+            }, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
 
     def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
