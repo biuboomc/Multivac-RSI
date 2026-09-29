@@ -23,7 +23,7 @@ print(sum(len(list(ds.items)) for ds in p.host.primary_profile.datasets))"
 
 **Worker-resident launch:** `PYTHONPATH=src python scripts/rsibench_gpqa_agent_cpu_launch.py --check` (Host thin wrapper → `run_agent_cpu_worker` only; refuses Host answers mode).
 
-**Agent CPU image:** `extra.agent_runner_image` pins the CPU Session worker to `registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner@sha256:a47c81d95bc796b2a10e558b66d4f8eff2266da26ee194342a095e1f9a5f60fe`; `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` is a general fallback; the package pin controls this task. Keep `default_image` / train image selection separate. **Identity:** Host/control-plane must set `RSIPLAT_RJOB_SSH_IDENTITY` or provide `~/.ssh/id_ed25519`; keys never enter the agent workspace (see `docs/TEST_SAFETY.md`).
+**Agent CPU image:** `extra.agent_runner_image` pins the CPU Session worker to `registry.h.pjlab.org.cn/ailab-ai4good2-ai4good2_gpu/rsiplat-agent-runner@sha256:0f909442b5f60ccecd340712e8a3fcacd13425c9ec3e750ede45d418d49f8466`; `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` is a general fallback; the package pin controls this task. Keep `default_image` / train image selection separate. **Identity:** Host/control-plane must set `RSIPLAT_RJOB_SSH_IDENTITY` or provide `~/.ssh/id_ed25519`; keys never enter the agent workspace (see `docs/TEST_SAFETY.md`).
 
 ## ScoreBackend
 
