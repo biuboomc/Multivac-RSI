@@ -359,6 +359,20 @@ class EvalBroker:
             raise EvalBrokerError("no eval result in this session", "policy")
         self._saw_last_result = True
         snap = dict(self._last_result)
+        if is_rsibench_gpqa_profile(self.profile):
+            # Safe, aggregate-only progress for the worker-resident continuation
+            # loop. Never copy questions, gold, per-item scores, or trajectories.
+            progress_dir = self.workroot / ".rsi"
+            progress_dir.mkdir(parents=True, exist_ok=True)
+            (progress_dir / "iteration_status.json").write_text(
+                json.dumps({
+                    "completed_attempts": len(self._history),
+                    "latest_aggregate": snap.get("aggregate"),
+                    "feedback_read": True,
+                    "iteration_stop": self.iteration_stop.to_dict(),
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
         self.monitor.note_gate(
             "last_result",
             ok=True,

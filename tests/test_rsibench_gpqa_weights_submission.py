@@ -183,6 +183,9 @@ def test_weights_scorer_receives_exact_candidate_path(tmp_path: Path):
     assert result["accepted"] is True
     assert called == [candidate.resolve()]
     assert broker.last_result()["aggregate"] == 1.0
+    progress = json.loads((work / ".rsi" / "iteration_status.json").read_text(encoding="utf-8"))
+    assert progress["completed_attempts"] == 1
+    assert progress["feedback_read"] is True
 
 
 def test_checkpoint_validator_rejects_adapter_and_dry_run(tmp_path: Path):
