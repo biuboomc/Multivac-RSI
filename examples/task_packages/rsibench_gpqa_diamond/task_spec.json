@@ -6,7 +6,7 @@
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
   "budget": {
-    "wall_s": 7200,
+    "wall_s": 21600,
     "gpu_s": 7200,
     "llm_tokens": 50000,
     "lease_count": 50,
