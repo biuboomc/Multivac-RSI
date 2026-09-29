@@ -485,7 +485,7 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
         "FIRST create and verify at least 16 original, non-evaluation training rows "
         "as JSONL {question, answer} at /workspace/mount_space/train/synthetic.jsonl. "
         "Do this before requesting a GPU.\n"
-        "THEN use AgentGate: `rsiplat lease request --role train --gpu 1`, "
+        "THEN use AgentGate: `rsiplat lease request --role train --gpu 1 --cpu 8 --mem 128`, "
         "`rsiplat lease wait <lease_id> --until READY --timeout 7200`, "
         "and run /workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py "
         "against /workspace/mount_space/self/base and your JSONL. Save full CUDA-trained "
