@@ -75,6 +75,8 @@ def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: 
     assert "question" not in json.dumps(result)
     assert "receipt" not in json.dumps(result)
     assert len(list((tmp_path / "host-only").rglob("receipt.json"))) == 1
+    broker.request_final()
+    assert broker.selected_payload_path() == ws / "candidate.patch"
 
 
 def test_code_submission_without_host_runner_fails_closed(tmp_path: Path):

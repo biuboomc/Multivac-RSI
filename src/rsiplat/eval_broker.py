@@ -157,6 +157,7 @@ class EvalBroker:
     iteration_stop: IterationStop = field(default_factory=IterationStop)
     _started_at: float = field(default_factory=time.monotonic, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
+    _payload_paths: dict[str, Path] = field(default_factory=dict, repr=False)
     _last_result: dict[str, Any] | None = field(default=None, repr=False)
     _saw_last_result: bool = field(default=False, repr=False)
 
@@ -326,6 +327,8 @@ class EvalBroker:
                 answers=answers,
             )
             self._history.append(record)
+            if path is not None:
+                self._payload_paths[aid] = path
             evidence = self.monitor.audit_evidence(tuple(self._history))
             projected = self._project_result(aid, dataset_scores, evidence)
             self._last_result = projected
@@ -404,6 +407,16 @@ class EvalBroker:
         self.monitor.note_gate("request_final", ok=True, attempt_id=sel.attempt_id, selected=True)
         return {"attempt_id": sel.attempt_id, "selected": True}
 
+    def selected_payload_path(self) -> Path:
+        """Host-only source artifact selected for a separate Formal replay."""
+        selection = self.heval.session.selection
+        if selection is None:
+            raise EvalBrokerError("no selected attempt", "policy")
+        try:
+            return self._payload_paths[selection.attempt_id]
+        except KeyError as exc:
+            raise EvalBrokerError("selected attempt has no artifact path", "policy") from exc
+
     def _reject_profile_path(self, req: Mapping[str, Any] | None) -> None:
         if req and "profile_path" in req:
             raise EvalBrokerError("agent may not pass profile_path", "policy")
@@ -470,7 +483,14 @@ class EvalBroker:
             if path is None or self.code_scorer is None:
                 raise EvalBrokerError("code scorer is not bound", "policy")
             try:
-                return self.code_scorer(path, self.profile)
+                scored = self.code_scorer(path, self.profile)
+                self.heval.record_external_observe(
+                    attempt_id,
+                    {f"{ds}/{item}": value for ds, items in scored.items() for item, value in items.items()},
+                    source="host_code_scorer",
+                    requester=Requester.HOST,
+                )
+                return scored
             except Exception as exc:
                 # The Host keeps the detailed phase log. A worker path or
                 # evaluator exception must not cross the AgentGate surface.

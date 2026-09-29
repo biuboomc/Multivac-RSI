@@ -48,7 +48,9 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def create_formal_host(package: TaskPackage, run_dir: Path) -> tuple[Host, Path]:
+def create_formal_host(
+    package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None
+) -> tuple[Host, Path]:
     """Create a dedicated privileged Host whose RSI mount is unseen by Agent.
 
     Assets must be copied into the returned ``assets`` path and verified before
@@ -63,7 +65,9 @@ def create_formal_host(package: TaskPackage, run_dir: Path) -> tuple[Host, Path]
         extra_submit_args=("--privileged", "true"),
         job_prefix="ai4ai-dpo",
     )
-    name = backend.ensure_platform_rsi_dir()
+    if rsi_name is not None and not (backend._rsi_host_root / rsi_name / ".ai4ai_formal_only").is_file():
+        raise ValueError("named Formal RSI mount lacks Host-only staging marker")
+    name = backend.ensure_platform_rsi_dir(rsi_name)
     host = Host.create(package.host.task_spec, backend, Path(run_dir))
     return host, backend._rsi_host_root / name / "assets"
 
