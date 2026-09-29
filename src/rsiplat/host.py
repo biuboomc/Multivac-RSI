@@ -411,6 +411,8 @@ class Host:
         generation_id: str,
         *,
         gpu: int = 1,
+        cpu: float = 2.0,
+        mem_gb: int = 8,
         image: str | None = None,
         timeout_s: int = 3600,
         wait: bool = True,
@@ -434,6 +436,8 @@ class Host:
                 image=img,
                 timeout_s=int(timeout_s),
                 gpu=int(gpu),
+                cpu=float(cpu),
+                mem_gb=int(mem_gb),
                 rsi_id=rid,
             )
         )
