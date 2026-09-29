@@ -95,6 +95,7 @@ class GpqaWeightsScorer:
         self.rsi_root = Path(rsi_root).resolve()
         self.image = image
         self.port = int(port)
+        self.last_meta: dict[str, object] = {}
 
     def _candidate(self, path: Path) -> Path:
         candidate = Path(path).resolve()
@@ -194,6 +195,15 @@ class GpqaWeightsScorer:
                 ) + "\n",
                 encoding="utf-8",
             )
+            self.last_meta = {
+                "backend": "rsibench_gpqa_heval",
+                "path": "weights_checkpoint",
+                "invalid_answer": {
+                    "count": sum(not row["letter"] for row in rows),
+                    "n_tasks": len(rows),
+                },
+                "trajectory_structure": {"n_items": len(rows)},
+            }
             return answers
         finally:
             compute.release(lease)

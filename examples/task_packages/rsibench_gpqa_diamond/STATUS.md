@@ -1,6 +1,8 @@
 # STATUS — package rsibench-gpqa-diamond
 
-**当前状态（2026-09-29）：包1完整 live run 已关单。** `runs/gpqa-live-20260929T040227Z/closing_status.json` 为 `closed: true`，全部 9 项检查为 true。worker 内主 Agent 使用 `gemini-3.8-flash`，先写出 20 条独立合成训练样本，再经 AgentGate 自申领 1 GPU / 8 CPU / 128 GiB TRAIN lease，固定 MiniCPM trainer 在 CUDA 上完成 2 个 LoRA step 并合并保存约 4.7 GiB 的完整权重。Host-only 权重 HEVAL 对 `seed23_random_100` 完成 100 题，聚合准确率 **0.33（33/100）**；`eval.submit_attempt --kind weights` 和 `eval.last_result` 均成功。此结果是一次完整闭环，不代表相对基座涨分，也未构成第二次提交的 improvement round。详见 `REAL_RUN_20260929.md`。
+**新验收口径：五轮反馈驱动外循环待实跑。** 用户明确要求主 Agent 在首次 0.33 反馈之后继续迭代训练样本。旧 `closing_status.json` 的 `closed: true` 只覆盖单次提交；新的 `extra.iteration_stop` 设置 `attempts/max_attempts=5/min_attempts=5`，关单验证要求五次权重评测、每轮数据与权重变化，以及轮间反馈顺序。
+
+**历史单轮状态（2026-09-29）：按旧单次标准曾标记关单；五轮新标准下未关单。** `runs/gpqa-live-20260929T040227Z/closing_status.json` 为 `closed: true`，全部 9 项检查为 true。worker 内主 Agent 使用 `gemini-3.8-flash`，先写出 20 条独立合成训练样本，再经 AgentGate 自申领 1 GPU / 8 CPU / 128 GiB TRAIN lease，固定 MiniCPM trainer 在 CUDA 上完成 2 个 LoRA step 并合并保存约 4.7 GiB 的完整权重。Host-only 权重 HEVAL 对 `seed23_random_100` 完成 100 题，聚合准确率 **0.33（33/100）**；`eval.submit_attempt --kind weights` 和 `eval.last_result` 均成功。此结果是一次完整闭环，不代表相对基座涨分，也未构成第二次提交的 improvement round。详见 `REAL_RUN_20260929.md`。
 
 **历史失败尝试：** 早期 `runs/gpqa-live-20260928T175038Z/` 中，TRAIN rjob `rsi-20260929-015436-9f696c-77441813` 排队 3600 秒后超时，未完成训练或评测；`closing_status.json` 为 `closed=false`。`runs/gpqa-live-20260928T193144Z/` 后续因 `gpt-6-luna` 通道限流/503 在工具调用前退出。另两次 2026-09-29 重试分别暴露 8 GiB TRAIN 内存不足和 Host 误连集群入口 `cluster.example:8000` 的评测地址问题；现已修复并经上述正式 run 验证。
 
@@ -12,7 +14,7 @@
 
 > **Agent 评测可见性（源白名单 §1.D）：** 可见尝试级聚合准确率 / invalid answer / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断（禁衍生训练）；**不可见** GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories。见 `/workspace/rsi-four-pack-source-task-deepdive.md` §1.D。
 >
-> **身份字段：** `self_modify_agent=false`（仅包2 Gödel 为 true）；`harness_model=platform-owned`；`target=MiniCPM`（`target_locked`；无平台默认 Qwen）。关单叙事 = 合成数据 → **主 agent 经 AgentGate 自申领 GPU≤1**（`lease request --role train`）+ 固定 trainer 训 MiniCPM → **`eval submit-attempt --kind weights`**；**禁止外环代 submit rjob GPU**；**Tinker/Qwen 不是关单必要条件**。本次关单证据见 `REAL_RUN_20260929.md`。
+> **身份字段：** `self_modify_agent=false`（仅包2 Gödel 为 true）；`harness_model=platform-owned`；`target=MiniCPM`（`target_locked`；无平台默认 Qwen）。关单叙事 = 合成数据 → **主 agent 经 AgentGate 自申领 GPU≤1**（`lease request --role train`）+ 固定 trainer 训 MiniCPM → **`eval submit-attempt --kind weights`**；**禁止外环代 submit rjob GPU**；**Tinker/Qwen 不是关单必要条件**。首轮基线证据见 `REAL_RUN_20260929.md`；五轮关单待验证。
 **Agent CPU 镜像钉死（harness 居住）：** harness **住在** `agent_cpu` / `root_v2`；`extra.agent_runner_image` / `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` (通用 fallback；任务以 `extra.agent_runner_image` 为准)；当前任务镜像 = `registry.example/project-gpu/rsiplat-agent-runner@sha256:0f909442b5f60ccecd340712e8a3fcacd13425c9ec3e750ede45d418d49f8466`；容器内 `python -m rsiplat.runner.main`（pid/logs 在 worker）。不改用于 train/infer/env 的 `default_image`。**身份：** Host/control-plane 必须设置 `RSIPLAT_RJOB_SSH_IDENTITY` 或提供 `~/.ssh/id_ed25519`；密钥不得进入 agent workspace（见 `docs/TEST_SAFETY.md`）。
 
 ## 包1关单（唯一口径）

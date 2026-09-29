@@ -603,12 +603,10 @@ class RjobRlaunchBackend:
                 export = " ".join(
                     f"{shlex.quote(str(k))}={shlex.quote(str(v))}" for k, v in env.items()
                 )
-                wrapped = [
-                    "bash",
-                    "-lc",
-                    f"export {export}; exec " + " ".join(shlex.quote(a) for a in argv),
-                ]
-                return ch.run(wrapped, timeout_s)
+                # Send exported values through SSH stdin: putting them in the
+                # remote command exposes API keys in the local ssh process argv.
+                script = "export " + export + "\nexec " + " ".join(shlex.quote(a) for a in argv) + "\n"
+                return ch.run(["bash", "-s"], timeout_s, stdin_text=script)
             return ch.run(list(argv), timeout_s)
         finally:
             ch.close()

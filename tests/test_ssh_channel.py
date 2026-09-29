@@ -63,3 +63,15 @@ def test_ssh_channel_refuses_empty_argv():
         raise AssertionError("expected ValueError")
     except ValueError:
         pass
+
+
+def test_ssh_channel_sends_secret_script_on_stdin_not_argv():
+    ch = SshSessionChannel(SshTarget(host="cluster.example", user="job"))
+    fake = MagicMock(returncode=0, stdout="ok\n", stderr="")
+    script = "export OPENAI_API_KEY=sensitive-test-key\nexec python3 -V\n"
+    with patch("rsiplat.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"):
+        with patch("rsiplat.compute.ssh_channel.subprocess.run", return_value=fake) as run:
+            result = ch.run(["bash", "-s"], timeout_s=10, stdin_text=script)
+    assert result.exit_code == 0
+    assert "sensitive-test-key" not in " ".join(run.call_args.args[0])
+    assert run.call_args.kwargs["input"] == script

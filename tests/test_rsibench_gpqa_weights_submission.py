@@ -1,7 +1,10 @@
 """A GPQA weight submission must evaluate the candidate model, never answers.json."""
 
 import json
+import os
+import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,8 +12,10 @@ import pytest
 
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.compute.lease import MachineEntry
+from rsiplat.iteration_stop import IterationStop
 from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
 from rsiplat.score_backends import rsibench_gpqa_weights as scorer_module
+from rsiplat.score_backends.rsibench_gpqa_projection import diagnostics_from_host_meta
 from rsiplat.task_package import load_task_package
 
 
@@ -88,6 +93,25 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
     assert seen["health_url"] == "http://127.0.0.1:18765"
     assert seen["request_url"] == "http://127.0.0.1:18765/v1/chat/completions"
     assert seen["released"] == "deploy-1"
+    assert diagnostics_from_host_meta(scorer.last_meta)["invalid_answer"] == {"count": 0, "n_tasks": 1}
+
+
+def test_iteration_stop_modes_and_broker_attempt_cap(tmp_path: Path):
+    assert IterationStop.from_mapping({"mode": "attempts", "max_attempts": 5, "min_attempts": 5}).reject_submit(
+        completed_attempts=5, elapsed_s=0
+    ) == "evaluation attempt limit reached (5)"
+    assert IterationStop.from_mapping({"mode": "wall_time", "wall_s": 60}).reject_submit(
+        completed_attempts=0, elapsed_s=61
+    ) == "iteration wall-time limit reached (60s)"
+    assert IterationStop.from_mapping({"mode": "agent_decides"}).reject_submit(
+        completed_attempts=100, elapsed_s=10**9
+    ) is None
+    pkg = load_task_package(PKG)
+    broker = EvalBroker.open_from_package(pkg, workroot=tmp_path / "work", run_dir=tmp_path / "heval")
+    assert broker.iteration_stop.max_attempts == 5
+    broker._history = [object()] * 5
+    with pytest.raises(EvalBrokerError, match="attempt limit reached"):
+        broker.submit_attempt({"kind": "weights", "path": "candidate"})
 
 
 def test_gpqa_local_forward_targets_replica(tmp_path: Path, monkeypatch):
@@ -194,9 +218,10 @@ def test_agent_stage_contains_task_brief_but_no_eval_assets(tmp_path: Path):
     )
     brief = (stage / ".rsi/opening_brief.md").read_text(encoding="utf-8")
     assert "MiniCPM" in brief and "--kind weights" in brief
-    assert "synthetic.jsonl" in brief and "before requesting a GPU" in brief
+    assert "synthetic_r{r}.jsonl" in brief and "before requesting GPU" in brief
     assert "--timeout 7200" in brief
-    assert len(brief) < 2000
+    assert "5 to 5 weight-evaluation rounds" in brief
+    assert len(brief) < 3000
     inventory = (stage / ".rsi/inventory.json").read_text(encoding="utf-8")
     assert len(inventory) < 2000
     assert "opening_brief" not in inventory
@@ -283,8 +308,13 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     run = tmp_path / "run"
     run.mkdir()
     audit = run / "gate_audit.jsonl"
+    start = time.time() - 20
+
+    def ts(delta):
+        return datetime.fromtimestamp(start + delta, timezone.utc).isoformat().replace("+00:00", "Z")
+
     audit.write_text(
-        json.dumps({"op": "lease.request", "ok": True, "role": "train"}) + "\n"
+        json.dumps({"ts": ts(0), "op": "lease.request", "ok": True, "role": "train", "id": "lease-1"}) + "\n"
     )
     first = module.assess_gpqa_live_run(run)
     assert first["closed"] is False
@@ -296,27 +326,85 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     candidate.mkdir(parents=True)
     (candidate / "config.json").write_text("{}", encoding="utf-8")
     (candidate / "model.safetensors").write_bytes(b"model")
-    (candidate / "trainer_meta.json").write_text(
-        json.dumps({"mode": "sft_smoke", "device": "cuda", "n_train": 1}), encoding="utf-8"
-    )
+    (candidate / "trainer_meta.json").write_text(json.dumps({
+        "mode": "sft_smoke", "device": "cuda", "n_train": 16,
+        "base": "/workspace/mount_space/self/base",
+        "data": "/workspace/mount_space/train/synthetic_r1.jsonl",
+    }), encoding="utf-8")
     train = root / "train"
     train.mkdir()
-    (train / "synthetic.jsonl").write_text('{"question":"q","answer":"a"}\n', encoding="utf-8")
+    data1 = train / "synthetic_r1.jsonl"
+    data1.write_text('{"question":"q","answer":"a"}\n' * 16, encoding="utf-8")
     (run / "rsi_mount.json").write_text(json.dumps({"host_root": str(root)}), encoding="utf-8")
-    heval = run / "heval" / "attempt"
+    heval = run / "heval" / "attempt-1"
     heval.mkdir(parents=True)
     (heval / "candidate.json").write_text(json.dumps({"n_items": 100}), encoding="utf-8")
+    attempt1 = run / "heval" / "attempts" / "att-1"
+    attempt1.mkdir(parents=True)
+    (attempt1 / "result.json").write_text(json.dumps({"status": "completed", "n_tasks": 100}), encoding="utf-8")
+    (run / "ledger.jsonl").write_text(json.dumps({
+        "kind": "session_cmd", "ref": "lease-1",
+        "data": {"cmd": "python3 train_minicpm_sft_smoke.py", "exit": 0},
+    }) + "\n", encoding="utf-8")
     with audit.open("a", encoding="utf-8") as out:
         for row in (
-            {"op": "lease.connect", "ok": True, "has_argv": True},
-            {"op": "lease.release", "ok": True},
-            {"op": "eval.submit_attempt", "ok": True, "kind": "weights"},
-            {"op": "eval.last_result", "ok": True},
+            {"ts": ts(2), "op": "lease.connect", "ok": True, "has_argv": True, "id": "lease-1"},
+            {"ts": ts(3), "op": "lease.release", "ok": True, "id": "lease-1"},
+            {"ts": ts(4), "op": "eval.submit_attempt", "ok": True, "kind": "weights", "path": "self/candidate"},
+            {"ts": ts(5), "op": "eval.last_result", "ok": True},
         ):
             out.write(json.dumps(row) + "\n")
     done = module.assess_gpqa_live_run(run)
     assert done["closed"] is True
     assert all(done["checks"].values())
+
+    (run / "task_spec.json").write_text(json.dumps({"extra": {
+        "iteration_stop": {"mode": "attempts", "max_attempts": 2, "min_attempts": 2}
+    }}), encoding="utf-8")
+    one_of_two = module.assess_gpqa_live_run(run)
+    assert one_of_two["closed"] is False
+    assert one_of_two["completed_attempts"] == 1
+
+    candidate2 = root / "self" / "candidate_r2"
+    candidate2.mkdir()
+    (candidate2 / "config.json").write_text("{}", encoding="utf-8")
+    (candidate2 / "model.safetensors").write_bytes(b"model-2")
+    (candidate2 / "trainer_meta.json").write_text(json.dumps({
+        "mode": "sft_smoke", "device": "cuda", "n_train": 16,
+        "base": "/workspace/mount_space/self/candidate",
+        "data": "/workspace/mount_space/train/synthetic_r2.jsonl",
+    }), encoding="utf-8")
+    data2 = train / "synthetic_r2.jsonl"
+    data2.write_text('{"question":"different","answer":"b"}\n' * 16, encoding="utf-8")
+    os.utime(data2, (start + 6, start + 6))
+    heval2 = run / "heval" / "attempt-2"
+    heval2.mkdir()
+    (heval2 / "candidate.json").write_text(json.dumps({"n_items": 100}), encoding="utf-8")
+    attempt2 = run / "heval" / "attempts" / "att-2"
+    attempt2.mkdir()
+    (attempt2 / "result.json").write_text(json.dumps({"status": "completed", "n_tasks": 100}), encoding="utf-8")
+    with (run / "ledger.jsonl").open("a", encoding="utf-8") as out:
+        out.write(json.dumps({
+            "kind": "session_cmd", "ref": "lease-2",
+            "data": {"cmd": "python3 train_minicpm_sft_smoke.py", "exit": 0},
+        }) + "\n")
+    with audit.open("a", encoding="utf-8") as out:
+        for row in (
+            {"ts": ts(7), "op": "lease.request", "ok": True, "role": "train", "id": "lease-2"},
+            {"ts": ts(8), "op": "lease.connect", "ok": True, "has_argv": True, "id": "lease-2"},
+            {"ts": ts(8.5), "op": "lease.release", "ok": True, "id": "lease-2"},
+            {"ts": ts(9), "op": "eval.submit_attempt", "ok": True, "kind": "weights", "path": "self/candidate_r2"},
+            {"ts": ts(10), "op": "eval.last_result", "ok": True},
+        ):
+            out.write(json.dumps(row) + "\n")
+    (run / "monitor_trajectory.jsonl").write_text(
+        json.dumps({"event": "evidence", "evidence_ok": True}) + "\n", encoding="utf-8"
+    )
+    iterative = module.assess_gpqa_live_run(run)
+    assert iterative["closed"] is True
+    assert iterative["completed_attempts"] == 2
+    assert iterative["checks"]["feedback_driven"] is True
+    assert iterative["checks"]["data_changed"] is True
 
 
 def test_agent_output_is_persisted_with_credentials_redacted(tmp_path: Path, monkeypatch):
