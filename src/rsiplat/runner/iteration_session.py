@@ -48,6 +48,8 @@ def run_iteration_session(
     started = time.monotonic()
     turn = 0
     current = prompt
+    consecutive_errors = 0
+    last_completed = 0
     max_turns = max(30, (stop.max_attempts or 0) * 10) if stop.mode == "attempts" else None
     while True:
         if max_turns is not None and turn >= max_turns:
@@ -57,11 +59,9 @@ def run_iteration_session(
         progress = _progress(workdir)
         completed = int(progress.get("completed_attempts") or 0)
         feedback_read = progress.get("feedback_read") is True
-        if getattr(result, "status", None) != "ok":
-            return {
-                "stop": "turn_error", "turns": turn, "completed_attempts": completed,
-                "error": getattr(result, "error", None),
-            }
+        if completed > last_completed:
+            consecutive_errors = 0
+        last_completed = completed
         if stop.mode == "attempts" and completed >= int(stop.max_attempts or 0) and feedback_read:
             return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
         if stop.mode == "wall_time" and time.monotonic() - started >= int(stop.wall_s or 0):
@@ -69,6 +69,28 @@ def run_iteration_session(
         if stop.mode == "agent_decides" and _agent_chose_stop(workdir):
             return {"stop": "agent", "turns": turn, "completed_attempts": completed}
         target = str(stop.max_attempts) if stop.mode == "attempts" else stop.mode
+        if getattr(result, "status", None) != "ok":
+            consecutive_errors += 1
+            if consecutive_errors >= 3:
+                return {
+                    "stop": "turn_error", "turns": turn, "completed_attempts": completed,
+                    "error": getattr(result, "error", None),
+                }
+            current = (
+                "Resume the SAME GPQA task and Codex session after a model turn "
+                "failure. The Host has recorded "
+                f"{completed}/{target} completed weight evaluations; "
+                f"latest feedback read={feedback_read}. Inspect the existing "
+                "train/synthetic_r*.jsonl and self/candidate_r* files before "
+                "acting. A checkpoint for the next round may already be trained: "
+                "if so, submit those existing weights and read eval.last-result "
+                "without requesting another TRAIN lease. If a submission was "
+                "already accepted, read its feedback; never duplicate it. "
+                "Use only allowed aggregate/invalid-answer feedback and "
+                "continue the configured outer loop."
+            )
+            continue
+        consecutive_errors = 0
         if completed and not feedback_read:
             current = (
                 "Continue the SAME GPQA task and Codex session. Your latest "
