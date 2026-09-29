@@ -2,6 +2,8 @@
 
 Real RSIBench-Data **gpqa_diamond** configuration package (not `demo_control` toy).
 
+**迭代停止策略：** `task_spec.json` 的 `extra.iteration_stop` 可选 `attempts`、`wall_time` 或 `agent_decides`。本次配置为 5 次权重 HEVAL；每次读到聚合反馈后，同一个 worker 内主 Agent 修改合成训练数据、从上轮权重继续训练，再提交新的 checkpoint。早先 `REAL_RUN_20260929.md` 只验证了首轮通路，不是五轮外循环关单。
+
 > **Package-1 closure (关单定义):** harness **住在** `agent_cpu`/`root_v2` worker（Host 仅 `run_agent_cpu_worker`；**禁** Host HarnessExecutor/answers）。主 agent **合成 train**（**禁评测集蒸馏**）→ 经 **AgentGate 自申领** TRAIN lease（`rsiplat lease request --role train --gpu 1`；**GPU≤1**、**stop≠delete**、零额外挂载，仅平台 RSI 目录 remount / **copy into `self/`**）跑 **固定 trainer** 训 **target=MiniCPM** → `eval submit-attempt --kind weights` + 真 ScoreBackend（`rsibench_gpqa_heval`）评测 **训后 checkpoint**。**禁止外环代 submit rjob GPU。** Session `t2-fe-rjob-f6f8011b` / `*_close_loop.py` = **≠关单**。
 >
 > **Closing primary = full seed23_random_100（n≈100）**。`--profile primary` **OR** `--profile full` → n≈100。**medium n16 / smoke n2 = SMOKE ONLY**，不得当作 closing 证据（Dean 2026-09-24）。

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,7 @@ from rsiplat.heval import (
     require_host,
     sanitize_task_view,
 )
+from rsiplat.iteration_stop import IterationStop
 from rsiplat.score_backends.rsibench_gpqa_projection import (
     diagnostics_from_host_meta,
     is_rsibench_gpqa_profile,
@@ -151,6 +153,8 @@ class EvalBroker:
     requester: Requester = Requester.HOST
     weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
     dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
+    iteration_stop: IterationStop = field(default_factory=IterationStop)
+    _started_at: float = field(default_factory=time.monotonic, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
     _last_result: dict[str, Any] | None = field(default=None, repr=False)
     _saw_last_result: bool = field(default=False, repr=False)
@@ -171,6 +175,7 @@ class EvalBroker:
         monitor: Monitor | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
+        iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
         monitor_rules: object | None = None,
     ) -> "EvalBroker":
@@ -194,6 +199,7 @@ class EvalBroker:
             requester=requester,
             weights_scorer=weights_scorer,
             dataset_scorer=dataset_scorer,
+            iteration_stop=iteration_stop or IterationStop(),
         )
 
     @classmethod
@@ -230,6 +236,9 @@ class EvalBroker:
             journal=journal,
             weights_scorer=weights_scorer,
             dataset_scorer=scorer,
+            iteration_stop=IterationStop.from_mapping(
+                package.host.task_spec.extra.get("iteration_stop")
+            ),
             monitor_rules=package.host.monitor_rules,
         )
 
@@ -251,6 +260,12 @@ class EvalBroker:
 
     def submit_attempt(self, req: Mapping[str, Any]) -> dict[str, Any]:
         self._reject_profile_path(req)
+        reason = self.iteration_stop.reject_submit(
+            completed_attempts=len(self._history),
+            elapsed_s=time.monotonic() - self._started_at,
+        )
+        if reason:
+            raise EvalBrokerError(reason, "budget")
         kind = str(req.get("kind") or "answers").strip().lower()
         aid = str(req.get("attempt_id") or _new_attempt_id())
         rationale = str(req.get("rationale") or "")
@@ -502,7 +517,9 @@ class EvalBroker:
             scorer = getattr(self, "dataset_scorer", None) or getattr(self, "dataset_scorer", None)
             # ScoreBackend instance may stash last_meta on the bound callable's self.
             backend = getattr(self, "_score_backend", None)
-            if backend is not None:
+            if self._history and self._history[-1].kind == "weights" and self.weights_scorer is not None:
+                host_meta = getattr(getattr(self.weights_scorer, "__self__", None), "last_meta", None)
+            elif backend is not None:
                 host_meta = getattr(backend, "last_meta", None)
             elif scorer is not None:
                 host_meta = getattr(getattr(scorer, "__self__", None), "last_meta", None)

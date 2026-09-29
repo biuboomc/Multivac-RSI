@@ -23,7 +23,31 @@ from rsiplat.compute.backends.rjob_rlaunch import (
     RjobRlaunchBackend,
 )
 from rsiplat.compute.backends.stubs import RjobRlaunchBackend as RjobRlaunchBackendStub
-from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from rsiplat.compute.lease import ExecResult, LeaseSpec, Requester, Role, new_lease_id
+
+
+def test_rjob_env_is_sent_via_ssh_stdin(monkeypatch):
+    backend = RjobRlaunchBackend(transport=FakeTransport())
+    seen = {}
+
+    class Channel:
+        def run(self, argv, timeout_s, *, stdin_text=None):
+            seen["argv"] = argv
+            seen["stdin_text"] = stdin_text
+            return ExecResult(0, "ok\n", "", 0.01)
+
+        def close(self):
+            seen["closed"] = True
+
+    monkeypatch.setattr(backend, "_job", lambda h: object())
+    monkeypatch.setattr(backend, "_wait_running", lambda job: None)
+    monkeypatch.setattr(backend, "_channel_for", lambda job: Channel())
+    result = backend.exec("fake", ["python3", "-V"], {"OPENAI_API_KEY": "sensitive-test-key"}, 60)
+    assert result.exit_code == 0
+    assert seen["argv"] == ["bash", "-s"]
+    assert "OPENAI_API_KEY=sensitive-test-key" in seen["stdin_text"]
+    assert "sensitive-test-key" not in " ".join(seen["argv"])
+    assert seen["closed"] is True
 from rsiplat.compute.transport import CmdResult
 from rsiplat.plan_compile import LogicalCycleIntent, MediumUnsupportedError, compile_cycle_plan
 
@@ -444,5 +468,4 @@ def test_worker_still_creates_new_child(backend):
     assert kids1[0] in kids2
     b.destroy(h1)
     b.destroy(h2)
-
 

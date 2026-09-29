@@ -185,6 +185,15 @@ def diagnostics_from_host_meta(meta: Mapping[str, Any] | None) -> dict[str, Any]
         if n:
             invalid = {"count": n_invalid, "n_tasks": n}
     base["invalid_answer"] = invalid
+    direct_invalid = meta.get("invalid_answer")
+    if invalid is None and isinstance(direct_invalid, Mapping):
+        try:
+            count = int(direct_invalid["count"])
+            total = int(direct_invalid["n_tasks"])
+            if 0 <= count <= total and total > 0:
+                base["invalid_answer"] = {"count": count, "n_tasks": total}
+        except (KeyError, TypeError, ValueError):
+            pass
     base["timeout"] = meta.get("timeout")
     base["token_cost"] = meta.get("token_cost") or meta.get("budget")
     base["trajectory_structure"] = meta.get("trajectory_structure")

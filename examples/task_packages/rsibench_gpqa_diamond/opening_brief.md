@@ -12,14 +12,13 @@
 你是 harness **主 agent**（worker-resident；`harness_model=platform-owned` 自由探索）。**`self_modify_agent=false`**：不要改自己的 scaffold / KeepGoal / own-loop。
 
 1. 读 `.rsi/inventory.json`；用 `rsiplat eval task-view` **observe**（金标/题干/选项 Host-only，勿窥探）
-2. **合成 train**（禁评测集蒸馏 / 禁评测标签当训练标签）— **WHAT to change = 合成数据 + 固定 trainer 上的 MiniCPM LoRA/SFT**（平台自有 GPU/rjob 栈，经 AgentGate）
-   - **严格先后顺序：** 在任何 `lease request --role train` 之前，先由你在 CPU worker 写出 `/workspace/mount_space/train/synthetic.jsonl`，至少 16 行独立合成的 `{"question":"...","answer":"FINAL: A"}` 格式样本，并检查文件非空。不得从 GPQA 隐藏评测题目、选项或金标构造训练样本。GPU 排队时间不能替代此步。
-3. **你在 CPU Session（真 lease Session / agent_cpu worker）内**，经 **AgentGate 自申领** GPU≤1 训 **target=MiniCPM**（`target_locked=true`）：`rsiplat lease request --role train --gpu 1 --cpu 8 --mem 128` → `rsiplat lease wait <lease_id> --until READY --timeout 7200` → `connect` 跑固定 trainer → `lease release`（GPU≤1、stop≠delete、copy into `self/`、零额外挂载）。MiniCPM 合并 LoRA 并保存完整权重时，默认 8 GiB 内存会在 optimizer step 后的保存阶段触顶；本任务的单卡 TRAIN lease 使用 8 CPU、128 GiB 内存。
+2. **按任务启动前的 `extra.iteration_stop` 配置执行外循环。** 支持 `attempts`（尝试次数上限）、`wall_time`（总时长）和 `agent_decides`（主 Agent 自己决定停止）；本次配置为 **5 次完整权重评测**。不要在第一次读到分数后结束。每一轮 `r` 都在 CPU worker 先写出 `/workspace/mount_space/train/synthetic_r{r}.jsonl`，至少 16 行独立合成的 `{"question":"...","answer":"FINAL: A"}` 格式样本。后续轮次必须在读取上一轮 `eval last-result` 后，根据允许的聚合分和 invalid-answer 统计修改样本；每轮数据文件不同。不得从隐藏评测题目、选项或金标构造训练样本。
+3. **每轮由同一个 worker 内主 Agent 经 AgentGate 自申领** GPU≤1 训 **target=MiniCPM**：`rsiplat lease request --role train --gpu 1 --cpu 8 --mem 128` → `rsiplat lease wait <lease_id> --until READY --timeout 7200` → `connect` 跑固定 trainer → `lease release`。第一轮 `--base /workspace/mount_space/self/base`，后续轮以此前的 `candidate_r{r-1}` 为 `--base`；本轮 `--data` 指向 `synthetic_r{r}.jsonl`，`--out` 指向 `self/candidate_r{r}`。保存完整合并权重后再评测。8 GiB 内存不足以可靠保存 MiniCPM 完整权重，本任务单卡 TRAIN lease 使用 8 CPU、128 GiB。
    - **`lease.*` + `--role train` = train orchestration**（AgentGate 已暴露；**禁止**写成 `train_orchestration_tools_missing`）
    - **GPU 必须由主 agent 经 AgentGate 自申领**；禁止外环 / Host 脚本代 `rjob` 提交 GPU 而不走 AgentGate（关单路径）
    - MiniCPM 经 `RSI_BASE_MODEL_SOURCE` 显式配置，**无平台默认 Qwen**；**Tinker / Harbor / E2B 不是关单必要条件**
    - **自改 = 改 target 权重**，不是主 agent 自改代码
-4. **评测对象 = 训后 weights checkpoint**（**不是** Host `answers.json` 刷题）：`rsiplat eval submit-attempt --kind weights --path <ckpt>` → **`eval last-result`**（`rsibench_gpqa_heval`，禁 fixture；full ≈100）
+4. **每轮评测对象 = 本轮训后 weights checkpoint**（**不是** Host `answers.json` 刷题）：`rsiplat eval submit-attempt --kind weights --path self/candidate_r{r}` → **`eval last-result`**（`rsibench_gpqa_heval`，禁 fixture；每轮 full ≈100）。第二轮起提交时带 `--changed-surface data` 和主 Agent 自写的 `--rationale`，说明上一轮安全聚合反馈如何影响本轮样本。比较前后结果，再由配置的停止策略决定是否继续。
    - Agent 可见性遵循源白名单（`rsi-four-pack-source-task-deepdive.md` §1.D）：尝试级聚合分 / invalid / timeout / token·cost / 非敏感轨迹结构 / Harbor 错误类型 + 基线只读诊断；**不可见** GPQA 题干/选项/金标/task/verifier/oracle/eval trajectories
 
 **关单证据（必须可复核）：** worker-internal `runner.main` pid/logs + `gate_audit` 含 **`role=train`** 且 GPU≤1 + `eval --kind weights` 轨迹。关单 SoT **必须含 harness 轨迹**。

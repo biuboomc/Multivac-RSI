@@ -101,7 +101,7 @@ class SshSessionChannel:
         argv.append(f"{self.target.user}@{self.target.host}")
         return argv
 
-    def run(self, argv: list[str], timeout_s: int) -> ExecResult:
+    def run(self, argv: list[str], timeout_s: int, *, stdin_text: str | None = None) -> ExecResult:
         if self._closed:
             raise RuntimeError("SshSessionChannel is closed")
         if not argv:
@@ -116,6 +116,7 @@ class SshSessionChannel:
                 cmd,
                 capture_output=True,
                 text=True,
+                input=stdin_text,
                 timeout=max(1, int(timeout_s)),
                 env={
                     k: os.environ[k]
