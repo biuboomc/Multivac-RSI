@@ -407,7 +407,8 @@ class CodexHarness(CliHarnessGlue):
         sandbox = (os.environ.get("RSI_CODEX_SANDBOX") or "workspace-write").strip() or "workspace-write"
         resume_mode = os.environ.get("RSI_CODEX_RESUME") == "1"
         turn_i = int(getattr(self, "_codex_turn_count", 0) or 0)
-        if resume_mode and turn_i > 0:
+        resuming = resume_mode and turn_i > 0
+        if resuming:
             argv = [binary, "-a", "never", "exec", "resume", "--last"]
         else:
             argv = [binary, "-a", "never", "exec"]
@@ -433,10 +434,11 @@ class CodexHarness(CliHarnessGlue):
             net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
             if net not in {"0", "false", "no", "off"}:
                 argv.extend(["-c", "sandbox_workspace_write.network_access=true"])
-        argv.extend([
-            "-C", str(self._workdir),
-            "-o", str(out),
-        ])
+        # `codex exec resume` has no -C option. CliHarnessGlue.invoke already
+        # runs in self._workdir, so the resumed session keeps the same cwd.
+        if not resuming:
+            argv.extend(["-C", str(self._workdir)])
+        argv.extend(["-o", str(out)])
         if not base_url and model:
             argv.extend(["-c", f"model={_toml_string(model)}"])
         argv.append(self._augment_prompt(prompt))

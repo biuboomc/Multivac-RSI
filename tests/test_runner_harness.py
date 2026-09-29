@@ -209,6 +209,35 @@ def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
     assert "[model_providers.newapi]" in body
 
 
+def test_codex_resume_keeps_worker_cwd_without_unsupported_dash_c(tmp_path: Path, monkeypatch):
+    from rsiplat.runner.engines import CodexHarness
+
+    monkeypatch.setenv("RSI_CODEX_RESUME", "1")
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setenv("RSI_CODEX_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://proxy.test/v1")
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/bin/codex")
+    monkeypatch.setattr(CodexHarness, "invoke", fake_invoke)
+    harness = CodexHarness()
+    harness.start(workdir=tmp_path, config={})
+    assert harness.run_turn("first", session_id="gpqa").status == "ok"
+    assert harness.run_turn("continue", session_id="gpqa").status == "ok"
+    assert "-C" in calls[0]
+    assert "resume" in calls[1] and "--last" in calls[1]
+    assert "-C" not in calls[1]
+    assert "-o" in calls[1]
+
+
 def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
     from rsiplat.runner.engines import CodexHarness
 
@@ -373,4 +402,3 @@ def test_codex_model_turn_end_stays_error_without_done(tmp_path: Path, monkeypat
     h.start(workdir=tmp_path, config={})
     r = h.run_turn("do lease")
     assert r.status == "error"
-
