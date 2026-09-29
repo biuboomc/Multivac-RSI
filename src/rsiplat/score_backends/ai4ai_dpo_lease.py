@@ -149,9 +149,27 @@ class Ai4aiDpoLeaseRunner:
                     archive.add(source, arcname=name, recursive=False)
         return path
 
-    def _check(self, result: object, label: str) -> None:
-        if not getattr(result, "ok", False):
-            raise DpoProtocolError(f"DPO {label} phase failed on a Host worker")
+    def _check(self, result: object, label: str, *, compute: object | None = None,
+               lease: object | None = None, token: str = "", log_path: str = "") -> None:
+        if getattr(result, "ok", False):
+            return
+        evidence = self.host.run_dir / "ai4ai_dpo_failures" / token
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / f"{label.replace(' ', '_')}.json").write_text(json.dumps({
+            "exit_code": getattr(result, "exit_code", None),
+            "timed_out": getattr(result, "timed_out", None),
+            "stdout": str(getattr(result, "stdout", ""))[-12000:],
+            "stderr": str(getattr(result, "stderr", ""))[-12000:],
+        }, indent=2) + "\n", encoding="utf-8")
+        if compute is not None and lease is not None and log_path:
+            try:
+                tail = compute.exec(lease, ["tail", "-n", "200", log_path], timeout_s=30)
+                (evidence / f"{label.replace(' ', '_')}.log.tail").write_text(
+                    str(getattr(tail, "stdout", "")), encoding="utf-8"
+                )
+            except Exception:
+                pass
+        raise DpoProtocolError(f"DPO {label} phase failed; see Host failure evidence {evidence}")
 
     def _lease(self, generation: str, timeout_s: int):
         return self.host.request_deploy(
@@ -183,7 +201,8 @@ class Ai4aiDpoLeaseRunner:
                 "test -n \"$(find /assets/data/ultrafeedback -name 'train_prefs*.parquet' -print -quit)\"; "
                 "unshare -n true"
             )
-            self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600), "setup")
+            self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
+                        "setup", compute=compute, lease=lease, token=token)
             train = (
                 "set -euo pipefail; cd /workspace; "
                 "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1; "
@@ -195,7 +214,8 @@ class Ai4aiDpoLeaseRunner:
                 "echo RSI_DPO_RECEIPT_BEGIN; cat /out/train_summary.json"
             )
             res = compute.exec(lease, ["bash", "-lc", train], timeout_s=budget + 1200)
-            self._check(res, "train")
+            self._check(res, "train", compute=compute, lease=lease,
+                        token=token, log_path="/out/train.log")
             summary = json.loads(res.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
             if summary.get("offline") is not True or summary.get("steps_completed", 0) < 1:
                 raise DpoProtocolError("DPO train did not produce a real offline checkpoint")
@@ -209,7 +229,8 @@ class Ai4aiDpoLeaseRunner:
                     "> /out/proxy.log 2>&1; echo RSI_DPO_RECEIPT_BEGIN; cat /out/proxy.json"
                 )
                 scored = compute.exec(lease, ["bash", "-lc", evaluate], timeout_s=self.score_timeout_s)
-                self._check(scored, "proxy score")
+                self._check(scored, "proxy score", compute=compute, lease=lease,
+                            token=token, log_path="/out/proxy.log")
                 return json.loads(scored.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1]), checkpoint, summary
             return None, checkpoint, summary
         finally:
@@ -231,7 +252,8 @@ class Ai4aiDpoLeaseRunner:
                 "tar -xzf /job/checkpoint.tar.gz -C /ckpt --strip-components=1; "
                 "test -f /assets/models/policy_start/config.json; unshare -n true"
             )
-            self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600), "score setup")
+            self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
+                        "score setup", compute=compute, lease=lease, token=token)
             command = (
                 "set -euo pipefail; export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
                 "unshare -n python3 /opt/harness/final_eval.py "
@@ -240,7 +262,8 @@ class Ai4aiDpoLeaseRunner:
                 "echo RSI_DPO_RECEIPT_BEGIN; cat /out/score/summary.json"
             )
             result = compute.exec(lease, ["bash", "-lc", command], timeout_s=self.score_timeout_s)
-            self._check(result, "Formal score")
+            self._check(result, "Formal score", compute=compute, lease=lease,
+                        token=token, log_path="/out/score.log")
             return json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
         finally:
             compute.release(lease)
