@@ -330,7 +330,7 @@ class AgentGateHandler:
     def _op_wait(self, req: Mapping[str, Any]) -> dict[str, Any]:
         lid = self._lease_id(req)
         until = str(req.get("until") or "READY")
-        timeout_s = float(req.get("timeout_s", 3600))
+        timeout_s = float(req.get("timeout_s", 7200))
         st = self._client.wait(lid, until=until, timeout_s=timeout_s)
         out: dict[str, Any] = {"id": str(lid), "state": st.value}
         if st.value in ("READY", "RUNNING"):

@@ -528,7 +528,8 @@ def build_parser() -> argparse.ArgumentParser:
     w = lease_sub.add_parser("wait", help="wait until READY or DONE")
     w.add_argument("id")
     w.add_argument("--until", choices=("READY", "DONE"), default="READY")
-    w.add_argument("--timeout", type=float, default=3600)
+    w.add_argument("--timeout", type=float, default=7200,
+                   help="wait for READY or DONE, default 7200 seconds")
     w.set_defaults(func=cmd_lease_wait)
 
     st = lease_sub.add_parser("state", help="print lease state")

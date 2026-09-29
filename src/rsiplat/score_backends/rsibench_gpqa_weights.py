@@ -77,7 +77,7 @@ class GpqaWeightsScorer:
         generation = "gpqa-heval-" + uuid.uuid4().hex[:10]
         compute = self.host.host_compute()
         lease = self.host.request_deploy(
-            generation, gpu=1, image=self.image, timeout_s=7200, wait_timeout_s=1200
+            generation, gpu=1, image=self.image, timeout_s=7200, wait_timeout_s=7200
         )
         try:
             argv = build_vllm_serve_argv(

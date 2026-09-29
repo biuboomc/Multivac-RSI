@@ -87,6 +87,7 @@ def test_agent_stage_contains_task_brief_but_no_eval_assets(tmp_path: Path):
     brief = (stage / ".rsi/opening_brief.md").read_text(encoding="utf-8")
     assert "MiniCPM" in brief and "--kind weights" in brief
     assert "synthetic.jsonl" in brief and "before requesting a GPU" in brief
+    assert "--timeout 7200" in brief
     assert len(brief) < 2000
     inventory = (stage / ".rsi/inventory.json").read_text(encoding="utf-8")
     assert len(inventory) < 2000
@@ -94,6 +95,35 @@ def test_agent_stage_contains_task_brief_but_no_eval_assets(tmp_path: Path):
     assert not (stage / "eval").exists()
     assert not (stage / "task_spec.json").exists()
     assert not (stage / "monitor_rules.json").exists()
+
+
+def test_gpqa_waits_two_hours_for_rjob_ready(tmp_path: Path, monkeypatch):
+    import importlib.util
+
+    from rsiplat.agent_cli import build_parser as build_agent_parser
+    from rsiplat.compute.backends import rjob_rlaunch
+    from rsiplat.host import Host
+
+    entry = PKG.parents[2] / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("gpqa_launch_timeout", entry)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    seen = {}
+
+    class FakeBackend:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr(rjob_rlaunch, "RjobRlaunchBackend", FakeBackend)
+    monkeypatch.setattr(Host, "create", lambda *args: object())
+    monkeypatch.delenv("RSI_AGENT_GATE_LISTEN", raising=False)
+    module.open_host_compute(PKG, tmp_path / "run", "rjob")
+    assert seen["ready_timeout_s"] == 7200
+    assert module.build_parser().parse_args([]).timeout == 21600
+    assert build_agent_parser().parse_args(["lease", "wait", "lease-x"]).timeout == 7200
+    assert load_task_package(PKG).host.task_spec.budget.wall_s == 21600
 
 
 def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):

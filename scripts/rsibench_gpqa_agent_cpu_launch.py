@@ -455,7 +455,7 @@ def open_host_compute(
         backend_obj: Any = LocalProcessBackend(run_dir / "units")
     elif be in {"rjob", "rjob_rlaunch"}:
         # Constructor defaults — do not override image / DEFAULT_RJOB_IMAGE.
-        backend_obj = RjobRlaunchBackend()
+        backend_obj = RjobRlaunchBackend(ready_timeout_s=7200)
     else:
         raise ValueError(f"unsupported backend {backend!r}; use rjob or local")
 
@@ -485,7 +485,8 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
         "FIRST create and verify at least 16 original, non-evaluation training rows "
         "as JSONL {question, answer} at /workspace/mount_space/train/synthetic.jsonl. "
         "Do this before requesting a GPU.\n"
-        "THEN use AgentGate: `rsiplat lease request --role train --gpu 1`, wait for READY, "
+        "THEN use AgentGate: `rsiplat lease request --role train --gpu 1`, "
+        "`rsiplat lease wait <lease_id> --until READY --timeout 7200`, "
         "and run /workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py "
         "against /workspace/mount_space/self/base and your JSONL. Save full CUDA-trained "
         "weights to /workspace/mount_space/self/candidate; release the TRAIN lease. "
@@ -679,7 +680,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model-source", default=None, help="Host-only MiniCPM base directory")
     p.add_argument("--eval-image", default=None, help="Host-only pinned GPU image for checkpoint inference")
     p.add_argument("--prompt", default="pack1 worker-resident free explore")
-    p.add_argument("--timeout", type=int, default=3600)
+    p.add_argument("--timeout", type=int, default=21600)
     p.add_argument("--workdir", default="/workspace")
     p.add_argument(
         "--gate-endpoint",
