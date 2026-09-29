@@ -5,7 +5,7 @@
 > **作废 Session：** `t2-fe-rjob-f6f8011b`（Host `driver_free_explore_agentcpu` / Host answers 路径）— **不得**作为关单或 T2 主路径证据。
 > **假阳性：** 有 `lease.*` 却写 `train_orchestration_tools_missing` = 配置/话术缺口；**`lease request --role train` 即训路径**，勿报 tools_missing。
 
-**Session 配置：** harness **住在** `agent_cpu` / `root_v2` worker（`extra.agent_runner_image` / `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` (通用 fallback；任务以 `extra.agent_runner_image` 为准)；当前任务镜像 = `registry.example/project-gpu/rsiplat-agent-runner@sha256:195a11837c47ad55fd3ad5e7f861fa470867b26310a353c2e067ec51cfbd745e`）；容器内主进程 = `python -m rsiplat.runner.main`（pid/logs 在 worker，**不是** Host）。train/deploy 镜像仍按显式配置。**身份：** Host/control-plane 设置 `RSIPLAT_RJOB_SSH_IDENTITY` 或提供 `~/.ssh/id_ed25519`；密钥不进入 agent workspace（见 `docs/TEST_SAFETY.md`）。
+**Session 配置：** harness **住在** `agent_cpu` / `root_v2` worker（`extra.agent_runner_image` / `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` (通用 fallback；任务以 `extra.agent_runner_image` 为准)；当前任务镜像 = `registry.example/project-gpu/rsiplat-agent-runner@sha256:70ef9c66d370cf898e28e2bc5d56618e1d0f79e6424e7a8bc85e0d6a181fdfbb`）；容器内主进程 = `python -m rsiplat.runner.main`（pid/logs 在 worker，**不是** Host）。train/deploy 镜像仍按显式配置。**身份：** Host/control-plane 设置 `RSIPLAT_RJOB_SSH_IDENTITY` 或提供 `~/.ssh/id_ed25519`；密钥不进入 agent workspace（见 `docs/TEST_SAFETY.md`）。
 
 ## 关单（你必须走的路径）
 
