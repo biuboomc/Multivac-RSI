@@ -51,7 +51,7 @@ def _sha256_file(path: Path) -> str:
 def create_formal_host(
     package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None
 ) -> tuple[Host, Path]:
-    """Create a dedicated privileged Host whose RSI mount is unseen by Agent.
+    """Create a dedicated Host whose RSI mount is unseen by Agent.
 
     Assets must be copied into the returned ``assets`` path and verified before
     constructing ``Ai4aiDpoLeaseRunner``. This separate Host means Formal
@@ -62,7 +62,6 @@ def create_formal_host(
 
     backend = RjobRlaunchBackend(
         ready_timeout_s=7200,
-        extra_submit_args=("--privileged", "true"),
         job_prefix="ai4ai-dpo",
     )
     if rsi_name is not None and not (backend._rsi_host_root / rsi_name / ".ai4ai_formal_only").is_file():
@@ -78,8 +77,8 @@ class Ai4aiDpoLeaseRunner:
     ``asset_dir`` is a Host-seeded, per-run RSI mount subtree containing
     ``policy_start`` and ``ultrafeedback``. It must be a *copy* of pinned inputs,
     never hardlinks to a global model. The full IFEval file is Host-private.
-    A privileged rjob image is required for ``unshare -n``; without it the
-    runner fails instead of silently executing networked candidate code.
+    Ordinary unprivileged H rjobs preserve the scheduler's one-GPU mask and
+    support ``unshare -n``. Namespace failure aborts the replay.
     """
 
     def __init__(self, host: Host, *, upstream: Path, asset_dir: Path,
