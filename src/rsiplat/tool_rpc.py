@@ -94,7 +94,11 @@ class FileToolRpcClient:
         if poll_s <= 0:
             raise ValueError("poll interval must be positive")
         self.requests = _Directory(Path(queue) / "requests")
-        self.responses = _Directory(Path(queue) / "responses")
+        try:
+            self.responses = _Directory(Path(queue) / "responses")
+        except Exception:
+            self.requests.close()
+            raise
         self.poll_s = poll_s
 
     def call(self, method: str, params: dict, *, timeout_s: float = 7200):
@@ -133,12 +137,21 @@ class FileToolRpcHost:
         queue.mkdir(parents=True, exist_ok=True)
         audit.mkdir(parents=True, mode=0o700, exist_ok=True)
         shared, private = _Directory(queue), _Directory(audit)
+        opened = []
         try:
             os.fchmod(private.fd, 0o700)
             self.requests = _Directory.child(shared, "requests", 0o777)
+            opened.append(self.requests)
             self.responses = _Directory.child(shared, "responses", 0o777)
+            opened.append(self.responses)
             self.audit_requests = _Directory.child(private, "requests", 0o700)
+            opened.append(self.audit_requests)
             self.audit_responses = _Directory.child(private, "responses", 0o700)
+            opened.append(self.audit_responses)
+        except Exception:
+            for directory in opened:
+                directory.close()
+            raise
         finally:
             shared.close()
             private.close()
@@ -187,8 +200,11 @@ class FileToolRpcHost:
             if name in self.seen:
                 continue
             if len(self.seen) >= self.max_calls:
-                # Stop accepting new requests; the task owner ends the worker.
-                break
+                self.audit_requests.write(name, {"id": name[:-5], "budget_rejected": True},
+                                          private=True, exclusive=True)
+                self.seen.add(name)
+                self._finish(name, self._response(name, error="Host tool call budget exhausted"))
+                continue
             if len(self.pending) >= self.max_concurrent:
                 break
             try:

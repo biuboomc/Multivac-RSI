@@ -79,3 +79,48 @@ def test_restart_does_not_repeat_finished_or_interrupted_calls(tmp_path):
 def test_audit_inside_shared_queue_rejected(tmp_path):
     with pytest.raises(ValueError, match="Host-private"):
         FileToolRpcHost(tmp_path, tmp_path / "audit", {}, max_calls=1)
+
+
+def test_call_budget_and_finished_recovery(tmp_path):
+    queue, audit = tmp_path / "queue", tmp_path / "private"
+    calls = []
+    name = "a" * 32 + ".json"
+    host = FileToolRpcHost(queue, audit, {"infer": lambda p: calls.append(p) or "ok"}, max_calls=1)
+    (queue / "requests" / name).write_text(json.dumps({
+        "version": 1, "id": name[:-5], "method": "infer", "params": {}}))
+    host.poll(); host.close()
+    assert len(calls) == 1
+    (queue / "responses" / name).unlink()
+    host = FileToolRpcHost(queue, audit, {"infer": lambda p: calls.append(p)}, max_calls=1)
+    assert json.loads((queue / "responses" / name).read_text())["result"] == "ok"
+    other = "b" * 32 + ".json"
+    (queue / "requests" / other).write_text(json.dumps({
+        "version": 1, "id": other[:-5], "method": "infer", "params": {}}))
+    host.poll(); host.close()
+    assert len(calls) == 1
+    assert "budget exhausted" in json.loads((queue / "responses" / other).read_text())["error"]
+
+
+def test_provider_exception_details_stay_private(tmp_path):
+    def fail(_params):
+        raise RuntimeError("credential-looking-provider-exception")
+    queue, audit = tmp_path / "queue", tmp_path / "private"
+    host = FileToolRpcHost(queue, audit, {"infer": fail}, max_calls=1)
+    name = "a" * 32 + ".json"
+    (queue / "requests" / name).write_text(json.dumps({
+        "version": 1, "id": name[:-5], "method": "infer", "params": {}}))
+    host.poll(); host.close()
+    text = (queue / "responses" / name).read_text()
+    assert "Host tool failed" in text
+    assert "credential-looking" not in text
+
+
+def test_preexisting_directory_symlink_is_rejected_without_chmod(tmp_path):
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    protected = tmp_path / "protected"
+    protected.mkdir(mode=0o700)
+    (queue / "requests").symlink_to(protected)
+    with pytest.raises(OSError):
+        FileToolRpcHost(queue, tmp_path / "private", {}, max_calls=1)
+    assert protected.stat().st_mode & 0o777 == 0o700
