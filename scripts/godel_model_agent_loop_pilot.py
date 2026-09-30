@@ -18,12 +18,12 @@ import urllib.request
 from rsiplat.godel_eval import evaluate_solver, validate_solver_source
 
 
-def model_call(base_url, model, key, prompt):
+def model_call(base_url, model, key, prompt, *, max_tokens=4096):
     payload = {"model": model, "messages": [{"role": "user", "content": prompt}]}
     if model.startswith("gpt-6"):
-        payload["max_completion_tokens"] = 1024
+        payload["max_completion_tokens"] = max_tokens
     else:
-        payload["temperature"] = 0.0; payload["max_tokens"] = 1024
+        payload["temperature"] = 0.0; payload["max_tokens"] = max_tokens
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key,
                                                     "Content-Type": "application/json"})
@@ -66,9 +66,11 @@ Previous aggregate public feedback: {json.dumps(baseline)}
 This is source revision {index}. Improve reasoning/answer extraction while
 keeping the source concise and deterministic. Put code in one python fence."""
         raw = model_call(args.base_url, args.driver_model, key, prompt)
+        (args.run_dir / f"attempt-{index}").mkdir(parents=True, exist_ok=True)
+        (args.run_dir / f"attempt-{index}" / "driver-response.txt").write_text(raw, encoding="utf-8")
         candidate_text = extract_source(raw)
         candidate = args.run_dir / f"attempt-{index}" / "solver.py"
-        candidate.parent.mkdir()
+        candidate.parent.mkdir(exist_ok=True)
         candidate.write_text(candidate_text, encoding="utf-8")
         digest = validate_solver_source(candidate)
         result = evaluate_solver(candidate, gpqa_data=args.data_root / "gpqa_diamond.csv",
