@@ -179,6 +179,8 @@
       "min_attempts": 1,
       "max_attempts": 3
     },
-    "agent_runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9"
+    "agent_runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+    "formal_wall_s": 97200,
+    "formal_gpu_s": 86400
   }
 }

@@ -15,6 +15,7 @@ import io
 import re
 import tarfile
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -67,7 +68,13 @@ def create_formal_host(
     if rsi_name is not None and not (backend._rsi_host_root / rsi_name / ".ai4ai_formal_only").is_file():
         raise ValueError("named Formal RSI mount lacks Host-only staging marker")
     name = backend.ensure_platform_rsi_dir(rsi_name)
-    host = Host.create(package.host.task_spec, backend, Path(run_dir))
+    task = package.host.task_spec
+    budget = replace(
+        task.budget,
+        wall_s=float(task.extra["formal_wall_s"]),
+        gpu_s=float(task.extra["formal_gpu_s"]),
+    )
+    host = Host.create(replace(task, budget=budget), backend, Path(run_dir))
     return host, backend._rsi_host_root / name / "assets"
 
 
@@ -179,7 +186,8 @@ class Ai4aiDpoLeaseRunner:
     def _train(self, patch: Path | None, source: Path, phase: str, token: str):
         compute = self.host.host_compute()
         budget = self.proxy_train_timeout_s if phase == "proxy" else self.train_timeout_s
-        lease = self._lease(f"dpo-train-{token}", budget + 1800)
+        lease_wall = budget + 1800 + (self.score_timeout_s if phase == "proxy" else 0)
+        lease = self._lease(f"dpo-train-{token}", lease_wall)
         try:
             compute.put(lease, source, "/job/source.tar.gz")
             if patch is not None:
@@ -202,6 +210,7 @@ class Ai4aiDpoLeaseRunner:
             )
             self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
                         "setup", compute=compute, lease=lease, token=token)
+            export_directory = "checkpoint" if phase == "proxy" else "checkpoints"
             train = (
                 "set -euo pipefail; cd /workspace; "
                 "export PATH=/opt/conda/bin:$PATH; "
@@ -210,7 +219,8 @@ class Ai4aiDpoLeaseRunner:
                 "POLICY_START=/assets/models/policy_start TRAIN_DATA=/assets/data/ultrafeedback; "
                 "unshare -n bash /workspace/run.sh > /out/train.log 2>&1; "
                 "test -f /out/train_summary.json; test -d /out/checkpoint; "
-                "tar -czf /job/checkpoint.tar.gz -C /out checkpoint; "
+                f"test -d /out/{export_directory}; "
+                f"tar -czf /job/checkpoint.tar.gz -C /out {export_directory}; "
                 "echo RSI_DPO_RECEIPT_BEGIN; cat /out/train_summary.json"
             )
             res = compute.exec(lease, ["bash", "-lc", train], timeout_s=budget + 1200)
@@ -239,18 +249,19 @@ class Ai4aiDpoLeaseRunner:
 
     def _formal_score(self, source: Path, checkpoint: object, token: str) -> dict:
         compute = self.host.host_compute()
-        lease = self._lease(f"dpo-score-{token}", self.score_timeout_s + 1800)
+        lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800)
         try:
             compute.put(lease, source, "/job/source.tar.gz")
             compute.put(lease, checkpoint, "/job/checkpoint.tar.gz")
             compute.put(lease, self.final_file, "/job/ifeval_input_data.jsonl")
+            compute.put(lease, Path(__file__).with_name("ai4ai_dpo_score_checkpoints.py"), "/job/score_checkpoints.py")
             setup = (
                 "set -euo pipefail; mkdir -p /opt/harness /assets/models/policy_start "
                 "/assets/data/ifeval_final /ckpt /out/score /job; "
                 "tar -xzf /job/source.tar.gz -C /; "
                 "cp -a /workspace/mount_space/assets/policy_start/. /assets/models/policy_start/; "
                 "cp /job/ifeval_input_data.jsonl /assets/data/ifeval_final/; "
-                "tar -xzf /job/checkpoint.tar.gz -C /ckpt --strip-components=1; "
+                "tar -xzf /job/checkpoint.tar.gz -C /ckpt; "
                 "test -f /assets/models/policy_start/config.json; unshare -n true"
             )
             self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
@@ -258,15 +269,24 @@ class Ai4aiDpoLeaseRunner:
             command = (
                 "set -euo pipefail; export PATH=/opt/conda/bin:$PATH; "
                 "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
-                "unshare -n python3 /opt/harness/final_eval.py "
-                "--checkpoint /ckpt --assets /assets --output /out/score "
-                "--reward-path /out/reward --gpus 1 > /out/score.log 2>&1; "
+                "unshare -n python3 /job/score_checkpoints.py "
+                "--checkpoints /ckpt/checkpoints --assets /assets --output /out/score "
+                "> /out/score.log 2>&1; "
                 "echo RSI_DPO_RECEIPT_BEGIN; cat /out/score/summary.json"
             )
-            result = compute.exec(lease, ["bash", "-lc", command], timeout_s=self.score_timeout_s)
+            result = compute.exec(lease, ["bash", "-lc", command], timeout_s=self.score_timeout_s * 3)
             self._check(result, "Formal score", compute=compute, lease=lease,
                         token=token, log_path="/out/score.log")
-            return json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
+            receipt = json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
+            packed = compute.exec(lease, ["tar", "-czf", "/job/formal_evidence.tar.gz", "-C", "/out", "score"], timeout_s=120)
+            self._check(packed, "evidence export", compute=compute, lease=lease, token=token)
+            evidence_ref = compute.get(lease, "/job/formal_evidence.tar.gz")
+            evidence_dir = self.host.run_dir / "ai4ai_dpo_evidence" / token
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            (evidence_dir / "artifact_ref.json").write_text(
+                json.dumps({"artifact_ref": str(evidence_ref)}, indent=2) + "\n", encoding="utf-8"
+            )
+            return receipt
         finally:
             compute.release(lease)
 
@@ -296,7 +316,7 @@ class Ai4aiDpoLeaseRunner:
         evidence.mkdir(parents=True, exist_ok=False)
         source = self._source_archive(evidence)
         _proxy, checkpoint, train = self._train(None, source, "formal", token)
-        score = self._formal_score(source, checkpoint, token)
         (evidence / "train_summary.json").write_text(json.dumps(train, indent=2) + "\n", encoding="utf-8")
+        score = self._formal_score(source, checkpoint, token)
         (evidence / "score_receipt.json").write_text(json.dumps(score, indent=2) + "\n", encoding="utf-8")
         return score

@@ -101,13 +101,18 @@ def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: 
     )
     broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "change objective", "changed_surface": "train.py"})
     result = broker.last_result()
-    assert calls == [(ws / "candidate.patch", "proxy")]
+    assert len(calls) == 1 and calls[0][1] == "proxy"
+    frozen = calls[0][0]
+    assert frozen.is_relative_to(tmp_path / "heval")
+    assert frozen.read_bytes() == (ws / "candidate.patch").read_bytes()
     assert result["aggregate"] == pytest.approx(.4)
     assert "question" not in json.dumps(result)
     assert "receipt" not in json.dumps(result)
     assert len(list((tmp_path / "host-only").rglob("receipt.json"))) == 1
     broker.request_final()
-    assert broker.selected_payload_path() == ws / "candidate.patch"
+    (ws / "candidate.patch").write_text("changed after submission")
+    assert broker.selected_payload_path() == frozen
+    assert "changed after submission" not in frozen.read_text()
 
 
 def test_code_submission_without_host_runner_fails_closed(tmp_path: Path):
@@ -209,3 +214,30 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     hidden_puts = [(lease, dst) for lease, src, dst in compute.puts if src == str(final)]
     assert hidden_puts == [(compute.releases[1], "/job/ifeval_input_data.jsonl")]
     assert all(lease != compute.releases[0] for lease, _ in hidden_puts)
+
+
+def test_formal_selects_best_valid_of_latest_three(tmp_path: Path, monkeypatch):
+    import sys
+    from rsiplat.score_backends import ai4ai_dpo_score_checkpoints as worker
+    root = tmp_path / "checkpoints"
+    root.mkdir()
+    for step in (1, 2, 10, 20):
+        (root / f"checkpoint-{step}").mkdir()
+    (root / "checkpoint-unfinished").mkdir()
+    calls = []
+    def describe(path, reference):
+        if path.name == "checkpoint-10":
+            raise ValueError("invalid checkpoint")
+    def evaluate(path, assets, out, reward, gpus):
+        calls.append(path.name)
+        return {"status": "passed", "n": 413, "score": .6 if path.name == "checkpoint-2" else .5}
+    monkeypatch.setitem(sys.modules, "checkpoint", SimpleNamespace(describe=describe))
+    monkeypatch.setitem(sys.modules, "final_eval", SimpleNamespace(evaluate=evaluate))
+    output = tmp_path / "score"
+    monkeypatch.setattr(sys, "argv", ["score", "--checkpoints", str(root), "--assets", str(tmp_path / "assets"), "--output", str(output)])
+    worker.main()
+    receipt = json.loads((output / "summary.json").read_text())
+    assert calls == ["checkpoint-2", "checkpoint-20"]
+    assert receipt["score"] == .6
+    assert len(receipt["formal_checkpoints"]) == 3
+    assert receipt["formal_checkpoints"][1]["status"] == "invalid"

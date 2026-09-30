@@ -307,6 +307,15 @@ class EvalBroker:
             )
 
         try:
+            if kind == "code" and path is not None:
+                if not path.is_file():
+                    raise EvalBrokerError("code submission needs a patch file", "policy")
+                # Freeze the submitted bytes on Host before scoring. Agent edits
+                # after feedback cannot change the candidate selected for replay.
+                frozen = self.heval.run_dir / "source_submissions" / aid / path.name
+                frozen.parent.mkdir(parents=True, exist_ok=False)
+                frozen.write_bytes(path.read_bytes())
+                path = frozen
             answers = self._collect_answers(kind, req, path)
             digest = payload_digest(kind=kind, answers=answers, path=path)
             cheat = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
