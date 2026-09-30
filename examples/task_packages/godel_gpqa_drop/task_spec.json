@@ -10,7 +10,11 @@
     "agent": {"network": "open", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
     "worker": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": true, "command_denylist": ["^ssh\\b", "^scp\\b", "^curl\\b", "^wget\\b", "^sudo\\b"]},
     "infer": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
-    "env": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []}
+    "env": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "train": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "deploy": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "heval": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "judge": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []}
   },
   "agent_requestable": ["worker", "infer"],
   "default_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
