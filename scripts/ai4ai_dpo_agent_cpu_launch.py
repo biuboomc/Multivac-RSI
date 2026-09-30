@@ -162,7 +162,8 @@ def main() -> None:
     agent_backend = RjobRlaunchBackend(ready_timeout_s=7200, job_prefix="ai4ai-agent")
     agent_host = Host.create(package.task_spec, agent_backend, args.run_dir / "agent_host")
     formal_host, formal_assets = create_formal_host(
-        package, args.run_dir / "formal_host", rsi_name=args.formal_rsi_name
+        package, args.run_dir / "formal_host", rsi_name=args.formal_rsi_name,
+        proxy_attempts=int(package.task_spec.extra["iteration_stop"]["max_attempts"]),
     )
     runner = Ai4aiDpoLeaseRunner(
         formal_host, upstream=args.upstream, asset_dir=formal_assets,

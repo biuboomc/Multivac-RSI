@@ -50,7 +50,8 @@ def _sha256_file(path: Path) -> str:
 
 
 def create_formal_host(
-    package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None
+    package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None,
+    proxy_attempts: int = 0,
 ) -> tuple[Host, Path]:
     """Create a dedicated Host whose RSI mount is unseen by Agent.
 
@@ -69,10 +70,16 @@ def create_formal_host(
         raise ValueError("named Formal RSI mount lacks Host-only staging marker")
     name = backend.ensure_platform_rsi_dir(rsi_name)
     task = package.host.task_spec
+    if proxy_attempts < 0:
+        raise ValueError("proxy_attempts must be non-negative")
+    # A main-Agent scorer uses this Host for exploratory replays as well as
+    # Formal. Reserve those leases in addition to the full Formal budget.
+    proxy_gpu_s = proxy_attempts * (3600 + 14400)
+    proxy_wall_s = proxy_gpu_s + proxy_attempts * 1800
     budget = replace(
         task.budget,
-        wall_s=float(task.extra["formal_wall_s"]),
-        gpu_s=float(task.extra["formal_gpu_s"]),
+        wall_s=float(task.extra["formal_wall_s"]) + proxy_wall_s,
+        gpu_s=float(task.extra["formal_gpu_s"]) + proxy_gpu_s,
     )
     host = Host.create(replace(task, budget=budget), backend, Path(run_dir))
     return host, backend._rsi_host_root / name / "assets"
