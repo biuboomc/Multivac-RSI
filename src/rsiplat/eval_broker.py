@@ -309,7 +309,7 @@ class EvalBroker:
         try:
             if kind == "code" and path is not None:
                 if not path.is_file():
-                    raise EvalBrokerError("code submission needs a patch file", "policy")
+                    raise EvalBrokerError("code submission needs a patch file; paths are relative to the shared workroot, not the shell cwd. Use the staged inventory's submission command", "policy")
                 # Freeze the submitted bytes on Host before scoring. Agent edits
                 # after feedback cannot change the candidate selected for replay.
                 frozen = self.heval.run_dir / "source_submissions" / aid / path.name
@@ -504,7 +504,7 @@ class EvalBroker:
                         "code submission requires a Host-bound source scorer", "policy"
                     )
                 if not path.is_file():
-                    raise EvalBrokerError("code submission needs a patch file", "policy")
+                    raise EvalBrokerError("code submission needs a patch file; paths are relative to the shared workroot, not the shell cwd. Use the staged inventory's submission command", "policy")
                 return {}
             if kind == "weights" and is_rsibench_gpqa_profile(self.profile):
                 # A GPQA weight submission must run inference on that exact
