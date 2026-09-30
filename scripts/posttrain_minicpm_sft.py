@@ -22,7 +22,7 @@ def sha(path: Path):
 
 
 def rows(path: Path):
-    if path.is_file():
+    if path is not None and path.is_file():
         return [json.loads(x) for x in path.read_text(encoding='utf-8').splitlines() if x.strip()]
     return [
         {"prompt":"What is 2+2?", "answer":"4"},
