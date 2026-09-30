@@ -135,7 +135,8 @@ def seed_agent_mount(agent_host: Host, upstream: Path, formal_assets: Path,
 def restore_prior_attempts(prior: Path, broker: EvalBroker, runner: Ai4aiDpoLeaseRunner,
                            run_dir: Path) -> None:
     """Validate prior Host receipts and expose only public feedback to the Agent."""
-    results = list((prior / "heval/attempts").glob("*/result.json"))
+    results = [path for path in (prior / "heval/attempts").glob("*/result.json")
+               if json.loads(path.read_text()).get("status") == "completed"]
     results.sort(key=lambda path: json.loads((path.parent / "trajectory.json").read_text()).get("created_at", 0))
     restored = []
     public = []

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Start DPO main Agent with an authorized API key received on stdin only."""
 import json
+import argparse
 import os
 from pathlib import Path
 import secrets
@@ -10,6 +11,9 @@ from datetime import datetime, timezone
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resume-from", type=Path)
+    args = parser.parse_args()
     if not all(os.environ.get(name) for name in ("KUBEBRAIN_CLUSTER_ENTRY", "KUBEBRAIN_NAMESPACE")):
         raise SystemExit("source /etc/profile.d/ssh-init.sh before launching this rjob controller")
     key = sys.stdin.readline().strip()
@@ -36,6 +40,8 @@ def main():
            "--formal-rsi-name", "ai4ai-dpo-formal-20260929-a",
            "--gate-endpoint", "tcp://0.0.0.0:9403",
            "--advertise-host", "198.51.100.11"]
+    if args.resume_from:
+        cmd.extend(["--resume-from", str(args.resume_from)])
     log_path = run_dir / "host-launch.log"
     with log_path.open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(cmd, cwd=repo, env=env, stdin=subprocess.DEVNULL,
