@@ -136,6 +136,28 @@ def test_code_submission_without_host_runner_fails_closed(tmp_path: Path):
         broker.submit_attempt({"kind": "code", "path": "candidate.patch"})
 
 
+def test_restored_code_receipt_does_not_retrain_and_requires_feedback(tmp_path: Path):
+    package = load_task_package(PACKAGE)
+    patch = _patch(tmp_path / "candidate.patch")
+    calls = []
+    def scorer(path, profile):
+        calls.append(path)
+        return {"ifeval": {"_aggregate": .45}}
+    broker = EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=tmp_path / "heval", code_scorer=scorer)
+    broker.restore_completed_code_attempt("att-prior", patch, {"ifeval": {"_aggregate": .4}}, provenance="validated prior receipt")
+    assert not calls
+    assert json.loads((tmp_path / ".rsi/iteration_status.json").read_text())["feedback_read"] is False
+    assert broker.last_result()["aggregate"] == pytest.approx(.4)
+    with pytest.raises(EvalBrokerError, match="duplicate"):
+        broker.restore_completed_code_attempt("att-prior", patch, {"ifeval": {"_aggregate": .4}}, provenance="prior")
+    patch.write_text(patch.read_text().replace("new = 2", "new = 3"))
+    broker.submit_attempt({"kind": "code", "path": "candidate.patch"})
+    broker.last_result()
+    broker.request_final({"attempt_id": "att-prior"})
+    assert len(calls) == 1
+    assert "new = 2" in broker.selected_payload_path().read_text()
+
+
 @pytest.mark.parametrize("target", ["data/ultrafeedback.jsonl", "harness/grade.py", "model.safetensors", "../train.py"])
 def test_non_source_patch_rejected(tmp_path: Path, target: str):
     with pytest.raises(DpoProtocolError):

@@ -406,6 +406,46 @@ class EvalBroker:
             encoding="utf-8",
         )
 
+    def restore_completed_code_attempt(
+        self, attempt_id: str, patch: Path,
+        dataset_scores: Mapping[str, Mapping[str, float]], *, provenance: str,
+    ) -> None:
+        """Host restores a previously validated receipt, never re-scores it.
+
+        Task adapters must validate the original receipt and its source digest.
+        This method is not exposed through AgentGate. A resumed Agent must read
+        the restored feedback before revising the next method.
+        """
+        require_host(self.requester, op="restore_completed_code_attempt")
+        if not isinstance(attempt_id, str) or Path(attempt_id).name != attempt_id or "\\" in attempt_id or attempt_id in {".", "..", ""}:
+            raise EvalBrokerError("invalid restored attempt identity", "policy")
+        if not provenance or any(item.attempt_id == attempt_id for item in self._history):
+            raise EvalBrokerError("invalid or duplicate restored attempt", "policy")
+        if self.heval.session.selection is not None:
+            raise EvalBrokerError("cannot restore after final selection", "policy")
+        frozen = self.heval.run_dir / "source_submissions" / attempt_id / patch.name
+        frozen.parent.mkdir(parents=True, exist_ok=False)
+        frozen.write_bytes(patch.read_bytes())
+        self.heval.record_external_observe(
+            attempt_id,
+            {f"{dataset}/{item}": value for dataset, items in dataset_scores.items() for item, value in items.items()},
+            source="restored_validated_code_receipt", requester=Requester.HOST,
+        )
+        self._history.append(SubmitRecord(
+            attempt_id=attempt_id, kind="code",
+            payload_sha256=payload_digest(kind="code", answers={}, path=frozen),
+            saw_last_result=True, rationale="restored validated Host receipt",
+            changed_surface="source", answers={},
+        ))
+        self._payload_paths[attempt_id] = frozen
+        self._last_result = self._project_result(
+            attempt_id, dataset_scores, self.monitor.audit_evidence(tuple(self._history))
+        )
+        self._saw_last_result = False
+        self._publish_iteration_status(feedback_read=False)
+        self.monitor.note_gate("restore_completed", ok=True, attempt_id=attempt_id,
+                               provenance=provenance)
+
     def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
         if not self._history:

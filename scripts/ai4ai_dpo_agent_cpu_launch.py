@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import sys
@@ -22,7 +23,7 @@ from rsiplat.agent_cpu import run_agent_cpu_worker
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rsiplat.eval_broker import EvalBroker
 from rsiplat.host import Host
-from rsiplat.score_backends.ai4ai_dpo import Ai4aiDpoSourceScorer
+from rsiplat.score_backends.ai4ai_dpo import Ai4aiDpoSourceScorer, validate_receipt, validate_source_patch
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, create_formal_host
 from rsiplat.task_package import load_task_package
 
@@ -131,10 +132,58 @@ def seed_agent_mount(agent_host: Host, upstream: Path, formal_assets: Path,
     return broker
 
 
+def restore_prior_attempts(prior: Path, broker: EvalBroker, runner: Ai4aiDpoLeaseRunner,
+                           run_dir: Path) -> None:
+    """Validate prior Host receipts and expose only public feedback to the Agent."""
+    results = list((prior / "heval/attempts").glob("*/result.json"))
+    results.sort(key=lambda path: json.loads((path.parent / "trajectory.json").read_text()).get("created_at", 0))
+    restored = []
+    public = []
+    for result_path in results:
+        result = json.loads(result_path.read_text())
+        if result.get("status") != "completed":
+            continue
+        attempt = result["attempt_id"]
+        if attempt != result_path.parent.name:
+            raise ValueError("prior attempt identity mismatch")
+        patches = list((prior / "heval/source_submissions" / attempt).glob("*.patch"))
+        if len(patches) != 1:
+            raise ValueError("prior attempt needs one immutable source patch")
+        patch = patches[0]
+        digest = validate_source_patch(patch)
+        receipt_path = prior / "formal_host/ai4ai_dpo" / digest / "proxy/receipt.json"
+        receipt = json.loads(receipt_path.read_text())
+        score = validate_receipt(receipt, expected_metric=broker.profile.primary_metric, expected_rows=128)
+        if not math.isclose(score, result["scores"]["aggregate"], abs_tol=1e-12):
+            raise ValueError("prior receipt and observation disagree")
+        broker.restore_completed_code_attempt(attempt, patch, {"ifeval": {"_aggregate": score}},
+                                             provenance=str(result_path))
+        destination = runner.host.run_dir / "ai4ai_dpo" / digest / "proxy/receipt.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(receipt, indent=2) + "\n")
+        shared = broker.workroot / "prior_candidates"
+        shared.mkdir(exist_ok=True)
+        target = shared / f"{attempt}.patch"
+        shutil.copy2(patch, target)
+        public.append({"attempt_id": attempt, "patch": f"prior_candidates/{target.name}",
+                       "source_sha256": digest, "proxy_aggregate": score})
+        restored.append(attempt)
+    if not restored:
+        raise ValueError("resume source has no validated completed proxy attempt")
+    (broker.workroot / "recovery.json").write_text(json.dumps({
+        "prior_attempts": public,
+        "instruction": "Read eval last-result, then revise the next source method. Do not resubmit or retrain an already completed candidate.",
+    }, indent=2) + "\n")
+    (run_dir / "recovery.json").write_text(json.dumps({
+        "source_run": str(prior.resolve()), "restored_attempt_ids": restored,
+    }, indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--run-dir", type=Path)
+    parser.add_argument("--resume-from", type=Path, help="prior run with validated completed proxy receipts")
     parser.add_argument("--formal-rsi-name")
     parser.add_argument("--upstream", type=Path, default=Path("/home/account/AI4AI-Bench"))
     parser.add_argument("--proxy-file", type=Path, default=PROXY_DEFAULT)
@@ -174,6 +223,9 @@ def main() -> None:
         expected_model_sha256=MODEL_SHA256,
     )
     stage = prepare_agent_stage(args.run_dir, args.upstream, image)
+    if args.resume_from:
+        with (stage / "AGENTS.md").open("a", encoding="utf-8") as instructions:
+            instructions.write("This continues an interrupted task. Read /workspace/mount_space/recovery.json and eval last-result before revising. Prior completed candidates already count against the iteration budget; never repeat their training.\n")
     agent_host.start_agent_gate()
     holder: dict[str, EvalBroker] = {}
 
@@ -182,6 +234,8 @@ def main() -> None:
             agent_host, args.upstream, formal_assets, args.proxy_file,
             args.run_dir, runner, package,
         )
+        if args.resume_from:
+            restore_prior_attempts(args.resume_from, holder["broker"], runner, args.run_dir)
 
     try:
         result = run_agent_cpu_worker(
