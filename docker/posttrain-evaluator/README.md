@@ -1,0 +1,17 @@
+# PostTrainBench evaluator image
+
+This directory mirrors the official PostTrainBench evaluator runtime at the
+pinned upstream commit in the AIME task package. It is intentionally separate
+from the MiniCPM training image: the evaluator owns `inspect_ai`,
+`inspect_evals`, vLLM and the sealed benchmark evaluation boundary.
+
+Build on the connected Linux control plane with:
+
+```bash
+apptainer build posttrainbench-aime2025.sif standard.def
+```
+
+Run the wrapper with `--nv`, bind the PostTrainBench checkout and the candidate
+`final_model`, then invoke
+`scripts/posttrain_run_official_eval.sh`. Use the same image, template and
+flags for pristine baseline and candidate. Do not add an answer-file grader.

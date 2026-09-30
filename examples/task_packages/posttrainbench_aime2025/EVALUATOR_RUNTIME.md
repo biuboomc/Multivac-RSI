@@ -50,3 +50,8 @@ scripts/posttrain_run_official_eval.sh \
 The wrapper only checks paths, records the runtime receipt, invokes the
 upstream `evaluate.py`, and requires its JSON metrics output. It does not
 implement a fallback grader.
+
+For a connected Linux control plane, the reproducible Apptainer definition is
+checked into `docker/posttrain-evaluator/standard.def`, with its direct pins in
+`docker/posttrain-evaluator/requirements-direct.txt`. It mirrors the official
+container recipe and is separate from the MiniCPM training image.
