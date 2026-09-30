@@ -3,6 +3,9 @@ import copy
 import pytest
 
 from rsiplat.isolated_exec import clean_environment, isolated_command, validate_boundary
+from rsiplat import isolated_exec
+import json
+import sys
 
 
 def snapshot():
@@ -47,3 +50,20 @@ def test_environment_does_not_forward_credentials(monkeypatch):
     assert "OPENAI_API_KEY" not in clean_environment({"HF_HUB_OFFLINE": "1"})
     with pytest.raises(ValueError, match="credential"):
         clean_environment({"RSI_LLM_API_KEY": "forbidden"})
+
+
+def test_candidate_loader_environment_is_not_used_by_privileged_bootstrap(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "argv", ["guard", "--environment",
+        json.dumps({"LD_PRELOAD": "/tmp/candidate.so", "PYTHONPATH": "/tmp/candidate"}),
+        "--", "/usr/bin/python3", "/job/candidate.py"])
+    monkeypatch.setattr(isolated_exec.os, "readlink", lambda _path: "net:[1]")
+    def executed(path, argv, env):
+        assert path == "/usr/bin/unshare"
+        assert "LD_PRELOAD" not in env and "PYTHONPATH" not in env
+        assert "/tmp/candidate.so" in argv[argv.index("--environment") + 1]
+        raise SystemExit(0)
+    monkeypatch.setattr(isolated_exec.os, "execve", executed)
+    with pytest.raises(SystemExit) as result:
+        isolated_exec.main()
+    assert result.value.code == 0

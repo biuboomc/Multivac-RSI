@@ -106,7 +106,9 @@ def main():
         protected = isolated_command(command, python=str(Path(sys.executable).resolve()),
             guard=str(Path(__file__).resolve()), parent_net=parent_net,
             uid=args.uid, gid=args.gid, environment=env)
-        os.execve(protected[0], protected, env)
+        # Candidate loader variables must not reach privileged unshare/setpriv
+        # or the guard interpreter. Apply them only after boundary validation.
+        os.execve(protected[0], protected, clean_environment({}))
 
 
 if __name__ == "__main__":
