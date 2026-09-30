@@ -133,9 +133,12 @@ def _f1(pred: str, gold: list[str]) -> float:
 
 def evaluate_solver(path: Path, *, gpqa_data: Path, drop_data: Path,
                     model_call: Callable[[str], str], split: str = "validation",
-                    limit: int | None = None, workers: int = 8) -> dict[str, Any]:
+                    limit: int | None = None, workers: int = 8,
+                    tasks: tuple[str, ...] = ("gpqa", "drop")) -> dict[str, Any]:
     if type(workers) is not int or not 1 <= workers <= 48:
         raise ValueError("workers must be between 1 and 48")
+    if not tasks or not set(tasks).issubset({"gpqa", "drop"}):
+        raise ValueError("tasks must contain gpqa and/or drop")
     solve = _load_solver(Path(path))
     def run_gpqa(row):
         prompt, gold = row
@@ -144,8 +147,10 @@ def evaluate_solver(path: Path, *, gpqa_data: Path, drop_data: Path,
         prompt, gold = row
         return _f1(solve(prompt, model_call), gold)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        gpqa_scores = list(pool.map(run_gpqa, gpqa_rows(gpqa_data, split=split, limit=limit)))
-        drop_scores = list(pool.map(run_drop, drop_rows(drop_data, split=split, limit=limit)))
+        gpqa_scores = (list(pool.map(run_gpqa, gpqa_rows(gpqa_data, split=split, limit=limit)))
+                       if "gpqa" in tasks else [])
+        drop_scores = (list(pool.map(run_drop, drop_rows(drop_data, split=split, limit=limit)))
+                       if "drop" in tasks else [])
     return {
         "solver_sha256": validate_solver_source(Path(path)),
         "split": split,

@@ -31,6 +31,7 @@ def main():
     p.add_argument("--key-env", default="RSI_LLM_API_KEY")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--task", choices=("gpqa", "drop", "both"), default="both")
     args = p.parse_args()
     key = os.environ.get(args.key_env, "").strip()
     if not key:
@@ -52,10 +53,15 @@ def main():
         usage.append(obj.get("usage", {}))
         return str(obj["choices"][0]["message"]["content"])
 
+    # The evaluator exposes both task metrics; this launcher can isolate one
+    # task while diagnosing provider limits without silently mixing partial
+    # receipts into a baseline.
+    tasks = ("gpqa", "drop") if args.task == "both" else (args.task,)
     result = evaluate_solver(args.solver,
         gpqa_data=args.data_root / "gpqa_diamond.csv",
         drop_data=args.data_root / "drop_v0_dev.jsonl.gz",
-        model_call=model_call, split=args.split, limit=args.limit, workers=args.workers)
+        model_call=model_call, split=args.split, limit=args.limit, workers=args.workers,
+        tasks=tasks)
     result.update({"status": "passed", "model": args.model, "usage": usage,
                    "scope": "direct Host baseline/source replay; not isolated Agent loop"})
     args.output.parent.mkdir(parents=True, exist_ok=True)
