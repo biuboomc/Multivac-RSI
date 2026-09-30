@@ -14,6 +14,8 @@ import hashlib
 import io
 import re
 import tarfile
+import tempfile
+import subprocess
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -162,6 +164,31 @@ class Ai4aiDpoLeaseRunner:
                     archive.add(source, arcname=name, recursive=False)
         return path
 
+    @staticmethod
+    def _preflight_patch(patch: Path, source: Path) -> None:
+        """Check against the actual frozen replay source without leasing a GPU."""
+        with tempfile.TemporaryDirectory(prefix="dpo-patch-check-") as directory:
+            workspace = Path(directory) / "workspace"
+            workspace.mkdir()
+            with tarfile.open(source, "r:gz") as archive:
+                for member in archive.getmembers():
+                    relative = Path(member.name)
+                    if not member.isfile() or relative.parts[0] != "workspace":
+                        continue
+                    if ".." in relative.parts:
+                        raise DpoProtocolError("invalid frozen source archive path")
+                    target = Path(directory) / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    stream = archive.extractfile(member)
+                    assert stream is not None
+                    target.write_bytes(stream.read())
+            checked = subprocess.run(
+                ["git", "apply", "--check", str(patch.resolve())], cwd=workspace,
+                capture_output=True, text=True, timeout=30,
+            )
+            if checked.returncode != 0:
+                raise DpoProtocolError("source patch cannot apply to frozen baseline: " + checked.stderr.strip())
+
     def _check(self, result: object, label: str, *, compute: object | None = None,
                lease: object | None = None, token: str = "", log_path: str = "") -> None:
         if getattr(result, "ok", False):
@@ -299,11 +326,12 @@ class Ai4aiDpoLeaseRunner:
 
     def __call__(self, patch: Path, phase: str, _profile: object) -> dict:
         digest = validate_source_patch(patch)
-        self._verify_assets()
         token = uuid.uuid4().hex[:10]
         evidence = self.host.run_dir / "ai4ai_dpo_replay" / f"{digest[:16]}-{token}"
         evidence.mkdir(parents=True, exist_ok=False)
         source = self._source_archive(evidence)
+        self._preflight_patch(Path(patch), source)
+        self._verify_assets()
         proxy, checkpoint, train = self._train(Path(patch), source, phase, token)
         (evidence / "train_summary.json").write_text(json.dumps(train, indent=2) + "\n", encoding="utf-8")
         if phase == "proxy":

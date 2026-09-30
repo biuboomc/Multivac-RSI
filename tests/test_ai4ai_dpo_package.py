@@ -161,6 +161,27 @@ def test_mock_receipt_cannot_score(tmp_path: Path):
         scorer(patch, package.primary_profile)
 
 
+@pytest.mark.parametrize("bad_context", [False, True])
+def test_patch_preflight_uses_frozen_source_without_running_it(tmp_path: Path, bad_context):
+    import io
+    import tarfile
+    source = tmp_path / "source.tar.gz"
+    blob = b"old = 1\n"
+    with tarfile.open(source, "w:gz") as archive:
+        info = tarfile.TarInfo("workspace/train.py")
+        info.size = len(blob)
+        archive.addfile(info, io.BytesIO(blob))
+    patch = _patch(tmp_path / "candidate.patch")
+    if bad_context:
+        patch.write_text(patch.read_text().replace("-old = 1", "-missing = 99"))
+        with pytest.raises(DpoProtocolError, match="cannot apply to frozen baseline"):
+            Ai4aiDpoLeaseRunner._preflight_patch(patch, source)
+    else:
+        Ai4aiDpoLeaseRunner._preflight_patch(patch, source)
+    with tarfile.open(source) as archive:
+        assert archive.extractfile("workspace/train.py").read() == blob
+
+
 def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkeypatch):
     class Compute:
         def __init__(self):
