@@ -17,6 +17,7 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - Full adapted Host baselines now exist with gpt-6-luna: GPQA validation 32 rows at 0.40625 and DROP validation 128 rows at F1 0.528665558710163. These are initial-solver baselines and not final test scores.
 - Candidate 2 full GPQA validation scored 0.5625 (18/32) under the same gpt-6-luna protocol. Its matching DROP replay encountered repeated 502/EOF around request 73 and was stopped without a partial metric.
 - The incremental DROP replay resumed from its retained row receipt and completed all 128 rows: candidate 2 F1 0.653346879272044 versus baseline F1 0.528665558710163. Candidate 2 therefore has matched full validation results on both tasks; paper-scale test evaluation remains pending.
+- Matched single-replay test evaluation is now complete: GPQA candidate 0.5963855422 versus baseline 0.5421686747 on 166 rows; DROP candidate F1 0.6879033289 versus baseline F1 0.5326557890 on 800 rows. Per-row receipts are retained; see TEST_RECEIPT.md. Five GPQA repeats and final provenance review remain.
 
 ## Pending before technical closure
 
