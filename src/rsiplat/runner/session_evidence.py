@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import tarfile
+import time
 
 
 def env_secrets(environ):
@@ -70,6 +71,29 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--discover-runner-env", action="store_true")
+    parser.add_argument("--watch-stop-file", type=Path,
+                        help="persist snapshots until this progress file reports selected=true")
+    parser.add_argument("--interval", type=float, default=2)
     args = parser.parse_args()
+    if args.interval <= 0:
+        parser.error("interval must be positive")
     secrets = runner_secrets() if args.discover_runner_env else env_secrets(os.environ)
-    print(json.dumps(capture(args.root, args.output, secrets)))
+    while True:
+        temporary = args.output.with_name(args.output.name + ".tmp")
+        result = capture(args.root, temporary, secrets)
+        temporary.replace(args.output)
+        if args.watch_stop_file is None:
+            print(json.dumps(result))
+            break
+        try:
+            selected = json.loads(args.watch_stop_file.read_text()).get("selected") is True
+        except (OSError, ValueError):
+            selected = False
+        if selected:
+            # Re-read after observing final selection so its tool-call record
+            # is included even if progress changed during the previous copy.
+            capture(args.root, temporary, secrets)
+            temporary.replace(args.output)
+            print(json.dumps({**result, "stop": "selected"}))
+            break
+        time.sleep(args.interval)
