@@ -235,6 +235,7 @@ def test_codex_resume_keeps_worker_cwd_without_unsupported_dash_c(tmp_path: Path
     assert "-C" in calls[0]
     assert "resume" in calls[1] and "--last" in calls[1]
     assert "-C" not in calls[1]
+    assert 'sandbox_mode="workspace-write"' in calls[1]
     assert "-o" in calls[1]
 
 

@@ -657,6 +657,11 @@ def run_agent_cpu_worker(
                     except OSError:
                         pass
                 raise
+            if evid is not None:
+                # Persist both successful and failed runner output while the
+                # lease still exists; an ordinary nonzero exit is not an
+                # exception and otherwise loses its diagnostic evidence.
+                _dump_exec_evidence(evid, result)
             return result
     finally:
         if gw is not None and pushed_keys:

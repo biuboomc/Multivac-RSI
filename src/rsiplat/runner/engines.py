@@ -410,6 +410,10 @@ class CodexHarness(CliHarnessGlue):
         resuming = resume_mode and turn_i > 0
         if resuming:
             argv = [binary, "-a", "never", "exec", "resume", "--last"]
+            # Resume does not accept --sandbox. Reinforce the same policy via
+            # config instead of silently falling back to the CLI's read-only
+            # default on later research turns.
+            argv.extend(["-c", f"sandbox_mode={_toml_string(sandbox)}"])
         else:
             argv = [binary, "-a", "never", "exec"]
             if not resume_mode:
