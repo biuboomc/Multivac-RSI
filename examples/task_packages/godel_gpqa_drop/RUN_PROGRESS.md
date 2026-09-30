@@ -11,10 +11,11 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - Host-only `godel_solver` backend is registered and refuses answer-file fallback. Source scorer projects only the profile-bound aggregate metric.
 - Full validation split fixed-callback smoke passed on the pinned data: GPQA 32 rows, DROP 128 rows. Metrics from the fixed `A` callback were GPQA 0.25 and DROP F1 0.0. This is a split/grader validation receipt, not a model baseline or research result; retained at `control-host:/home/account/godel-private/offline-validation-stub.json`.
 - Shared DPO platform mechanisms and isolation primitives are merged from `f8c5b73`; the merged Linux regression passed with four skips. The file-RPC and nonroot/H-worker probes are infrastructure evidence only.
+- Host source-loop integration now passes with two frozen `solver.py` revisions: source bytes are copied into Host-owned immutable submission paths, only aggregate feedback is projected, and an earlier candidate can be selected after both feedback reads. This is a mocked Host runner test (`tests/test_godel_source_loop.py`), not a model trajectory.
 
 ## Pending before technical closure
 
-1. Launch a Host-mediated Gemini driver with a fresh credential process, while keeping the API key outside the Agent/solver worker.
+1. Launch a Host-mediated Gemini driver with a fresh credential process, while keeping the API key outside the Agent/solver worker. No credential-bearing process is currently available on H-dev, so no model baseline is claimed.
 2. Run the initial solver baseline on public validation under the actual model adapter, then give only aggregate GPQA/DROP feedback to the Agent.
 3. Capture at least two genuine Agent-authored `solver.py` revisions and immutable source submissions, with public feedback between attempts and explicit final selection.
 4. Re-run the selected source from the clean pinned checkout, then evaluate full GPQA 166 and DROP 800 with the paper repeat rules. Retain raw per-repeat receipts and matched initial-policy baseline.
