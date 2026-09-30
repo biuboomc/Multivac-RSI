@@ -50,6 +50,10 @@ def prepare_agent_stage(run_dir: Path, upstream: Path, image: str) -> Path:
         "submission": "rsiplat eval submit-attempt --kind code --path patches/candidate.patch",
         "feedback": "rsiplat eval last-result",
         "max_proxy_attempts": 3,
+        "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+        "submission_kind": "code",
+        "require_final_selection": True,
+        "revision_instructions": "Revise the DPO training source using the previous public proxy aggregate. Create a new source patch, submit it through AgentGate and read feedback. Each Host replay restarts from the fixed policy; do not chain exploratory weights into Formal.",
     }, indent=2) + "\n", encoding="utf-8")
     (stage / "AGENTS.md").write_text(
         "You are the DPO research Agent. Read .rsi/inventory.json and the task view. "

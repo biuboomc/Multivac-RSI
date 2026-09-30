@@ -532,6 +532,8 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
         "eval_profile": "rsibench_gpqa_heval",
         "eval_n_tasks": 100,
         "iteration_stop": stop.to_dict(),
+        "submission_kind": "weights",
+        "revision_instructions": "Create revised independent synthetic training data using allowed aggregate feedback; train the next MiniCPM checkpoint from the preceding checkpoint through your AgentGate TRAIN lease, submit its weights, and read feedback.",
     }
     (rsi / "inventory.json").write_text(
         json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

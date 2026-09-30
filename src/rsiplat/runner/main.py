@@ -245,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
                 session_id=args.session_id, stop=stop,
             )
             ok = (
-                report.get("stop") in {"attempts", "wall_time", "agent"}
+                report.get("stop") in {"attempts", "wall_time", "agent", "selected"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts
             )
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))

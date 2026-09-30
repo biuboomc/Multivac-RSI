@@ -391,8 +391,6 @@ class EvalBroker:
         return snap
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
-        if not is_rsibench_gpqa_profile(self.profile):
-            return
         # Worker-visible progress contains only safe aggregate metadata. A
         # successful submission is distinct from the Agent reading feedback.
         progress_dir = self.workroot / ".rsi"
@@ -402,6 +400,7 @@ class EvalBroker:
                 "completed_attempts": len(self._history),
                 "latest_aggregate": self._last_result.get("aggregate") if self._last_result else None,
                 "feedback_read": feedback_read,
+                "selected": self.heval.session.selection is not None,
                 "iteration_stop": self.iteration_stop.to_dict(),
             }, ensure_ascii=False) + "\n",
             encoding="utf-8",
@@ -411,9 +410,14 @@ class EvalBroker:
         self._reject_profile_path(req)
         if not self._history:
             raise EvalBrokerError("no attempt to finalize", "policy")
+        if len(self._history) < self.iteration_stop.min_attempts:
+            raise EvalBrokerError("minimum evaluation rounds have not completed", "budget")
+        if not self._saw_last_result:
+            raise EvalBrokerError("read the latest evaluation feedback before final selection", "policy")
         aid = self._history[-1].attempt_id
         sel = self.heval.final_submit(aid, requester=Requester.HOST)
         self.monitor.note_gate("request_final", ok=True, attempt_id=sel.attempt_id, selected=True)
+        self._publish_iteration_status(feedback_read=True)
         return {"attempt_id": sel.attempt_id, "selected": True}
 
     def selected_payload_path(self) -> Path:

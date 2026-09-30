@@ -126,3 +126,30 @@ def test_repeated_model_turn_failures_stop_boundedly(tmp_path: Path):
     )
     assert report["stop"] == "turn_error"
     assert report["turns"] == 3
+
+
+def test_code_task_uses_configured_revision_and_final_selection(tmp_path: Path):
+    inventory = tmp_path / ".rsi"
+    inventory.mkdir()
+    (inventory / "inventory.json").write_text(json.dumps({
+        "submission_kind": "code", "require_final_selection": True,
+        "revision_instructions": "Revise the solver source from aggregate feedback.",
+    }))
+    progress = tmp_path / "mount_space/.rsi/iteration_status.json"
+    progress.parent.mkdir(parents=True)
+    prompts = []
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            turn = len(prompts)
+            progress.write_text(json.dumps({"completed_attempts": min(turn, 2),
+                                           "feedback_read": True, "selected": turn == 3}))
+            return SimpleNamespace(status="ok")
+    report = run_iteration_session(
+        Harness(), prompt="start", workdir=tmp_path, session_id="code-task",
+        stop=IterationStop.from_mapping({"mode": "attempts", "min_attempts": 2, "max_attempts": 2}),
+    )
+    assert report["stop"] == "selected"
+    assert "Revise the solver source" in prompts[1]
+    assert "request-final" in prompts[2]
+    assert all("GPQA" not in prompt and "MiniCPM" not in prompt for prompt in prompts)

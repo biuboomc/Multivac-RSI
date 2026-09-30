@@ -109,6 +109,13 @@ def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: 
     assert "question" not in json.dumps(result)
     assert "receipt" not in json.dumps(result)
     assert len(list((tmp_path / "host-only").rglob("receipt.json"))) == 1
+    with pytest.raises(EvalBrokerError, match="minimum evaluation"):
+        broker.request_final()
+    candidate = ws / "candidate.patch"
+    candidate.write_text(candidate.read_text().replace("new = 2", "new = 3"))
+    broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "revise objective after proxy feedback", "changed_surface": "train.py"})
+    broker.last_result()
+    frozen = calls[-1][0]
     broker.request_final()
     (ws / "candidate.patch").write_text("changed after submission")
     assert broker.selected_payload_path() == frozen
