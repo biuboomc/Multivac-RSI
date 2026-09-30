@@ -25,7 +25,10 @@ def main():
     parser.add_argument("--worker-python", default="/opt/conda/bin/python3")
     parser.add_argument("--ssh-key", default="/home/account/.ssh/id_ed25519")
     args = parser.parse_args()
-    if args.worker.startswith("-") or not args.worker_queue.startswith("/workspace/mount_space/"):
+    worker_queue = Path(args.worker_queue)
+    if (args.worker.startswith("-") or not args.worker_queue.startswith("/workspace/mount_space/")
+            or ".." in worker_queue.parts or not worker_queue.name.startswith("rpc-probe-")
+            or args.host_queue.name != worker_queue.name):
         parser.error("invalid probe worker or queue")
     if args.host_queue.exists():
         parser.error("probe queue must be new")
@@ -36,6 +39,10 @@ def main():
     for source, target in (("isolated_exec.py", "godel_guard_probe.py"), ("tool_rpc.py", "godel_rpc_probe.py")):
         subprocess.run(["scp", *options, str(root / "src/rsiplat" / source),
                         args.worker + ":/job/" + target], check=True)
+    # The allocated RSI root can be root-owned. Create only this new probe
+    # queue in the trusted worker setup, not the model/data asset directory.
+    subprocess.run(["ssh", "-n", *options, args.worker,
+                    shlex.join(["/bin/mkdir", "-m", "0777", "--", args.worker_queue])], check=True)
     calls = []
     def echo(params):
         if params != {"ping": "GPFS_RPC_OK"}:
