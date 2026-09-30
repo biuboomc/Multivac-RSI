@@ -414,7 +414,9 @@ class EvalBroker:
             raise EvalBrokerError("minimum evaluation rounds have not completed", "budget")
         if not self._saw_last_result:
             raise EvalBrokerError("read the latest evaluation feedback before final selection", "policy")
-        aid = self._history[-1].attempt_id
+        aid = str((req or {}).get("attempt_id") or self._history[-1].attempt_id)
+        if not any(item.attempt_id == aid for item in self._history):
+            raise EvalBrokerError("final selection must name a completed attempt in this session", "policy")
         sel = self.heval.final_submit(aid, requester=Requester.HOST)
         self.monitor.note_gate("request_final", ok=True, attempt_id=sel.attempt_id, selected=True)
         self._publish_iteration_status(feedback_read=True)

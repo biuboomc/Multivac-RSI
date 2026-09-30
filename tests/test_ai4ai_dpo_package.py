@@ -84,7 +84,8 @@ def test_agent_cli_can_select_final_patch(monkeypatch, capsys):
     assert calls == ["eval.request_final"]
 
 
-def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: Path):
+@pytest.mark.parametrize("select_earlier", [False, True])
+def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: Path, select_earlier):
     package = load_task_package(PACKAGE)
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -101,6 +102,7 @@ def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: 
     )
     broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "change objective", "changed_surface": "train.py"})
     result = broker.last_result()
+    first_attempt = result["attempt_id"]
     assert len(calls) == 1 and calls[0][1] == "proxy"
     frozen = calls[0][0]
     assert frozen.is_relative_to(tmp_path / "heval")
@@ -115,8 +117,10 @@ def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: 
     candidate.write_text(candidate.read_text().replace("new = 2", "new = 3"))
     broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "revise objective after proxy feedback", "changed_surface": "train.py"})
     broker.last_result()
-    frozen = calls[-1][0]
-    broker.request_final()
+    frozen = calls[0 if select_earlier else -1][0]
+    with pytest.raises(EvalBrokerError, match="completed attempt"):
+        broker.request_final({"attempt_id": "not-scored"})
+    broker.request_final({"attempt_id": first_attempt} if select_earlier else {})
     (ws / "candidate.patch").write_text("changed after submission")
     assert broker.selected_payload_path() == frozen
     assert "changed after submission" not in frozen.read_text()
