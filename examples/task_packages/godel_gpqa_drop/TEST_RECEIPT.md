@@ -2,6 +2,15 @@
 
 These are matched single-replay test results using the adapted gpt-6-luna Host adapter, fixed data commit and the same initial/candidate solver protocol. They are not yet the paper's five-repeat GPQA aggregate.
 
+## GPQA repeat progress
+
+| Repeat | Initial solver | Candidate 2 | Rows |
+| --- | ---: | ---: | ---: |
+| 1 | 0.5421686747 | 0.5963855422 | 166 |
+| 2 | 0.5060240964 | 0.5903614458 | 166 |
+
+Two of the five independent GPQA test repeats are complete. The current mean difference is an observation only; aggregate uncertainty is not reported until all five repeats are complete.
+
 | Task / split | Initial solver | Candidate 2 | Rows |
 | --- | ---: | ---: | ---: |
 | GPQA test | 0.5421686747 | 0.5963855422 | 166 |
