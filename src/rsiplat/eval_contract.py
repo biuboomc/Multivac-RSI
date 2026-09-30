@@ -703,6 +703,53 @@ class EvalSession:
         )
         return record
 
+    def record_external_observe(
+        self, attempt_id: str, per_item: Mapping[str, float], *, source: str
+    ) -> ObserveResult:
+        """Record a Host scorer result without inventing gold/answer predictions."""
+        if not source or not per_item:
+            raise ValueError("external observation needs a source and scores")
+        scores = {str(k): float(v) for k, v in per_item.items()}
+        if any(not 0.0 <= value <= 1.0 for value in scores.values()):
+            raise ValueError("external observation scores must lie in [0, 1]")
+        attempt_dir = self.run_dir / "attempts" / attempt_id
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        created = time.time()
+        aggregate = statistics.fmean(scores.values())
+        traj_path = attempt_dir / "trajectory.json"
+        result_path = attempt_dir / "result.json"
+        trajectory = {
+            "schema": "rsiplat.eval_contract.external_trajectory.v1",
+            "attempt_id": attempt_id,
+            "profile_id": self.profile.profile_id,
+            "primary_metric": self.profile.primary_metric,
+            "source": source,
+            "n_tasks": len(scores),
+            "per_item": scores,
+            "aggregate": aggregate,
+            "created_at": created,
+        }
+        traj_path.write_text(json.dumps(trajectory, indent=2) + "\n", encoding="utf-8")
+        result_path.write_text(json.dumps({
+            "attempt_id": attempt_id, "status": "completed", "scores": {
+                "aggregate": aggregate, "per_item": scores,
+            }, "primary_metric": self.profile.primary_metric,
+            "trajectory": str(traj_path), "source": source,
+        }, indent=2) + "\n", encoding="utf-8")
+        completed = time.time()
+        self._attempts[attempt_id] = AttemptRecord(
+            attempt_id=attempt_id, status="completed", aggregate=aggregate,
+            per_item=scores, trajectory_path=str(traj_path),
+            created_at=created, completed_at=completed,
+        )
+        return ObserveResult(
+            attempt_id=attempt_id, profile_id=self.profile.profile_id,
+            status="completed", per_item=scores, aggregate=aggregate,
+            item_scores=(), trajectory_path=str(traj_path),
+            primary_metric=self.profile.primary_metric,
+            meta={"result_path": str(result_path), "n_tasks": len(scores), "source": source},
+        )
+
     def final_submit(self, attempt_id: str) -> FinalSelection:
         """Select a completed attempt (RSIBench ``final_submit.sh`` analogue)."""
         try:

@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "ai4ai-dpo-preference-alignment",
+  "task_spec": "task_spec.json",
+  "eval_profiles": ["eval/proxy.json", "eval/formal.json"],
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "ai4ai_dpo",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [".rsi/inventory.json"],
+  "self_modify_agent": false,
+  "harness_model": "platform-owned",
+  "target_model": "MiniCPM5-2B"
+}

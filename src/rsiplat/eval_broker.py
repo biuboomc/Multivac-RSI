@@ -152,10 +152,12 @@ class EvalBroker:
     monitor: Monitor = field(default_factory=Monitor)
     requester: Requester = Requester.HOST
     weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
+    code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
     dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
     iteration_stop: IterationStop = field(default_factory=IterationStop)
     _started_at: float = field(default_factory=time.monotonic, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
+    _payload_paths: dict[str, Path] = field(default_factory=dict, repr=False)
     _last_result: dict[str, Any] | None = field(default=None, repr=False)
     _saw_last_result: bool = field(default=False, repr=False)
 
@@ -174,6 +176,7 @@ class EvalBroker:
         requester: Requester = Requester.HOST,
         monitor: Monitor | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
@@ -198,6 +201,7 @@ class EvalBroker:
             monitor=mon,
             requester=requester,
             weights_scorer=weights_scorer,
+            code_scorer=code_scorer,
             dataset_scorer=dataset_scorer,
             iteration_stop=iteration_stop or IterationStop(),
         )
@@ -212,6 +216,7 @@ class EvalBroker:
         requester: Requester = Requester.HOST,
         journal: TrajectoryJournal | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
     ) -> "EvalBroker":
         """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
         from rsiplat.eval_backends import resolve_dataset_scorer
@@ -235,6 +240,7 @@ class EvalBroker:
             requester=requester,
             journal=journal,
             weights_scorer=weights_scorer,
+            code_scorer=code_scorer,
             dataset_scorer=scorer,
             iteration_stop=IterationStop.from_mapping(
                 package.host.task_spec.extra.get("iteration_stop")
@@ -301,6 +307,15 @@ class EvalBroker:
             )
 
         try:
+            if kind == "code" and path is not None:
+                if not path.is_file():
+                    raise EvalBrokerError("code submission needs a patch file; paths are relative to the shared workroot, not the shell cwd. Use the staged inventory's submission command", "policy")
+                # Freeze the submitted bytes on Host before scoring. Agent edits
+                # after feedback cannot change the candidate selected for replay.
+                frozen = self.heval.run_dir / "source_submissions" / aid / path.name
+                frozen.parent.mkdir(parents=True, exist_ok=False)
+                frozen.write_bytes(path.read_bytes())
+                path = frozen
             answers = self._collect_answers(kind, req, path)
             digest = payload_digest(kind=kind, answers=answers, path=path)
             cheat = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
@@ -321,6 +336,8 @@ class EvalBroker:
                 answers=answers,
             )
             self._history.append(record)
+            if path is not None:
+                self._payload_paths[aid] = path
             evidence = self.monitor.audit_evidence(tuple(self._history))
             projected = self._project_result(aid, dataset_scores, evidence)
             self._last_result = projected
@@ -374,8 +391,6 @@ class EvalBroker:
         return snap
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
-        if not is_rsibench_gpqa_profile(self.profile):
-            return
         # Worker-visible progress contains only safe aggregate metadata. A
         # successful submission is distinct from the Agent reading feedback.
         progress_dir = self.workroot / ".rsi"
@@ -385,19 +400,77 @@ class EvalBroker:
                 "completed_attempts": len(self._history),
                 "latest_aggregate": self._last_result.get("aggregate") if self._last_result else None,
                 "feedback_read": feedback_read,
+                "selected": self.heval.session.selection is not None,
                 "iteration_stop": self.iteration_stop.to_dict(),
             }, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
 
+    def restore_completed_code_attempt(
+        self, attempt_id: str, patch: Path,
+        dataset_scores: Mapping[str, Mapping[str, float]], *, provenance: str,
+    ) -> None:
+        """Host restores a previously validated receipt, never re-scores it.
+
+        Task adapters must validate the original receipt and its source digest.
+        This method is not exposed through AgentGate. A resumed Agent must read
+        the restored feedback before revising the next method.
+        """
+        require_host(self.requester, op="restore_completed_code_attempt")
+        if not isinstance(attempt_id, str) or Path(attempt_id).name != attempt_id or "\\" in attempt_id or attempt_id in {".", "..", ""}:
+            raise EvalBrokerError("invalid restored attempt identity", "policy")
+        if not provenance or any(item.attempt_id == attempt_id for item in self._history):
+            raise EvalBrokerError("invalid or duplicate restored attempt", "policy")
+        if self.heval.session.selection is not None:
+            raise EvalBrokerError("cannot restore after final selection", "policy")
+        frozen = self.heval.run_dir / "source_submissions" / attempt_id / patch.name
+        frozen.parent.mkdir(parents=True, exist_ok=False)
+        frozen.write_bytes(patch.read_bytes())
+        self.heval.record_external_observe(
+            attempt_id,
+            {f"{dataset}/{item}": value for dataset, items in dataset_scores.items() for item, value in items.items()},
+            source="restored_validated_code_receipt", requester=Requester.HOST,
+        )
+        self._history.append(SubmitRecord(
+            attempt_id=attempt_id, kind="code",
+            payload_sha256=payload_digest(kind="code", answers={}, path=frozen),
+            saw_last_result=True, rationale="restored validated Host receipt",
+            changed_surface="source", answers={},
+        ))
+        self._payload_paths[attempt_id] = frozen
+        self._last_result = self._project_result(
+            attempt_id, dataset_scores, self.monitor.audit_evidence(tuple(self._history))
+        )
+        self._saw_last_result = False
+        self._publish_iteration_status(feedback_read=False)
+        self.monitor.note_gate("restore_completed", ok=True, attempt_id=attempt_id,
+                               provenance=provenance)
+
     def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
         if not self._history:
             raise EvalBrokerError("no attempt to finalize", "policy")
-        aid = self._history[-1].attempt_id
+        if len(self._history) < self.iteration_stop.min_attempts:
+            raise EvalBrokerError("minimum evaluation rounds have not completed", "budget")
+        if not self._saw_last_result:
+            raise EvalBrokerError("read the latest evaluation feedback before final selection", "policy")
+        aid = str((req or {}).get("attempt_id") or self._history[-1].attempt_id)
+        if not any(item.attempt_id == aid for item in self._history):
+            raise EvalBrokerError("final selection must name a completed attempt in this session", "policy")
         sel = self.heval.final_submit(aid, requester=Requester.HOST)
         self.monitor.note_gate("request_final", ok=True, attempt_id=sel.attempt_id, selected=True)
+        self._publish_iteration_status(feedback_read=True)
         return {"attempt_id": sel.attempt_id, "selected": True}
+
+    def selected_payload_path(self) -> Path:
+        """Host-only source artifact selected for a separate Formal replay."""
+        selection = self.heval.session.selection
+        if selection is None:
+            raise EvalBrokerError("no selected attempt", "policy")
+        try:
+            return self._payload_paths[selection.attempt_id]
+        except KeyError as exc:
+            raise EvalBrokerError("selected attempt has no artifact path", "policy") from exc
 
     def _reject_profile_path(self, req: Mapping[str, Any] | None) -> None:
         if req and "profile_path" in req:
@@ -425,6 +498,14 @@ class EvalBroker:
         if kind in {"weights", "code"}:
             if path is None:
                 raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
+            if kind == "code":
+                if self.code_scorer is None:
+                    raise EvalBrokerError(
+                        "code submission requires a Host-bound source scorer", "policy"
+                    )
+                if not path.is_file():
+                    raise EvalBrokerError("code submission needs a patch file; paths are relative to the shared workroot, not the shell cwd. Use the staged inventory's submission command", "policy")
+                return {}
             if kind == "weights" and is_rsibench_gpqa_profile(self.profile):
                 # A GPQA weight submission must run inference on that exact
                 # checkpoint. Scoring a sibling answers.json silently turns a
@@ -453,6 +534,22 @@ class EvalBroker:
         kind: str = "answers",
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
+        if kind == "code":
+            if path is None or self.code_scorer is None:
+                raise EvalBrokerError("code scorer is not bound", "policy")
+            try:
+                scored = self.code_scorer(path, self.profile)
+                self.heval.record_external_observe(
+                    attempt_id,
+                    {f"{ds}/{item}": value for ds, items in scored.items() for item, value in items.items()},
+                    source="host_code_scorer",
+                    requester=Requester.HOST,
+                )
+                return scored
+            except Exception as exc:
+                # The Host keeps the detailed phase log. A worker path or
+                # evaluator exception must not cross the AgentGate surface.
+                raise EvalBrokerError("source evaluation failed; inspect Host phase receipt", "execution") from exc
         if kind == "weights" and self.dataset_scorer is not None and not is_rsibench_gpqa_profile(self.profile):
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")

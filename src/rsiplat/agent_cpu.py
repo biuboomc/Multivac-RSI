@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import shutil
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -419,6 +420,24 @@ def _dump_exec_evidence(evidence_dir: Path, result: ExecResult) -> None:
             pass
 
 
+def _pull_worker_sessions(compute, lid, *, workdir, evidence_dir, merged_env):
+    script = Path(__file__).parent / "runner" / "session_evidence.py"
+    destination = f"{workdir.rstrip('/')}/.rsi/session_capture.py"
+    archive = f"{workdir.rstrip('/')}/.rsi/session_evidence.tar.gz"
+    compute.put(lid, script, destination)
+    captured = compute.exec(
+        lid, ["/usr/local/bin/python3", destination, "--root", workdir,
+              "--output", archive], timeout_s=120, env=merged_env,
+    )
+    if not captured.ok:
+        raise RuntimeError("worker session evidence capture failed")
+    ref = compute.get(lid, archive)
+    store = getattr(getattr(compute, "_gw", None), "artifacts", None)
+    if store is None:
+        raise RuntimeError("worker session evidence has no Host artifact store")
+    shutil.copyfile(store.resolve(ref), evidence_dir / "session_evidence.tar.gz")
+
+
 def _pull_worker_live_env(
     compute: Any,
     lid: Any,
@@ -657,6 +676,21 @@ def run_agent_cpu_worker(
                     except OSError:
                         pass
                 raise
+            if evid is not None:
+                # Persist both successful and failed runner output while the
+                # lease still exists; an ordinary nonzero exit is not an
+                # exception and otherwise loses its diagnostic evidence.
+                _dump_exec_evidence(evid, result)
+                try:
+                    _pull_worker_sessions(compute, lid, workdir=work,
+                                          evidence_dir=evid, merged_env=merged)
+                except Exception as error:
+                    # Evidence failure must remain visible without hiding the
+                    # actual runner result or retaining a raw environment.
+                    (evid / "session_evidence_error.json").write_text(
+                        json.dumps({"error_type": type(error).__name__}) + "\n",
+                        encoding="utf-8",
+                    )
             return result
     finally:
         if gw is not None and pushed_keys:

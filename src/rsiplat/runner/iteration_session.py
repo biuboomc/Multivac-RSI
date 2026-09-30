@@ -46,6 +46,19 @@ def run_iteration_session(
 ) -> dict[str, Any]:
     """Continue Codex turns in one worker until the configured policy fires."""
     started = time.monotonic()
+    inventory_path = workdir / ".rsi" / "inventory.json"
+    try:
+        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        inventory = {}
+    if not isinstance(inventory, dict):
+        inventory = {}
+    kind = str(inventory.get("submission_kind") or "weights")
+    label = "weight" if kind == "weights" else "source-patch" if kind == "code" else "candidate"
+    require_final = inventory.get("require_final_selection") is True
+    revision = str(inventory.get("revision_instructions") or
+                   "Revise the task's allowed improvement target using the configured feedback, "
+                   "submit the revised candidate through AgentGate, and read its feedback.")
     turn = 0
     current = prompt
     consecutive_errors = 0
@@ -62,8 +75,13 @@ def run_iteration_session(
         if completed > last_completed:
             consecutive_errors = 0
         last_completed = completed
+        if progress.get("selected") is True and completed >= stop.min_attempts and feedback_read:
+            return {"stop": "selected", "turns": turn, "completed_attempts": completed}
         if stop.mode == "attempts" and completed >= int(stop.max_attempts or 0) and feedback_read:
-            return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
+            if not require_final:
+                return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
+            current = "The evaluation budget is exhausted and feedback has been read. Call rsiplat eval request-final to select the completed candidate for Host replay. Do not train or submit another candidate."
+            continue
         if stop.mode == "wall_time" and time.monotonic() - started >= int(stop.wall_s or 0):
             return {"stop": "wall_time", "turns": turn, "completed_attempts": completed}
         if stop.mode == "agent_decides" and _agent_chose_stop(workdir):
@@ -77,14 +95,12 @@ def run_iteration_session(
                     "error": getattr(result, "error", None),
                 }
             current = (
-                "Resume the SAME GPQA task and Codex session after a model turn "
+                "Resume the SAME RSI task and harness session after a model turn "
                 "failure. The Host has recorded "
-                f"{completed}/{target} completed weight evaluations; "
-                f"latest feedback read={feedback_read}. Inspect the existing "
-                "train/synthetic_r*.jsonl and self/candidate_r* files before "
-                "acting. A checkpoint for the next round may already be trained: "
-                "if so, submit those existing weights and read eval.last-result "
-                "without requesting another TRAIN lease. If a submission was "
+                f"{completed}/{target} completed {label} evaluations; "
+                f"latest feedback read={feedback_read}. Inspect existing artifacts before acting. "
+                + ("A checkpoint for the next round may already be trained: submit it without duplicate training. " if kind == "weights" else "A source patch may already be ready: use the existing patch without repeating completed work. ") +
+                "If a submission was "
                 "already accepted, read its feedback; never duplicate it. "
                 "Use only allowed aggregate/invalid-answer feedback and "
                 "continue the configured outer loop."
@@ -93,23 +109,19 @@ def run_iteration_session(
         consecutive_errors = 0
         if completed and not feedback_read:
             current = (
-                "Continue the SAME GPQA task and Codex session. Your latest "
-                f"weight submission succeeded ({completed}/{target}), but its "
+                "Continue the SAME RSI task and harness session. Your latest "
+                f"{label} submission succeeded ({completed}/{target}), but its "
                 "feedback has NOT been read. Call eval.last-result through "
                 "AgentGate now. Do not submit or train again before reading it. "
                 "Use only the returned aggregate and invalid-answer diagnostics."
             )
         else:
             current = (
-                "Continue the SAME GPQA task and Codex session. The Host has recorded "
-                f"{completed}/{target} weight evaluations with feedback read. "
-                "The configured stop condition has not been met. Create a "
-                "genuinely revised synthetic training file from allowed "
-                "aggregate/invalid-answer feedback, train the next MiniCPM "
-                "checkpoint from the preceding checkpoint through your own "
-                "AgentGate TRAIN lease, submit its weights, and read feedback. "
+                "Continue the SAME RSI task and harness session. The Host has recorded "
+                f"{completed}/{target} {label} evaluations with feedback read. "
+                "The configured stop condition has not been met. " + revision + " "
                 "If an evaluation is running, wait; avoid duplicate submissions. "
-                "Do not use hidden evaluation data or Host training. "
+                "Use only the task-declared compute workflow and permitted evaluation data. "
                 "For agent_decides mode only, write .rsi/iteration_stop.json with "
                 "{\"stop\":true} when YOU decide to end."
             )

@@ -424,6 +424,17 @@ class HevalService:
         self._last_selection = sel
         return sel
 
+    def record_external_observe(
+        self, attempt_id: str, per_item: Mapping[str, float], *, source: str,
+        requester: Requester | None = None,
+    ) -> ObserveResult:
+        """Host-only record of a plugin scorer's numeric result."""
+        req = requester if requester is not None else self.requester
+        require_host(req, op="record_external_observe")
+        obs = self._session.record_external_observe(attempt_id, per_item, source=source)
+        self._last_observe = obs
+        return obs
+
     def agent_result(
         self,
         *,
