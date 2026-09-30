@@ -70,7 +70,7 @@
     "worker": {
       "network": "open",
       "egress_whitelist": [],
-      "max_gpu": 1,
+      "max_gpu": 0,
       "gpu_types": [],
       "ro_mounts": [],
       "rw_mounts": [],
@@ -148,6 +148,7 @@
   },
   "agent_requestable": [
     "env",
+    "train",
     "worker"
   ],
   "fixed_recipe_cmd": [],
@@ -171,6 +172,13 @@
     "baseline": "matched-MiniCPM5-required",
     "retrain_budget_s": 43200,
     "submission_format": "utf8-git-patch",
-    "target_model": "MiniCPM5-2B"
+    "target_model": "MiniCPM5-2B",
+    "train_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 1,
+      "max_attempts": 3
+    },
+    "agent_runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9"
   }
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +52,36 @@ def test_package_loads_without_formal_rows_in_agent_view():
     visible = json.dumps(package.agent.to_dict())
     assert "ifeval_final" not in visible
     assert "vault://" not in visible
+    assert "train" in {role.value for role in package.task_spec.agent_requestable}
+    assert package.task_spec.roles[next(role for role in package.task_spec.roles if role.value == "worker")].max_gpu == 0
+
+
+def test_agent_stage_contains_source_but_no_formal_assets(tmp_path: Path):
+    script = Path(__file__).resolve().parents[1] / "scripts/ai4ai_dpo_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("ai4ai_dpo_agent_launch", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    upstream = tmp_path / "upstream"
+    source = upstream / "tasks/dpo_preference_alignment/solution"
+    source.mkdir(parents=True)
+    for name in ("run.sh", "train.py", "runtime_guard.py"):
+        (source / name).write_text("public source\n")
+    stage = module.prepare_agent_stage(tmp_path / "run", upstream, "registry/image@sha256:abc")
+    assert (stage / "source/train.py").is_file()
+    assert not any("final" in path.name or "ifeval" in path.name for path in stage.rglob("*"))
+    assert "Formal" in (stage / "AGENTS.md").read_text()
+
+
+def test_agent_cli_can_select_final_patch(monkeypatch, capsys):
+    from rsiplat import agent_cli
+    calls = []
+    def call(op, body=None, **kwargs):
+        calls.append(op)
+        return {"ok": True, "result": {"selected": True}}
+    monkeypatch.setattr(agent_cli, "_call", call)
+    assert agent_cli.main(["eval", "request-final"]) == 0
+    assert calls == ["eval.request_final"]
 
 
 def test_code_submission_uses_host_runner_and_projects_only_aggregate(tmp_path: Path):
