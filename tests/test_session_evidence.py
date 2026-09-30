@@ -2,7 +2,14 @@ import json
 from pathlib import Path
 import tarfile
 
-from rsiplat.runner.session_evidence import capture
+from rsiplat.runner.session_evidence import capture, env_secrets
+
+
+def test_secret_discovery_covers_other_providers_without_redacting_token_limits():
+    assert set(env_secrets({"CLOUD_ACCESS_KEY": "private-access", "SERVICE_TOKEN": "private-token",
+                            "RSI_MAX_TOKENS": "65536", "TOKENIZERS_PARALLELISM": "false"})) == {
+        "private-access", "private-token"
+    }
 
 
 def test_session_evidence_redacts_keys_and_gate_token_and_excludes_snapshots(tmp_path: Path):

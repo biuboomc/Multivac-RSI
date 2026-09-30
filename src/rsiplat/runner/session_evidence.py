@@ -13,7 +13,7 @@ import tarfile
 
 def env_secrets(environ):
     return [value for name, value in environ.items()
-            if value and re.search(r"API_KEY|GATE_TOKEN|PASSWORD|SECRET", name, re.I)]
+            if value and re.search(r"(?:^|_)(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?|COOKIE)(?:$|_)", name, re.I)]
 
 
 def runner_secrets():
