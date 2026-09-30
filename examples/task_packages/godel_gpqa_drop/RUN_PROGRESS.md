@@ -16,6 +16,7 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - A real two-attempt source-agent pilot using gpt-6-luna completed on a 2+2 validation slice. Attempt 1 scored GPQA 0.5 / DROP F1 1.0; attempt 2, after receiving the first aggregate feedback, scored GPQA 1.0 / DROP F1 0.8333. Distinct source hashes, raw driver responses and per-attempt receipts are retained under `/home/account/godel-private/source-agent-pilot-5`; see PILOT_RECEIPT.md. This is genuine model-mediated source iteration, but not paper-scale closure.
 - Full adapted Host baselines now exist with gpt-6-luna: GPQA validation 32 rows at 0.40625 and DROP validation 128 rows at F1 0.528665558710163. These are initial-solver baselines and not final test scores.
 - Candidate 2 full GPQA validation scored 0.5625 (18/32) under the same gpt-6-luna protocol. Its matching DROP replay encountered repeated 502/EOF around request 73 and was stopped without a partial metric.
+- The incremental DROP replay resumed from its retained row receipt and completed all 128 rows: candidate 2 F1 0.653346879272044 versus baseline F1 0.528665558710163. Candidate 2 therefore has matched full validation results on both tasks; paper-scale test evaluation remains pending.
 
 ## Pending before technical closure
 

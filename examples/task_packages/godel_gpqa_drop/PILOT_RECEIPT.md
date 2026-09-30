@@ -22,3 +22,5 @@ Those baselines use the initial solver source SHA256 `6d8badc5606257c27b3b86e5ac
 Candidate 2 was replayed on all 32 GPQA validation rows with gpt-6-luna and scored **0.5625 (18/32)** versus the initial solver's **0.40625 (13/32)**. The matching 128-row DROP replay was stopped after repeated 502/EOF around request 73; no partial DROP metric is reported. Its Host-only diagnostics are `/home/account/godel-private/pilot-attempt2-gpt6luna-drop-validation.provider-errors.jsonl`.
 
 A resumable rerun now uses append-only per-row receipts. It retained the first successful row in `/home/account/godel-private/candidate2-drop-rows.jsonl`; row 2 then hit timeout/502 and the run stopped. Resuming this receipt skips row 1 and never counts the partial set as a complete DROP score.
+
+The resumed receipt subsequently completed all 128 DROP validation rows. Candidate 2 scored **F1 0.653346879272044**, compared with the initial solver baseline **0.528665558710163** under the same gpt-6-luna Host protocol. Together with full GPQA validation (0.5625 versus 0.40625), this is a matched validation observation. It is not yet a test-set result or a statistical claim.
