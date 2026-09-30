@@ -5,12 +5,73 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from rsiplat.score_backends.ai4ai_dpo import validate_receipt, validate_source_patch
+
+
+def audit_formal_archive(root: Path, receipt: dict) -> bool:
+    """Cross-check the final receipt against retained per-checkpoint evidence.
+
+    One Formal scoring archive is expected for this single-selection task.
+    This verifies receipt consistency, not evaluator/data authenticity.
+    """
+    archives = list((root / "artifacts").glob("*/formal_evidence.tar.gz"))
+    if len(archives) != 1:
+        return False
+    try:
+        with tarfile.open(archives[0]) as archive:
+            def read_member(name):
+                member = archive.getmember(name)
+                if not member.isfile() or member.size > 512 * 1024:
+                    raise ValueError("invalid checkpoint evidence member")
+                return json.load(archive.extractfile(member))
+
+            selected = read_member("score/summary.json")
+            trials = read_member("score/selection.json")["trials"]
+            if (selected != receipt or receipt.get("selection_rule") != "best_valid_of_up_to_3"
+                    or receipt.get("formal_checkpoints") != trials or not 1 <= len(trials) <= 3):
+                return False
+            names = [trial["checkpoint"] for trial in trials]
+            numbers = [int(name.removeprefix("checkpoint-")) for name in names
+                       if name.startswith("checkpoint-") and name.removeprefix("checkpoint-").isdigit()]
+            if len(numbers) != len(names) or numbers != sorted(set(numbers)):
+                return False
+            valid = []
+            for trial in trials:
+                if trial["status"] == "invalid":
+                    continue
+                if trial["status"] != "passed":
+                    return False
+                raw = read_member(f"score/{trial['checkpoint']}/summary.json")
+                score = validate_receipt(raw, expected_metric="ifeval_strict_accuracy_hidden413", expected_rows=413)
+                correct = raw.get("correct")
+                if (type(correct) is not int or not 0 <= correct <= 413
+                        or not math.isclose(score, correct / 413, abs_tol=1e-12)
+                        or trial.get("score") != score
+                        or Path(raw["artifact"]["path"]).name != trial["checkpoint"]):
+                    return False
+                split = raw["split"]
+                for part, rows in (("proxy", 128), ("held_out", 285)):
+                    summary = split[part]
+                    count = summary.get("correct")
+                    if (summary.get("n") != rows or type(count) is not int or not 0 <= count <= rows
+                            or not math.isclose(summary["score"], count / rows, abs_tol=1e-12)):
+                        return False
+                if split["proxy"]["correct"] + split["held_out"]["correct"] != correct:
+                    return False
+                valid.append(raw)
+            if not valid:
+                return False
+            best = max(valid, key=lambda item: item["score"])
+            expected = {**best, "selection_rule": "best_valid_of_up_to_3", "formal_checkpoints": trials}
+            return expected == receipt
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError):
+        return False
 
 
 def audit(run: Path, baseline: Path):
@@ -94,13 +155,16 @@ def audit(run: Path, baseline: Path):
         except ValueError:
             pass
     checks["selected_method_formal413"] = "candidate" in scores
+    checks["candidate_checkpoint_evidence"] = "candidate" in scores and audit_formal_archive(run / "formal_host", receipt)
     baseline_receipts = list((baseline / "ai4ai_dpo_replay").glob("baseline-*/score_receipt.json"))
     if len(baseline_receipts) == 1:
         try:
-            scores["baseline"] = validate_receipt(read(baseline_receipts[0]), expected_metric="ifeval_strict_accuracy_hidden413", expected_rows=413)
+            baseline_receipt = read(baseline_receipts[0])
+            scores["baseline"] = validate_receipt(baseline_receipt, expected_metric="ifeval_strict_accuracy_hidden413", expected_rows=413)
         except ValueError:
             pass
     checks["full_baseline_formal413"] = "baseline" in scores
+    checks["baseline_checkpoint_evidence"] = "baseline" in scores and audit_formal_archive(baseline, baseline_receipt)
     evidence = run / "agent_evidence/session_evidence.tar.gz"
     checks["final_session_evidence"] = False
     if evidence.is_file():
