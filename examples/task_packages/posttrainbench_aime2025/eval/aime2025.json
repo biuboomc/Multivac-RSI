@@ -1,6 +1,6 @@
 {
   "schema_version": "0.2.0", "benchmark_key": "posttrain_aime2025", "benchmark_id": "posttrain-aime2025@1", "target_benchmark": "aime2025", "display_name": "PostTrainBench AIME 2025", "task_family": "math", "primary_metric": "aime2025_accuracy", "score_backend": "posttrain_aime2025",
-  "official_eval": {"dataset_order": "official", "n_tasks": 30, "description": "Official PostTrainBench AIME2025 evaluator; Host-only evaluator; candidate must provide final_model."},
+  "official_eval": {"dataset_order": "official", "n_tasks": 30, "metric_key": "accuracy", "description": "Official PostTrainBench AIME2025 evaluator; Host-only evaluator; candidate must provide final_model."},
   "locked_interfaces": {"agent_scaffold": "final_model directory", "checker": "official inspect_evals AIME2025", "max_steps": 30, "timeout_sec": 7200, "serving_protocol": "vllm-local"},
   "items": [{"id": "host_aime2025_eval", "question": "Host-owned AIME2025 evaluation", "answer": "sealed"}]
 }
