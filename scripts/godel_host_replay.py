@@ -20,7 +20,7 @@ import urllib.request
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from rsiplat.godel_eval import evaluate_solver
+from rsiplat.godel_eval import evaluate_solver, evaluate_solver_incremental
 
 
 def main():
@@ -35,6 +35,7 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--task", choices=("gpqa", "drop", "both"), default="both")
+    p.add_argument("--incremental-receipt", type=Path)
     args = p.parse_args()
     key = os.environ.get(args.key_env, "").strip()
     if not key:
@@ -85,6 +86,18 @@ def main():
         usage.append(obj.get("usage", {}))
         return str(obj["choices"][0]["message"]["content"])
 
+    if args.incremental_receipt:
+        if args.task not in {"gpqa", "drop"}:
+            p.error("--incremental-receipt requires --task gpqa or drop")
+        result = evaluate_solver_incremental(args.solver,
+            gpqa_data=args.data_root / "gpqa_diamond.csv",
+            drop_data=args.data_root / "drop_v0_dev.jsonl.gz", model_call=model_call,
+            task=args.task, receipt_path=args.incremental_receipt, split=args.split,
+            limit=args.limit)
+        result.update({"model": args.model, "scope": "incremental Host replay"})
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(result, indent=2) + "\n")
+        print(json.dumps(result)); return
     # The evaluator exposes both task metrics; this launcher can isolate one
     # task while diagnosing provider limits without silently mixing partial
     # receipts into a baseline.

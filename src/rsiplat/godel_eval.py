@@ -161,3 +161,53 @@ def evaluate_solver(path: Path, *, gpqa_data: Path, drop_data: Path,
         },
         "scores": {"gpqa": gpqa_scores, "drop": drop_scores},
     }
+
+
+def evaluate_solver_incremental(path: Path, *, gpqa_data: Path, drop_data: Path,
+                                model_call: Callable[[str], str], task: str,
+                                receipt_path: Path, split: str = "validation",
+                                limit: int | None = None, resume: bool = True) -> dict[str, Any]:
+    """Evaluate one task with append-only per-row Host receipts.
+
+    A transport failure stops the run and preserves successful rows. Resuming
+    skips rows whose receipt status is ``passed``; it never silently replaces a
+    failed row or turns a partial result into a complete metric.
+    """
+    if task not in {"gpqa", "drop"}:
+        raise ValueError("task must be gpqa or drop")
+    solver = _load_solver(Path(path))
+    rows = list(gpqa_rows(gpqa_data, split=split, limit=limit) if task == "gpqa"
+               else drop_rows(drop_data, split=split, limit=limit))
+    receipt_path = Path(receipt_path); receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    done = {}
+    if resume and receipt_path.is_file():
+        for line in receipt_path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+                if row.get("status") == "passed": done[int(row["index"])] = row
+            except (ValueError, TypeError, json.JSONDecodeError):
+                continue
+    mode = "a" if resume else "w"
+    with receipt_path.open(mode, encoding="utf-8") as stream:
+        for index, (prompt, gold) in enumerate(rows):
+            if index in done:
+                continue
+            try:
+                answer = solver(prompt, model_call)
+                score = (float(_extract_choice(answer) == gold) if task == "gpqa"
+                         else _f1(answer, gold))
+                row = {"index": index, "status": "passed", "score": score}
+                done[index] = row
+            except Exception as exc:
+                row = {"index": index, "status": "error", "error_type": type(exc).__name__}
+                stream.write(json.dumps(row) + "\n"); stream.flush()
+                raise
+            stream.write(json.dumps(row) + "\n"); stream.flush()
+    complete = len(done) == len(rows)
+    scores = [float(done[i]["score"]) for i in sorted(done)]
+    return {"status": "passed" if complete else "partial", "task": task,
+            "split": split, "rows": len(rows), "completed_rows": len(done),
+            "metric": ("gpqa_accuracy" if task == "gpqa" else "drop_f1"),
+            "score": sum(scores) / len(scores) if complete and scores else None,
+            "solver_sha256": validate_solver_source(Path(path)),
+            "receipt": str(receipt_path)}
