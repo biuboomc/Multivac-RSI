@@ -17,3 +17,9 @@ The CPU worker called Gemini and executed tools. The Agent independently generat
 Later resumed turns reported read-only filesystems. The Codex adapter passed `--sandbox workspace-write` on the first turn but omitted the sandbox policy on `exec resume`, which has no `--sandbox` option. The fix reinforces `sandbox_mode="workspace-write"` via config on resume. The CPU-worker helper now saves ordinary runner stdout/stderr before releasing the lease, including nonzero exits. Harness, CPU worker, and iteration-session regressions pass; the fixed image still needs real resumed-turn validation.
 
 Remaining: real feedback-driven source iterations, explicit final selection, pristine Formal replay of the selected patch, matched baseline comparison, and shared/configuration/platform-gap record.
+
+## Fixed-image run in progress
+
+Run: `/home/account/ai4ai-dpo-private/runs/agent-20260930T042813Z`; controller PID 1284702. CPU job `ai4ai-agent-20260930-122813-2852ec-94714735` is running with the sandbox-fix image. Gemini responses and tools are verified, and `patches/candidate.patch` exists in the dedicated Agent RSI directory. The Agent requested TRAIN lease `lease-1624131100dc`; GPU job `ai4ai-agent-20260930-123905-cc5886-46558103` is running and the Agent connected to inspect its training runtime. No successful proxy feedback or selected final candidate is verified yet.
+
+The platform source now supports selecting an earlier completed candidate via `eval request-final --attempt-id`; latest remains the default. Tests cover earlier immutable payload selection and unknown-ID rejection, and the full Linux suite passes. This capability is not installed in the already-running sandbox-fix image; do not claim it has live validation from that run.
