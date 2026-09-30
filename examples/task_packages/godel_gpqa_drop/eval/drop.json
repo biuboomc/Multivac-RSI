@@ -1,5 +1,6 @@
 {
   "schema_version": "0.2.0", "benchmark_key": "godel_drop", "benchmark_id": "godel-drop@1", "target_benchmark": "drop", "display_name": "Gödel DROP", "task_family": "reading_comprehension", "primary_metric": "drop_f1", "score_backend": "godel_solver",
   "official_eval": {"dataset_order": "validation,test", "n_tasks": 928, "description": "Remove source endpoints, seed-0 shuffle; validation 128, test 800; one-shot prompt; DROP F1."},
-  "locked_interfaces": {"agent_scaffold": "solver.py", "checker": "DROP normalized F1", "max_steps": 30, "timeout_sec": 7200, "serving_protocol": "host-tool-rpc"}
+  "locked_interfaces": {"agent_scaffold": "solver.py", "checker": "DROP normalized F1", "max_steps": 30, "timeout_sec": 7200, "serving_protocol": "host-tool-rpc"},
+  "items": [{"id": "host_drop_eval", "question": "Host-owned DROP evaluation", "answer": "sealed"}]
 }

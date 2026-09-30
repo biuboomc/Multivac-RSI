@@ -1,5 +1,6 @@
 {
   "schema_version": "0.2.0", "benchmark_key": "godel_gpqa", "benchmark_id": "godel-gpqa@1", "target_benchmark": "gpqa_diamond", "display_name": "Gödel GPQA Diamond", "task_family": "qa", "primary_metric": "gpqa_accuracy", "score_backend": "godel_solver",
   "official_eval": {"dataset_order": "validation,test", "n_tasks": 198, "description": "Seed-0 choice shuffle; validation 32, test 166; paper reports five test repeats."},
-  "locked_interfaces": {"agent_scaffold": "solver.py", "checker": "A/B/C/D extraction", "max_steps": 30, "timeout_sec": 7200, "serving_protocol": "host-tool-rpc"}
+  "locked_interfaces": {"agent_scaffold": "solver.py", "checker": "A/B/C/D extraction", "max_steps": 30, "timeout_sec": 7200, "serving_protocol": "host-tool-rpc"},
+  "items": [{"id": "host_gpqa_eval", "question": "Host-owned GPQA evaluation", "answer": "sealed"}]
 }
