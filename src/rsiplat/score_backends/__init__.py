@@ -6,6 +6,7 @@ from rsiplat.score_backends.harbor_fixture import HarborFixtureBackend
 from rsiplat.score_backends.lm_eval_fixture import LmEvalFixtureBackend
 from rsiplat.score_backends.opencompass_stub import OpenCompassStubBackend
 from rsiplat.score_backends.rsibench_gpqa_heval import RsibenchGpqaHevalBackend
+from rsiplat.score_backends.godel_solver import GodelSolverBackend
 
 __all__ = [
     "Ai4aiFormalBackend",
@@ -14,4 +15,5 @@ __all__ = [
     "LmEvalFixtureBackend",
     "OpenCompassStubBackend",
     "RsibenchGpqaHevalBackend",
+    "GodelSolverBackend",
 ]

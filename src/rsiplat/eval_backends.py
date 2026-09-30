@@ -42,6 +42,7 @@ PLUGIN_SLOT_NAMES: tuple[str, ...] = (
     "fake",
     "workroot_stub",
     "rsibench_gpqa_heval",
+    "godel_solver",
 )
 
 
@@ -119,6 +120,7 @@ def _ensure_builtin_plugins() -> None:
         RsibenchGpqaHevalBackend,
     )
     from rsiplat.score_backends.ai4ai_dpo import Ai4aiDpoBackend
+    from rsiplat.score_backends.godel_solver import GodelSolverBackend
 
     register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
     register_score_backend_object(
@@ -135,6 +137,7 @@ def _ensure_builtin_plugins() -> None:
         lambda profile=None, **kw: Ai4aiFormalBackend(profile=profile, **kw),
     )
     register_score_backend_object("ai4ai_dpo", lambda **_kw: Ai4aiDpoBackend())
+    register_score_backend_object("godel_solver", lambda **kw: GodelSolverBackend(**kw))
     register_score_backend_object(
         "rsibench_gpqa_heval",
         lambda profile=None, run_dir=None, **kw: RsibenchGpqaHevalBackend(
