@@ -13,6 +13,8 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - Shared DPO platform mechanisms and isolation primitives are merged from `f8c5b73`; the merged Linux regression passed with four skips. The file-RPC and nonroot/H-worker probes are infrastructure evidence only.
 - Host source-loop integration now passes with two frozen `solver.py` revisions: source bytes are copied into Host-owned immutable submission paths, only aggregate feedback is projected, and an earlier candidate can be selected after both feedback reads. This is a mocked Host runner test (`tests/test_godel_source_loop.py`), not a model trajectory.
 - Real Gemini adapter smoke passed on two GPQA and two DROP rows. A larger GPQA validation attempt was stopped by a provider `prompt_blocked` 400 at request index 7, plus one transient 502/EOF. The retry logic handles transient transport errors; prompt-blocked rows remain incomplete. See PROVIDER_LIMITATIONS.md. No full model baseline is claimed.
+- A real two-attempt source-agent pilot using gpt-6-luna completed on a 2+2 validation slice. Attempt 1 scored GPQA 0.5 / DROP F1 1.0; attempt 2, after receiving the first aggregate feedback, scored GPQA 1.0 / DROP F1 0.8333. Distinct source hashes, raw driver responses and per-attempt receipts are retained under `/home/account/godel-private/source-agent-pilot-5`; see PILOT_RECEIPT.md. This is genuine model-mediated source iteration, but not paper-scale closure.
+- Full adapted Host baselines now exist with gpt-6-luna: GPQA validation 32 rows at 0.40625 and DROP validation 128 rows at F1 0.528665558710163. These are initial-solver baselines and not final test scores.
 
 ## Pending before technical closure
 
