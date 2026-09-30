@@ -9,6 +9,7 @@ objects. This module intentionally reports task-specific metrics separately.
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import random
@@ -132,16 +133,19 @@ def _f1(pred: str, gold: list[str]) -> float:
 
 def evaluate_solver(path: Path, *, gpqa_data: Path, drop_data: Path,
                     model_call: Callable[[str], str], split: str = "validation",
-                    limit: int | None = None) -> dict[str, Any]:
+                    limit: int | None = None, workers: int = 8) -> dict[str, Any]:
+    if type(workers) is not int or not 1 <= workers <= 48:
+        raise ValueError("workers must be between 1 and 48")
     solve = _load_solver(Path(path))
-    gpqa_scores = []
-    for prompt, gold in gpqa_rows(gpqa_data, split=split, limit=limit):
-        answer = solve(prompt, model_call)
-        gpqa_scores.append(float(_extract_choice(answer) == gold))
-    drop_scores = []
-    for prompt, gold in drop_rows(drop_data, split=split, limit=limit):
-        answer = solve(prompt, model_call)
-        drop_scores.append(_f1(answer, gold))
+    def run_gpqa(row):
+        prompt, gold = row
+        return float(_extract_choice(solve(prompt, model_call)) == gold)
+    def run_drop(row):
+        prompt, gold = row
+        return _f1(solve(prompt, model_call), gold)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        gpqa_scores = list(pool.map(run_gpqa, gpqa_rows(gpqa_data, split=split, limit=limit)))
+        drop_scores = list(pool.map(run_drop, drop_rows(drop_data, split=split, limit=limit)))
     return {
         "solver_sha256": validate_solver_source(Path(path)),
         "split": split,
