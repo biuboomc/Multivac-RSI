@@ -65,10 +65,22 @@ general for both multiple-choice GPQA and reading-comprehension DROP.
 Previous aggregate public feedback: {json.dumps(baseline)}
 This is source revision {index}. Improve reasoning/answer extraction while
 keeping the source concise and deterministic. Put code in one python fence."""
-        raw = model_call(args.base_url, args.driver_model, key, prompt)
-        (args.run_dir / f"attempt-{index}").mkdir(parents=True, exist_ok=True)
-        (args.run_dir / f"attempt-{index}" / "driver-response.txt").write_text(raw, encoding="utf-8")
-        candidate_text = extract_source(raw)
+        attempt_dir = args.run_dir / f"attempt-{index}"
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        candidate_text = None
+        for generation_retry in range(3):
+            retry_prompt = prompt if generation_retry == 0 else (
+                prompt + "\nYour previous response was not parseable. Output ONLY a Python code block containing def solve; no prose."
+            )
+            raw = model_call(args.base_url, args.driver_model, key, retry_prompt)
+            (attempt_dir / f"driver-response-{generation_retry}.txt").write_text(raw, encoding="utf-8")
+            try:
+                candidate_text = extract_source(raw)
+                break
+            except ValueError:
+                if generation_retry == 2:
+                    raise
+        assert candidate_text is not None
         candidate = args.run_dir / f"attempt-{index}" / "solver.py"
         candidate.parent.mkdir(exist_ok=True)
         candidate.write_text(candidate_text, encoding="utf-8")
