@@ -20,3 +20,5 @@ Completed calls and interrupted calls are recognized from Host-private audit ent
 - Later transport budget/descriptor-cleanup changes at `a6d9220` have Linux test verification; this record does not claim that the earlier live probe ran those later changes.
 
 Pending: real H-worker/GPFS transport validation, controlled provider wrapper matching the upstream Agent API, public validation adapters, immutable source replay, genuine Agent-authored self-modification trajectories, matched initial-policy baselines, full final GPQA/DROP evaluation and final source selection. The Docker model-tool probe is not a benchmark or proof of Gödel self-improvement.
+
+H-worker execution must also verify nonroot UID, empty effective/bounding capabilities and no-new-privileges after network namespace creation. `unshare -n` alone is insufficient when the editable process retains CAP_SYS_ADMIN. The Docker probe requests nonroot UID, drops all capabilities and enables no-new-privileges; equivalent H-worker enforcement remains pending.
