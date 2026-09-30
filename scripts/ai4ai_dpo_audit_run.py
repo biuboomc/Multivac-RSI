@@ -32,10 +32,34 @@ def audit(run: Path, baseline: Path):
     results = [read(path) for path in sorted((run / "heval/attempts").glob("*/result.json"))]
     completed = {item.get("attempt_id") for item in results if item.get("status") == "completed"}
     checks["completed_iterations"] = bool(checks["configured_iterations"] and minimum <= len(completed) <= maximum)
-    try:
-        events = [json.loads(line) for line in (run / "agent_host/gate_audit.jsonl").read_text().splitlines()]
-    except (OSError, ValueError):
-        events = []
+    events = []
+    chain = []
+    current = run.resolve()
+    checks["recovery_chain"] = True
+    while current not in chain:
+        chain.append(current)
+        recovery_path = current / "recovery.json"
+        if not recovery_path.is_file():
+            break
+        recovery = read(recovery_path)
+        if not recovery.get("source_run") or not recovery.get("restored_attempt_ids"):
+            checks["recovery_chain"] = False
+            break
+        parent = Path(recovery["source_run"]).resolve()
+        for attempt in recovery["restored_attempt_ids"]:
+            restored = read(current / "heval/attempts" / attempt / "result.json")
+            original = read(parent / "heval/attempts" / attempt / "result.json")
+            checks["recovery_chain"] &= (restored.get("status") == original.get("status") == "completed"
+                                          and restored.get("scores") == original.get("scores"))
+        if parent in chain:
+            checks["recovery_chain"] = False
+            break
+        current = parent
+    for source_run in reversed(chain):
+        try:
+            events.extend(json.loads(line) for line in (source_run / "agent_host/gate_audit.jsonl").read_text().splitlines())
+        except (OSError, ValueError):
+            checks["recovery_chain"] = False
     submits = [index for index, event in enumerate(events) if event.get("op") == "eval.submit_attempt" and event.get("ok") is True]
     checks["gate_submissions"] = bool(completed) and len(submits) == len(completed)
     checks["feedback_between_iterations"] = bool(submits) and all(
