@@ -8,6 +8,13 @@ PostTrainBench's standard container installs:
 - `transformers==4.57.3`, `datasets==4.5.0`, `peft==0.18.1`, `trl==0.27.2`
 - CUDA/FlashAttention dependencies from `containers/standard.def`
 
+The pinned `requirements-direct.txt` additionally fixes `accelerate==1.12.0`,
+`bitsandbytes==0.49.1`, `boto3==1.40.61`, `certifi==2026.1.4`,
+`evaluate==0.4.6`, `lm-eval==0.4.10`, `matplotlib==3.10.8`,
+`openai==2.17.0`, `pandas==2.2.3`, `scikit-learn==1.7.2`,
+`shortuuid==1.0.13`, `tiktoken==0.12.0`, `tokenizers==0.22.2`,
+`ninja==1.13.0`, `packaging==26.0`, and `huggingface-hub==0.36.0`.
+
 The local control image has vLLM but does not expose `inspect_ai` or
 `inspect_evals`. The task package therefore keeps the official evaluator
 Host-owned and does not substitute an answer-file or local heuristic score.
