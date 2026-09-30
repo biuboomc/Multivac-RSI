@@ -270,6 +270,11 @@ class Ai4aiDpoLeaseRunner:
             summary = json.loads(res.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
             if summary.get("offline") is not True or summary.get("steps_completed", 0) < 1:
                 raise DpoProtocolError("DPO train did not produce a real offline checkpoint")
+            training_evidence = self.host.run_dir / "ai4ai_dpo_training" / token
+            training_evidence.mkdir(parents=True, exist_ok=True)
+            (training_evidence / "train_summary.json").write_text(
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+            )
             checkpoint = compute.get(lease, "/job/checkpoint.tar.gz")
             if phase == "proxy":
                 evaluate = (
