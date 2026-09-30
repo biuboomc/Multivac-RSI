@@ -167,6 +167,8 @@ def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeyp
     body = cfg.read_text(encoding="utf-8")
     assert 'model = "gemini-3.8-flash"' in body
     assert 'model_provider = "newapi"' in body
+    assert 'web_search = "disabled"' in body
+    assert 'web_search="disabled"' in argv
     assert "[model_providers.newapi]" in body
     assert 'base_url = "http://example.test/v1"' in body
     assert 'env_key = "OPENAI_API_KEY"' in body
@@ -236,6 +238,7 @@ def test_codex_resume_keeps_worker_cwd_without_unsupported_dash_c(tmp_path: Path
     assert "resume" in calls[1] and "--last" in calls[1]
     assert "-C" not in calls[1]
     assert 'sandbox_mode="workspace-write"' in calls[1]
+    assert 'web_search="disabled"' in calls[1]
     assert "-o" in calls[1]
 
 

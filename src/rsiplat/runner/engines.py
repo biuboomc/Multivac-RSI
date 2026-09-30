@@ -347,6 +347,13 @@ class CodexHarness(CliHarnessGlue):
         if model:
             lines.append(f"model = {_toml_string(model)}")
         lines.append(f"model_provider = {_toml_string(provider)}")
+        # Custom Responses gateways may support function tools but reject the
+        # OpenAI-native web-search tool (observed on NewAPI/Gemini). Preserve
+        # command networking while disabling only that built-in by default.
+        search = (os.environ.get("RSI_CODEX_WEB_SEARCH") or "disabled").strip()
+        if search not in {"disabled", "cached", "live"}:
+            raise ValueError("RSI_CODEX_WEB_SEARCH must be disabled, cached, or live")
+        lines.append(f"web_search = {_toml_string(search)}")
         # Top-level only (must appear before any [table] header).
         lines.append("model_auto_compact_token_limit = 100000000")
         lines.append("")
@@ -425,6 +432,8 @@ class CodexHarness(CliHarnessGlue):
             # Belt-and-suspenders vs config.toml (Codex 0.145+ --disable).
             argv.extend(["--disable", "remote_compaction_v2"])
             argv.extend(["-c", "model_auto_compact_token_limit=100000000"])
+            search = (os.environ.get("RSI_CODEX_WEB_SEARCH") or "disabled").strip()
+            argv.extend(["-c", f"web_search={_toml_string(search)}"])
         else:
             # No proxy URL: keep prior isolation from the host user config.
             argv.append("--ignore-user-config")
