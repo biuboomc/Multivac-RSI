@@ -15,6 +15,13 @@ The pinned `requirements-direct.txt` additionally fixes `accelerate==1.12.0`,
 `shortuuid==1.0.13`, `tiktoken==0.12.0`, `tokenizers==0.22.2`,
 `ninja==1.13.0`, `packaging==26.0`, and `huggingface-hub==0.36.0`.
 
+The upstream `containers/standard.def` uses `nvidia/cuda:12.9.1-cudnn-devel-ubuntu22.04`,
+Python 3.10, `vllm==0.11.0`, `flash-attn==2.8.3`, and installs
+`inspect_evals` from commit
+`06001a83e6d7c709c2ede0570dce7f1031a0bad8`. It also installs Node.js 22 and
+`@openai/codex@0.137.0` for the judge image. These are evaluator-image
+dependencies; they are not requirements for the MiniCPM training worker.
+
 The local control image has vLLM but does not expose `inspect_ai` or
 `inspect_evals`. The task package therefore keeps the official evaluator
 Host-owned and does not substitute an answer-file or local heuristic score.
