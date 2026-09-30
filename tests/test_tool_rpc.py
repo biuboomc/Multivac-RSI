@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from rsiplat.tool_rpc import FileToolRpcClient, FileToolRpcHost, ToolRpcError
+from rsiplat.tool_rpc import FileToolRpcClient, FileToolRpcHost, ToolRpcError, ToolRpcObservationTimeout
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="directory-descriptor transport is POSIX only")
@@ -124,3 +124,26 @@ def test_preexisting_directory_symlink_is_rejected_without_chmod(tmp_path):
     with pytest.raises(OSError):
         FileToolRpcHost(queue, tmp_path / "private", {}, max_calls=1)
     assert protected.stat().st_mode & 0o777 == 0o700
+
+
+def test_observation_timeout_keeps_the_same_call_handle(tmp_path):
+    queue, audit = tmp_path / "queue", tmp_path / "private"
+    ready, calls = threading.Event(), []
+    def infer(params):
+        calls.append(params)
+        assert ready.wait(3)
+        return "done"
+    host = FileToolRpcHost(queue, audit, {"infer": infer}, max_calls=1)
+    client = FileToolRpcClient(queue, poll_s=.001)
+    stop = threading.Event()
+    thread = threading.Thread(target=host.serve, args=(stop,), kwargs={"poll_s": .001})
+    thread.start()
+    try:
+        with pytest.raises(ToolRpcObservationTimeout) as observed:
+            client.call("infer", {}, timeout_s=.01)
+        ready.set()
+        assert client.observe(observed.value.request_id, timeout_s=3) == "done"
+        assert len(calls) == 1
+        assert len(list((queue / "requests").glob("*.json"))) == 1
+    finally:
+        ready.set(); stop.set(); thread.join(); client.close(); host.close()

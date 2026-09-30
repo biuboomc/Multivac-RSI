@@ -25,6 +25,12 @@ class ToolRpcError(RuntimeError):
     pass
 
 
+class ToolRpcObservationTimeout(TimeoutError):
+    def __init__(self, request_id: str):
+        self.request_id = request_id
+        super().__init__(f"tool RPC {request_id} observation timed out; observe this ID without resubmitting")
+
+
 class _Directory:
     def __init__(self, path: Path):
         if os.name != "posix":
@@ -101,11 +107,17 @@ class FileToolRpcClient:
             raise
         self.poll_s = poll_s
 
-    def call(self, method: str, params: dict, *, timeout_s: float = 7200):
-        if not isinstance(method, str) or not isinstance(params, dict) or timeout_s <= 0:
+    def submit(self, method: str, params: dict) -> str:
+        if not isinstance(method, str) or not isinstance(params, dict):
             raise ValueError("invalid tool RPC call")
         name = uuid.uuid4().hex + ".json"
         self.requests.write(name, {"version": 1, "id": name[:-5], "method": method, "params": params})
+        return name[:-5]
+
+    def observe(self, request_id: str, *, timeout_s: float = 7200):
+        if not isinstance(request_id, str) or not _ID.fullmatch(request_id + ".json") or timeout_s <= 0:
+            raise ValueError("invalid tool RPC observation")
+        name = request_id + ".json"
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             try:
@@ -119,7 +131,12 @@ class FileToolRpcClient:
                 raise ToolRpcError(str(result.get("error", "tool failed")))
             return result["result"]
         # A timeout does not cancel the Host call or authorize a retry.
-        raise TimeoutError(f"tool RPC {name[:-5]} observation timed out")
+        raise ToolRpcObservationTimeout(request_id)
+
+    def call(self, method: str, params: dict, *, timeout_s: float = 7200):
+        if timeout_s <= 0:
+            raise ValueError("observation timeout must be positive")
+        return self.observe(self.submit(method, params), timeout_s=timeout_s)
 
     def close(self):
         self.requests.close()
