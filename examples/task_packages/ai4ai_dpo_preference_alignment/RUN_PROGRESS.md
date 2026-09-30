@@ -1,0 +1,19 @@
+# DPO reproduction evidence
+
+## Full adapted baseline
+
+Run: `/home/account/ai4ai-dpo-private/runs/baseline-full-20260930-1`.
+
+The pristine adapted baseline completed 772/772 optimizer steps on all 61,135 UltraFeedback training pairs. Its offline training receipt reports train loss 0.6353195596467028, one visible NVIDIA H200, and retained checkpoints 386 and 772. The checkpoint archive was copied into the Host ArtifactStore before releasing the training lease.
+
+Training job `ai4ai-dpo-20260930-111836-b81eb7-17059840` is stopped after successful checkpoint transfer. Separate Formal scoring job `ai4ai-dpo-20260930-120647-e44c6f-8685959` is running. No final Formal metric is verified yet.
+
+## Main Agent attempt and platform correction
+
+Run: `/home/account/ai4ai-dpo-private/runs/agent-20260930T035855Z`.
+
+The CPU worker called Gemini and executed tools. The Agent independently generated a syntactically valid source patch changing DPO beta from 0.01 to 0.05. It did not submit a successfully scored candidate or select a final patch; controller receipt reports exit code 1, selected=false, formal_run=false. This run does not close DPO.
+
+Later resumed turns reported read-only filesystems. The Codex adapter passed `--sandbox workspace-write` on the first turn but omitted the sandbox policy on `exec resume`, which has no `--sandbox` option. The fix reinforces `sandbox_mode="workspace-write"` via config on resume. The CPU-worker helper now saves ordinary runner stdout/stderr before releasing the lease, including nonzero exits. Harness, CPU worker, and iteration-session regressions pass; the fixed image still needs real resumed-turn validation.
+
+Remaining: real feedback-driven source iterations, explicit final selection, pristine Formal replay of the selected patch, matched baseline comparison, and shared/configuration/platform-gap record.
