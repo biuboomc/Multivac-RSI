@@ -54,7 +54,11 @@ def main():
             call_index += 1
             request_index = call_index
         payload = {"model": args.model, "messages": [{"role": "user", "content": prompt}],
-                   "temperature": 0.0, "max_tokens": 512}
+                   "temperature": 0.0}
+        if args.model.startswith("gpt-6"):
+            payload["max_completion_tokens"] = 512
+        else:
+            payload["max_tokens"] = 512
         req = urllib.request.Request(args.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key,
                                                         "Content-Type": "application/json"})
