@@ -10,6 +10,8 @@ Status: task-package preparation and contract validation; no post-training or AI
 - `posttrain_aime2025` backend is Host-only and rejects answer-file fallback. It validates a `final_model` directory, HuggingFace config, weights and an immutable weight fingerprint.
 - Real MiniCPM base passed the final_model contract smoke; reported architecture is `LlamaForCausalLM`. This is a directory/weight check only, not training or AIME evaluation.
 - Contract test passes on Linux.
+- A real H200 rjob smoke completed 1/1 MiniCPM training step with 8 CPU and 128GiB, using built-in arithmetic auxiliary rows and no AIME2025 data. Receipt records `aime2025_data_used=false`; merged output was archived as `/home/account/posttrain-smoke3/final_model` after a Host permission fix. This proves training/artifact plumbing, not AIME score.
+- The first smoke submission was rejected for an unavailable quota group and the second artifact was root-owned; both issues were diagnosed without changing the task contract. The successful run used `project_gpu`, followed by a CPU-only permission repair job.
 
 ## Pending before closure
 
