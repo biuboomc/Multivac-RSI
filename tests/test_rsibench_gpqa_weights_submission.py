@@ -186,7 +186,8 @@ def test_weights_scorer_receives_exact_candidate_path(tmp_path: Path):
     submitted = json.loads(progress.read_text(encoding="utf-8"))
     assert submitted["completed_attempts"] == 1
     assert submitted["feedback_read"] is False
-    assert set(submitted) == {"completed_attempts", "latest_aggregate", "feedback_read", "iteration_stop"}
+    assert set(submitted) == {"completed_attempts", "latest_aggregate", "feedback_read", "iteration_stop", "selected"}
+    assert submitted["selected"] is False
     assert broker.last_result()["aggregate"] == 1.0
     assert json.loads(progress.read_text(encoding="utf-8"))["feedback_read"] is True
     progress = json.loads((work / ".rsi" / "iteration_status.json").read_text(encoding="utf-8"))
