@@ -17,7 +17,7 @@ Status: task-package preparation and contract validation; no post-training or AI
 
 ## Pending before closure
 
-1. Create matched pristine MiniCPM baseline final_model and evaluate with the official AIME evaluator adapted to the local environment.
+1. Create matched pristine MiniCPM baseline final_model with `scripts/posttrain_make_pristine.py` and evaluate with the official AIME evaluator adapted to the local environment.
 2. Run at least two Agent-driven post-training revisions with Host-owned train leases, immutable final_model snapshots and aggregate AIME feedback.
 3. Re-evaluate selected final_model and baseline under the same evaluator/template; retain raw Inspect receipts and resource ledger.
 4. Review AIME contamination boundary, model provenance, final_model weight fingerprints, Agent trajectory and platform adaptation gaps.
