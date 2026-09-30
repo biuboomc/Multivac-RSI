@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 import sys
@@ -57,15 +58,26 @@ def main():
         req = urllib.request.Request(args.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key,
                                                         "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=300) as response:
-                obj = json.load(response)
-        except urllib.error.HTTPError as exc:
-            body = exc.read(4096).decode("utf-8", "replace")
-            with error_log.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"request_index": request_index, "status": exc.code,
-                                         "body": body[:2000]}) + "\n")
-            raise RuntimeError(f"provider HTTP {exc.code}; see Host-only diagnostics") from exc
+        for retry in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=300) as response:
+                    obj = json.load(response)
+                break
+            except urllib.error.HTTPError as exc:
+                body = exc.read(4096).decode("utf-8", "replace")
+                with error_log.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"request_index": request_index, "retry": retry,
+                                             "status": exc.code, "body": body[:2000]}) + "\n")
+                if exc.code not in {408, 425, 429, 500, 502, 503, 504} or retry == 3:
+                    raise RuntimeError(f"provider HTTP {exc.code}; see Host-only diagnostics") from exc
+                time.sleep(2 ** retry)
+            except (urllib.error.URLError, TimeoutError) as exc:
+                with error_log.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"request_index": request_index, "retry": retry,
+                                             "status": "transport", "body": str(exc)[:500]}) + "\n")
+                if retry == 3:
+                    raise RuntimeError("provider transport failure; see Host-only diagnostics") from exc
+                time.sleep(2 ** retry)
         usage.append(obj.get("usage", {}))
         return str(obj["choices"][0]["message"]["content"])
 
