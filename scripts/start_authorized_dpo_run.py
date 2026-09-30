@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 
 
 def main():
+    if not all(os.environ.get(name) for name in ("KUBEBRAIN_CLUSTER_ENTRY", "KUBEBRAIN_NAMESPACE")):
+        raise SystemExit("source /etc/profile.d/ssh-init.sh before launching this rjob controller")
     key = sys.stdin.readline().strip()
     if not key:
         raise SystemExit("missing stdin API key")
