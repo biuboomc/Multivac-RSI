@@ -2,6 +2,10 @@
 
 ## Current verified state
 
+Technical task closure is now verified; see [CLOSURE.md](CLOSURE.md). Both selected-source Formal checkpoints completed at 159/413 and checkpoint 386 wins the tie under the upstream rule. Matched baseline is 158/413. Full runtime/raw-checkpoint audits and archive-to-score weight fingerprints pass; workers are stopped and the controller exited. The entries below retain the historical progression and do not override this final state.
+
+## Archived observations
+
 The recovered run `agent-20260930T071209Z` completed three proxy attempts: 54/128, 53/128 and 50/128. The Agent explicitly selected the earlier first candidate `att-d412e4990b` (source SHA256 `2a5e981744458af4ea9dea3764358a15a95b1e1ac8f75a759ee33752ba5d0b43`). The CPU worker stopped after successful Agent exit; the final sanitized session archive is retained. The runtime audit passes iteration, recovery, feedback, immutable methods and explicit selection checks.
 
 Controller PID 1290426 remains live; the selected-source training job `ai4ai-dpo-20260930-171007-4b2a68-8643272` has stopped after successful transfer and separate scoring is running. The candidate Formal413 receipt is absent, so DPO remains open. The completed matched baseline selected checkpoint 386 with 158/413 = 0.38256658595641646. Historical entries below describe earlier observations and are superseded by this current-state section.

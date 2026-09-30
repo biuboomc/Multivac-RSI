@@ -5,18 +5,18 @@ Work proceeds sequentially on separate branches. This is a milestone queue, not 
 | Order | Target / branch | Verified status | Required work before moving on |
 | --- | --- | --- | --- |
 | 1 | RSIBench GPQA Diamond / `repro/rsibench-gpqa-diamond` | Five-round real platform loop closed; scores 0.33, 0.33, 0.30, 0.35, 0.35 on seed23_random_100 | Preserve closure evidence. No matched base comparison exists, so do not claim scientific improvement. |
-| 2 (active) | AI4AI DPO preference alignment / `repro/ai4ai-dpo` | Full baseline completed: 158/413. Three real proxy attempts: 54/128, 53/128, 50/128. Agent explicitly selected the first and exited successfully. Fresh Formal retrain completed 500/500; checkpoint archive retained; separate offline scoring worker is running. | Finish Formal413; audit raw checkpoint selection and matched baseline comparison; finalize shared/configuration/platform gaps. |
-| 3 | Gödel GPQA + DROP / `repro/godel-gpqa-drop` | Branch prepared; official paper read and upstream/data downloaded at pinned commit; dedicated execution pending | Restore paper-scale DROP validation (current upstream truncates 128 to 20); expose editable solver/Agent logic; isolate evaluator; run feedback-driven source revisions; full GPQA and DROP evaluation plus matched baseline; record platform adaptation. No MiniCPM training wrapper. |
+| 2 | AI4AI DPO preference alignment / `repro/ai4ai-dpo` | Technical task closure verified. Three real proxy attempts; earlier source selected; fresh Formal candidate 159/413 versus matched baseline 158/413. Both candidate checkpoints scored; raw archive/weight provenance and manual review completed; workers released. | Preserve CLOSURE.md evidence and explicit limitations. One additional answer is not a stable-improvement claim. Shared isolation/budget consolidation gaps remain open. |
+| 3 (active) | Gödel GPQA + DROP / `repro/godel-gpqa-drop` | Official source/data pinned. Model-tool Docker probe, nonroot H-worker kernel/GPFS probes and 25 combined tests verified; benchmark runs pending. | Integrate verified shared DPO mechanisms; build provider/public-evaluation adapters and isolated Agent/solver launch; genuine source iterations and full GPQA/DROP final evaluation with matched baselines. No MiniCPM training wrapper. |
 | 4 | PostTrainBench AIME 2025 / `repro/posttrainbench-aime2025` | Branch prepared; dedicated task closure pending | Confirm task protocol and final_model contract; adapt MiniCPM training; run Agent training revisions; evaluate final_model on AIME 2025 with the frozen protocol and matched baseline; record platform adaptation. |
 | 5 | Anthropic AAR sycophancy / `repro/aar-sycophancy` | Upstream assets and preliminary screening exist; chosen sycophancy holdout has a CUDA/cuDNN blocker | Confirm chosen task contract; repair holdout runtime; validate baseline; run Agent interventions and held-out evaluation; record platform adaptation. Auxiliary prompt-injection screening does not close sycophancy. |
 | 6 | Shared-platform consolidation | Changes currently live on feature branches | Reconcile contracts and integrate verified shared capabilities; move benchmark specifics into task packages/configuration; run regression and replay checks; publish a capability/configuration/gap matrix. |
 
-## Current DPO execution order
+## Next execution order
 
-1. Completed: full pristine baseline training and separate Formal scoring, pinned Agent image, three feedback-driven proxy attempts, explicit earlier-candidate selection, and final Agent evidence retention. Recovery preserved the completed first attempt without retraining it.
-2. Active: replay selected immutable patch `att-d412e4990b` from pristine model/data; finish separate Formal413 scoring with the latest-at-most-three checkpoint rule and retain checkpoint selection evidence. Existing controller and GPU job must be checked before any resubmission.
-3. Pending: compare against baseline 158/413 under matched conditions; manually audit provenance, evaluator boundaries, Agent reasoning and resource budgets. Technical closure does not require beating the baseline, but any improvement claim requires supporting evidence.
-4. Pending: complete the shared/configuration/platform-gap record, then begin the dedicated Gödel branch. Subsequent targets remain sequential.
+1. DPO completed its fresh replay, both checkpoint scores, matched comparison and manual provenance review. Preserve the evidence instead of repeating training.
+2. Continue the dedicated Gödel branch, using separate GPQA and DROP task instances and the new controlled-tool/isolation primitives. Integrate the verified common DPO loop mechanisms before benchmark execution.
+3. Close both Gödel task instances with genuine Agent source revisions, baselines, full final receipts and the shared/configuration/platform-gap record.
+4. Proceed to PostTrainBench, AAR and shared consolidation sequentially. The full multi-benchmark goal remains open.
 
 ## Deliverables required for every target
 

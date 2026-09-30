@@ -1,6 +1,8 @@
 # DPO manual evidence audit
 
-Status: in progress. Candidate Formal retraining is complete; scoring and final comparison must finish before closure.
+Status: manual technical task closure review completed. See [CLOSURE.md](CLOSURE.md) for the final result and scope. Historical stage observations below are superseded by this final status.
+
+Both candidate checkpoints completed at 159/413 (public 54/128, held-out 105/285); checkpoint 386 is selected on the tie. Both raw checkpoint summaries, canonical receipt and the fresh training archive agree. Direct archive fingerprints match using the upstream filename-plus-bytes hash definition, recorded in `phase_snapshots/formal-weight-provenance.json`. Runtime audit passes every check. Agent, train and score workers have stopped and the Host controller returned its adapted_local_replay score. Method authorship, fixed input/image provenance, separate evaluator boundary and shared/configuration/gap records were manually reviewed. General adversarial code containment and cumulative budget restoration remain common-platform work, not capabilities claimed by this run.
 
 ## Provenance
 
