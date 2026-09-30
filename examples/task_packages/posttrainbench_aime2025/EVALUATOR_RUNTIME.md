@@ -21,3 +21,18 @@ package. `EvalBroker` then passes the exact submitted `final_model` directory
 to `score_final_model`; it never converts the submission into `answers.json`.
 The runner should return dataset/item score maps and keep the raw Inspect log
 and model fingerprint in Host-owned evidence.
+
+The pinned upstream invocation is:
+
+```bash
+scripts/posttrain_run_official_eval.sh \
+  --evaluator-root /opt/PostTrainBench \
+  --model-path /runs/<candidate>/final_model \
+  --output-dir /runs/<candidate>/official_aime \
+  --limit 30 --max-tokens 16000 --max-connections 6 \
+  --gpu-memory-utilization 0.8 --templates-dir templates/
+```
+
+The wrapper only checks paths, records the runtime receipt, invokes the
+upstream `evaluate.py`, and requires its JSON metrics output. It does not
+implement a fallback grader.
