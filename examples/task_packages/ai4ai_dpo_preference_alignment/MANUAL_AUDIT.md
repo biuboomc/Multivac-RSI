@@ -1,0 +1,43 @@
+# DPO manual evidence audit
+
+Status: in progress. Candidate Formal training and scoring must finish before closure.
+
+## Provenance
+
+Upstream AI4AI-Bench is clean at `5ced1e2eb1882baf52e6d928f9257006aa71968c`. Current Host-staged input SHA256 values were directly recomputed and match the pinned values:
+
+| Input | SHA256 |
+| --- | --- |
+| MiniCPM5-2B weights | `14fb8e7f0a18d53d1f239773758bf581cee7e456a4523a54622c3a245b64402c` |
+| UltraFeedback train shard | `0f951ca4502001d31f3e4c70716ae51d20e4ce4f847d12b6a6695a40d4d353a8` |
+| Public proxy128 | `b3563e72e1e014ac43631704e2ac5c2e6ad4ff1d3f123a81f233fd4388c4a497` |
+| Full IFEval source541 | `6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2` |
+
+The train image is pinned to `b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820`. The recovered Agent image is pinned to `64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a`. The current controller predates the added automatic train/proxy hash checks and immediate train-summary saving; those newer code paths must not be claimed as live-validated by this run. Direct hash checks and separately retained training receipts supply the current evidence.
+
+## Agent method and selection
+
+Run `/home/account/ai4ai-dpo-private/runs/agent-20260930T071209Z` continues the earlier completed first attempt without repeating its training. Host recovery provenance links the earlier run; the completed attempt counts against the same maximum-three configuration.
+
+Frozen patches change only `run.sh`, with no edits to the evaluator, fixed model or data. They set 500 steps; beta 0.1 with 500 steps; and beta 0.01 with 400 steps and learning rate 3e-6, respectively. All use a 300-second export reserve. Complete proxy outcomes are 54/128, 53/128 and 50/128.
+
+The sanitized session archive contains actual feedback queries, parameter inspection, third-patch creation and submission, and `rsiplat eval request-final --attempt-id att-d412e4990b`. The third submission states the Agent's rationale: moderate learning rate and 400 steps to reduce policy drift and improve instruction following. This proves genuine Agent-authored revisions and earlier-candidate selection; it does not establish broad autonomous scientific discovery or statistically significant improvement.
+
+## Baseline checkpoint evidence
+
+Baseline run `/home/account/ai4ai-dpo-private/runs/baseline-full-20260930-1` completed 772/772 optimizer steps, offline, using all 61,135 training pairs and one H200. Raw evidence in `artifacts/art-d936b774aedb/formal_evidence.tar.gz` contains checkpoint summaries and `score/selection.json`:
+
+| Checkpoint | Formal correct / rows | Status |
+| --- | --- | --- |
+| 386 | 158/413 | passed, offline |
+| 772 | 156/413 | passed, offline |
+
+The final receipt correctly selects checkpoint 386. Both summaries use greedy generation, the model chat template and max_new_tokens=1280. Its public component is 54/128 and held-out component is 104/285. This adapted baseline, rather than the paper's different starting model, is the comparison reference.
+
+## Candidate fresh replay boundary
+
+Fresh Formal job `ai4ai-dpo-20260930-171007-4b2a68-8643272` is running. Its `/job/candidate.patch` hash matches selected source `2a5e981744458af4ea9dea3764358a15a95b1e1ac8f75a759ee33752ba5d0b43`. Real optimizer progress was observed, with a single H200 in use.
+
+The training process network namespace differs from worker PID 1, contains only loopback and has no routes. The full IFEval file and proxy input are absent from the training worker. This verifies the training phase's network/data boundary, not whole-lease network isolation. The adapter copies pinned starting model/data and applies source into a new worker; exploratory weights are excluded from the Formal launch path.
+
+Pending: complete training receipt and checkpoint archive provenance, separate score-worker boundary review, all candidate raw checkpoint summaries, validated Formal413 receipt, matched baseline comparison and final task closure record. None of these may be inferred from the current live training process.

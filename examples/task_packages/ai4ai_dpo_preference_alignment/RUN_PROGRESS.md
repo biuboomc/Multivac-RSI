@@ -6,6 +6,10 @@ The recovered run `agent-20260930T071209Z` completed three proxy attempts: 54/12
 
 Controller PID 1290426 remains live and new replay job `ai4ai-dpo-20260930-171007-4b2a68-8643272` is running. The candidate Formal413 receipt is absent, so DPO remains open. The completed matched baseline selected checkpoint 386 with 158/413 = 0.38256658595641646. Historical entries below describe earlier observations and are superseded by this current-state section.
 
+Manual audit of the baseline ArtifactStore archive `artifacts/art-d936b774aedb/formal_evidence.tar.gz` verified both raw checkpoint summaries and `score/selection.json`: checkpoint 386 has 158/413 and checkpoint 772 has 156/413. Both are passed/offline and use the same greedy 1280-token Formal protocol; the aggregate receipt correctly selects 386.
+
+The selected candidate's fresh Formal worker was observed at 156/500 optimizer steps and later with one H200 at 97% utilization. `/job/candidate.patch` SHA256 matches the immutable selected method. Training PID 305 has network namespace `4026548465`, distinct from worker PID 1 namespace `4026548363`; `/proc/305/net/dev` contains only loopback and the route table is empty. Neither `/assets/data/ifeval_final/ifeval_input_data.jsonl` nor `/job/proxy.jsonl` exists on this training worker. These observations verify the current training phase, not the subsequent scoring lease or final result.
+
 ## Full adapted baseline
 
 Run: `/home/account/ai4ai-dpo-private/runs/baseline-full-20260930-1`.
