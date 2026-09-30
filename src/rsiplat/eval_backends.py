@@ -150,6 +150,7 @@ def resolve_score_backend(
     gate: Any = None,
     gate_getter: Any = None,
     name: str | None = None,
+    **factory_kwargs: Any,
 ) -> ScoreBackend | None:
     """Resolve a ScoreBackend by explicit name (profile.raw or argument)."""
     _ensure_builtin_plugins()
@@ -162,11 +163,15 @@ def resolve_score_backend(
     factory_obj = _PLUGIN_BACKENDS.get(key)
     if factory_obj is not None:
         return factory_obj(
-            profile=profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter
+            profile=profile,
+            run_dir=run_dir,
+            gate=gate,
+            gate_getter=gate_getter,
+            **factory_kwargs,
         )
     factory = _PLUGIN_SCORERS.get(key)
     if factory is not None:
-        scorer = factory(profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter)
+        scorer = factory(profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter, **factory_kwargs)
         return _CallableBackend(key, scorer)
     raise ValueError(
         f"unknown score_backend {key!r}; register via register_score_backend "

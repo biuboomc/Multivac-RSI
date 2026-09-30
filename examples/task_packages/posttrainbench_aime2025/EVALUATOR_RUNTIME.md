@@ -15,3 +15,9 @@ The next execution step is to stage an evaluator-capable digest-pinned image,
 mount the immutable `final_model`, run `src/eval/tasks/aime2025/evaluate.py`
 with the official template and retain the Inspect JSON log plus aggregate
 metric. The same image and flags must be used for baseline and candidate.
+
+The Host binds that evaluator as the backend's `runner` when opening the task
+package. `EvalBroker` then passes the exact submitted `final_model` directory
+to `score_final_model`; it never converts the submission into `answers.json`.
+The runner should return dataset/item score maps and keep the raw Inspect log
+and model fingerprint in Host-owned evidence.

@@ -153,6 +153,10 @@ class EvalBroker:
     requester: Requester = Requester.HOST
     weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
     dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
+    # Optional Host-owned object for artifact types whose scorer needs the
+    # submitted path (for example PostTrainBench final_model).  Keeping the
+    # object private prevents the Agent from selecting or replacing it.
+    score_backend: Any = None
     iteration_stop: IterationStop = field(default_factory=IterationStop)
     _started_at: float = field(default_factory=time.monotonic, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
@@ -175,6 +179,7 @@ class EvalBroker:
         monitor: Monitor | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
+        score_backend: Any = None,
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
         monitor_rules: object | None = None,
@@ -199,6 +204,7 @@ class EvalBroker:
             requester=requester,
             weights_scorer=weights_scorer,
             dataset_scorer=dataset_scorer,
+            score_backend=score_backend,
             iteration_stop=iteration_stop or IterationStop(),
         )
 
@@ -212,9 +218,9 @@ class EvalBroker:
         requester: Requester = Requester.HOST,
         journal: TrajectoryJournal | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        backend_kwargs: Mapping[str, Any] | None = None,
     ) -> "EvalBroker":
         """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
-        from rsiplat.eval_backends import resolve_dataset_scorer
         from rsiplat.task_package import TaskPackage
 
         if not isinstance(package, TaskPackage):
@@ -227,7 +233,11 @@ class EvalBroker:
             from dataclasses import replace
 
             profile = replace(profile, raw=raw)
-        scorer = resolve_dataset_scorer(profile, run_dir=Path(run_dir))
+        from rsiplat.eval_backends import resolve_score_backend
+        backend = resolve_score_backend(
+            profile, run_dir=Path(run_dir), **dict(backend_kwargs or {})
+        )
+        scorer = backend.score if backend is not None else None
         return cls.open(
             profile,
             workroot=workroot,
@@ -236,6 +246,7 @@ class EvalBroker:
             journal=journal,
             weights_scorer=weights_scorer,
             dataset_scorer=scorer,
+            score_backend=backend,
             iteration_stop=IterationStop.from_mapping(
                 package.host.task_spec.extra.get("iteration_stop")
             ),
@@ -456,7 +467,13 @@ class EvalBroker:
         if kind == "weights" and self.dataset_scorer is not None and not is_rsibench_gpqa_profile(self.profile):
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")
-            # ScoreBackend thin protocol: first arg is workroot (not payload path).
+            final_model_scorer = getattr(self.score_backend, "score_final_model", None)
+            if callable(final_model_scorer):
+                # PostTrainBench deliberately receives the exact submitted
+                # final_model directory; it cannot fall back to answers.json.
+                return final_model_scorer(path, self.profile)
+            # Generic ScoreBackend protocol: first arg is workroot (not
+            # payload path), retained for existing dataset plugins.
             return self.dataset_scorer(self.workroot, self.profile)
         datasets = self.profile.datasets
         if not datasets:
@@ -504,6 +521,16 @@ class EvalBroker:
             datasets_out.append(entry)
         if not self.profile.datasets:
             default = dataset_scores.get("_default", {})
+            if not default:
+                # Some sealed evaluators expose one named result group while
+                # the profile intentionally has no public dataset entries
+                # (PostTrainBench AIME is one such case).  The Host runner
+                # still returns the same item-score map; keep the projection
+                # aggregate-only and do not expose its group name or items.
+                for candidate in dataset_scores.values():
+                    if isinstance(candidate, Mapping):
+                        default = candidate
+                        break
             hill_vals = [statistics.fmean(default.values())] if default else []
         aggregate = statistics.geometric_mean([max(v, 1e-9) for v in hill_vals]) if hill_vals else None
         improved = None

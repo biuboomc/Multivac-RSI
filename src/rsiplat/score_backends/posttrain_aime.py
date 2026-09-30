@@ -8,7 +8,9 @@ class GodelProtocolError(ValueError):
 
 class PostTrainAimeBackend:
     name = "posttrain_aime2025"
-    def __init__(self, *, runner: Callable[[Path, Any], Mapping[str, Mapping[str, float]]] | None = None, **_kw): self.runner = runner
+    def __init__(self, *, runner: Callable[[Path, Any], Mapping[str, Mapping[str, float]]] | None = None, **_kw):
+        self.runner = runner
+        self.last_meta: dict[str, Any] = {}
     @staticmethod
     def validate_final_model(path: Path) -> str:
         path=Path(path).resolve()
@@ -26,4 +28,6 @@ class PostTrainAimeBackend:
     def score_final_model(self, final_model: Path, profile):
         digest=self.validate_final_model(final_model)
         if self.runner is None: raise GodelProtocolError("PostTrain AIME Host runner is not bound")
-        result=dict(self.runner(Path(final_model),profile)); result.setdefault("_provenance",{})["weight_fingerprint"]=digest; return result
+        result=dict(self.runner(Path(final_model),profile))
+        self.last_meta={"weight_fingerprint": digest, "final_model": str(Path(final_model).resolve())}
+        return result
