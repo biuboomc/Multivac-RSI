@@ -46,28 +46,33 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--key-from-pid", type=int, required=True)
     parser.add_argument("--key-env", default="RSI_LLM_API_KEY")
+    parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
     if "@sha256:" not in args.image:
         parser.error("probe image must be digest pinned")
+    if args.max_tokens < 1:
+        parser.error("max tokens must be positive")
     key = next((item.split("=", 1)[1] for item in
                 Path(f"/proc/{args.key_from_pid}/environ").read_text().split("\0")
                 if item.startswith(args.key_env + "=")), None)
     if not key:
         parser.error("authorized process has no specified credential")
     usage = []
+    finish_reasons = []
 
     def generate(params):
         if set(params) != {"prompt"} or not isinstance(params["prompt"], str):
             raise ValueError("unexpected model request fields")
         payload = {"model": args.model, "messages": [{"role": "user", "content": params["prompt"]}],
-                   "temperature": 0, "max_tokens": 32}
+                   "temperature": 0, "max_tokens": args.max_tokens}
         request = urllib.request.Request(args.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key,
                                                        "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=7200) as response:
             result = json.load(response)
         usage.append(result.get("usage", {}))
+        finish_reasons.append(result["choices"][0].get("finish_reason"))
         return result["choices"][0]["message"]["content"]
 
     args.evidence_dir.mkdir(parents=True, exist_ok=False)
@@ -92,12 +97,14 @@ def main():
             subprocess.run(["sudo", "-n", "docker", "rm", "-f", name], capture_output=True)
             stop.set(); thread.join(); host.close()
         observed = json.loads(executed.stdout) if executed.returncode == 0 else {}
-        passed = (executed.returncode == 0 and observed.get("model_text", "").strip() == "RPC_OK"
+        text = observed.get("model_text")
+        passed = (executed.returncode == 0 and isinstance(text, str) and text.strip() == "RPC_OK"
                   and observed.get("interfaces") == ["lo"] and observed.get("route_rows") == 0
                   and observed.get("credential_env_absent") is True and len(usage) == 1)
         receipt = {"passed": passed, "worker_exit_code": executed.returncode,
                    "observed": observed, "usage": usage, "image": args.image,
-                   "model": args.model, "benchmark_run": False}
+                   "model": args.model, "finish_reasons": finish_reasons,
+                   "max_tokens": args.max_tokens, "benchmark_run": False}
         (args.evidence_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         print(json.dumps(receipt))
         if not passed:
