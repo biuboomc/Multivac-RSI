@@ -2,7 +2,7 @@ from pathlib import Path
 import json, pytest
 from rsiplat.eval_backends import resolve_score_backend
 from rsiplat.score_backends.posttrain_aime import PostTrainAimeBackend
-from rsiplat.godel_eval import GodelProtocolError
+from rsiplat.score_backends.posttrain_aime import GodelProtocolError
 from rsiplat.task_package import load_task_package
 PACKAGE=Path(__file__).parents[1]/"examples/task_packages/posttrainbench_aime2025"
 def model_dir(tmp_path):
