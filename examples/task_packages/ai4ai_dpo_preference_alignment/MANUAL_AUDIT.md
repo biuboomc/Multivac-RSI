@@ -45,3 +45,7 @@ The fresh Formal training receipt now confirms 500/500 steps, offline=true, all 
 The training worker stopped after transfer. Separate scoring job `ai4ai-dpo-20260930-174428-10f74d-69332746` is running on one H200. Actual scorer PID 399 has a separate network namespace with only loopback and no routes. Its staged private IFEval file matches the pinned source hash. Cgroup memory limit is 137438953472 bytes (128 GiB); CPU quota/period is 800000/100000 (8 CPU). This verifies the live scoring phase boundary and configured resources, not the final evaluation result.
 
 Pending: all candidate raw checkpoint summaries, validated Formal413 receipt, matched baseline comparison and final task closure record. These may not be inferred from live scoring or from a completed training receipt.
+
+## Repeated evidence verification
+
+The runtime audit now opens the retained Formal evidence archive, verifies raw checkpoint row/correct counts and public/held-out component consistency, compares trial scores and artifact checkpoint paths, and checks that the final receipt is exactly the best valid raw receipt under the declared selection rule. It rejects missing raw evidence or an incorrectly selected worse checkpoint. The task-specific audit/package suite passes 26 Linux tests; the real baseline archive passes this additional check. Candidate evidence remains incomplete until both scoring and archive retention finish. This consistency check does not replace provenance, boundary or retained-checkpoint completeness review.
