@@ -46,6 +46,8 @@ The training worker stopped after transfer. Separate scoring job `ai4ai-dpo-2026
 
 Pending: all candidate raw checkpoint summaries, validated Formal413 receipt, matched baseline comparison and final task closure record. These may not be inferred from live scoring or from a completed training receipt.
 
+Candidate checkpoint 386 has completed full scoring, passed/offline, at 159/413 = 0.38498789346246975. Its split is public 54/128 and held-out 105/285. Raw receipt is retained in `phase_snapshots/selected-formal-checkpoint386-summary.json`; adapter weight SHA256 is `198b771067f80f0fe8a0eca3e78690438f392c9c8da93f17df82d5443adfe2c4`. This is one more correct held-out answer than the baseline's selected checkpoint. Checkpoint 500 and the aggregate best-checkpoint receipt are still pending; no final selection or statistically supported improvement is claimed from this partial set of checkpoint results.
+
 ## Repeated evidence verification
 
 The runtime audit now opens the retained Formal evidence archive, verifies raw checkpoint row/correct counts and public/held-out component consistency, compares trial scores and artifact checkpoint paths, and checks that the final receipt is exactly the best valid raw receipt under the declared selection rule. It rejects missing raw evidence or an incorrectly selected worse checkpoint. The task-specific audit/package suite passes 26 Linux tests; the real baseline archive passes this additional check. Candidate evidence remains incomplete until both scoring and archive retention finish. This consistency check does not replace provenance, boundary or retained-checkpoint completeness review.
