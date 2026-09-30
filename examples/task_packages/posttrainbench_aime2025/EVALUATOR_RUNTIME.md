@@ -41,6 +41,28 @@ binding. It launches the pinned `evaluate.py` without a shell, requires a
 numeric official `accuracy` metric, writes the Inspect output and receipt, and
 returns only an aggregate score map to the broker.
 
+Host binding example:
+
+```python
+from pathlib import Path
+from rsiplat.eval_broker import EvalBroker
+from rsiplat.posttrain_official_runner import OfficialAimeRunner
+
+runner = OfficialAimeRunner(
+    evaluator_root=Path("/opt/PostTrainBench"),
+    output_root=Path("/runs/posttrain-aime/official-eval"),
+)
+broker = EvalBroker.open_from_package(
+    package,
+    workroot=Path("/runs/posttrain-aime/workroot"),
+    run_dir=Path("/runs/posttrain-aime/run"),
+    backend_kwargs={"runner": runner},
+)
+```
+
+The same `runner` configuration must be used for the pristine baseline and
+each candidate; only the submitted `final_model` directory may differ.
+
 The pinned upstream invocation is:
 
 ```bash
