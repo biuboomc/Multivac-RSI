@@ -13,6 +13,7 @@ Status: task-package preparation and contract validation; no post-training or AI
 - A real H200 rjob smoke completed 1/1 MiniCPM training step with 8 CPU and 128GiB, using built-in arithmetic auxiliary rows and no AIME2025 data. Receipt records `aime2025_data_used=false`; merged output was archived as `/home/account/posttrain-smoke3/final_model` after a Host permission fix. This proves training/artifact plumbing, not AIME score.
 - The official AIME evaluator imports `inspect_ai` and `inspect_evals`; these are not installed in the current control environment, while vLLM is discoverable. No AIME score is claimed until an evaluator-capable image/runtime is staged.
 - The platform broker now preserves the Host backend object and passes the exact submitted `final_model` path to a bound PostTrain runner; the weights path cannot fall back to `answers.json`. A Host runner can be injected through `open_from_package(..., backend_kwargs={"runner": ...})`.
+- The official upstream invocation is now captured in `scripts/posttrain_run_official_eval.sh`; it requires the upstream `evaluate.py` and emits a runtime receipt plus the official Inspect metrics JSON.
 - Official dependency pins and container source are recorded in EVALUATOR_RUNTIME.md; no substitute grader is being used.
 - The first smoke submission was rejected for an unavailable quota group and the second artifact was root-owned; both issues were diagnosed without changing the task contract. The successful run used `project_gpu`, followed by a CPU-only permission repair job.
 
