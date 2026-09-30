@@ -27,5 +27,11 @@ def test_evaluate_candidate_with_host_callback(tmp_path):
         for row in rows: f.write(json.dumps(row) + "\n")
     solver = solver_file(tmp_path, "def solve(task, model_call): return model_call(task)\n")
     seen=[]
-    result=evaluate_solver(solver,gpqa_data=data/"gpqa_diamond.csv",drop_data=data/"drop_v0_dev.jsonl.gz",model_call=lambda prompt: seen.append(prompt) or "A yes",limit=1)
+    def answer(prompt):
+        seen.append(prompt)
+        for letter, value in zip("ABCD", ("yes", "no", "x", "y")):
+            if f"({letter}) yes" in prompt:
+                return letter
+        return "yes"
+    result=evaluate_solver(solver,gpqa_data=data/"gpqa_diamond.csv",drop_data=data/"drop_v0_dev.jsonl.gz",model_call=answer,limit=1)
     assert result["rows"] == {"gpqa": 1, "drop": 1}; assert result["metrics"]["gpqa_accuracy"] == 1.0; assert len(seen)==2
