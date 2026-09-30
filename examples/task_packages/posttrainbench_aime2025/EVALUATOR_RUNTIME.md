@@ -36,6 +36,11 @@ to `score_final_model`; it never converts the submission into `answers.json`.
 The runner should return dataset/item score maps and keep the raw Inspect log
 and model fingerprint in Host-owned evidence.
 
+`rsiplat.posttrain_official_runner.OfficialAimeRunner` implements this Host
+binding. It launches the pinned `evaluate.py` without a shell, requires a
+numeric official `accuracy` metric, writes the Inspect output and receipt, and
+returns only an aggregate score map to the broker.
+
 The pinned upstream invocation is:
 
 ```bash
