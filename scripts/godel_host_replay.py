@@ -13,6 +13,8 @@ import argparse
 import json
 from pathlib import Path
 import os
+import threading
+import urllib.error
 import urllib.request
 import sys
 
@@ -39,17 +41,31 @@ def main():
     if args.limit is not None and not (1 <= args.limit <= 1000):
         p.error("limit must be between 1 and 1000")
     usage = []
+    call_lock = threading.Lock()
+    call_index = 0
+    error_log = args.output.with_suffix(".provider-errors.jsonl")
 
     def model_call(prompt: str) -> str:
+        nonlocal call_index
         if not isinstance(prompt, str) or len(prompt) > 100_000:
             raise ValueError("invalid model prompt")
+        with call_lock:
+            call_index += 1
+            request_index = call_index
         payload = {"model": args.model, "messages": [{"role": "user", "content": prompt}],
                    "temperature": 0.0, "max_tokens": 512}
         req = urllib.request.Request(args.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key,
                                                         "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=7200) as response:
-            obj = json.load(response)
+        try:
+            with urllib.request.urlopen(req, timeout=300) as response:
+                obj = json.load(response)
+        except urllib.error.HTTPError as exc:
+            body = exc.read(4096).decode("utf-8", "replace")
+            with error_log.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"request_index": request_index, "status": exc.code,
+                                         "body": body[:2000]}) + "\n")
+            raise RuntimeError(f"provider HTTP {exc.code}; see Host-only diagnostics") from exc
         usage.append(obj.get("usage", {}))
         return str(obj["choices"][0]["message"]["content"])
 
