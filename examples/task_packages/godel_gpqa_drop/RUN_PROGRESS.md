@@ -12,6 +12,7 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - Full validation split fixed-callback smoke passed on the pinned data: GPQA 32 rows, DROP 128 rows. Metrics from the fixed `A` callback were GPQA 0.25 and DROP F1 0.0. This is a split/grader validation receipt, not a model baseline or research result; retained at `control-host:/home/account/godel-private/offline-validation-stub.json`.
 - Shared DPO platform mechanisms and isolation primitives are merged from `f8c5b73`; the merged Linux regression passed with four skips. The file-RPC and nonroot/H-worker probes are infrastructure evidence only.
 - Host source-loop integration now passes with two frozen `solver.py` revisions: source bytes are copied into Host-owned immutable submission paths, only aggregate feedback is projected, and an earlier candidate can be selected after both feedback reads. This is a mocked Host runner test (`tests/test_godel_source_loop.py`), not a model trajectory.
+- Real Gemini adapter smoke passed on two GPQA and two DROP rows. A larger GPQA validation attempt was stopped by a provider `prompt_blocked` 400 at request index 7, plus one transient 502/EOF. The retry logic handles transient transport errors; prompt-blocked rows remain incomplete. See PROVIDER_LIMITATIONS.md. No full model baseline is claimed.
 
 ## Pending before technical closure
 
