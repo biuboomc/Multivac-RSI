@@ -1,0 +1,21 @@
+# Gödel GPQA + DROP progress
+
+Status: active preparation and evaluator validation; no research-task closure yet.
+
+## Verified
+
+- Official repository pinned at commit `bbb508796be31c7140cdfc7106efd830a1324242`.
+- Dataset hashes: GPQA `41d1213cd7a4998605a26c2798500652572007161b3a92817ba46b35befcd305`; DROP `7a58d35552dc476699d87ee8af0254f63e9f00f5a7f6b8b033e11c933157e186`.
+- Paper-scale protocol is explicit: GPQA validation 32/test 166 with five test repeats; DROP validation 128/test 800 with one test evaluation. The upstream debug code's extra DROP truncation to 20 is not used by this task package.
+- `solver.py` source screen rejects network/filesystem imports and requires `solve(task, model_call)`.
+- Host-only `godel_solver` backend is registered and refuses answer-file fallback. Source scorer projects only the profile-bound aggregate metric.
+- Full validation split fixed-callback smoke passed on the pinned data: GPQA 32 rows, DROP 128 rows. Metrics from the fixed `A` callback were GPQA 0.25 and DROP F1 0.0. This is a split/grader validation receipt, not a model baseline or research result; retained at `control-host:/home/account/godel-private/offline-validation-stub.json`.
+- Shared DPO platform mechanisms and isolation primitives are merged from `f8c5b73`; the merged Linux regression passed with four skips. The file-RPC and nonroot/H-worker probes are infrastructure evidence only.
+
+## Pending before technical closure
+
+1. Launch a Host-mediated Gemini driver with a fresh credential process, while keeping the API key outside the Agent/solver worker.
+2. Run the initial solver baseline on public validation under the actual model adapter, then give only aggregate GPQA/DROP feedback to the Agent.
+3. Capture at least two genuine Agent-authored `solver.py` revisions and immutable source submissions, with public feedback between attempts and explicit final selection.
+4. Re-run the selected source from the clean pinned checkout, then evaluate full GPQA 166 and DROP 800 with the paper repeat rules. Retain raw per-repeat receipts and matched initial-policy baseline.
+5. Review the actual Agent trajectory, source provenance, tool-call usage, evaluator boundary, and resource ledger before closing. A model-tool smoke or fixed callback cannot close this task.

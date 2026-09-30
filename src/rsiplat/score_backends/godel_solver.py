@@ -21,3 +21,18 @@ class GodelSolverBackend:
         if self.runner is None:
             raise GodelProtocolError("Gödel Host runner is not bound")
         return dict(self.runner(Path(source), profile))
+
+
+class GodelSourceScorer:
+    """Adapt a Host runner to EvalBroker's aggregate code-scorer shape."""
+
+    def __init__(self, runner: Callable[[Path, Any], Mapping[str, Mapping[str, float]]]):
+        self.runner = runner
+
+    def __call__(self, source: Path, profile):
+        validate_solver_source(Path(source))
+        raw = dict(self.runner(Path(source), profile))
+        metric = str(profile.primary_metric)
+        if metric not in raw or "_aggregate" not in raw[metric]:
+            raise GodelProtocolError(f"Host Gödel runner omitted aggregate {metric}")
+        return raw
