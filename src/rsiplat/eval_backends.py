@@ -41,6 +41,7 @@ PLUGIN_SLOT_NAMES: tuple[str, ...] = (
     "fake",
     "workroot_stub",
     "rsibench_gpqa_heval",
+    "posttrain_aime2025",
 )
 
 
@@ -116,6 +117,7 @@ def _ensure_builtin_plugins() -> None:
         LmEvalFixtureBackend,
         OpenCompassStubBackend,
         RsibenchGpqaHevalBackend,
+        PostTrainAimeBackend,
     )
 
     register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
@@ -138,6 +140,7 @@ def _ensure_builtin_plugins() -> None:
             profile=profile, run_dir=run_dir, **kw
         ),
     )
+    register_score_backend_object("posttrain_aime2025", lambda **kw: PostTrainAimeBackend(**kw))
 
 
 def resolve_score_backend(

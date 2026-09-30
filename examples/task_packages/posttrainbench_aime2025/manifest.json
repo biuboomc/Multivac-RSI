@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "posttrainbench-aime2025",
+  "task_spec": "task_spec.json",
+  "eval_profiles": ["eval/aime2025.json"],
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "posttrain_aime2025",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [".rsi/inventory.json"],
+  "self_modify_agent": false,
+  "harness_model": "platform-owned",
+  "target_model": "MiniCPM5-2B"
+}
