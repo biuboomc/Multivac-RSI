@@ -15,6 +15,7 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - Real Gemini adapter smoke passed on two GPQA and two DROP rows. A larger GPQA validation attempt was stopped by a provider `prompt_blocked` 400 at request index 7, plus one transient 502/EOF. The retry logic handles transient transport errors; prompt-blocked rows remain incomplete. See PROVIDER_LIMITATIONS.md. No full model baseline is claimed.
 - A real two-attempt source-agent pilot using gpt-6-luna completed on a 2+2 validation slice. Attempt 1 scored GPQA 0.5 / DROP F1 1.0; attempt 2, after receiving the first aggregate feedback, scored GPQA 1.0 / DROP F1 0.8333. Distinct source hashes, raw driver responses and per-attempt receipts are retained under `/home/account/godel-private/source-agent-pilot-5`; see PILOT_RECEIPT.md. This is genuine model-mediated source iteration, but not paper-scale closure.
 - Full adapted Host baselines now exist with gpt-6-luna: GPQA validation 32 rows at 0.40625 and DROP validation 128 rows at F1 0.528665558710163. These are initial-solver baselines and not final test scores.
+- Candidate 2 full GPQA validation scored 0.5625 (18/32) under the same gpt-6-luna protocol. Its matching DROP replay encountered repeated 502/EOF around request 73 and was stopped without a partial metric.
 
 ## Pending before technical closure
 

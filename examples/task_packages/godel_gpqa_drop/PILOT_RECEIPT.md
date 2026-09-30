@@ -18,3 +18,5 @@ Full adapted Host baselines are retained separately:
 - gpt-6-luna DROP validation: 128 rows, F1 0.528665558710163, 128 calls.
 
 Those baselines use the initial solver source SHA256 `6d8badc5606257c27b3b86e5acbfe1c3db68f3567860f63da11f750843275b4d`. They are Host baseline receipts, not a selected Agent candidate or final test score. Gemini remains blocked on one GPQA item by provider `prompt_blocked`; see PROVIDER_LIMITATIONS.md.
+
+Candidate 2 was replayed on all 32 GPQA validation rows with gpt-6-luna and scored **0.5625 (18/32)** versus the initial solver's **0.40625 (13/32)**. The matching 128-row DROP replay was stopped after repeated 502/EOF around request 73; no partial DROP metric is reported. Its Host-only diagnostics are `/home/account/godel-private/pilot-attempt2-gpt6luna-drop-validation.provider-errors.jsonl`.
