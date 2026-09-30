@@ -47,7 +47,7 @@ def prepare_agent_stage(run_dir: Path, upstream: Path, image: str) -> Path:
         "public_assets": "/workspace/mount_space/assets",
         "shared_source": "/workspace/mount_space/source",
         "patch_dir": "/workspace/mount_space/patches",
-        "submission": "rsiplat eval submit-attempt --kind code --path patches/candidate.patch",
+        "submission": "rsiplat eval submit-attempt --kind code --path patches/candidate.patch --timeout 21600",
         "feedback": "rsiplat eval last-result",
         "max_proxy_attempts": 3,
         "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
@@ -59,7 +59,9 @@ def prepare_agent_stage(run_dir: Path, upstream: Path, image: str) -> Path:
         "You are the DPO research Agent. Read .rsi/inventory.json and the task view. "
         "The source under source/ is the pristine baseline. Edit a copy, create a UTF-8 "
         "Git source patch, place it under /workspace/mount_space/patches, and submit it "
-        "through AgentGate. Read aggregate feedback and revise the patch; you have up "
+        "through AgentGate using the inventory submission command and its timeout. "
+        "Host training and scoring are synchronous; wait for the result instead of "
+        "resubmitting an in-flight patch. Read aggregate feedback and revise the patch; you have up "
         "to three proxy submissions. You may request a one-GPU TRAIN lease for public "
         "experiments using the listed train image and /workspace/mount_space assets. "
         "Only source crosses into fresh Formal replay. Call eval request-final when "
@@ -137,7 +139,8 @@ def main() -> None:
     parser.add_argument("--image")
     parser.add_argument("--gate-endpoint")
     parser.add_argument("--advertise-host")
-    parser.add_argument("--timeout", type=int, default=14400)
+    parser.add_argument("--timeout", type=int, default=None,
+                        help="main-Agent lease wall seconds; defaults to task budget.wall_s")
     parser.add_argument("--harness", choices=("codex", "stub"), default="codex")
     parser.add_argument("--skip-formal", action="store_true", help="infrastructure pilot only")
     args = parser.parse_args()
@@ -180,7 +183,8 @@ def main() -> None:
         result = run_agent_cpu_worker(
             agent_host.host_compute(),
             prompt=package.agent.opening_brief,
-            timeout_s=args.timeout, harness=args.harness,
+            timeout_s=args.timeout if args.timeout is not None else int(package.task_spec.budget.wall_s),
+            harness=args.harness,
             image=str(package.task_spec.extra["agent_runner_image"]),
             env=env, gate_endpoint=args.gate_endpoint,
             gate_token=token, advertise_host=args.advertise_host,
