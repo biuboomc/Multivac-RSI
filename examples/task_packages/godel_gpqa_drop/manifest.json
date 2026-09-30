@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "godel-gpqa-drop",
+  "task_spec": "task_spec.json",
+  "eval_profiles": ["eval/gpqa.json", "eval/drop.json"],
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "godel_solver",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [".rsi/inventory.json", "solver.py"],
+  "self_modify_agent": true,
+  "harness_model": "platform-owned",
+  "target_model": "solver-source"
+}
