@@ -1,6 +1,6 @@
 # DPO manual evidence audit
 
-Status: in progress. Candidate Formal training and scoring must finish before closure.
+Status: in progress. Candidate Formal retraining is complete; scoring and final comparison must finish before closure.
 
 ## Provenance
 
@@ -36,8 +36,12 @@ The final receipt correctly selects checkpoint 386. Both summaries use greedy ge
 
 ## Candidate fresh replay boundary
 
-Fresh Formal job `ai4ai-dpo-20260930-171007-4b2a68-8643272` is running. Its `/job/candidate.patch` hash matches selected source `2a5e981744458af4ea9dea3764358a15a95b1e1ac8f75a759ee33752ba5d0b43`. Real optimizer progress was observed, with a single H200 in use.
+Fresh Formal training job `ai4ai-dpo-20260930-171007-4b2a68-8643272` completed and stopped after transfer. Its `/job/candidate.patch` hash was verified against selected source `2a5e981744458af4ea9dea3764358a15a95b1e1ac8f75a759ee33752ba5d0b43`. Real optimizer progress was observed, with a single H200 in use.
 
 The training process network namespace differs from worker PID 1, contains only loopback and has no routes. The full IFEval file and proxy input are absent from the training worker. This verifies the training phase's network/data boundary, not whole-lease network isolation. The adapter copies pinned starting model/data and applies source into a new worker; exploratory weights are excluded from the Formal launch path.
 
-Pending: complete training receipt and checkpoint archive provenance, separate score-worker boundary review, all candidate raw checkpoint summaries, validated Formal413 receipt, matched baseline comparison and final task closure record. None of these may be inferred from the current live training process.
+The fresh Formal training receipt now confirms 500/500 steps, offline=true, all 61,135 training pairs, train loss 0.6493292951583862 and retained checkpoints 386 and 500. Its canonical Host path is `formal_host/ai4ai_dpo_replay/2a5e981744458af4-fca164626a/train_summary.json`; an independently retained snapshot is `phase_snapshots/selected-formal-train-summary.json`. The complete Host archive `formal_host/artifacts/art-b10c67a4209b/checkpoint.tar.gz` is 2,098,837,538 bytes, SHA256 `0d768b8a70d564fd3e62c69de939ec6691e29409d55a60f3f71346efeffb06a9`.
+
+The training worker stopped after transfer. Separate scoring job `ai4ai-dpo-20260930-174428-10f74d-69332746` is running on one H200. Actual scorer PID 399 has a separate network namespace with only loopback and no routes. Its staged private IFEval file matches the pinned source hash. Cgroup memory limit is 137438953472 bytes (128 GiB); CPU quota/period is 800000/100000 (8 CPU). This verifies the live scoring phase boundary and configured resources, not the final evaluation result.
+
+Pending: all candidate raw checkpoint summaries, validated Formal413 receipt, matched baseline comparison and final task closure record. These may not be inferred from live scoring or from a completed training receipt.
