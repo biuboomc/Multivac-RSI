@@ -29,4 +29,4 @@ def test_host_source_scorer_projects_only_bound_metric(tmp_path):
     scorer = GodelSourceScorer(lambda path, profile: {profile.primary_metric: {"_aggregate": .25}})
     package = load_task_package(PACKAGE)
     result = scorer(source, package.primary_profile)
-    assert result == {"gpqa_accuracy": {"_aggregate": .25}}
+    assert result == {"_default": {"gpqa_accuracy": .25}}

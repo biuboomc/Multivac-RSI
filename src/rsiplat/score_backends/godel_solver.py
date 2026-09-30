@@ -35,4 +35,7 @@ class GodelSourceScorer:
         metric = str(profile.primary_metric)
         if metric not in raw or "_aggregate" not in raw[metric]:
             raise GodelProtocolError(f"Host Gödel runner omitted aggregate {metric}")
-        return raw
+        # EvalBroker's no-dataset path consumes `_default` item values and
+        # computes one aggregate. Keep the task metric in Host receipt data;
+        # expose only the scalar through the Agent projection.
+        return {"_default": {metric: float(raw[metric]["_aggregate"])}}
