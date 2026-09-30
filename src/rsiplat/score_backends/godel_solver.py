@@ -35,7 +35,13 @@ class GodelSourceScorer:
         metric = str(profile.primary_metric)
         if metric not in raw or "_aggregate" not in raw[metric]:
             raise GodelProtocolError(f"Host Gödel runner omitted aggregate {metric}")
-        # EvalBroker's no-dataset path consumes `_default` item values and
-        # computes one aggregate. Keep the task metric in Host receipt data;
-        # expose only the scalar through the Agent projection.
-        return {"_default": {metric: float(raw[metric]["_aggregate"])}}
+        value = float(raw[metric]["_aggregate"])
+        # Profiles bind an opaque one-item Host session so EvalBroker can
+        # retain a trajectory. Put the task aggregate into that item while
+        # keeping the real benchmark receipt Host-private.
+        datasets = tuple(getattr(profile, "datasets", ()) or ())
+        if datasets:
+            ds = datasets[0]
+            item_id = ds.items[0].id if ds.items else "aggregate"
+            return {ds.id: {item_id: value}}
+        return {"_default": {metric: value}}
