@@ -18,7 +18,7 @@ Status: active preparation and evaluator validation; no research-task closure ye
 - Candidate 2 full GPQA validation scored 0.5625 (18/32) under the same gpt-6-luna protocol. Its matching DROP replay encountered repeated 502/EOF around request 73 and was stopped without a partial metric.
 - The incremental DROP replay resumed from its retained row receipt and completed all 128 rows: candidate 2 F1 0.653346879272044 versus baseline F1 0.528665558710163. Candidate 2 therefore has matched full validation results on both tasks; paper-scale test evaluation remains pending.
 - Matched single-replay test evaluation is now complete: GPQA candidate 0.5963855422 versus baseline 0.5421686747 on 166 rows; DROP candidate F1 0.6879033289 versus baseline F1 0.5326557890 on 800 rows. Per-row receipts are retained; see TEST_RECEIPT.md. Five GPQA repeats and final provenance review remain.
-- GPQA repeat 2 is complete: candidate 0.5903614458 versus baseline 0.5060240964. Two of five repeats are now retained in TEST_RECEIPT.md; no aggregate uncertainty claim yet.
+- All five GPQA test repeats are complete. Candidate mean 0.5975903614 (sample SD 0.0130599298), baseline mean 0.5337349398 (sample SD 0.0157089215), mean paired difference 0.0638554217. See TEST_RECEIPT.md; these are descriptive adapted-model measurements, not a formal significance claim.
 
 ## Pending before technical closure
 

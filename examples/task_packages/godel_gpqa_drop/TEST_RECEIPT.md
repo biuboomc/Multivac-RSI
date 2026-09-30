@@ -9,7 +9,17 @@ These are matched single-replay test results using the adapted gpt-6-luna Host a
 | 1 | 0.5421686747 | 0.5963855422 | 166 |
 | 2 | 0.5060240964 | 0.5903614458 | 166 |
 
-Two of the five independent GPQA test repeats are complete. The current mean difference is an observation only; aggregate uncertainty is not reported until all five repeats are complete.
+All five independent GPQA test repeats are complete:
+
+| Repeat | Initial solver | Candidate 2 | Paired difference |
+| --- | ---: | ---: | ---: |
+| 1 | 0.5421686747 | 0.5963855422 | 0.0542168675 |
+| 2 | 0.5060240964 | 0.5903614458 | 0.0843373494 |
+| 3 | 0.5361445783 | 0.5903614458 | 0.0542168675 |
+| 4 | 0.5421686747 | 0.5903614458 | 0.0481927711 |
+| 5 | 0.5421686747 | 0.6204819277 | 0.0783132530 |
+
+Candidate mean **0.5975903614**, sample SD **0.0130599298**; baseline mean **0.5337349398**, sample SD **0.0157089215**; mean paired difference **0.0638554217**. These are descriptive repeated measurements under the adapted gpt-6-luna protocol, not a formal significance test or claim of reproducing the paper's original model results.
 
 | Task / split | Initial solver | Candidate 2 | Rows |
 | --- | ---: | ---: | ---: |
