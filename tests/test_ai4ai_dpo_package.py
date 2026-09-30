@@ -249,7 +249,9 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     (assets / "policy_start/config.json").write_text("{}")
     weight = assets / "policy_start/model.safetensors"
     weight.write_bytes(b"fixed-model")
-    (assets / "ultrafeedback").mkdir()
+    (assets / "ultrafeedback/data").mkdir(parents=True)
+    train_shard = assets / "ultrafeedback/data/train_prefs-00000-of-00001.parquet"
+    train_shard.write_bytes(b"fixed-pairs")
     proxy = tmp_path / "proxy.jsonl"
     proxy.write_text("public\n")
     final = tmp_path / "private" / "ifeval_input_data.jsonl"
@@ -258,6 +260,8 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     from rsiplat.score_backends import ai4ai_dpo_lease
     import hashlib
     monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_SOURCE_SHA256", hashlib.sha256(final.read_bytes()).hexdigest())
+    monkeypatch.setattr(ai4ai_dpo_lease, "ULTRAFEEDBACK_TRAIN_SHA256", hashlib.sha256(train_shard.read_bytes()).hexdigest())
+    monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_PROXY_SHA256", hashlib.sha256(proxy.read_bytes()).hexdigest())
     runner = Ai4aiDpoLeaseRunner(
         Host(), upstream=upstream, asset_dir=assets, proxy_file=proxy,
         final_file=final, image="registry.example/ai4ai@sha256:abc",
@@ -268,6 +272,10 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     hidden_puts = [(lease, dst) for lease, src, dst in compute.puts if src == str(final)]
     assert hidden_puts == [(compute.releases[1], "/job/ifeval_input_data.jsonl")]
     assert all(lease != compute.releases[0] for lease, _ in hidden_puts)
+    train_shard.write_bytes(b"changed-pairs")
+    with pytest.raises(DpoProtocolError, match="train shard hash mismatch"):
+        runner.run_baseline()
+    assert len(compute.releases) == 2  # Failed input check must not allocate a new lease.
 
 
 def test_formal_selects_best_valid_of_latest_three(tmp_path: Path, monkeypatch):

@@ -41,6 +41,8 @@ _SOURCE_FILES = {
     "orchestrator/container_harness/save_checkpoint.py": "opt/harness/save_checkpoint.py",
 }
 IFEVAL_SOURCE_SHA256 = "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2"
+ULTRAFEEDBACK_TRAIN_SHA256 = "0f951ca4502001d31f3e4c70716ae51d20e4ce4f847d12b6a6695a40d4d353a8"
+IFEVAL_PROXY_SHA256 = "b3563e72e1e014ac43631704e2ac5c2e6ad4ff1d3f123a81f233fd4388c4a497"
 
 
 def _sha256_file(path: Path) -> str:
@@ -128,6 +130,11 @@ class Ai4aiDpoLeaseRunner:
         weights = list((self.asset_dir / "policy_start").glob("*.safetensors"))
         if len(weights) != 1 or _sha256_file(weights[0]) != self.expected_model_sha256:
             raise DpoProtocolError("fixed MiniCPM weight hash mismatch")
+        shards = list((self.asset_dir / "ultrafeedback/data").glob("train_prefs*.parquet"))
+        if len(shards) != 1 or _sha256_file(shards[0]) != ULTRAFEEDBACK_TRAIN_SHA256:
+            raise DpoProtocolError("fixed UltraFeedback train shard hash mismatch")
+        if _sha256_file(self.proxy_file) != IFEVAL_PROXY_SHA256:
+            raise DpoProtocolError("pinned public IFEval proxy hash mismatch")
         if _sha256_file(self.final_file) != IFEVAL_SOURCE_SHA256:
             raise DpoProtocolError("pinned IFEval source hash mismatch")
 
