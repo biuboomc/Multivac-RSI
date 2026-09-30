@@ -1,5 +1,11 @@
 # DPO reproduction evidence
 
+## Current verified state
+
+The recovered run `agent-20260930T071209Z` completed three proxy attempts: 54/128, 53/128 and 50/128. The Agent explicitly selected the earlier first candidate `att-d412e4990b` (source SHA256 `2a5e981744458af4ea9dea3764358a15a95b1e1ac8f75a759ee33752ba5d0b43`). The CPU worker stopped after successful Agent exit; the final sanitized session archive is retained. The runtime audit passes iteration, recovery, feedback, immutable methods and explicit selection checks.
+
+Controller PID 1290426 remains live and new replay job `ai4ai-dpo-20260930-171007-4b2a68-8643272` is running. The candidate Formal413 receipt is absent, so DPO remains open. The completed matched baseline selected checkpoint 386 with 158/413 = 0.38256658595641646. Historical entries below describe earlier observations and are superseded by this current-state section.
+
 ## Full adapted baseline
 
 Run: `/home/account/ai4ai-dpo-private/runs/baseline-full-20260930-1`.

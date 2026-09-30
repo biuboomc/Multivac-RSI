@@ -5,7 +5,7 @@ Work proceeds sequentially on separate branches. This is a milestone queue, not 
 | Order | Target / branch | Verified status | Required work before moving on |
 | --- | --- | --- | --- |
 | 1 | RSIBench GPQA Diamond / `repro/rsibench-gpqa-diamond` | Five-round real platform loop closed; scores 0.33, 0.33, 0.30, 0.35, 0.35 on seed23_random_100 | Preserve closure evidence. No matched base comparison exists, so do not claim scientific improvement. |
-| 2 (active) | AI4AI DPO preference alignment / `repro/ai4ai-dpo` | Real pilot trained and scored proxy128; full pristine baseline is running | Finish full baseline and Formal413; rebuild/pin Agent image; run feedback-driven Agent source revisions with explicit final selection; pristine-retrain selected patch and score Formal413; compare matched baseline; record shared/configuration/platform gaps. |
+| 2 (active) | AI4AI DPO preference alignment / `repro/ai4ai-dpo` | Full baseline completed: 158/413. Three real proxy attempts: 54/128, 53/128, 50/128. Agent explicitly selected the first; Agent exited successfully and final session evidence is retained. Fresh replay GPU job is running; candidate Formal413 pending. | Finish selected-source pristine replay and Formal413; audit best-checkpoint evidence and matched baseline comparison; record shared/configuration/platform gaps. |
 | 3 | Gödel GPQA + DROP / `repro/godel-gpqa-drop` | Branch prepared; dedicated task closure pending | Confirm upstream solver/evaluation protocol; expose editable solver code; isolate evaluator; run feedback-driven solver revisions; evaluate both GPQA and DROP; record platform adaptation. No MiniCPM training wrapper. |
 | 4 | PostTrainBench AIME 2025 / `repro/posttrainbench-aime2025` | Branch prepared; dedicated task closure pending | Confirm task protocol and final_model contract; adapt MiniCPM training; run Agent training revisions; evaluate final_model on AIME 2025 with the frozen protocol and matched baseline; record platform adaptation. |
 | 5 | Anthropic AAR sycophancy / `repro/aar-sycophancy` | Upstream assets and preliminary screening exist; chosen sycophancy holdout has a CUDA/cuDNN blocker | Confirm chosen task contract; repair holdout runtime; validate baseline; run Agent interventions and held-out evaluation; record platform adaptation. Auxiliary prompt-injection screening does not close sycophancy. |
@@ -13,11 +13,10 @@ Work proceeds sequentially on separate branches. This is a milestone queue, not 
 
 ## Current DPO execution order
 
-1. Let the existing baseline finish; inspect its training and separate Formal scoring evidence. Do not submit a duplicate baseline.
-2. During that run, rebuild the main-Agent image with the current CLI and generic iteration scheduler; verify its commands and pin its digest.
-3. Run the CPU main Agent with separate GPU TRAIN/evaluation leases, proxy feedback, and explicit final selection (current DPO configuration: minimum 2, maximum 3 attempts).
-4. Replay the selected immutable source patch from the pristine model/data in Formal; score up to three valid checkpoints and retain selection evidence.
-5. Compare candidate and baseline under matched evaluation conditions, audit data/evaluator isolation and resource budgets, then close DPO only if evidence supports it.
+1. Completed: full pristine baseline training and separate Formal scoring, pinned Agent image, three feedback-driven proxy attempts, explicit earlier-candidate selection, and final Agent evidence retention. Recovery preserved the completed first attempt without retraining it.
+2. Active: replay selected immutable patch `att-d412e4990b` from pristine model/data; finish separate Formal413 scoring with the latest-at-most-three checkpoint rule and retain checkpoint selection evidence. Existing controller and GPU job must be checked before any resubmission.
+3. Pending: compare against baseline 158/413 under matched conditions; manually audit provenance, evaluator boundaries, Agent reasoning and resource budgets. Technical closure does not require beating the baseline, but any improvement claim requires supporting evidence.
+4. Pending: complete the shared/configuration/platform-gap record, then begin the dedicated Gödel branch. Subsequent targets remain sequential.
 
 ## Deliverables required for every target
 
