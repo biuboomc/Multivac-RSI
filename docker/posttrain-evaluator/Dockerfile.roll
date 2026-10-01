@@ -1,0 +1,20 @@
+FROM registry.example/project-gpu/account_image:ROLL_0722
+
+ARG RSI_HTTP_PROXY=
+ENV HTTP_PROXY=${RSI_HTTP_PROXY} \
+    HTTPS_PROXY=${RSI_HTTP_PROXY} \
+    http_proxy=${RSI_HTTP_PROXY} \
+    https_proxy=${RSI_HTTP_PROXY} \
+    NO_PROXY=localhost,127.0.0.1,.example \
+    no_proxy=localhost,127.0.0.1,.example \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
+
+RUN pip install --no-cache-dir --no-deps --index-url https://pypi.tuna.tsinghua.edu.cn/simple inspect-ai==0.3.150 \
+ && pip install --no-cache-dir --no-deps --index-url https://pypi.tuna.tsinghua.edu.cn/simple inspect-evals==0.3.102 \
+ && pip install --no-cache-dir --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+      jsonpatch jsonpath-ng jsonref mmh3 semver shortuuid \
+ && rm -rf /root/.cache
+
+WORKDIR /opt/PostTrainBench
+ENTRYPOINT ["python"]
