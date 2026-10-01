@@ -1,0 +1,10 @@
+{
+  "task_id": "posttrainbench-aime2025",
+  "artifact_kind": "pristine_baseline",
+  "base_model": "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B",
+  "base_config_sha256": "59613157e5357d62bcb121e04cb90f2170b43d789b142380c12c3d4277d95180",
+  "weight_fingerprint": "adb66b134491c84d69c768370b89d212e13994c5da1dcfae73f4f7936114ec21",
+  "aime2025_data_used": false,
+  "training_performed": false,
+  "final_model": "/mnt/shared-storage-user/account/rsi/posttrain-baseline/final_model"
+}
