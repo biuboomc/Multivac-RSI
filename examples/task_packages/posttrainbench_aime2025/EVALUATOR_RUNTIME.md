@@ -63,6 +63,14 @@ broker = EvalBroker.open_from_package(
 The same `runner` configuration must be used for the pristine baseline and
 each candidate; only the submitted `final_model` directory may differ.
 
+The upstream checkout has Qwen/Gemma/SmolLM templates but no `llama3.jinja`.
+Because the adapted MiniCPM5-2B config reports `LlamaForCausalLM`, the Host
+stages the model's own `chat_template.jinja` under the adapted evaluator name
+`src/eval/templates/llama3.jinja`. Its SHA-256 is
+`cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c` and must
+be identical for baseline and candidate. This is an explicit adaptation
+boundary, not an upstream PostTrainBench claim.
+
 The pinned upstream invocation is:
 
 ```bash

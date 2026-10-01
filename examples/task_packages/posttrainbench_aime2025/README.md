@@ -6,4 +6,6 @@ The matched control artifact is created with `scripts/posttrain_make_pristine.py
 
 This platform package adapts the candidate model to MiniCPM5-2B. The benchmark data remains Host-owned, and the original AIME2025 data-disallow list is preserved. A candidate is a complete HuggingFace-compatible `final_model` directory, not an answer file or solver source. Baseline and candidate must start from the same fixed MiniCPM model and use the same evaluator/template.
 
+MiniCPM5-2B reports `LlamaForCausalLM` but ships its own chat template. The adapted evaluator stages that template as `src/eval/templates/llama3.jinja`; its fingerprint is recorded in the task spec so the baseline and candidate cannot silently use different prompting.
+
 Technical closure requires a real pristine baseline, at least two feedback-driven training candidates, immutable final_model artifacts, official evaluator receipts and matched comparison. A smoke that only checks directory shape is not a score.

@@ -27,6 +27,8 @@
     "benchmark": "AIME 2025",
     "official_upstream": "aisa-group/PostTrainBench@53685f4eac6cfc64977316af2aaf7fafc515c254",
     "inspect_evals_upstream": "UKGovernmentBEIS/inspect_evals@06001a83e6d7c709c2ede0570dce7f1031a0bad8",
+    "adapted_template": "MiniCPM tokenizer chat_template.jinja -> src/eval/templates/llama3.jinja",
+    "adapted_template_sha256": "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
     "official_evaluator": "src/eval/tasks/aime2025/evaluate.py",
     "final_model_contract": "one HuggingFace-compatible directory named final_model; no AIME2025 training data",
     "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
