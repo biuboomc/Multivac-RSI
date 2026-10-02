@@ -33,8 +33,10 @@ shared runtime.
 
 ## Remaining platform work
 
-1. Restore cumulative wall/GPU/token budgets across worker or controller
-   interruption, including lease and evaluator costs.
+1. **Implemented on this branch:** explicit `Host.create(..., resume=True)`
+   restores cumulative wall/GPU/token/lease usage from the append-only ledger;
+   fresh runs retain the previous behavior. Remaining work is to wire the
+   resume hook into every remote controller entrypoint.
 2. Provide one long-run repeat/iteration controller with explicit attempt,
    wall-time and agent-decides stopping modes.
 3. Add provider-wide rate/error scheduling and retry receipts without exposing

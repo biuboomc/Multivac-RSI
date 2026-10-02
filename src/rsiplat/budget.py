@@ -59,12 +59,40 @@ class LedgerEntry:
 class Ledger:
     """Append-only, thread-safe. Optionally mirrored to a JSONL file."""
 
-    def __init__(self, path: str | Path | None = None):
+    def __init__(self, path: str | Path | None = None, *, load_existing: bool = False):
         self._entries: list[LedgerEntry] = []
         self._lock = threading.Lock()
         self._path = Path(path) if path else None
         if self._path:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            if load_existing and self._path.is_file():
+                self._load_existing()
+
+    def _load_existing(self) -> None:
+        """Restore valid entries from an earlier controller process."""
+        assert self._path is not None
+        try:
+            lines = self._path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        for line in lines:
+            try:
+                raw = json.loads(line)
+                kind = LedgerKind(str(raw["kind"]))
+                entry = LedgerEntry(
+                    ts=float(raw["ts"]),
+                    kind=kind,
+                    ref=str(raw.get("ref", "")),
+                    wall_s=float(raw.get("wall_s", 0.0)),
+                    gpu_s=float(raw.get("gpu_s", 0.0)),
+                    tokens=int(raw.get("tokens", 0)),
+                    charged=bool(raw.get("charged", True)),
+                    note=str(raw.get("note", "")),
+                    data=dict(raw.get("data") or {}),
+                )
+            except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+                continue
+            self._entries.append(entry)
 
     def append(self, entry: LedgerEntry) -> None:
         with self._lock:
@@ -102,15 +130,74 @@ class Remaining:
 
 
 class Budget:
-    def __init__(self, spec: BudgetSpec, ledger: Ledger, clock=time.monotonic):
+    def __init__(
+        self,
+        spec: BudgetSpec,
+        ledger: Ledger,
+        clock=time.monotonic,
+        *,
+        wall_clock=time.time,
+        started_at_wall: float | None = None,
+        record_start: bool = True,
+    ):
         self.spec = spec
         self.ledger = ledger
         self._clock = clock
+        self._wall_clock = wall_clock
         self._start = clock()
+        self._resumed = started_at_wall is not None
+        self._started_at_wall = started_at_wall
         self._gpu_s = 0.0
         self._tokens = 0
         self._leases = 0
         self._lock = threading.Lock()
+        if self._started_at_wall is None:
+            self._started_at_wall = float(wall_clock())
+        if record_start:
+            self.ledger.record(
+                LedgerKind.NOTE,
+                ref="budget.start",
+                charged=False,
+                data={"started_at_wall": self._started_at_wall},
+            )
+
+    @classmethod
+    def resume(
+        cls,
+        spec: BudgetSpec,
+        ledger: Ledger,
+        clock=time.monotonic,
+        *,
+        wall_clock=time.time,
+    ) -> "Budget":
+        """Restore cumulative accounting from a persisted ledger."""
+        starts = [
+            float(e.data["started_at_wall"])
+            for e in ledger
+            if e.kind == LedgerKind.NOTE
+            and e.ref == "budget.start"
+            and isinstance(e.data, dict)
+            and e.data.get("started_at_wall") is not None
+        ]
+        if not starts:
+            starts = [e.ts for e in ledger]
+        budget = cls(
+            spec,
+            ledger,
+            clock,
+            wall_clock=wall_clock,
+            started_at_wall=min(starts) if starts else float(wall_clock()),
+            record_start=False,
+        )
+        with budget._lock:
+            for entry in ledger:
+                if entry.kind in {LedgerKind.LEASE, LedgerKind.INFRA_FAILURE}:
+                    budget._leases += 1
+                    if entry.charged:
+                        budget._gpu_s += float(entry.gpu_s)
+                elif entry.kind == LedgerKind.LLM:
+                    budget._tokens += int(entry.tokens)
+        return budget
 
     # ---- charging (host side) ----------------------------------------------
     def charge_lease(self, r: LeaseReceipt) -> None:
@@ -138,6 +225,8 @@ class Budget:
 
     # ---- querying -----------------------------------------------------------
     def elapsed_s(self) -> float:
+        if self._resumed and self._started_at_wall is not None:
+            return max(0.0, float(self._wall_clock()) - self._started_at_wall)
         return self._clock() - self._start
 
     def remaining(self) -> Remaining:

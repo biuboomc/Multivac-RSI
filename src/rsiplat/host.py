@@ -94,12 +94,13 @@ class Host:
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
-               secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None) -> "Host":
+               secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None,
+               *, resume: bool = False) -> "Host":
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
         task.save(run_dir / "task_spec.json")
-        ledger = Ledger(run_dir / "ledger.jsonl")
-        budget = Budget(task.budget, ledger)
+        ledger = Ledger(run_dir / "ledger.jsonl", load_existing=resume)
+        budget = Budget.resume(task.budget, ledger) if resume else Budget(task.budget, ledger)
         artifacts = ArtifactStore(run_dir / "artifacts")
         workspace = run_dir / "workspace"
         workspace.mkdir(exist_ok=True)
