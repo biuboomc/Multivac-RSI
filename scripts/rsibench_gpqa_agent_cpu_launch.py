@@ -413,6 +413,7 @@ def build_launch_plan(args: argparse.Namespace) -> dict[str, Any]:
         "env_public": redact_env_for_plan(worker_env),
         "backend": getattr(args, "backend", "rjob"),
         "run_dir": str(args.run_dir) if getattr(args, "run_dir", None) else None,
+        "resume": bool(getattr(args, "resume", False)),
         "evidence_dir": (
             str(args.evidence_dir)
             if getattr(args, "evidence_dir", None)
@@ -440,6 +441,8 @@ def open_host_compute(
     package: Path,
     run_dir: Path,
     backend: str,
+    *,
+    resume: bool = False,
 ) -> Any:
     """Build Host + backend; return Host (keep gate and broker alive).
 
@@ -465,7 +468,11 @@ def open_host_compute(
     else:
         raise ValueError(f"unsupported backend {backend!r}; use rjob or local")
 
-    host = Host.create(task, backend_obj, run_dir)
+    host = (
+        Host.create(task, backend_obj, run_dir, resume=True)
+        if resume
+        else Host.create(task, backend_obj, run_dir)
+    )
     # Token already in env (or set by caller); listen opens TCP when configured.
     if (os.environ.get("RSI_AGENT_GATE_LISTEN") or "").strip():
         host.start_agent_gate()
@@ -805,6 +812,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Host run directory (required for real non-dry-run launch)",
     )
     p.add_argument(
+        "--resume",
+        action="store_true",
+        help="resume persisted ledger/budget state in --run-dir",
+    )
+    p.add_argument(
         "--stage-dir",
         type=Path,
         default=None,
@@ -967,6 +979,7 @@ def main(argv: list[str] | None = None) -> int:
             package=Path(args.package),
             run_dir=Path(args.run_dir),
             backend=str(args.backend),
+            resume=bool(args.resume),
         )
     except Exception as exc:  # noqa: BLE001 — surface clearly to operators
         return _fail(f"open_host_compute failed: {exc}")

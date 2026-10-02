@@ -33,10 +33,11 @@ shared runtime.
 
 ## Remaining platform work
 
-1. **Implemented on this branch:** explicit `Host.create(..., resume=True)`
-   restores cumulative wall/GPU/token/lease usage from the append-only ledger;
-   fresh runs retain the previous behavior. Remaining work is to wire the
-   resume hook into every remote controller entrypoint.
+1. **Partially implemented on this branch:** explicit
+   `Host.create(..., resume=True)` restores cumulative wall/GPU/token/lease
+   usage from the append-only ledger; fresh runs retain the previous behavior.
+   The GPQA worker-resident controller now exposes `--resume`; other remote
+   controllers still need the same opt-in wiring.
 2. Provide one long-run repeat/iteration controller with explicit attempt,
    wall-time and agent-decides stopping modes.
 3. Add provider-wide rate/error scheduling and retry receipts without exposing
