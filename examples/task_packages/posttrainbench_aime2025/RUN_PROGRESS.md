@@ -1,6 +1,9 @@
 # PostTrainBench AIME 2025 progress
 
-Status: ROLL runtime adaptation evaluated; feedback-driven outer-loop closure remains pending.
+Status: ROLL runtime adaptation closed; the matched baseline, feedback-driven
+candidate rounds, and official evaluator receipts below are complete. The
+remaining limitation is runtime adaptation rather than a missing platform
+closure.
 
 ## Verified
 
