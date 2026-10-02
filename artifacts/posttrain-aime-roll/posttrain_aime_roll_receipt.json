@@ -27,5 +27,36 @@
     "--gpu-memory-utilization",
     "0.5"
   ],
-  "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31"
+  "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+  "full_budget_results": {
+    "baseline": {
+      "accuracy": 0.4,
+      "stderr": 0.09097176522946841
+    },
+    "candidate1": {
+      "accuracy": 0.4,
+      "stderr": 0.09097176522946841
+    },
+    "candidate2": {
+      "accuracy": 0.36666666666666664,
+      "stderr": 0.08948554539839962
+    }
+  },
+  "full_budget_flags": [
+    "--limit",
+    "30",
+    "--max-tokens",
+    "16000",
+    "--max-connections",
+    "6",
+    "--gpu-memory-utilization",
+    "0.8"
+  ],
+  "feedback_loop": {
+    "selected_parent": "candidate1",
+    "candidate3_accuracy": 0.36666666666666664,
+    "candidate3_stderr": 0.08948554539839962,
+    "feedback_read": true,
+    "train_steps": 3
+  }
 }
