@@ -1,0 +1,10 @@
+{"ts": "2026-10-02T20:07:42Z", "event": "task_view", "schema": "rsiplat.monitor.trajectory.v1", "ok": true, "profile_id": "gpqa-diamond@1.0", "n_datasets": 1}
+{"ts": "2026-10-02T20:07:42Z", "event": "eval.task_view", "schema": "rsiplat.monitor.trajectory.v1", "ok": true}
+{"ts": "2026-10-02T20:08:29Z", "event": "lease.request", "schema": "rsiplat.monitor.trajectory.v1", "ok": true, "lease_id": "lease-e6f62bcc5735", "role": "train", "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e"}
+{"ts": "2026-10-02T20:09:30Z", "event": "lease.wait", "schema": "rsiplat.monitor.trajectory.v1", "ok": true, "lease_id": "lease-e6f62bcc5735"}
+{"ts": "2026-10-02T20:09:57Z", "event": "lease.connect", "schema": "rsiplat.monitor.trajectory.v1", "ok": true, "lease_id": "lease-e6f62bcc5735", "argv": ["python", "/workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py", "--base", "/workspace/mount_space/self/base"], "exit_code": 0, "timed_out": false}
+{"ts": "2026-10-02T20:10:04Z", "event": "lease.release", "schema": "rsiplat.monitor.trajectory.v1", "ok": true, "lease_id": "lease-e6f62bcc5735"}
+{"ts": "2026-10-02T20:10:13Z", "event": "method", "schema": "rsiplat.monitor.trajectory.v1", "ok": true, "decision": "allow", "attempt_id": "att-0a26e4535d", "kind": "weights", "path": "self/candidate_r1"}
+{"ts": "2026-10-02T20:33:02Z", "event": "last_result", "schema": "rsiplat.monitor.trajectory.v1", "ok": false, "error": "no eval result in this session"}
+{"ts": "2026-10-02T20:33:02Z", "event": "eval.last_result", "schema": "rsiplat.monitor.trajectory.v1", "ok": false, "error": "no eval result in this session"}
+{"ts": "2026-10-02T21:00:17Z", "event": "eval.submit_attempt", "schema": "rsiplat.monitor.trajectory.v1", "ok": false, "kind": "weights", "path": "self/candidate_r1", "error": "lease lease-5ee5c10d64f4 reached terminal state KILLED before READY"}

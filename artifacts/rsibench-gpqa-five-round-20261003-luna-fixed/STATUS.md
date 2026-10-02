@@ -5,10 +5,13 @@ This run used the registry-available repaired Agent runner digest `70ef9c66d370c
 
 Verified completed attempts:
 
-- attempt 1: accuracy 0.34 / 100
-- attempt 2: accuracy 0.36 / 100
-- attempt 3: TRAIN lease connected and released, but Agent stopped before submitting the checkpoint
+- attempt 1 (`att-4e2379a4ca`): accuracy 0.36 / 100
+- attempt 2 (`att-0d9b3fcb1d`): accuracy 0.34 / 100
+- attempt 3 (`att-21ece69b0c`): accuracy 0.32 / 100
+- round 4: TRAIN lease connected and released; submission method recorded, but no completed HEVAL result was retained in this snapshot
 
 The previous Gemini attempts are provider compatibility failures: NewAPI rejects built-in tool invocations, and OpenCode exits without a usable trajectory. They are not benchmark scores.
 
 The task is intentionally left open because the configured minimum is five submitted weight evaluations with feedback-driven data changes between rounds.
+
+The counts and scores above were reconciled against the retained `monitor_trajectory.jsonl` and Host attempt results; the earlier prose summary had reversed rounds 1–2 and omitted the completed third evaluation.

@@ -1,0 +1,26 @@
+{
+  "closed": true,
+  "checks": {
+    "harness_trajectory": true,
+    "train_requested": true,
+    "train_exec": true,
+    "train_released": true,
+    "train_data": true,
+    "cuda_checkpoint": true,
+    "weights_submitted": true,
+    "heval_full_100": true,
+    "feedback_read": true,
+    "data_changed": true,
+    "weights_changed": true,
+    "base_chained": true,
+    "feedback_driven": true,
+    "improvement_evidence": true
+  },
+  "iteration_stop": {
+    "mode": "attempts",
+    "max_attempts": 5,
+    "wall_s": null,
+    "min_attempts": 5
+  },
+  "completed_attempts": 5
+}
