@@ -558,6 +558,37 @@ class EvalSession:
         (self.run_dir / "attempts").mkdir(parents=True, exist_ok=True)
         self._attempts: dict[str, AttemptRecord] = {}
         self._selection: FinalSelection | None = None
+        self._load_existing_attempts()
+
+    def _load_existing_attempts(self) -> None:
+        """Restore completed/incomplete attempt records after a Host restart."""
+        for result_path in sorted((self.run_dir / "attempts").glob("*/result.json")):
+            try:
+                raw = json.loads(result_path.read_text(encoding="utf-8"))
+                aid = str(raw["attempt_id"])
+                status = str(raw.get("status") or "")
+                if status not in {"completed", "incomplete"}:
+                    continue
+                scores = raw.get("scores") or {}
+                per_item = dict(raw.get("per_item") or scores.get("per_item") or {})
+                aggregate = raw.get("aggregate", scores.get("aggregate"))
+                stat = result_path.stat()
+                self._attempts[aid] = AttemptRecord(
+                    attempt_id=aid,
+                    status=status,
+                    aggregate=None if aggregate is None else float(aggregate),
+                    per_item={str(k): float(v) for k, v in per_item.items()},
+                    trajectory_path=str(raw.get("trajectory") or ""),
+                    created_at=float(raw.get("created_at") or stat.st_mtime),
+                    completed_at=(
+                        None
+                        if status != "completed"
+                        else float(raw.get("completed_at") or stat.st_mtime)
+                    ),
+                    error=str(raw.get("error") or ""),
+                )
+            except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
+                continue
 
     @property
     def items(self) -> tuple[EvalItem, ...]:

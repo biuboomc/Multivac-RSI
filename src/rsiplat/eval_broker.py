@@ -159,14 +159,19 @@ class EvalBroker:
     score_backend: Any = None
     iteration_stop: IterationStop = field(default_factory=IterationStop)
     _started_at: float = field(default_factory=time.monotonic, repr=False)
+    _started_at_wall: float = field(default_factory=time.time, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
     _last_result: dict[str, Any] | None = field(default=None, repr=False)
     _saw_last_result: bool = field(default=False, repr=False)
+    _state_path: Path | None = field(default=None, repr=False)
+    _resume: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
         self.workroot = Path(self.workroot)
         self.workroot.mkdir(parents=True, exist_ok=True)
+        if self._resume:
+            self._restore_state()
 
     @classmethod
     def open(
@@ -183,6 +188,7 @@ class EvalBroker:
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
         monitor_rules: object | None = None,
+        resume: bool = False,
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
         if not isinstance(profile, EvalProfile):
@@ -206,6 +212,8 @@ class EvalBroker:
             dataset_scorer=dataset_scorer,
             score_backend=score_backend,
             iteration_stop=iteration_stop or IterationStop(),
+            _state_path=Path(run_dir) / "broker_state.json",
+            _resume=resume,
         )
 
     @classmethod
@@ -219,6 +227,7 @@ class EvalBroker:
         journal: TrajectoryJournal | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         backend_kwargs: Mapping[str, Any] | None = None,
+        resume: bool = False,
     ) -> "EvalBroker":
         """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
         from rsiplat.task_package import TaskPackage
@@ -251,7 +260,61 @@ class EvalBroker:
                 package.host.task_spec.extra.get("iteration_stop")
             ),
             monitor_rules=package.host.monitor_rules,
+            resume=resume,
         )
+
+    def _persist_state(self) -> None:
+        if self._state_path is None:
+            return
+        payload = {
+            "schema": "rsiplat.eval_broker_state.v1",
+            "started_at_wall": self._started_at_wall,
+            "saw_last_result": self._saw_last_result,
+            "history": [
+                {
+                    "attempt_id": r.attempt_id,
+                    "kind": r.kind,
+                    "payload_sha256": r.payload_sha256,
+                    "saw_last_result": r.saw_last_result,
+                    "rationale": r.rationale,
+                    "changed_surface": r.changed_surface,
+                    "answers": dict(r.answers),
+                }
+                for r in self._history
+            ],
+            "last_result": self._last_result,
+        }
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(self._state_path)
+
+    def _restore_state(self) -> None:
+        if self._state_path is None or not self._state_path.is_file():
+            return
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+            if raw.get("schema") != "rsiplat.eval_broker_state.v1":
+                return
+            self._started_at_wall = float(raw.get("started_at_wall") or self._started_at_wall)
+            self._saw_last_result = bool(raw.get("saw_last_result"))
+            history: list[SubmitRecord] = []
+            for item in raw.get("history") or []:
+                history.append(
+                    SubmitRecord(
+                        attempt_id=str(item["attempt_id"]),
+                        kind=str(item["kind"]),
+                        payload_sha256=str(item["payload_sha256"]),
+                        saw_last_result=bool(item.get("saw_last_result")),
+                        rationale=str(item.get("rationale") or ""),
+                        changed_surface=str(item.get("changed_surface") or ""),
+                        answers={str(k): str(v) for k, v in dict(item.get("answers") or {}).items()},
+                    )
+                )
+            self._history = history
+            self._last_result = raw.get("last_result") if isinstance(raw.get("last_result"), dict) else None
+        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
+            return
 
     def task_view(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
@@ -273,7 +336,9 @@ class EvalBroker:
         self._reject_profile_path(req)
         reason = self.iteration_stop.reject_submit(
             completed_attempts=len(self._history),
-            elapsed_s=time.monotonic() - self._started_at,
+            elapsed_s=max(0.0, time.time() - self._started_at_wall)
+            if self._resume
+            else time.monotonic() - self._started_at,
         )
         if reason:
             raise EvalBrokerError(reason, "budget")
@@ -336,6 +401,7 @@ class EvalBroker:
             projected = self._project_result(aid, dataset_scores, evidence)
             self._last_result = projected
             self._saw_last_result = False
+            self._persist_state()
             self._publish_iteration_status(feedback_read=False)
             self.monitor.note_gate(
                 "submit",
@@ -371,6 +437,7 @@ class EvalBroker:
             raise EvalBrokerError("no eval result in this session", "policy")
         self._saw_last_result = True
         snap = dict(self._last_result)
+        self._persist_state()
         self._publish_iteration_status(feedback_read=True)
         self.monitor.note_gate(
             "last_result",

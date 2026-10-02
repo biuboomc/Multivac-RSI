@@ -315,6 +315,7 @@ class Host:
         run_dir: object | None = None,
         broker: object | None = None,
         weights_scorer: object | None = None,
+        resume: bool = False,
     ):
         """Bind a Host-only EvalBroker to this run and to a running gate.
 
@@ -354,6 +355,7 @@ class Host:
                 weights_scorer=weights_scorer,  # type: ignore[arg-type]
                 dataset_scorer=dataset_scorer,
                 journal=journal,
+                resume=resume,
             )
         else:
             mon = getattr(broker, "monitor", None)

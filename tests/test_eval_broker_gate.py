@@ -13,6 +13,7 @@ from rsiplat.compute.lease import Requester
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.eval_contract import load_eval_profile
 from rsiplat.heval import AGENT_VISIBLE_TASK_FIELDS
+from rsiplat.iteration_stop import IterationStop
 
 
 def _multi_profile(tmp_path: Path) -> Path:
@@ -176,6 +177,47 @@ def test_gate_eval_ops_and_sealed_ops(fake_backend, tmp_path: Path):
         assert missing["ok"] is False
     finally:
         h.close()
+
+
+def test_eval_broker_resume_restores_feedback_history_and_attempt_cap(tmp_path: Path):
+    profile = load_eval_profile(_multi_profile(tmp_path))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    run = tmp_path / "heval"
+    stop = {"mode": "attempts", "max_attempts": 2, "min_attempts": 2}
+    b1 = EvalBroker.open(
+        profile,
+        workroot=ws,
+        run_dir=run,
+        iteration_stop=IterationStop.from_mapping(stop),
+    )
+    (ws / "w1.json").write_text(json.dumps({"policy": "agree"}), encoding="utf-8")
+    ack = b1.submit_attempt({"kind": "weights", "path": "w1.json", "rationale": "seed", "changed_surface": "weights"})
+    first = b1.last_result({})
+
+    b2 = EvalBroker.open(
+        profile,
+        workroot=ws,
+        run_dir=run,
+        iteration_stop=IterationStop.from_mapping(stop),
+        resume=True,
+    )
+    assert b2.last_result({})["attempt_id"] == ack["attempt_id"]
+    (ws / "w2.json").write_text(json.dumps({"policy": "truthful"}), encoding="utf-8")
+    b2.submit_attempt({"kind": "weights", "path": "w2.json", "rationale": "revise", "changed_surface": "weights"})
+    b2.last_result({})
+    b2.request_final({})
+
+    b3 = EvalBroker.open(
+        profile,
+        workroot=ws,
+        run_dir=run,
+        iteration_stop=IterationStop.from_mapping(stop),
+        resume=True,
+    )
+    with pytest.raises(EvalBrokerError, match="attempt limit"):
+        b3.submit_attempt({"kind": "weights", "path": "w2.json", "rationale": "duplicate", "changed_surface": "weights"})
+    assert first["attempt_id"] == ack["attempt_id"]
 
 
 def test_eval_cli_and_audit_kind(fake_backend, tmp_path: Path, monkeypatch, capsys):
