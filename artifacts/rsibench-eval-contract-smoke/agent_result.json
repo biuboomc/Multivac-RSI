@@ -1,0 +1,16 @@
+{
+  "attempt_id": "smoke-att-1",
+  "score": 0.5,
+  "aggregate": 0.5,
+  "status": "completed",
+  "primary_metric": "stub_gpqa_mini_accuracy",
+  "profile_id": "stub-gpqa-mini@0.1",
+  "per_item": {
+    "q1": 1.0,
+    "q2": 0.0
+  },
+  "ok": true,
+  "n_tasks": 2,
+  "improved": null,
+  "selected": true
+}

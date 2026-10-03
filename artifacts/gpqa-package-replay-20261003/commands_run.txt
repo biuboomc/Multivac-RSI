@@ -1,0 +1,4 @@
+# tip=e398a34ae1842407d0fea4d3ab4832054a1ffc28
+RSIBENCH_DATA=/workspace/RSIBench-Data \
+  PYTHONPATH=src .venv/bin/python scripts/smoke_rsibench_gpqa_diamond_package.py \
+  --package D:\test_for_skill\rsi-platform-posttrain\examples\task_packages\rsibench_gpqa_diamond --out D:\test_for_skill\rsi-platform-posttrain\artifacts\gpqa-package-replay-20261003 --harness none

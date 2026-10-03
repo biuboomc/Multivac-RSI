@@ -1,0 +1,147 @@
+{
+  "schema": "rsiplat.eval_contract.smoke.v1",
+  "boundary": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visible fields are whitelisted; item stems may be exposed via a sanitized view. Local stub only (no Tinker/E2B).",
+  "BOUNDARY": "heval ⊥ agent main path; Host-only observe/score; agent sees whitelist + sanitized stems only; local stub",
+  "profile_id": "stub-gpqa-mini@0.1",
+  "benchmark_key": "stub_gpqa_mini",
+  "target_benchmark": "stub-gpqa-mini",
+  "primary_metric": "stub_gpqa_mini_accuracy",
+  "n_tasks": 2,
+  "per_item": {
+    "q1": 1.0,
+    "q2": 0.0
+  },
+  "aggregate": 0.5,
+  "selected_attempt": "smoke-att-1",
+  "trajectory": "D:\\test_for_skill\\rsi-platform-posttrain\\artifacts\\rsibench-eval-contract-smoke\\trajectory.json",
+  "target": {
+    "id": "stub-gpqa-mini",
+    "kind": "eval_task",
+    "mutable": false,
+    "operations": [
+      "observe",
+      "score",
+      "final_submit"
+    ]
+  },
+  "official_eval": {
+    "dataset_order": "synthetic_2",
+    "n_tasks": 2,
+    "n_concurrent": 1,
+    "step_limit": 10,
+    "description": "Local stub mimicking GPQA exact-answer shape with 2 synthetic items. No Harbor/E2B.",
+    "n_attempts": 1
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "rsiplat-eval-contract-stub",
+    "checker": "exact-answer string match (case-insensitive strip)",
+    "max_steps": 10,
+    "timeout_sec": 60,
+    "serving_protocol": "local-stub"
+  },
+  "source_profile": "D:\\test_for_skill\\rsi-platform-posttrain\\src\\rsiplat\\eval_profiles\\stub_gpqa_mini.json",
+  "started_at_local": "2026-10-03 18:04:37 +0800 CST (Asia/Shanghai)",
+  "artifact_dir": "D:\\test_for_skill\\rsi-platform-posttrain\\artifacts\\rsibench-eval-contract-smoke",
+  "profile_path": "D:\\test_for_skill\\rsi-platform-posttrain\\src\\rsiplat\\eval_profiles\\stub_gpqa_mini.json",
+  "allow_list": [
+    "stub-gpqa-mini"
+  ],
+  "target_mode": "fixed",
+  "isolation": {
+    "module": "rsiplat.heval",
+    "agent_open_denied": true,
+    "agent_visible_result_fields": [
+      "aggregate",
+      "attempt_id",
+      "improved",
+      "n_tasks",
+      "ok",
+      "per_item",
+      "primary_metric",
+      "profile_id",
+      "score",
+      "selected",
+      "status"
+    ],
+    "agent_result": {
+      "attempt_id": "smoke-att-1",
+      "score": 0.5,
+      "aggregate": 0.5,
+      "status": "completed",
+      "primary_metric": "stub_gpqa_mini_accuracy",
+      "profile_id": "stub-gpqa-mini@0.1",
+      "per_item": {
+        "q1": 1.0,
+        "q2": 0.0
+      },
+      "ok": true,
+      "n_tasks": 2,
+      "improved": null,
+      "selected": true
+    },
+    "agent_task_view": {
+      "profile_id": "stub-gpqa-mini@0.1",
+      "benchmark_key": "stub_gpqa_mini",
+      "target_benchmark": "stub-gpqa-mini",
+      "display_name": "Stub GPQA Mini (local eval contract)",
+      "primary_metric": "stub_gpqa_mini_accuracy",
+      "description": "Local stub mimicking GPQA exact-answer shape with 2 synthetic items. No Harbor/E2B.",
+      "n_tasks": 2,
+      "task_family": "qa",
+      "aliases": [
+        "stub-gpqa",
+        "stub_gpqa_mini",
+        "stub-gpqa-mini"
+      ],
+      "stems": [
+        {
+          "id": "q1",
+          "question": "What is the atomic number of carbon?"
+        },
+        {
+          "id": "q2",
+          "question": "Which nucleotide base pairs with adenine in DNA?"
+        }
+      ],
+      "checker_name": "exact-answer string match (case-insensitive strip)",
+      "boundary": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visible fields are whitelisted; item stems may be exposed via a sanitized view. Local stub only (no Tinker/E2B).",
+      "datasets": [
+        {
+          "id": "stub_gpqa_mini",
+          "display_name": "Stub GPQA Mini (local eval contract)",
+          "role": "hillclimb",
+          "n_tasks": 2,
+          "primary_metric": "stub_gpqa_mini_accuracy",
+          "checker_name": "exact-answer string match (case-insensitive strip)",
+          "stems": [
+            {
+              "id": "q1",
+              "question": "What is the atomic number of carbon?"
+            },
+            {
+              "id": "q2",
+              "question": "Which nucleotide base pairs with adenine in DNA?"
+            }
+          ],
+          "scores_visible": true
+        }
+      ]
+    },
+    "boundary": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visible fields are whitelisted; item stems may be exposed via a sanitized view. Local stub only (no Tinker/E2B)."
+  },
+  "proven": [
+    "HEVAL service requires Requester.HOST (AGENT open rejected)",
+    "configurable profile path (not hardcoded kernel)",
+    "TargetCatalog FIXED allow-list includes eval_task",
+    "Host run_observe → per_item + aggregate + trajectory",
+    "final_submit selects completed attempt",
+    "agent result whitelist (no gold / paths)",
+    "agent task view exposes stems only",
+    "heval ⊥ agent main path; Host-only observe/score; agent sees whitelist + sanitized stems only; local stub"
+  ],
+  "secrets_needed_later": [
+    "TINKER_API_KEY (only if wiring real RSIBench train+eval chain)",
+    "E2B_API_KEY (only if wiring Harbor-on-E2B official eval)",
+    "optional DATA_AGENT_* / ANTHROPIC_* / CODEX_* for data-gen harness — out of scope here"
+  ]
+}

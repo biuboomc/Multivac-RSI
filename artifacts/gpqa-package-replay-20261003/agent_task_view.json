@@ -1,0 +1,29 @@
+{
+  "profile_id": "gpqa-diamond@1.0",
+  "benchmark_key": "gpqa_diamond",
+  "target_benchmark": "gpqa-diamond",
+  "display_name": "GPQA Diamond (PRIMARY closing: seed23_random_100 full n≈100)",
+  "primary_metric": "gpqa_diamond_accuracy_gain",
+  "description": "PACKAGE CLOSING PRIMARY (Dean 2026-09-24): full Harbor seed23_random_100 (n≈100). Closing only accepts this full≈100 profile via --profile primary OR --profile full. medium_n16 and smoke_n2 are SMOKE ONLY and are NOT package closing evidence.",
+  "n_tasks": 100,
+  "task_family": "qa",
+  "aliases": [
+    "gpqa",
+    "gpqa-diamond",
+    "gpqa_diamond"
+  ],
+  "stems": [],
+  "checker_name": "Harbor GPQA Diamond exact answer-file verifier (letter A-D) + rsiplat.heval",
+  "boundary": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visible fields are whitelisted; item stems may be exposed via a sanitized view. Local stub only (no Tinker/E2B).",
+  "datasets": [
+    {
+      "id": "seed23_random_100",
+      "display_name": "GPQA Diamond seed23_random_100",
+      "role": "hillclimb",
+      "n_tasks": 100,
+      "primary_metric": "gpqa_diamond_accuracy_gain",
+      "checker_name": "Harbor GPQA Diamond exact answer-file verifier (letter A-D) + rsiplat.heval",
+      "scores_visible": true
+    }
+  ]
+}
