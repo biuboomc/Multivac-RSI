@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "host_resumed": true,
+  "broker_resumed": true,
+  "first_attempt": "att-33b294034c",
+  "resumed_attempt": "att-33b294034c",
+  "second_attempt": "att-f7f79ce1a2",
+  "final_attempt": "att-f7f79ce1a2",
+  "selected_attempt": "att-f7f79ce1a2",
+  "history_count": 2
+}
