@@ -33,10 +33,10 @@
       "worker"
     ],
     "gpu_max": {
-      "worker": 0,
-      "train": 1,
       "infer": 1,
-      "env": 0
+      "worker": 0,
+      "env": 0,
+      "train": 1
     },
     "default_image": "python:3.12-slim",
     "isolation_label": "dev-open",
@@ -74,7 +74,40 @@
       "NOTE_agentgate_gpu": "Pack1 closing: main agent on CPU Session (worker-resident) self-declares GPU<=1 via AgentGate (rsiplat lease request --role train --gpu 1 --cpu 8 --mem 128 → wait → connect fixed trainer → release) then eval submit-attempt --kind weights. The full MiniCPM weight save needs 128 GiB TRAIN RAM; the 8 GiB CLI default failed after an optimizer step. Outer-ring/host proxy rjob GPU submit without AgentGate is forbidden for closing. scripts/*_close_loop.py --submit-rjob = pathway-only (forbidden as closing SoT). Host answers / session t2-fe-rjob-f6f8011b = VOID for closing.",
       "agent_runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
       "NOTE_agent_cpu_residence": "Pack1 harness MUST live inside agent_cpu/root_v2 worker (python -m rsiplat.runner.main pid/logs in replica). Host may only run_agent_cpu_worker (scripts/rsibench_gpqa_agent_cpu_launch.py). Host HarnessExecutor.run_turn / driver_free_explore_* / Host answers as T2 main path or closing = VOID (incl. session t2-fe-rjob-f6f8011b). AGENT_RUNNER_IMAGE must be digest-pinned (@sha256:...); floating :root_v2 alone is refused (7a38b08-r1).",
-      "NOTE_train_orchestration": "Train orchestration IS lease.* + --role train (AgentGate already exposes request/wait/connect/release). lease available + role train requestable ≠ train_orchestration_tools_missing (that blocker is a false positive / prompt gap). Do not invent a separate TrainService feature requirement."
+      "NOTE_train_orchestration": "Train orchestration IS lease.* + --role train (AgentGate already exposes request/wait/connect/release). lease available + role train requestable ≠ train_orchestration_tools_missing (that blocker is a false positive / prompt gap). Do not invent a separate TrainService feature requirement.",
+      "evaluation_goals": {
+        "config_id": "rsibench-gpqa-diamond-seed23",
+        "benchmark": "GPQA Diamond",
+        "ownership": "agent_owned",
+        "baseline": {
+          "required": true,
+          "comparison": "matched_base_model",
+          "metric": "accuracy"
+        },
+        "targets": [
+          {
+            "id": "seed23_random_100",
+            "modality": "llm",
+            "suite": "GPQA Diamond",
+            "split": "seed23_random_100",
+            "candidate_kind": "weights",
+            "feedback": "aggregate",
+            "metrics": [
+              {
+                "id": "accuracy",
+                "direction": "maximize",
+                "weight": 1.0,
+                "minimum_delta": 0.0
+              }
+            ],
+            "stop": {
+              "mode": "attempts",
+              "min_attempts": 5,
+              "max_attempts": 5
+            }
+          }
+        ]
+      }
     }
   },
   "feedback": "aggregate",

@@ -9,7 +9,7 @@ goal/budget summaries, allowed targets, and brief-named readable files.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -320,6 +320,15 @@ def load_task_package(path: str | Path) -> TaskPackage:
         )
     elif isinstance(manifest.get("evaluation_config"), dict):
         evaluation_config = load_evaluation_config(manifest["evaluation_config"])
+
+    # The initial objective is safe Agent-facing metadata. Keep evaluator
+    # implementation, paths and hidden data in the Host view, but merge the
+    # declared metric/stop target into TaskSpec.extra so AgentContext and the
+    # opening brief expose the same initial goal consistently.
+    if evaluation_config is not None:
+        extra = dict(task_spec.extra)
+        extra["evaluation_goals"] = evaluation_config.agent_projection()
+        task_spec = replace(task_spec, extra=extra)
 
     package_id = str(manifest.get("package_id") or task_spec.task_id).strip()
     agent_view = task_spec.agent_view()

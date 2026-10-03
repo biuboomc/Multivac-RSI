@@ -168,6 +168,12 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
     task = getattr(ctx, "task", None)
     goal = str(getattr(task, "goal", "") or "") if task is not None else ""
     task_id = str(getattr(task, "task_id", "") or "") if task is not None else ""
+    task_extra = getattr(task, "extra", {}) if task is not None else {}
+    evaluation_goals = (
+        dict(task_extra.get("evaluation_goals"))
+        if isinstance(task_extra, Mapping) and isinstance(task_extra.get("evaluation_goals"), Mapping)
+        else {}
+    )
 
     return {
         "backend": backend_summary,
@@ -176,6 +182,7 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
         "resources": resources,
         "task_id": task_id,
         "goal": goal[:500],
+        "evaluation_goals": evaluation_goals,
         "workspace": str(_workspace_of(ctx)),
         "heval_requested": False,
     }
@@ -331,6 +338,22 @@ def build_opening_brief(
         lines.append(f"Goal: {goal_s[:500]}")
     else:
         lines.append("Goal: (none set — explore the workplace and improve what you can measure.)")
+    if ctx is not None:
+        task_view = getattr(ctx, "task", None)
+        task_extra = getattr(task_view, "extra", {}) if task_view is not None else {}
+        eval_goals = task_extra.get("evaluation_goals") if isinstance(task_extra, Mapping) else None
+        if isinstance(eval_goals, Mapping):
+            # TaskPackage inserts only the safe projection. Keep this compact
+            # so the opening brief states the initial target without exposing
+            # evaluator paths, hidden data or credentials.
+            try:
+                import json as _json
+
+                lines.append("Initial evaluation goals (task-configured): " + _json.dumps(
+                    dict(eval_goals), ensure_ascii=False, separators=(",", ":")
+                )[:1200])
+            except (TypeError, ValueError):
+                pass
     lines.append(f"Budget / boundary: {budget_s}")
     if backend_name:
         lines.append(f"Compute backend (from inventory): {backend_name}")

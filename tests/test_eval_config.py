@@ -45,3 +45,4 @@ def test_task_package_exposes_configured_initial_goals():
     package = load_task_package(root)
     assert package.host.evaluation_config is not None
     assert package.agent.evaluation_goals["config_id"] == "rsibench-gpqa-diamond-seed23"
+    assert package.task_spec.extra["evaluation_goals"]["targets"][0]["metrics"][0]["id"] == "accuracy"
