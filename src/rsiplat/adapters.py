@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence, TypeVar
 
+from rsiplat.compute.client import ComputeClient
+from rsiplat.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, Role
+
 
 class ComputeAdapter(Protocol):
     def provision(self, request: Mapping[str, object]) -> object: ...
@@ -69,6 +72,81 @@ class ModelServingAdapter(Protocol):
     def stop(self, handle: object) -> object: ...
 
 
+class ComputeClientAdapter:
+    """Bridge the existing policy-gated ComputeClient to ComputeAdapter.
+
+    This keeps the kernel independent from the current gateway while allowing
+    external users to supply a native adapter with the same high-level shape.
+    """
+
+    kind = "compute"
+
+    def __init__(self, client: ComputeClient):
+        self.client = client
+        self._receipts: dict[str, LeaseReceipt] = {}
+
+    @staticmethod
+    def _spec(request: Mapping[str, object]) -> LeaseSpec:
+        role = Role(str(request.get("role") or Role.WORKER.value))
+        return LeaseSpec(
+            role=role,
+            image=str(request.get("image") or "python:3.12-slim"),
+            timeout_s=int(request.get("timeout_s") or 3600),
+            gpu=int(request.get("gpu") or 0),
+            gpu_mem_gb=(None if request.get("gpu_mem_gb") is None else int(request["gpu_mem_gb"])),
+            cpu=float(request.get("cpu") or 2.0),
+            mem_gb=int(request.get("mem_gb") or 8),
+            disk_gb=int(request.get("disk_gb") or 20),
+            label=str(request.get("label") or "adapter"),
+        )
+
+    def provision(self, request: Mapping[str, object]) -> LeaseId:
+        return self.lease(request)
+
+    def lease(self, request: Mapping[str, object]) -> LeaseId:
+        return self.client.request(self._spec(request))
+
+    def wait(self, handle: object, state: str, timeout_s: float) -> object:
+        return self.client.wait(LeaseId(str(handle)), state, timeout_s)
+
+    def exec(self, handle: object, argv: Sequence[str], *, env: Mapping[str, str] | None = None,
+             timeout_s: float = 3600) -> object:
+        return self.client.exec(LeaseId(str(handle)), list(argv), int(timeout_s), env)
+
+    def logs(self, handle: object, since: float | None = None) -> Iterator[str]:
+        return self.client.logs(LeaseId(str(handle)), since)
+
+    def put(self, handle: object, source: object, destination: str) -> None:
+        self.client.put(LeaseId(str(handle)), source, destination)  # type: ignore[arg-type]
+
+    def get(self, handle: object, source: str, destination: object | None = None) -> object:
+        result = self.client.get(LeaseId(str(handle)), source)
+        if destination is not None:
+            # ComputeClient already materializes into its artifact store. A
+            # native adapter may honor destination; this bridge returns the
+            # ArtifactRef so callers retain the platform provenance.
+            return result
+        return result
+
+    def release(self, handle: object) -> object:
+        receipt = self.client.release(LeaseId(str(handle)))
+        self._receipts[str(handle)] = receipt
+        return receipt
+
+    def usage(self, handle: object) -> Mapping[str, object]:
+        receipt = self._receipts.get(str(handle))
+        if receipt is None:
+            return {}
+        usage = receipt.usage
+        return {
+            "wall_s": usage.wall_s,
+            "gpu_s": usage.gpu_s,
+            "gpu_idle_s": usage.gpu_idle_s,
+            "peak_mem_gb": usage.peak_mem_gb,
+            "peak_gpu_mem_gb": usage.peak_gpu_mem_gb,
+        }
+
+
 @dataclass(frozen=True)
 class AdapterRegistration:
     kind: str
@@ -113,6 +191,7 @@ class AdapterRegistry:
 
 __all__ = [
     "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ComputeAdapter",
+    "ComputeClientAdapter",
     "EnvironmentAdapter", "EvaluationAdapter", "EvaluationReceipt",
     "ModelServingAdapter",
 ]
