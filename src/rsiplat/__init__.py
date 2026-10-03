@@ -26,10 +26,12 @@ from rsiplat.agent_driver import (
     driver_env,
 )
 from rsiplat.monitor import (
+    MethodSubmission,
     Monitor,
     MonitorDecision,
     MonitorReport,
     MonitorRuleSet,
+    SubmitRecord,
     TrajectoryJournal,
 )
 from rsiplat.candidate import ArtifactRef, Candidate
@@ -92,9 +94,11 @@ __all__ = [
     "OpenAICompatibleDriver",
     "driver_env",
     "Monitor",
+    "MethodSubmission",
     "MonitorDecision",
     "MonitorReport",
     "MonitorRuleSet",
+    "SubmitRecord",
     "TrajectoryJournal",
     "ArtifactRef",
     "Candidate",
