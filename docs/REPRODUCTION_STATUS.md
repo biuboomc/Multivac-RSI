@@ -35,3 +35,20 @@ rerunning a benchmark evaluator after a shared-runtime change.
 | Gödel GPQA + DROP | present | present | present |
 | PostTrainBench AIME 2025 | present | present | present |
 | Anthropic AAR sycophancy | present | present | present |
+
+## Shared-runtime replay after consolidation
+
+The shared control paths were replayed on the consolidation branch after the
+AgentDriver and Monitor integration:
+
+- `scripts/e2e_eval_monitor_control_path.py` completed two Host-mediated
+  submissions. The second submission had `evidence_ok=true`, `improved=true`,
+  `aggregate=1.0`, and `capability_ok=true`; the result and sanitized Monitor
+  trajectory are under `runs/eval-monitor-control/control-path/`.
+- `scripts/e2e_resume_eval_smoke.py --out runs/resume-eval-smoke-20261003`
+  restored both Host and EvalBroker state. The resumed history contains two
+  attempts and selects the second completed attempt without rescoring the
+  first.
+
+These are shared-runtime contract replays, not replacements for the five
+benchmark-specific evaluator runs.
