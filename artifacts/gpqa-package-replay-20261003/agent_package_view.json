@@ -34,9 +34,9 @@
     ],
     "gpu_max": {
       "worker": 0,
+      "train": 1,
       "infer": 1,
-      "env": 0,
-      "train": 1
+      "env": 0
     },
     "default_image": "python:3.12-slim",
     "isolation_label": "dev-open",

@@ -1,7 +1,7 @@
 # STATUS — RSIBench GPQA Diamond package subset smoke
 
-Time: 2026-10-03 22:12:04 +0800 CST (Asia/Shanghai) → 2026-10-03 22:12:04 +0800 CST (Asia/Shanghai)
-tip: `82c5f16405e11bacea4a0c519008a5ee1ad1da84`
+Time: 2026-10-03 22:16:58 +0800 CST (Asia/Shanghai) → 2026-10-03 22:16:58 +0800 CST (Asia/Shanghai)
+tip: `65326f8826268c02fb6e6f5427a22b7c323763de`
 package: `D:\test_for_skill\rsi-platform-posttrain\examples\task_packages\rsibench_gpqa_diamond`
 score_backend: `rsibench_gpqa_heval` (RsibenchGpqaHevalBackend)
 subset: ['gpqa_001', 'gpqa_004'] (n=2)

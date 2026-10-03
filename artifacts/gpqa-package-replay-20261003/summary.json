@@ -1,7 +1,7 @@
 {
   "ok": true,
-  "tip": "82c5f16405e11bacea4a0c519008a5ee1ad1da84",
-  "started_at_local": "2026-10-03 22:12:04 +0800 CST (Asia/Shanghai)",
+  "tip": "65326f8826268c02fb6e6f5427a22b7c323763de",
+  "started_at_local": "2026-10-03 22:16:58 +0800 CST (Asia/Shanghai)",
   "package": "D:\\test_for_skill\\rsi-platform-posttrain\\examples\\task_packages\\rsibench_gpqa_diamond",
   "scope": "subset_smoke",
   "subset_ids": [
@@ -361,7 +361,7 @@
   "eval_broker": {
     "ok": true,
     "answers_attempt": {
-      "attempt_id": "att-c334763833",
+      "attempt_id": "att-2d00a735bf",
       "accepted": true
     },
     "weights_attempt": {
@@ -378,6 +378,6 @@
     "reason": "harness=none (Host package path only)"
   },
   "host_path_ok": true,
-  "finished_at_local": "2026-10-03 22:12:04 +0800 CST (Asia/Shanghai)",
+  "finished_at_local": "2026-10-03 22:16:58 +0800 CST (Asia/Shanghai)",
   "artifact_dir": "D:\\test_for_skill\\rsi-platform-posttrain\\artifacts\\gpqa-package-replay-20261003"
 }
