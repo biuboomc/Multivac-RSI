@@ -11,3 +11,6 @@ The broker state stays under the Host-owned evaluation directory. The Agent
 still receives only the declared projection. The resume test verifies a
 restart between two attempts, final selection after restart, and rejection
 after the configured attempt cap.
+
+`Host.create(..., resume=True)` marks the Host as resumed so a subsequent
+`bind_eval_session()` automatically opens the broker in resume mode.

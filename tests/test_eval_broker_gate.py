@@ -220,6 +220,19 @@ def test_eval_broker_resume_restores_feedback_history_and_attempt_cap(tmp_path: 
     assert first["attempt_id"] == ack["attempt_id"]
 
 
+def test_host_resume_propagates_to_new_eval_binding(fake_backend, tmp_path: Path):
+    from conftest import make_task
+    from rsiplat.host import Host
+
+    host = Host.create(make_task(strict=False), fake_backend, tmp_path / "run", resume=True)
+    try:
+        broker = host.bind_eval_session(_multi_profile(tmp_path), workroot=host.workspace)
+        assert host.resumed is True
+        assert broker._resume is True
+    finally:
+        host.close()
+
+
 def test_eval_cli_and_audit_kind(fake_backend, tmp_path: Path, monkeypatch, capsys):
     from rsiplat.agent_cli import main as cli_main
     from rsiplat.host import Host

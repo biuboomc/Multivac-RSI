@@ -36,9 +36,11 @@ shared runtime.
 1. **Partially implemented on this branch:** explicit
    `Host.create(..., resume=True)` restores cumulative wall/GPU/token/lease
    usage from the append-only ledger; `EvalBroker.open(..., resume=True)`
-   restores attempt history, feedback state and the attempt cap. Fresh runs
-   retain the previous behavior. The GPQA worker-resident controller exposes
-   `--resume`; other remote controllers still need the same opt-in wiring.
+   restores attempt history, feedback state and the attempt cap. Host resume
+   state now propagates automatically when it later binds an EvalBroker. Fresh
+   runs retain the previous behavior. The GPQA worker-resident controller
+   exposes `--resume`; other remote controllers still need the same opt-in
+   wiring.
 2. Provide one long-run repeat/iteration controller with explicit attempt,
    wall-time and agent-decides stopping modes.
 3. Add provider-wide rate/error scheduling and retry receipts without exposing

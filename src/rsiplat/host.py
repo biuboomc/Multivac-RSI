@@ -83,6 +83,7 @@ class Host:
     archive: Archive
     feedback: FeedbackChannel
     workspace: Path
+    resumed: bool = False
     llm: LLMClient | None = None
     _ctx: AgentContext | None = field(default=None, repr=False)
     _compatibility: CompatibilityView | None = field(default=None, repr=False)
@@ -120,7 +121,8 @@ class Host:
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
         return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
-                   gateway=gateway, archive=archive, feedback=feedback, workspace=workspace, llm=llm)
+                   gateway=gateway, archive=archive, feedback=feedback, workspace=workspace, llm=llm,
+                   resumed=resume)
 
     def set_rsi_id(self, rsi_id: str | None) -> None:
         """Bind this Host/Gateway to a platform RSI id (handover overlap key)."""
@@ -315,7 +317,7 @@ class Host:
         run_dir: object | None = None,
         broker: object | None = None,
         weights_scorer: object | None = None,
-        resume: bool = False,
+        resume: bool | None = None,
     ):
         """Bind a Host-only EvalBroker to this run and to a running gate.
 
@@ -355,7 +357,7 @@ class Host:
                 weights_scorer=weights_scorer,  # type: ignore[arg-type]
                 dataset_scorer=dataset_scorer,
                 journal=journal,
-                resume=resume,
+                resume=self.resumed if resume is None else resume,
             )
         else:
             mon = getattr(broker, "monitor", None)
