@@ -71,6 +71,26 @@ def _wrong_letter(gold: str) -> str:
     return next(x for x in "ABCD" if x != gold)
 
 
+def _hillclimb_scores(scores: dict[str, dict[str, float]], profile) -> dict[str, float]:
+    """Select the profile-declared hillclimb dataset, never a fixture name.
+
+    The smoke profile uses ``smoke_n2`` while older control fixtures used
+    ``smoke_subset``/``hillclimb``.  Resolve by the task contract's role so a
+    valid evaluator result is not mistaken for an empty score map.
+    """
+    datasets = list(getattr(profile, "datasets", ()) or ())
+    for ds in datasets:
+        if str(getattr(ds, "role", "")).strip().lower() == "hillclimb":
+            values = scores.get(str(getattr(ds, "id", "")))
+            if isinstance(values, dict):
+                return values
+    for key in ("smoke_subset", "hillclimb"):
+        values = scores.get(key)
+        if isinstance(values, dict):
+            return values
+    return {}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--package", type=Path, default=PKG_DEFAULT)
@@ -196,7 +216,7 @@ def main() -> int:
     )
     scores_ok = backend.score(ws, pkg.primary_profile)
     meta_ok = dict(backend.last_meta)
-    hill = scores_ok.get("smoke_subset") or scores_ok.get("hillclimb") or {}
+    hill = _hillclimb_scores(scores_ok, pkg.primary_profile)
     if any(float(hill.get(i, -1)) != 1.0 for i in SUBSET_IDS):
         raise AssertionError(f"expected all-correct scores=1.0, got {hill}")
 
@@ -206,7 +226,7 @@ def main() -> int:
         json.dumps({"answers": wrong}, indent=2) + "\n", encoding="utf-8"
     )
     scores_bad = backend.score(ws, pkg.primary_profile)
-    hill_bad = scores_bad.get("smoke_subset") or scores_bad.get("hillclimb") or {}
+    hill_bad = _hillclimb_scores(scores_bad, pkg.primary_profile)
     if any(float(hill_bad.get(i, 1)) != 0.0 for i in SUBSET_IDS):
         raise AssertionError(f"expected all-wrong scores=0.0, got {hill_bad}")
 
@@ -255,19 +275,25 @@ def main() -> int:
     for ds in projected.get("datasets") or []:
         assert "answer" not in ds and "gold" not in ds
 
-    # weights kind → ScoreBackend path (distinct payload vs answers attempt)
-    (ws / "answers_wrong.json").write_text(
-        json.dumps({"answers": wrong}, indent=2) + "\n", encoding="utf-8"
-    )
-    ack_w = broker.submit_attempt(
-        {
-            "kind": "weights",
-            "path": "answers_wrong.json",
-            "rationale": "subset smoke via ScoreBackend weights path (wrong letters)",
-            "changed_surface": "answers_wrong.json#weights",
-        }
-    )
-    projected_w = broker.last_result({})
+    # A weights attempt requires the Host's real checkpoint scorer.  This
+    # package smoke deliberately runs without GPU/weights_scorer, so record a
+    # typed skip instead of submitting an answers file as fake weights.
+    if broker.weights_scorer is None:
+        ack_w = {"skipped": True, "reason": "Host weights_scorer not bound in package smoke"}
+        projected_w = {"skipped": True}
+    else:
+        (ws / "answers_wrong.json").write_text(
+            json.dumps({"answers": wrong}, indent=2) + "\n", encoding="utf-8"
+        )
+        ack_w = broker.submit_attempt(
+            {
+                "kind": "weights",
+                "path": "answers_wrong.json",
+                "rationale": "subset smoke via Host weights scorer (wrong letters)",
+                "changed_surface": "weights",
+            }
+        )
+        projected_w = broker.last_result({})
     summary["eval_broker"] = {
         "ok": True,
         "answers_attempt": ack,
@@ -398,6 +424,12 @@ def main() -> int:
     summary["host_path_ok"] = host_ok
     summary["finished_at_local"] = _now()
     summary["artifact_dir"] = str(out)
+    weights_attempt = summary.get("eval_broker", {}).get("weights_attempt", {})
+    weights_note = (
+        "EvalBroker.open_from_package answers path; weights path skipped (no Host weights_scorer)"
+        if isinstance(weights_attempt, dict) and weights_attempt.get("skipped")
+        else "EvalBroker.open_from_package answers + Host weights paths"
+    )
     (out / "summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -414,7 +446,7 @@ full-profile pathway: seed23_random_100 ≈100 — **NOT package-1 closing**
 ## Proven
 - load_task_package + assert_no_host_leak on agent_package_view / agent_task_view / opening_brief / boundary
 - ScoreBackend → HevalService (fixture harbor_scores.json refused)
-- EvalBroker.open_from_package answers + weights paths
+- {weights_note}
 - AGENT HevalService.open denied
 - harness={harness}
 
