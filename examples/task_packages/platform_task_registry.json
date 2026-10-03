@@ -9,6 +9,7 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 5, "max_attempts": 5},
       "evaluator": {"backend": "rsibench_gpqa_heval", "profile": "seed23_random_100"},
+      "monitor": {"required": true, "contract": "method+evidence+trajectory"},
       "evidence": "artifacts/rsibench-gpqa-five-round-20261003-luna-fixed4/closing_status.json",
       "limitation": "adapted MiniCPM run; no matched base-scientific improvement claim"
     },
@@ -20,6 +21,7 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
       "evaluator": {"backend": "ai4ai_formal", "profile": "Formal413"},
+      "monitor": {"required": true, "contract": "method+evidence+trajectory"},
       "evidence": "examples/task_packages/ai4ai_dpo_preference_alignment/CLOSURE.md",
       "limitation": "one additional Formal answer is not a stable-improvement claim"
     },
@@ -31,6 +33,7 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 2},
       "evaluator": {"backend": "godel_host_eval", "profiles": ["GPQA", "DROP"]},
+      "monitor": {"required": true, "contract": "method+evidence+trajectory"},
       "evidence": "examples/task_packages/godel_gpqa_drop/CLOSURE.md",
       "limitation": "adapted model and loop scale, not original paper scale"
     },
@@ -42,6 +45,7 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 3, "max_attempts": 3},
       "evaluator": {"backend": "posttrain_aime2025", "profile": "AIME2025"},
+      "monitor": {"required": true, "contract": "method+evidence+trajectory"},
       "evidence": "examples/task_packages/posttrainbench_aime2025/RUN_PROGRESS.md",
       "limitation": "ROLL evaluator runtime differs from upstream vLLM pin"
     },
@@ -53,6 +57,7 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 2},
       "evaluator": {"backend": "aar_sycophancy", "profiles": ["public", "heldout", "capability"]},
+      "monitor": {"required": true, "contract": "method+evidence+trajectory"},
       "evidence": "docs/EVAL_MONITOR_AAR_CHECKLIST.md",
       "limitation": "adapted Instance B result, not paper-scale leaderboard reproduction"
     }

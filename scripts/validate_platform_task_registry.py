@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 
 
-REQUIRED = {"id", "branch", "candidate_kind", "target", "feedback", "stop", "evaluator", "evidence", "limitation"}
+REQUIRED = {
+    "id", "branch", "candidate_kind", "target", "feedback", "stop",
+    "evaluator", "monitor", "evidence", "limitation",
+}
 STOP_REQUIRED = {"mode", "min_attempts", "max_attempts"}
 
 
@@ -36,6 +39,9 @@ def validate(path: Path) -> list[str]:
         evaluator = task.get("evaluator")
         if not isinstance(evaluator, dict) or not evaluator.get("backend"):
             errors.append(f"tasks[{i}] invalid evaluator")
+        monitor = task.get("monitor")
+        if not isinstance(monitor, dict) or monitor.get("required") is not True:
+            errors.append(f"tasks[{i}] invalid monitor contract")
     return errors
 
 
