@@ -4,7 +4,11 @@ import pytest
 
 from rsiplat.agent import AgentContext
 from rsiplat.budget import Budget, Ledger, LedgerKind
-from rsiplat.provider_errors import classify_provider_error
+from rsiplat.provider_errors import (
+    ProviderRetryExhausted,
+    classify_provider_error,
+    retry_provider_call,
+)
 from rsiplat.spec import BudgetSpec
 
 
@@ -38,3 +42,37 @@ def test_metered_llm_records_redacted_provider_error(tmp_path):
     assert len(rows) == 1
     assert rows[0].data["category"] == "rate_limited"
     assert "sk-secret" not in rows[0].data["message"]
+
+
+def test_retry_helper_only_retries_idempotent_transient_operation():
+    calls = []
+    sleeps = []
+
+    def operation():
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("status=503 upstream unavailable")
+        return "ok"
+
+    result, receipt = retry_provider_call(
+        operation,
+        max_attempts=3,
+        base_delay_s=1,
+        sleeper=sleeps.append,
+    )
+    assert result == "ok"
+    assert receipt.attempts == 3
+    assert sleeps == [1, 2]
+
+
+def test_retry_helper_does_not_retry_bad_request():
+    calls = []
+
+    def operation():
+        calls.append(1)
+        raise RuntimeError("status=400 invalid request")
+
+    with pytest.raises(ProviderRetryExhausted) as exc:
+        retry_provider_call(operation, max_attempts=3, base_delay_s=0)
+    assert len(calls) == 1
+    assert exc.value.receipt.attempts == 1

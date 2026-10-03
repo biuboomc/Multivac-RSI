@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 
 _STATUS_RE = re.compile(r"\b(?:status(?:[_ ]code)?|http)\s*[:= ]\s*(\d{3})\b", re.I)
@@ -28,6 +29,60 @@ class ProviderFailure:
             "status_code": self.status_code,
             "message": self.message,
         }
+
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class RetryReceipt:
+    attempts: int
+    failures: tuple[ProviderFailure, ...]
+
+
+class ProviderRetryExhausted(RuntimeError):
+    """An explicitly retryable provider operation exhausted its attempts."""
+
+    def __init__(self, receipt: RetryReceipt, last_error: BaseException):
+        super().__init__(str(last_error))
+        self.receipt = receipt
+        self.last_error = last_error
+
+
+def retry_provider_call(
+    operation: Callable[[], T],
+    *,
+    max_attempts: int = 3,
+    base_delay_s: float = 1.0,
+    max_delay_s: float = 30.0,
+    sleeper: Callable[[float], None] = time.sleep,
+    on_failure: Callable[[int, ProviderFailure], None] | None = None,
+) -> tuple[T, RetryReceipt]:
+    """Retry an explicitly idempotent provider operation.
+
+    This helper never retries a non-retryable classification and never wraps a
+    whole Agent turn. Callers own idempotency and may set ``base_delay_s=0`` in
+    tests or for a provider with its own backoff.
+    """
+    limit = max(1, int(max_attempts))
+    failures: list[ProviderFailure] = []
+    for attempt in range(1, limit + 1):
+        try:
+            result = operation()
+            return result, RetryReceipt(attempts=attempt, failures=tuple(failures))
+        except Exception as exc:  # noqa: BLE001 - classify and preserve final error
+            failure = classify_provider_error(exc)
+            failures.append(failure)
+            if on_failure is not None:
+                on_failure(attempt, failure)
+            if not failure.retryable or attempt >= limit:
+                raise ProviderRetryExhausted(
+                    RetryReceipt(attempts=attempt, failures=tuple(failures)), exc
+                ) from exc
+            delay = min(float(max_delay_s), float(base_delay_s) * (2 ** (attempt - 1)))
+            if delay > 0:
+                sleeper(delay)
+    raise AssertionError("unreachable")
 
 
 def redact_provider_text(value: object) -> str:
