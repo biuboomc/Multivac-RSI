@@ -16,5 +16,7 @@ def test_platform_task_registry_has_five_explicit_adaptations():
     for task in tasks:
         assert task["stop"]["min_attempts"] <= task["stop"]["max_attempts"]
         assert task["evaluator"]["backend"]
+        assert task["evaluation"]["adapter"]
         assert task["monitor"]["required"] is True
+        assert task["ownership"]
         assert task["evidence"]

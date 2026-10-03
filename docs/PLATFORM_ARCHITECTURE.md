@@ -2,6 +2,10 @@
 
 这张图区分了驱动 Agent 的模型和被训练/评测的 target model，并把 Agent 内循环、Host 外循环和 target generation 交接循环分开表示。
 
+这是平台的目标 ownership 形态。当前五个任务的实际 ownership 见
+`docs/AGENT_OWNERSHIP_AUDIT.md`；任务可以暂时使用 Host-orchestrated
+adaptation，但必须显式标注，不能把它写成 Agent 自主闭环。
+
 ```mermaid
 flowchart LR
     U[任务配置 / 人类目标] --> P[Task Package\n任务数据、训练器、solver、split、停止策略]
@@ -102,4 +106,3 @@ flowchart LR
 - **Monitor** 横切整个 Host 控制面，检查方法、候选、证据和轨迹；它不把 hidden gold 或逐题秘密写入 Agent workspace。
 - **EvalBroker** 只在 Host 侧接触 evaluator 和 hidden 数据，再按 TaskSpec 的反馈粒度投影结果。
 - **内循环** 是 Agent 改进候选的循环；**外循环** 是 Host 根据反馈、预算和停止策略决定是否进入下一轮。
-

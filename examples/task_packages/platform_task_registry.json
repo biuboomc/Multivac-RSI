@@ -9,7 +9,9 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 5, "max_attempts": 5},
       "evaluator": {"backend": "rsibench_gpqa_heval", "profile": "seed23_random_100"},
+      "evaluation": {"config_id": "rsibench-gpqa-diamond-seed23", "modality": "llm", "adapter": "rsibench_gpqa_heval"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
+      "ownership": "agent_owned",
       "evidence": "artifacts/rsibench-gpqa-five-round-20261003-luna-fixed4/closing_status.json",
       "limitation": "adapted MiniCPM run; no matched base-scientific improvement claim"
     },
@@ -21,7 +23,9 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
       "evaluator": {"backend": "ai4ai_formal", "profile": "Formal413"},
+      "evaluation": {"config_id": "ai4ai-dpo-formal", "modality": "llm", "adapter": "ai4ai_formal"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
+      "ownership": "agent_source_loop_host_replay",
       "evidence": "examples/task_packages/ai4ai_dpo_preference_alignment/CLOSURE.md",
       "limitation": "one additional Formal answer is not a stable-improvement claim"
     },
@@ -33,7 +37,9 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 2},
       "evaluator": {"backend": "godel_host_eval", "profiles": ["GPQA", "DROP"]},
+      "evaluation": {"config_id": "godel-gpqa-drop", "modality": "llm", "adapter": "godel_host_eval"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
+      "ownership": "host_orchestrated_model_loop",
       "evidence": "examples/task_packages/godel_gpqa_drop/CLOSURE.md",
       "limitation": "adapted model and loop scale, not original paper scale"
     },
@@ -45,7 +51,9 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 3, "max_attempts": 3},
       "evaluator": {"backend": "posttrain_aime2025", "profile": "AIME2025"},
+      "evaluation": {"config_id": "posttrainbench-aime2025", "modality": "llm", "adapter": "posttrain_aime2025"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
+      "ownership": "host_orchestrated_feedback_loop",
       "evidence": "examples/task_packages/posttrainbench_aime2025/RUN_PROGRESS.md",
       "limitation": "ROLL evaluator runtime differs from upstream vLLM pin"
     },
@@ -57,7 +65,9 @@
       "feedback": "aggregate",
       "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 2},
       "evaluator": {"backend": "aar_sycophancy", "profiles": ["public", "heldout", "capability"]},
+      "evaluation": {"config_id": "aar-sycophancy", "modality": "llm", "adapter": "aar_sycophancy"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
+      "ownership": "host_orchestrated_gpu_adaptation",
       "evidence": "docs/EVAL_MONITOR_AAR_CHECKLIST.md",
       "limitation": "adapted Instance B result, not paper-scale leaderboard reproduction"
     }

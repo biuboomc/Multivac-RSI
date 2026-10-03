@@ -33,10 +33,10 @@
       "worker"
     ],
     "gpu_max": {
-      "env": 0,
       "worker": 0,
-      "train": 1,
-      "infer": 1
+      "infer": 1,
+      "env": 0,
+      "train": 1
     },
     "default_image": "python:3.12-slim",
     "isolation_label": "dev-open",
@@ -79,5 +79,38 @@
   },
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
-  "isolation_label": "dev-open"
+  "isolation_label": "dev-open",
+  "evaluation_goals": {
+    "config_id": "rsibench-gpqa-diamond-seed23",
+    "benchmark": "GPQA Diamond",
+    "ownership": "agent_owned",
+    "baseline": {
+      "required": true,
+      "comparison": "matched_base_model",
+      "metric": "accuracy"
+    },
+    "targets": [
+      {
+        "id": "seed23_random_100",
+        "modality": "llm",
+        "suite": "GPQA Diamond",
+        "split": "seed23_random_100",
+        "candidate_kind": "weights",
+        "feedback": "aggregate",
+        "metrics": [
+          {
+            "id": "accuracy",
+            "direction": "maximize",
+            "weight": 1.0,
+            "minimum_delta": 0.0
+          }
+        ],
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 5,
+          "max_attempts": 5
+        }
+      }
+    ]
+  }
 }

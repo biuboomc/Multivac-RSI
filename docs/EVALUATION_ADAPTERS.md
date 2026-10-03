@@ -1,0 +1,61 @@
+# 统一评测配置与开源评测适配器
+
+平台的统一入口是 `rsiplat.evaluation_config.v1`。任务启动时，Task Package 可以在 manifest 中声明 `evaluation_config`；Host 读取完整配置，Agent 只收到 `agent_projection()` 生成的初始目标。
+
+```json
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "my-vlm-run",
+  "benchmark": "My VLM benchmark",
+  "ownership": "agent_owned",
+  "baseline": {"required": true, "comparison": "matched_base_model", "metric": "accuracy"},
+  "targets": [
+    {
+      "id": "public",
+      "modality": "vlm",
+      "adapter": "vlmevalkit",
+      "suite": "MySuite",
+      "split": "public",
+      "candidate_kind": "weights",
+      "feedback": "aggregate",
+      "metrics": [{"id": "accuracy", "direction": "maximize", "minimum_delta": 0.0}],
+      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+      "resources": {"max_gpu_per_lease": 1}
+    }
+  ]
+}
+```
+
+统一配置固定这些概念：
+
+- **modality**：`llm`、`vlm` 或 `agent`；
+- **adapter**：评测库或平台原生 backend；
+- **suite/split**：评测套件和数据划分；
+- **metrics**：方向、目标值、最小增量和权重；
+- **candidate_kind**：`weights`、`final_model`、`source_patch`、`code` 等；
+- **feedback**：投影给 Agent 的粒度；
+- **stop**：尝试次数、总时长或 Agent 自主停止；
+- **resources**：GPU、CPU、内存和 evaluator runtime 需求；
+- **baseline**：是否必须使用匹配基线和哪一个主指标比较。
+
+## 适配器分层
+
+| 类型 | 开源库 | 当前平台状态 |
+| --- | --- | --- |
+| LLM | EleutherAI `lm-evaluation-harness` | catalog descriptor；接入后通过 Host adapter 执行 |
+| LLM/VLM | OpenCompass | catalog descriptor |
+| LLM/VLM/Agent | ModelScope EvalScope | catalog descriptor |
+| LLM/Agent | Inspect AI | catalog descriptor；AIME 任务已有独立 adapted backend |
+| VLM | VLMEvalKit | catalog descriptor |
+| Agent | AgentBench | catalog descriptor |
+| Agent | BrowserGym | catalog descriptor，环境和分数仍由 Host 拥有 |
+| Agent | SWE-bench | catalog descriptor，patch scorer 仍由 Host 拥有 |
+| Agent | τ-bench | catalog descriptor |
+| 原生 | `rsibench_gpqa_heval`、`posttrain_aime2025`、`ai4ai_formal` | 已有 `ScoreBackend` 接口接入 |
+
+“catalog descriptor”表示平台已经统一了 adapter id、模态、候选类型和 Host entrypoint 的声明；它不冒充已经安装或已经验证了该第三方库。真正运行前必须提供 evaluator image、依赖锁定、数据访问方式和 Host-only scorer，并生成 runtime receipt。
+
+## 信息边界
+
+Agent 初始目标只包含公开的 benchmark 名称、模态、指标、方向、候选类型和停止规则。Evaluator 命令、数据路径、gold、hidden split、访问凭据和原始逐题结果留在 Host。`EvalBroker` 再按 TaskSpec/ACL 投影 aggregate、per-item 或 pass/fail 反馈。
+

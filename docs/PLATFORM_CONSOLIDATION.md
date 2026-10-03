@@ -13,6 +13,7 @@ shared runtime.
 | Resource leases | GPQA, DPO, AIME, AAR | AgentGate `request → wait → connect → release`, role policy, `rjob stop` release | GPU/CPU/memory/image and lease count |
 | Candidate freezing | DPO, Gödel, AIME, GPQA | Immutable candidate artifact, provenance and SHA-256 receipt | `solver.py`, `final_model`, MiniCPM checkpoint or source patch |
 | Host-only evaluation | All five | Evaluator and held-out data remain Host-owned; Agent sees only declared feedback projection | Evaluator image, metric, split, prompt/template |
+| Unified evaluation targets | All five | `rsiplat.evaluation_config.v1` declares modality, adapter, metrics, baseline, resources and stop policy; Agent receives a safe initial-goal projection | Third-party library version, evaluator image, task suite and runtime receipt |
 | Host Monitor and evidence replay | All five | Method approval, anti-cheat checks, evidence completeness, gate/cycle audit and secret-safe `monitor_trajectory.jsonl` | Forbidden markers, allowed submit kind, evidence and stopping rules |
 | Feedback outer loop | GPQA, DPO, Gödel, AIME, AAR | `submit → last-result → revise → train/execute`, append-only audit | Feedback fields, allowed edit surface and stopping rule |
 | Candidate selection | DPO, AIME, Gödel | Host records eligible attempts and selected parent/checkpoint without rescoring duplicates | Tie-break rule and valid-attempt limit |

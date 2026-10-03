@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.eval_contract import EvalProfile, load_eval_profile
+from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config
 from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
 from rsiplat.spec import AgentTaskView, TaskSpec
 from rsiplat.targets import TargetMode, TargetScope
@@ -65,6 +66,7 @@ AGENT_VISIBLE_PACKAGE_KEYS: frozenset[str] = frozenset(
         "feedback",
         "compute_mode",
         "isolation_label",
+        "evaluation_goals",
     }
 )
 
@@ -126,6 +128,7 @@ class TaskPackageHostView:
     score_backend_name: str
     monitor_rules: MonitorRuleSet
     role_policy_present: bool
+    evaluation_config: UnifiedEvaluationConfig | None = None
 
     @property
     def primary_profile(self) -> EvalProfile:
@@ -150,6 +153,7 @@ class TaskPackageAgentView:
     feedback: str
     compute_mode: str
     isolation_label: str
+    evaluation_goals: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -165,6 +169,7 @@ class TaskPackageAgentView:
             "feedback": self.feedback,
             "compute_mode": self.compute_mode,
             "isolation_label": self.isolation_label,
+            "evaluation_goals": dict(self.evaluation_goals),
         }
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_PACKAGE_KEYS}
 
@@ -307,6 +312,15 @@ def load_task_package(path: str | Path) -> TaskPackage:
     elif isinstance(manifest.get("monitor_rules"), dict):
         rules = load_monitor_rules(manifest["monitor_rules"])
 
+    evaluation_config: UnifiedEvaluationConfig | None = None
+    eval_config_rel = manifest.get("evaluation_config")
+    if isinstance(eval_config_rel, str) and eval_config_rel.strip():
+        evaluation_config = load_evaluation_config(
+            _resolve_rel(root, eval_config_rel, label="evaluation_config")
+        )
+    elif isinstance(manifest.get("evaluation_config"), dict):
+        evaluation_config = load_evaluation_config(manifest["evaluation_config"])
+
     package_id = str(manifest.get("package_id") or task_spec.task_id).strip()
     agent_view = task_spec.agent_view()
     allowed = tuple(target_scope.fixed_ids) if target_scope.mode is TargetMode.FIXED else ()
@@ -323,6 +337,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         score_backend_name=backend_name,
         monitor_rules=rules,
         role_policy_present=bool(task_spec.roles),
+        evaluation_config=evaluation_config,
     )
     agent = TaskPackageAgentView(
         package_id=package_id,
@@ -337,6 +352,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         feedback=agent_view.feedback.value,
         compute_mode=agent_view.compute_mode.value,
         isolation_label=agent_view.isolation_label,
+        evaluation_goals=(evaluation_config.agent_projection() if evaluation_config else {}),
     )
     # Enforce agent/host split at load time (Review gate): reject packages that
     # smuggle host-only markers into the agent-visible surface or opening brief.

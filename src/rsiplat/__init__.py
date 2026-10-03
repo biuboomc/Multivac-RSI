@@ -34,6 +34,14 @@ from rsiplat.monitor import (
     SubmitRecord,
     TrajectoryJournal,
 )
+from rsiplat.eval_config import (
+    AdapterDescriptor,
+    EvaluationTarget,
+    MetricGoal,
+    UnifiedEvaluationConfig,
+    adapter_catalog,
+    load_evaluation_config,
+)
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -100,6 +108,12 @@ __all__ = [
     "MonitorRuleSet",
     "SubmitRecord",
     "TrajectoryJournal",
+    "AdapterDescriptor",
+    "EvaluationTarget",
+    "MetricGoal",
+    "UnifiedEvaluationConfig",
+    "adapter_catalog",
+    "load_evaluation_config",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",

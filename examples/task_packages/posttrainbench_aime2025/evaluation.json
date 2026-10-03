@@ -1,0 +1,21 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "posttrainbench-aime2025",
+  "benchmark": "PostTrainBench AIME 2025",
+  "ownership": "host_orchestrated_feedback_loop",
+  "baseline": {"required": true, "comparison": "matched_base_model", "metric": "accuracy"},
+  "targets": [
+    {
+      "id": "aime2025",
+      "modality": "llm",
+      "adapter": "posttrain_aime2025",
+      "suite": "AIME 2025",
+      "split": "AIME2025",
+      "candidate_kind": "final_model",
+      "feedback": "aggregate",
+      "metrics": [{"id": "accuracy", "direction": "maximize", "minimum_delta": 0.0}],
+      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+      "resources": {"max_gpu_per_lease": 1, "max_concurrent_gpus": 1}
+    }
+  ]
+}

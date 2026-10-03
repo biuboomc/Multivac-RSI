@@ -8,7 +8,7 @@ from pathlib import Path
 
 REQUIRED = {
     "id", "branch", "candidate_kind", "target", "feedback", "stop",
-    "evaluator", "monitor", "evidence", "limitation",
+    "evaluator", "evaluation", "monitor", "ownership", "evidence", "limitation",
 }
 STOP_REQUIRED = {"mode", "min_attempts", "max_attempts"}
 
@@ -39,9 +39,15 @@ def validate(path: Path) -> list[str]:
         evaluator = task.get("evaluator")
         if not isinstance(evaluator, dict) or not evaluator.get("backend"):
             errors.append(f"tasks[{i}] invalid evaluator")
+        evaluation = task.get("evaluation")
+        if not isinstance(evaluation, dict) or not evaluation.get("adapter") or not evaluation.get("modality"):
+            errors.append(f"tasks[{i}] invalid unified evaluation target")
         monitor = task.get("monitor")
         if not isinstance(monitor, dict) or monitor.get("required") is not True:
             errors.append(f"tasks[{i}] invalid monitor contract")
+        ownership = task.get("ownership")
+        if not isinstance(ownership, str) or not ownership.strip():
+            errors.append(f"tasks[{i}] missing ownership classification")
     return errors
 
 
