@@ -25,6 +25,13 @@ from rsiplat.agent_driver import (
     OpenAICompatibleDriver,
     driver_env,
 )
+from rsiplat.monitor import (
+    Monitor,
+    MonitorDecision,
+    MonitorReport,
+    MonitorRuleSet,
+    TrajectoryJournal,
+)
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -84,6 +91,11 @@ __all__ = [
     "DriverUsage",
     "OpenAICompatibleDriver",
     "driver_env",
+    "Monitor",
+    "MonitorDecision",
+    "MonitorReport",
+    "MonitorRuleSet",
+    "TrajectoryJournal",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",

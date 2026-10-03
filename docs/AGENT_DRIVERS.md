@@ -11,6 +11,7 @@
 | `AgentHarness` / `HarnessExecutor` | 持久会话、工作区、工具和多轮状态；当前有 `stub/dsh/codex/opencode/pi` 适配器 | Agent 运行时 |
 | `AgentDriver` | 主 Agent 使用的模型推理接口，计量 token、健康状态和模型指纹 | 只通过调用结果 |
 | `Host` / `PolicyGateway` | 预算、租约、秘密、审计、恢复和信息边界 | 否 |
+| `Monitor` / `TrajectoryJournal` | 方法准入、反作弊、证据完整性、轨迹审计和 gate/cycle 状态监控 | 否 |
 | task package / `EvalBroker` | 任务数据、训练命令、solver、split、原始 evaluator 和 hidden eval | hidden 部分不可见 |
 | `GenerationRegistry` / `serve.py` | target 权重复制、部署、健康检查、代际交接 | 只暴露被允许的 endpoint 元数据 |
 
@@ -37,6 +38,6 @@ host = Host.create(task, backend, run_dir, agent_driver=driver)
 2. Harness 在 Agent workspace 中启动，读取 driver 配置并维护会话。
 3. Agent 通过 `AgentContext` 观察允许的信息，向 `AgentGate` 请求 `TRAIN/INFER/DEPLOY` lease。
 4. Host 执行训练、部署和 hidden evaluator；Agent 只收到任务声明允许粒度的反馈。
-5. Agent 修改样本、solver 或训练配置，重复内循环；外循环由任务包控制轮数/时间/停止条件。
-6. 目标代际切换时，Host 健康检查新的 target serve，再更新 `GenerationRegistry`；这不会改变 Agent driver，除非任务配置显式要求切换。
-
+5. `Monitor` 在 Host 侧检查方法声明、候选路径、反作弊规则、证据链和轨迹；它可以拒绝不合规提交，但不替 Agent 编写 rationale，也不把 hidden 分数写进 Agent 轨迹。
+6. Agent 修改样本、solver 或训练配置，重复内循环；外循环由任务包控制轮数/时间/停止条件。
+7. 目标代际切换时，Host 健康检查新的 target serve，再更新 `GenerationRegistry`；这不会改变 Agent driver，除非任务配置显式要求切换。
