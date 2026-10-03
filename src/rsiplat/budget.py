@@ -29,6 +29,7 @@ from rsiplat.spec import BudgetSpec
 class LedgerKind(str, enum.Enum):
     LEASE = "lease"
     LLM = "llm"
+    PROVIDER_ERROR = "provider_error"
     REJECTED = "rejected"
     INFRA_FAILURE = "infra_failure"
     SESSION_CMD = "session_cmd"

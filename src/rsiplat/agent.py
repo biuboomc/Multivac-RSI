@@ -35,6 +35,7 @@ from rsiplat.services import ArtifactClient, EnvService, InferService, TrainServ
 from rsiplat.spec import AgentTaskView
 from rsiplat.verify import VerifyService
 from rsiplat.workcontainer import WorkContainer
+from rsiplat.provider_errors import classify_provider_error
 
 
 class LLMClient(Protocol):
@@ -50,7 +51,18 @@ class _MeteredLLM:
         self._budget = budget
 
     def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = 2048) -> str:
-        out = self._inner.complete(prompt, system=system, max_tokens=max_tokens)
+        try:
+            out = self._inner.complete(prompt, system=system, max_tokens=max_tokens)
+        except Exception as exc:  # noqa: BLE001 - record, then preserve caller semantics
+            failure = classify_provider_error(exc)
+            self._budget.ledger.record(
+                LedgerKind.PROVIDER_ERROR,
+                ref="llm",
+                charged=False,
+                note=failure.category,
+                data=failure.to_dict(),
+            )
+            raise
         # crude token estimate; a real proxy reports exact usage
         self._budget.charge_tokens((len(prompt) + len(system or "") + len(out)) // 4, ref="llm")
         return out

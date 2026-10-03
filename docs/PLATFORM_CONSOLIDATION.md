@@ -44,7 +44,9 @@ shared runtime.
 2. Provide one long-run repeat/iteration controller with explicit attempt,
    wall-time and agent-decides stopping modes.
 3. Add provider-wide rate/error scheduling and retry receipts without exposing
-   credentials or changing the Agent-visible feedback contract.
+   credentials or changing the Agent-visible feedback contract. A shared
+   secret-safe provider error receipt is now implemented; scheduling and
+   operation-aware replay remain open.
 4. Make untrusted source execution enforce non-root, capability-drop and
    network policy in every scorer/solver adapter; the DPO trusted scorer does
    not prove this boundary.
