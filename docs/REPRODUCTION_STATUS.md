@@ -15,3 +15,7 @@ paper-scale numerical reproduction.
 For review, the branch refs and evidence paths are more authoritative than a
 single aggregate score. New platform changes must preserve these task-specific
 protocols and rerun the affected branch's contract checks.
+
+The machine-readable adaptation manifest is
+`examples/task_packages/platform_task_registry.json`; validate it with
+`scripts/validate_platform_task_registry.py` before changing shared contracts.
