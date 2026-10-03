@@ -215,6 +215,14 @@ def main(argv: list[str] | None = None) -> int:
     start_cfg: dict = {"harness": args.harness, "mount_root": str(PLATFORM_MOUNT_ROOT)}
     if gate:
         start_cfg["agent_gate"] = gate
+    driver_base = (os.environ.get("RSI_AGENT_BASE_URL") or "").strip()
+    if driver_base:
+        start_cfg["agent_driver"] = {
+            "kind": os.environ.get("RSI_AGENT_DRIVER", "local_serve"),
+            "base_url": driver_base,
+            "model": os.environ.get("RSI_AGENT_MODEL", ""),
+            "api_key_env": os.environ.get("RSI_AGENT_API_KEY_ENV", ""),
+        }
     harness.start(workdir=workdir, config=start_cfg)
     try:
         from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief

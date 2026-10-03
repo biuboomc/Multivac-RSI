@@ -1,0 +1,42 @@
+# Agent 驱动与任务模型分层
+
+平台把一个 RSI 运行拆成两条模型链路。**Agent driver** 生成主 Agent 的下一轮行动；**target model** 是任务包训练、部署和评测的模型。`GenerationRegistry.serve_url` 只属于 target model，不能自动成为 Agent driver。
+
+## 模块
+
+| 模块 | 责任 | Agent 是否可见 |
+| --- | --- | --- |
+| `AgentContext` / `AgentGate` | 给 Agent 提供任务视图、租约、训练、推理、内部检查和受限反馈 | 是（投影后的接口） |
+| `ThreeBlockKernel` / `InnerLoop` | `Execute → Test/Observe → Reflect/Improve` 的循环骨架 | 由 Agent 决定内容 |
+| `AgentHarness` / `HarnessExecutor` | 持久会话、工作区、工具和多轮状态；当前有 `stub/dsh/codex/opencode/pi` 适配器 | Agent 运行时 |
+| `AgentDriver` | 主 Agent 使用的模型推理接口，计量 token、健康状态和模型指纹 | 只通过调用结果 |
+| `Host` / `PolicyGateway` | 预算、租约、秘密、审计、恢复和信息边界 | 否 |
+| task package / `EvalBroker` | 任务数据、训练命令、solver、split、原始 evaluator 和 hidden eval | hidden 部分不可见 |
+| `GenerationRegistry` / `serve.py` | target 权重复制、部署、健康检查、代际交接 | 只暴露被允许的 endpoint 元数据 |
+
+## 驱动方式
+
+`src/rsiplat/agent_driver.py` 提供统一的 `OpenAICompatibleDriver`。vLLM、SGLang、LiteLLM、NewAPI 等只要提供 `/v1/chat/completions` 和 `/v1/models`，都可以接入：
+
+```python
+from rsiplat import OpenAICompatibleDriver, Host
+
+driver = OpenAICompatibleDriver.local_serve(
+    "http://127.0.0.1:8000/v1", model="my-agent-model"
+)
+host = Host.create(task, backend, run_dir, agent_driver=driver)
+```
+
+如果使用 `HarnessExecutor`，传入同一个 `AgentDriverSpec`（或设置 `RSI_AGENT_BASE_URL`、`RSI_AGENT_MODEL`），平台会一次性把 endpoint/model 映射给 Codex、DSH、OpenCode 和 Pi。映射只发生在 harness 进程环境中，API key 仍由 Host/进程秘密边界管理，不写入配置、ledger 或轨迹。
+
+服务商 API 适配只是 `OpenAICompatibleDriver` 的另一种 `kind`（`openai_compatible`）；它和本地 serve 走同一接口，不再把 NewAPI 的环境变量约定当成平台核心。`health()` 只做 readiness，`describe()` 返回 endpoint、model fingerprint 和 usage 统计，但不返回密钥。
+
+## 一次任务的调用顺序
+
+1. Host 读取任务包并创建 Agent driver；target model 尚未因此成为 controller。
+2. Harness 在 Agent workspace 中启动，读取 driver 配置并维护会话。
+3. Agent 通过 `AgentContext` 观察允许的信息，向 `AgentGate` 请求 `TRAIN/INFER/DEPLOY` lease。
+4. Host 执行训练、部署和 hidden evaluator；Agent 只收到任务声明允许粒度的反馈。
+5. Agent 修改样本、solver 或训练配置，重复内循环；外循环由任务包控制轮数/时间/停止条件。
+6. 目标代际切换时，Host 健康检查新的 target serve，再更新 `GenerationRegistry`；这不会改变 Agent driver，除非任务配置显式要求切换。
+

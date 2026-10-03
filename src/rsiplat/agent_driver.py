@@ -1,0 +1,266 @@
+"""Agent model drivers.
+
+The RSI platform has two independent model roles:
+
+* the **agent driver** produces the controller's next turn; and
+* the **target model** is trained, deployed and evaluated by a task package.
+
+This module only implements the first role.  A local vLLM/SGLang endpoint is
+an ``OpenAICompatibleDriver`` with ``kind='local_serve'``; it is not inferred
+from a target generation's ``serve_url``.  Keeping the two explicit prevents
+an accidentally newly-trained model from becoming its own controller.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Mapping, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+class AgentDriver(Protocol):
+    """Minimal host-side contract for the model that drives the agent."""
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        max_tokens: int = 2048,
+    ) -> str: ...
+
+    def health(self) -> bool: ...
+
+    def describe(self) -> Mapping[str, object]: ...
+
+
+@dataclass(frozen=True)
+class AgentDriverSpec:
+    """Serializable driver selection used by Host and AgentHarness.
+
+    ``base_url`` is an OpenAI-compatible API base (usually ending in ``/v1``).
+    ``api_key_env`` names a host-side environment variable.  The key is read
+    only while making the request or starting a harness and is never included
+    in ``to_dict``/``describe`` output.
+    """
+
+    kind: str = "local_serve"
+    base_url: str = ""
+    model: str = ""
+    api_key_env: str = ""
+    timeout_s: float = 120.0
+    health_path: str = "/models"
+
+    def __post_init__(self) -> None:
+        if not self.base_url.strip():
+            raise ValueError("agent driver base_url is required")
+        if self.timeout_s <= 0:
+            raise ValueError("agent driver timeout_s must be positive")
+        if self.kind not in {"local_serve", "openai_compatible"}:
+            raise ValueError(f"unknown agent driver kind: {self.kind!r}")
+
+    @property
+    def normalized_base_url(self) -> str:
+        return self.base_url.rstrip("/")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "base_url": self.normalized_base_url,
+            "model": self.model,
+            "api_key_env": self.api_key_env,
+            "timeout_s": self.timeout_s,
+            "health_path": self.health_path,
+        }
+
+
+@dataclass
+class DriverUsage:
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    failures: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "requests": self.requests,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "failures": self.failures,
+        }
+
+
+Opener = Callable[..., object]
+
+
+class OpenAICompatibleDriver:
+    """HTTP driver for vLLM, SGLang, LiteLLM, NewAPI, or similar servers.
+
+    The implementation intentionally uses the standard library so the core
+    platform does not require an SDK.  The server may be local or remote; the
+    difference is recorded in ``kind`` and policy can reject remote endpoints
+    when a task requires a local-only controller.
+    """
+
+    def __init__(
+        self,
+        spec: AgentDriverSpec,
+        *,
+        api_key: str | None = None,
+        opener: Opener | None = None,
+    ) -> None:
+        self.spec = spec
+        self._api_key = api_key
+        self._opener = opener or urlopen
+        self.usage = DriverUsage()
+        self._model_fingerprint: str | None = None
+
+    @classmethod
+    def local_serve(
+        cls,
+        base_url: str,
+        *,
+        model: str,
+        timeout_s: float = 120.0,
+        api_key: str | None = None,
+        opener: Opener | None = None,
+    ) -> "OpenAICompatibleDriver":
+        return cls(
+            AgentDriverSpec(
+                kind="local_serve",
+                base_url=base_url,
+                model=model,
+                timeout_s=timeout_s,
+            ),
+            api_key=api_key,
+            opener=opener,
+        )
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "OpenAICompatibleDriver":
+        src = env or os.environ
+        kind = (src.get("RSI_AGENT_DRIVER") or "local_serve").strip().lower()
+        base = (
+            src.get("RSI_AGENT_BASE_URL")
+            or src.get("RSI_AGENT_SERVE_URL")
+            or src.get("RSI_SERVE_URL")
+            or src.get("OPENAI_BASE_URL")
+            or ""
+        ).strip()
+        model = (
+            src.get("RSI_AGENT_MODEL")
+            or src.get("RSI_CODEX_MODEL")
+            or src.get("OPENAI_MODEL")
+            or ""
+        ).strip()
+        key_env = (src.get("RSI_AGENT_API_KEY_ENV") or "").strip()
+        key = src.get(key_env) if key_env else (src.get("RSI_AGENT_API_KEY") or None)
+        try:
+            timeout = float(src.get("RSI_AGENT_TIMEOUT_S", "120"))
+        except ValueError:
+            timeout = 120.0
+        return cls(
+            AgentDriverSpec(kind=kind, base_url=base, model=model,
+                            api_key_env=key_env, timeout_s=timeout),
+            api_key=key,
+        )
+
+    def _request(self, path: str, payload: bytes | None = None) -> dict:
+        headers = {"Accept": "application/json"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        req = Request(self.spec.normalized_base_url + path, data=payload, headers=headers,
+                      method="POST" if payload is not None else "GET")
+        try:
+            with self._opener(req, timeout=self.spec.timeout_s) as resp:  # type: ignore[call-arg]
+                raw = resp.read()
+        except (HTTPError, URLError, OSError, TimeoutError, socket.timeout):
+            raise
+        return json.loads(raw.decode("utf-8"))
+
+    def complete(self, prompt: str, *, system: str | None = None,
+                 max_tokens: int = 2048) -> str:
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        body = json.dumps({"model": self.spec.model, "messages": messages,
+                           "max_tokens": int(max_tokens)}).encode("utf-8")
+        self.usage.requests += 1
+        try:
+            result = self._request("/chat/completions", body)
+        except Exception:
+            self.usage.failures += 1
+            raise
+        choices = result.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise RuntimeError("agent driver returned no choices")
+        message = choices[0].get("message") or {}
+        text = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(text, str):
+            raise RuntimeError("agent driver returned no message content")
+        usage = result.get("usage") or {}
+        self.usage.prompt_tokens += int(usage.get("prompt_tokens") or 0)
+        self.usage.completion_tokens += int(usage.get("completion_tokens") or 0)
+        return text
+
+    def health(self) -> bool:
+        try:
+            result = self._request(self.spec.health_path)
+        except Exception:
+            return False
+        models = result.get("data") if isinstance(result, dict) else None
+        if isinstance(models, list) and models:
+            mid = models[0].get("id") if isinstance(models[0], dict) else None
+            if mid:
+                self._model_fingerprint = str(mid)
+        return True
+
+    def describe(self) -> Mapping[str, object]:
+        return {
+            "kind": self.spec.kind,
+            "base_url": self.spec.normalized_base_url,
+            "model": self.spec.model,
+            "model_fingerprint": self._model_fingerprint,
+            "usage": self.usage.to_dict(),
+            "api_key_configured": bool(self._api_key),
+        }
+
+
+def driver_env(spec: AgentDriverSpec) -> dict[str, str]:
+    """Map a driver spec to harness environment without carrying secrets.
+
+    All supported harnesses already speak OpenAI-compatible APIs.  This helper
+    centralizes the endpoint/model mapping so a local serve is selected once,
+    rather than by provider-specific ad-hoc environment variables.
+    """
+    base = spec.normalized_base_url
+    out = {
+        "RSI_AGENT_DRIVER": spec.kind,
+        "RSI_AGENT_BASE_URL": base,
+        "RSI_AGENT_MODEL": spec.model,
+        "OPENAI_BASE_URL": base,
+        "RSI_CODEX_BASE_URL": base,
+        "DSH_BASE_URL": base,
+        "RSI_OPENCODE_BASE_URL": base,
+        "RSI_PI_BASE_URL": base,
+    }
+    if spec.model:
+        out.update({
+            "OPENAI_MODEL": spec.model,
+            "RSI_CODEX_MODEL": spec.model,
+            "DSH_MODEL": spec.model,
+            "RSI_OPENCODE_MODEL": spec.model,
+            "RSI_PI_MODEL": spec.model,
+        })
+    return out
+
+
+__all__ = ["AgentDriver", "AgentDriverSpec", "DriverUsage", "OpenAICompatibleDriver", "driver_env"]

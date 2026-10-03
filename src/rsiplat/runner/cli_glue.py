@@ -74,6 +74,7 @@ class CliHarnessGlue:
         self._started = False
         self._binary: str | None = None
         self._serve_url: str | None = None
+        self._agent_driver_env: dict[str, str] = {}
 
     def capabilities(self) -> HarnessCapabilities:
         present = self.resolve_binary() is not None
@@ -128,6 +129,26 @@ class CliHarnessGlue:
         self._serve_url = str(serve_url) if serve_url else None
         if self._serve_url:
             os.environ.setdefault("RSI_SERVE_URL", self._serve_url)
+        # Agent driver is separate from the target generation serve URL.  A
+        # local vLLM/SGLang endpoint may drive Codex/DSH/OpenCode/Pi without
+        # making the trained model the controller by accident.
+        driver_cfg = config.get("agent_driver") if config else None
+        if isinstance(driver_cfg, Mapping):
+            try:
+                from rsiplat.agent_driver import AgentDriverSpec, driver_env
+
+                spec = AgentDriverSpec(
+                    kind=str(driver_cfg.get("kind") or "local_serve"),
+                    base_url=str(driver_cfg.get("base_url") or ""),
+                    model=str(driver_cfg.get("model") or ""),
+                    api_key_env=str(driver_cfg.get("api_key_env") or ""),
+                    timeout_s=float(driver_cfg.get("timeout_s") or 120),
+                )
+                self._agent_driver_env = driver_env(spec)
+            except (TypeError, ValueError):
+                # Invalid optional driver config is surfaced by the concrete
+                # harness/Host constructor; never silently select a provider.
+                self._agent_driver_env = {}
         gen = None
         if config:
             gen = config.get("harness_generation") or config.get("generation_id")
@@ -369,6 +390,7 @@ class CliHarnessGlue:
     def _engine_env(self) -> dict[str, str]:
         env = os.environ.copy()
         scrub_cluster_pip_proxy(env)
+        env.update(self._agent_driver_env)
         assert self._surface is not None
         # Common convention: point engines at the iterable surface when they
         # support config/project dirs. Specific engines may remap in subclasses.

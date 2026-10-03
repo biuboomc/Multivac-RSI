@@ -18,6 +18,13 @@ Everything else in this package is host-side.
 """
 
 from rsiplat.agent import AgentContext
+from rsiplat.agent_driver import (
+    AgentDriver,
+    AgentDriverSpec,
+    DriverUsage,
+    OpenAICompatibleDriver,
+    driver_env,
+)
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -72,6 +79,11 @@ from rsiplat.heval import (
 
 __all__ = [
     "AgentContext",
+    "AgentDriver",
+    "AgentDriverSpec",
+    "DriverUsage",
+    "OpenAICompatibleDriver",
+    "driver_env",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",

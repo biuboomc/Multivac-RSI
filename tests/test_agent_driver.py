@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+
+from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver, driver_env
+from rsiplat.runner.cli_glue import CliHarnessGlue
+
+
+class _Response:
+    def __init__(self, payload: dict):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return json.dumps(self.payload).encode()
+
+
+def test_local_serve_driver_is_openai_compatible_and_tracks_usage():
+    seen = []
+
+    def opener(req, timeout):
+        seen.append((req.full_url, req.get_method(), req.headers.get("Authorization"), timeout,
+                     req.data))
+        if req.get_method() == "GET":
+            return _Response({"data": [{"id": "MiniCPM-agent"}]})
+        return _Response({
+            "choices": [{"message": {"content": "next step"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+        })
+
+    driver = OpenAICompatibleDriver.local_serve(
+        "http://127.0.0.1:8000/v1/", model="agent-model", opener=opener
+    )
+    assert driver.health() is True
+    assert driver.complete("hello", system="system", max_tokens=17) == "next step"
+    assert driver.describe()["kind"] == "local_serve"
+    assert driver.describe()["model_fingerprint"] == "MiniCPM-agent"
+    assert driver.usage.to_dict() == {
+        "requests": 1, "prompt_tokens": 3, "completion_tokens": 2, "failures": 0
+    }
+    assert seen[0][0] == "http://127.0.0.1:8000/v1/models"
+    assert seen[1][0] == "http://127.0.0.1:8000/v1/chat/completions"
+    assert seen[1][1] == "POST"
+    assert seen[1][2] is None
+    assert json.loads(seen[1][4].decode())["model"] == "agent-model"
+
+
+def test_driver_env_maps_one_selection_to_all_supported_harnesses():
+    spec = AgentDriverSpec(kind="local_serve", base_url="http://serve:8000/v1/", model="qwen")
+    env = driver_env(spec)
+    assert env["RSI_AGENT_DRIVER"] == "local_serve"
+    assert env["RSI_AGENT_BASE_URL"] == "http://serve:8000/v1"
+    assert env["RSI_CODEX_BASE_URL"] == env["DSH_BASE_URL"] == env["RSI_PI_BASE_URL"]
+    assert env["RSI_CODEX_MODEL"] == env["DSH_MODEL"] == "qwen"
+
+
+def test_driver_from_env_does_not_require_a_key_for_local_serve(monkeypatch):
+    monkeypatch.setenv("RSI_AGENT_DRIVER", "local_serve")
+    monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("RSI_AGENT_MODEL", "local-model")
+    driver = OpenAICompatibleDriver.from_env()
+    assert driver.spec.kind == "local_serve"
+    assert driver.describe()["api_key_configured"] is False
+
+
+def test_harness_receives_explicit_driver_without_using_target_serve_url(tmp_path):
+    harness = CliHarnessGlue()
+    harness.start(
+        workdir=tmp_path,
+        config={
+            "serve_url": "http://target:8000/v1",  # target model metadata
+            "agent_driver": {
+                "kind": "local_serve",
+                "base_url": "http://controller:8000/v1",
+                "model": "controller-model",
+            },
+        },
+    )
+    env = harness._engine_env()  # contract-level test of child-process wiring
+    assert env["RSI_AGENT_BASE_URL"] == "http://controller:8000/v1"
+    assert env["OPENAI_BASE_URL"] == "http://controller:8000/v1"
+    assert env["RSI_SERVE_URL"] == "http://target:8000/v1"
+    assert env["RSI_AGENT_MODEL"] == "controller-model"

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from rsiplat.agent import AgentContext, LLMClient
+from rsiplat.agent_driver import AgentDriver
 from rsiplat.archive import Archive, ArchiveClient
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.budget import Budget, Ledger
@@ -85,6 +86,9 @@ class Host:
     workspace: Path
     resumed: bool = False
     llm: LLMClient | None = None
+    # Explicit name for the controller model. ``llm`` remains as a backward
+    # compatible alias for task packages that construct Host directly.
+    agent_driver: AgentDriver | None = None
     _ctx: AgentContext | None = field(default=None, repr=False)
     _compatibility: CompatibilityView | None = field(default=None, repr=False)
     _agent_work: WorkContainer | None = field(default=None, repr=False)
@@ -96,7 +100,10 @@ class Host:
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
                secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None,
-               *, resume: bool = False) -> "Host":
+               *, resume: bool = False,
+               agent_driver: AgentDriver | None = None) -> "Host":
+        if llm is not None and agent_driver is not None:
+            raise ValueError("pass either llm or agent_driver, not both")
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
         task.save(run_dir / "task_spec.json")
@@ -121,7 +128,8 @@ class Host:
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
         return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
-                   gateway=gateway, archive=archive, feedback=feedback, workspace=workspace, llm=llm,
+                   gateway=gateway, archive=archive, feedback=feedback, workspace=workspace,
+                   llm=llm, agent_driver=agent_driver,
                    resumed=resume)
 
     def set_rsi_id(self, rsi_id: str | None) -> None:
@@ -150,7 +158,7 @@ class Host:
                 feedback=self.feedback.view(),
                 budget=self.budget.view(),
                 workspace=self.workspace,
-                llm=AgentContext.wrap_llm(self.llm, self.budget),
+                llm=AgentContext.wrap_llm(self.agent_driver or self.llm, self.budget),
                 _budget_host=self.budget,
                 compatibility=self._compatibility,
                 work=self._agent_work,
@@ -613,6 +621,7 @@ class Host:
         rsi_id: str | None = None,
         secrets: Mapping[str, str] | None = None,
         llm: LLMClient | None = None,
+        agent_driver: AgentDriver | None = None,
         **boot_kw: object,
     ) -> tuple["Host", SelfReferentialBootResult]:
         """Startup entry: create Host then run self-referential boot main path.
@@ -621,7 +630,8 @@ class Host:
         ``Host.run_self_referential_boot``. Platform boot and smokes must use
         this Host API (or call ``run_self_referential_boot`` on an existing Host).
         """
-        host = cls.create(task, backend, run_dir, secrets=secrets, llm=llm)
+        host = cls.create(task, backend, run_dir, secrets=secrets, llm=llm,
+                          agent_driver=agent_driver)
         if rsi_id is not None:
             host.set_rsi_id(rsi_id)
         result = host.run_self_referential_boot(generation_id, **boot_kw)  # type: ignore[arg-type]
