@@ -52,3 +52,22 @@ AgentDriver and Monitor integration:
 
 These are shared-runtime contract replays, not replacements for the five
 benchmark-specific evaluator runs.
+
+## Benchmark package replay
+
+The RSIBench GPQA task package was replayed locally with the real
+`rsibench_gpqa_heval` backend on the smoke profile. The replay loaded all 100
+profile items, scored the two declared smoke items through `HevalService`,
+refused `harbor_scores.json` as a fixture-only submission, denied an Agent
+request to open HEVAL, and completed the Host `EvalBroker` answers path. The
+weights path was recorded as skipped because this GPU=0 package replay had no
+Host checkpoint scorer; it did not submit an answers file as weights.
+
+Evidence:
+
+- `artifacts/gpqa-package-replay-20261003/summary.json`
+- `artifacts/gpqa-package-replay-20261003/STATUS.md`
+- `artifacts/rsibench-eval-contract-smoke/summary.json`
+
+The replay remains a two-item package smoke and is explicitly not a
+`seed23_random_100` closing run.
