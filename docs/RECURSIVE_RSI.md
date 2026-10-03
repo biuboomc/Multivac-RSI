@@ -37,5 +37,4 @@ L0 worker (改进具体模型、solver 或数据)
 Host Monitor + EvalBroker + TRAIN/INFER/DEPLOY workers
 ```
 
-这条路径仍然保留 Host 的控制边界：Host 创建 worker、分配 lease、运行 hidden evaluator 和 Monitor；上一层 Agent 只看到下层被允许投影的轨迹。下一步才是为 rjob backend 实现 `RecursiveWorkerCoordinator.spawn`，把计划中的每个 level 实际绑定到独立 worker；当前配置、计划和 replay 契约已经可先在本地 stub 上验证。
-
+这条路径仍然保留 Host 的控制边界：Host 创建 worker、分配 lease、运行 hidden evaluator 和 Monitor；上一层 Agent 只看到下层被允许投影的轨迹。`scripts/e2e_recursive_workers_smoke.py` 已在本地 fake spawner 上验证三层启动、两条 replay event 和 bottom-up stop。下一步才是为 rjob、Slurm、Kubernetes 等 ComputeAdapter 实现真实 `spawn`，把计划中的每个 level 绑定到独立 worker。
