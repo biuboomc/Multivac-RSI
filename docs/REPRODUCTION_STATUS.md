@@ -19,3 +19,19 @@ protocols and rerun the affected branch's contract checks.
 The machine-readable adaptation manifest is
 `examples/task_packages/platform_task_registry.json`; validate it with
 `scripts/validate_platform_task_registry.py` before changing shared contracts.
+
+## Registry cross-check
+
+The current consolidation branch has been cross-checked against all five
+independent branch refs. Each registered branch exists, its registered closure
+evidence is present in that branch, and the branch contains Monitor evidence
+(method/evidence/trajectory). This is a provenance check; it does not replace
+rerunning a benchmark evaluator after a shared-runtime change.
+
+| Task | Branch ref | Closure evidence | Monitor evidence |
+| --- | --- | --- | --- |
+| RSIBench GPQA Diamond | present | present | present |
+| AI4AI DPO/Formal | present | present | present |
+| Gödel GPQA + DROP | present | present | present |
+| PostTrainBench AIME 2025 | present | present | present |
+| Anthropic AAR sycophancy | present | present | present |
