@@ -52,6 +52,15 @@ from rsiplat.recursive_runtime import (
     project_monitor_rows,
     replay_monitor_trajectory,
 )
+from rsiplat.adapters import (
+    AdapterRegistry,
+    ArtifactAdapter,
+    ComputeAdapter,
+    EnvironmentAdapter,
+    EvaluationAdapter,
+    EvaluationReceipt,
+    ModelServingAdapter,
+)
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -132,6 +141,13 @@ __all__ = [
     "load_recursive_config",
     "project_monitor_rows",
     "replay_monitor_trajectory",
+    "AdapterRegistry",
+    "ArtifactAdapter",
+    "ComputeAdapter",
+    "EnvironmentAdapter",
+    "EvaluationAdapter",
+    "EvaluationReceipt",
+    "ModelServingAdapter",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",

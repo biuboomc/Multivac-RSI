@@ -24,14 +24,17 @@ def test_unified_config_projects_initial_goal_without_host_fields():
             "modality": "vlm",
             "adapter": "vlmevalkit",
             "suite": "demo-vlm",
+            "input_contract": {"modalities": ["text", "image"], "dataset_path": "/secret"},
             "metrics": [{"id": "accuracy", "target": 0.5}],
+            "evaluator_runtime": {"image": "private@sha256:x"},
             "resources": {"image": "private-image"},
         }],
     })
     projected = cfg.agent_projection()
     assert projected["targets"][0]["modality"] == "vlm"
     assert "secret" not in json.dumps(projected)
-    assert "image" not in json.dumps(projected)
+    assert "private@sha256:x" not in json.dumps(projected)
+    assert projected["targets"][0]["input_contract"]["modalities"] == ["text", "image"]
 
 
 def test_catalog_covers_llm_vlm_and_agent_ecosystems():

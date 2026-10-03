@@ -1,0 +1,118 @@
+"""Stable extension contracts for external RSI users.
+
+These protocols deliberately contain no benchmark or vendor assumptions.  A
+user adapter can wrap rjob, Slurm, Kubernetes, a robot, a simulator, a local
+filesystem, Inspect AI, VLMEvalKit, or a private serving stack without
+changing the RSI kernel.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence, TypeVar
+
+
+class ComputeAdapter(Protocol):
+    def provision(self, request: Mapping[str, object]) -> object: ...
+    def lease(self, request: Mapping[str, object]) -> object: ...
+    def wait(self, handle: object, state: str, timeout_s: float) -> object: ...
+    def exec(self, handle: object, argv: Sequence[str], *, env: Mapping[str, str] | None = None,
+             timeout_s: float = 3600) -> object: ...
+    def logs(self, handle: object, since: float | None = None) -> Iterator[str]: ...
+    def put(self, handle: object, source: object, destination: str) -> None: ...
+    def get(self, handle: object, source: str, destination: object | None = None) -> object: ...
+    def release(self, handle: object) -> object: ...
+    def usage(self, handle: object) -> Mapping[str, object]: ...
+
+
+class EnvironmentAdapter(Protocol):
+    def reset(self, *, seed: int | None = None, state: Mapping[str, object] | None = None) -> object: ...
+    def observe(self) -> Mapping[str, object]: ...
+    def act(self, action: Mapping[str, object]) -> object: ...
+    def snapshot(self) -> object: ...
+    def restore(self, snapshot: object) -> None: ...
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class EvaluationReceipt:
+    adapter: str
+    evaluator_fingerprint: str | None
+    model_fingerprint: str | None
+    metrics: Mapping[str, float]
+    artifact: str | None = None
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+class EvaluationAdapter(Protocol):
+    name: str
+
+    def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> object: ...
+    def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationReceipt: ...
+    def receipt(self) -> EvaluationReceipt | None: ...
+    def project_feedback(self, receipt: EvaluationReceipt, *, policy: Mapping[str, object]) -> Mapping[str, object]: ...
+
+
+class ArtifactAdapter(Protocol):
+    def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None) -> object: ...
+    def fingerprint(self, candidate: object) -> str: ...
+    def store(self, candidate: object, *, name: str | None = None) -> str: ...
+    def restore(self, reference: str, *, destination: Path | None = None) -> object: ...
+
+
+class ModelServingAdapter(Protocol):
+    def deploy(self, candidate: object, *, config: Mapping[str, object]) -> object: ...
+    def health(self, handle: object) -> Mapping[str, object]: ...
+    def infer(self, handle: object, request: Mapping[str, object]) -> Mapping[str, object]: ...
+    def handover(self, previous: object | None, current: object) -> object: ...
+    def stop(self, handle: object) -> object: ...
+
+
+@dataclass(frozen=True)
+class AdapterRegistration:
+    kind: str
+    name: str
+    factory: Callable[..., object]
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+T = TypeVar("T")
+
+
+class AdapterRegistry:
+    """Small explicit registry; task packages select names, not Python imports."""
+
+    def __init__(self) -> None:
+        self._items: dict[tuple[str, str], AdapterRegistration] = {}
+
+    def register(self, kind: str, name: str, factory: Callable[..., object], *,
+                 metadata: Mapping[str, object] | None = None) -> None:
+        key = (str(kind).strip(), str(name).strip())
+        if not all(key):
+            raise ValueError("adapter kind and name are required")
+        if key in self._items:
+            raise ValueError(f"adapter already registered: {key[0]}:{key[1]}")
+        self._items[key] = AdapterRegistration(key[0], key[1], factory, dict(metadata or {}))
+
+    def create(self, kind: str, name: str, **kwargs: object) -> object:
+        try:
+            item = self._items[(str(kind).strip(), str(name).strip())]
+        except KeyError as exc:
+            raise KeyError(f"unknown adapter: {kind}:{name}") from exc
+        return item.factory(**kwargs)
+
+    def describe(self, kind: str, name: str) -> AdapterRegistration:
+        return self._items[(str(kind).strip(), str(name).strip())]
+
+    def names(self, kind: str | None = None) -> tuple[str, ...]:
+        if kind is None:
+            return tuple(f"{k}:{n}" for k, n in sorted(self._items))
+        return tuple(n for k, n in sorted(self._items) if k == kind)
+
+
+__all__ = [
+    "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ComputeAdapter",
+    "EnvironmentAdapter", "EvaluationAdapter", "EvaluationReceipt",
+    "ModelServingAdapter",
+]

@@ -36,6 +36,8 @@
 - **feedback**：投影给 Agent 的粒度；
 - **stop**：尝试次数、总时长或 Agent 自主停止；
 - **resources**：GPU、CPU、内存和 evaluator runtime 需求；
+- **input_contract**：text/image/video/tool/environment 等公开输入能力；
+- **evaluator_runtime**：Host-only image、依赖和 fingerprint；
 - **baseline**：是否必须使用匹配基线和哪一个主指标比较。
 
 ## 适配器分层
@@ -55,7 +57,16 @@
 
 “catalog descriptor”表示平台已经统一了 adapter id、模态、候选类型和 Host entrypoint 的声明；它不冒充已经安装或已经验证了该第三方库。真正运行前必须提供 evaluator image、依赖锁定、数据访问方式和 Host-only scorer，并生成 runtime receipt。
 
+通用 adapter protocol 位于 `rsiplat.adapters`：
+
+- `ComputeAdapter`：资源 provision、lease、wait、exec、put/get、logs、release、usage；
+- `EnvironmentAdapter`：reset、observe、act、snapshot、restore、close；
+- `EvaluationAdapter`：prepare、score、receipt、project_feedback；
+- `ArtifactAdapter`：freeze、fingerprint、store、restore；
+- `ModelServingAdapter`：deploy、health、infer、handover、stop。
+
+`AdapterRegistry` 只按 `(kind, name)` 查找用户注册的 factory，任务配置不需要导入具体 Python 模块。第三方库的实际安装、镜像和凭据仍由 Host adapter 管理。
+
 ## 信息边界
 
 Agent 初始目标只包含公开的 benchmark 名称、模态、指标、方向、候选类型和停止规则。Evaluator 命令、数据路径、gold、hidden split、访问凭据和原始逐题结果留在 Host。`EvalBroker` 再按 TaskSpec/ACL 投影 aggregate、per-item 或 pass/fail 反馈。
-

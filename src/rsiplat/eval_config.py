@@ -64,6 +64,8 @@ class EvaluationTarget:
     feedback: str = "aggregate"
     stop: Mapping[str, object] = field(default_factory=dict)
     resources: Mapping[str, object] = field(default_factory=dict)
+    input_contract: Mapping[str, object] = field(default_factory=dict)
+    evaluator_runtime: Mapping[str, object] = field(default_factory=dict)
     public: bool = True
 
     def __post_init__(self) -> None:
@@ -78,6 +80,10 @@ class EvaluationTarget:
 
     def agent_projection(self) -> dict[str, object]:
         """Safe initial goal; never includes evaluator paths or resource secrets."""
+        allowed_input = {
+            str(k): v for k, v in self.input_contract.items()
+            if str(k) in {"modalities", "tools", "environment", "max_steps", "supports_images", "supports_video"}
+        }
         return {
             "id": self.id,
             "modality": self.modality,
@@ -87,6 +93,7 @@ class EvaluationTarget:
             "feedback": self.feedback,
             "metrics": [m.to_dict(agent=True) for m in self.metrics if m.public],
             "stop": dict(self.stop),
+            "input_contract": allowed_input,
         }
 
     def to_dict(self) -> dict[str, object]:
@@ -95,6 +102,8 @@ class EvaluationTarget:
             "adapter": self.adapter,
             "metrics": [m.to_dict() for m in self.metrics],
             "resources": dict(self.resources),
+            "input_contract": dict(self.input_contract),
+            "evaluator_runtime": dict(self.evaluator_runtime),
             "public": self.public,
         }
 
@@ -182,6 +191,8 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
             feedback=str(item.get("feedback") or "aggregate"),
             stop=dict(item.get("stop") or {}) if isinstance(item.get("stop") or {}, Mapping) else {},
             resources=dict(item.get("resources") or {}) if isinstance(item.get("resources") or {}, Mapping) else {},
+            input_contract=dict(item.get("input_contract") or {}) if isinstance(item.get("input_contract") or {}, Mapping) else {},
+            evaluator_runtime=dict(item.get("evaluator_runtime") or {}) if isinstance(item.get("evaluator_runtime") or {}, Mapping) else {},
             public=bool(item.get("public", True)),
         ))
     baseline = raw.get("baseline")
