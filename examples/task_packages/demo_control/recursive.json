@@ -1,0 +1,11 @@
+{
+  "schema_version": "rsiplat.recursive_run.v1",
+  "config_id": "demo-rsi-3-levels",
+  "feedback": "aggregate",
+  "max_depth": 2,
+  "levels": [
+    {"level": 0, "worker_id": "rsi-l0", "harness": "codex", "child_cycles": 2, "stop": {"mode": "attempts", "max_attempts": 3}},
+    {"level": 1, "worker_id": "rsi-l1", "harness": "codex", "child_cycles": 1, "stop": {"mode": "attempts", "max_attempts": 2}},
+    {"level": 2, "worker_id": "rsi-l2", "harness": "codex", "child_cycles": 1, "stop": {"mode": "agent_decides"}}
+  ]
+}

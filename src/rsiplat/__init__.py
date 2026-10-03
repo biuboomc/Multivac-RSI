@@ -42,6 +42,16 @@ from rsiplat.eval_config import (
     adapter_catalog,
     load_evaluation_config,
 )
+from rsiplat.recursive_runtime import (
+    RecursiveLevelSpec,
+    RecursiveRunConfig,
+    RecursiveWorkerCoordinator,
+    RecursiveWorkerPlan,
+    build_worker_plan,
+    load_recursive_config,
+    project_monitor_rows,
+    replay_monitor_trajectory,
+)
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -114,6 +124,14 @@ __all__ = [
     "UnifiedEvaluationConfig",
     "adapter_catalog",
     "load_evaluation_config",
+    "RecursiveLevelSpec",
+    "RecursiveRunConfig",
+    "RecursiveWorkerCoordinator",
+    "RecursiveWorkerPlan",
+    "build_worker_plan",
+    "load_recursive_config",
+    "project_monitor_rows",
+    "replay_monitor_trajectory",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",

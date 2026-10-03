@@ -10,6 +10,7 @@ from rsiplat.eval_config import (
     load_evaluation_config,
 )
 from rsiplat.task_package import load_task_package
+from rsiplat.recursive_runtime import build_worker_plan, load_recursive_config, project_monitor_rows
 
 
 def test_unified_config_projects_initial_goal_without_host_fields():
@@ -46,3 +47,18 @@ def test_task_package_exposes_configured_initial_goals():
     assert package.host.evaluation_config is not None
     assert package.agent.evaluation_goals["config_id"] == "rsibench-gpqa-diamond-seed23"
     assert package.task_spec.extra["evaluation_goals"]["targets"][0]["metrics"][0]["id"] == "accuracy"
+
+
+def test_recursive_config_plans_one_worker_per_level_and_projects_monitor_rows(tmp_path: Path):
+    cfg = load_recursive_config(Path(__file__).parents[1] / "examples/task_packages/demo_control/recursive.json")
+    plan = build_worker_plan(cfg, tmp_path)
+    assert cfg.worker_count == 3
+    assert plan[0].parent_worker_id is None
+    assert plan[2].parent_worker_id == "rsi-l1"
+    projected = project_monitor_rows([
+        {"event": "submit", "aggregate": 0.4, "path": "/hidden/path", "gold": "A"},
+        {"event": "last_result", "aggregate": 0.5, "scores": {"per_item": {"x": 1}}},
+    ], level=1)
+    blob = json.dumps(projected)
+    assert "hidden" not in blob and "gold" not in blob and "per_item" not in blob
+    assert projected[0]["aggregate"] == 0.4

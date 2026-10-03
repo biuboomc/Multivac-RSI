@@ -15,6 +15,7 @@ from typing import Any, Mapping
 
 from rsiplat.eval_contract import EvalProfile, load_eval_profile
 from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config
+from rsiplat.recursive_runtime import RecursiveRunConfig, load_recursive_config
 from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
 from rsiplat.spec import AgentTaskView, TaskSpec
 from rsiplat.targets import TargetMode, TargetScope
@@ -67,6 +68,7 @@ AGENT_VISIBLE_PACKAGE_KEYS: frozenset[str] = frozenset(
         "compute_mode",
         "isolation_label",
         "evaluation_goals",
+        "recursive_plan",
     }
 )
 
@@ -129,6 +131,7 @@ class TaskPackageHostView:
     monitor_rules: MonitorRuleSet
     role_policy_present: bool
     evaluation_config: UnifiedEvaluationConfig | None = None
+    recursive_config: RecursiveRunConfig | None = None
 
     @property
     def primary_profile(self) -> EvalProfile:
@@ -154,6 +157,7 @@ class TaskPackageAgentView:
     compute_mode: str
     isolation_label: str
     evaluation_goals: Mapping[str, Any] = field(default_factory=dict)
+    recursive_plan: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -170,6 +174,7 @@ class TaskPackageAgentView:
             "compute_mode": self.compute_mode,
             "isolation_label": self.isolation_label,
             "evaluation_goals": dict(self.evaluation_goals),
+            "recursive_plan": dict(self.recursive_plan),
         }
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_PACKAGE_KEYS}
 
@@ -321,6 +326,15 @@ def load_task_package(path: str | Path) -> TaskPackage:
     elif isinstance(manifest.get("evaluation_config"), dict):
         evaluation_config = load_evaluation_config(manifest["evaluation_config"])
 
+    recursive_config: RecursiveRunConfig | None = None
+    recursive_rel = manifest.get("recursive_rsi")
+    if isinstance(recursive_rel, str) and recursive_rel.strip():
+        recursive_config = load_recursive_config(
+            _resolve_rel(root, recursive_rel, label="recursive_rsi")
+        )
+    elif isinstance(recursive_rel, dict):
+        recursive_config = load_recursive_config(recursive_rel)
+
     # The initial objective is safe Agent-facing metadata. Keep evaluator
     # implementation, paths and hidden data in the Host view, but merge the
     # declared metric/stop target into TaskSpec.extra so AgentContext and the
@@ -328,6 +342,12 @@ def load_task_package(path: str | Path) -> TaskPackage:
     if evaluation_config is not None:
         extra = dict(task_spec.extra)
         extra["evaluation_goals"] = evaluation_config.agent_projection()
+        if recursive_config is not None:
+            extra["recursive_plan"] = recursive_config.agent_projection()
+        task_spec = replace(task_spec, extra=extra)
+    elif recursive_config is not None:
+        extra = dict(task_spec.extra)
+        extra["recursive_plan"] = recursive_config.agent_projection()
         task_spec = replace(task_spec, extra=extra)
 
     package_id = str(manifest.get("package_id") or task_spec.task_id).strip()
@@ -347,6 +367,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         monitor_rules=rules,
         role_policy_present=bool(task_spec.roles),
         evaluation_config=evaluation_config,
+        recursive_config=recursive_config,
     )
     agent = TaskPackageAgentView(
         package_id=package_id,
@@ -362,6 +383,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         compute_mode=agent_view.compute_mode.value,
         isolation_label=agent_view.isolation_label,
         evaluation_goals=(evaluation_config.agent_projection() if evaluation_config else {}),
+        recursive_plan=(recursive_config.agent_projection() if recursive_config else {}),
     )
     # Enforce agent/host split at load time (Review gate): reject packages that
     # smuggle host-only markers into the agent-visible surface or opening brief.
