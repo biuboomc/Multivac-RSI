@@ -245,6 +245,20 @@ def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names
             runtime_image = runtime.get("image") if isinstance(runtime, Mapping) else None
             if not str(fingerprint or runtime_image or "").strip():
                 errors.append(f"target {target.id!r} command adapter needs evaluator fingerprint/image")
+        if target.evaluator_runtime:
+            runtime = target.evaluator_runtime
+            image = str(runtime.get("image") or "").strip()
+            fingerprint = str(runtime.get("fingerprint") or "").strip()
+            entrypoint = str(runtime.get("entrypoint") or "").strip()
+            dependency_lock = str(runtime.get("dependency_lock") or "").strip()
+            if image and "@sha256:" not in image:
+                errors.append(f"target {target.id!r} evaluator image must be digest-pinned")
+            if not fingerprint:
+                errors.append(f"target {target.id!r} evaluator fingerprint is required")
+            if not entrypoint:
+                errors.append(f"target {target.id!r} evaluator entrypoint is required")
+            if not dependency_lock:
+                errors.append(f"target {target.id!r} dependency_lock is required")
     return errors
 
 

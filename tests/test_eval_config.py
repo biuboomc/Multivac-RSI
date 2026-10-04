@@ -61,6 +61,21 @@ def test_command_target_validation_is_static_and_requires_receipt_fingerprint():
     assert any("fingerprint" in error for error in errors)
 
 
+def test_runtime_validation_requires_digest_entrypoint_and_dependency_lock():
+    cfg = from_mapping({
+        "config_id": "runtime",
+        "benchmark": "b",
+        "targets": [{
+            "id": "t", "modality": "llm", "adapter": "native", "suite": "s",
+            "metrics": [{"id": "accuracy"}], "stop": {"mode": "attempts"},
+            "evaluator_runtime": {"image": "repo:latest", "fingerprint": "x", "entrypoint": "run.py"},
+        }],
+    })
+    errors = validate_evaluation_config(cfg)
+    assert any("digest-pinned" in error for error in errors)
+    assert any("dependency_lock" in error for error in errors)
+
+
 def test_task_package_exposes_configured_initial_goals():
     root = Path(__file__).parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
     package = load_task_package(root)
