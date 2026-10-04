@@ -41,3 +41,8 @@ Host Monitor + EvalBroker + TRAIN/INFER/DEPLOY workers
 ```
 
 这条路径仍然保留 Host 的控制边界：Host 创建 worker、分配 lease、运行 hidden evaluator 和 Monitor；上一层 Agent 只看到下层被允许投影的轨迹。`scripts/e2e_recursive_workers_smoke.py` 已在本地 fake spawner 上验证三层启动、两条 replay event 和 bottom-up stop；`tests/test_recursive_runtime.py` 还验证了 ComputeAdapter spawner 的资源透传和幂等 release。rjob、Slurm、Kubernetes 等后端只需实现 ComputeAdapter，即可复用同一套 recursive worker lifecycle。
+
+`scripts/e2e_recursive_compute_adapter_smoke.py` 进一步经过真实的
+`Host → PolicyGateway → ComputeClientAdapter → LocalProcessBackend`，验证
+两层 worker 的 provision、exec、wait 和 release；该 smoke 固定 GPU=0，
+不连接远程集群。

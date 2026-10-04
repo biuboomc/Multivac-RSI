@@ -95,8 +95,10 @@ Evaluator 路径、hidden 数据、gold、凭据和原始逐题结果不进入�
 当前仍是部分完成：
 
 - Recursive worker 已通过 `ComputeAdapterWorkerSpawner` 绑定到通用
-  `ComputeAdapter` contract，并有本地 fake lifecycle/replay smoke；rjob、
-  Slurm、Kubernetes 的真实 backend spawn 仍未启用；
+  `ComputeAdapter` contract，并有 fake replay smoke 以及真实
+  `Host → PolicyGateway → ComputeClientAdapter → LocalProcessBackend` 的
+  GPU=0 lifecycle smoke；rjob、Slurm、Kubernetes 的真实 backend spawn
+  仍未启用；
 - catalog 中多数第三方评测库仍是 descriptor，需要逐个做 runtime adapter；
 - 五个任务的 Agent ownership 不一致：GPQA 最完整，DPO 是 Agent source loop + Host replay，Gödel/AIME/AAR 当前主要是 Host orchestration；
 - 统一 evaluator image registry、依赖指纹和跨任务 usage accounting 仍需补齐。
