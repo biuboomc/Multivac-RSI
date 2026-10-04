@@ -62,6 +62,7 @@ from rsiplat.adapters import (
     EvaluationReceipt,
     ModelServingAdapter,
 )
+from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -150,6 +151,8 @@ __all__ = [
     "EvaluationAdapter",
     "EvaluationReceipt",
     "ModelServingAdapter",
+    "CommandEvaluationAdapter",
+    "EvaluationRuntimeError",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",

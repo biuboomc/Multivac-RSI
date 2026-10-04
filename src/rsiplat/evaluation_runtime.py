@@ -1,0 +1,131 @@
+"""Host-side command evaluation runtime.
+
+This is the first concrete EvaluationAdapter runtime.  It does not know about
+GPQA, AIME, lm-eval, or a particular vendor: a configured evaluator command
+receives a candidate path and a prepared target JSON, then emits a stable
+metrics receipt.  The caller is responsible for running it in a pinned image
+and enforcing the task's data/network ACL.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from rsiplat.adapters import EvaluationReceipt
+
+
+class EvaluationRuntimeError(RuntimeError):
+    pass
+
+
+@dataclass
+class CommandEvaluationAdapter:
+    name: str
+    command: tuple[str, ...]
+    evaluator_fingerprint: str
+    timeout_s: int = 3600
+    env: Mapping[str, str] = field(default_factory=dict)
+    _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
+
+    @classmethod
+    def from_target(cls, target: Mapping[str, object]) -> "CommandEvaluationAdapter":
+        runtime = target.get("evaluator_runtime")
+        if not isinstance(runtime, Mapping):
+            raise EvaluationRuntimeError("target.evaluator_runtime is required")
+        command = runtime.get("command")
+        if not isinstance(command, (list, tuple)) or not command:
+            raise EvaluationRuntimeError("evaluator_runtime.command must be a non-empty list")
+        fingerprint = str(runtime.get("fingerprint") or runtime.get("image") or "").strip()
+        if not fingerprint:
+            raise EvaluationRuntimeError("evaluator_runtime fingerprint or image is required")
+        raw_env = runtime.get("env")
+        return cls(
+            name=str(target.get("adapter") or "command").strip(),
+            command=tuple(str(x) for x in command),
+            evaluator_fingerprint=fingerprint,
+            timeout_s=int(runtime.get("timeout_s") or 3600),
+            env={str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, Mapping) else {},
+        )
+
+    def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
+        run = Path(run_dir)
+        run.mkdir(parents=True, exist_ok=True)
+        path = run / "evaluation_target.json"
+        path.write_text(json.dumps(dict(target), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return path
+
+    def _argv(self, *, candidate: object, target_path: Path, receipt_path: Path,
+              run_dir: Path) -> list[str]:
+        replacements = {
+            "{candidate}": str(candidate),
+            "{target}": str(target_path),
+            "{receipt}": str(receipt_path),
+            "{run_dir}": str(run_dir),
+        }
+        argv: list[str] = []
+        for token in self.command:
+            value = token
+            for marker, replacement in replacements.items():
+                value = value.replace(marker, replacement)
+            argv.append(value)
+        if not any("{receipt}" in token for token in self.command):
+            raise EvaluationRuntimeError("evaluator command must contain {receipt}")
+        return argv
+
+    def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationReceipt:
+        run = Path(run_dir)
+        target_path = self.prepare(target, run_dir=run)
+        receipt_path = run / "receipt.json"
+        env = os.environ.copy()
+        env.update(self.env)
+        try:
+            proc = subprocess.run(
+                self._argv(candidate=candidate, target_path=target_path,
+                           receipt_path=receipt_path, run_dir=run),
+                cwd=str(run), env=env, capture_output=True, text=True,
+                timeout=self.timeout_s, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise EvaluationRuntimeError(f"evaluator timed out after {self.timeout_s}s") from exc
+        if proc.returncode != 0:
+            raise EvaluationRuntimeError(
+                f"evaluator exited {proc.returncode}: {(proc.stderr or proc.stdout)[-1000:]}"
+            )
+        if not receipt_path.is_file():
+            raise EvaluationRuntimeError("evaluator did not write receipt.json")
+        try:
+            raw = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise EvaluationRuntimeError("invalid evaluator receipt") from exc
+        metrics = raw.get("metrics") if isinstance(raw, Mapping) else None
+        if not isinstance(metrics, Mapping) or not metrics:
+            raise EvaluationRuntimeError("receipt.metrics must be a non-empty object")
+        receipt = EvaluationReceipt(
+            adapter=self.name,
+            evaluator_fingerprint=str(raw.get("evaluator_fingerprint") or self.evaluator_fingerprint),
+            model_fingerprint=(None if raw.get("model_fingerprint") is None else str(raw["model_fingerprint"])),
+            metrics={str(k): float(v) for k, v in metrics.items()},
+            artifact=str(receipt_path),
+            metadata={"returncode": proc.returncode},
+        )
+        self._last_receipt = receipt
+        return receipt
+
+    def receipt(self) -> EvaluationReceipt | None:
+        return self._last_receipt
+
+    def project_feedback(self, receipt: EvaluationReceipt, *, policy: Mapping[str, object]) -> Mapping[str, object]:
+        allowed = policy.get("metrics")
+        if isinstance(allowed, (list, tuple, set)):
+            selected = {str(k): v for k, v in receipt.metrics.items() if k in {str(x) for x in allowed}}
+        else:
+            selected = dict(receipt.metrics)
+        return {"adapter": receipt.adapter, "metrics": selected}
+
+
+__all__ = ["CommandEvaluationAdapter", "EvaluationRuntimeError"]

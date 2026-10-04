@@ -67,6 +67,13 @@
 
 `AdapterRegistry` 只按 `(kind, name)` 查找用户注册的 factory，任务配置不需要导入具体 Python 模块。第三方库的实际安装、镜像和凭据仍由 Host adapter 管理。
 
+`CommandEvaluationAdapter` 是第一个通用 runtime：它从
+`evaluator_runtime.command` 读取命令模板，用 `{candidate}`、`{target}`、
+`{receipt}` 和 `{run_dir}` 注入 Host-side 路径，要求 evaluator 写出统一的
+`receipt.json`（metrics、model fingerprint、可选 metadata），再由
+`project_feedback()` 按 ACL 投影给 Agent。它不代表任何第三方库已安装；
+真实库仍需在配置的 pinned evaluator image 中验证。
+
 ## 信息边界
 
 Agent 初始目标只包含公开的 benchmark 名称、模态、指标、方向、候选类型和停止规则。Evaluator 命令、数据路径、gold、hidden split、访问凭据和原始逐题结果留在 Host。`EvalBroker` 再按 TaskSpec/ACL 投影 aggregate、per-item 或 pass/fail 反馈。
