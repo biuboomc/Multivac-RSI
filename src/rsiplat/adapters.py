@@ -268,6 +268,18 @@ class AdapterRegistry:
             raise KeyError(f"unknown adapter: {kind}:{name}") from exc
         return item.factory(**kwargs)
 
+    def validate(self, kind: str, adapter: object) -> object:
+        """Fail early when an external adapter misses the stable contract."""
+        required = ADAPTER_METHODS.get(str(kind).strip())
+        if required is None:
+            raise KeyError(f"unknown adapter contract: {kind}")
+        missing = [name for name in required if not callable(getattr(adapter, name, None))]
+        if missing:
+            raise TypeError(
+                f"adapter {kind!r} is missing required methods: {', '.join(missing)}"
+            )
+        return adapter
+
     def describe(self, kind: str, name: str) -> AdapterRegistration:
         return self._items[(str(kind).strip(), str(name).strip())]
 
@@ -277,8 +289,17 @@ class AdapterRegistry:
         return tuple(n for k, n in sorted(self._items) if k == kind)
 
 
+ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
+    "compute": ("provision", "lease", "wait", "exec", "logs", "put", "get", "release", "usage"),
+    "environment": ("reset", "observe", "act", "snapshot", "restore", "close"),
+    "evaluation": ("prepare", "score", "receipt", "project_feedback"),
+    "artifact": ("freeze", "fingerprint", "store", "restore"),
+    "serving": ("deploy", "health", "infer", "handover", "stop"),
+}
+
+
 __all__ = [
-    "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ArtifactStoreAdapter", "ComputeAdapter",
+    "ADAPTER_METHODS", "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ArtifactStoreAdapter", "ComputeAdapter",
     "ComputeClientAdapter",
     "EnvironmentAdapter", "EnvironmentAdapterBridge", "EvaluationAdapter", "EvaluationReceipt",
     "ModelServingAdapter",

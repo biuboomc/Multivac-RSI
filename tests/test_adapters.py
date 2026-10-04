@@ -17,6 +17,25 @@ def test_adapter_registry_is_explicit_and_metadata_is_host_side():
     assert registry.describe("environment", "fake").metadata["project"] == "test"
 
 
+def test_adapter_registry_validates_external_contracts_before_runtime():
+    registry = AdapterRegistry()
+    good = type("GoodEnvironment", (), {
+        "reset": lambda self, **_: None,
+        "observe": lambda self: {},
+        "act": lambda self, action: None,
+        "snapshot": lambda self: None,
+        "restore": lambda self, snapshot: None,
+        "close": lambda self: None,
+    })()
+    assert registry.validate("environment", good) is good
+    try:
+        registry.validate("environment", object())
+    except TypeError as exc:
+        assert "reset" in str(exc) and "close" in str(exc)
+    else:
+        raise AssertionError("missing adapter methods must fail validation")
+
+
 def test_evaluation_receipt_is_a_stable_cross_adapter_shape():
     receipt = EvaluationReceipt(
         adapter="fake",
