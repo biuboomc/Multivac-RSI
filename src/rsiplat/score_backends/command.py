@@ -19,8 +19,9 @@ class CommandScoreBackend:
 
     name = "command"
 
-    def __init__(self, profile: EvalProfile | None = None, **_kw: Any) -> None:
+    def __init__(self, profile: EvalProfile | None = None, run_dir: Path | None = None, **_kw: Any) -> None:
         self.profile = profile
+        self.run_dir = Path(run_dir) if run_dir is not None else None
         self.last_meta: dict[str, object] = {}
 
     def _adapter(self, profile: EvalProfile) -> CommandEvaluationAdapter:
@@ -57,7 +58,8 @@ class CommandScoreBackend:
         return self._score_candidate(Path(workroot), profile, Path(workroot) / ".rsi" / "command-eval")
 
     def score_final_model(self, final_model: Path, profile: EvalProfile) -> dict[str, dict[str, float]]:
-        run_dir = Path(profile.source_path).parent / ".command-eval" if profile.source_path else Path(final_model).parent / ".command-eval"
+        run_dir = (self.run_dir / "command-eval" if self.run_dir is not None
+                   else Path(final_model).parent / ".command-eval")
         return self._score_candidate(Path(final_model), profile, run_dir)
 
 

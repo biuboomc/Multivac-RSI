@@ -8,6 +8,7 @@ from rsiplat.eval_config import (
     adapter_catalog,
     from_mapping,
     load_evaluation_config,
+    validate_evaluation_config,
 )
 from rsiplat.task_package import load_task_package
 from rsiplat.recursive_runtime import build_worker_plan, load_recursive_config, project_monitor_rows
@@ -42,6 +43,22 @@ def test_catalog_covers_llm_vlm_and_agent_ecosystems():
     assert {"llm", "vlm", "agent"} <= modalities
     assert any(item.id == "lm_eval_harness" for item in adapter_catalog())
     assert any(item.id == "inspect_ai" for item in adapter_catalog())
+
+
+def test_command_target_validation_is_static_and_requires_receipt_fingerprint():
+    cfg = from_mapping({
+        "config_id": "command",
+        "benchmark": "b",
+        "targets": [{
+            "id": "t", "modality": "llm", "adapter": "command", "suite": "s",
+            "metrics": [{"id": "accuracy"}],
+            "stop": {"mode": "attempts"},
+            "evaluator_runtime": {"command": ["python", "eval.py"]},
+        }],
+    })
+    errors = validate_evaluation_config(cfg)
+    assert any("receipt" in error for error in errors)
+    assert any("fingerprint" in error for error in errors)
 
 
 def test_task_package_exposes_configured_initial_goals():
