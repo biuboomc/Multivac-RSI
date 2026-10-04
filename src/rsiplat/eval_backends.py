@@ -42,6 +42,7 @@ PLUGIN_SLOT_NAMES: tuple[str, ...] = (
     "workroot_stub",
     "rsibench_gpqa_heval",
     "posttrain_aime2025",
+    "command",
 )
 
 
@@ -108,6 +109,7 @@ def _ensure_builtin_plugins() -> None:
         "fake" in _PLUGIN_BACKENDS
         and "harbor" in _PLUGIN_BACKENDS
         and "rsibench_gpqa_heval" in _PLUGIN_BACKENDS
+        and "command" in _PLUGIN_BACKENDS
     ):
         return
     from rsiplat.score_backends import (
@@ -118,6 +120,7 @@ def _ensure_builtin_plugins() -> None:
         OpenCompassStubBackend,
         RsibenchGpqaHevalBackend,
         PostTrainAimeBackend,
+        CommandScoreBackend,
     )
 
     register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
@@ -141,6 +144,7 @@ def _ensure_builtin_plugins() -> None:
         ),
     )
     register_score_backend_object("posttrain_aime2025", lambda **kw: PostTrainAimeBackend(**kw))
+    register_score_backend_object("command", lambda profile=None, **kw: CommandScoreBackend(profile=profile, **kw))
 
 
 def resolve_score_backend(

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from rsiplat.evaluation_runtime import CommandEvaluationAdapter
+from rsiplat.eval_backends import registry_names
 
 
 def test_command_evaluation_adapter_writes_and_reads_host_receipt(tmp_path: Path):
@@ -26,3 +27,7 @@ def test_command_evaluation_adapter_writes_and_reads_host_receipt(tmp_path: Path
     assert adapter.project_feedback(receipt, policy={"metrics": ["accuracy"]}) == {
         "adapter": "fake-evaluator", "metrics": {"accuracy": 0.75}
     }
+
+
+def test_command_backend_is_registered_as_a_runtime_slot():
+    assert "command" in registry_names()
