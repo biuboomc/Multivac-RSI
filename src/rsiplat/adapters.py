@@ -41,6 +41,43 @@ class EnvironmentAdapter(Protocol):
     def close(self) -> None: ...
 
 
+class EnvironmentAdapterBridge:
+    """Validate and expose a user's environment object through the stable contract.
+
+    The wrapped object may be a simulator, browser session, robot controller,
+    filesystem sandbox, or physical device proxy.  The RSI runtime only sees
+    these six lifecycle methods and never depends on the concrete environment
+    package.
+    """
+
+    kind = "environment"
+    _REQUIRED = ("reset", "observe", "act", "snapshot", "restore", "close")
+
+    def __init__(self, environment: object):
+        missing = [name for name in self._REQUIRED if not callable(getattr(environment, name, None))]
+        if missing:
+            raise TypeError("environment is missing adapter methods: " + ", ".join(missing))
+        self.environment = environment
+
+    def reset(self, *, seed: int | None = None, state: Mapping[str, object] | None = None) -> object:
+        return self.environment.reset(seed=seed, state=state)  # type: ignore[attr-defined]
+
+    def observe(self) -> Mapping[str, object]:
+        return self.environment.observe()  # type: ignore[attr-defined]
+
+    def act(self, action: Mapping[str, object]) -> object:
+        return self.environment.act(action)  # type: ignore[attr-defined]
+
+    def snapshot(self) -> object:
+        return self.environment.snapshot()  # type: ignore[attr-defined]
+
+    def restore(self, snapshot: object) -> None:
+        self.environment.restore(snapshot)  # type: ignore[attr-defined]
+
+    def close(self) -> None:
+        self.environment.close()  # type: ignore[attr-defined]
+
+
 @dataclass(frozen=True)
 class EvaluationReceipt:
     adapter: str
@@ -243,6 +280,6 @@ class AdapterRegistry:
 __all__ = [
     "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ArtifactStoreAdapter", "ComputeAdapter",
     "ComputeClientAdapter",
-    "EnvironmentAdapter", "EvaluationAdapter", "EvaluationReceipt",
+    "EnvironmentAdapter", "EnvironmentAdapterBridge", "EvaluationAdapter", "EvaluationReceipt",
     "ModelServingAdapter",
 ]

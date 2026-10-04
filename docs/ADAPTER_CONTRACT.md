@@ -7,6 +7,11 @@ is the first *real* outer-side demonstration.
 
 ## Surface
 
+For physical or stateful environments, `EnvironmentAdapterBridge` validates
+and delegates an existing object that implements `reset`, `observe`, `act`,
+`snapshot`, `restore` and `close`. This keeps simulator, browser, robot and
+device-specific code outside the RSI kernel.
+
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
 | request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |

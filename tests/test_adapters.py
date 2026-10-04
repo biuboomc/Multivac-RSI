@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from rsiplat.adapters import AdapterRegistry, ArtifactStoreAdapter, EvaluationReceipt
+from rsiplat.adapters import (
+    AdapterRegistry,
+    ArtifactStoreAdapter,
+    EnvironmentAdapterBridge,
+    EvaluationReceipt,
+)
 from rsiplat.artifacts import ArtifactStore
 
 
@@ -35,3 +40,48 @@ def test_artifact_store_adapter_freezes_fingerprints_and_restores(tmp_path):
     assert frozen["artifact"]["sha256"] == adapter.fingerprint(source)
     assert frozen["metadata"] == {"kind": "source_patch"}
     assert restored.read_text(encoding="utf-8") == "candidate"
+
+
+def test_environment_adapter_bridge_validates_and_delegates():
+    class Environment:
+        def __init__(self):
+            self.calls = []
+
+        def reset(self, *, seed=None, state=None):
+            self.calls.append(("reset", seed, state))
+            return {"ready": True}
+
+        def observe(self):
+            self.calls.append(("observe",))
+            return {"value": 1}
+
+        def act(self, action):
+            self.calls.append(("act", action))
+            return {"ok": True}
+
+        def snapshot(self):
+            self.calls.append(("snapshot",))
+            return {"value": 1}
+
+        def restore(self, snapshot):
+            self.calls.append(("restore", snapshot))
+
+        def close(self):
+            self.calls.append(("close",))
+
+    environment = Environment()
+    adapter = EnvironmentAdapterBridge(environment)
+    assert adapter.reset(seed=7) == {"ready": True}
+    assert adapter.observe() == {"value": 1}
+    assert adapter.act({"move": "left"}) == {"ok": True}
+    snapshot = adapter.snapshot()
+    adapter.restore(snapshot)
+    adapter.close()
+    assert environment.calls == [
+        ("reset", 7, None),
+        ("observe",),
+        ("act", {"move": "left"}),
+        ("snapshot",),
+        ("restore", {"value": 1}),
+        ("close",),
+    ]
