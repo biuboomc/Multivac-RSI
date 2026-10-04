@@ -27,6 +27,7 @@ class RecursiveLevelSpec:
     child_cycles: int = 1
     replay_limit: int = 128
     stop: Mapping[str, object] = field(default_factory=dict)
+    resources: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.level < 0:
@@ -87,6 +88,7 @@ class RecursiveRunConfig:
                     "harness": item.harness,
                     "child_cycles": item.child_cycles,
                     "stop": dict(item.stop),
+                    "resources": dict(item.resources),
                 }
                 for item in self.levels
             ],
@@ -109,6 +111,7 @@ class RecursiveRunConfig:
                     "child_cycles": item.child_cycles,
                     "replay_limit": item.replay_limit,
                     "stop": dict(item.stop),
+                    "resources": dict(item.resources),
                 }
                 for item in self.levels
             ],
@@ -137,6 +140,7 @@ def load_recursive_config(source: str | Path | Mapping[str, Any]) -> RecursiveRu
             child_cycles=int(row.get("child_cycles", 1)),
             replay_limit=int(row.get("replay_limit", 128)),
             stop=dict(row.get("stop") or {}) if isinstance(row.get("stop") or {}, Mapping) else {},
+            resources=dict(row.get("resources") or {}) if isinstance(row.get("resources") or {}, Mapping) else {},
         ))
     return RecursiveRunConfig(
         config_id=str(raw.get("config_id") or raw.get("id") or "").strip(),
@@ -155,6 +159,64 @@ class RecursiveWorkerPlan:
     parent_worker_id: str | None
     monitor_path: str
     replay_path: str
+
+
+class AdapterWorker:
+    """Opaque worker handle backed by a user supplied ComputeAdapter."""
+
+    def __init__(self, adapter: object, handle: object):
+        self.adapter = adapter
+        self.handle = handle
+        self.released = False
+
+    def wait(self, state: str = "READY", timeout_s: float = 3600) -> object:
+        return self.adapter.wait(self.handle, state, timeout_s)  # type: ignore[attr-defined]
+
+    def exec(self, argv: list[str], *, env: Mapping[str, str] | None = None,
+             timeout_s: float = 3600) -> object:
+        return self.adapter.exec(self.handle, argv, env=env, timeout_s=timeout_s)  # type: ignore[attr-defined]
+
+    def logs(self, since: float | None = None):
+        return self.adapter.logs(self.handle, since)  # type: ignore[attr-defined]
+
+    def stop(self) -> object | None:
+        if self.released:
+            return None
+        self.released = True
+        return self.adapter.release(self.handle)  # type: ignore[attr-defined]
+
+    close = stop
+
+
+class ComputeAdapterWorkerSpawner:
+    """Translate recursive level configuration into a generic ComputeAdapter launch.
+
+    The adapter owns scheduler/container details.  This class only adds stable
+    RSI identity fields and performs the READY wait before handing the worker
+    to the coordinator.
+    """
+
+    def __init__(self, adapter: object, *, defaults: Mapping[str, object] | None = None,
+                 wait_ready: bool = True):
+        self.adapter = adapter
+        self.defaults = dict(defaults or {})
+        self.wait_ready = wait_ready
+
+    def __call__(self, spec: RecursiveLevelSpec) -> AdapterWorker:
+        request = dict(self.defaults)
+        request.update(dict(spec.resources))
+        request.setdefault("role", "worker")
+        request["level"] = spec.level
+        request["worker_id"] = spec.worker_id
+        request.setdefault("harness", spec.harness)
+        if spec.image is not None:
+            request.setdefault("image", spec.image)
+        handle = self.adapter.provision(request)  # type: ignore[attr-defined]
+        worker = AdapterWorker(self.adapter, handle)
+        if self.wait_ready:
+            timeout_s = float(request.get("timeout_s", 3600))
+            worker.wait("READY", timeout_s)
+        return worker
 
 
 def build_worker_plan(config: RecursiveRunConfig, root: str | Path) -> tuple[RecursiveWorkerPlan, ...]:
@@ -276,6 +338,7 @@ class RecursiveWorkerCoordinator:
 
 __all__ = [
     "RecursiveLevelSpec", "RecursiveRunConfig", "RecursiveWorkerCoordinator",
-    "RecursiveWorkerPlan", "SCHEMA_VERSION", "build_worker_plan",
+    "RecursiveWorkerPlan", "AdapterWorker", "ComputeAdapterWorkerSpawner",
+    "SCHEMA_VERSION", "build_worker_plan",
     "load_recursive_config", "project_monitor_rows", "replay_monitor_trajectory",
 ]

@@ -44,6 +44,8 @@ from rsiplat.eval_config import (
     validate_evaluation_config,
 )
 from rsiplat.recursive_runtime import (
+    AdapterWorker,
+    ComputeAdapterWorkerSpawner,
     RecursiveLevelSpec,
     RecursiveRunConfig,
     RecursiveWorkerCoordinator,
@@ -140,6 +142,8 @@ __all__ = [
     "load_evaluation_config",
     "validate_evaluation_config",
     "RecursiveLevelSpec",
+    "AdapterWorker",
+    "ComputeAdapterWorkerSpawner",
     "RecursiveRunConfig",
     "RecursiveWorkerCoordinator",
     "RecursiveWorkerPlan",

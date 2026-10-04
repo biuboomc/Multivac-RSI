@@ -7,6 +7,9 @@
 1. 运行开始前加载 `rsiplat.recursive_run.v1`，用 `levels` 明确层数；每个 level 对应一个唯一 worker；
 2. `build_worker_plan()` 为 Host 生成父子 worker 关系和 Monitor journal/replay 路径；
 3. `RecursiveWorkerCoordinator` 接收 Host/compute backend 的 `spawn` 实现，按 level 启动和停止 worker；
+   `ComputeAdapterWorkerSpawner` 提供 backend-neutral 实现，把每层的
+   `resources`、`image`、`worker_id` 和 `level` 转成 ComputeAdapter request，
+   并统一执行 READY wait 和 release，不假设 rjob、Slurm 或容器 CLI；
 4. 子 worker 的 `monitor_trajectory.jsonl` 通过 `replay_monitor_trajectory()` 投影给上一层；
 5. 投影只保留 aggregate、method/evidence decision、cycle、stop 和错误摘要，丢弃路径、argv、gold、逐题 scores、secret 和 payload；
 6. Task Package 可以在 manifest 中声明 `recursive_rsi`，安全的 `recursive_plan` 会进入 AgentContext 的 `TaskSpec.extra`、inventory 和 opening brief，作为启动时的层级目标。
@@ -22,7 +25,7 @@
   "levels": [
     {"level": 0, "worker_id": "rsi-l0", "harness": "codex"},
     {"level": 1, "worker_id": "rsi-l1", "harness": "codex"},
-    {"level": 2, "worker_id": "rsi-l2", "harness": "codex"}
+    {"level": 2, "worker_id": "rsi-l2", "harness": "codex", "resources": {"cpu": 2, "mem_gb": 8}}
   ]
 }
 ```
@@ -37,4 +40,4 @@ L0 worker (改进具体模型、solver 或数据)
 Host Monitor + EvalBroker + TRAIN/INFER/DEPLOY workers
 ```
 
-这条路径仍然保留 Host 的控制边界：Host 创建 worker、分配 lease、运行 hidden evaluator 和 Monitor；上一层 Agent 只看到下层被允许投影的轨迹。`scripts/e2e_recursive_workers_smoke.py` 已在本地 fake spawner 上验证三层启动、两条 replay event 和 bottom-up stop。下一步才是为 rjob、Slurm、Kubernetes 等 ComputeAdapter 实现真实 `spawn`，把计划中的每个 level 绑定到独立 worker。
+这条路径仍然保留 Host 的控制边界：Host 创建 worker、分配 lease、运行 hidden evaluator 和 Monitor；上一层 Agent 只看到下层被允许投影的轨迹。`scripts/e2e_recursive_workers_smoke.py` 已在本地 fake spawner 上验证三层启动、两条 replay event 和 bottom-up stop；`tests/test_recursive_runtime.py` 还验证了 ComputeAdapter spawner 的资源透传和幂等 release。rjob、Slurm、Kubernetes 等后端只需实现 ComputeAdapter，即可复用同一套 recursive worker lifecycle。
