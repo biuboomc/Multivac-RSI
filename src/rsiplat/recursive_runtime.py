@@ -317,8 +317,17 @@ class RecursiveWorkerCoordinator:
     def start(self) -> tuple[object, ...]:
         if self.spawn is None:
             raise RuntimeError("RecursiveWorkerCoordinator needs a Host worker spawner")
-        for spec in self.config.levels:
-            self.workers[spec.level] = self.spawn(spec)
+        if self.workers:
+            raise RuntimeError("recursive workers are already started")
+        try:
+            for spec in self.config.levels:
+                self.workers[spec.level] = self.spawn(spec)
+        except Exception:
+            # A partial launch must not strand lower-level workers when a
+            # later scheduler request fails.  Stop in reverse level order and
+            # preserve the original launch error for the caller.
+            self.stop()
+            raise
         return tuple(self.workers[level] for level in sorted(self.workers))
 
     def replay_child(self, child_level: int, source: str | Path,
@@ -330,7 +339,8 @@ class RecursiveWorkerCoordinator:
                                          limit=spec.replay_limit)
 
     def stop(self) -> None:
-        for worker in reversed(tuple(self.workers.values())):
+        for level in sorted(self.workers, reverse=True):
+            worker = self.workers[level]
             close = getattr(worker, "close", None) or getattr(worker, "stop", None)
             if callable(close):
                 close()

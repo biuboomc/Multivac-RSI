@@ -3,6 +3,8 @@ from __future__ import annotations
 from rsiplat.recursive_runtime import (
     ComputeAdapterWorkerSpawner,
     RecursiveLevelSpec,
+    RecursiveRunConfig,
+    RecursiveWorkerCoordinator,
     load_recursive_config,
 )
 
@@ -61,3 +63,35 @@ def test_recursive_config_preserves_per_level_resources():
     })
     assert config.levels[0].resources == {"cpu": 4}
     assert config.to_dict()["levels"][0]["resources"] == {"cpu": 4}
+
+
+def test_recursive_coordinator_rolls_back_partial_launches():
+    config = RecursiveRunConfig(
+        config_id="r",
+        levels=(
+            RecursiveLevelSpec(level=0, worker_id="root"),
+            RecursiveLevelSpec(level=1, worker_id="child"),
+        ),
+    )
+    stopped = []
+
+    class Worker:
+        def __init__(self, level):
+            self.level = level
+
+        def stop(self):
+            stopped.append(self.level)
+
+    def spawn(spec):
+        if spec.level == 1:
+            raise RuntimeError("scheduler unavailable")
+        return Worker(spec.level)
+
+    coordinator = RecursiveWorkerCoordinator(config, spawn=spawn)
+    try:
+        coordinator.start()
+    except RuntimeError as exc:
+        assert str(exc) == "scheduler unavailable"
+    else:
+        raise AssertionError("partial launch should fail")
+    assert stopped == [0]
