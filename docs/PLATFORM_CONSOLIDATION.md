@@ -35,6 +35,11 @@ shared runtime.
 
 ## Remaining platform work
 
+The generic adapter layer now includes `ArtifactStoreAdapter`,
+`EnvironmentAdapterBridge`, and `ComputeAdapterWorkerSpawner`. The latter
+binds recursive levels to any ComputeAdapter with typed resource requests and
+rollback on partial startup; it does not assume rjob or a container CLI.
+
 1. **Partially implemented on this branch:** explicit
    `Host.create(..., resume=True)` restores cumulative wall/GPU/token/lease
    usage from the append-only ledger; `EvalBroker.open(..., resume=True)`

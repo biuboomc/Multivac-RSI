@@ -326,7 +326,13 @@ class RecursiveWorkerCoordinator:
             # A partial launch must not strand lower-level workers when a
             # later scheduler request fails.  Stop in reverse level order and
             # preserve the original launch error for the caller.
-            self.stop()
+            try:
+                self.stop()
+            except Exception:
+                # Cleanup failure is observable through the worker/backend
+                # receipt; it must not hide the scheduler error that caused
+                # startup to fail.
+                pass
             raise
         return tuple(self.workers[level] for level in sorted(self.workers))
 
