@@ -9,11 +9,14 @@ changing the RSI kernel.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence, TypeVar
 
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, Role
+from rsiplat.artifacts import ArtifactStore
+from rsiplat.candidate import ArtifactRef
 
 
 class ComputeAdapter(Protocol):
@@ -147,6 +150,54 @@ class ComputeClientAdapter:
         }
 
 
+class ArtifactStoreAdapter:
+    """Bridge the content-addressed ArtifactStore to ArtifactAdapter."""
+
+    kind = "artifact"
+
+    def __init__(self, store: ArtifactStore):
+        self._store = store
+
+    def _ref(self, candidate: object, *, name: str | None = None) -> ArtifactRef:
+        if isinstance(candidate, ArtifactRef):
+            return candidate
+        return self._store.add_path(candidate, name=name)
+
+    def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None) -> object:
+        ref = self._ref(candidate)
+        return {"artifact": json.loads(json.dumps(ref.__dict__)), "metadata": dict(metadata or {})}
+
+    def fingerprint(self, candidate: object) -> str:
+        return self._ref(candidate).sha256
+
+    def store_artifact(self, candidate: object, *, name: str | None = None) -> str:
+        ref = self._ref(candidate, name=name)
+        return json.dumps(ref.__dict__, sort_keys=True)
+
+    # Keep the protocol spelling while avoiding a collision with the backing
+    # ArtifactStore attribute.
+    def store(self, candidate: object, *, name: str | None = None) -> str:  # type: ignore[no-redef]
+        return self.store_artifact(candidate, name=name)
+
+    def restore(self, reference: str, *, destination: Path | None = None) -> object:
+        raw = json.loads(reference)
+        ref = ArtifactRef(**raw)
+        source = self._store.resolve(ref)
+        if destination is None:
+            return source
+        dest = Path(destination)
+        if ref.is_dir:
+            import shutil
+
+            shutil.copytree(source, dest, dirs_exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            import shutil
+
+            shutil.copy2(source, dest)
+        return dest
+
+
 @dataclass(frozen=True)
 class AdapterRegistration:
     kind: str
@@ -190,7 +241,7 @@ class AdapterRegistry:
 
 
 __all__ = [
-    "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ComputeAdapter",
+    "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ArtifactStoreAdapter", "ComputeAdapter",
     "ComputeClientAdapter",
     "EnvironmentAdapter", "EvaluationAdapter", "EvaluationReceipt",
     "ModelServingAdapter",

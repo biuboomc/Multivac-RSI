@@ -56,6 +56,7 @@ from rsiplat.recursive_runtime import (
 from rsiplat.adapters import (
     AdapterRegistry,
     ArtifactAdapter,
+    ArtifactStoreAdapter,
     ComputeAdapter,
     ComputeClientAdapter,
     EnvironmentAdapter,
@@ -148,6 +149,7 @@ __all__ = [
     "replay_monitor_trajectory",
     "AdapterRegistry",
     "ArtifactAdapter",
+    "ArtifactStoreAdapter",
     "ComputeAdapter",
     "ComputeClientAdapter",
     "EnvironmentAdapter",
