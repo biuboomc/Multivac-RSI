@@ -94,7 +94,9 @@ Evaluator 路径、hidden 数据、gold、凭据和原始逐题结果不进入�
 
 当前仍是部分完成：
 
-- Recursive worker 的 rjob `spawn` 尚未绑定到真实后端；
+- Recursive worker 已通过 `ComputeAdapterWorkerSpawner` 绑定到通用
+  `ComputeAdapter` contract，并有本地 fake lifecycle/replay smoke；rjob、
+  Slurm、Kubernetes 的真实 backend spawn 仍未启用；
 - catalog 中多数第三方评测库仍是 descriptor，需要逐个做 runtime adapter；
 - 五个任务的 Agent ownership 不一致：GPQA 最完整，DPO 是 Agent source loop + Host replay，Gödel/AIME/AAR 当前主要是 Host orchestration；
 - 统一 evaluator image registry、依赖指纹和跨任务 usage accounting 仍需补齐。
@@ -112,7 +114,9 @@ Evaluator 路径、hidden 数据、gold、凭据和原始逐题结果不进入�
 
 ### 2. 完成多层 worker runtime
 
-- 为 `RecursiveWorkerCoordinator.spawn` 接入 `RjobRlaunchBackend` 和 LocalProcessBackend；
+- 让 `ComputeAdapterWorkerSpawner` 接入 LocalProcessBackend/mock adapter 的
+  完整 lease lifecycle，再按同一 contract 接入 `RjobRlaunchBackend`、Slurm
+  和 Kubernetes；
 - 每个 level 使用独立 worker、独立 workspace、独立 Monitor journal 和 lease 预算；
 - 采用 bottom-up 启动、top-down 停止或异常时逐层释放；
 - 父层只读取 `parent_replay.jsonl`，Host 保留完整子层 journal；
@@ -163,4 +167,3 @@ Evaluator 路径、hidden 数据、gold、凭据和原始逐题结果不进入�
 - 对每个 modality 至少保留一份真实 evaluator receipt；
 - 对递归运行保留三层 replay 和跨层恢复证据；
 - 只在 technical closure、ownership、evaluation receipt 和信息边界全部通过时标记整合完成。
-
