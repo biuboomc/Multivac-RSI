@@ -18,6 +18,11 @@ from typing import Any, Mapping
 SCHEMA_VERSION = "rsiplat.evaluation_config.v1"
 MODALITIES = frozenset({"llm", "vlm", "agent"})
 DIRECTIONS = frozenset({"maximize", "minimize"})
+OWNERSHIPS = frozenset({
+    "agent_owned", "agent_source_loop_host_replay", "host_orchestrated",
+    "host_orchestrated_model_loop", "host_orchestrated_feedback_loop",
+    "host_orchestrated_gpu_adaptation",
+})
 
 
 @dataclass(frozen=True)
@@ -125,6 +130,8 @@ class UnifiedEvaluationConfig:
             raise ValueError("evaluation config_id and benchmark are required")
         if not self.targets:
             raise ValueError("evaluation config needs at least one target")
+        if self.ownership not in OWNERSHIPS:
+            raise ValueError(f"invalid evaluation ownership: {self.ownership!r}")
         ids = [t.id for t in self.targets]
         if len(ids) != len(set(ids)):
             raise ValueError("evaluation target ids must be unique")
@@ -217,6 +224,30 @@ def load_evaluation_config(source: str | Path | Mapping[str, Any]) -> UnifiedEva
     return from_mapping(raw, source_path=str(path))
 
 
+def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names: set[str] | None = None) -> list[str]:
+    """Return configuration errors without importing or running an evaluator."""
+    errors: list[str] = []
+    known = adapter_names or set()
+    for target in config.targets:
+        if known and target.adapter not in known:
+            errors.append(f"unknown adapter {target.adapter!r} for target {target.id!r}")
+        if target.candidate_kind == "" or target.feedback == "":
+            errors.append(f"target {target.id!r} needs candidate_kind and feedback")
+        stop_mode = str(target.stop.get("mode") or "").strip()
+        if stop_mode not in {"attempts", "wall_time", "agent_decides"}:
+            errors.append(f"target {target.id!r} has invalid stop mode {stop_mode!r}")
+        if target.adapter == "command":
+            runtime = target.evaluator_runtime
+            command = runtime.get("command") if isinstance(runtime, Mapping) else None
+            fingerprint = runtime.get("fingerprint") if isinstance(runtime, Mapping) else None
+            if not isinstance(command, (list, tuple)) or "{receipt}" not in " ".join(str(x) for x in command):
+                errors.append(f"target {target.id!r} command adapter needs {{receipt}} command placeholder")
+            runtime_image = runtime.get("image") if isinstance(runtime, Mapping) else None
+            if not str(fingerprint or runtime_image or "").strip():
+                errors.append(f"target {target.id!r} command adapter needs evaluator fingerprint/image")
+    return errors
+
+
 @dataclass(frozen=True)
 class AdapterDescriptor:
     id: str
@@ -255,5 +286,5 @@ def adapter_catalog() -> tuple[AdapterDescriptor, ...]:
 __all__ = [
     "AdapterDescriptor", "EvaluationTarget", "MetricGoal", "OPEN_SOURCE_ADAPTERS",
     "SCHEMA_VERSION", "UnifiedEvaluationConfig", "adapter_catalog",
-    "from_mapping", "load_evaluation_config",
+    "from_mapping", "load_evaluation_config", "validate_evaluation_config",
 ]
