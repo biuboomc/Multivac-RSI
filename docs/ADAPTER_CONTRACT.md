@@ -12,6 +12,11 @@ and delegates an existing object that implements `reset`, `observe`, `act`,
 `snapshot`, `restore` and `close`. This keeps simulator, browser, robot and
 device-specific code outside the RSI kernel.
 
+`AdapterRegistry.validate(kind, adapter)` performs the same fail-fast method
+check for compute, environment, evaluation, artifact and serving adapters.
+Registration remains explicit; the registry never imports an arbitrary user
+module just because it appears in a task manifest.
+
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
 | request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |
