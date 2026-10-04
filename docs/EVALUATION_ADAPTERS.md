@@ -53,7 +53,7 @@
 | Agent | BrowserGym | catalog descriptor，环境和分数仍由 Host 拥有 |
 | Agent | SWE-bench | catalog descriptor，patch scorer 仍由 Host 拥有 |
 | Agent | τ-bench | catalog descriptor |
-| 原生 | `rsibench_gpqa_heval`、`posttrain_aime2025`、`ai4ai_formal` | 已有 `ScoreBackend` 接口接入 |
+| 原生 | `rsibench_gpqa_heval`、`posttrain_aime2025`、`ai4ai_formal` | 已有 `ScoreBackend` 接口接入；AIME 已记录 digest-pinned ROLL evaluator runtime |
 | 通用 runtime | `command` | 已注册；把 `evaluator_runtime` command/receipt 接到 `ScoreBackend`，仍需在真实 evaluator image 中验证 |
 
 “catalog descriptor”表示平台已经统一了 adapter id、模态、候选类型和 Host entrypoint 的声明；它不冒充已经安装或已经验证了该第三方库。真正运行前必须提供 evaluator image、依赖锁定、数据访问方式和 Host-only scorer，并生成 runtime receipt。
