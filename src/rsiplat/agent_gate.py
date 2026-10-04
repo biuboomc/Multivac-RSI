@@ -556,6 +556,11 @@ class AgentGateServer:
         row = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "op": op,
+            # The network gate is the Agent-owned action boundary. Persist the
+            # requester class so closing audits can distinguish model-issued
+            # typed operations from Host-side evaluator activity without
+            # recording secrets or request payloads.
+            "requester": "agent",
             "ok": bool(resp.get("ok")) if isinstance(resp, Mapping) else None,
             "id": str(req["id"]) if req.get("id") else None,
             "role": str(req["role"]) if req.get("role") else None,
