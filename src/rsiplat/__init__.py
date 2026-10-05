@@ -67,6 +67,7 @@ from rsiplat.adapters import (
     EvaluationAdapter,
     EvaluationReceipt,
     ModelServingAdapter,
+    ModelServingAdapterBridge,
 )
 from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
 from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
@@ -168,6 +169,7 @@ __all__ = [
     "EvaluationAdapter",
     "EvaluationReceipt",
     "ModelServingAdapter",
+    "ModelServingAdapterBridge",
     "CommandEvaluationAdapter",
     "EvaluationRuntimeError",
     "LmEvalHarnessAdapter",

@@ -5,6 +5,7 @@ from rsiplat.adapters import (
     ArtifactStoreAdapter,
     EnvironmentAdapterBridge,
     EvaluationReceipt,
+    ModelServingAdapterBridge,
 )
 from rsiplat.artifacts import ArtifactStore
 
@@ -104,3 +105,28 @@ def test_environment_adapter_bridge_validates_and_delegates():
         ("restore", {"value": 1}),
         ("close",),
     ]
+
+
+def test_model_serving_adapter_bridge_delegates_lifecycle():
+    class Serving:
+        def deploy(self, candidate, *, config):
+            return {"candidate": candidate, "config": config}
+
+        def health(self, handle):
+            return {"ok": True, "handle": handle}
+
+        def infer(self, handle, request):
+            return {"handle": handle, "request": request}
+
+        def handover(self, previous, current):
+            return {"previous": previous, "current": current}
+
+        def stop(self, handle):
+            return {"stopped": handle}
+
+    bridge = ModelServingAdapterBridge(Serving())
+    handle = bridge.deploy("candidate", config={"port": 8000})
+    assert bridge.health(handle)["ok"] is True
+    assert bridge.infer(handle, {"prompt": "hi"})["request"]["prompt"] == "hi"
+    assert bridge.handover("old", handle)["current"] == handle
+    assert bridge.stop(handle)["stopped"] == handle

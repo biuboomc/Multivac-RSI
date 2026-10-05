@@ -112,6 +112,34 @@ class ModelServingAdapter(Protocol):
     def stop(self, handle: object) -> object: ...
 
 
+class ModelServingAdapterBridge:
+    """Validate and delegate an external model-serving lifecycle object."""
+
+    kind = "serving"
+    _REQUIRED = ("deploy", "health", "infer", "handover", "stop")
+
+    def __init__(self, serving: object):
+        missing = [name for name in self._REQUIRED if not callable(getattr(serving, name, None))]
+        if missing:
+            raise TypeError("serving adapter is missing methods: " + ", ".join(missing))
+        self.serving = serving
+
+    def deploy(self, candidate: object, *, config: Mapping[str, object]) -> object:
+        return self.serving.deploy(candidate, config=config)  # type: ignore[attr-defined]
+
+    def health(self, handle: object) -> Mapping[str, object]:
+        return self.serving.health(handle)  # type: ignore[attr-defined]
+
+    def infer(self, handle: object, request: Mapping[str, object]) -> Mapping[str, object]:
+        return self.serving.infer(handle, request)  # type: ignore[attr-defined]
+
+    def handover(self, previous: object | None, current: object) -> object:
+        return self.serving.handover(previous, current)  # type: ignore[attr-defined]
+
+    def stop(self, handle: object) -> object:
+        return self.serving.stop(handle)  # type: ignore[attr-defined]
+
+
 class ComputeClientAdapter:
     """Bridge the existing policy-gated ComputeClient to ComputeAdapter.
 
@@ -302,5 +330,5 @@ __all__ = [
     "ADAPTER_METHODS", "AdapterRegistration", "AdapterRegistry", "ArtifactAdapter", "ArtifactStoreAdapter", "ComputeAdapter",
     "ComputeClientAdapter",
     "EnvironmentAdapter", "EnvironmentAdapterBridge", "EvaluationAdapter", "EvaluationReceipt",
-    "ModelServingAdapter",
+    "ModelServingAdapter", "ModelServingAdapterBridge",
 ]

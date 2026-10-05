@@ -21,6 +21,10 @@ module just because it appears in a task manifest.
 runtime—`workspace`, `tools`, `session`, `run_turn`, and `resume`—around older
 open-source harnesses that only expose `start`, `stop`, and `run_turn`.
 
+`ModelServingAdapterBridge` provides the same validation/delegation pattern for
+deploy, health, infer, handover and stop, so vLLM, SGLang, a hosted endpoint or
+a physical serving controller can be selected by configuration.
+
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
 | request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |
