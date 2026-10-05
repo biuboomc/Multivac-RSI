@@ -58,6 +58,11 @@
 
 “catalog descriptor”表示平台已经统一了 adapter id、模态、候选类型和 Host entrypoint 的声明；它不冒充已经安装或已经验证了该第三方库。真正运行前必须提供 evaluator image、依赖锁定、数据访问方式和 Host-only scorer，并生成 runtime receipt。
 
+当 `ownership` 配置为 `agent_owned` 时，Task Package loader 还要求
+`task_spec.extra.iteration_stop` 存在且合法。这个启动校验只保证配置完整，
+最终 ownership 仍必须通过 AgentHarness、AgentGate、Monitor 和 evaluator
+receipt 的 closing gate。
+
 通用 adapter protocol 位于 `rsiplat.adapters`：
 
 - `ComputeAdapter`：资源 provision、lease、wait、exec、put/get、logs、release、usage；
