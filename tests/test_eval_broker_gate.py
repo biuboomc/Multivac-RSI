@@ -128,6 +128,23 @@ def test_two_submits_evidence_and_acl_projection(tmp_path: Path):
     assert "gold" not in json.dumps(r2)
 
 
+def test_source_candidate_is_frozen_by_host_artifact_adapter(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    profile = load_eval_profile(_multi_profile(tmp_path))
+
+    class Freezer:
+        def freeze(self, candidate, *, metadata=None):
+            return {"artifact": {"id": "art-source-1", "sha256": "a" * 64}, "metadata": dict(metadata or {})}
+
+    broker = EvalBroker.open(
+        profile, workroot=ws, run_dir=tmp_path / "heval", artifact_adapter=Freezer()
+    )
+    (ws / "solver.py").write_text(json.dumps({"policy": "agree"}), encoding="utf-8")
+    broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "source revision", "changed_surface": "solver"})
+    assert broker._history[-1].candidate_ref["artifact"]["id"] == "art-source-1"
+
+
 def test_score_without_rationale_fails_evidence(tmp_path: Path):
     ws = tmp_path / "ws"
     ws.mkdir()

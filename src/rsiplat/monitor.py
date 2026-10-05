@@ -69,6 +69,7 @@ class SubmitRecord:
     rationale: str
     changed_surface: str
     answers: Mapping[str, str] = field(default_factory=dict)
+    candidate_ref: Mapping[str, object] | None = None
 
 
 # Minimal built-in markers (generic; no task names). Prefer MonitorRuleSet /

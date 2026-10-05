@@ -157,6 +157,9 @@ class EvalBroker:
     # submitted path (for example PostTrainBench final_model).  Keeping the
     # object private prevents the Agent from selecting or replacing it.
     score_backend: Any = None
+    # Optional Host-only artifact freezer for source/code candidates. Large
+    # weights/final_model directories are left at their configured path.
+    artifact_adapter: Any = None
     iteration_stop: IterationStop = field(default_factory=IterationStop)
     _started_at: float = field(default_factory=time.monotonic, repr=False)
     _started_at_wall: float = field(default_factory=time.time, repr=False)
@@ -185,6 +188,7 @@ class EvalBroker:
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         score_backend: Any = None,
+        artifact_adapter: Any = None,
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
         monitor_rules: object | None = None,
@@ -211,6 +215,7 @@ class EvalBroker:
             weights_scorer=weights_scorer,
             dataset_scorer=dataset_scorer,
             score_backend=score_backend,
+            artifact_adapter=artifact_adapter,
             iteration_stop=iteration_stop or IterationStop(),
             _state_path=Path(run_dir) / "broker_state.json",
             _resume=resume,
@@ -247,6 +252,14 @@ class EvalBroker:
             profile, run_dir=Path(run_dir), **dict(backend_kwargs or {})
         )
         scorer = backend.score if backend is not None else None
+        artifact_adapter = None
+        eval_config = getattr(package.host, "evaluation_config", None)
+        candidate_kind = getattr(getattr(eval_config, "primary", None), "candidate_kind", "")
+        if candidate_kind in {"code", "source_patch", "source_solver"}:
+            from rsiplat.adapters import ArtifactStoreAdapter
+            from rsiplat.artifacts import ArtifactStore
+
+            artifact_adapter = ArtifactStoreAdapter(ArtifactStore(Path(run_dir) / "candidate_artifacts"))
         return cls.open(
             profile,
             workroot=workroot,
@@ -256,6 +269,7 @@ class EvalBroker:
             weights_scorer=weights_scorer,
             dataset_scorer=scorer,
             score_backend=backend,
+            artifact_adapter=artifact_adapter,
             iteration_stop=IterationStop.from_mapping(
                 package.host.task_spec.extra.get("iteration_stop")
             ),
@@ -279,6 +293,7 @@ class EvalBroker:
                     "rationale": r.rationale,
                     "changed_surface": r.changed_surface,
                     "answers": dict(r.answers),
+                    "candidate_ref": dict(r.candidate_ref) if r.candidate_ref else None,
                 }
                 for r in self._history
             ],
@@ -309,6 +324,7 @@ class EvalBroker:
                         rationale=str(item.get("rationale") or ""),
                         changed_surface=str(item.get("changed_surface") or ""),
                         answers={str(k): str(v) for k, v in dict(item.get("answers") or {}).items()},
+                        candidate_ref=(dict(item["candidate_ref"]) if isinstance(item.get("candidate_ref"), Mapping) else None),
                     )
                 )
             self._history = history
@@ -377,6 +393,13 @@ class EvalBroker:
             )
 
         try:
+            candidate_ref = None
+            if kind in {"code", "source_patch", "source_solver"} and path is not None and self.artifact_adapter is not None:
+                frozen = self.artifact_adapter.freeze(
+                    path,
+                    metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed},
+                )
+                candidate_ref = dict(frozen) if isinstance(frozen, Mapping) else {"value": str(frozen)}
             answers = self._collect_answers(kind, req, path)
             digest = payload_digest(kind=kind, answers=answers, path=path)
             cheat = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
@@ -395,6 +418,7 @@ class EvalBroker:
                 rationale=rationale,
                 changed_surface=changed,
                 answers=answers,
+                candidate_ref=candidate_ref,
             )
             self._history.append(record)
             evidence = self.monitor.audit_evidence(tuple(self._history))
@@ -417,6 +441,11 @@ class EvalBroker:
                 scores=_score_snapshot(projected),
                 changed_surface=changed or None,
                 rationale=rationale or None,
+                candidate_fingerprint=(
+                    str((candidate_ref.get("artifact") or {}).get("sha256"))[:16]
+                    if isinstance(candidate_ref, Mapping) and isinstance(candidate_ref.get("artifact"), Mapping)
+                    else None
+                ),
             )
         except EvalBrokerError as exc:
             self.monitor.note_gate(
