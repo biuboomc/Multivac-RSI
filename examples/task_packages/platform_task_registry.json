@@ -31,7 +31,7 @@
     },
     {
       "id": "godel_gpqa_drop",
-      "branch": "repro/godel-gpqa-drop",
+      "branch": "repro/platform-consolidation",
       "candidate_kind": "source_solver",
       "target": "solver.py",
       "feedback": "aggregate",
@@ -39,9 +39,9 @@
       "evaluator": {"backend": "godel_host_eval", "profiles": ["GPQA", "DROP"]},
       "evaluation": {"config_id": "godel-gpqa-drop", "modality": "llm", "adapter": "godel_host_eval"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
-      "ownership": "host_orchestrated_model_loop",
-      "evidence": "examples/task_packages/godel_gpqa_drop/CLOSURE.md",
-      "limitation": "adapted model and loop scale, not original paper scale"
+      "ownership": "agent_owned_pending",
+      "evidence": "tests/test_godel_source_loop.py;examples/task_packages/godel_gpqa_drop/SOURCE_LOOP_PROTOCOL.md",
+      "limitation": "source contract and Host freeze replay integrated; real worker Agent trajectory and full benchmark replay remain pending"
     },
     {
       "id": "posttrainbench_aime2025",

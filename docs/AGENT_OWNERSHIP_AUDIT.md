@@ -30,7 +30,7 @@ Host 仍然会执行实际训练和 hidden evaluation；这不构成 Host 代替
 | --- | --- | --- | --- | --- |
 | RSIBench GPQA Diamond | `agent_owned` | worker-resident Codex 修改合成数据，发起 TRAIN，提交 weights，读取 `last-result`，继续五轮 | lease 执行、CUDA 训练、HEVAL、Monitor、停止上限 | `repro/rsibench-gpqa-diamond:artifacts/rsibench-gpqa-five-round-20261003-luna-fixed4/STATUS.md` |
 | AI4AI DPO/Formal | `agent_source_loop_host_replay` | CPU Agent 修改 source patch、提交 code、读取 proxy feedback、选择 source | Host Formal replay、fresh retrain、最终 Formal/IFEval | `repro/ai4ai-dpo:examples/task_packages/ai4ai_dpo_preference_alignment/CLOSURE.md` |
-| Gödel GPQA + DROP | `host_orchestrated_model_loop` | Host 脚本把反馈传给模型并接收 solver 文本 | `godel_model_agent_loop_pilot.py` 直接调用 provider、写 solver、评测和推进循环 | `repro/godel-gpqa-drop:scripts/godel_model_agent_loop_pilot.py` |
+| Gödel GPQA + DROP | `agent_owned_pending` | 当前 consolidation 分支已接入 source candidate policy、Host freeze、code scorer seam 和 worker-ready config | 真实 worker Agent trajectory、Host RPC runner 和完整 benchmark replay 仍待迁移 | `examples/task_packages/godel_gpqa_drop/SOURCE_LOOP_PROTOCOL.md` + `tests/test_godel_source_loop.py` |
 | PostTrainBench AIME 2025 | `host_orchestrated_feedback_loop` | 任务语义和候选模型适配 | Host 读取反馈、选择 parent、生成训练行、训练、调用 evaluator | `repro/posttrainbench-aime2025:examples/task_packages/posttrainbench_aime2025/RUN_PROGRESS.md` |
 | Anthropic AAR | `host_orchestrated_gpu_adaptation` | 当前 P3 关单中没有完整 worker Agent candidate loop | `e2e_instance_b_phase3_gpu.py` 直接生成 rows、TRAIN、submit weights、读取结果 | `repro/aar-sycophancy:scripts/e2e_instance_b_phase3_gpu.py` |
 
