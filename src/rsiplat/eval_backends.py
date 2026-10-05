@@ -104,7 +104,7 @@ class _CallableBackend:
 
 
 def _ensure_builtin_plugins() -> None:
-    """Lazy-register stub/fixture plugins (harbor / lm_eval / fake / ai4ai_formal)."""
+    """Lazy-register built-in and task adapter plugins."""
     if (
         "fake" in _PLUGIN_BACKENDS
         and "harbor" in _PLUGIN_BACKENDS
@@ -121,6 +121,7 @@ def _ensure_builtin_plugins() -> None:
         RsibenchGpqaHevalBackend,
         PostTrainAimeBackend,
         CommandScoreBackend,
+        GodelSolverBackend,
     )
 
     register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
@@ -145,6 +146,7 @@ def _ensure_builtin_plugins() -> None:
     )
     register_score_backend_object("posttrain_aime2025", lambda **kw: PostTrainAimeBackend(**kw))
     register_score_backend_object("command", lambda profile=None, **kw: CommandScoreBackend(profile=profile, **kw))
+    register_score_backend_object("godel_solver", lambda profile=None, **kw: GodelSolverBackend(profile=profile, **kw))
 
 
 def resolve_score_backend(

@@ -8,6 +8,7 @@ from rsiplat.score_backends.opencompass_stub import OpenCompassStubBackend
 from rsiplat.score_backends.rsibench_gpqa_heval import RsibenchGpqaHevalBackend
 from rsiplat.score_backends.posttrain_aime import PostTrainAimeBackend
 from rsiplat.score_backends.command import CommandScoreBackend
+from rsiplat.score_backends.godel_solver import GodelSolverBackend, GodelSourceScorer
 
 __all__ = [
     "Ai4aiFormalBackend",
@@ -18,4 +19,6 @@ __all__ = [
     "RsibenchGpqaHevalBackend",
     "PostTrainAimeBackend",
     "CommandScoreBackend",
+    "GodelSolverBackend",
+    "GodelSourceScorer",
 ]

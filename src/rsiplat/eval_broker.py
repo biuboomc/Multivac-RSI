@@ -153,6 +153,7 @@ class EvalBroker:
     requester: Requester = Requester.HOST
     weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
     dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
+    code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
     # Optional Host-owned object for artifact types whose scorer needs the
     # submitted path (for example PostTrainBench final_model).  Keeping the
     # object private prevents the Agent from selecting or replacing it.
@@ -168,6 +169,7 @@ class EvalBroker:
     _saw_last_result: bool = field(default=False, repr=False)
     _state_path: Path | None = field(default=None, repr=False)
     _resume: bool = field(default=False, repr=False)
+    _selected_attempt_id: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
@@ -187,6 +189,7 @@ class EvalBroker:
         monitor: Monitor | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
+        code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         score_backend: Any = None,
         artifact_adapter: Any = None,
         iteration_stop: IterationStop | None = None,
@@ -214,6 +217,7 @@ class EvalBroker:
             requester=requester,
             weights_scorer=weights_scorer,
             dataset_scorer=dataset_scorer,
+            code_scorer=code_scorer,
             score_backend=score_backend,
             artifact_adapter=artifact_adapter,
             iteration_stop=iteration_stop or IterationStop(),
@@ -231,6 +235,7 @@ class EvalBroker:
         requester: Requester = Requester.HOST,
         journal: TrajectoryJournal | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
+        code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         backend_kwargs: Mapping[str, Any] | None = None,
         resume: bool = False,
     ) -> "EvalBroker":
@@ -267,6 +272,7 @@ class EvalBroker:
             requester=requester,
             journal=journal,
             weights_scorer=weights_scorer,
+            code_scorer=code_scorer,
             dataset_scorer=scorer,
             score_backend=backend,
             artifact_adapter=artifact_adapter,
@@ -294,10 +300,12 @@ class EvalBroker:
                     "changed_surface": r.changed_surface,
                     "answers": dict(r.answers),
                     "candidate_ref": dict(r.candidate_ref) if r.candidate_ref else None,
+                    "payload_path": r.payload_path,
                 }
                 for r in self._history
             ],
             "last_result": self._last_result,
+            "selected_attempt_id": self._selected_attempt_id,
         }
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
@@ -325,10 +333,12 @@ class EvalBroker:
                         changed_surface=str(item.get("changed_surface") or ""),
                         answers={str(k): str(v) for k, v in dict(item.get("answers") or {}).items()},
                         candidate_ref=(dict(item["candidate_ref"]) if isinstance(item.get("candidate_ref"), Mapping) else None),
+                        payload_path=(None if item.get("payload_path") is None else str(item["payload_path"])),
                     )
                 )
             self._history = history
             self._last_result = raw.get("last_result") if isinstance(raw.get("last_result"), dict) else None
+            self._selected_attempt_id = (None if raw.get("selected_attempt_id") is None else str(raw["selected_attempt_id"]))
         except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
             return
 
@@ -419,6 +429,7 @@ class EvalBroker:
                 changed_surface=changed,
                 answers=answers,
                 candidate_ref=candidate_ref,
+                payload_path=(None if rel is None else str(rel)),
             )
             self._history.append(record)
             evidence = self.monitor.audit_evidence(tuple(self._history))
@@ -500,10 +511,45 @@ class EvalBroker:
         self._reject_profile_path(req)
         if not self._history:
             raise EvalBrokerError("no attempt to finalize", "policy")
-        aid = self._history[-1].attempt_id
+        requested = str((req or {}).get("attempt_id") or "").strip()
+        aid = requested or self._history[-1].attempt_id
+        if not any(item.attempt_id == aid for item in self._history):
+            raise EvalBrokerError(f"unknown attempt_id={aid!r}", "policy")
+        self._selected_attempt_id = aid
+        if self.code_scorer is not None:
+            # Source scorers return Host aggregate metrics directly and do not
+            # populate the answer-based EvalSession. Keep final selection in a
+            # separate Host receipt while preserving the same API.
+            selection_path = (self._state_path.parent if self._state_path else self.workroot) / "source_selection.json"
+            selection_path.write_text(
+                json.dumps({"attempt_id": aid, "kind": "code", "selected": True}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            self._persist_state()
+            self.monitor.note_gate("request_final", ok=True, attempt_id=aid, selected=True)
+            return {"attempt_id": aid, "selected": True}
         sel = self.heval.final_submit(aid, requester=Requester.HOST)
+        self._persist_state()
         self.monitor.note_gate("request_final", ok=True, attempt_id=sel.attempt_id, selected=True)
         return {"attempt_id": sel.attempt_id, "selected": True}
+
+    def selected_payload_path(self) -> Path:
+        aid = self._selected_attempt_id or (self._history[-1].attempt_id if self._history else None)
+        if not aid:
+            raise EvalBrokerError("no selected attempt", "policy")
+        for item in self._history:
+            if item.attempt_id != aid:
+                continue
+            if item.candidate_ref and self.artifact_adapter is not None:
+                artifact = item.candidate_ref.get("artifact")
+                if isinstance(artifact, Mapping):
+                    try:
+                        return Path(self.artifact_adapter.restore(json.dumps(dict(artifact), sort_keys=True)))
+                    except Exception:
+                        pass
+            if item.payload_path:
+                return resolve_workroot_path(self.workroot, item.payload_path)
+        raise EvalBrokerError(f"attempt {aid!r} has no payload path", "policy")
 
     def _reject_profile_path(self, req: Mapping[str, Any] | None) -> None:
         if req and "profile_path" in req:
@@ -528,6 +574,8 @@ class EvalBroker:
                     return _answers_from_policy(self.profile, loaded["_policy"])
                 return loaded
             raise EvalBrokerError("answers kind needs inline answers or a workroot path", "policy")
+        if kind == "code" and self.code_scorer is not None:
+            return {}
         if kind in {"weights", "code"}:
             if path is None:
                 raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
@@ -559,6 +607,10 @@ class EvalBroker:
         kind: str = "answers",
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
+        if kind == "code" and self.code_scorer is not None:
+            if path is None:
+                raise EvalBrokerError("code_scorer needs a source path", "policy")
+            return self.code_scorer(path, self.profile)
         if kind == "weights" and self.dataset_scorer is not None and not is_rsibench_gpqa_profile(self.profile):
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")
