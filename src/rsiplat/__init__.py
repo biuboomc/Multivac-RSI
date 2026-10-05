@@ -69,6 +69,7 @@ from rsiplat.adapters import (
     ModelServingAdapter,
 )
 from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
 from rsiplat.ownership import OwnershipVerdict, audit_agent_owned_run
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
@@ -166,6 +167,8 @@ __all__ = [
     "ModelServingAdapter",
     "CommandEvaluationAdapter",
     "EvaluationRuntimeError",
+    "LmEvalHarnessAdapter",
+    "LmEvalRuntimeError",
     "OwnershipVerdict",
     "audit_agent_owned_run",
     "ArtifactRef",

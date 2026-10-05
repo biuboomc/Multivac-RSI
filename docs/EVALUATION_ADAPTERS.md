@@ -44,7 +44,7 @@
 
 | 类型 | 开源库 | 当前平台状态 |
 | --- | --- | --- |
-| LLM | EleutherAI `lm-evaluation-harness` | catalog descriptor；接入后通过 Host adapter 执行 |
+| LLM | EleutherAI `lm-evaluation-harness` | `LmEvalHarnessAdapter` 已实现 receipt/feedback contract；仍需在 digest-pinned evaluator image 中做真实库 replay |
 | LLM/VLM | OpenCompass | catalog descriptor |
 | LLM/VLM/Agent | ModelScope EvalScope | catalog descriptor |
 | LLM/Agent | Inspect AI | catalog descriptor；AIME 任务已有独立 adapted backend |

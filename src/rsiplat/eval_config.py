@@ -281,7 +281,7 @@ OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = (
     AdapterDescriptor("ai4ai_formal", "rsiplat", ("llm",), ("source_patch",), status="implemented", host_entrypoint="rsiplat.score_backends.ai4ai_dpo"),
     AdapterDescriptor("godel_host_eval", "rsiplat", ("llm",), ("source_solver",), status="implemented", host_entrypoint="task-package:godel_host_eval"),
     AdapterDescriptor("aar_sycophancy", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="task-package:aar_sycophancy"),
-    AdapterDescriptor("lm_eval_harness", "EleutherAI/lm-evaluation-harness", ("llm",), ("weights", "final_model"), notes="text LLM tasks"),
+    AdapterDescriptor("lm_eval_harness", "EleutherAI/lm-evaluation-harness", ("llm",), ("weights", "final_model"), status="runtime_adapter_unverified", host_entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter", notes="text LLM tasks; adapter contract implemented, evaluator image still required"),
     AdapterDescriptor("opencompass", "open-compass/OpenCompass", ("llm", "vlm"), ("weights", "final_model"), notes="text/multimodal benchmark runner"),
     AdapterDescriptor("evalscope", "modelscope/evalscope", ("llm", "vlm", "agent"), ("weights", "final_model"), notes="ModelScope evaluation orchestration"),
     AdapterDescriptor("inspect_ai", "UKGovernmentBEIS/inspect_ai", ("llm", "agent"), ("weights", "final_model", "code"), notes="solver/task and agent evaluations"),
