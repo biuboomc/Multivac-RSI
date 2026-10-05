@@ -15,6 +15,10 @@
 | task package / `EvalBroker` | 任务数据、训练命令、solver、split、原始 evaluator 和 hidden eval | hidden 部分不可见 |
 | `GenerationRegistry` / `serve.py` | target 权重复制、部署、健康检查、代际交接 | 只暴露被允许的 endpoint 元数据 |
 
+`AgentDriver` 的稳定 contract 是 `complete`、`health`、usage 快照和
+`fingerprint()`。指纹只表示 controller model identity；endpoint、API key
+和 provider-specific secret 不进入 Agent projection。
+
 ## 驱动方式
 
 `src/rsiplat/agent_driver.py` 提供统一的 `OpenAICompatibleDriver`。vLLM、SGLang、LiteLLM、NewAPI 等只要提供 `/v1/chat/completions` 和 `/v1/models`，都可以接入：

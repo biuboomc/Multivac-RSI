@@ -38,6 +38,9 @@ class AgentDriver(Protocol):
 
     def describe(self) -> Mapping[str, object]: ...
 
+    def fingerprint(self) -> str | None:
+        """Return the controller model fingerprint, if known."""
+
 
 @dataclass(frozen=True)
 class AgentDriverSpec:
@@ -232,6 +235,10 @@ class OpenAICompatibleDriver:
             "usage": self.usage.to_dict(),
             "api_key_configured": bool(self._api_key),
         }
+
+    def fingerprint(self) -> str | None:
+        """Stable controller identity without exposing endpoint credentials."""
+        return self._model_fingerprint or (self.spec.model.strip() or None)
 
 
 def driver_env(spec: AgentDriverSpec) -> dict[str, str]:

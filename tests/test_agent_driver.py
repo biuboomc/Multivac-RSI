@@ -40,6 +40,7 @@ def test_local_serve_driver_is_openai_compatible_and_tracks_usage():
     assert driver.complete("hello", system="system", max_tokens=17) == "next step"
     assert driver.describe()["kind"] == "local_serve"
     assert driver.describe()["model_fingerprint"] == "MiniCPM-agent"
+    assert driver.fingerprint() == "MiniCPM-agent"
     assert driver.usage.to_dict() == {
         "requests": 1, "prompt_tokens": 3, "completion_tokens": 2, "failures": 0
     }
