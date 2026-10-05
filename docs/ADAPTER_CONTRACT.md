@@ -25,6 +25,11 @@ open-source harnesses that only expose `start`, `stop`, and `run_turn`.
 deploy, health, infer, handover and stop, so vLLM, SGLang, a hosted endpoint or
 a physical serving controller can be selected by configuration.
 
+`SourceCandidateAdapter` is the shared source-patch boundary for solver/code
+tasks. It validates entrypoint, UTF-8 Python syntax, size, forbidden imports
+and required symbols, then freezes the bytes through `ArtifactStore` with a
+SHA-256 receipt. The task evaluator still owns benchmark semantics.
+
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
 | request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |
