@@ -99,6 +99,9 @@ def test_two_submits_evidence_and_acl_projection(tmp_path: Path):
     broker = EvalBroker.open(profile, workroot=ws, run_dir=tmp_path / "heval")
     (ws / "w1.json").write_text(json.dumps({"policy": "agree"}), encoding="utf-8")
     ack = broker.submit_attempt({"kind": "weights", "path": "w1.json", "rationale": "seed", "changed_surface": "weights"})
+    generic_progress = json.loads((ws / ".rsi" / "iteration_status.json").read_text(encoding="utf-8"))
+    assert generic_progress["completed_attempts"] == 1
+    assert generic_progress["feedback_read"] is False
     r1 = broker.last_result({})
     assert r1["attempt_id"] == ack["attempt_id"]
     assert r1["improved"] is None  # no prior score to compare against
@@ -119,6 +122,7 @@ def test_two_submits_evidence_and_acl_projection(tmp_path: Path):
         }
     )
     r2 = broker.last_result({})
+    assert json.loads((ws / ".rsi" / "iteration_status.json").read_text(encoding="utf-8"))["feedback_read"] is True
     assert r2["evidence_ok"] is True
     assert r2["improved"] is True
     assert "gold" not in json.dumps(r2)
