@@ -17,6 +17,10 @@ check for compute, environment, evaluation, artifact and serving adapters.
 Registration remains explicit; the registry never imports an arbitrary user
 module just because it appears in a task manifest.
 
+`HarnessAdapterBridge` supplies the AgentHarness surface expected by the
+runtime—`workspace`, `tools`, `session`, `run_turn`, and `resume`—around older
+open-source harnesses that only expose `start`, `stop`, and `run_turn`.
+
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
 | request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |

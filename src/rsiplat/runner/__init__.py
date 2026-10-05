@@ -3,8 +3,10 @@
 from rsiplat.runner.engines import ENGINE_CLASSES, KNOWN_ENGINES
 from rsiplat.runner.harness import (
     AgentHarness,
+    HarnessAdapterBridge,
     HarnessCapabilities,
     HarnessMessage,
+    HarnessSession,
     HarnessTurnResult,
     require_open_source,
 )
@@ -70,8 +72,10 @@ def list_harnesses() -> list[str]:
 
 __all__ = [
     "AgentHarness",
+    "HarnessAdapterBridge",
     "HarnessCapabilities",
     "HarnessMessage",
+    "HarnessSession",
     "HarnessTurnResult",
     "StubHarness",
     "HarnessSurface",
