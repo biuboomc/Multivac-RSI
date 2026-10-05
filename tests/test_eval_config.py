@@ -9,6 +9,7 @@ from rsiplat.eval_config import (
     from_mapping,
     load_evaluation_config,
     validate_evaluation_config,
+    validate_ownership_config,
 )
 from rsiplat.task_package import load_task_package
 from rsiplat.recursive_runtime import build_worker_plan, load_recursive_config, project_monitor_rows
@@ -74,6 +75,25 @@ def test_runtime_validation_requires_digest_entrypoint_and_dependency_lock():
     errors = validate_evaluation_config(cfg)
     assert any("digest-pinned" in error for error in errors)
     assert any("dependency_lock" in error for error in errors)
+
+
+def test_agent_owned_config_requires_task_iteration_stop_policy():
+    cfg = from_mapping({
+        "schema_version": SCHEMA_VERSION,
+        "config_id": "agent-loop",
+        "benchmark": "external",
+        "ownership": "agent_owned",
+        "targets": [{
+            "id": "main", "modality": "llm", "adapter": "command", "suite": "external",
+            "candidate_kind": "code", "feedback": "aggregate",
+            "metrics": [{"id": "score"}],
+            "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+        }],
+    })
+    assert any("iteration_stop" in error for error in validate_ownership_config(cfg, task_extra={}))
+    assert validate_ownership_config(
+        cfg, task_extra={"iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}}
+    ) == []
 
 
 def test_task_package_exposes_configured_initial_goals():

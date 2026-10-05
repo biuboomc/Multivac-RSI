@@ -262,6 +262,38 @@ def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names
     return errors
 
 
+def validate_ownership_config(config: UnifiedEvaluationConfig, *, task_extra: Mapping[str, object]) -> list[str]:
+    """Validate startup requirements for an ownership mode.
+
+    ``agent_owned`` is a runtime claim, so the task package must also provide
+    an explicit resumable stop policy. Evidence is still required at closing;
+    this check only prevents an incomplete configuration from starting.
+    """
+    if config.ownership != "agent_owned":
+        return []
+    raw = task_extra.get("iteration_stop") if isinstance(task_extra, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return ["agent_owned tasks require task_spec.extra.iteration_stop"]
+    mode = str(raw.get("mode") or "").strip()
+    if mode not in {"attempts", "wall_time", "agent_decides"}:
+        return [f"agent_owned iteration_stop has invalid mode {mode!r}"]
+    if mode == "attempts":
+        try:
+            minimum = int(raw.get("min_attempts", 1))
+            maximum = int(raw.get("max_attempts", 0))
+        except (TypeError, ValueError):
+            return ["agent_owned attempts stop requires integer min_attempts/max_attempts"]
+        if minimum < 1 or maximum < minimum:
+            return ["agent_owned attempts stop requires max_attempts >= min_attempts >= 1"]
+    if mode == "wall_time":
+        try:
+            if int(raw.get("wall_s", 0)) < 1:
+                return ["agent_owned wall_time stop requires positive wall_s"]
+        except (TypeError, ValueError):
+            return ["agent_owned wall_time stop requires integer wall_s"]
+    return []
+
+
 @dataclass(frozen=True)
 class AdapterDescriptor:
     id: str
@@ -301,4 +333,5 @@ __all__ = [
     "AdapterDescriptor", "EvaluationTarget", "MetricGoal", "OPEN_SOURCE_ADAPTERS",
     "SCHEMA_VERSION", "UnifiedEvaluationConfig", "adapter_catalog",
     "from_mapping", "load_evaluation_config", "validate_evaluation_config",
+    "validate_ownership_config",
 ]

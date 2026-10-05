@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.eval_contract import EvalProfile, load_eval_profile
-from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config
+from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config, validate_ownership_config
 from rsiplat.recursive_runtime import RecursiveRunConfig, load_recursive_config
 from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
 from rsiplat.spec import AgentTaskView, TaskSpec
@@ -349,6 +349,11 @@ def load_task_package(path: str | Path) -> TaskPackage:
         extra = dict(task_spec.extra)
         extra["recursive_plan"] = recursive_config.agent_projection()
         task_spec = replace(task_spec, extra=extra)
+
+    if evaluation_config is not None:
+        ownership_errors = validate_ownership_config(evaluation_config, task_extra=task_spec.extra)
+        if ownership_errors:
+            raise TaskPackageError("; ".join(ownership_errors))
 
     package_id = str(manifest.get("package_id") or task_spec.task_id).strip()
     agent_view = task_spec.agent_view()
