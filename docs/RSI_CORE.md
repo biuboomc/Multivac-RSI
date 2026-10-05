@@ -302,3 +302,14 @@ They are **host-owned optional** helpers — not required RSI-core semantics:
 
 See also `docs/ADAPTER_EXAMPLES.md` and `rsiplat.conformance.assert_platform_conformance`.
 
+## Configured worker-resident continuation
+
+When a task declares `extra.iteration_stop`, `runner.main` may keep the same
+Harness session alive through `iteration_session`. The continuation scheduler
+is benchmark-neutral: it reads optional `.rsi/iteration_policy.json` templates
+from task configuration and otherwise uses neutral prompts about the current
+workspace and projected feedback. It never names a benchmark, model, training
+framework or candidate kind. `EvalBroker` publishes the same aggregate-only
+`.rsi/iteration_status.json` contract for every task, so attempts, wall-time
+and `agent_decides` can use one runtime path.
+

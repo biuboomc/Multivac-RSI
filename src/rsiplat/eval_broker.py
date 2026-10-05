@@ -452,10 +452,9 @@ class EvalBroker:
         return snap
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
-        if not is_rsibench_gpqa_profile(self.profile):
-            return
-        # Worker-visible progress contains only safe aggregate metadata. A
-        # successful submission is distinct from the Agent reading feedback.
+        # Worker-visible progress contains only safe aggregate metadata. This
+        # contract is generic so any task can use the worker-resident
+        # iteration session; benchmark-specific diagnostics stay elsewhere.
         progress_dir = self.workroot / ".rsi"
         progress_dir.mkdir(parents=True, exist_ok=True)
         (progress_dir / "iteration_status.json").write_text(

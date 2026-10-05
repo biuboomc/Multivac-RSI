@@ -48,8 +48,12 @@ rollback on partial startup; it does not assume rjob or a container CLI.
    runs retain the previous behavior. The GPQA worker-resident controller
    exposes `--resume`; other remote controllers still need the same opt-in
    wiring.
-2. Provide one long-run repeat/iteration controller with explicit attempt,
-   wall-time and agent-decides stopping modes.
+2. **Implemented on this branch:** worker-resident `iteration_session` now
+   supports attempts, wall-time and agent-decides stopping modes through a
+   generic aggregate-only `iteration_status.json` contract. Continuation
+   prompts are neutral by default and can be supplied by task configuration
+   through `.rsi/iteration_policy.json`; they contain no benchmark/model
+   semantics.
 3. Add provider-wide rate/error scheduling and retry receipts without exposing
    credentials or changing the Agent-visible feedback contract. A shared
    secret-safe provider error receipt is now implemented; scheduling and

@@ -174,6 +174,11 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
         if isinstance(task_extra, Mapping) and isinstance(task_extra.get("evaluation_goals"), Mapping)
         else {}
     )
+    iteration_policy = (
+        dict(task_extra.get("iteration_policy"))
+        if isinstance(task_extra, Mapping) and isinstance(task_extra.get("iteration_policy"), Mapping)
+        else {}
+    )
 
     return {
         "backend": backend_summary,
@@ -183,6 +188,7 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
         "task_id": task_id,
         "goal": goal[:500],
         "evaluation_goals": evaluation_goals,
+        "iteration_policy": iteration_policy,
         "workspace": str(_workspace_of(ctx)),
         "heval_requested": False,
     }
@@ -487,6 +493,9 @@ class WorkplaceInitializer:
         inventory_path = workspace / INVENTORY_REL
         if self.refresh_inventory or not inventory_path.is_file():
             _json_write(inventory_path, inventory)
+        iteration_policy = inventory.get("iteration_policy")
+        if isinstance(iteration_policy, Mapping) and iteration_policy:
+            _json_write(rsi / "iteration_policy.json", dict(iteration_policy))
 
         checks_path = workspace / CHECKS_REL
         checks_written = False
