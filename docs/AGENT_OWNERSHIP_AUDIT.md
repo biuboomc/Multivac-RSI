@@ -12,6 +12,16 @@
 4. Host 只执行 typed lease、hidden evaluation、Monitor 检查和反馈投影；
 5. 下一轮由 Agent 读取投影反馈后决定，或由显式的任务停止策略结束。
 
+`audit_agent_owned_run()` 会分别记录并检查：
+
+- `multi_turn_session`：同一 Harness 轨迹中至少有两次 turn/continuation；
+- `candidate_workspace_change`：Agent 通过 worker workspace 的 typed 操作产生候选变更；
+- `feedback_driven`：出现一次 Agent 读取反馈后，再次提交候选；
+- `agent_gate_submit`、`monitor_evidence` 和 `evaluator_receipt`。
+
+因此，只有放置静态 marker、由 Host 直接生成候选或只提交一次而未读取反馈，
+都不能通过 Agent-owned closing gate。
+
 Host 仍然会执行实际训练和 hidden evaluation；这不构成 Host 代替 Agent。真正改变 ownership 的是 Host 是否替 Agent 生成候选、选择方法或直接发起下一轮。
 
 ## 当前五个任务
@@ -35,4 +45,3 @@ Host 仍然会执行实际训练和 hidden evaluation；这不构成 Host 代替
 - AAR：让 Agent 读取 public aggregate feedback、生成下一轮训练 rows 并通过 AgentGate 提交 weights；
 - DPO：保留现有 Agent source/proxy loop，同时把正式 replay 的 parent/stop 选择记录为 Host boundary；
 - registry 和 closing gate 同时记录 `ownership` 与 `technical closure`，禁止两者混用。
-
