@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.2.0",
+  "profile_id": "ai4ai-dpo-proxy128-minicpm5",
+  "benchmark_key": "ai4ai_dpo_preference_alignment",
+  "benchmark_id": "ai4ai/dpo-preference-alignment@1.1.0",
+  "target_benchmark": "google/IFEval",
+  "display_name": "AI4AI DPO IFEval proxy 128",
+  "task_family": "code",
+  "primary_metric": "ifeval_strict_accuracy_public128",
+  "score_backend": "ai4ai_dpo",
+  "ai4ai_phase": "proxy",
+  "official_eval": {"dataset_order": "sha256_key_order_proxy128", "n_tasks": 128, "n_attempts": 3},
+  "locked_interfaces": {"checker": "AI4AI frozen IFEval strict scorer", "timeout_sec": 14400},
+  "datasets": [{"id": "ifeval", "role": "hillclimb", "display_name": "IFEval public proxy", "acl": {"names": true, "scores": true}, "items": [{"id": "_aggregate", "question": "host-scored", "answer": "host-scored"}]}]
+}

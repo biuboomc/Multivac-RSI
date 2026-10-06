@@ -156,6 +156,16 @@ def cmd_eval_last_result(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_eval_request_final(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {}
+    if args.attempt_id:
+        payload["attempt_id"] = args.attempt_id
+    return _emit_response(
+        _call("eval.request_final", payload, timeout_s=float(args.timeout)),
+        raw=args.raw,
+    )
+
+
 def image_for_role(role: str, image: str) -> str:
     """Agent-visible leases cannot use the local agent image on real rjob.
 
@@ -595,6 +605,11 @@ def build_parser() -> argparse.ArgumentParser:
     lr = ev_sub.add_parser("last-result", help="projected aggregates; no gold")
     lr.add_argument("--timeout", type=float, default=120)
     lr.set_defaults(func=cmd_eval_last_result)
+
+    final = ev_sub.add_parser("request-final", help="select a completed candidate on the Host")
+    final.add_argument("--attempt-id", default="")
+    final.add_argument("--timeout", type=float, default=120)
+    final.set_defaults(func=cmd_eval_request_final)
 
     return p
 

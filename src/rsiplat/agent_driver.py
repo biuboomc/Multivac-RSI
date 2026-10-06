@@ -89,6 +89,10 @@ class DriverUsage:
     completion_tokens: int = 0
     failures: int = 0
 
+    def __call__(self) -> dict[str, int]:
+        """Expose the stable ``usage()`` contract while keeping legacy access."""
+        return self.to_dict()
+
     def to_dict(self) -> dict[str, int]:
         return {
             "requests": self.requests,

@@ -302,6 +302,8 @@ class AdapterRegistry:
         if required is None:
             raise KeyError(f"unknown adapter contract: {kind}")
         missing = [name for name in required if not callable(getattr(adapter, name, None))]
+        if str(kind).strip() == "agent_harness" and not hasattr(adapter, "workspace"):
+            missing.append("workspace")
         if missing:
             raise TypeError(
                 f"adapter {kind!r} is missing required methods: {', '.join(missing)}"
@@ -323,6 +325,8 @@ ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
     "evaluation": ("prepare", "score", "receipt", "project_feedback"),
     "artifact": ("freeze", "fingerprint", "store", "restore"),
     "serving": ("deploy", "health", "infer", "handover", "stop"),
+    "agent_driver": ("complete", "health", "usage", "fingerprint"),
+    "agent_harness": ("capabilities", "start", "stop", "run_turn", "tools", "session", "resume"),
 }
 
 

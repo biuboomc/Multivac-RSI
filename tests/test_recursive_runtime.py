@@ -95,3 +95,61 @@ def test_recursive_coordinator_rolls_back_partial_launches():
     else:
         raise AssertionError("partial launch should fail")
     assert stopped == [0]
+
+
+def test_compute_adapter_worker_spawner_resume_preserves_level_identity():
+    adapter = _Adapter()
+    spawner = ComputeAdapterWorkerSpawner(adapter, defaults={"cpu": 2})
+    worker = spawner.resume(
+        RecursiveLevelSpec(level=1, worker_id="rsi-l1", resources={"gpu": 1}),
+        state="scheduler-handle-1",
+    )
+    assert adapter.requests == [{
+        "cpu": 2,
+        "gpu": 1,
+        "role": "worker",
+        "level": 1,
+        "worker_id": "rsi-l1",
+        "harness": "codex",
+        "resume": True,
+        "resume_handle": "scheduler-handle-1",
+    }]
+    worker.stop()
+
+
+def test_recursive_coordinator_resume_requires_explicit_spawner_support():
+    config = RecursiveRunConfig(
+        config_id="r",
+        levels=(RecursiveLevelSpec(level=0, worker_id="root"),),
+    )
+    coordinator = RecursiveWorkerCoordinator(config, spawn=lambda _spec: object())
+    try:
+        coordinator.resume({0: "old-handle"})
+    except RuntimeError as exc:
+        assert "resume" in str(exc).lower()
+    else:
+        raise AssertionError("resume must not silently create a fresh worker")
+
+
+def test_recursive_coordinator_resumes_levels_bottom_up_with_parent_safe_state():
+    config = RecursiveRunConfig(
+        config_id="r",
+        levels=(
+            RecursiveLevelSpec(level=0, worker_id="root"),
+            RecursiveLevelSpec(level=1, worker_id="child"),
+        ),
+    )
+    calls = []
+
+    class Spawner:
+        def __call__(self, spec):
+            calls.append(("start", spec.level))
+            return object()
+
+        def resume(self, spec, state):
+            calls.append(("resume", spec.level, state))
+            return object()
+
+    coordinator = RecursiveWorkerCoordinator(config, spawn=Spawner())
+    coordinator.resume({0: "root-handle", 1: "child-handle"})
+    assert calls == [("resume", 0, "root-handle"), ("resume", 1, "child-handle")]

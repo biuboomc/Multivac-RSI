@@ -311,6 +311,7 @@ OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = (
     AdapterDescriptor("rsibench_gpqa_heval", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="rsiplat.score_backends.rsibench_gpqa_heval"),
     AdapterDescriptor("posttrain_aime2025", "rsiplat", ("llm",), ("final_model",), status="implemented", host_entrypoint="rsiplat.score_backends.posttrain_aime"),
     AdapterDescriptor("ai4ai_formal", "rsiplat", ("llm",), ("source_patch",), status="implemented", host_entrypoint="rsiplat.score_backends.ai4ai_dpo"),
+    AdapterDescriptor("ai4ai_dpo", "AI4AI-Bench", ("llm",), ("source_patch",), status="runtime_adapter_unverified", host_entrypoint="rsiplat.score_backends.ai4ai_dpo:Ai4aiDpoSourceScorer", notes="source patch proxy/formal phases; Host runner required"),
     AdapterDescriptor("godel_host_eval", "rsiplat", ("llm",), ("source_solver",), status="implemented", host_entrypoint="task-package:godel_host_eval"),
     AdapterDescriptor("aar_sycophancy", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="task-package:aar_sycophancy"),
     AdapterDescriptor("lm_eval_harness", "EleutherAI/lm-evaluation-harness", ("llm",), ("weights", "final_model"), status="runtime_adapter_unverified", host_entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter", notes="text LLM tasks; adapter contract implemented, evaluator image still required"),

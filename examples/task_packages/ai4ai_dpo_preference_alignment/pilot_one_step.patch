@@ -1,0 +1,12 @@
+diff --git a/run.sh b/run.sh
+--- a/run.sh
++++ b/run.sh
+@@ -46,7 +46,7 @@ GRADIENT_ACCUMULATION_STEPS=${GRADIENT_ACCUMULATION_STEPS:-4}
+
+ # ---- optimizer and schedule ----
+ # The endpoint is explicit so formal replay does not depend on an external signal.
+-MAX_STEPS=${MAX_STEPS:-772}
++MAX_STEPS=${MAX_STEPS:-1}
+ LEARNING_RATE=${LEARNING_RATE:-5.0e-6}
+ WEIGHT_DECAY=${WEIGHT_DECAY:-0.0}
+ WARMUP_RATIO=${WARMUP_RATIO:-0.10}

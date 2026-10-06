@@ -7,6 +7,8 @@ from rsiplat.adapters import (
     EvaluationReceipt,
     ModelServingAdapterBridge,
 )
+from rsiplat.agent_driver import OpenAICompatibleDriver
+from rsiplat.runner.harness import HarnessAdapterBridge, HarnessCapabilities, HarnessTurnResult
 from rsiplat.artifacts import ArtifactStore
 
 
@@ -35,6 +37,28 @@ def test_adapter_registry_validates_external_contracts_before_runtime():
         assert "reset" in str(exc) and "close" in str(exc)
     else:
         raise AssertionError("missing adapter methods must fail validation")
+
+
+def test_adapter_registry_validates_agent_driver_usage_contract():
+    registry = AdapterRegistry()
+    driver = OpenAICompatibleDriver.local_serve("http://serve/v1", model="controller")
+    assert registry.validate("agent_driver", driver) is driver
+
+
+def test_adapter_registry_validates_agent_harness_contract():
+    class Harness:
+        def capabilities(self):
+            return HarnessCapabilities(name="fake", open_source=True)
+        def start(self, *, workdir, config):
+            pass
+        def stop(self):
+            pass
+        def run_turn(self, prompt, *, session_id=None):
+            return HarnessTurnResult(messages=())
+
+    bridge = HarnessAdapterBridge(Harness())
+    registry = AdapterRegistry()
+    assert registry.validate("agent_harness", bridge) is bridge
 
 
 def test_evaluation_receipt_is_a_stable_cross_adapter_shape():

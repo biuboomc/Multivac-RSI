@@ -203,6 +203,9 @@ class ComputeAdapterWorkerSpawner:
         self.wait_ready = wait_ready
 
     def __call__(self, spec: RecursiveLevelSpec) -> AdapterWorker:
+        return self._provision(spec)
+
+    def _provision(self, spec: RecursiveLevelSpec, *, resume_state: object | None = None) -> AdapterWorker:
         request = dict(self.defaults)
         request.update(dict(spec.resources))
         request.setdefault("role", "worker")
@@ -211,12 +214,19 @@ class ComputeAdapterWorkerSpawner:
         request.setdefault("harness", spec.harness)
         if spec.image is not None:
             request.setdefault("image", spec.image)
+        if resume_state is not None:
+            request["resume"] = True
+            request["resume_handle"] = resume_state
         handle = self.adapter.provision(request)  # type: ignore[attr-defined]
         worker = AdapterWorker(self.adapter, handle)
         if self.wait_ready:
             timeout_s = float(request.get("timeout_s", 3600))
             worker.wait("READY", timeout_s)
         return worker
+
+    def resume(self, spec: RecursiveLevelSpec, state: object | None = None) -> AdapterWorker:
+        """Reattach a scheduler-specific worker using an opaque resume handle."""
+        return self._provision(spec, resume_state=state)
 
 
 def build_worker_plan(config: RecursiveRunConfig, root: str | Path) -> tuple[RecursiveWorkerPlan, ...]:
@@ -332,6 +342,33 @@ class RecursiveWorkerCoordinator:
                 # Cleanup failure is observable through the worker/backend
                 # receipt; it must not hide the scheduler error that caused
                 # startup to fail.
+                pass
+            raise
+        return tuple(self.workers[level] for level in sorted(self.workers))
+
+    def resume(self, states: Mapping[int, object] | None = None) -> tuple[object, ...]:
+        """Resume configured levels through an explicit spawner resume seam.
+
+        A fresh ``spawn`` call is deliberately not accepted as a fallback: it
+        would look like recovery while silently discarding the prior worker.
+        """
+        if self.spawn is None:
+            raise RuntimeError("RecursiveWorkerCoordinator needs a Host worker spawner")
+        if self.workers:
+            raise RuntimeError("recursive workers are already started")
+        resumer = getattr(self.spawn, "resume", None)
+        if not callable(resumer):
+            raise RuntimeError("recursive worker spawner does not support resume")
+        state_map = dict(states or {})
+        try:
+            for spec in self.config.levels:
+                if spec.level not in state_map:
+                    raise RuntimeError(f"missing resume state for recursive level {spec.level}")
+                self.workers[spec.level] = resumer(spec, state_map[spec.level])
+        except Exception:
+            try:
+                self.stop()
+            except Exception:
                 pass
             raise
         return tuple(self.workers[level] for level in sorted(self.workers))

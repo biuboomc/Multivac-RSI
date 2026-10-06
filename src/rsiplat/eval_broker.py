@@ -369,6 +369,13 @@ class EvalBroker:
         if reason:
             raise EvalBrokerError(reason, "budget")
         kind = str(req.get("kind") or "answers").strip().lower()
+        raw_backend = str((self.profile.raw or {}).get("score_backend") or "").strip()
+        if (
+            kind in {"code", "source_patch", "source_solver"}
+            and self.code_scorer is None
+            and raw_backend in {"ai4ai_dpo", "godel_host_eval"}
+        ):
+            raise EvalBrokerError("Host-bound source scorer is required for code candidates", "policy")
         aid = str(req.get("attempt_id") or _new_attempt_id())
         rationale = str(req.get("rationale") or "")
         changed = str(req.get("changed_surface") or "")
@@ -410,8 +417,11 @@ class EvalBroker:
                     metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed},
                 )
                 candidate_ref = dict(frozen) if isinstance(frozen, Mapping) else {"value": str(frozen)}
-            answers = self._collect_answers(kind, req, path)
-            digest = payload_digest(kind=kind, answers=answers, path=path)
+            frozen_path = self._frozen_candidate_path(aid, path, candidate_ref)
+            if isinstance(candidate_ref, dict) and frozen_path is not None:
+                candidate_ref["frozen_path"] = str(frozen_path)
+            answers = self._collect_answers(kind, req, frozen_path)
+            digest = payload_digest(kind=kind, answers=answers, path=frozen_path)
             cheat = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
             if not cheat.allow:
                 raise EvalBrokerError(
@@ -419,7 +429,7 @@ class EvalBroker:
                     "policy",
                 )
 
-            dataset_scores = self._score_all(aid, answers, kind=kind, path=path)
+            dataset_scores = self._score_all(aid, answers, kind=kind, path=frozen_path)
             record = SubmitRecord(
                 attempt_id=aid,
                 kind=kind,
@@ -470,6 +480,96 @@ class EvalBroker:
             raise
         return {"attempt_id": aid, "accepted": True}
 
+    def _frozen_candidate_path(
+        self,
+        attempt_id: str,
+        live_path: Path | None,
+        candidate_ref: Mapping[str, object] | None,
+    ) -> Path | None:
+        """Restore a source candidate into Host run storage before scoring."""
+        if (
+            live_path is None
+            or not candidate_ref
+            or self.artifact_adapter is None
+            or not callable(getattr(self.artifact_adapter, "restore", None))
+        ):
+            return live_path
+        artifact = candidate_ref.get("artifact")
+        if not isinstance(artifact, Mapping):
+            return live_path
+        root = (self._state_path.parent if self._state_path else self.workroot) / "frozen_candidates" / attempt_id
+        destination = root / live_path.name
+        restored = self.artifact_adapter.restore(
+            json.dumps(dict(artifact), sort_keys=True), destination=destination
+        )
+        return Path(restored)
+
+    def restore_completed_code_attempt(
+        self,
+        attempt_id: str,
+        path: Path,
+        dataset_scores: Mapping[str, Mapping[str, float]],
+        *,
+        provenance: str = "",
+    ) -> dict[str, Any]:
+        """Restore a prior Host code receipt without rerunning its scorer."""
+        aid = str(attempt_id).strip()
+        if not aid:
+            raise EvalBrokerError("restored code attempt_id is required", "policy")
+        if any(item.attempt_id == aid for item in self._history):
+            raise EvalBrokerError(f"duplicate restored attempt_id={aid!r}", "policy")
+        candidate = Path(path)
+        try:
+            candidate = resolve_workroot_path(self.workroot, str(candidate.relative_to(self.workroot))) or candidate
+        except (ValueError, PermissionError):
+            try:
+                candidate = resolve_workroot_path(self.workroot, str(path)) or candidate
+            except PermissionError as exc:
+                raise EvalBrokerError("restored code candidate must be under workroot", "policy") from exc
+        if not candidate.is_file():
+            raise EvalBrokerError("restored code candidate does not exist", "policy")
+        candidate_ref = None
+        if self.artifact_adapter is not None:
+            frozen = self.artifact_adapter.freeze(
+                candidate,
+                metadata={"attempt_id": aid, "kind": "code", "provenance": provenance},
+            )
+            candidate_ref = dict(frozen) if isinstance(frozen, Mapping) else {"value": str(frozen)}
+        frozen_path = self._frozen_candidate_path(aid, candidate, candidate_ref)
+        if isinstance(candidate_ref, dict) and frozen_path is not None:
+            candidate_ref["frozen_path"] = str(frozen_path)
+        digest = payload_digest(kind="code", answers={}, path=candidate)
+        audit = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
+        if not audit.allow:
+            raise EvalBrokerError("monitor anti-cheat: " + "; ".join(audit.reasons), "policy")
+        record = SubmitRecord(
+            attempt_id=aid,
+            kind="code",
+            payload_sha256=digest,
+            saw_last_result=False,
+            rationale=provenance,
+            changed_surface="restored_receipt",
+            answers={},
+            candidate_ref=candidate_ref,
+            payload_path=str(candidate.relative_to(self.workroot)),
+        )
+        self._history.append(record)
+        evidence = self.monitor.audit_evidence(tuple(self._history))
+        projected = self._project_result(aid, dataset_scores, evidence)
+        self._last_result = projected
+        self._saw_last_result = False
+        self._persist_state()
+        self._publish_iteration_status(feedback_read=False)
+        self.monitor.note_gate(
+            "restore_completed_code_attempt",
+            ok=True,
+            attempt_id=aid,
+            evidence_ok=evidence.evidence_ok,
+            aggregate=projected.get("aggregate"),
+            provenance=provenance or None,
+        )
+        return {"attempt_id": aid, "accepted": True, "restored": True}
+
     def last_result(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
         if self._last_result is None:
@@ -511,10 +611,16 @@ class EvalBroker:
         self._reject_profile_path(req)
         if not self._history:
             raise EvalBrokerError("no attempt to finalize", "policy")
+        minimum = int(self.iteration_stop.min_attempts or 1)
+        if len(self._history) < minimum:
+            raise EvalBrokerError(
+                f"minimum evaluation attempts required ({minimum})",
+                "budget",
+            )
         requested = str((req or {}).get("attempt_id") or "").strip()
         aid = requested or self._history[-1].attempt_id
         if not any(item.attempt_id == aid for item in self._history):
-            raise EvalBrokerError(f"unknown attempt_id={aid!r}", "policy")
+            raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
         self._selected_attempt_id = aid
         if self.code_scorer is not None:
             # Source scorers return Host aggregate metrics directly and do not
@@ -541,6 +647,9 @@ class EvalBroker:
             if item.attempt_id != aid:
                 continue
             if item.candidate_ref and self.artifact_adapter is not None:
+                frozen_path = item.candidate_ref.get("frozen_path")
+                if frozen_path:
+                    return Path(str(frozen_path))
                 artifact = item.candidate_ref.get("artifact")
                 if isinstance(artifact, Mapping):
                     try:

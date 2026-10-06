@@ -17,6 +17,7 @@ from rsiplat.eval_contract import EvalProfile, load_eval_profile
 from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config, validate_ownership_config
 from rsiplat.recursive_runtime import RecursiveRunConfig, load_recursive_config
 from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
+from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
 from rsiplat.spec import AgentTaskView, TaskSpec
 from rsiplat.targets import TargetMode, TargetScope
 
@@ -69,6 +70,7 @@ AGENT_VISIBLE_PACKAGE_KEYS: frozenset[str] = frozenset(
         "isolation_label",
         "evaluation_goals",
         "recursive_plan",
+        "run_intent",
     }
 )
 
@@ -132,6 +134,7 @@ class TaskPackageHostView:
     role_policy_present: bool
     evaluation_config: UnifiedEvaluationConfig | None = None
     recursive_config: RecursiveRunConfig | None = None
+    run_intent: RunIntent | None = None
 
     @property
     def primary_profile(self) -> EvalProfile:
@@ -158,6 +161,7 @@ class TaskPackageAgentView:
     isolation_label: str
     evaluation_goals: Mapping[str, Any] = field(default_factory=dict)
     recursive_plan: Mapping[str, Any] = field(default_factory=dict)
+    run_intent: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -175,6 +179,7 @@ class TaskPackageAgentView:
             "isolation_label": self.isolation_label,
             "evaluation_goals": dict(self.evaluation_goals),
             "recursive_plan": dict(self.recursive_plan),
+            "run_intent": dict(self.run_intent),
         }
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_PACKAGE_KEYS}
 
@@ -232,6 +237,77 @@ def _default_readable_files(manifest: Mapping[str, Any]) -> tuple[str, ...]:
     if isinstance(raw, (list, tuple)) and raw:
         return tuple(str(x) for x in raw)
     return (".rsi/inventory.json",)
+
+
+def _synthesize_run_intent(
+    *,
+    manifest: Mapping[str, Any],
+    task_spec: TaskSpec,
+    evaluation_config: UnifiedEvaluationConfig | None,
+    recursive_config: RecursiveRunConfig | None,
+    monitor_rules: MonitorRuleSet,
+) -> RunIntent:
+    """Build the generic startup intent from existing package declarations."""
+    if evaluation_config is not None:
+        primary = evaluation_config.primary
+        evaluation = {
+            "config_id": evaluation_config.config_id,
+            "benchmark": evaluation_config.benchmark,
+            "modality": primary.modality,
+            "adapter": primary.adapter,
+            "suite": primary.suite,
+            "split": primary.split,
+            "metrics": [metric.to_dict() for metric in primary.metrics],
+            "candidate_kind": primary.candidate_kind,
+            "feedback": primary.feedback,
+            "stop": dict(primary.stop),
+            "resources": dict(primary.resources),
+            "input_contract": dict(primary.input_contract),
+            "evaluator_runtime": dict(primary.evaluator_runtime),
+        }
+        ownership = evaluation_config.ownership
+        candidate_kind = primary.candidate_kind
+        stop = dict(task_spec.extra.get("iteration_stop") or primary.stop)
+        evaluation_adapter = primary.adapter
+    else:
+        evaluation = {
+            "config_id": str(manifest.get("package_id") or task_spec.task_id),
+            "modality": "unknown",
+            "adapter": str(manifest.get("score_backend") or ""),
+            "suite": task_spec.domain,
+            "candidate_kind": str(task_spec.extra.get("candidate_kind") or "weights"),
+            "feedback": task_spec.feedback.value,
+            "metrics": [],
+        }
+        ownership = "host_orchestrated"
+        candidate_kind = str(evaluation["candidate_kind"])
+        stop = dict(task_spec.extra.get("iteration_stop") or {"mode": "agent_decides"})
+        evaluation_adapter = str(evaluation["adapter"])
+    recursive = recursive_config.agent_projection() if recursive_config is not None else {}
+    adapters: dict[str, object] = {
+        "evaluation": {"name": evaluation_adapter},
+    }
+    for kind in ("compute", "environment", "artifact", "serving", "agent_driver", "agent_harness"):
+        value = manifest.get(f"{kind}_adapter") or task_spec.extra.get(f"{kind}_adapter")
+        if value:
+            adapters[kind] = {"name": str(value)}
+    return RunIntent.from_mapping({
+        "schema_version": "rsiplat.run_intent.v1",
+        "run_id": task_spec.run_id,
+        "task_id": task_spec.task_id,
+        "ownership": ownership,
+        "candidate_kind": candidate_kind,
+        "evaluation": evaluation,
+        "loop": {"protocol": [
+            "observe", "propose_or_modify", "execute", "submit_candidate",
+            "evaluate", "receive_projected_feedback", "continue_or_stop",
+        ]},
+        "adapters": adapters,
+        "stop": stop,
+        "recursive": recursive,
+        "monitor": {"required": True, "configured": bool(monitor_rules)},
+        "visibility": {"feedback": task_spec.feedback.value},
+    })
 
 
 def load_task_package(path: str | Path) -> TaskPackage:
@@ -335,6 +411,30 @@ def load_task_package(path: str | Path) -> TaskPackage:
     elif isinstance(recursive_rel, dict):
         recursive_config = load_recursive_config(recursive_rel)
 
+    run_intent: RunIntent
+    run_intent_rel = manifest.get("run_intent")
+    if isinstance(run_intent_rel, str) and run_intent_rel.strip():
+        try:
+            run_intent = load_run_intent(_resolve_rel(root, run_intent_rel, label="run_intent"))
+        except (RunIntentError, ValueError, OSError, json.JSONDecodeError) as exc:
+            raise TaskPackageError(f"invalid run_intent: {exc}") from exc
+    elif isinstance(run_intent_rel, Mapping):
+        try:
+            run_intent = load_run_intent(run_intent_rel)
+        except (RunIntentError, ValueError) as exc:
+            raise TaskPackageError(f"invalid run_intent: {exc}") from exc
+    else:
+        try:
+            run_intent = _synthesize_run_intent(
+                manifest=manifest,
+                task_spec=task_spec,
+                evaluation_config=evaluation_config,
+                recursive_config=recursive_config,
+                monitor_rules=rules,
+            )
+        except (RunIntentError, ValueError) as exc:
+            raise TaskPackageError(f"cannot synthesize run_intent: {exc}") from exc
+
     # The initial objective is safe Agent-facing metadata. Keep evaluator
     # implementation, paths and hidden data in the Host view, but merge the
     # declared metric/stop target into TaskSpec.extra so AgentContext and the
@@ -342,12 +442,18 @@ def load_task_package(path: str | Path) -> TaskPackage:
     if evaluation_config is not None:
         extra = dict(task_spec.extra)
         extra["evaluation_goals"] = evaluation_config.agent_projection()
+        extra["run_intent"] = run_intent.agent_projection()
         if recursive_config is not None:
             extra["recursive_plan"] = recursive_config.agent_projection()
         task_spec = replace(task_spec, extra=extra)
     elif recursive_config is not None:
         extra = dict(task_spec.extra)
         extra["recursive_plan"] = recursive_config.agent_projection()
+        extra["run_intent"] = run_intent.agent_projection()
+        task_spec = replace(task_spec, extra=extra)
+    else:
+        extra = dict(task_spec.extra)
+        extra["run_intent"] = run_intent.agent_projection()
         task_spec = replace(task_spec, extra=extra)
 
     if evaluation_config is not None:
@@ -373,6 +479,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         role_policy_present=bool(task_spec.roles),
         evaluation_config=evaluation_config,
         recursive_config=recursive_config,
+        run_intent=run_intent,
     )
     agent = TaskPackageAgentView(
         package_id=package_id,
@@ -389,6 +496,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         isolation_label=agent_view.isolation_label,
         evaluation_goals=(evaluation_config.agent_projection() if evaluation_config else {}),
         recursive_plan=(recursive_config.agent_projection() if recursive_config else {}),
+        run_intent=run_intent.agent_projection(),
     )
     # Enforce agent/host split at load time (Review gate): reject packages that
     # smuggle host-only markers into the agent-visible surface or opening brief.

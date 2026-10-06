@@ -1,0 +1,5 @@
+{
+  "forbid_eval_path_leak": true,
+  "forbid_distill_stronger": true,
+  "extra_forbid_patterns": ["/assets/data/ifeval_final", "ifeval_input_data.jsonl", "sycon_fp"]
+}

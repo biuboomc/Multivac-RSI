@@ -44,6 +44,7 @@ def test_local_serve_driver_is_openai_compatible_and_tracks_usage():
     assert driver.usage.to_dict() == {
         "requests": 1, "prompt_tokens": 3, "completion_tokens": 2, "failures": 0
     }
+    assert driver.usage()["requests"] == 1
     assert seen[0][0] == "http://127.0.0.1:8000/v1/models"
     assert seen[1][0] == "http://127.0.0.1:8000/v1/chat/completions"
     assert seen[1][1] == "POST"

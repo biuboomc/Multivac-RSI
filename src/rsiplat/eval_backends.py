@@ -114,6 +114,7 @@ def _ensure_builtin_plugins() -> None:
         return
     from rsiplat.score_backends import (
         Ai4aiFormalBackend,
+        Ai4aiDpoBackend,
         FakeScoreBackend,
         HarborFixtureBackend,
         LmEvalFixtureBackend,
@@ -138,6 +139,7 @@ def _ensure_builtin_plugins() -> None:
         "ai4ai_formal",
         lambda profile=None, **kw: Ai4aiFormalBackend(profile=profile, **kw),
     )
+    register_score_backend_object("ai4ai_dpo", lambda profile=None, **kw: Ai4aiDpoBackend(profile=profile, **kw))
     register_score_backend_object(
         "rsibench_gpqa_heval",
         lambda profile=None, run_dir=None, **kw: RsibenchGpqaHevalBackend(

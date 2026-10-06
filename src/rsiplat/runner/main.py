@@ -13,6 +13,18 @@ from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
 from rsiplat.runner.engines import KNOWN_ENGINES
 
 
+def select_loop_mode(inventory: dict | None) -> str:
+    """Select the loop from declared ownership, without task-specific logic."""
+    raw = inventory if isinstance(inventory, dict) else {}
+    intent = raw.get("run_intent")
+    if isinstance(intent, dict) and str(intent.get("ownership") or "").strip() == "agent_owned":
+        return "agent_owned"
+    goals = raw.get("evaluation_goals")
+    if isinstance(goals, dict) and str(goals.get("ownership") or "").strip() == "agent_owned":
+        return "agent_owned"
+    return "host_orchestrated"
+
+
 def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
     """Write redacted live-env evidence under ``workdir/.rsi/worker_live_env.json``.
 
@@ -245,13 +257,22 @@ def main(argv: list[str] | None = None) -> int:
         iteration_raw = inventory.get("iteration_stop") if isinstance(inventory, dict) else None
         if iteration_raw:
             from rsiplat.iteration_stop import IterationStop
-            from rsiplat.runner.iteration_session import run_iteration_session
 
             stop = IterationStop.from_mapping(iteration_raw)
-            report = run_iteration_session(
-                harness, prompt=prompt, workdir=workdir,
-                session_id=args.session_id, stop=stop,
-            )
+            if select_loop_mode(inventory) == "agent_owned":
+                from rsiplat.runner.own_loop import run_owned_session
+
+                report = run_owned_session(
+                    harness, prompt=prompt, workdir=workdir,
+                    session_id=args.session_id, stop=stop,
+                )
+            else:
+                from rsiplat.runner.iteration_session import run_iteration_session
+
+                report = run_iteration_session(
+                    harness, prompt=prompt, workdir=workdir,
+                    session_id=args.session_id, stop=stop,
+                )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts
