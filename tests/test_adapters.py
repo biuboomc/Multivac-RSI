@@ -61,6 +61,21 @@ def test_adapter_registry_validates_agent_harness_contract():
     assert registry.validate("agent_harness", bridge) is bridge
 
 
+def test_adapter_registry_loads_explicit_entry_points_without_manifest_imports():
+    class EntryPoint:
+        name = "environment/entrypoint-fake"
+        value = "fake_package:factory"
+
+        def load(self):
+            return lambda **kwargs: {"loaded": kwargs}
+
+    registry = AdapterRegistry()
+    loaded = registry.load_entry_points(entries=[EntryPoint()])
+    assert loaded == ("environment:entrypoint-fake",)
+    assert registry.create("environment", "entrypoint-fake", seed=7) == {"loaded": {"seed": 7}}
+    assert registry.describe("environment", "entrypoint-fake").metadata["entry_point"] == EntryPoint.value
+
+
 def test_evaluation_receipt_is_a_stable_cross_adapter_shape():
     receipt = EvaluationReceipt(
         adapter="fake",

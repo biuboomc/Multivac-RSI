@@ -15,7 +15,10 @@ device-specific code outside the RSI kernel.
 `AdapterRegistry.validate(kind, adapter)` performs the same fail-fast method
 check for compute, environment, evaluation, artifact and serving adapters.
 Registration remains explicit; the registry never imports an arbitrary user
-module just because it appears in a task manifest.
+module just because it appears in a task manifest. Hosts that want packaged
+third-party adapters may explicitly call `AdapterRegistry.load_entry_points()`
+for the `rsiplat.adapters` group. Entry-point names use `kind/name`, and the
+loaded factory still passes the same contract validation before use.
 
 `HarnessAdapterBridge` supplies the AgentHarness surface expected by the
 runtime—`workspace`, `tools`, `session`, `run_turn`, and `resume`—around older

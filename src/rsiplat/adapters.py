@@ -318,6 +318,47 @@ class AdapterRegistry:
             return tuple(f"{k}:{n}" for k, n in sorted(self._items))
         return tuple(n for k, n in sorted(self._items) if k == kind)
 
+    def load_entry_points(
+        self,
+        *,
+        group: str = "rsiplat.adapters",
+        entries: Sequence[object] | None = None,
+    ) -> tuple[str, ...]:
+        """Load explicitly requested Python entry points into this registry.
+
+        A task manifest never triggers imports. Callers opt in at Host setup;
+        entry-point names use ``kind/name`` (or ``kind.name``), and the loaded
+        object is the adapter factory. This keeps third-party packaging out of
+        the RSI kernel while making external adapters installable.
+        """
+        if entries is None:
+            from importlib import metadata
+
+            discovered = metadata.entry_points()
+            if hasattr(discovered, "select"):
+                entries = list(discovered.select(group=group))
+            elif isinstance(discovered, Mapping):
+                entries = list(discovered.get(group, ()))
+            else:
+                entries = [item for item in discovered if getattr(item, "group", group) == group]
+        loaded: list[str] = []
+        for entry in entries:
+            raw_name = str(getattr(entry, "name", "")).replace("/", ".")
+            if "." not in raw_name:
+                raise ValueError(f"adapter entry point name must be kind/name: {raw_name!r}")
+            kind, name = raw_name.split(".", 1)
+            factory = entry.load()  # type: ignore[attr-defined]
+            if not callable(factory):
+                raise TypeError(f"adapter entry point {raw_name!r} did not load a factory")
+            self.register(
+                kind,
+                name,
+                factory,
+                metadata={"entry_point": str(getattr(entry, "value", "")), "group": group},
+            )
+            loaded.append(f"{kind}:{name}")
+        return tuple(loaded)
+
 
 ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
     "compute": ("provision", "lease", "wait", "exec", "logs", "put", "get", "release", "usage"),
