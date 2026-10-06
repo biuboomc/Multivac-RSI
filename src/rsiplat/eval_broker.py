@@ -154,6 +154,8 @@ class EvalBroker:
     weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None
     dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
     code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None
+    evaluation_adapter: Any = None
+    evaluation_target: Mapping[str, object] = field(default_factory=dict)
     # Optional Host-owned object for artifact types whose scorer needs the
     # submitted path (for example PostTrainBench final_model).  Keeping the
     # object private prevents the Agent from selecting or replacing it.
@@ -190,6 +192,8 @@ class EvalBroker:
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         dataset_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
         code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
+        evaluation_adapter: Any = None,
+        evaluation_target: Mapping[str, object] | None = None,
         score_backend: Any = None,
         artifact_adapter: Any = None,
         iteration_stop: IterationStop | None = None,
@@ -218,6 +222,8 @@ class EvalBroker:
             weights_scorer=weights_scorer,
             dataset_scorer=dataset_scorer,
             code_scorer=code_scorer,
+            evaluation_adapter=evaluation_adapter,
+            evaluation_target=dict(evaluation_target or {}),
             score_backend=score_backend,
             artifact_adapter=artifact_adapter,
             iteration_stop=iteration_stop or IterationStop(),
@@ -236,6 +242,7 @@ class EvalBroker:
         journal: TrajectoryJournal | None = None,
         weights_scorer: Callable[[Path, EvalProfile], dict[str, str]] | None = None,
         code_scorer: Callable[[Path, EvalProfile], dict[str, dict[str, float]]] | None = None,
+        evaluation_adapter: Any = None,
         backend_kwargs: Mapping[str, Any] | None = None,
         resume: bool = False,
     ) -> "EvalBroker":
@@ -273,6 +280,12 @@ class EvalBroker:
             journal=journal,
             weights_scorer=weights_scorer,
             code_scorer=code_scorer,
+            evaluation_adapter=evaluation_adapter,
+            evaluation_target=(
+                dict(package.host.run_intent.evaluation)
+                if evaluation_adapter is not None and getattr(package.host, "run_intent", None) is not None
+                else None
+            ),
             dataset_scorer=scorer,
             score_backend=backend,
             artifact_adapter=artifact_adapter,
@@ -683,6 +696,10 @@ class EvalBroker:
                     return _answers_from_policy(self.profile, loaded["_policy"])
                 return loaded
             raise EvalBrokerError("answers kind needs inline answers or a workroot path", "policy")
+        if self.evaluation_adapter is not None:
+            if path is None:
+                raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
+            return {}
         if kind == "code" and self.code_scorer is not None:
             return {}
         if kind in {"weights", "code"}:
@@ -716,6 +733,19 @@ class EvalBroker:
         kind: str = "answers",
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
+        if self.evaluation_adapter is not None:
+            run_dir = self._state_path.parent if self._state_path is not None else self.workroot
+            target = dict(self.evaluation_target)
+            if not getattr(self, "_adapter_prepared", False):
+                self.evaluation_adapter.prepare(target, run_dir=run_dir)
+                self._adapter_prepared = True
+            candidate: object = path if path is not None else dict(answers)
+            receipt = self.evaluation_adapter.score(candidate, target, run_dir=run_dir)
+            feedback = self.evaluation_adapter.project_feedback(receipt, policy={})
+            metrics = feedback.get("metrics") if isinstance(feedback, Mapping) else None
+            if not isinstance(metrics, Mapping):
+                metrics = receipt.metrics
+            return {"_adapter": {str(k): float(v) for k, v in metrics.items()}}
         if kind == "code" and self.code_scorer is not None:
             if path is None:
                 raise EvalBrokerError("code_scorer needs a source path", "policy")
@@ -751,6 +781,9 @@ class EvalBroker:
         hill_vals: list[float] = []
         datasets_out: list[dict[str, Any]] = []
         capability_ok: bool | None = None
+        adapter_scores = dataset_scores.get("_adapter")
+        if isinstance(adapter_scores, Mapping) and adapter_scores:
+            hill_vals.append(statistics.fmean(float(v) for v in adapter_scores.values()))
         for ds in self.profile.datasets or ():
             per_item = dict(dataset_scores.get(ds.id, {}))
             agg = statistics.fmean(per_item.values()) if per_item else None

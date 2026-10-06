@@ -73,3 +73,15 @@
 The full local run reached `535 passed, 33 skipped`; three remaining failures are
 Windows-environment limitations (GBK subprocess decoding, container harness
 fixture behavior, and symlink privilege) and are independent of this slice.
+
+### Task 4: Generic evaluation adapter seam
+
+**Files:**
+- Modify: `src/rsiplat/eval_broker.py`
+- Modify: `src/rsiplat/monitor.py`
+- Create: `tests/test_eval_broker_adapter.py`
+
+- [x] Inject an `EvaluationAdapter` without adding benchmark-specific Broker branches.
+- [x] Route prepare/score/project_feedback through the adapter and retain a receipt-derived aggregate.
+- [x] Permit configuration-declared candidate kinds while keeping the legacy scorer fallback.
+- [x] Verify the generic adapter path and DPO/legacy source freeze regressions.

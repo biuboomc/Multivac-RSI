@@ -544,7 +544,7 @@ class Monitor:
         reasons: list[str] = []
         flags: list[str] = []
         kind = str(sub.kind or "").strip().lower()
-        if kind not in {"answers", "weights", "code"}:
+        if not kind:
             reasons.append(f"unknown submit kind {kind!r}")
         text = " ".join(
             [
