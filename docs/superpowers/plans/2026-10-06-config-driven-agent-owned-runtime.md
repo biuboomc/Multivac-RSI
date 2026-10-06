@@ -34,12 +34,12 @@
 - `RunIntent.to_dict() -> dict[str, object]`
 - `load_run_intent(source) -> RunIntent`
 
-- [ ] Write tests for schema validation, safe projection, and immutable startup identity.
-- [ ] Run the new tests and observe failure because the contract is missing.
-- [ ] Implement the dataclass and loader with `rsiplat.run_intent.v1` validation.
-- [ ] Have `TaskPackage` synthesize a run intent from existing evaluation, stop, recursive, monitor, and adapter declarations when no explicit file is present.
-- [ ] Include only the safe projection in `TaskPackageAgentView` and reject Host-only markers.
-- [ ] Run the focused tests again.
+- [x] Write tests for schema validation, safe projection, and immutable startup identity.
+- [x] Run the new tests and observe failure because the contract is missing.
+- [x] Implement the dataclass and loader with `rsiplat.run_intent.v1` validation.
+- [x] Have `TaskPackage` synthesize a run intent from existing evaluation, stop, recursive, monitor, and adapter declarations when no explicit file is present.
+- [x] Include only the safe projection in `TaskPackageAgentView` and reject Host-only markers.
+- [x] Run the focused tests again.
 
 ### Task 2: Materialize startup state and route ownership
 
@@ -53,12 +53,12 @@
 - `run_owned_session(..., stop: IterationStop | None = None) -> dict[str, object]`
 - `write_run_intent(workdir, projection) -> Path`
 
-- [ ] Write tests proving only the initial prompt is Host-authored and later prompts come from `.rsi/agent_next.json`.
-- [ ] Run them and observe failure because the current iteration scheduler generates Host continuation prompts.
-- [ ] Materialize `.rsi/run_intent.json` from the safe projection without overwriting a different existing intent.
-- [ ] Route declared `agent_owned` tasks to `run_owned_session`; keep `run_iteration_session` for compatibility ownership modes.
-- [ ] Enforce attempts, wall-time, minimum attempts, explicit Agent stop, and a bounded turn safety cap without creating semantic prompts.
-- [ ] Run focused Agent-owned tests.
+- [x] Write tests proving only the initial prompt is Host-authored and later prompts come from `.rsi/agent_next.json`.
+- [x] Run them and observe failure because the current iteration scheduler generates Host continuation prompts.
+- [x] Materialize `.rsi/run_intent.json` from the safe projection without overwriting a different existing intent.
+- [x] Route declared `agent_owned` tasks to `run_owned_session`; keep `run_iteration_session` for compatibility ownership modes.
+- [x] Enforce attempts, wall-time, minimum attempts, explicit Agent stop, and a bounded turn safety cap without creating semantic prompts.
+- [x] Run focused Agent-owned tests.
 
 ### Task 3: Regression validation
 
@@ -66,7 +66,10 @@
 - Modify: `tests/test_iteration_session.py` only if compatibility behavior needs an explicit assertion.
 - Modify: `tests/test_task_package.py` only if the new projection changes its expected safe fields.
 
-- [ ] Run schema, task-package projection, ownership, harness, recursive, and iteration-session tests.
-- [ ] Run the full local test suite with the repository's available Python runtime.
-- [ ] Inspect `git diff` and confirm no GPU/rjob/remote evaluator command was introduced.
+- [x] Run schema, task-package projection, ownership, harness, recursive, and iteration-session tests.
+- [x] Run the full local test suite with the repository's available Python runtime.
+- [x] Inspect `git diff` and confirm no GPU/rjob/remote evaluator command was introduced.
 
+The full local run reached `535 passed, 33 skipped`; three remaining failures are
+Windows-environment limitations (GBK subprocess decoding, container harness
+fixture behavior, and symlink privilege) and are independent of this slice.
