@@ -267,7 +267,7 @@ class EvalBroker:
         artifact_adapter = None
         eval_config = getattr(package.host, "evaluation_config", None)
         candidate_kind = getattr(getattr(eval_config, "primary", None), "candidate_kind", "")
-        if candidate_kind in {"code", "source_patch", "source_solver"}:
+        if candidate_kind in {"code", "source_patch", "source_solver", "final_model"} or evaluation_adapter is not None:
             from rsiplat.adapters import ArtifactStoreAdapter
             from rsiplat.artifacts import ArtifactStore
 
@@ -424,7 +424,11 @@ class EvalBroker:
 
         try:
             candidate_ref = None
-            if kind in {"code", "source_patch", "source_solver"} and path is not None and self.artifact_adapter is not None:
+            if (
+                path is not None
+                and self.artifact_adapter is not None
+                and (kind in {"code", "source_patch", "source_solver"} or self.evaluation_adapter is not None)
+            ):
                 frozen = self.artifact_adapter.freeze(
                     path,
                     metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed},
