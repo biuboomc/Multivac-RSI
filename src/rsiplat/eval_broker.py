@@ -427,7 +427,7 @@ class EvalBroker:
             if (
                 path is not None
                 and self.artifact_adapter is not None
-                and (kind in {"code", "source_patch", "source_solver"} or self.evaluation_adapter is not None)
+                and (kind in {"code", "source_patch", "source_solver"} or self.evaluation_adapter is not None or path.is_dir())
             ):
                 frozen = self.artifact_adapter.freeze(
                     path,
