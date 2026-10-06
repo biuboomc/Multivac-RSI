@@ -9,6 +9,8 @@ def model_dir(tmp_path):
  d=tmp_path/"final_model";d.mkdir();(d/"config.json").write_text(json.dumps({"architectures":["MiniCPMForCausalLM"]}));(d/"adapter_model.safetensors").write_bytes(b"weights");return d
 def test_package_and_final_model_backend_fail_closed(tmp_path):
  package=load_task_package(PACKAGE);backend=resolve_score_backend(package.primary_profile,name="posttrain_aime2025");assert isinstance(backend,PostTrainAimeBackend)
+ assert package.host.evaluation_config.ownership == "agent_owned"
+ assert package.agent.run_intent["ownership"] == "agent_owned"
  with pytest.raises(GodelProtocolError,match="explicit Host"): backend.score(Path("/tmp/no-answer"),package.primary_profile)
  assert len(backend.validate_final_model(model_dir(tmp_path)))==64
 

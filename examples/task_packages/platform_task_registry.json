@@ -53,7 +53,7 @@
       "evaluator": {"backend": "posttrain_aime2025", "profile": "AIME2025"},
       "evaluation": {"config_id": "posttrainbench-aime2025", "modality": "llm", "adapter": "posttrain_aime2025", "runtime_fingerprint": "sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31"},
       "monitor": {"required": true, "contract": "method+evidence+trajectory"},
-      "ownership": "host_orchestrated_feedback_loop",
+      "ownership": "agent_owned_pending",
       "evidence": "examples/task_packages/posttrainbench_aime2025/RUN_PROGRESS.md",
       "limitation": "ROLL evaluator runtime differs from upstream vLLM pin"
     },

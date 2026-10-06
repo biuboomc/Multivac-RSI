@@ -2,7 +2,7 @@
   "schema_version": "rsiplat.evaluation_config.v1",
   "config_id": "posttrainbench-aime2025",
   "benchmark": "PostTrainBench AIME 2025",
-  "ownership": "host_orchestrated_feedback_loop",
+  "ownership": "agent_owned",
   "baseline": {"required": true, "comparison": "matched_base_model", "metric": "accuracy"},
   "targets": [
     {
