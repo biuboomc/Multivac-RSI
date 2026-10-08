@@ -13,7 +13,7 @@ import json
 import threading
 import time
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureWaitTimeout
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Mapping, Protocol
@@ -207,7 +207,12 @@ class ThreadedEvaluationBackend:
     def wait(self, handle: EvaluationHandle, *, timeout_s: float | None = None) -> EvaluationStatus:
         entry = self._entry(handle)
         if entry.future is not None and not entry.future.cancelled():
-            entry.future.result(timeout=timeout_s)
+            try:
+                entry.future.result(timeout=timeout_s)
+            except FutureWaitTimeout as exc:
+                # Python 3.10's Future timeout is not the built-in exception.
+                # Keep one public observation contract across runtime versions.
+                raise TimeoutError("evaluation observation timed out; original handle remains live") from exc
         return self.status(handle)
 
     def cancel(self, handle: EvaluationHandle) -> EvaluationStatus:
