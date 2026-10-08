@@ -119,6 +119,7 @@ class DshHarness(CliHarnessGlue):
             tools=caps.tools,
             subagents=caps.subagents,
             notes=tuple(notes),
+            native_trace_export=True,
         )
 
     def resolve_binary(self) -> str | None:
@@ -127,6 +128,20 @@ class DshHarness(CliHarnessGlue):
         if _dsh_sdk_available():
             return "deepseek_harness.sdk"
         return super().resolve_binary()
+
+    def trace_sources(self, session_id: str) -> tuple:
+        from rsiplat.runner.trace_evidence import TraceSource
+        if self._workdir is None or self._surface is None:
+            return ()
+        sources = []
+        event_path = self._workdir / ".rsi/harness_trajectory.jsonl"
+        if event_path.is_file():
+            sources.append(TraceSource(self._workdir, ".rsi/harness_trajectory.jsonl", "harness_events.jsonl", kind="sdk_events"))
+        profile = self._surface.paths.profile
+        for path in sorted((profile / "sessions").rglob("session.v3.jsonl.zstd")):
+            if path.parent.name == session_id:
+                sources.append(TraceSource(profile, path.relative_to(profile).as_posix(), "native/session.jsonl", format="zstd_jsonl"))
+        return tuple(sources)
 
     def run_turn(self, prompt: str, *, session_id: str | None = None):
         # Validate provider even when the SDK/binary is absent (cli_glue would

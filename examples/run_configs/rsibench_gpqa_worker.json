@@ -19,6 +19,7 @@
     "python": "python3",
     "timeout_s": 21600,
     "session_id": "gpqa-agent",
+    "evidence": {"native_trace": "required", "max_bytes": 67108864},
     "driver": {
       "kind": "openai_compatible",
       "base_url": "http://203.0.113.10:3888/v1",

@@ -579,6 +579,8 @@ def run_agent_cpu_worker(
     disk_gb: int = 20,
     python: str = "python3",
     session_id: str | None = None,
+    native_evidence: Any = None,
+    artifacts_resolve: Callable | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -604,6 +606,13 @@ def run_agent_cpu_worker(
     work = workdir or "/workspace"
     _reject_host_home("workdir", work, home)
     merged: dict[str, str] = {str(k): str(v) for k, v in (env or {}).items()}
+    if native_evidence is not None:
+        from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
+        if not isinstance(native_evidence, AgentEvidenceSpec):
+            raise ValueError("native_evidence must be an AgentEvidenceSpec")
+        if native_evidence.native_trace != "disabled" and not session_id:
+            raise ValueError("native evidence requires an explicit session_id")
+        merged[CONFIG_ENV] = json.dumps(native_evidence.to_dict())
     if gate_endpoint is not None or advertise_host:
         if not gate_endpoint:
             raise ValueError("agent CPU worker needs a tcp:// gate address")
@@ -702,6 +711,20 @@ def run_agent_cpu_worker(
                 # Sensible default when Host staged files but forgot evidence_dir
                 # (launch wrappers often have a RUN dir separately — prefer explicit).
                 evid = Path(stage_dir) / "artifacts"
+            if native_evidence is not None and native_evidence.native_trace != "disabled":
+                from rsiplat.trace_retention import retain_worker_native_trace
+                from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
+                if evid is None:
+                    raise TraceEvidenceError("native evidence requires a Host evidence directory")
+                try:
+                    retain_worker_native_trace(compute, lid, workdir=work, destination=evid / "native_trace",
+                        engine=harness, session_id=session_id, spec=native_evidence,
+                        secrets=credential_values(merged), resolver=artifacts_resolve)
+                except TraceEvidenceError:
+                    marker = json.dumps({"ok": False, "stop": "evidence_capture_error", "harness": harness,
+                        "error_kind": "evidence", "error": "required native trace was not retained"})
+                    result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
+                        result.stderr, result.duration_s, timed_out=result.timed_out)
             try:
                 _pull_worker_live_env(
                     compute,

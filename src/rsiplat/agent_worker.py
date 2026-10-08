@@ -8,7 +8,7 @@ import tempfile
 import uuid
 
 from rsiplat.agent_cpu import container_gate_endpoint, run_agent_cpu_worker
-from rsiplat.agent_process import AgentProcessSpec, configured_agent_env, session_report
+from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, configured_agent_env, session_report
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None):
@@ -33,6 +33,7 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
             env=env, gate_endpoint=endpoint, gate_token=token, stage_dir=stage_dir,
             evidence_dir=evidence, require_live_env=True,
             runtime_source_root=worker.get("runtime_source_root"), on_ready=on_ready,
+            native_evidence=spec.evidence, artifacts_resolve=getattr(getattr(host, "artifacts", None), "resolve", None),
             **worker["resources"],
         )
     except Exception:
@@ -41,7 +42,7 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
     # Tokens and driver credentials are never retained in exec output.
     sensitive = [token]
     if spec.driver.api_key_env:
-        sensitive.append(env[spec.driver.api_key_env])
+        sensitive.append(env[DRIVER_CREDENTIAL_ENV])
     def redact(value):
         for secret in sensitive:
             value = value.replace(secret, "[REDACTED]")
@@ -50,6 +51,16 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
     (evidence / "stdout.log").write_text(stdout, encoding="utf-8")
     (evidence / "stderr.log").write_text(stderr, encoding="utf-8")
     report = session_report(stdout, result.exit_code, session_id=spec.session_id, timed_out=result.timed_out)
+    if spec.evidence.native_trace != "disabled":
+        retained = evidence / "native_trace/retention_receipt.json"
+        native = json.loads(retained.read_text()) if retained.is_file() else {"ok": False, "retained": False}
+        if spec.evidence.native_trace == "required" and native.get("retained") is not True:
+            original = report.get("agent_report", report)
+            report = {**report, "ok": False, "stop": "evidence_capture_error", "agent_report": original}
+        report["native_evidence"] = native
+        journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
+            ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
+            native_records=native.get("native_records"), artifact_id=native.get("artifact_id"))
     journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
