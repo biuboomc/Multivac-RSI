@@ -18,6 +18,16 @@ class ProcessBoundaryError(RuntimeError):
     pass
 
 
+def _enter_network_namespace(mode):
+    """Trusted launch preparation, before privileges are dropped permanently."""
+    if mode not in ('open', 'none'):
+        raise ProcessBoundaryError('controlled network mode must be open or none')
+    if mode == 'none':
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.unshare(0x40000000) != 0:  # CLONE_NEWNET; no interfaces/routes inherited.
+            raise ProcessBoundaryError('cannot create offline network namespace, errno=' + str(ctypes.get_errno()))
+
+
 class Ruleset(ctypes.Structure):
     _fields_ = [("handled_access_fs", ctypes.c_uint64)]
 
@@ -52,6 +62,7 @@ def _check_proc_runtime_mounts():
 def apply_boundary(policy: dict) -> int:
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"}:
         raise ProcessBoundaryError("process boundary requires a supported Linux architecture")
+    _enter_network_namespace(policy.get('network', 'open'))
     denied = _paths(policy.get("deny_read_roots", []))
     proc_writes = policy.get("proc_runtime_writes", False)
     if not isinstance(proc_writes, bool):

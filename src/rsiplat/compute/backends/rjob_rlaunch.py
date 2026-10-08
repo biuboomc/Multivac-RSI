@@ -221,6 +221,7 @@ class _Job:
     credential_boundary_checked: bool = False
     boundary_python: str | None = None
     platform_runtime_installed: bool = False
+    network: NetworkMode = NetworkMode.OPEN
 
 
 class RjobRlaunchBackend:
@@ -233,7 +234,9 @@ class RjobRlaunchBackend:
         rjob_bin: str = "rjob",
         control_python: str = "/usr/bin/python3",
         worker_python: str | None = None,
+        worker_python_by_image: Mapping[str, str] | None = None,
         automount_service_account_token: bool = False,
+        enforce_network_policy: bool = False,
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
         charged_group: str = DEFAULT_CHARGED_GROUP,
@@ -274,7 +277,24 @@ class RjobRlaunchBackend:
                     or any(char in worker_python for char in ("\\", "\x00", "\n", "\r"))):
                 raise ValueError("worker_python must be a canonical absolute POSIX path")
         self._worker_python = worker_python
+        if worker_python_by_image is not None and not isinstance(worker_python_by_image, Mapping):
+            raise ValueError('worker_python_by_image must be a mapping of pinned images to paths')
+        self._worker_python_by_image = dict(worker_python_by_image or {})
+        for image_key, path in self._worker_python_by_image.items():
+            if not isinstance(image_key, str) or not re.fullmatch(r'[^@\s]+/[^@\s]+@sha256:[0-9a-f]{64}', image_key):
+                raise ValueError('worker_python_by_image requires digest-pinned image keys')
+            if (not isinstance(path, str) or not path or path == '/' or path.startswith('//')
+                    or not PurePosixPath(path).is_absolute() or path != PurePosixPath(path).as_posix()
+                    or '..' in PurePosixPath(path).parts or any(char in path for char in ('\\', '\x00', '\n', '\r'))):
+                raise ValueError('worker_python_by_image paths must be canonical absolute POSIX paths')
+        if not isinstance(enforce_network_policy, bool):
+            raise ValueError('enforce_network_policy must be boolean')
+        if enforce_network_policy and automount_service_account_token:
+            raise ValueError('enforce_network_policy requires controlled execution without service account tokens')
+        self._enforce_network_policy = enforce_network_policy
         self._automount_service_account_token = automount_service_account_token
+        if process_boundary_policy is not None and 'network' in process_boundary_policy:
+            raise ValueError('network is resolved from role policy; use enforce_network_policy')
         self._process_boundary_policy = copy.deepcopy(dict(process_boundary_policy or _DEFAULT_PROCESS_BOUNDARY))
         if not isinstance(proc_runtime_writes, bool):
             raise ValueError("proc_runtime_writes must be boolean")
@@ -283,6 +303,10 @@ class RjobRlaunchBackend:
         if worker_python is not None and any(PurePosixPath(worker_python).is_relative_to(PurePosixPath(root))
                 for root in self._process_boundary_policy['writable_roots']):
             raise ValueError("worker_python must be outside research writable roots")
+        if any(PurePosixPath(path).is_relative_to(PurePosixPath(root))
+               for path in self._worker_python_by_image.values()
+               for root in self._process_boundary_policy['writable_roots']):
+            raise ValueError('worker_python_by_image must be outside research writable roots')
         self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
         self._charged_group = charged_group
         self._default_image = image
@@ -346,7 +370,7 @@ class RjobRlaunchBackend:
             gpu_types=(
                 frozenset({"A100-80G", "H800", "H200"}) if self._max_gpu > 0 else frozenset()
             ),
-            network_modes=frozenset({NetworkMode.OPEN}),
+            network_modes=frozenset({NetworkMode.OPEN, NetworkMode.NONE}) if self._enforce_network_policy else frozenset({NetworkMode.OPEN}),
             read_only_mounts=False,
             read_write_mounts=False,
             env_injection=True,
@@ -629,7 +653,7 @@ class RjobRlaunchBackend:
             return channel
         if job.boundary_python is None:
             try:
-                python = self._worker_python
+                python = self._worker_python_by_image.get(getattr(job, 'image', self._default_image), self._worker_python)
                 if python is None:
                     located = channel.run(['bash','-lc','command -v python3'],30)
                     python = located.stdout.strip().splitlines()[-1] if located.stdout.strip() else ''
@@ -659,6 +683,7 @@ class RjobRlaunchBackend:
                 raise
         policy = copy.deepcopy(self._process_boundary_policy)
         policy['path'] = str(PurePosixPath(job.boundary_python).parent) + ':/usr/local/bin:/usr/bin:/bin'
+        policy['network'] = getattr(job, 'network', NetworkMode.OPEN).value if self._enforce_network_policy else NetworkMode.OPEN.value
         return ConfinedSshChannel(channel,job.boundary_python,policy,self._process_boundary_source)
 
     # -------------------------------------------------------------- lifecycle
@@ -756,6 +781,7 @@ class RjobRlaunchBackend:
             image=image,
             gpu=int(req.spec.gpu),
             ssh_host=self._ssh_gateway,
+            network=req.policy.network,
         )
         with self._lock:
             self._jobs[str(h)] = job
