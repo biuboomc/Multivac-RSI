@@ -1,0 +1,6 @@
+lm_eval==0.4.9.2
+torch==2.10.0
+transformers==4.57.6
+huggingface-hub==0.36.2
+datasets==3.1.0
+accelerate==1.7.0

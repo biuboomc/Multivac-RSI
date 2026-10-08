@@ -33,6 +33,8 @@ python examples/toy_primes/run.py --feedback bit  # 端到端 toy：agent 自造
 
 `examples/toy_primes/run.py` 用 `LocalProcessBackend` 跑完整闭环：agent 用 `env.exec` 生成题目、注册 verifier、提交候选进档案；host 扮演外循环，在 agent 申请不到的 `HEVAL` 角色里用隐藏题评测、给出 valid/suspicious 判定、按粒度发布反馈。
 
+配置驱动的真实 Harness 进程入口是 `rsiplat-run <config.json>`，详见 [配置启动入口](docs/CONFIGURED_RUN_ENTRY.md)。已有 [本地 lm-eval 示例](examples/run_configs/library_arc_cpu.json) 可先用 `--check` 检查配置。当前该入口仅支持 `dev-open` 的本地进程；远端统一装配仍在整合中。
+
 ## v1 极简 RSI 内核与兼容层
 
 在已有服务之上，仓库提供一个不绑定领域的最小工作流抽象：
