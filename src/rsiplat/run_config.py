@@ -242,13 +242,25 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
-            return run_agent_process(host, spec)
-        from rsiplat.agent_worker import run_configured_worker
-        def on_ready(compute, lease):
-            setup.bind_worker(host, package, compute, lease)
-            if host._eval_broker is None:
-                raise ValueError("task setup did not bind configured evaluation before Agent execution")
-        return run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
+            report = run_agent_process(host, spec)
+        else:
+            from rsiplat.agent_worker import run_configured_worker
+            def on_ready(compute, lease):
+                setup.bind_worker(host, package, compute, lease)
+                if host._eval_broker is None:
+                    raise ValueError("task setup did not bind configured evaluation before Agent execution")
+            report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
+        # A selected trusted plugin may apply a fixed post-selection protocol.
+        # Cleanup runs separately, including when Agent startup/execution fails.
+        finalize = getattr(setup, "finalize", None)
+        if callable(finalize):
+            finalization = finalize(host, package, report)
+            if not isinstance(finalization, Mapping) or not isinstance(finalization.get("ok"), bool):
+                raise TypeError("task finalization must return a report with boolean ok")
+            report = {**report, "task_finalization": dict(finalization)}
+            if finalization["ok"] is False:
+                report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+        return report
     finally:
         try:
             setup.close(host)

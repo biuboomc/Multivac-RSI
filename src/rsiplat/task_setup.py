@@ -18,6 +18,7 @@ class TaskSetup(Protocol):
     def prepare_package(self, package): ...
     def prepare_agent(self, host, package) -> Path: ...
     def bind_worker(self, host, package, compute, lease) -> None: ...
+    def finalize(self, host, package, report) -> dict: ...
     def close(self, host) -> None: ...
 
 
@@ -36,6 +37,9 @@ class DefaultTaskSetup:
     def close(self, host):
         pass
 
+    def finalize(self, host, package, report):
+        return {"ok": True}
+
 
 def validate_setup(setup):
     if getattr(setup, "evaluation_binding", None) not in {"startup", "worker_ready"}:
@@ -43,4 +47,6 @@ def validate_setup(setup):
     for method in ("prepare_package", "prepare_agent", "bind_worker", "close"):
         if not callable(getattr(setup, method, None)):
             raise TypeError("task setup is missing " + method)
+    if hasattr(setup, "finalize") and not callable(setup.finalize):
+        raise TypeError("task setup finalize must be callable")
     return setup
