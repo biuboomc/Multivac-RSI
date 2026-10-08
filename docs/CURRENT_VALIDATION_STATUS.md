@@ -23,6 +23,8 @@
 
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 
+GPQA 分支现已 fast-forward 到公共 `0abaf65`，包含受保护 evaluator 程序包安装能力。新增回归覆盖原 GPQA 权重/源任务/评测生命周期、Agent 所有权及 protected runtime/worker 环境：Windows 125 passed/3 skipped，Linux 128 passed/0 skipped。Windows 跳过两项源数据检查及实际 Linux no-follow；Linux 在现有 RSIBench-Data 上全部执行。源码归档与传输摘要一致，见 `docs/evidence/2026-10-09-gpqa-protected-runtime-regression.json`。无 driver 调用、无 worker 分配；不代替新的真实训练/full100 推理，也不弥补历史原生轨迹缺口。
+
 GPQA 分支已同步到共有 worker Python、失败分类和 DSH 会话生命周期修复，并将两个数据依赖检查改为读取 `RSIBENCH_DATA`。当前共有源码与任务分支源码一致；相关 Windows 检查 89 passed/2 skipped（本机无数据），Linux 在现有源任务树上 91 passed/0 skipped。完整 full100 profile 的答案与 100 个源任务的 solve/test 声明逐个一致；源任务树为无 Git 元数据的 staging，记录内容摘要而不虚报版本。证据 `docs/evidence/2026-10-09-gpqa-common-regression.json`。这是无 driver/无 GPU 的合约与源任务回归，不是新训练、full100 推理或最终公共版本验收。此前被跳过的答案文件冒充 weights fixture 已纠正为答案投影测试，真实 weights 必须有 Host checkpoint scorer 的门禁保留。
 
 补充修复：配置入口从冻结 RunIntent 注入循环所有权和停止规则，工作区 inventory 不能切到旧 Host 续提示循环。AI4AI 任务 staging 的所有权投影缺失已在实跑前修正。driver 凭据来源变量通过内部 API_KEY 别名传输，兼容网关保留变量过滤；不向工具继承任意自定义来源变量。GPQA 原生轨迹的历史缺口不能由新 SDK 诊断追溯补造。
