@@ -8,6 +8,8 @@ not these classes.
 from __future__ import annotations
 
 import os
+import hashlib
+import json
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -153,7 +155,8 @@ class DshHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None and self._surface is not None
-        provider = (os.environ.get("DSH_PROVIDER") or "").strip()
+        engine_env = self._engine_env()
+        provider = (engine_env.get("DSH_PROVIDER") or "").strip()
         if provider.lower() == "openai":
             return HarnessTurnResult(
                 messages=(),
@@ -174,31 +177,31 @@ class DshHarness(CliHarnessGlue):
                     messages=(), status="error",
                     error="deepseek-harness-sdk not installed",
                 )
-            proc = self.invoke([binary, "--version"], timeout_s=30)
-            return self._result_from_process(
-                prompt, proc, binary=binary, surface_files=surface_files,
-            )
+            return HarnessTurnResult(messages=(), status="error", error="DSH turns require deepseek-harness-sdk; a CLI version probe cannot execute research")
 
         kwargs: dict[str, object] = {
             "cwd": str(self._workdir),
             "dsh_home": str(self._surface.paths.profile),
+            "env": engine_env,
+            "request_timeout_seconds": float(engine_env.get("RSI_AGENT_TIMEOUT_S") or 7200),
         }
-        if os.environ.get("DSH_MODEL"):
-            kwargs["model"] = os.environ["DSH_MODEL"]
+        if engine_env.get("DSH_MODEL"):
+            kwargs["model"] = engine_env["DSH_MODEL"]
         if provider:
             kwargs["provider"] = provider
         base_url = (
-            os.environ.get("DSH_BASE_URL")
-            or os.environ.get("DEEPSEEK_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
+            engine_env.get("DSH_BASE_URL")
+            or engine_env.get("DEEPSEEK_BASE_URL")
+            or engine_env.get("OPENAI_BASE_URL")
             or ""
         ).strip()
         if base_url:
             kwargs["base_url"] = base_url
         api_key = (
-            os.environ.get("DSH_API_KEY")
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
+            self._agent_driver_env.get("OPENAI_API_KEY")
+            or engine_env.get("DSH_API_KEY")
+            or engine_env.get("DEEPSEEK_API_KEY")
+            or engine_env.get("OPENAI_API_KEY")
             or ""
         ).strip()
         if api_key:
@@ -210,6 +213,20 @@ class DshHarness(CliHarnessGlue):
         try:
             with DeepSeekHarness(**kwargs) as harness:  # type: ignore[arg-type]
                 result = harness.run(prompt, session_id=session_id)
+            events = getattr(result, "events", ()) or ()
+            # Preserve actual SDK events for the ownership audit. This is
+            # observational evidence; it never generates a research action.
+            trace = self._workdir / ".rsi" / "harness_trajectory.jsonl"
+            trace.parent.mkdir(exist_ok=True)
+            with trace.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"event": "run_turn", "requester": "agent",
+                    "session_id": session_id, "engine": "dsh", "model": kwargs.get("model"),
+                    "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}) + "\n")
+                for event in events:
+                    row = json.dumps({"event": "sdk_event", "session_id": session_id, "data": event}, ensure_ascii=False)
+                    if api_key:
+                        row = row.replace(api_key, "[REDACTED]")
+                    stream.write(row + "\n")
             text = getattr(result, "final_response", None) or ""
             finish = getattr(result, "finish_reason", None)
             if not text:
@@ -218,7 +235,14 @@ class DshHarness(CliHarnessGlue):
             err = None
             if finish and str(finish).lower() in {"error", "failed", "aborted"}:
                 status = "error"
-                err = text
+                failure = None
+                for event in reversed(events):
+                    if isinstance(event, Mapping) and event.get("type") == "turn/end":
+                        failure = ((event.get("data") or {}).get("reason") or {}).get("error")
+                        break
+                err = str(failure.get("message") or text) if isinstance(failure, Mapping) else text
+                if api_key:
+                    err = err.replace(api_key, "[REDACTED]")
             return HarnessTurnResult(
                 messages=(
                     HarnessMessage(role="user", content=prompt),

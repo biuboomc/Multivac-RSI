@@ -1,0 +1,263 @@
+"""Versioned evaluation lifecycle, independent of library and compute vendor.
+
+The threaded bridge runs existing synchronous library adapters asynchronously.
+It can cancel queued work and restore completed receipts, but cannot interrupt
+an already-running scorer or reconnect to a live scorer after Host restart.
+Native backends implement the same contract with their actual capabilities.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Callable, Mapping, Protocol
+
+from rsiplat.adapters import EvaluationReceipt
+from rsiplat.config_snapshot import freeze_json, thaw_json
+
+API_VERSION = "rsiplat.evaluation_backend.v1"
+_TERMINAL = frozenset({"completed", "failed", "cancelled"})
+
+
+class EvaluationBackendError(RuntimeError):
+    pass
+
+
+class EvaluationCapabilityError(EvaluationBackendError):
+    pass
+
+
+def _digest(value: object) -> str:
+    blob = json.dumps(thaw_json(value), sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class EvaluationCapabilities:
+    name: str
+    modalities: frozenset[str] = frozenset()
+    candidate_kinds: frozenset[str] = frozenset()
+    feedback_modes: frozenset[str] = frozenset({"aggregate", "none"})
+    api_version: str = API_VERSION
+    asynchronous: bool = True
+    cancel_pending: bool = True
+    cancel_running: bool = False
+    resume_running: bool = False
+    resume_completed: bool = True
+
+    def unsupported(self, target: Mapping[str, object]) -> list[str]:
+        reasons = []
+        version = target.get("backend_api_version", API_VERSION)
+        if self.api_version != API_VERSION or version != self.api_version:
+            reasons.append("unsupported evaluation backend API version")
+        for key, supported in (("modality", self.modalities), ("candidate_kind", self.candidate_kinds), ("feedback", self.feedback_modes)):
+            value = str(target.get(key) or ("aggregate" if key == "feedback" else ""))
+            if value and value not in supported and "*" not in supported:
+                reasons.append(f"unsupported {key}={value}")
+        required = target.get("required_capabilities", ())
+        if not isinstance(required, (list, tuple)):
+            reasons.append("required_capabilities must be a list")
+        else:
+            for capability in required:
+                if capability not in {"asynchronous", "cancel_pending", "cancel_running", "resume_running", "resume_completed"} or not getattr(self, str(capability), False):
+                    reasons.append(f"unsupported capability {capability}")
+        return reasons
+
+
+@dataclass(frozen=True)
+class EvaluationHandle:
+    id: str
+    backend: str
+    run_dir: Path
+
+    def agent_projection(self) -> dict[str, str]:
+        return {"id": self.id, "backend": self.backend}
+
+
+@dataclass(frozen=True)
+class EvaluationStatus:
+    handle: EvaluationHandle
+    state: str
+    created_at: float
+    started_at: float | None = None
+    ended_at: float | None = None
+    error: str | None = None
+
+
+class EvaluationBackend(Protocol):
+    def capabilities(self) -> EvaluationCapabilities: ...
+    def evaluate(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationHandle: ...
+    def status(self, handle: EvaluationHandle) -> EvaluationStatus: ...
+    def wait(self, handle: EvaluationHandle, *, timeout_s: float | None = None) -> EvaluationStatus: ...
+    def cancel(self, handle: EvaluationHandle) -> EvaluationStatus: ...
+    def resume(self, handle: EvaluationHandle) -> EvaluationHandle: ...
+    def receipt(self, handle: EvaluationHandle) -> EvaluationReceipt | None: ...
+    def usage(self, handle: EvaluationHandle) -> Mapping[str, object]: ...
+
+
+@dataclass
+class _Evaluation:
+    status: EvaluationStatus
+    target: Mapping[str, object]
+    receipt: EvaluationReceipt | None = None
+    future: Future | None = None
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+
+class ThreadedEvaluationBackend:
+    def __init__(self, factory: Callable[[Mapping[str, object]], object], capabilities: EvaluationCapabilities, *, max_workers: int = 1):
+        if not capabilities.asynchronous:
+            raise EvaluationCapabilityError("threaded bridge must declare asynchronous execution")
+        if capabilities.cancel_running or capabilities.resume_running:
+            raise EvaluationCapabilityError("synchronous bridge cannot provide running cancellation or live resume")
+        self._factory = factory
+        self._capabilities = capabilities
+        self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="rsiplat-eval")
+        self._jobs: dict[str, _Evaluation] = {}
+        self._lock = threading.RLock()
+
+    def capabilities(self) -> EvaluationCapabilities:
+        return self._capabilities
+
+    def _entry(self, handle: EvaluationHandle) -> _Evaluation:
+        with self._lock:
+            entry = self._jobs.get(handle.id)
+        if entry is None or entry.status.handle != handle:
+            raise EvaluationBackendError("unknown or mismatched evaluation handle")
+        return entry
+
+    def _persist(self, entry: _Evaluation) -> None:
+        status = entry.status
+        receipt = entry.receipt
+        receipt_data = None if receipt is None else {
+            "adapter": receipt.adapter, "evaluator_fingerprint": receipt.evaluator_fingerprint,
+            "model_fingerprint": receipt.model_fingerprint, "metrics": thaw_json(receipt.metrics),
+            "artifact": receipt.artifact, "metadata": thaw_json(receipt.metadata),
+        }
+        document = {
+            "schema_version": API_VERSION, "id": status.handle.id, "backend": status.handle.backend,
+            "run_dir": str(status.handle.run_dir), "state": status.state,
+            "created_at": status.created_at, "started_at": status.started_at, "ended_at": status.ended_at,
+            "error": status.error, "target_sha256": _digest(entry.target), "receipt": receipt_data,
+        }
+        document["sha256"] = _digest(document)
+        path = status.handle.run_dir / "backend_state.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+        temporary.replace(path)
+
+    def evaluate(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationHandle:
+        reasons = self._capabilities.unsupported(target)
+        if reasons:
+            raise EvaluationCapabilityError("; ".join(reasons))
+        snapshot = freeze_json(target)
+        run = Path(run_dir).resolve()
+        run.mkdir(parents=True, exist_ok=True)
+        handle = EvaluationHandle("eval-" + uuid.uuid4().hex, self._capabilities.name, run)
+        # A directory cannot silently be repurposed for a second invocation.
+        try:
+            with (run / "backend_state.json").open("x", encoding="utf-8"):
+                pass
+        except FileExistsError as exc:
+            raise EvaluationBackendError("evaluation run directory already has a handle") from exc
+        entry = _Evaluation(EvaluationStatus(handle, "queued", time.time()), snapshot)
+        self._persist(entry)
+        with self._lock:
+            self._jobs[handle.id] = entry
+        entry.future = self._pool.submit(self._run, entry, candidate)
+        return handle
+
+    def _run(self, entry: _Evaluation, candidate: object) -> None:
+        try:
+            with entry.lock:
+                entry.status = replace(entry.status, state="running", started_at=time.time())
+                self._persist(entry)
+            target = thaw_json(entry.target)
+            adapter = self._factory(target)
+            receipt = adapter.score(candidate, target, run_dir=entry.status.handle.run_dir)
+            expected = target.get("evaluator_runtime", {}).get("fingerprint")
+            if expected and receipt.evaluator_fingerprint != expected:
+                raise EvaluationBackendError("evaluator fingerprint differs from configured target")
+            # Ensure plugins return a serializable, detached receipt.
+            receipt = replace(receipt, metrics=freeze_json(receipt.metrics), metadata=freeze_json(receipt.metadata))
+            with entry.lock:
+                entry.receipt = receipt
+                entry.status = replace(entry.status, state="completed", ended_at=time.time())
+                self._persist(entry)
+        except Exception as exc:
+            with entry.lock:
+                entry.receipt = None
+                entry.status = replace(entry.status, state="failed", ended_at=time.time(), error=str(exc))
+                try:
+                    self._persist(entry)
+                except OSError:
+                    pass
+
+    def status(self, handle: EvaluationHandle) -> EvaluationStatus:
+        entry = self._entry(handle)
+        with entry.lock:
+            return entry.status
+
+    def wait(self, handle: EvaluationHandle, *, timeout_s: float | None = None) -> EvaluationStatus:
+        entry = self._entry(handle)
+        if entry.future is not None and not entry.future.cancelled():
+            entry.future.result(timeout=timeout_s)
+        return self.status(handle)
+
+    def cancel(self, handle: EvaluationHandle) -> EvaluationStatus:
+        entry = self._entry(handle)
+        with entry.lock:
+            if entry.status.state in _TERMINAL:
+                return entry.status
+            if not self._capabilities.cancel_pending:
+                raise EvaluationCapabilityError("queued cancellation is disabled for this evaluation backend")
+            if entry.future is not None and entry.future.cancel():
+                entry.status = replace(entry.status, state="cancelled", ended_at=time.time())
+                self._persist(entry)
+                return entry.status
+        raise EvaluationCapabilityError("running cancellation is not supported by this evaluation bridge")
+
+    def resume(self, handle: EvaluationHandle) -> EvaluationHandle:
+        if not self._capabilities.resume_completed:
+            raise EvaluationCapabilityError("completed receipt restoration is disabled for this evaluation backend")
+        if handle.id in self._jobs:
+            if self.status(handle).state != "completed":
+                raise EvaluationCapabilityError("live resume is not supported by this evaluation bridge")
+            return handle
+        try:
+            document = json.loads((handle.run_dir / "backend_state.json").read_text(encoding="utf-8"))
+            digest = document.pop("sha256")
+            if digest != _digest(document):
+                raise EvaluationBackendError("evaluation state integrity mismatch")
+            if (document["schema_version"], document["id"], document["backend"], document["run_dir"]) != (API_VERSION, handle.id, self._capabilities.name, str(handle.run_dir)):
+                raise EvaluationBackendError("evaluation handle identity mismatch")
+            if document["state"] != "completed":
+                raise EvaluationCapabilityError("only completed receipts can be restored by this bridge")
+            receipt = EvaluationReceipt(**document["receipt"])
+            receipt = replace(receipt, metrics=freeze_json(receipt.metrics), metadata=freeze_json(receipt.metadata))
+            status = EvaluationStatus(handle, "completed", document["created_at"], document["started_at"], document["ended_at"])
+            entry = _Evaluation(status, {}, receipt=receipt)
+            with self._lock:
+                self._jobs[handle.id] = entry
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise EvaluationBackendError(f"cannot restore evaluation receipt: {exc}") from exc
+        return handle
+
+    def receipt(self, handle: EvaluationHandle) -> EvaluationReceipt | None:
+        entry = self._entry(handle)
+        with entry.lock:
+            return entry.receipt if entry.status.state == "completed" else None
+
+    def usage(self, handle: EvaluationHandle) -> Mapping[str, object]:
+        status = self.status(handle)
+        started = status.started_at
+        return {"wall_s": None if started is None else max(0.0, (status.ended_at or time.time()) - started), "gpu_s": None, "tokens": None}
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=True)

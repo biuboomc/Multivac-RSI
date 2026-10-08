@@ -1,0 +1,19 @@
+FROM registry.example/project-gpu/account_images:posttrain-aime-roll-20261001
+
+ARG RSI_HTTP_PROXY=
+ENV HTTP_PROXY=${RSI_HTTP_PROXY} \
+    HTTPS_PROXY=${RSI_HTTP_PROXY} \
+    http_proxy=${RSI_HTTP_PROXY} \
+    https_proxy=${RSI_HTTP_PROXY} \
+    NO_PROXY=localhost,127.0.0.1,.example \
+    no_proxy=localhost,127.0.0.1,.example \
+    PYTHONUNBUFFERED=1
+
+RUN pip install --no-cache-dir --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+      jsonpatch jsonpath-ng jsonref mmh3 semver shortuuid \
+      frozendict tenacity textual universal-pathlib toml \
+      aioboto3 boto3 s3fs \
+ && rm -rf /root/.cache
+
+WORKDIR /opt/PostTrainBench
+ENTRYPOINT ["python"]

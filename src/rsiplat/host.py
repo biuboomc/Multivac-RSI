@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from rsiplat.agent import AgentContext, LLMClient
+from rsiplat.agent_driver import AgentDriver
 from rsiplat.archive import Archive, ArchiveClient
 from rsiplat.artifacts import ArtifactStore
-from rsiplat.budget import Budget, Ledger
+from rsiplat.budget import Budget, Ledger, LedgerKind
 from rsiplat.compatibility import CompatibilityView, ComputeCompatibilityLayer
 from rsiplat.compute.backend import ComputeBackend
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_LISTEN_ENV, AGENT_GATE_TOKEN_ENV, AgentGateServer
@@ -45,6 +46,8 @@ from rsiplat.initialization import Initializer, InitializationResult, default_wo
 from rsiplat.plan_compile import ExecutionPlan, LogicalCycleIntent, compile_cycle_plan as _compile_cycle_plan
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
 from rsiplat.spec import TaskSpec
+from rsiplat.run_authority import RunAuthority, RunAuthorityError, bind_run_authority
+from rsiplat.run_intent import RunIntent
 from rsiplat.targets import TargetDescriptor, TargetScope
 from rsiplat.verify import VerifyService
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
@@ -83,7 +86,12 @@ class Host:
     archive: Archive
     feedback: FeedbackChannel
     workspace: Path
+    authority: RunAuthority | None = None
+    resumed: bool = False
     llm: LLMClient | None = None
+    # Explicit name for the controller model. ``llm`` remains as a backward
+    # compatible alias for task packages that construct Host directly.
+    agent_driver: AgentDriver | None = None
     _ctx: AgentContext | None = field(default=None, repr=False)
     _compatibility: CompatibilityView | None = field(default=None, repr=False)
     _agent_work: WorkContainer | None = field(default=None, repr=False)
@@ -94,16 +102,35 @@ class Host:
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
-               secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None) -> "Host":
+               secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None,
+               *, resume: bool = False,
+               agent_driver: AgentDriver | None = None,
+               run_intent: RunIntent | None = None) -> "Host":
+        if llm is not None and agent_driver is not None:
+            raise ValueError("pass either llm or agent_driver, not both")
         run_dir = Path(run_dir)
+        # Detach role policies and nested extras from caller-owned dictionaries.
+        task = TaskSpec.from_dict(task.to_dict())
+        if run_intent is not None:
+            from dataclasses import replace
+            task = replace(task, extra={**task.extra, "run_intent": run_intent.agent_projection()})
+        authority = RunAuthority.from_configuration(task, run_intent)
+        bind_run_authority(run_dir, authority, resume=resume)
         run_dir.mkdir(parents=True, exist_ok=True)
+        if resume and not (run_dir / "ledger.jsonl").is_file():
+            raise RunAuthorityError("cannot resume authority without persisted budget ledger")
+        ledger = Ledger(run_dir / "ledger.jsonl", load_existing=resume)
+        if resume and not any(event.ref == "budget.start" for event in ledger.of_kind(LedgerKind.NOTE)):
+            raise RunAuthorityError("cannot resume authority without budget.start in ledger")
         task.save(run_dir / "task_spec.json")
-        ledger = Ledger(run_dir / "ledger.jsonl")
-        budget = Budget(task.budget, ledger)
+        budget = Budget.resume(task.budget, ledger) if resume else Budget(task.budget, ledger)
+        ledger.record(LedgerKind.NOTE, ref="run.authority", charged=False, data={
+            "sha256": authority.fingerprint, "run_id": task.run_id, "task_id": task.task_id, "resumed": resume,
+        })
         artifacts = ArtifactStore(run_dir / "artifacts")
         workspace = run_dir / "workspace"
         workspace.mkdir(exist_ok=True)
-        sandbox_roots: list[Path] = [run_dir, workspace, artifacts.root, run_dir / "scratch"]
+        sandbox_roots: list[Path] = [workspace, artifacts.root, run_dir / "scratch"]
         broot = getattr(backend, "root", None)
         if broot is not None:
             sandbox_roots.append(Path(broot))
@@ -115,11 +142,47 @@ class Host:
             SecretStore(secrets),
             run_dir / "scratch",
             path_sandbox_roots=sandbox_roots,
+            protected_host_paths=[run_dir / name for name in (
+                "control", "task_spec.json", "ledger.jsonl", "archive.jsonl", "monitor_trajectory.jsonl",
+            )],
         )
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
         return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
-                   gateway=gateway, archive=archive, feedback=feedback, workspace=workspace, llm=llm)
+                   gateway=gateway, archive=archive, feedback=feedback, workspace=workspace,
+                   llm=llm, agent_driver=agent_driver,
+                   resumed=resume, authority=authority)
+
+    @classmethod
+    def from_task_package(cls, package: object, backend: ComputeBackend, run_dir: str | Path,
+                          *, adapter_registry: object | None = None,
+                          secrets: Mapping[str, str] | None = None,
+                          agent_driver: AgentDriver | None = None,
+                          resume: bool = False) -> "Host":
+        """Assemble configured task, evaluator and Monitor through one entry."""
+        from rsiplat.task_package import TaskPackage, load_task_package
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.initialization import build_inventory, write_run_intent
+
+        if not isinstance(package, TaskPackage):
+            package = load_task_package(package)
+        host = cls.create(package.task_spec, backend, run_dir, secrets=secrets,
+                          agent_driver=agent_driver, resume=resume, run_intent=package.host.run_intent)
+        try:
+            broker = EvalBroker.open_from_package(
+                package, workroot=host.workspace, run_dir=host.run_dir / "heval",
+                journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
+            )
+            host.bind_eval_session(broker=broker)
+            projection = package.host.run_intent.agent_projection()
+            write_run_intent(host.workspace, projection)
+            rsi = host.workspace / ".rsi"
+            (rsi / "inventory.json").write_text(json.dumps(build_inventory(host.agent_context()), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            (rsi / "opening_brief.md").write_text(package.agent.opening_brief, encoding="utf-8")
+            return host
+        except Exception:
+            host.close()
+            raise
 
     def set_rsi_id(self, rsi_id: str | None) -> None:
         """Bind this Host/Gateway to a platform RSI id (handover overlap key)."""
@@ -147,7 +210,7 @@ class Host:
                 feedback=self.feedback.view(),
                 budget=self.budget.view(),
                 workspace=self.workspace,
-                llm=AgentContext.wrap_llm(self.llm, self.budget),
+                llm=AgentContext.wrap_llm(self.agent_driver or self.llm, self.budget),
                 _budget_host=self.budget,
                 compatibility=self._compatibility,
                 work=self._agent_work,
@@ -314,6 +377,7 @@ class Host:
         run_dir: object | None = None,
         broker: object | None = None,
         weights_scorer: object | None = None,
+        resume: bool | None = None,
     ):
         """Bind a Host-only EvalBroker to this run and to a running gate.
 
@@ -353,6 +417,7 @@ class Host:
                 weights_scorer=weights_scorer,  # type: ignore[arg-type]
                 dataset_scorer=dataset_scorer,
                 journal=journal,
+                resume=self.resumed if resume is None else resume,
             )
         else:
             mon = getattr(broker, "monitor", None)
@@ -608,6 +673,7 @@ class Host:
         rsi_id: str | None = None,
         secrets: Mapping[str, str] | None = None,
         llm: LLMClient | None = None,
+        agent_driver: AgentDriver | None = None,
         **boot_kw: object,
     ) -> tuple["Host", SelfReferentialBootResult]:
         """Startup entry: create Host then run self-referential boot main path.
@@ -616,7 +682,8 @@ class Host:
         ``Host.run_self_referential_boot``. Platform boot and smokes must use
         this Host API (or call ``run_self_referential_boot`` on an existing Host).
         """
-        host = cls.create(task, backend, run_dir, secrets=secrets, llm=llm)
+        host = cls.create(task, backend, run_dir, secrets=secrets, llm=llm,
+                          agent_driver=agent_driver)
         if rsi_id is not None:
             host.set_rsi_id(rsi_id)
         result = host.run_self_referential_boot(generation_id, **boot_kw)  # type: ignore[arg-type]
@@ -873,6 +940,10 @@ class Host:
         if self._agent_work is not None:
             self._agent_work.close()
             self._agent_work = None
+        if self._eval_broker is not None:
+            close = getattr(self._eval_broker, "close", None)
+            if callable(close):
+                close()
         self.gateway.shutdown()
 
     def wipe(self) -> None:

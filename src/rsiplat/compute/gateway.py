@@ -18,8 +18,9 @@ import shutil
 import tempfile
 import threading
 import time
+from itertools import chain
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping
 
 from rsiplat.artifacts import ArtifactStore
@@ -98,6 +99,7 @@ class PolicyGateway:
         scratch_dir: str | Path | None = None,
         path_sandbox_roots: list[str | Path] | None = None,
         generations: GenerationRegistry | None = None,
+        protected_host_paths: list[str | Path] | None = None,
     ):
         self.task = task
         self.backend = backend
@@ -114,6 +116,7 @@ class PolicyGateway:
         self._extra_policy_env: dict[str, str] = {}
         # Host paths agents may put-from / get-out-to (workspace, artifacts, unit staging, …).
         self._path_sandbox_roots: list[Path] = []
+        self._protected_host_paths = tuple(Path(p).resolve() for p in protected_host_paths or ())
         for r in path_sandbox_roots or ():
             self.add_path_sandbox_root(r)
         # Always allow artifact store + gateway scratch.
@@ -140,6 +143,8 @@ class PolicyGateway:
             command_denylist=tuple(rp.command_denylist),
             gpu_pool=rp.gpu_pool,
             idle_gpu_release_s=rp.idle_gpu_release_s,
+            read_only_root=rp.read_only_root,
+            writable_paths=tuple(rp.writable_paths),
         )
         return ResolvedLease(id=lid, spec=spec, policy=policy, requester=requester,
                              task_id=self.task.task_id, run_id=self.task.run_id)
@@ -420,6 +425,14 @@ class PolicyGateway:
         p = Path(path).expanduser().resolve()
         if requester is Requester.HOST:
             return p
+        # Denials override allow roots, including a directory copy containing
+        # private descendants. Adding a broad root must not expose control data.
+        def reject_protected(candidate: Path) -> None:
+            for protected in self._protected_host_paths:
+                if candidate == protected or protected in candidate.parents or candidate in protected.parents:
+                    raise LeaseRejected(f"{op} cannot access Host control paths", "authz")
+
+        reject_protected(p)
         roots = list(self._path_sandbox_roots)
         # Unit staging dirs (local/mock backends expose ``.root``).
         broot = getattr(self.backend, "root", None)
@@ -428,6 +441,13 @@ class PolicyGateway:
         for root in roots:
             try:
                 p.relative_to(root)
+                if p.is_dir():
+                    for item in p.rglob("*"):
+                        if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
+                            target = item.resolve()
+                            reject_protected(target)
+                            if not any(target == allowed or allowed in target.parents for allowed in roots):
+                                raise LeaseRejected(f"{op} directory contains a link outside sandbox", "authz")
                 return p
             except ValueError:
                 continue
@@ -590,6 +610,21 @@ class PolicyGateway:
     ) -> None:
         live = self._live_of(lid)
         self._authorize(live, requester, op="put")
+        policy = live.resolved.policy
+        if requester is Requester.AGENT and policy.read_only_root:
+            destination = PurePosixPath(dst)
+            valid = destination.is_absolute() and dst == destination.as_posix() and ".." not in destination.parts
+            allowed = valid and any(
+                destination == PurePosixPath(root) or PurePosixPath(root) in destination.parents
+                for root in policy.writable_paths
+            )
+            readonly = any(
+                mount.read_only and (
+                    destination == PurePosixPath(mount.dst) or PurePosixPath(mount.dst) in destination.parents
+                ) for mount in policy.mounts
+            )
+            if not allowed or readonly:
+                raise LeaseRejected("put destination is outside writable filesystem scope", "authz")
         with live.lock:
             h = self._require_ready(live)
             if isinstance(src, ArtifactRef):
@@ -616,6 +651,11 @@ class PolicyGateway:
             items = list(tmp.iterdir())
             if len(items) != 1:
                 raise FileNotFoundError(f"{src} not found in lease {lid}")
+            # copy_out may preserve unit-authored links; never dereference them
+            # on Host where a relative target could resolve into control data.
+            for item in chain((items[0],), items[0].rglob("*")):
+                if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
+                    raise LeaseRejected("downloaded artifacts must not contain filesystem links", "authz")
             ref = self.artifacts.add_path(items[0])
             shutil.rmtree(tmp, ignore_errors=True)
             return ref

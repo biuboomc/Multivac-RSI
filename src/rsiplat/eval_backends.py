@@ -41,6 +41,8 @@ PLUGIN_SLOT_NAMES: tuple[str, ...] = (
     "fake",
     "workroot_stub",
     "rsibench_gpqa_heval",
+    "posttrain_aime2025",
+    "command",
 )
 
 
@@ -102,20 +104,25 @@ class _CallableBackend:
 
 
 def _ensure_builtin_plugins() -> None:
-    """Lazy-register stub/fixture plugins (harbor / lm_eval / fake / ai4ai_formal)."""
+    """Lazy-register built-in and task adapter plugins."""
     if (
         "fake" in _PLUGIN_BACKENDS
         and "harbor" in _PLUGIN_BACKENDS
         and "rsibench_gpqa_heval" in _PLUGIN_BACKENDS
+        and "command" in _PLUGIN_BACKENDS
     ):
         return
     from rsiplat.score_backends import (
         Ai4aiFormalBackend,
+        Ai4aiDpoBackend,
         FakeScoreBackend,
         HarborFixtureBackend,
         LmEvalFixtureBackend,
         OpenCompassStubBackend,
         RsibenchGpqaHevalBackend,
+        PostTrainAimeBackend,
+        CommandScoreBackend,
+        GodelSolverBackend,
     )
 
     register_score_backend_object("fake", lambda **_kw: FakeScoreBackend())
@@ -132,12 +139,16 @@ def _ensure_builtin_plugins() -> None:
         "ai4ai_formal",
         lambda profile=None, **kw: Ai4aiFormalBackend(profile=profile, **kw),
     )
+    register_score_backend_object("ai4ai_dpo", lambda profile=None, **kw: Ai4aiDpoBackend(profile=profile, **kw))
     register_score_backend_object(
         "rsibench_gpqa_heval",
         lambda profile=None, run_dir=None, **kw: RsibenchGpqaHevalBackend(
             profile=profile, run_dir=run_dir, **kw
         ),
     )
+    register_score_backend_object("posttrain_aime2025", lambda **kw: PostTrainAimeBackend(**kw))
+    register_score_backend_object("command", lambda profile=None, **kw: CommandScoreBackend(profile=profile, **kw))
+    register_score_backend_object("godel_solver", lambda profile=None, **kw: GodelSolverBackend(profile=profile, **kw))
 
 
 def resolve_score_backend(
@@ -147,6 +158,7 @@ def resolve_score_backend(
     gate: Any = None,
     gate_getter: Any = None,
     name: str | None = None,
+    **factory_kwargs: Any,
 ) -> ScoreBackend | None:
     """Resolve a ScoreBackend by explicit name (profile.raw or argument)."""
     _ensure_builtin_plugins()
@@ -159,11 +171,15 @@ def resolve_score_backend(
     factory_obj = _PLUGIN_BACKENDS.get(key)
     if factory_obj is not None:
         return factory_obj(
-            profile=profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter
+            profile=profile,
+            run_dir=run_dir,
+            gate=gate,
+            gate_getter=gate_getter,
+            **factory_kwargs,
         )
     factory = _PLUGIN_SCORERS.get(key)
     if factory is not None:
-        scorer = factory(profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter)
+        scorer = factory(profile, run_dir=run_dir, gate=gate, gate_getter=gate_getter, **factory_kwargs)
         return _CallableBackend(key, scorer)
     raise ValueError(
         f"unknown score_backend {key!r}; register via register_score_backend "

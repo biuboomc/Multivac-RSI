@@ -1,0 +1,17 @@
+{
+  "feedback_source": "posttrain-candidate1/aime-roll-full-budget/metrics.json",
+  "feedback_scores": {
+    "baseline": 0.4,
+    "candidate1": 0.4,
+    "candidate2": 0.36666666666666664
+  },
+  "selected_parent": "candidate1",
+  "candidate3_train_steps": 3,
+  "aime2025_data_used": false,
+  "train_job": "posttrain-aime-feedback-candidate3-train3-43307291",
+  "eval_job": "posttrain-aime-feedback-candidate3-eval-15327748",
+  "candidate3_accuracy": 0.36666666666666664,
+  "candidate3_stderr": 0.08948554539839962,
+  "stop_policy": "attempts min=2 max=3",
+  "image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31"
+}

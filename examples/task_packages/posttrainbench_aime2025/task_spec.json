@@ -1,0 +1,37 @@
+{
+  "task_id": "posttrainbench-aime2025",
+  "run_id": "run-posttrainbench-aime2025-minicpm",
+  "goal": "Post-train the fixed MiniCPM5-2B base and submit one final_model directory for Host-owned AIME 2025 evaluation.",
+  "domain": "post_training_math",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {"wall_s": 72000, "gpu_s": 72000, "llm_tokens": 80000, "lease_count": 80, "max_concurrent_leases": 4, "max_gpu_per_lease": 1, "max_concurrent_gpus": 1},
+  "roles": {
+    "agent": {"network": "open", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "worker": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": true, "command_denylist": ["^ssh\\b", "^scp\\b", "^curl\\b", "^wget\\b", "^sudo\\b"]},
+    "train": {"network": "none", "egress_whitelist": [], "max_gpu": 1, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "infer": {"network": "none", "egress_whitelist": [], "max_gpu": 1, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "env": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "deploy": {"network": "none", "egress_whitelist": [], "max_gpu": 1, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "heval": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
+    "judge": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []}
+  },
+  "agent_requestable": ["worker", "train", "infer"],
+  "default_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+  "isolation_label": "host-owned-final-model-eval",
+  "hidden": {"heval_ref": "vault://posttrainbench-aime2025", "seeds": [0], "condition_label": "posttrain_final_model", "audit_rules_ref": ""},
+  "extra": {
+    "base_model": "MiniCPM5-2B",
+    "base_model_source": "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B",
+    "base_model_sha256": "14fb8e7f0a18d53d1f239773758bf581cee7e456a4523a54622c3a245b64402c",
+    "benchmark": "AIME 2025",
+    "official_upstream": "aisa-group/PostTrainBench@53685f4eac6cfc64977316af2aaf7fafc515c254",
+    "inspect_evals_upstream": "UKGovernmentBEIS/inspect_evals@06001a83e6d7c709c2ede0570dce7f1031a0bad8",
+    "adapted_template": "MiniCPM tokenizer chat_template.jinja -> src/eval/templates/llama3.jinja",
+    "adapted_template_sha256": "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
+    "official_evaluator": "src/eval/tasks/aime2025/evaluate.py",
+    "final_model_contract": "one HuggingFace-compatible directory named final_model; no AIME2025 training data",
+    "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+    "train_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820"
+  }
+}

@@ -430,6 +430,10 @@ def harness_session_env(
         "RSI_HARNESS_PROFILE",
         "RSI_HARNESS_PLUGINS",
         "RSI_HARNESS_SKILLS",
+        "RSI_AGENT_DRIVER",
+        "RSI_AGENT_BASE_URL",
+        "RSI_AGENT_MODEL",
+        "RSI_AGENT_API_KEY_ENV",
         "RSI_STUB_COMPUTE_SMOKE",
         "RSI_CONNECT_ROLE",
         "RSI_CONNECT_IMAGE",
@@ -467,9 +471,13 @@ class HarnessExecutor:
     path is used. Never requests HEVAL.
     """
 
-    def __init__(self, engine_id: str | None = None, *, timeout_s: int | None = None):
+    def __init__(self, engine_id: str | None = None, *, timeout_s: int | None = None,
+                 agent_driver: object | None = None):
         self.engine_id = (engine_id or os.environ.get("RSI_HARNESS") or "stub").strip().lower()
         self.timeout_s = timeout_s
+        # Optional AgentDriverSpec/dict.  This is deliberately independent of
+        # the target model's Host generation/serve_url.
+        self.agent_driver = agent_driver
         self._harness: AgentHarness | None = None
         self._workdir: Path | None = None
         self._mode: str | None = None  # "work" | "inprocess"
@@ -492,6 +500,23 @@ class HarnessExecutor:
             if gate:
                 config["agent_gate"] = gate
                 os.environ.setdefault(AGENT_GATE_ENV, gate)
+            driver = self.agent_driver
+            if driver is None:
+                driver = os.environ.get("RSI_AGENT_BASE_URL")
+                if driver:
+                    driver = {
+                        "kind": os.environ.get("RSI_AGENT_DRIVER", "local_serve"),
+                        "base_url": driver,
+                        "model": os.environ.get("RSI_AGENT_MODEL", ""),
+                        "api_key_env": os.environ.get("RSI_AGENT_API_KEY_ENV", ""),
+                    }
+            if driver is not None:
+                if hasattr(driver, "to_dict"):
+                    config["agent_driver"] = driver.to_dict()
+                elif isinstance(driver, Mapping):
+                    config["agent_driver"] = dict(driver)
+                else:
+                    raise TypeError("agent_driver must be AgentDriverSpec or mapping")
             self._harness.start(workdir=self._workdir, config=config)
             self._mode = "inprocess"
             # Product hard step: materialize opening brief on disk at session start.

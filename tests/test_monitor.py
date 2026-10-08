@@ -271,6 +271,7 @@ def test_gate_trajectory_records_argv_head_not_stdout(fake_backend, tmp_path: Pa
         assert "OPENAI_API_KEY" not in blob
         audit = (tmp_path / "gate_audit.jsonl").read_text(encoding="utf-8")
         assert '"argv"' not in audit
+        assert '"requester": "agent"' in audit
         assert "train.py" not in audit
         assert "has_argv" in audit
         assert (host.workspace / ".rsi" / "monitor_trajectory.jsonl").exists() is False

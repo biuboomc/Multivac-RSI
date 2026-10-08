@@ -18,6 +18,62 @@ Everything else in this package is host-side.
 """
 
 from rsiplat.agent import AgentContext
+from rsiplat.agent_driver import (
+    AgentDriver,
+    AgentDriverSpec,
+    DriverUsage,
+    OpenAICompatibleDriver,
+    driver_env,
+)
+from rsiplat.monitor import (
+    MethodSubmission,
+    Monitor,
+    MonitorDecision,
+    MonitorReport,
+    MonitorRuleSet,
+    SubmitRecord,
+    TrajectoryJournal,
+)
+from rsiplat.eval_config import (
+    AdapterDescriptor,
+    EvaluationTarget,
+    MetricGoal,
+    UnifiedEvaluationConfig,
+    adapter_catalog,
+    load_evaluation_config,
+    validate_evaluation_config,
+)
+from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
+from rsiplat.recursive_runtime import (
+    AdapterWorker,
+    ComputeAdapterWorkerSpawner,
+    RecursiveLevelSpec,
+    RecursiveRunConfig,
+    RecursiveWorkerCoordinator,
+    RecursiveWorkerPlan,
+    build_worker_plan,
+    load_recursive_config,
+    project_monitor_rows,
+    replay_monitor_trajectory,
+)
+from rsiplat.adapters import (
+    ADAPTER_METHODS,
+    AdapterRegistry,
+    ArtifactAdapter,
+    ArtifactStoreAdapter,
+    ComputeAdapter,
+    ComputeClientAdapter,
+    EnvironmentAdapter,
+    EnvironmentAdapterBridge,
+    EvaluationAdapter,
+    EvaluationReceipt,
+    ModelServingAdapter,
+    ModelServingAdapterBridge,
+)
+from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
+from rsiplat.ownership import OwnershipVerdict, audit_agent_owned_run
+from rsiplat.source_candidate import SourceCandidateAdapter, SourceCandidatePolicy, SourceCandidateReceipt
 from rsiplat.candidate import ArtifactRef, Candidate
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, LeaseState, Role
 from rsiplat.spec import ComputeMode, FeedbackGranularity, TaskSpec
@@ -55,7 +111,10 @@ from rsiplat.recursive import (
     RecursiveSubject,
     wrap_improver_as_subject,
 )
-from rsiplat.runner import load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES
+from rsiplat.runner import (
+    load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES,
+    HarnessAdapterBridge, HarnessSession,
+)
 from rsiplat.conformance import assert_platform_conformance
 from rsiplat.eval_contract import (
     BOUNDARY_NOTE as EVAL_CONTRACT_BOUNDARY,
@@ -72,6 +131,59 @@ from rsiplat.heval import (
 
 __all__ = [
     "AgentContext",
+    "AgentDriver",
+    "AgentDriverSpec",
+    "DriverUsage",
+    "OpenAICompatibleDriver",
+    "driver_env",
+    "Monitor",
+    "MethodSubmission",
+    "MonitorDecision",
+    "MonitorReport",
+    "MonitorRuleSet",
+    "SubmitRecord",
+    "TrajectoryJournal",
+    "AdapterDescriptor",
+    "EvaluationTarget",
+    "MetricGoal",
+    "UnifiedEvaluationConfig",
+    "adapter_catalog",
+    "load_evaluation_config",
+    "validate_evaluation_config",
+    "RunIntent",
+    "RunIntentError",
+    "load_run_intent",
+    "RecursiveLevelSpec",
+    "AdapterWorker",
+    "ComputeAdapterWorkerSpawner",
+    "RecursiveRunConfig",
+    "RecursiveWorkerCoordinator",
+    "RecursiveWorkerPlan",
+    "build_worker_plan",
+    "load_recursive_config",
+    "project_monitor_rows",
+    "replay_monitor_trajectory",
+    "AdapterRegistry",
+    "ADAPTER_METHODS",
+    "ArtifactAdapter",
+    "ArtifactStoreAdapter",
+    "ComputeAdapter",
+    "ComputeClientAdapter",
+    "EnvironmentAdapter",
+    "EnvironmentAdapterBridge",
+    "EvaluationAdapter",
+    "EvaluationReceipt",
+    "ModelServingAdapter",
+    "ModelServingAdapterBridge",
+    "CommandEvaluationAdapter",
+    "EvaluationRuntimeError",
+    "LmEvalHarnessAdapter",
+    "LmEvalRuntimeError",
+    "OwnershipVerdict",
+    "audit_agent_owned_run",
+    "SourceCandidateAdapter",
+    "SourceCandidatePolicy",
+    "SourceCandidateReceipt",
     "ArtifactRef",
     "Candidate",
     "ComputeMode",
@@ -116,6 +228,8 @@ __all__ = [
     "compile_cycle_plan",
     "load_harness",
     "StubHarness",
+    "HarnessAdapterBridge",
+    "HarnessSession",
     "list_harnesses",
     "HarnessSurface",
     "KNOWN_ENGINES",

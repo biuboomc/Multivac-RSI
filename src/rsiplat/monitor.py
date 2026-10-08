@@ -69,6 +69,8 @@ class SubmitRecord:
     rationale: str
     changed_surface: str
     answers: Mapping[str, str] = field(default_factory=dict)
+    candidate_ref: Mapping[str, object] | None = None
+    payload_path: str | None = None
 
 
 # Minimal built-in markers (generic; no task names). Prefer MonitorRuleSet /
@@ -542,7 +544,7 @@ class Monitor:
         reasons: list[str] = []
         flags: list[str] = []
         kind = str(sub.kind or "").strip().lower()
-        if kind not in {"answers", "weights", "code"}:
+        if not kind:
             reasons.append(f"unknown submit kind {kind!r}")
         text = " ".join(
             [

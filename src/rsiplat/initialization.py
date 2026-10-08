@@ -29,6 +29,7 @@ CYCLES_REL = RSI_DIR / "cycles.jsonl"
 INITIAL_PLAN_REL = RSI_DIR / "initial_plan.json"
 OPENING_BRIEF_REL = RSI_DIR / "opening_brief.md"
 OPENING_BRIEF_INJECTED_REL = RSI_DIR / "opening_brief.injected"
+RUN_INTENT_REL = RSI_DIR / "run_intent.json"
 
 # Default internal checks: compileall succeeds on empty / stub workspaces and
 # does not require project-specific tests. Never touches HEVAL.
@@ -168,6 +169,27 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
     task = getattr(ctx, "task", None)
     goal = str(getattr(task, "goal", "") or "") if task is not None else ""
     task_id = str(getattr(task, "task_id", "") or "") if task is not None else ""
+    task_extra = getattr(task, "extra", {}) if task is not None else {}
+    evaluation_goals = (
+        dict(task_extra.get("evaluation_goals"))
+        if isinstance(task_extra, Mapping) and isinstance(task_extra.get("evaluation_goals"), Mapping)
+        else {}
+    )
+    iteration_policy = (
+        dict(task_extra.get("iteration_policy"))
+        if isinstance(task_extra, Mapping) and isinstance(task_extra.get("iteration_policy"), Mapping)
+        else {}
+    )
+    run_intent = (
+        dict(task_extra.get("run_intent"))
+        if isinstance(task_extra, Mapping) and isinstance(task_extra.get("run_intent"), Mapping)
+        else {}
+    )
+    iteration_stop = (
+        dict(task_extra.get("iteration_stop"))
+        if isinstance(task_extra, Mapping) and isinstance(task_extra.get("iteration_stop"), Mapping)
+        else {}
+    )
 
     return {
         "backend": backend_summary,
@@ -176,9 +198,31 @@ def build_inventory(ctx: AgentContext) -> dict[str, object]:
         "resources": resources,
         "task_id": task_id,
         "goal": goal[:500],
+        "evaluation_goals": evaluation_goals,
+        "iteration_policy": iteration_policy,
+        "iteration_stop": iteration_stop,
+        "run_intent": run_intent,
         "workspace": str(_workspace_of(ctx)),
         "heval_requested": False,
     }
+
+
+def write_run_intent(workspace: Path | str, projection: Mapping[str, object]) -> Path:
+    """Write the safe startup projection once and reject later mutation."""
+    path = Path(workspace) / RUN_INTENT_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    canonical = json.dumps(dict(projection), ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    if path.is_file():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("existing run_intent.json is not valid JSON") from exc
+        current = json.dumps(existing, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+        if current != canonical:
+            raise ValueError("run intent is immutable for an existing workspace")
+        return path
+    path.write_text(canonical, encoding="utf-8")
+    return path
 
 
 def default_check_manifest() -> list[dict[str, object]]:
@@ -331,6 +375,29 @@ def build_opening_brief(
         lines.append(f"Goal: {goal_s[:500]}")
     else:
         lines.append("Goal: (none set — explore the workplace and improve what you can measure.)")
+    if ctx is not None:
+        task_view = getattr(ctx, "task", None)
+        task_extra = getattr(task_view, "extra", {}) if task_view is not None else {}
+        eval_goals = task_extra.get("evaluation_goals") if isinstance(task_extra, Mapping) else None
+        if isinstance(eval_goals, Mapping):
+            # TaskPackage inserts only the safe projection. Keep this compact
+            # so the opening brief states the initial target without exposing
+            # evaluator paths, hidden data or credentials.
+            try:
+                import json as _json
+
+                lines.append("Initial evaluation goals (task-configured): " + _json.dumps(
+                    dict(eval_goals), ensure_ascii=False, separators=(",", ":")
+                )[:1200])
+            except (TypeError, ValueError):
+                pass
+            if str(eval_goals.get("ownership") or "").strip() == "agent_owned":
+                lines.extend([
+                    "Ownership mode: agent_owned.",
+                    "The Host sends only this initial prompt. After each turn, choose your own next action;",
+                    "write `.rsi/agent_next.json` with `{'prompt': '...'}` to continue or `{'stop': true}` to stop.",
+                    "The Host enforces only the configured safety stop policy and never writes a semantic continuation prompt.",
+                ])
     lines.append(f"Budget / boundary: {budget_s}")
     if backend_name:
         lines.append(f"Compute backend (from inventory): {backend_name}")
@@ -464,6 +531,13 @@ class WorkplaceInitializer:
         inventory_path = workspace / INVENTORY_REL
         if self.refresh_inventory or not inventory_path.is_file():
             _json_write(inventory_path, inventory)
+        iteration_policy = inventory.get("iteration_policy")
+        if isinstance(iteration_policy, Mapping) and iteration_policy:
+            _json_write(rsi / "iteration_policy.json", dict(iteration_policy))
+        run_intent = inventory.get("run_intent")
+        run_intent_path = None
+        if isinstance(run_intent, Mapping) and run_intent:
+            run_intent_path = write_run_intent(workspace, run_intent)
 
         checks_path = workspace / CHECKS_REL
         checks_written = False
@@ -527,6 +601,7 @@ class WorkplaceInitializer:
             "cycles_seeded": cycles_seeded,
             "initial_plan_path": str(INITIAL_PLAN_REL),
             "opening_brief_path": str(OPENING_BRIEF_REL),
+            "run_intent_path": str(RUN_INTENT_REL) if run_intent_path else None,
             "heval_requested": False,
         }
         note = "workplace ready: inventory + checks + opening brief + initial plan"
@@ -589,6 +664,7 @@ __all__ = [
     "WorkplaceInitializer",
     "build_initial_plan",
     "build_inventory",
+    "write_run_intent",
     "build_opening_brief",
     "default_check_manifest",
     "default_workplace_initializer",

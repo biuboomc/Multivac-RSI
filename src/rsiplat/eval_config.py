@@ -1,0 +1,351 @@
+"""Unified evaluation configuration and open-source evaluator catalog.
+
+The config describes *what the run initially tries to achieve*; an adapter
+describes *how Host evaluates it*.  Hidden data, evaluator commands and
+credentials remain Host-owned.  This module deliberately does not import any
+third-party evaluation package, so a task package can validate its contract on
+a control machine before selecting an evaluator image.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+
+SCHEMA_VERSION = "rsiplat.evaluation_config.v1"
+MODALITIES = frozenset({"llm", "vlm", "agent"})
+DIRECTIONS = frozenset({"maximize", "minimize"})
+OWNERSHIPS = frozenset({
+    "agent_owned", "agent_source_loop_host_replay", "host_orchestrated",
+    "host_orchestrated_model_loop", "host_orchestrated_feedback_loop",
+    "host_orchestrated_gpu_adaptation",
+})
+
+
+@dataclass(frozen=True)
+class MetricGoal:
+    id: str
+    direction: str = "maximize"
+    target: float | None = None
+    minimum_delta: float | None = None
+    weight: float = 1.0
+    public: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.id.strip():
+            raise ValueError("metric id is required")
+        if self.direction not in DIRECTIONS:
+            raise ValueError(f"invalid metric direction: {self.direction!r}")
+        if self.weight <= 0:
+            raise ValueError("metric weight must be positive")
+
+    def to_dict(self, *, agent: bool = False) -> dict[str, object]:
+        out: dict[str, object] = {
+            "id": self.id,
+            "direction": self.direction,
+            "weight": self.weight,
+        }
+        if self.target is not None:
+            out["target"] = self.target
+        if self.minimum_delta is not None:
+            out["minimum_delta"] = self.minimum_delta
+        if not agent:
+            out["public"] = self.public
+        return out
+
+
+@dataclass(frozen=True)
+class EvaluationTarget:
+    id: str
+    modality: str
+    adapter: str
+    suite: str
+    split: str = ""
+    metrics: tuple[MetricGoal, ...] = ()
+    candidate_kind: str = "weights"
+    feedback: str = "aggregate"
+    stop: Mapping[str, object] = field(default_factory=dict)
+    resources: Mapping[str, object] = field(default_factory=dict)
+    input_contract: Mapping[str, object] = field(default_factory=dict)
+    evaluator_runtime: Mapping[str, object] = field(default_factory=dict)
+    public: bool = True
+    backend_api_version: str | None = None
+    execution_mode: str = "sync"
+    required_capabilities: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.id.strip() or not self.suite.strip():
+            raise ValueError("evaluation target id and suite are required")
+        if self.modality not in MODALITIES:
+            raise ValueError(f"invalid evaluation modality: {self.modality!r}")
+        if not self.adapter.strip():
+            raise ValueError("evaluation adapter is required")
+        if not self.metrics:
+            raise ValueError(f"evaluation target {self.id!r} needs at least one metric")
+        if self.execution_mode not in {"sync", "async"}:
+            raise ValueError("evaluation execution_mode must be sync or async")
+        if isinstance(self.required_capabilities, str) or not all(isinstance(name, str) for name in self.required_capabilities):
+            raise ValueError("required_capabilities must be a list of names")
+
+    def agent_projection(self) -> dict[str, object]:
+        """Safe initial goal; never includes evaluator paths or resource secrets."""
+        allowed_input = {
+            str(k): v for k, v in self.input_contract.items()
+            if str(k) in {"modalities", "tools", "environment", "max_steps", "supports_images", "supports_video"}
+        }
+        return {
+            "id": self.id,
+            "modality": self.modality,
+            "suite": self.suite,
+            "split": self.split,
+            "candidate_kind": self.candidate_kind,
+            "feedback": self.feedback,
+            "metrics": [m.to_dict(agent=True) for m in self.metrics if m.public],
+            "stop": dict(self.stop),
+            "input_contract": allowed_input,
+            "execution_mode": self.execution_mode,
+            "required_capabilities": list(self.required_capabilities),
+            **({"backend_api_version": self.backend_api_version} if self.backend_api_version else {}),
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            **self.agent_projection(),
+            "adapter": self.adapter,
+            "metrics": [m.to_dict() for m in self.metrics],
+            "resources": dict(self.resources),
+            "input_contract": dict(self.input_contract),
+            "evaluator_runtime": dict(self.evaluator_runtime),
+            "public": self.public,
+        }
+
+
+@dataclass(frozen=True)
+class UnifiedEvaluationConfig:
+    config_id: str
+    benchmark: str
+    targets: tuple[EvaluationTarget, ...]
+    baseline: Mapping[str, object] = field(default_factory=dict)
+    ownership: str = "host_orchestrated"
+    version: str = SCHEMA_VERSION
+    source_path: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.version != SCHEMA_VERSION:
+            raise ValueError(f"unsupported evaluation config schema: {self.version!r}")
+        if not self.config_id.strip() or not self.benchmark.strip():
+            raise ValueError("evaluation config_id and benchmark are required")
+        if not self.targets:
+            raise ValueError("evaluation config needs at least one target")
+        if self.ownership not in OWNERSHIPS:
+            raise ValueError(f"invalid evaluation ownership: {self.ownership!r}")
+        ids = [t.id for t in self.targets]
+        if len(ids) != len(set(ids)):
+            raise ValueError("evaluation target ids must be unique")
+
+    @property
+    def primary(self) -> EvaluationTarget:
+        return self.targets[0]
+
+    def agent_projection(self) -> dict[str, object]:
+        return {
+            "config_id": self.config_id,
+            "benchmark": self.benchmark,
+            "ownership": self.ownership,
+            "baseline": {
+                str(k): v for k, v in self.baseline.items()
+                if str(k) in {"required", "comparison", "metric"}
+            },
+            "targets": [t.agent_projection() for t in self.targets if t.public],
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.version,
+            "config_id": self.config_id,
+            "benchmark": self.benchmark,
+            "ownership": self.ownership,
+            "baseline": dict(self.baseline),
+            "targets": [t.to_dict() for t in self.targets],
+        }
+
+
+def _metric(raw: Mapping[str, Any]) -> MetricGoal:
+    return MetricGoal(
+        id=str(raw.get("id") or "").strip(),
+        direction=str(raw.get("direction") or "maximize").strip(),
+        target=None if raw.get("target") is None else float(raw["target"]),
+        minimum_delta=(None if raw.get("minimum_delta") is None else float(raw["minimum_delta"])),
+        weight=float(raw.get("weight", 1.0)),
+        public=bool(raw.get("public", True)),
+    )
+
+
+def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> UnifiedEvaluationConfig:
+    version = str(raw.get("schema_version") or SCHEMA_VERSION)
+    targets_raw = raw.get("targets")
+    if not isinstance(targets_raw, list):
+        raise ValueError("evaluation config targets must be a list")
+    targets: list[EvaluationTarget] = []
+    for index, item in enumerate(targets_raw):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"targets[{index}] must be an object")
+        metrics_raw = item.get("metrics")
+        if not isinstance(metrics_raw, list):
+            raise ValueError(f"targets[{index}].metrics must be a list")
+        metrics = tuple(_metric(m) for m in metrics_raw if isinstance(m, Mapping))
+        targets.append(EvaluationTarget(
+            id=str(item.get("id") or "").strip(),
+            modality=str(item.get("modality") or "").strip().lower(),
+            adapter=str(item.get("adapter") or "").strip(),
+            suite=str(item.get("suite") or "").strip(),
+            split=str(item.get("split") or ""),
+            metrics=metrics,
+            candidate_kind=str(item.get("candidate_kind") or "weights"),
+            feedback=str(item.get("feedback") or "aggregate"),
+            stop=dict(item.get("stop") or {}) if isinstance(item.get("stop") or {}, Mapping) else {},
+            resources=dict(item.get("resources") or {}) if isinstance(item.get("resources") or {}, Mapping) else {},
+            input_contract=dict(item.get("input_contract") or {}) if isinstance(item.get("input_contract") or {}, Mapping) else {},
+            evaluator_runtime=dict(item.get("evaluator_runtime") or {}) if isinstance(item.get("evaluator_runtime") or {}, Mapping) else {},
+            public=bool(item.get("public", True)),
+            backend_api_version=None if item.get("backend_api_version") is None else str(item["backend_api_version"]),
+            execution_mode=str(item.get("execution_mode") or "sync"),
+            required_capabilities=tuple(item.get("required_capabilities") or ()),
+        ))
+    baseline = raw.get("baseline")
+    return UnifiedEvaluationConfig(
+        config_id=str(raw.get("config_id") or raw.get("id") or "").strip(),
+        benchmark=str(raw.get("benchmark") or "").strip(),
+        targets=tuple(targets),
+        baseline=dict(baseline) if isinstance(baseline, Mapping) else {},
+        ownership=str(raw.get("ownership") or "host_orchestrated"),
+        version=version,
+        source_path=source_path,
+    )
+
+
+def load_evaluation_config(source: str | Path | Mapping[str, Any]) -> UnifiedEvaluationConfig:
+    if isinstance(source, Mapping):
+        return from_mapping(source)
+    path = Path(source)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping):
+        raise ValueError("evaluation config must be a JSON object")
+    return from_mapping(raw, source_path=str(path))
+
+
+def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names: set[str] | None = None) -> list[str]:
+    """Return configuration errors without importing or running an evaluator."""
+    errors: list[str] = []
+    known = adapter_names or set()
+    for target in config.targets:
+        if known and target.adapter not in known:
+            errors.append(f"unknown adapter {target.adapter!r} for target {target.id!r}")
+        if target.candidate_kind == "" or target.feedback == "":
+            errors.append(f"target {target.id!r} needs candidate_kind and feedback")
+        stop_mode = str(target.stop.get("mode") or "").strip()
+        if stop_mode not in {"attempts", "wall_time", "agent_decides"}:
+            errors.append(f"target {target.id!r} has invalid stop mode {stop_mode!r}")
+        if target.adapter == "command":
+            runtime = target.evaluator_runtime
+            command = runtime.get("command") if isinstance(runtime, Mapping) else None
+            fingerprint = runtime.get("fingerprint") if isinstance(runtime, Mapping) else None
+            if not isinstance(command, (list, tuple)) or "{receipt}" not in " ".join(str(x) for x in command):
+                errors.append(f"target {target.id!r} command adapter needs {{receipt}} command placeholder")
+            runtime_image = runtime.get("image") if isinstance(runtime, Mapping) else None
+            if not str(fingerprint or runtime_image or "").strip():
+                errors.append(f"target {target.id!r} command adapter needs evaluator fingerprint/image")
+        if target.evaluator_runtime:
+            runtime = target.evaluator_runtime
+            image = str(runtime.get("image") or "").strip()
+            fingerprint = str(runtime.get("fingerprint") or "").strip()
+            entrypoint = str(runtime.get("entrypoint") or "").strip()
+            dependency_lock = str(runtime.get("dependency_lock") or "").strip()
+            if image and "@sha256:" not in image:
+                errors.append(f"target {target.id!r} evaluator image must be digest-pinned")
+            if not fingerprint:
+                errors.append(f"target {target.id!r} evaluator fingerprint is required")
+            if not entrypoint:
+                errors.append(f"target {target.id!r} evaluator entrypoint is required")
+            if not dependency_lock:
+                errors.append(f"target {target.id!r} dependency_lock is required")
+    return errors
+
+
+def validate_ownership_config(config: UnifiedEvaluationConfig, *, task_extra: Mapping[str, object]) -> list[str]:
+    """Validate startup requirements for an ownership mode.
+
+    ``agent_owned`` is a runtime claim, so the task package must also provide
+    an explicit resumable stop policy. Evidence is still required at closing;
+    this check only prevents an incomplete configuration from starting.
+    """
+    if config.ownership != "agent_owned":
+        return []
+    raw = task_extra.get("iteration_stop") if isinstance(task_extra, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return ["agent_owned tasks require task_spec.extra.iteration_stop"]
+    mode = str(raw.get("mode") or "").strip()
+    if mode not in {"attempts", "wall_time", "agent_decides"}:
+        return [f"agent_owned iteration_stop has invalid mode {mode!r}"]
+    if mode == "attempts":
+        try:
+            minimum = int(raw.get("min_attempts", 1))
+            maximum = int(raw.get("max_attempts", 0))
+        except (TypeError, ValueError):
+            return ["agent_owned attempts stop requires integer min_attempts/max_attempts"]
+        if minimum < 1 or maximum < minimum:
+            return ["agent_owned attempts stop requires max_attempts >= min_attempts >= 1"]
+    if mode == "wall_time":
+        try:
+            if int(raw.get("wall_s", 0)) < 1:
+                return ["agent_owned wall_time stop requires positive wall_s"]
+        except (TypeError, ValueError):
+            return ["agent_owned wall_time stop requires integer wall_s"]
+    return []
+
+
+@dataclass(frozen=True)
+class AdapterDescriptor:
+    id: str
+    project: str
+    modalities: tuple[str, ...]
+    candidate_kinds: tuple[str, ...]
+    status: str = "descriptor_only"
+    host_entrypoint: str = ""
+    notes: str = ""
+
+
+# Catalog entries are deliberately honest: only adapters wired into
+# rsiplat.score_backends should be marked implemented.
+OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = (
+    AdapterDescriptor("rsibench_gpqa_heval", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="rsiplat.score_backends.rsibench_gpqa_heval"),
+    AdapterDescriptor("posttrain_aime2025", "rsiplat", ("llm",), ("final_model",), status="implemented", host_entrypoint="rsiplat.score_backends.posttrain_aime"),
+    AdapterDescriptor("ai4ai_formal", "rsiplat", ("llm",), ("source_patch",), status="implemented", host_entrypoint="rsiplat.score_backends.ai4ai_dpo"),
+    AdapterDescriptor("ai4ai_dpo", "AI4AI-Bench", ("llm",), ("source_patch",), status="runtime_adapter_unverified", host_entrypoint="rsiplat.score_backends.ai4ai_dpo:Ai4aiDpoSourceScorer", notes="source patch proxy/formal phases; Host runner required"),
+    AdapterDescriptor("godel_host_eval", "rsiplat", ("llm",), ("source_solver",), status="implemented", host_entrypoint="task-package:godel_host_eval"),
+    AdapterDescriptor("aar_sycophancy", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="task-package:aar_sycophancy"),
+    AdapterDescriptor("lm_eval_harness", "EleutherAI/lm-evaluation-harness", ("llm",), ("weights", "final_model"), status="runtime_adapter_unverified", host_entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter", notes="text LLM tasks; adapter contract implemented, evaluator image still required"),
+    AdapterDescriptor("opencompass", "open-compass/OpenCompass", ("llm", "vlm"), ("weights", "final_model"), notes="text/multimodal benchmark runner"),
+    AdapterDescriptor("evalscope", "modelscope/evalscope", ("llm", "vlm", "agent"), ("weights", "final_model"), notes="ModelScope evaluation orchestration"),
+    AdapterDescriptor("inspect_ai", "UKGovernmentBEIS/inspect_ai", ("llm", "agent"), ("weights", "final_model", "code"), notes="solver/task and agent evaluations"),
+    AdapterDescriptor("vlmevalkit", "open-compass/VLMEvalKit", ("vlm",), ("weights", "final_model"), notes="VLM datasets and judge protocols"),
+    AdapterDescriptor("agentbench", "THUDM/AgentBench", ("agent",), ("code", "weights", "final_model"), notes="tool-use/agent task suites"),
+    AdapterDescriptor("browsergym", "ServiceNow/browsergym", ("agent",), ("code", "final_model"), notes="browser environments; environment-owned scoring"),
+    AdapterDescriptor("swebench", "SWE-bench/SWE-bench", ("agent",), ("code",), notes="repository patch evaluation"),
+    AdapterDescriptor("tau_bench", "sierra-research/tau-bench", ("agent",), ("code", "final_model"), notes="tool/API interaction evaluation"),
+)
+
+
+def adapter_catalog() -> tuple[AdapterDescriptor, ...]:
+    return OPEN_SOURCE_ADAPTERS
+
+
+__all__ = [
+    "AdapterDescriptor", "EvaluationTarget", "MetricGoal", "OPEN_SOURCE_ADAPTERS",
+    "SCHEMA_VERSION", "UnifiedEvaluationConfig", "adapter_catalog",
+    "from_mapping", "load_evaluation_config", "validate_evaluation_config",
+    "validate_ownership_config",
+]

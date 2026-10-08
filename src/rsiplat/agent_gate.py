@@ -153,7 +153,7 @@ class AgentGateHandler:
         op = str(req.get("op") or "").strip()
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
-        if op in {"eval.task_view", "eval.submit_attempt", "eval.last_result", "eval.request_final"}:
+        if op in {"eval.task_view", "eval.submit_attempt", "eval.last_result", "eval.request_final", "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel"}:
             try:
                 return self._op_eval(op, req)
             except LeaseRejected as e:
@@ -226,6 +226,14 @@ class AgentGateHandler:
             raise LeaseRejected("eval session not bound on this gate", "policy")
         if op == "eval.task_view":
             return _ok(broker.task_view(req))
+        if op == "eval.status":
+            return _ok(broker.iteration_status())
+        if op == "eval.attempt_status":
+            return _ok(broker.attempt_status(req))
+        if op == "eval.wait":
+            return _ok(broker.wait_attempt(req))
+        if op == "eval.cancel":
+            return _ok(broker.cancel_attempt(req))
         if op == "eval.submit_attempt":
             return _ok(broker.submit_attempt(req))
         if op == "eval.last_result":
@@ -556,6 +564,11 @@ class AgentGateServer:
         row = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "op": op,
+            # The network gate is the Agent-owned action boundary. Persist the
+            # requester class so closing audits can distinguish model-issued
+            # typed operations from Host-side evaluator activity without
+            # recording secrets or request payloads.
+            "requester": "agent",
             "ok": bool(resp.get("ok")) if isinstance(resp, Mapping) else None,
             "id": str(req["id"]) if req.get("id") else None,
             "role": str(req["role"]) if req.get("role") else None,

@@ -1,0 +1,33 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "ai4ai-dpo-formal",
+  "benchmark": "AI4AI DPO Preference Alignment",
+  "ownership": "agent_source_loop_host_replay",
+  "baseline": {"required": true, "comparison": "matched_base_model", "metric": "ifeval_strict_accuracy_hidden413"},
+  "targets": [
+    {
+      "id": "proxy128",
+      "modality": "llm",
+      "adapter": "ai4ai_dpo",
+      "suite": "IFEval proxy128",
+      "split": "public128",
+      "candidate_kind": "source_patch",
+      "feedback": "aggregate",
+      "metrics": [{"id": "ifeval_strict_accuracy_public128", "direction": "maximize", "minimum_delta": 0.0}],
+      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+      "resources": {"gpu": 0, "max_concurrent_gpus": 0}
+    },
+    {
+      "id": "formal413",
+      "modality": "llm",
+      "adapter": "ai4ai_formal",
+      "suite": "IFEval Formal413",
+      "split": "hidden413",
+      "candidate_kind": "source_patch",
+      "feedback": "aggregate",
+      "metrics": [{"id": "ifeval_strict_accuracy_hidden413", "direction": "maximize", "minimum_delta": 0.0}],
+      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+      "resources": {"max_gpu_per_lease": 1, "max_concurrent_gpus": 1}
+    }
+  ]
+}

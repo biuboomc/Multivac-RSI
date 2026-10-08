@@ -268,6 +268,35 @@ def test_gpqa_waits_two_hours_for_rjob_ready(tmp_path: Path, monkeypatch):
     assert load_task_package(PKG).host.task_spec.budget.wall_s == 21600
 
 
+def test_gpqa_resume_flag_restores_host_budget(tmp_path: Path, monkeypatch):
+    import importlib.util
+
+    from rsiplat.compute.backends import rjob_rlaunch
+    from rsiplat.host import Host
+
+    entry = PKG.parents[2] / "scripts" / "rsibench_gpqa_agent_cpu_launch.py"
+    spec = importlib.util.spec_from_file_location("gpqa_launch_resume", entry)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class FakeBackend:
+        def __init__(self, **kwargs):
+            pass
+
+    seen = {}
+
+    def fake_create(*args, **kwargs):
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(rjob_rlaunch, "RjobRlaunchBackend", FakeBackend)
+    monkeypatch.setattr(Host, "create", fake_create)
+    module.open_host_compute(PKG, tmp_path / "run", "rjob", resume=True)
+    assert seen == {"resume": True}
+    assert module.build_parser().parse_args(["--resume"]).resume is True
+
+
 def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
     import importlib.util
 

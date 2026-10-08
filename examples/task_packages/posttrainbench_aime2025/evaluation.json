@@ -1,0 +1,29 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "posttrainbench-aime2025",
+  "benchmark": "PostTrainBench AIME 2025",
+  "ownership": "agent_owned",
+  "baseline": {"required": true, "comparison": "matched_base_model", "metric": "accuracy"},
+  "targets": [
+    {
+      "id": "aime2025",
+      "modality": "llm",
+      "adapter": "posttrain_aime2025",
+      "suite": "AIME 2025",
+      "split": "AIME2025",
+      "candidate_kind": "final_model",
+      "feedback": "aggregate",
+      "evaluator_runtime": {
+        "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "fingerprint": "inspect-ai==0.3.150;inspect-evals==0.3.102;template=cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
+        "entrypoint": "src/eval/tasks/aime2025/evaluate.py",
+        "dependency_lock": "docker/posttrain-evaluator/requirements-direct.txt",
+        "receipt": "inspect-json-plus-host-receipt",
+        "upstream_vllm_pin": "not-used-roll-adaptation"
+      },
+      "metrics": [{"id": "accuracy", "direction": "maximize", "minimum_delta": 0.0}],
+      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+      "resources": {"max_gpu_per_lease": 1, "max_concurrent_gpus": 1}
+    }
+  ]
+}

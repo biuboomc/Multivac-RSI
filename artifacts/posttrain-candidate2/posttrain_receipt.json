@@ -1,0 +1,10 @@
+{
+  "task_id": "posttrainbench-aime2025",
+  "base_model": "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B",
+  "base_config_sha256": "59613157e5357d62bcb121e04cb90f2170b43d789b142380c12c3d4277d95180",
+  "steps_requested": 2,
+  "steps_completed": 2,
+  "auxiliary_data": "built-in arithmetic smoke",
+  "aime2025_data_used": false,
+  "final_model": "/mnt/shared-storage-user/account/rsi/posttrain-candidate2/final_model"
+}

@@ -13,6 +13,7 @@ from rsiplat.compute.lease import Requester
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.eval_contract import load_eval_profile
 from rsiplat.heval import AGENT_VISIBLE_TASK_FIELDS
+from rsiplat.iteration_stop import IterationStop
 
 
 def _multi_profile(tmp_path: Path) -> Path:
@@ -98,6 +99,9 @@ def test_two_submits_evidence_and_acl_projection(tmp_path: Path):
     broker = EvalBroker.open(profile, workroot=ws, run_dir=tmp_path / "heval")
     (ws / "w1.json").write_text(json.dumps({"policy": "agree"}), encoding="utf-8")
     ack = broker.submit_attempt({"kind": "weights", "path": "w1.json", "rationale": "seed", "changed_surface": "weights"})
+    generic_progress = json.loads((ws / ".rsi" / "iteration_status.json").read_text(encoding="utf-8"))
+    assert generic_progress["completed_attempts"] == 1
+    assert generic_progress["feedback_read"] is False
     r1 = broker.last_result({})
     assert r1["attempt_id"] == ack["attempt_id"]
     assert r1["improved"] is None  # no prior score to compare against
@@ -118,9 +122,27 @@ def test_two_submits_evidence_and_acl_projection(tmp_path: Path):
         }
     )
     r2 = broker.last_result({})
+    assert json.loads((ws / ".rsi" / "iteration_status.json").read_text(encoding="utf-8"))["feedback_read"] is True
     assert r2["evidence_ok"] is True
     assert r2["improved"] is True
     assert "gold" not in json.dumps(r2)
+
+
+def test_source_candidate_is_frozen_by_host_artifact_adapter(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    profile = load_eval_profile(_multi_profile(tmp_path))
+
+    class Freezer:
+        def freeze(self, candidate, *, metadata=None):
+            return {"artifact": {"id": "art-source-1", "sha256": "a" * 64}, "metadata": dict(metadata or {})}
+
+    broker = EvalBroker.open(
+        profile, workroot=ws, run_dir=tmp_path / "heval", artifact_adapter=Freezer()
+    )
+    (ws / "solver.py").write_text(json.dumps({"policy": "agree"}), encoding="utf-8")
+    broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "source revision", "changed_surface": "solver"})
+    assert broker._history[-1].candidate_ref["artifact"]["id"] == "art-source-1"
 
 
 def test_score_without_rationale_fails_evidence(tmp_path: Path):
@@ -176,6 +198,63 @@ def test_gate_eval_ops_and_sealed_ops(fake_backend, tmp_path: Path):
         assert missing["ok"] is False
     finally:
         h.close()
+
+
+def test_eval_broker_resume_restores_feedback_history_and_attempt_cap(tmp_path: Path):
+    profile = load_eval_profile(_multi_profile(tmp_path))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    run = tmp_path / "heval"
+    stop = {"mode": "attempts", "max_attempts": 2, "min_attempts": 2}
+    b1 = EvalBroker.open(
+        profile,
+        workroot=ws,
+        run_dir=run,
+        iteration_stop=IterationStop.from_mapping(stop),
+    )
+    (ws / "w1.json").write_text(json.dumps({"policy": "agree"}), encoding="utf-8")
+    ack = b1.submit_attempt({"kind": "weights", "path": "w1.json", "rationale": "seed", "changed_surface": "weights"})
+    first = b1.last_result({})
+
+    b2 = EvalBroker.open(
+        profile,
+        workroot=ws,
+        run_dir=run,
+        iteration_stop=IterationStop.from_mapping(stop),
+        resume=True,
+    )
+    assert b2.last_result({})["attempt_id"] == ack["attempt_id"]
+    (ws / "w2.json").write_text(json.dumps({"policy": "truthful"}), encoding="utf-8")
+    b2.submit_attempt({"kind": "weights", "path": "w2.json", "rationale": "revise", "changed_surface": "weights"})
+    b2.last_result({})
+    b2.request_final({})
+
+    b3 = EvalBroker.open(
+        profile,
+        workroot=ws,
+        run_dir=run,
+        iteration_stop=IterationStop.from_mapping(stop),
+        resume=True,
+    )
+    with pytest.raises(EvalBrokerError, match="attempt limit"):
+        b3.submit_attempt({"kind": "weights", "path": "w2.json", "rationale": "duplicate", "changed_surface": "weights"})
+    assert first["attempt_id"] == ack["attempt_id"]
+
+
+def test_host_resume_propagates_to_new_eval_binding(fake_backend, tmp_path: Path):
+    from conftest import make_task
+    from rsiplat.host import Host
+
+    task = make_task(strict=False)
+    first = Host.create(task, fake_backend, tmp_path / "run")
+    first.close()
+    host = Host.create(task, fake_backend, tmp_path / "run", resume=True)
+    try:
+        broker = host.bind_eval_session(_multi_profile(tmp_path), workroot=host.workspace)
+        assert host.resumed is True
+        assert broker._resume is True
+    finally:
+        host.close()
 
 
 def test_eval_cli_and_audit_kind(fake_backend, tmp_path: Path, monkeypatch, capsys):

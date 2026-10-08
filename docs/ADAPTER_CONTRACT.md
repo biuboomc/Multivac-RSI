@@ -7,6 +7,32 @@ is the first *real* outer-side demonstration.
 
 ## Surface
 
+For physical or stateful environments, `EnvironmentAdapterBridge` validates
+and delegates an existing object that implements `reset`, `observe`, `act`,
+`snapshot`, `restore` and `close`. This keeps simulator, browser, robot and
+device-specific code outside the RSI kernel.
+
+`AdapterRegistry.validate(kind, adapter)` performs the same fail-fast method
+check for compute, environment, evaluation, artifact and serving adapters.
+Registration remains explicit; the registry never imports an arbitrary user
+module just because it appears in a task manifest. Hosts that want packaged
+third-party adapters may explicitly call `AdapterRegistry.load_entry_points()`
+for the `rsiplat.adapters` group. Entry-point names use `kind/name`, and the
+loaded factory still passes the same contract validation before use.
+
+`HarnessAdapterBridge` supplies the AgentHarness surface expected by the
+runtime—`workspace`, `tools`, `session`, `run_turn`, and `resume`—around older
+open-source harnesses that only expose `start`, `stop`, and `run_turn`.
+
+`ModelServingAdapterBridge` provides the same validation/delegation pattern for
+deploy, health, infer, handover and stop, so vLLM, SGLang, a hosted endpoint or
+a physical serving controller can be selected by configuration.
+
+`SourceCandidateAdapter` is the shared source-patch boundary for solver/code
+tasks. It validates entrypoint, UTF-8 Python syntax, size, forbidden imports
+and required symbols, then freezes the bytes through `ArtifactStore` with a
+SHA-256 receipt. The task evaluator still owns benchmark semantics.
+
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
 | request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |

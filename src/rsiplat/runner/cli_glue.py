@@ -74,6 +74,8 @@ class CliHarnessGlue:
         self._started = False
         self._binary: str | None = None
         self._serve_url: str | None = None
+        self._agent_driver_env: dict[str, str] = {}
+        self._require_engine = False
 
     def capabilities(self) -> HarnessCapabilities:
         present = self.resolve_binary() is not None
@@ -122,12 +124,37 @@ class CliHarnessGlue:
         self._surface = HarnessSurface(self._workdir, self.engine_id, mount_root=mr)  # type: ignore[arg-type]
         self._surface.ensure()
         self._binary = self.resolve_binary()
+        self._require_engine = config.get("require_engine") is True
         # Host-attached generation serve_url (config field only; engines keep
         # their own OPENAI_BASE_URL / provider wiring unless a wrapper sets it).
         serve_url = config.get("serve_url") if config else None
         self._serve_url = str(serve_url) if serve_url else None
         if self._serve_url:
             os.environ.setdefault("RSI_SERVE_URL", self._serve_url)
+        # Agent driver is separate from the target generation serve URL.  A
+        # local vLLM/SGLang endpoint may drive Codex/DSH/OpenCode/Pi without
+        # making the trained model the controller by accident.
+        driver_cfg = config.get("agent_driver") if config else None
+        self._agent_driver_env = {}
+        if isinstance(driver_cfg, Mapping):
+            try:
+                from rsiplat.agent_driver import AgentDriverSpec, driver_env
+
+                spec = AgentDriverSpec(
+                    kind=str(driver_cfg.get("kind") or "local_serve"),
+                    base_url=str(driver_cfg.get("base_url") or ""),
+                    model=str(driver_cfg.get("model") or ""),
+                    api_key_env=str(driver_cfg.get("api_key_env") or ""),
+                    timeout_s=float(driver_cfg.get("timeout_s") or 120),
+                )
+                self._agent_driver_env = driver_env(spec)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid agent driver configuration: {exc}") from exc
+            if spec.api_key_env:
+                key = os.environ.get(spec.api_key_env)
+                if not key:
+                    raise ValueError("configured agent driver credential environment variable is missing")
+                self._agent_driver_env["OPENAI_API_KEY"] = key
         gen = None
         if config:
             gen = config.get("harness_generation") or config.get("generation_id")
@@ -157,6 +184,8 @@ class CliHarnessGlue:
         files = self._surface.list_files()
         binary = self._binary
         if binary is None:
+            if self._require_engine:
+                return HarnessTurnResult(messages=(), status="error", error=f"{self.engine_id} engine is not installed")
             # Surface-first: still succeed with a diagnostic turn so RSI can
             # iterate configs before the engine binary is present in the image.
             reply = (
@@ -369,6 +398,7 @@ class CliHarnessGlue:
     def _engine_env(self) -> dict[str, str]:
         env = os.environ.copy()
         scrub_cluster_pip_proxy(env)
+        env.update(self._agent_driver_env)
         assert self._surface is not None
         # Common convention: point engines at the iterable surface when they
         # support config/project dirs. Specific engines may remap in subclasses.

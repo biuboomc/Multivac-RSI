@@ -15,25 +15,86 @@ from rsiplat.iteration_stop import IterationStop
 
 
 def _progress(workdir: Path) -> dict[str, Any]:
-    path = workdir / "mount_space" / ".rsi" / "iteration_status.json"
-    if not path.is_file():
-        return {}
+    for path in (
+        workdir / "mount_space" / ".rsi" / "iteration_status.json",
+        workdir / ".rsi" / "iteration_status.json",
+    ):
+        if not path.is_file():
+            continue
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def _policy(workdir: Path) -> dict[str, str]:
+    for path in (
+        workdir / ".rsi" / "iteration_policy.json",
+        workdir / "mount_space" / ".rsi" / "iteration_policy.json",
+    ):
+        if not path.is_file():
+            continue
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, dict):
+            return {str(k): str(v) for k, v in value.items() if isinstance(v, str)}
+    return {}
+
+
+def _render(template: str, *, completed: int, target: str, feedback_read: bool) -> str:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
+        return template.format(
+            completed=completed,
+            target=target,
+            feedback_read=str(bool(feedback_read)).lower(),
+        )
+    except (KeyError, ValueError):
+        # A malformed optional policy must not crash the worker loop. Keep the
+        # literal text so the task author can see and correct it.
+        return template
+
+
+def _prompt(policy: dict[str, str], key: str, *, completed: int, target: str,
+            feedback_read: bool) -> str:
+    defaults = {
+        "error": (
+            "Resume the same Agent session after a turn error. Inspect the current "
+            "workspace, existing artifacts, and projected feedback; retry without "
+            "duplicating accepted submissions."
+        ),
+        "feedback_required": (
+            "Continue the same RSI task. The latest candidate has not had projected "
+            "feedback read. Read feedback through the configured interface before "
+            "training or submitting another candidate."
+        ),
+        "continue": (
+            "Continue the same RSI task. Inspect the current workspace and projected "
+            "feedback, choose the next action, and submit a new candidate only when "
+            "your own plan requires it. The stop policy is not yet satisfied "
+            "({completed}/{target})."
+        ),
+    }
+    return _render(policy.get(key, defaults[key]), completed=completed, target=target,
+                   feedback_read=feedback_read)
 
 
 def _agent_chose_stop(workdir: Path) -> bool:
-    path = workdir / ".rsi" / "iteration_stop.json"
-    if not path.is_file():
-        return False
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(value, dict) and value.get("stop") is True
+    for path in (workdir / ".rsi" / "iteration_stop.json",
+                 workdir / "mount_space" / ".rsi" / "iteration_stop.json"):
+        if not path.is_file():
+            continue
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, dict) and value.get("stop") is True:
+            return True
+    return False
 
 
 def run_iteration_session(
@@ -51,6 +112,7 @@ def run_iteration_session(
     consecutive_errors = 0
     last_completed = 0
     max_turns = max(30, (stop.max_attempts or 0) * 10) if stop.mode == "attempts" else None
+    policy = _policy(workdir)
     while True:
         if max_turns is not None and turn >= max_turns:
             return {"stop": "turn_cap", "turns": turn, "completed_attempts": int(_progress(workdir).get("completed_attempts") or 0)}
@@ -76,40 +138,13 @@ def run_iteration_session(
                     "stop": "turn_error", "turns": turn, "completed_attempts": completed,
                     "error": getattr(result, "error", None),
                 }
-            current = (
-                "Resume the SAME GPQA task and Codex session after a model turn "
-                "failure. The Host has recorded "
-                f"{completed}/{target} completed weight evaluations; "
-                f"latest feedback read={feedback_read}. Inspect the existing "
-                "train/synthetic_r*.jsonl and self/candidate_r* files before "
-                "acting. A checkpoint for the next round may already be trained: "
-                "if so, submit those existing weights and read eval.last-result "
-                "without requesting another TRAIN lease. If a submission was "
-                "already accepted, read its feedback; never duplicate it. "
-                "Use only allowed aggregate/invalid-answer feedback and "
-                "continue the configured outer loop."
-            )
+            current = _prompt(policy, "error", completed=completed, target=target,
+                              feedback_read=feedback_read)
             continue
         consecutive_errors = 0
         if completed and not feedback_read:
-            current = (
-                "Continue the SAME GPQA task and Codex session. Your latest "
-                f"weight submission succeeded ({completed}/{target}), but its "
-                "feedback has NOT been read. Call eval.last-result through "
-                "AgentGate now. Do not submit or train again before reading it. "
-                "Use only the returned aggregate and invalid-answer diagnostics."
-            )
+            current = _prompt(policy, "feedback_required", completed=completed,
+                              target=target, feedback_read=feedback_read)
         else:
-            current = (
-                "Continue the SAME GPQA task and Codex session. The Host has recorded "
-                f"{completed}/{target} weight evaluations with feedback read. "
-                "The configured stop condition has not been met. Create a "
-                "genuinely revised synthetic training file from allowed "
-                "aggregate/invalid-answer feedback, train the next MiniCPM "
-                "checkpoint from the preceding checkpoint through your own "
-                "AgentGate TRAIN lease, submit its weights, and read feedback. "
-                "If an evaluation is running, wait; avoid duplicate submissions. "
-                "Do not use hidden evaluation data or Host training. "
-                "For agent_decides mode only, write .rsi/iteration_stop.json with "
-                "{\"stop\":true} when YOU decide to end."
-            )
+            current = _prompt(policy, "continue", completed=completed, target=target,
+                              feedback_read=feedback_read)

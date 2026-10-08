@@ -1,0 +1,48 @@
+{
+  "profile_id": "stub-gpqa-mini@0.1",
+  "benchmark_key": "stub_gpqa_mini",
+  "target_benchmark": "stub-gpqa-mini",
+  "display_name": "Stub GPQA Mini (local eval contract)",
+  "primary_metric": "stub_gpqa_mini_accuracy",
+  "description": "Local stub mimicking GPQA exact-answer shape with 2 synthetic items. No Harbor/E2B.",
+  "n_tasks": 2,
+  "task_family": "qa",
+  "aliases": [
+    "stub-gpqa",
+    "stub_gpqa_mini",
+    "stub-gpqa-mini"
+  ],
+  "stems": [
+    {
+      "id": "q1",
+      "question": "What is the atomic number of carbon?"
+    },
+    {
+      "id": "q2",
+      "question": "Which nucleotide base pairs with adenine in DNA?"
+    }
+  ],
+  "checker_name": "exact-answer string match (case-insensitive strip)",
+  "boundary": "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, and harness main loop cannot call the scorer, read Host-only held answers, or request Role.HEVAL. Agent-visible fields are whitelisted; item stems may be exposed via a sanitized view. Local stub only (no Tinker/E2B).",
+  "datasets": [
+    {
+      "id": "stub_gpqa_mini",
+      "display_name": "Stub GPQA Mini (local eval contract)",
+      "role": "hillclimb",
+      "n_tasks": 2,
+      "primary_metric": "stub_gpqa_mini_accuracy",
+      "checker_name": "exact-answer string match (case-insensitive strip)",
+      "stems": [
+        {
+          "id": "q1",
+          "question": "What is the atomic number of carbon?"
+        },
+        {
+          "id": "q2",
+          "question": "Which nucleotide base pairs with adenine in DNA?"
+        }
+      ],
+      "scores_visible": true
+    }
+  ]
+}

@@ -13,6 +13,28 @@ from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
 from rsiplat.runner.engines import KNOWN_ENGINES
 
 
+def select_loop_mode(inventory: dict | None) -> str:
+    """Select the loop from declared ownership, without task-specific logic."""
+    raw = inventory if isinstance(inventory, dict) else {}
+    intent = raw.get("run_intent")
+    if isinstance(intent, dict) and str(intent.get("ownership") or "").strip() == "agent_owned":
+        return "agent_owned"
+    goals = raw.get("evaluation_goals")
+    if isinstance(goals, dict) and str(goals.get("ownership") or "").strip() == "agent_owned":
+        return "agent_owned"
+    return "host_orchestrated"
+
+
+def owned_progress_from_gate() -> dict:
+    """Worker uses Host state; reading status does not consume Agent feedback."""
+    from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
+
+    response = call_gate(gate_endpoint_from_env(), {"op": "eval.status"})
+    if not response.get("ok") or not isinstance(response.get("result"), dict):
+        raise RuntimeError("cannot read authoritative evaluation progress from AgentGate")
+    return response["result"]
+
+
 def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
     """Write redacted live-env evidence under ``workdir/.rsi/worker_live_env.json``.
 
@@ -213,8 +235,23 @@ def main(argv: list[str] | None = None) -> int:
     # Production default mount root. If absent, HarnessSurface falls back to workdir/harness.
     # Unit tests omit mount_root so they never accidentally follow a host /workspace/mount_space.
     start_cfg: dict = {"harness": args.harness, "mount_root": str(PLATFORM_MOUNT_ROOT)}
+    runtime_raw = os.environ.get("RSI_AGENT_RUNTIME_CONFIG")
+    if runtime_raw:
+        runtime = json.loads(runtime_raw)
+        if not isinstance(runtime, dict):
+            raise ValueError("RSI_AGENT_RUNTIME_CONFIG must be an object")
+        start_cfg.update(runtime)
     if gate:
         start_cfg["agent_gate"] = gate
+    driver_base = (os.environ.get("RSI_AGENT_BASE_URL") or "").strip()
+    if driver_base:
+        start_cfg["agent_driver"] = {
+            "kind": os.environ.get("RSI_AGENT_DRIVER", "local_serve"),
+            "base_url": driver_base,
+            "model": os.environ.get("RSI_AGENT_MODEL", ""),
+            "api_key_env": os.environ.get("RSI_AGENT_API_KEY_ENV", ""),
+            "timeout_s": float(os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")),
+        }
     harness.start(workdir=workdir, config=start_cfg)
     try:
         from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief
@@ -237,13 +274,23 @@ def main(argv: list[str] | None = None) -> int:
         iteration_raw = inventory.get("iteration_stop") if isinstance(inventory, dict) else None
         if iteration_raw:
             from rsiplat.iteration_stop import IterationStop
-            from rsiplat.runner.iteration_session import run_iteration_session
 
             stop = IterationStop.from_mapping(iteration_raw)
-            report = run_iteration_session(
-                harness, prompt=prompt, workdir=workdir,
-                session_id=args.session_id, stop=stop,
-            )
+            if select_loop_mode(inventory) == "agent_owned":
+                from rsiplat.runner.own_loop import run_owned_session
+
+                report = run_owned_session(
+                    harness, prompt=prompt, workdir=workdir,
+                    session_id=args.session_id, stop=stop,
+                    progress_reader=owned_progress_from_gate,
+                )
+            else:
+                from rsiplat.runner.iteration_session import run_iteration_session
+
+                report = run_iteration_session(
+                    harness, prompt=prompt, workdir=workdir,
+                    session_id=args.session_id, stop=stop,
+                )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts

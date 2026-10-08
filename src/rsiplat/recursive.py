@@ -27,6 +27,7 @@ from typing import Any, Mapping, Protocol
 
 from rsiplat.agent import AgentContext
 from rsiplat.runner.cycle_history import CycleRecord, read_cycles
+from rsiplat.recursive_runtime import replay_monitor_trajectory
 from rsiplat.targets import TargetCatalog, TargetDescriptor
 
 # Free adapter label — not a hardcoded enum (see TargetDescriptor.kind).
@@ -204,6 +205,26 @@ class RecursiveSubject:
         if workspace is None:
             return []
         return read_cycles(workspace, limit=limit)
+
+    def replay_child_monitor(
+        self,
+        source: str | Path,
+        destination: str | Path,
+        *,
+        limit: int = 128,
+    ) -> dict[str, object]:
+        """Project a child Host Monitor journal for this parent level.
+
+        The existing ``read_child_cycles`` channel is agent-workspace local.
+        This explicit method is the safe bridge for the multi-worker shape:
+        only aggregate method/evidence/stop fields cross the level boundary.
+        """
+        return replay_monitor_trajectory(
+            source,
+            destination,
+            level=self.level - 1,
+            limit=limit,
+        )
 
     # ---- Executor protocol (higher-level Execute block) --------------------
 

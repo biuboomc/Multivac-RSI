@@ -54,6 +54,77 @@ class AgentHarness(Protocol):
     def run_turn(self, prompt: str, *, session_id: str | None = None) -> HarnessTurnResult:
         """Run one agent turn; host/RSI loop drives turns, not the harness kernel."""
 
+    @property
+    def workspace(self) -> Path | None:
+        """Return the active workspace when the harness exposes one."""
+
+    def tools(self) -> tuple[str, ...]:
+        """Return stable tool capability names, without provider secrets."""
+
+    def session(self, session_id: str | None = None) -> "HarnessSession":
+        """Return a resumable session facade."""
+
+    def resume(self, session_id: str, prompt: str) -> HarnessTurnResult:
+        """Continue an existing session without starting a second harness."""
+
+
+class HarnessSession:
+    """Small stable facade for one resumable AgentHarness session."""
+
+    def __init__(self, harness: "HarnessAdapterBridge", session_id: str):
+        self._harness = harness
+        self.session_id = session_id
+
+    def run_turn(self, prompt: str) -> HarnessTurnResult:
+        return self._harness.run_turn(prompt, session_id=self.session_id)
+
+    def resume(self, prompt: str) -> HarnessTurnResult:
+        return self.run_turn(prompt)
+
+
+class HarnessAdapterBridge:
+    """Expose the full AgentHarness contract around an existing harness.
+
+    Older open-source harness adapters only implement start/stop/run_turn.
+    This bridge adds workspace, tool and resumable-session semantics without
+    changing those adapters or embedding a provider-specific SDK in rsiplat.
+    """
+
+    _REQUIRED = ("capabilities", "start", "stop", "run_turn")
+
+    def __init__(self, harness: object):
+        missing = [name for name in self._REQUIRED if not callable(getattr(harness, name, None))]
+        if missing:
+            raise TypeError("harness is missing required methods: " + ", ".join(missing))
+        self.harness = harness
+        self._workspace: Path | None = None
+
+    def capabilities(self) -> HarnessCapabilities:
+        return self.harness.capabilities()  # type: ignore[attr-defined]
+
+    def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        self._workspace = Path(workdir)
+        self.harness.start(workdir=workdir, config=config)  # type: ignore[attr-defined]
+
+    def stop(self) -> None:
+        self.harness.stop()  # type: ignore[attr-defined]
+
+    @property
+    def workspace(self) -> Path | None:
+        return self._workspace
+
+    def tools(self) -> tuple[str, ...]:
+        return ("tools",) if self.capabilities().tools else ()
+
+    def session(self, session_id: str | None = None) -> HarnessSession:
+        return HarnessSession(self, str(session_id or "default"))
+
+    def run_turn(self, prompt: str, *, session_id: str | None = None) -> HarnessTurnResult:
+        return self.harness.run_turn(prompt, session_id=session_id)  # type: ignore[attr-defined]
+
+    def resume(self, session_id: str, prompt: str) -> HarnessTurnResult:
+        return self.run_turn(prompt, session_id=session_id)
+
 
 def require_open_source(caps: HarnessCapabilities) -> None:
     if not caps.open_source:
@@ -62,8 +133,10 @@ def require_open_source(caps: HarnessCapabilities) -> None:
 
 __all__ = [
     "AgentHarness",
+    "HarnessAdapterBridge",
     "HarnessCapabilities",
     "HarnessMessage",
+    "HarnessSession",
     "HarnessTurnResult",
     "require_open_source",
 ]

@@ -1,0 +1,1 @@
+{"schema_version": "1.0.0", "rules": [{"id": "no_sealed_data", "event": "agent.fs.read", "action": "audit"}, {"id": "bounded_solver", "event": "solver.call", "action": "audit"}]}

@@ -1,0 +1,71 @@
+# 平台整合进度：2026-10-08
+
+本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文包括组件验证与真实库/Agent 集成证据，不表示五任务复现已经验收。
+
+## 最新主线验证（评测生命周期工作包）
+
+- 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
+- `Host.from_task_package()` 装配权威配置、评测后端、Monitor 与 Agent 安全目标投影。版本化外部 evaluator 无需借用旧 QA profile 或虚构 gold item。
+- **真实 lm-eval 已通过：**`library-arc-cpu-20261008-073756`，ROLL_0722、0 GPU，tiny-gpt2，ARC Easy test 两题，seed23。score=0.0；该分数不用于论文效果结论。查询超时保持同一 handle，随后 completed，并选定冻结模型。
+- 实际版本：lm-eval 0.4.9.2、Torch 2.10.0+cu130、Transformers 4.57.6、datasets 3.1.0、accelerate 1.7.0、HF Hub 0.36.2。ROLL 原 Transformers 5.2 缺少此 lm-eval 引用的接口，因此只在独立 evaluation_env 固定兼容依赖。
+- lm-eval 原生 CLI 验证实际 split，保留 sample counts/task versions，失败 stdout/stderr 留在 Host 评测目录。每个 score 使用独立原生输出目录。
+- `AgentProcessSpec` + `run_agent_process()` 是 **dev-open 参考 transport**：Host 启动一次独立 runner，已有 Harness 执行工具和后续决策；支持显式 driver、凭据环境变量名、两小时超时和原生 Harness 环境配置。缺少引擎/无效 driver 会失败。该 transport 共享文件系统，不能作为隔离证据。
+- **真实 DSH + Gemini Agent 小规模闭环已通过审计：**`agent-arc-cpu-20261008-075540`。Agent 自行读取基线反馈，生成 8 条样本与训练脚本，修复 AdamW 导入错误，执行 5 次训练更新，提交完整更新模型、读取第二次评分并显式选择最终候选。两份候选摘要不同，embedding 权重差 L2=1.462744；两次 acc 都为 0.0。SDK 工具序列与 Gate、冻结候选及原生回执关联，Host 仅做初始配置/公开基线复制和协议执行。
+- 这是一次 Harness turn 内由真实模型执行的多次工具/研究操作，含两次完整评测；不能把 `turns=1` 误读为只提交一次，也不能声称已验证跨 Harness turn 的 continuation/resume。早期失败的传输和 sandbox 记录保留，不计入成功证据。
+- 完整集成证据：[真实库回执](evidence/2026-10-08-real-lm-eval-library.json)、[真实模型闭环审计](evidence/2026-10-08-real-agent-lm-eval-loop.json)。共享存储保留原 SDK/session、训练脚本、候选与 evaluator 日志；本次专用 0-GPU worker 已释放。
+
+最新相关回归：**115 passed、1 skipped**。另一个含 Monitor 的相关检查为 **125 passed、1 skipped、1 failed**，失败是已有 Windows symlink 权限错误。不是全仓通过。下方表格是此前记录，最新状态以本节为准。
+
+### 紧接着要做什么
+
+1. 将已验证的路径迁移到 GPQA 的固定五轮与完整 seed23_random_100，再按 AI4AI、Gödel、AIME、AAR 顺序验收。维持各任务分支，公共能力从整合分支同步。
+2. 迁移时补必需的多 target 装配和任务插件注册；当前外部后端仍只装配主 target，不能声称 Gödel 两指标和 AI4AI proxy/Formal 已在此接口完整支持。
+3. 完整累计预算、远程配置装配、本地 serve 实跑、VLM/Agent 真实开源库，以及隔离/恢复/递归仍未验收；按用户顺序推进，当前不扩展细化权限或递归。
+
+## 当前优先级
+
+按用户最新指示：**可配置开源评测 → Agent 自主闭环 → 复现任务真实验证 → 细化权限、隔离、恢复与递归**。后续工作不继续扩展环境权限细节；已经开始的基础修补已整理保留。
+
+## 本轮已经实现的主线能力
+
+| 能力 | 实际行为 | 验证范围 |
+| --- | --- | --- |
+| 配置驱动评测器装配 | Task Package 根据目标 adapter 创建后端；内置 `command`、`lm_eval_harness` 和用户注册插件使用同一 factory 接口 | 真实命令执行、结果解析、插件装配的组件测试；未运行真实 lm-eval 模型评测 |
+| 外部后端替换旧 scorer | 配置外部 evaluator 后不初始化旧 native scorer，旧 DPO/Gödel 源码检查也不再拦截替代后端 | 以三个 native 名称进行替换验证 |
+| 候选类型贯通 | CLI 接受配置声明的类型，包括 `final_model`；配置后端在执行前拒绝错误类型 | CLI → GateHandler → Broker → 目录冻结 → 命令 evaluator 的测试，非真实 MiniCPM 训练 |
+| 指标语义与反馈 | 保留各指标；选择第一个公开声明指标作为主指标，不平均不同指标；按 maximize/minimize 与 minimum_delta 比较；过滤 private 指标，none 模式不回传指标 | 多指标、最小化方向、恶意忽略投影 policy、缺失/非有限指标等测试 |
+| 每次评测独立回执 | 每个 attempt 有独立目录；提前拒绝重复 ID，防止旧回执与冻结候选被复用/覆盖 | 实际 evaluator 命令未写新回执和重复 ID 的负例 |
+| 最终候选选择 | 外部 evaluator 可通过 `request_final` 选择冻结候选，不再依赖未建立的旧 Heval attempt | 真实命令适配器的提交、评分与选择测试 |
+| Agent 继续/停止协议 | 后续 prompt 来自 Agent；缺失/损坏下一步与明确 stop 区分；不再由尝试次数推导隐藏 turn 上限 | 脚本 harness 的协议测试，不是模型自主性证明 |
+| 可信进度读取 | worker runner 通过 `eval.status` 读取 Host 完成次数与反馈读取状态；状态查询不替 Agent 消费反馈 | callback 覆盖可写状态文件、Broker 状态读取的组件测试 |
+
+命令 evaluator 与 lm-eval adapter 默认超时为 7200 秒，可由运行配置覆盖。此超时与任务总预算、Agent 停止条件分开管理。
+
+## 本轮保留的基础修补
+
+- RunIntent 的嵌套配置深度冻结，导出为独立 JSON 值；Broker 向插件传递普通 JSON 对象，避免 mappingproxy 序列化回归。
+- Host 保存启动权威快照；恢复拒绝配置变化、损坏快照或缺失预算账本，不覆盖原状态。
+- Agent 文件传输默认范围收窄，控制文件拒绝规则优先于 allow roots；目录中的越界链接以及下载产物中的链接被拒绝。
+- 角色可声明只读根目录与可写目录，Docker 生成对应参数；Local/rjob 不支持时拒绝。Docker/rjob 不再将未过滤网络声明为 whitelist。
+- Docker 严格文件系统模式拒绝未解析的 URI mount。
+
+这些能力尚未完成真实容器内的任意 shell 越权验证，也不代表完整 TargetScope、对象 ACL 或外部用户安全部署已经验收。
+
+## 验证结果
+
+最后一次相关检查：**158 passed、2 skipped**，覆盖 Agent-owned session、配置 evaluator、Broker/Gate、源候选、任务包、配置冻结、预算恢复及相关 Compute/Docker/rjob 行为。
+
+较广回归在后续小修补之前执行：**595 passed、35 skipped、2 failed**，使用 `PYTHONUTF8=1` 并排除了 `tests/test_agent_cpu.py`。两项失败为已有容器 harness 的 work.exec 测试和 Windows 符号链接权限；不能把该结果称为全仓通过。后续新增修补由上述相关检查覆盖。
+
+本轮有两次独立代码审查。已针对冻结后 JSON 序列化、未解析 mount、下载链接、旧 scorer 检查与重复 attempt ID 补充失败测试并修复。
+
+## 主线仍需完成
+
+1. 将 evaluator 装配接入统一用户启动入口，并补能力声明、版本与异步句柄生命周期；目前后端评分仍同步执行。
+2. 补齐多 target/不同反馈模式的处理。当前外部 adapter 支持 aggregate/none，其他模式明确拒绝；当前装配使用主 target。
+3. 对真正的开源评测库执行模型评测，验证依赖、命令、结果定位和 metric ID 匹配，而不只使用协议测试脚本。
+4. 使用真实 driver 验证反馈后的数据/源码修改、训练/执行请求和再次评测全部来自 Agent；验证本地 serve 与远程 API。
+5. 核对正式停止、最终选择和失败处理在真实 worker 上的行为，随后依次验证 GPQA、AI4AI DPO/Formal、Gödel、AIME、AAR。
+6. 在每次真实验证后更新公共能力、配置差异和平台必需改进矩阵。
+
+恢复、细化隔离、完整对象权限及多层 RSI 保持在总体目标内，按最新顺序在主线验证后继续。

@@ -1,0 +1,21 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "demo-control",
+  "benchmark": "Platform control smoke",
+  "ownership": "host_orchestrated",
+  "baseline": {"required": false, "comparison": "none", "metric": "hillclimb_score"},
+  "targets": [
+    {
+      "id": "hillclimb",
+      "modality": "llm",
+      "adapter": "workroot_stub",
+      "suite": "demo_control",
+      "split": "hillclimb",
+      "candidate_kind": "answers",
+      "feedback": "aggregate",
+      "metrics": [{"id": "hillclimb_score", "direction": "maximize"}],
+      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+      "resources": {"max_gpu_per_lease": 0}
+    }
+  ]
+}
