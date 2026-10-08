@@ -72,6 +72,9 @@ class EvaluationTarget:
     input_contract: Mapping[str, object] = field(default_factory=dict)
     evaluator_runtime: Mapping[str, object] = field(default_factory=dict)
     public: bool = True
+    backend_api_version: str | None = None
+    execution_mode: str = "sync"
+    required_capabilities: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.suite.strip():
@@ -82,6 +85,10 @@ class EvaluationTarget:
             raise ValueError("evaluation adapter is required")
         if not self.metrics:
             raise ValueError(f"evaluation target {self.id!r} needs at least one metric")
+        if self.execution_mode not in {"sync", "async"}:
+            raise ValueError("evaluation execution_mode must be sync or async")
+        if isinstance(self.required_capabilities, str) or not all(isinstance(name, str) for name in self.required_capabilities):
+            raise ValueError("required_capabilities must be a list of names")
 
     def agent_projection(self) -> dict[str, object]:
         """Safe initial goal; never includes evaluator paths or resource secrets."""
@@ -99,6 +106,9 @@ class EvaluationTarget:
             "metrics": [m.to_dict(agent=True) for m in self.metrics if m.public],
             "stop": dict(self.stop),
             "input_contract": allowed_input,
+            "execution_mode": self.execution_mode,
+            "required_capabilities": list(self.required_capabilities),
+            **({"backend_api_version": self.backend_api_version} if self.backend_api_version else {}),
         }
 
     def to_dict(self) -> dict[str, object]:
@@ -201,6 +211,9 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
             input_contract=dict(item.get("input_contract") or {}) if isinstance(item.get("input_contract") or {}, Mapping) else {},
             evaluator_runtime=dict(item.get("evaluator_runtime") or {}) if isinstance(item.get("evaluator_runtime") or {}, Mapping) else {},
             public=bool(item.get("public", True)),
+            backend_api_version=None if item.get("backend_api_version") is None else str(item["backend_api_version"]),
+            execution_mode=str(item.get("execution_mode") or "sync"),
+            required_capabilities=tuple(item.get("required_capabilities") or ()),
         ))
     baseline = raw.get("baseline")
     return UnifiedEvaluationConfig(

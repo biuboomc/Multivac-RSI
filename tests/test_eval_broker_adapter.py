@@ -123,9 +123,13 @@ def _external_package(target):
     raw = package.host.run_intent.to_dict()
     raw["candidate_kind"] = str(target.get("candidate_kind") or "code")
     raw["evaluation"] = target
+    # This fixture declares its own stop policy rather than inheriting the
+    # demo package's two-attempt research goal.
+    raw["stop"] = dict(target.get("stop") or {"mode": "agent_decides"})
     # A configured external evaluator must not initialise a legacy native scorer.
     profile = replace(package.primary_profile, raw={"score_backend": "unavailable-native"})
-    return replace(package, host=replace(package.host, run_intent=from_mapping(raw), eval_profiles=(profile,)))
+    task = replace(package.task_spec, extra={**package.task_spec.extra, "iteration_stop": raw["stop"]})
+    return replace(package, host=replace(package.host, task_spec=task, run_intent=from_mapping(raw), eval_profiles=(profile,)))
 
 
 @pytest.mark.parametrize("native_name", ["unavailable-native", "ai4ai_dpo", "godel_host_eval"])

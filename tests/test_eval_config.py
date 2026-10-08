@@ -39,6 +39,19 @@ def test_unified_config_projects_initial_goal_without_host_fields():
     assert projected["targets"][0]["input_contract"]["modalities"] == ["text", "image"]
 
 
+def test_lifecycle_requirements_survive_evaluation_configuration_export():
+    cfg = from_mapping({"config_id": "async", "benchmark": "external", "targets": [{
+        "id": "main", "modality": "llm", "adapter": "command", "suite": "suite",
+        "candidate_kind": "code", "metrics": [{"id": "score"}],
+        "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+        "required_capabilities": ["asynchronous", "resume_completed"],
+    }]})
+    target = cfg.to_dict()["targets"][0]
+    assert target["backend_api_version"] == "rsiplat.evaluation_backend.v1"
+    assert target["execution_mode"] == "async"
+    assert target["required_capabilities"] == ["asynchronous", "resume_completed"]
+
+
 def test_catalog_covers_llm_vlm_and_agent_ecosystems():
     modalities = {m for item in adapter_catalog() for m in item.modalities}
     assert {"llm", "vlm", "agent"} <= modalities

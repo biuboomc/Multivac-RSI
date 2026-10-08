@@ -264,10 +264,13 @@ def _synthesize_run_intent(
             "resources": dict(primary.resources),
             "input_contract": dict(primary.input_contract),
             "evaluator_runtime": dict(primary.evaluator_runtime),
+            "execution_mode": primary.execution_mode,
+            "required_capabilities": list(primary.required_capabilities),
+            **({"backend_api_version": primary.backend_api_version} if primary.backend_api_version else {}),
         }
         ownership = evaluation_config.ownership
         candidate_kind = primary.candidate_kind
-        stop = dict(task_spec.extra.get("iteration_stop") or primary.stop)
+        stop = dict(task_spec.extra.get("iteration_stop") or primary.stop or {"mode": "agent_decides"})
         evaluation_adapter = primary.adapter
     else:
         evaluation = {
@@ -344,15 +347,24 @@ def load_task_package(path: str | Path) -> TaskPackage:
     task_path = _resolve_rel(root, task_rel, label="task_spec")
     task_spec = TaskSpec.load(task_path)
 
+    evaluation_config: UnifiedEvaluationConfig | None = None
+    eval_config_rel = manifest.get("evaluation_config")
+    if isinstance(eval_config_rel, str) and eval_config_rel.strip():
+        evaluation_config = load_evaluation_config(_resolve_rel(root, eval_config_rel, label="evaluation_config"))
+    elif isinstance(eval_config_rel, dict):
+        evaluation_config = load_evaluation_config(eval_config_rel)
+
     profile_rels = manifest.get("eval_profiles")
     if not profile_rels:
         single = manifest.get("eval_profile")
         profile_rels = [single] if single else None
-    if not profile_rels:
+    if not profile_rels and not (evaluation_config is not None and evaluation_config.primary.backend_api_version):
         raise TaskPackageError(
             "manifest.eval_profiles (or eval_profile) required; "
             "no implicit GPQA / fixture profile default"
         )
+    if profile_rels is None:
+        profile_rels = []
     if not isinstance(profile_rels, (list, tuple)):
         raise TaskPackageError("manifest.eval_profiles must be a list of relative paths")
 
@@ -381,6 +393,8 @@ def load_task_package(path: str | Path) -> TaskPackage:
     target_scope = _parse_target_scope(scope_raw)
 
     backend_name = str(manifest.get("score_backend") or "").strip()
+    if not backend_name and not profiles and evaluation_config is not None:
+        backend_name = evaluation_config.primary.adapter
     if not backend_name:
         raise TaskPackageError(
             "manifest.score_backend name required (no implicit backend default)"
@@ -392,15 +406,6 @@ def load_task_package(path: str | Path) -> TaskPackage:
         rules = load_monitor_rules(_resolve_rel(root, rules_rel, label="monitor_rules"))
     elif isinstance(manifest.get("monitor_rules"), dict):
         rules = load_monitor_rules(manifest["monitor_rules"])
-
-    evaluation_config: UnifiedEvaluationConfig | None = None
-    eval_config_rel = manifest.get("evaluation_config")
-    if isinstance(eval_config_rel, str) and eval_config_rel.strip():
-        evaluation_config = load_evaluation_config(
-            _resolve_rel(root, eval_config_rel, label="evaluation_config")
-        )
-    elif isinstance(manifest.get("evaluation_config"), dict):
-        evaluation_config = load_evaluation_config(manifest["evaluation_config"])
 
     recursive_config: RecursiveRunConfig | None = None
     recursive_rel = manifest.get("recursive_rsi")
@@ -439,6 +444,9 @@ def load_task_package(path: str | Path) -> TaskPackage:
     # implementation, paths and hidden data in the Host view, but merge the
     # declared metric/stop target into TaskSpec.extra so AgentContext and the
     # opening brief expose the same initial goal consistently.
+    extra = dict(task_spec.extra)
+    extra["iteration_stop"] = dict(run_intent.stop)
+    task_spec = replace(task_spec, extra=extra)
     if evaluation_config is not None:
         extra = dict(task_spec.extra)
         extra["evaluation_goals"] = evaluation_config.agent_projection()

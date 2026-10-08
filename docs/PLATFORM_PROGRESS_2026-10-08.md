@@ -2,6 +2,25 @@
 
 本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文记录代码与组件验证，不表示五任务复现或真实 Agent 自主性已经验收。
 
+## 最新主线验证（评测生命周期工作包）
+
+- 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
+- `Host.from_task_package()` 装配权威配置、评测后端、Monitor 与 Agent 安全目标投影。版本化外部 evaluator 无需借用旧 QA profile 或虚构 gold item。
+- **真实 lm-eval 已通过：**`library-arc-cpu-20261008-073756`，ROLL_0722、0 GPU，tiny-gpt2，ARC Easy test 两题，seed23。score=0.0；该分数不用于论文效果结论。查询超时保持同一 handle，随后 completed，并选定冻结模型。
+- 实际版本：lm-eval 0.4.9.2、Torch 2.10.0+cu130、Transformers 4.57.6、datasets 3.1.0、accelerate 1.7.0、HF Hub 0.36.2。ROLL 原 Transformers 5.2 缺少此 lm-eval 引用的接口，因此只在独立 evaluation_env 固定兼容依赖。
+- lm-eval 原生 CLI 验证实际 split，保留 sample counts/task versions，失败 stdout/stderr 留在 Host 评测目录。每个 score 使用独立原生输出目录。
+- `AgentProcessSpec` + `run_agent_process()` 是 **dev-open 参考 transport**：Host 启动一次独立 runner，已有 Harness 执行工具和后续决策；支持显式 driver、凭据环境变量名、两小时超时和原生 Harness 环境配置。缺少引擎/无效 driver 会失败。该 transport 共享文件系统，不能作为隔离证据。
+- 真实 DSH + Gemini Agent 检查正在进行：`agent-arc-cpu-20261008-075540`。已经由模型读取配置、调用 CLI 并提交 baseline；需要继续核验反馈→自主样本与权重更新→第二次真实评测→最终选择。较早启动失败分别保留传输错误和 sandbox 不兼容记录，不计入闭环完成。
+
+最新相关回归：**115 passed、1 skipped**。另一个含 Monitor 的相关检查为 **125 passed、1 skipped、1 failed**，失败是已有 Windows symlink 权限错误。不是全仓通过。下方表格是此前记录，最新状态以本节为准。
+
+### 紧接着要做什么
+
+1. 审计当前真实模型运行，关联 SDK 工具事件、Gate 请求、冻结候选和真实回执，确认 Host 没有代写研究修改。
+2. 将该路径迁移到 GPQA 的固定五轮与完整 seed23_random_100，再按 AI4AI、Gödel、AIME、AAR 顺序验收。
+3. 迁移时补必需的多 target 装配和任务插件注册；当前外部后端仍只装配主 target，不能声称 Gödel 两指标和 AI4AI proxy/Formal 已在此接口完整支持。
+4. 完整累计预算、远程配置装配、本地 serve 实跑、VLM/Agent 真实开源库，以及隔离/恢复/递归仍未验收；按用户顺序推进，当前不扩展细化权限或递归。
+
 ## 当前优先级
 
 按用户最新指示：**可配置开源评测 → Agent 自主闭环 → 复现任务真实验证 → 细化权限、隔离、恢复与递归**。后续工作不继续扩展环境权限细节；已经开始的基础修补已整理保留。

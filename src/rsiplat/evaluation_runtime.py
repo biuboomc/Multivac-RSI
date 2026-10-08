@@ -31,6 +31,15 @@ def default_evaluation_registry() -> AdapterRegistry:
     registry = AdapterRegistry()
     registry.register("evaluation", "command", lambda target: CommandEvaluationAdapter.from_target(target))
     registry.register("evaluation", "lm_eval_harness", lambda target: LmEvalHarnessAdapter.from_target(target))
+    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    registry.register("evaluation_backend", "command", lambda target: ThreadedEvaluationBackend(
+        CommandEvaluationAdapter.from_target,
+        EvaluationCapabilities(name="command", modalities=frozenset({"*"}), candidate_kinds=frozenset({"*"})),
+    ))
+    registry.register("evaluation_backend", "lm_eval_harness", lambda target: ThreadedEvaluationBackend(
+        LmEvalHarnessAdapter.from_target,
+        EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}), candidate_kinds=frozenset({"weights", "final_model"})),
+    ))
     return registry
 
 
@@ -40,6 +49,27 @@ def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: Ad
     name = str(target.get("adapter") or "").strip()
     adapter = registry.create("evaluation", name, target=target)
     return registry.validate("evaluation", adapter)
+
+
+def evaluation_backend_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None) -> object:
+    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
+
+    registry = registry if registry is not None else default_evaluation_registry()
+    backend = registry.create("evaluation_backend", str(target.get("adapter") or ""), target=target)
+    try:
+        registry.validate("evaluation_backend", backend)
+        capabilities = backend.capabilities()
+        if not isinstance(capabilities, EvaluationCapabilities):
+            raise TypeError("evaluation backend must return EvaluationCapabilities")
+        reasons = capabilities.unsupported(target)
+        if reasons:
+            raise EvaluationCapabilityError("; ".join(reasons))
+        return backend
+    except Exception:
+        close = getattr(backend, "close", None)
+        if callable(close):
+            close()
+        raise
 
 
 @dataclass

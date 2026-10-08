@@ -1,0 +1,112 @@
+"""Launch a configured autonomous Agent in a separate process.
+
+This reference transport shares a filesystem with Host and is dev-open only.
+It launches runner.main once; research turns and tools belong to the Harness.
+Remote/container transports use the same runner through agent_cpu.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+from rsiplat.agent_driver import AgentDriverSpec, driver_env
+from rsiplat.config_snapshot import freeze_json, thaw_json
+
+
+@dataclass(frozen=True)
+class AgentProcessSpec:
+    harness: str
+    driver: AgentDriverSpec
+    python: str = sys.executable
+    timeout_s: int = 7200
+    session_id: str = "agent"
+    env: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.harness.strip() or self.harness == "stub":
+            raise ValueError("autonomous runs require an actual Agent harness")
+        if self.timeout_s < 1:
+            raise ValueError("Agent process timeout_s must be positive")
+        object.__setattr__(self, "env", freeze_json(self.env))
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, object]) -> "AgentProcessSpec":
+        driver = raw.get("driver")
+        if not isinstance(driver, Mapping):
+            raise ValueError("agent.driver configuration is required")
+        return cls(harness=str(raw.get("harness") or ""),
+                   driver=AgentDriverSpec(**dict(driver)),
+                   python=str(raw.get("python") or sys.executable),
+                   timeout_s=int(raw.get("timeout_s", 7200)),
+                   session_id=str(raw.get("session_id") or "agent"),
+                   env=dict(raw.get("env") or {}))
+
+
+def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
+    """Host launches one process; it does not supply follow-up research plans."""
+    if host.task.isolation_label != "dev-open":
+        raise ValueError("shared-filesystem Agent process supports dev-open tasks only")
+    intent = host.authority.to_dict().get("run_intent") if host.authority else None
+    if not isinstance(intent, Mapping) or intent.get("ownership") != "agent_owned":
+        raise ValueError("Agent process requires configured agent_owned task ownership")
+    if host._eval_broker is None:
+        raise ValueError("configure evaluation before launching the Agent")
+    env = os.environ.copy()
+    env.update(thaw_json(spec.env))
+    # Remove ambient provider selections: explicit driver is the single source.
+    for name in ("DSH_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY"):
+        env.pop(name, None)
+    if spec.driver.api_key_env:
+        key = os.environ.get(spec.driver.api_key_env)
+        if not key:
+            raise ValueError("configured Agent credential environment variable is missing")
+        env[spec.driver.api_key_env] = key
+        env["OPENAI_API_KEY"] = key
+    env.update(driver_env(spec.driver))
+    env["RSI_AGENT_TIMEOUT_S"] = str(spec.driver.timeout_s)
+    env["RSI_AGENT_API_KEY_ENV"] = spec.driver.api_key_env
+    env["RSI_TURN_TIMEOUT_S"] = str(spec.timeout_s)
+    env["RSI_CODEX_COMPUTE_HINT"] = "0"
+    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": spec.driver.to_dict()})
+    # Linux Unix sockets have a short pathname limit; shared-storage run roots
+    # commonly exceed it. This local transport uses a short ephemeral address.
+    gate = host.agent_gate_path or host.start_agent_gate(Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock"))
+    env["RSI_AGENT_GATE"] = str(gate)
+    env["RSI_WORKDIR"] = str(host.workspace.resolve())
+    argv = [spec.python, "-m", "rsiplat.runner.main", "--harness", spec.harness,
+            "--workdir", env["RSI_WORKDIR"], "--session-id", spec.session_id]
+    evidence = host.run_dir / "agent_process"
+    evidence.mkdir(exist_ok=True)
+    journal = host.trajectory_journal()
+    journal.append("agent_session_start", session_id=spec.session_id, harness=spec.harness,
+                   driver_model=spec.driver.model, initiator="platform", research_owner="agent")
+    with (evidence / "stdout.log").open("w", encoding="utf-8") as stdout, (evidence / "stderr.log").open("w", encoding="utf-8") as stderr:
+        try:
+            proc = subprocess.run(argv, cwd=str(host.workspace), env=env, stdout=stdout, stderr=stderr,
+                                  timeout=spec.timeout_s, check=False)
+        except subprocess.TimeoutExpired:
+            journal.append("agent_session_end", session_id=spec.session_id, ok=False, stop_reason="process_timeout")
+            return {"ok": False, "stop": "process_timeout", "session_id": spec.session_id}
+    report = None
+    for line in (evidence / "stdout.log").read_text(encoding="utf-8").splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "stop" in value and "ok" in value:
+            report = value
+    if report is None:
+        report = {"ok": False, "stop": "missing_session_report"}
+    report = {**report, "ok": report.get("ok") is True and proc.returncode == 0,
+              "returncode": proc.returncode, "session_id": spec.session_id}
+    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
+    (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return report

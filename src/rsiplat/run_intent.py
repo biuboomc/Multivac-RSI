@@ -71,7 +71,7 @@ def _safe_value(value: object, *, key: str = "") -> object | None:
 
 
 def _safe_evaluation(raw: Mapping[str, object]) -> dict[str, object]:
-    allowed = {"config_id", "modality", "adapter", "suite", "split", "feedback", "candidate_kind", "metrics", "baseline", "input_contract"}
+    allowed = {"config_id", "modality", "adapter", "suite", "split", "feedback", "candidate_kind", "metrics", "baseline", "input_contract", "backend_api_version", "execution_mode", "required_capabilities"}
     out: dict[str, object] = {}
     for key in allowed:
         if key not in raw:

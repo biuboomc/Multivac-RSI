@@ -257,6 +257,7 @@ def driver_env(spec: AgentDriverSpec) -> dict[str, str]:
         "RSI_AGENT_DRIVER": spec.kind,
         "RSI_AGENT_BASE_URL": base,
         "RSI_AGENT_MODEL": spec.model,
+        "RSI_AGENT_TIMEOUT_S": str(spec.timeout_s),
         "OPENAI_BASE_URL": base,
         "RSI_CODEX_BASE_URL": base,
         "DSH_BASE_URL": base,

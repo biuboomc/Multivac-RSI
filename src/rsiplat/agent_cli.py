@@ -143,6 +143,8 @@ def cmd_eval_submit_attempt(args: argparse.Namespace) -> int:
     }
     if args.attempt_id:
         payload["attempt_id"] = args.attempt_id
+    if getattr(args, "asynchronous", False):
+        payload["async"] = True
     return _emit_response(
         _call("eval.submit_attempt", payload, timeout_s=float(args.timeout)),
         raw=args.raw,
@@ -154,6 +156,17 @@ def cmd_eval_last_result(args: argparse.Namespace) -> int:
         _call("eval.last_result", {}, timeout_s=float(args.timeout)),
         raw=args.raw,
     )
+
+
+def cmd_eval_lifecycle(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {}
+    if getattr(args, "attempt_id", None):
+        payload["attempt_id"] = args.attempt_id
+    timeout = float(args.timeout)
+    if args.eval_cmd == "wait":
+        payload["timeout_s"] = timeout
+    op = {"attempt-status": "eval.attempt_status", "wait": "eval.wait", "cancel": "eval.cancel", "status": "eval.status"}[args.eval_cmd]
+    return _emit_response(_call(op, payload, timeout_s=timeout + 5), raw=args.raw)
 
 
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
@@ -594,6 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
     subm.add_argument("--rationale", default="")
     subm.add_argument("--changed-surface", default="", dest="changed_surface")
     subm.add_argument("--attempt-id", default="", dest="attempt_id")
+    subm.add_argument("--async", action="store_true", dest="asynchronous", help="return an evaluation handle without waiting for scoring")
     subm.add_argument(
         "--timeout",
         type=float,
@@ -605,6 +619,13 @@ def build_parser() -> argparse.ArgumentParser:
     lr = ev_sub.add_parser("last-result", help="projected aggregates; no gold")
     lr.add_argument("--timeout", type=float, default=120)
     lr.set_defaults(func=cmd_eval_last_result)
+
+    for command in ("attempt-status", "wait", "cancel", "status"):
+        lifecycle = ev_sub.add_parser(command, help="manage the configured evaluation lifecycle")
+        if command != "status":
+            lifecycle.add_argument("attempt_id")
+        lifecycle.add_argument("--timeout", type=float, default=120)
+        lifecycle.set_defaults(func=cmd_eval_lifecycle)
 
     final = ev_sub.add_parser("request-final", help="select a completed candidate on the Host")
     final.add_argument("--attempt-id", default="")

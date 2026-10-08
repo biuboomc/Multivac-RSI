@@ -153,6 +153,37 @@ class Host:
                    llm=llm, agent_driver=agent_driver,
                    resumed=resume, authority=authority)
 
+    @classmethod
+    def from_task_package(cls, package: object, backend: ComputeBackend, run_dir: str | Path,
+                          *, adapter_registry: object | None = None,
+                          secrets: Mapping[str, str] | None = None,
+                          agent_driver: AgentDriver | None = None,
+                          resume: bool = False) -> "Host":
+        """Assemble configured task, evaluator and Monitor through one entry."""
+        from rsiplat.task_package import TaskPackage, load_task_package
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.initialization import build_inventory, write_run_intent
+
+        if not isinstance(package, TaskPackage):
+            package = load_task_package(package)
+        host = cls.create(package.task_spec, backend, run_dir, secrets=secrets,
+                          agent_driver=agent_driver, resume=resume, run_intent=package.host.run_intent)
+        try:
+            broker = EvalBroker.open_from_package(
+                package, workroot=host.workspace, run_dir=host.run_dir / "heval",
+                journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
+            )
+            host.bind_eval_session(broker=broker)
+            projection = package.host.run_intent.agent_projection()
+            write_run_intent(host.workspace, projection)
+            rsi = host.workspace / ".rsi"
+            (rsi / "inventory.json").write_text(json.dumps(build_inventory(host.agent_context()), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            (rsi / "opening_brief.md").write_text(package.agent.opening_brief, encoding="utf-8")
+            return host
+        except Exception:
+            host.close()
+            raise
+
     def set_rsi_id(self, rsi_id: str | None) -> None:
         """Bind this Host/Gateway to a platform RSI id (handover overlap key)."""
         rid = (str(rsi_id).strip() or None) if rsi_id is not None else None
@@ -909,6 +940,10 @@ class Host:
         if self._agent_work is not None:
             self._agent_work.close()
             self._agent_work = None
+        if self._eval_broker is not None:
+            close = getattr(self._eval_broker, "close", None)
+            if callable(close):
+                close()
         self.gateway.shutdown()
 
     def wipe(self) -> None:

@@ -42,3 +42,54 @@ def test_lm_eval_adapter_requires_results_and_pinned_fingerprint(tmp_path: Path)
         assert "results" in str(exc) or "exit" in str(exc)
     else:
         raise AssertionError("missing lm-eval results must fail")
+
+
+def test_lm_eval_native_directory_output_and_multiple_placeholders(tmp_path):
+    script = (
+        "import json,sys,pathlib; out=pathlib.Path(sys.argv[1])/'model'; out.mkdir(parents=True); "
+        "json.dump({'results': {'arc_easy': {'acc,none': .5}}},open(out/'results_2026-10-08.json','w')); "
+        "assert sys.argv[2]=='arc_easy:test'"
+    )
+    adapter = LmEvalHarnessAdapter("lm-eval@sha256:" + "c" * 64,
+        (sys.executable, "-c", script, "{results_dir}", "{suite}:{split}"))
+    receipt = adapter.score(tmp_path / "model", {"suite": "arc_easy", "split": "test"}, run_dir=tmp_path / "run")
+    assert receipt.metrics == {"arc_easy.acc,none": .5}
+    assert (tmp_path / "run" / "results.json").is_file()
+
+
+def test_lm_eval_can_build_official_cli_from_task_configuration(tmp_path):
+    target = {"adapter": "lm_eval_harness", "suite": "arc_easy", "candidate_kind": "final_model",
+              "evaluator_runtime": {"fingerprint": "lm-eval@sha256:" + "d" * 64, "python": "python-custom",
+                                    "model_args": {"device": "cpu", "dtype": "float32"}, "limit": 2, "batch_size": 1}}
+    adapter = LmEvalHarnessAdapter.from_target(target)
+    argv = adapter._argv(candidate="/models/tiny", target_path=tmp_path / "target.json", results_path=tmp_path / "results.json", run_dir=tmp_path, target=target)
+    assert argv[:3] == ["python-custom", "-m", "lm_eval"]
+    assert argv[argv.index("--model_args") + 1] == "pretrained=/models/tiny,device=cpu,dtype=float32"
+    assert argv[argv.index("--tasks") + 1] == "arc_easy"
+    assert argv[argv.index("--limit") + 1] == "2"
+
+
+def test_native_library_receipt_verifies_split_and_keeps_actual_sample_counts(tmp_path):
+    import pytest
+    from rsiplat.evaluators.lm_eval_harness import LmEvalRuntimeError
+    script = (
+        "import json,sys; json.dump({'results': {'arc_easy': {'acc,none': .5}}, "
+        "'configs': {'arc_easy': {'test_split': 'test'}}, 'versions': {'arc_easy': 1}, "
+        "'n-samples': {'arc_easy': {'original': 2376, 'effective': 2}}},open(sys.argv[1],'w'))"
+    )
+    adapter = LmEvalHarnessAdapter("lm-eval@sha256:" + "e" * 64,
+                                  (sys.executable, "-c", script, "{results}"), native_cli=True)
+    receipt = adapter.score("model", {"suite": "arc_easy", "split": "test"}, run_dir=tmp_path / "test")
+    assert receipt.metadata["samples"]["arc_easy"]["effective"] == 2
+    assert receipt.metadata["actual_splits"] == {"arc_easy": "test"}
+    with pytest.raises(LmEvalRuntimeError, match="expected 'validation'"):
+        adapter.score("model", {"suite": "arc_easy", "split": "validation"}, run_dir=tmp_path / "validation")
+
+
+def test_failed_library_run_preserves_host_diagnostics(tmp_path):
+    import pytest
+    adapter = LmEvalHarnessAdapter("lm-eval@sha256:" + "f" * 64,
+        (sys.executable, "-c", "import sys; print('dependency failed',file=sys.stderr); sys.exit(7)"))
+    with pytest.raises(RuntimeError, match="exited 7"):
+        adapter.score("model", {"suite": "arc_easy"}, run_dir=tmp_path / "run")
+    assert "dependency failed" in (tmp_path / "run/stderr.log").read_text()

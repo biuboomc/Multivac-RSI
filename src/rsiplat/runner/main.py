@@ -235,6 +235,12 @@ def main(argv: list[str] | None = None) -> int:
     # Production default mount root. If absent, HarnessSurface falls back to workdir/harness.
     # Unit tests omit mount_root so they never accidentally follow a host /workspace/mount_space.
     start_cfg: dict = {"harness": args.harness, "mount_root": str(PLATFORM_MOUNT_ROOT)}
+    runtime_raw = os.environ.get("RSI_AGENT_RUNTIME_CONFIG")
+    if runtime_raw:
+        runtime = json.loads(runtime_raw)
+        if not isinstance(runtime, dict):
+            raise ValueError("RSI_AGENT_RUNTIME_CONFIG must be an object")
+        start_cfg.update(runtime)
     if gate:
         start_cfg["agent_gate"] = gate
     driver_base = (os.environ.get("RSI_AGENT_BASE_URL") or "").strip()
@@ -244,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             "base_url": driver_base,
             "model": os.environ.get("RSI_AGENT_MODEL", ""),
             "api_key_env": os.environ.get("RSI_AGENT_API_KEY_ENV", ""),
+            "timeout_s": float(os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")),
         }
     harness.start(workdir=workdir, config=start_cfg)
     try:

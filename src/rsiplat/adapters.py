@@ -364,6 +364,7 @@ ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
     "compute": ("provision", "lease", "wait", "exec", "logs", "put", "get", "release", "usage"),
     "environment": ("reset", "observe", "act", "snapshot", "restore", "close"),
     "evaluation": ("prepare", "score", "receipt", "project_feedback"),
+    "evaluation_backend": ("capabilities", "evaluate", "status", "wait", "cancel", "resume", "receipt", "usage"),
     "artifact": ("freeze", "fingerprint", "store", "restore"),
     "serving": ("deploy", "health", "infer", "handover", "stop"),
     "agent_driver": ("complete", "health", "usage", "fingerprint"),
