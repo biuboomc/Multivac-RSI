@@ -470,7 +470,8 @@ def open_host_compute(
         backend_obj: Any = LocalProcessBackend(run_dir / "units")
     elif be in {"rjob", "rjob_rlaunch"}:
         options = dict(task.extra.get("compute_backend_options", {}).get("rjob", {}))
-        backend_obj = RjobRlaunchBackend(ready_timeout_s=7200, **options)
+        options.setdefault("ready_timeout_s", 7200)
+        backend_obj = RjobRlaunchBackend(**options)
     else:
         raise ValueError(f"unsupported backend {backend!r}; use rjob or local")
 

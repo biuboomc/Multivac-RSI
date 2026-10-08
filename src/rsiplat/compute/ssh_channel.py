@@ -88,6 +88,8 @@ class SshSessionChannel:
             "-o",
             "BatchMode=yes",
             "-o",
+            "ForwardAgent=no",
+            "-o",
             f"StrictHostKeyChecking={'yes' if self.target.strict_host_key_checking else 'no'}",
             "-o",
             "UserKnownHostsFile=/dev/null",

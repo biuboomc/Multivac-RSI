@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,7 +119,7 @@ def identity(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def backend(identity: Path, tmp_path: Path) -> tuple[RjobRlaunchBackend, FakeTransport]:
+def backend(identity: Path, tmp_path: Path, monkeypatch) -> tuple[RjobRlaunchBackend, FakeTransport]:
     tr = FakeTransport()
     root = tmp_path / "rsi"
     root.mkdir()
@@ -129,6 +130,8 @@ def backend(identity: Path, tmp_path: Path) -> tuple[RjobRlaunchBackend, FakeTra
         poll_interval_s=0.05,
         rsi_host_root=root,
     )
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0,"","",0), close=lambda:None))
     return b, tr
 
 
