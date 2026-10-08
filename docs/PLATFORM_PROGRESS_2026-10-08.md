@@ -1,6 +1,6 @@
 # 平台整合进度：2026-10-08
 
-本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文记录代码与组件验证，不表示五任务复现或真实 Agent 自主性已经验收。
+本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文包括组件验证与真实库/Agent 集成证据，不表示五任务复现已经验收。
 
 ## 最新主线验证（评测生命周期工作包）
 
@@ -10,16 +10,17 @@
 - 实际版本：lm-eval 0.4.9.2、Torch 2.10.0+cu130、Transformers 4.57.6、datasets 3.1.0、accelerate 1.7.0、HF Hub 0.36.2。ROLL 原 Transformers 5.2 缺少此 lm-eval 引用的接口，因此只在独立 evaluation_env 固定兼容依赖。
 - lm-eval 原生 CLI 验证实际 split，保留 sample counts/task versions，失败 stdout/stderr 留在 Host 评测目录。每个 score 使用独立原生输出目录。
 - `AgentProcessSpec` + `run_agent_process()` 是 **dev-open 参考 transport**：Host 启动一次独立 runner，已有 Harness 执行工具和后续决策；支持显式 driver、凭据环境变量名、两小时超时和原生 Harness 环境配置。缺少引擎/无效 driver 会失败。该 transport 共享文件系统，不能作为隔离证据。
-- 真实 DSH + Gemini Agent 检查正在进行：`agent-arc-cpu-20261008-075540`。已经由模型读取配置、调用 CLI 并提交 baseline；需要继续核验反馈→自主样本与权重更新→第二次真实评测→最终选择。较早启动失败分别保留传输错误和 sandbox 不兼容记录，不计入闭环完成。
+- **真实 DSH + Gemini Agent 小规模闭环已通过审计：**`agent-arc-cpu-20261008-075540`。Agent 自行读取基线反馈，生成 8 条样本与训练脚本，修复 AdamW 导入错误，执行 5 次训练更新，提交完整更新模型、读取第二次评分并显式选择最终候选。两份候选摘要不同，embedding 权重差 L2=1.462744；两次 acc 都为 0.0。SDK 工具序列与 Gate、冻结候选及原生回执关联，Host 仅做初始配置/公开基线复制和协议执行。
+- 这是一次 Harness turn 内由真实模型执行的多次工具/研究操作，含两次完整评测；不能把 `turns=1` 误读为只提交一次，也不能声称已验证跨 Harness turn 的 continuation/resume。早期失败的传输和 sandbox 记录保留，不计入成功证据。
+- 完整集成证据：[真实库回执](evidence/2026-10-08-real-lm-eval-library.json)、[真实模型闭环审计](evidence/2026-10-08-real-agent-lm-eval-loop.json)。共享存储保留原 SDK/session、训练脚本、候选与 evaluator 日志；本次专用 0-GPU worker 已释放。
 
 最新相关回归：**115 passed、1 skipped**。另一个含 Monitor 的相关检查为 **125 passed、1 skipped、1 failed**，失败是已有 Windows symlink 权限错误。不是全仓通过。下方表格是此前记录，最新状态以本节为准。
 
 ### 紧接着要做什么
 
-1. 审计当前真实模型运行，关联 SDK 工具事件、Gate 请求、冻结候选和真实回执，确认 Host 没有代写研究修改。
-2. 将该路径迁移到 GPQA 的固定五轮与完整 seed23_random_100，再按 AI4AI、Gödel、AIME、AAR 顺序验收。
-3. 迁移时补必需的多 target 装配和任务插件注册；当前外部后端仍只装配主 target，不能声称 Gödel 两指标和 AI4AI proxy/Formal 已在此接口完整支持。
-4. 完整累计预算、远程配置装配、本地 serve 实跑、VLM/Agent 真实开源库，以及隔离/恢复/递归仍未验收；按用户顺序推进，当前不扩展细化权限或递归。
+1. 将已验证的路径迁移到 GPQA 的固定五轮与完整 seed23_random_100，再按 AI4AI、Gödel、AIME、AAR 顺序验收。维持各任务分支，公共能力从整合分支同步。
+2. 迁移时补必需的多 target 装配和任务插件注册；当前外部后端仍只装配主 target，不能声称 Gödel 两指标和 AI4AI proxy/Formal 已在此接口完整支持。
+3. 完整累计预算、远程配置装配、本地 serve 实跑、VLM/Agent 真实开源库，以及隔离/恢复/递归仍未验收；按用户顺序推进，当前不扩展细化权限或递归。
 
 ## 当前优先级
 
