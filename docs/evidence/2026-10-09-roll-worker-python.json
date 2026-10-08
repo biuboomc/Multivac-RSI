@@ -1,0 +1,31 @@
+{
+  "evidence_class": "configured_compute_interpreter_real_image_validation",
+  "source_snapshot_archive_sha256": "62976811313674efeb7aca6cea3d653692f2fa909eb822131c79e942d2f22d2e",
+  "image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+  "windows": {"passed": 50, "failed": 0, "skipped": 1},
+  "linux": {"passed": 51, "failed": 0, "skipped": 0},
+  "tests": ["test_rjob_worker_python.py", "test_rjob_credential_boundary.py", "test_rjob_rlaunch.py", "test_rjob_directory_transfer.py"],
+  "discovery": {
+    "job": "roll-interpreter-diag-20261009-030132-74b0dc-c726b",
+    "gpu": 0,
+    "login_lookup_exit": 1,
+    "nonlogin_lookup_exit": 1,
+    "system_python_exit": 127,
+    "conda_python_exit": 0,
+    "version": "3.11.13",
+    "physical_path": "/opt/conda/bin/python3.11",
+    "scheduler_state": "Stopped"
+  },
+  "configured_execution": {
+    "job": "roll-python-checked-20261009-031355-69aaf6-3-96c11",
+    "gpu": 0,
+    "worker_python": "/opt/conda/bin/python3",
+    "resolved_python": "/opt/conda/bin/python3.11",
+    "credential_boundary_checked": true,
+    "controlled_exec_exit": 0,
+    "scheduler_state": "Stopped"
+  },
+  "research_calls": 0,
+  "research_acceptance": false,
+  "limitations": ["This validates a configured interpreter and basic confined execution, not GPU/CUDA training or Formal scoring."]
+}

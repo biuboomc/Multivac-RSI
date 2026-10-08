@@ -232,6 +232,7 @@ class RjobRlaunchBackend:
         transport: CommandTransport | None = None,
         rjob_bin: str = "rjob",
         control_python: str = "/usr/bin/python3",
+        worker_python: str | None = None,
         automount_service_account_token: bool = False,
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
@@ -264,12 +265,24 @@ class RjobRlaunchBackend:
         if not isinstance(automount_service_account_token, bool):
             raise ValueError("automount_service_account_token must be boolean")
         self._control_python = control_python
+        if worker_python is not None:
+            if (not isinstance(worker_python, str) or not worker_python
+                    or worker_python == '/' or worker_python.startswith('//')
+                    or not PurePosixPath(worker_python).is_absolute()
+                    or worker_python != PurePosixPath(worker_python).as_posix()
+                    or ".." in PurePosixPath(worker_python).parts
+                    or any(char in worker_python for char in ("\\", "\x00", "\n", "\r"))):
+                raise ValueError("worker_python must be a canonical absolute POSIX path")
+        self._worker_python = worker_python
         self._automount_service_account_token = automount_service_account_token
         self._process_boundary_policy = copy.deepcopy(dict(process_boundary_policy or _DEFAULT_PROCESS_BOUNDARY))
         if not isinstance(proc_runtime_writes, bool):
             raise ValueError("proc_runtime_writes must be boolean")
         if proc_runtime_writes:
             self._process_boundary_policy['proc_runtime_writes'] = True
+        if worker_python is not None and any(PurePosixPath(worker_python).is_relative_to(PurePosixPath(root))
+                for root in self._process_boundary_policy['writable_roots']):
+            raise ValueError("worker_python must be outside research writable roots")
         self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
         self._charged_group = charged_group
         self._default_image = image
@@ -615,15 +628,35 @@ class RjobRlaunchBackend:
         if self._automount_service_account_token:
             return channel
         if job.boundary_python is None:
-            located = channel.run(['bash','-lc','command -v python3'],30)
-            python = located.stdout.strip().splitlines()[-1] if located.stdout.strip() else ''
-            if located.exit_code or not python.startswith('/'):
+            try:
+                python = self._worker_python
+                if python is None:
+                    located = channel.run(['bash','-lc','command -v python3'],30)
+                    python = located.stdout.strip().splitlines()[-1] if located.stdout.strip() else ''
+                    if located.exit_code or not python.startswith('/'):
+                        raise BackendError('cannot resolve trusted worker interpreter; configure worker_python for this image')
+                if any(PurePosixPath(python).is_relative_to(PurePosixPath(root)) for root in self._process_boundary_policy['writable_roots']):
+                    raise BackendError('boundary interpreter must be outside research writable roots')
+                # Resolve symlinks before executing Python: a protected-looking
+                # path must not launch an executable inside the research tree.
+                resolved = channel.run(['readlink', '-f', '--', python], 30)
+                physical = resolved.stdout.strip().splitlines()[-1] if resolved.stdout.strip() else ''
+                if (resolved.exit_code or not physical.startswith('/') or physical.startswith('//')
+                        or physical != PurePosixPath(physical).as_posix() or '..' in PurePosixPath(physical).parts):
+                    raise BackendError('cannot resolve physical worker interpreter')
+                if any(PurePosixPath(physical).is_relative_to(PurePosixPath(root)) for root in self._process_boundary_policy['writable_roots']):
+                    raise BackendError('boundary interpreter resolves inside research writable roots')
+                python = physical
+                probe = channel.run([python, '-I', '-S', '-c',
+                    "import os,sys; print('RSI_WORKER_PYTHON='+os.path.realpath(sys.executable))"], 30)
+                matches = [line.removeprefix('RSI_WORKER_PYTHON=') for line in probe.stdout.splitlines()
+                           if line.startswith('RSI_WORKER_PYTHON=')]
+                if probe.exit_code or matches != [python]:
+                    raise BackendError('trusted worker interpreter validation failed')
+                job.boundary_python = python
+            except BaseException:
                 channel.close()
-                raise BackendError('cannot resolve trusted worker interpreter')
-            if any(PurePosixPath(python).is_relative_to(PurePosixPath(root)) for root in self._process_boundary_policy['writable_roots']):
-                channel.close()
-                raise BackendError('boundary interpreter must be outside research writable roots')
-            job.boundary_python = python
+                raise
         policy = copy.deepcopy(self._process_boundary_policy)
         policy['path'] = str(PurePosixPath(job.boundary_python).parent) + ':/usr/local/bin:/usr/bin:/bin'
         return ConfinedSshChannel(channel,job.boundary_python,policy,self._process_boundary_source)
