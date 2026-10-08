@@ -54,6 +54,23 @@ from rsiplat.compute.backend import (
     ResolvedLease,
     SessionChannel,
 )
+
+
+_NO_SERVICE_ACCOUNT_SUBMIT = """
+from brainpp.rjob.struct import Job
+from brainpp.rjob.__main__ import main
+original = Job.to_k8s_template
+def private_worker_template(self, *args, **kwargs):
+    document = original(self, *args, **kwargs)
+    tasks = document['spec']['taskSpecs']
+    if not tasks:
+        raise RuntimeError('rjob submission has no task templates')
+    for task in tasks.values():
+        task['template']['spec']['automountServiceAccountToken'] = False
+    return document
+Job.to_k8s_template = private_worker_template
+main()
+"""
 from rsiplat.compute.lease import ExecResult, Role, Usage
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
 from rsiplat.compute.transport import CommandTransport, LocalTransport
@@ -137,6 +154,8 @@ class RjobRlaunchBackend:
         *,
         transport: CommandTransport | None = None,
         rjob_bin: str = "rjob",
+        control_python: str = "/usr/bin/python3",
+        automount_service_account_token: bool = False,
         charged_group: str = DEFAULT_CHARGED_GROUP,
         image: str = DEFAULT_RJOB_IMAGE,
         max_gpu_per_lease: int = 1,
@@ -161,6 +180,10 @@ class RjobRlaunchBackend:
     ) -> None:
         self._transport = transport or LocalTransport()
         self._rjob = rjob_bin
+        if not isinstance(automount_service_account_token, bool):
+            raise ValueError("automount_service_account_token must be boolean")
+        self._control_python = control_python
+        self._automount_service_account_token = automount_service_account_token
         self._charged_group = charged_group
         self._default_image = image
         self._max_gpu = max(0, int(max_gpu_per_lease))
@@ -236,7 +259,14 @@ class RjobRlaunchBackend:
 
     # ---------------------------------------------------------------- helpers
     def _run_rjob(self, args: list[str], *, timeout_s: float) -> tuple[str, str]:
-        res = self._transport.run([self._rjob, *args], timeout_s=timeout_s)
+        argv = [self._rjob, *args]
+        if args and args[0] == "submit" and not self._automount_service_account_token:
+            # The installed CLI has no flag for this Pod field. Use its own
+            # SDK and parser, changing the generated task templates before
+            # creation. Auth stays on the control plane. Never fall back to
+            # a credential-bearing worker if the SDK/schema is unsupported.
+            argv = [self._control_python, "-c", _NO_SERVICE_ACCOUNT_SUBMIT, *args]
+        res = self._transport.run(argv, timeout_s=timeout_s)
         if res.timed_out:
             raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
         if res.exit_code != 0:

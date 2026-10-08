@@ -469,8 +469,8 @@ def open_host_compute(
     if be == "local":
         backend_obj: Any = LocalProcessBackend(run_dir / "units")
     elif be in {"rjob", "rjob_rlaunch"}:
-        # Constructor defaults — do not override image / DEFAULT_RJOB_IMAGE.
-        backend_obj = RjobRlaunchBackend(ready_timeout_s=7200)
+        options = dict(task.extra.get("compute_backend_options", {}).get("rjob", {}))
+        backend_obj = RjobRlaunchBackend(ready_timeout_s=7200, **options)
     else:
         raise ValueError(f"unsupported backend {backend!r}; use rjob or local")
 
