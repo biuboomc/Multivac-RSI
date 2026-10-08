@@ -2,6 +2,12 @@
 
 本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文包括组件验证与真实库/Agent 集成证据，不表示五任务复现已经验收。
 
+## 当前状态（20:32 更新）
+
+公共源码 `4412feb` 已同步 GPQA 分支。新增配置启动入口仍只支持本地 dev-open transport；完整远端统一入口与五任务迁移未完成。Linux 最新相关检查 76 passed。受限 ROLL/H200 中，MiniCPM 的完整 vLLM 编译、CUDA Graph、健康检查与一次公开提示推理已通过；诊断作业已查询为 Stopped。[服务验证](evidence/2026-10-08-confined-minicpm-serving.json)是环境证据，不是 benchmark 成绩。
+
+正式新运行 `run-20261008-203159`，控制 PID 1415193，使用 `platform-4412feb`；源码归档 SHA256 `cf9ac9175cb7b6c719128b7fd83c197d7b2b7a0c85f7b57c0696310c74ddbcd8`。Gemini 3.8 Flash / DSH，五次完整 seed23_random_100 训练后评测；当前已启动，五轮尚未验收。旧 `run-20261008-194238` 已因服务故障中断、相关租约释放，不能把其早先 running 标记视为当前活跃运行。
+
 ## 17:13 运行职责核查与纠正
 
 - 用户明确要求研究 Agent 自主发起研究操作，只使用统一平台接口；rjob 属于后台算力适配器。开发者使用的技能不属于研究 Agent 的运行流程。
