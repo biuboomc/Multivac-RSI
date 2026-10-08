@@ -233,7 +233,9 @@ class DshHarness(CliHarnessGlue):
                 text = f"[dsh] finish_reason={finish!r} (empty final_response)"
             status = "ok"
             err = None
-            if finish and str(finish).lower() in {"error", "failed", "aborted"}:
+            error_kind = None
+            refusal_codes = {"content_filter", "refusal", "safety"}
+            if finish and str(finish).lower() in {"error", "failed", "aborted", *refusal_codes}:
                 status = "error"
                 failure = None
                 for event in reversed(events):
@@ -241,6 +243,10 @@ class DshHarness(CliHarnessGlue):
                         failure = ((event.get("data") or {}).get("reason") or {}).get("error")
                         break
                 err = str(failure.get("message") or text) if isinstance(failure, Mapping) else text
+                code = str(failure.get("code") or "").lower() if isinstance(failure, Mapping) else ""
+                if (str(finish).lower() in refusal_codes or code in refusal_codes
+                    or err.strip().lower() in {"model stopped: " + reason for reason in refusal_codes}):
+                    error_kind = "provider_refusal"
                 if api_key:
                     err = err.replace(api_key, "[REDACTED]")
             return HarnessTurnResult(
@@ -258,6 +264,7 @@ class DshHarness(CliHarnessGlue):
                 ),
                 status=status,
                 error=err,
+                error_kind=error_kind,
             )
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))

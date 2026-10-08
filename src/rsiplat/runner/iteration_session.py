@@ -132,6 +132,9 @@ def run_iteration_session(
             return {"stop": "agent", "turns": turn, "completed_attempts": completed}
         target = str(stop.max_attempts) if stop.mode == "attempts" else stop.mode
         if getattr(result, "status", None) != "ok":
+            if getattr(result,"error_kind",None)=="provider_refusal":
+                return {"stop":"provider_refusal","turns":turn,"completed_attempts":completed,
+                        "error":getattr(result,"error",None)}
             consecutive_errors += 1
             if consecutive_errors >= 3:
                 return {

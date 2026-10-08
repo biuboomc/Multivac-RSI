@@ -2,15 +2,17 @@
 
 本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文包括组件验证与真实库/Agent 集成证据，不表示五任务复现已经验收。
 
-## 当前状态（20:32 更新）
+## 当前状态（21:20 更新）
 
 公共源码 `4412feb` 已同步 GPQA 分支。新增配置启动入口仍只支持本地 dev-open transport；完整远端统一入口与五任务迁移未完成。Linux 最新相关检查 76 passed。受限 ROLL/H200 中，MiniCPM 的完整 vLLM 编译、CUDA Graph、健康检查与一次公开提示推理已通过；诊断作业已查询为 Stopped。[服务验证](evidence/2026-10-08-confined-minicpm-serving.json)是环境证据，不是 benchmark 成绩。
 
-正式新运行 `run-20261008-203159`，控制 PID 1415193，使用 `platform-4412feb`；源码归档 SHA256 `cf9ac9175cb7b6c719128b7fd83c197d7b2b7a0c85f7b57c0696310c74ddbcd8`。Gemini 3.8 Flash / DSH，五次完整 seed23_random_100 训练后评测；当前已启动，五轮尚未验收。旧 `run-20261008-194238` 已因服务故障中断、相关租约释放，不能把其早先 running 标记视为当前活跃运行。
+正式运行 `run-20261008-203159`，控制 PID 1415193，使用 `platform-4412feb`；源码归档 SHA256 `cf9ac9175cb7b6c719128b7fd83c197d7b2b7a0c85f7b57c0696310c74ddbcd8`。Gemini 3.8 Flash / DSH 已结束：参考全100评测完成，37/100；随后 driver 返回 `content_filter`，Worker 报告 turn_error、exit=1。训练后候选完成 0 次，无训练数据或训练执行证据。Agent worker 与首个 TRAIN 作业均已真实查询为 Stopped，Host 已释放/回收租约。[参考回执](evidence/2026-10-08-agent-requested-gpqa-reference.json)证明参考请求来自 Agent，不能作为五轮成功。当前没有继续实跑；已向用户询问后续 driver 选择，不自动绕过拒绝或把退出标成成功。
 
 21:00 补充：控制进程与 Agent worker 已重新确认存活。Agent 已自行调用 task-view 并在 20:54 提交 `pristine_model` 参考请求（`ref-209cdb505b4f4761a9268652099123a2`）；真实 H200 预检通过，评分句柄仍在运行。前期 Agent 搜索 Gate token 时核对了自有 runner/SDK 的环境字段存在性，确认已注入；未读取管理认证文件、未输出任何凭据值，也未替 Agent 提交参考。五次训练后评测仍待完成。
 
 公共评测装配新增 Host-only `EvaluationRuntimeContext`，以显式 factory keyword 注入 ComputeAdapter、ArtifactAdapter、Monitor、run_dir 和可选 EnvironmentAdapter。旧 factory 保持兼容，context 不进入 Agent/target JSON；这是可信插件依赖接口，不能作为恶意插件隔离承诺。真实 LocalProcessBackend HEVAL 租约执行/制品/日志/释放验证及相关回归 **56 passed**。环境对象的配置装配、多 target、远端统一入口与更多真实库仍未完成。
+
+`d7b5207` 已同步 GPQA 分支；Windows/Linux 相关检查分别 **56 passed**。首次 Linux 新用例暴露 Host 解释器绝对路径被参考 backend 当作 worker 路径的问题，已改用 worker 的 `python` 命令并补接入说明。新增 `provider_refusal` 分类：DSH 的显式 content_filter/refusal/safety 结果是失败，Agent-owned 与 legacy 会话均立即停止，不生成 Host 研究重试 prompt。分类相关检查 **27 passed**；这项修补尚未部署或进行新的真实 driver 运行。
 
 ## 17:13 运行职责核查与纠正
 
