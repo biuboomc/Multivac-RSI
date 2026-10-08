@@ -11,7 +11,9 @@ and the host home directory are refused.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -504,6 +506,41 @@ def _pull_worker_live_env(
     return None
 
 
+def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[str, str]:
+    """Stage a checksummed platform source snapshot outside the Agent workspace.
+
+    The runner image supplies dependencies; this selects the reviewed platform
+    implementation without silently running the image's older installed wheel.
+    """
+    root = Path(source_root).resolve()
+    source = root / "src" / "rsiplat"
+    if not source.is_dir():
+        raise ValueError("runtime source_root must contain src/rsiplat")
+    with tempfile.TemporaryDirectory(prefix="rsi-runtime-") as temporary:
+        archive = Path(temporary) / "runtime.tar.gz"
+        with tarfile.open(archive, "w:gz") as packed:
+            for path in sorted(source.rglob("*")):
+                if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and path.suffix in {".py", ".json", ".md"}:
+                    packed.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        destination = "/opt/rsiplat-runtime-" + digest[:16]
+        remote_archive = "/tmp/rsiplat-runtime-" + digest[:16] + ".tar.gz"
+        compute.put(lease, archive, remote_archive)
+        code = (
+            "import hashlib,pathlib,tarfile; "
+            f"p=pathlib.Path({remote_archive!r}); "
+            f"assert hashlib.sha256(p.read_bytes()).hexdigest()=={digest!r}; "
+            "t=tarfile.open(p); "
+            "assert all((m.isfile() or m.isdir()) and not pathlib.PurePosixPath(m.name).is_absolute() "
+            "and '..' not in pathlib.PurePosixPath(m.name).parts for m in t.getmembers()); "
+            f"t.extractall({destination!r}); t.close(); p.unlink()"
+        )
+        result = compute.exec(lease, ["python3", "-c", code], timeout_s=120)
+        if result.exit_code != 0:
+            raise RuntimeError("worker could not verify and extract the configured platform runtime")
+    return {"PYTHONPATH": destination + "/src", "RSI_PLATFORM_SOURCE_SHA256": digest}
+
+
 def run_agent_cpu_worker(
     compute: Any,
     *,
@@ -521,6 +558,7 @@ def run_agent_cpu_worker(
     stage_dir: Path | None = None,
     evidence_dir: Path | None = None,
     require_live_env: bool | None = None,
+    runtime_source_root: Path | None = None,
     on_ready: Callable[[Any, Any], None] | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
@@ -602,6 +640,11 @@ def run_agent_cpu_worker(
                 stage_agent_files(
                     compute, lid, stage_dir, work, host_home=home
                 )
+            if runtime_source_root is not None:
+                runtime_env = stage_platform_runtime(compute, lid, runtime_source_root)
+                if merged.get("PYTHONPATH"):
+                    runtime_env["PYTHONPATH"] += ":" + merged["PYTHONPATH"]
+                merged.update(runtime_env)
             # Always seed .git before harness: stage skips host .git; Codex
             # bwrap still needs the path for workspace-write read-mount.
             ensure_workspace_git_for_codex_sandbox(

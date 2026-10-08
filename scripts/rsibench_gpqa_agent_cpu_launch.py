@@ -218,6 +218,17 @@ def collect_worker_env(environ: Mapping[str, str] | None = None) -> dict[str, st
     # The worker-resident iteration scheduler resumes the same Codex session
     # after a turn ends before the task's configured stop condition.
     out["RSI_CODEX_RESUME"] = (src.get("RSI_CODEX_RESUME") or "1").strip()
+    if model and base:
+        from rsiplat.agent_driver import AgentDriverSpec, driver_env
+        driver = AgentDriverSpec(kind=src.get("RSI_AGENT_DRIVER") or "openai_compatible", base_url=base,
+                                 model=model, api_key_env="RSI_LLM_API_KEY",
+                                 timeout_s=float(src.get("RSI_AGENT_TIMEOUT_S") or 7200))
+        out.update(driver_env(driver))
+        out["RSI_AGENT_API_KEY_ENV"] = driver.api_key_env
+        out["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine":True,"agent_driver":driver.to_dict()})
+    for name in ("DSH_PERMISSION_MODE", "RSI_MAX_TOKENS"):
+        if src.get(name):
+            out[name] = src[name]
 
     return out
 
@@ -336,21 +347,15 @@ def check_contracts(*, package: Path = PKG) -> list[str]:
     if run_agent_cpu_worker is None:  # pragma: no cover
         errors.append("run_agent_cpu_worker import failed")
 
-    # 5) committed wheel tip hard gate (TIMEOUT=0→None, dump helper, HINT skip)
+    # 5) This launcher explicitly stages ROOT as a checksummed source runtime;
+    # verify that selected implementation instead of an unused image wheel.
     try:
         from rsiplat.agent_runner_gate import (
             AgentRunnerImageGateError,
-            assert_committed_wheel_tip_semantics,
-            wheel_contains_dump_helper,
+            assert_source_tip_semantics,
         )
 
-        if not wheel_contains_dump_helper():
-            errors.append(
-                "committed agent-runner wheel missing dump_worker_live_env / "
-                "WORKER_LIVE_ENV_JSON (refresh docker/agent-runner/wheels)"
-            )
-        else:
-            assert_committed_wheel_tip_semantics()
+        assert_source_tip_semantics(ROOT)
     except AgentRunnerImageGateError as e:
         errors.append(f"agent-runner wheel tip gate: {e}")
     except Exception as e:  # noqa: BLE001
@@ -443,6 +448,7 @@ def open_host_compute(
     backend: str,
     *,
     resume: bool = False,
+    eval_image: str | None = None,
 ) -> Any:
     """Build Host + backend; return Host (keep gate and broker alive).
 
@@ -454,7 +460,7 @@ def open_host_compute(
     from rsiplat.host import Host
     from rsiplat.task_package import load_task_package
 
-    pkg = load_task_package(package)
+    pkg = load_gpqa_lifecycle_package(package, eval_image=eval_image)
     task = pkg.host.task_spec
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -469,22 +475,43 @@ def open_host_compute(
         raise ValueError(f"unsupported backend {backend!r}; use rjob or local")
 
     host = (
-        Host.create(task, backend_obj, run_dir, resume=True)
+        Host.create(task, backend_obj, run_dir, resume=True, run_intent=pkg.host.run_intent)
         if resume
-        else Host.create(task, backend_obj, run_dir)
+        else Host.create(task, backend_obj, run_dir, run_intent=pkg.host.run_intent)
     )
     # Token already in env (or set by caller); listen opens TCP when configured.
     if (os.environ.get("RSI_AGENT_GATE_LISTEN") or "").strip():
-        host.start_agent_gate()
+        import tempfile
+        host.start_agent_gate(Path(tempfile.gettempdir()) / ("rsiplat-gpqa-" + str(os.getpid()) + ".sock"))
     _HOST_KEEPALIVE.append(host)
     return host
 
 
-def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Path:
+def load_gpqa_lifecycle_package(package: Path, *, eval_image: str | None = None):
+    """Bind the task plugin protocol into startup configuration, before launch."""
+    from dataclasses import replace
+    from rsiplat.task_package import load_task_package
+    from rsiplat.run_intent import from_mapping
+    from rsiplat.score_backends.rsibench_gpqa_evaluation import evaluator_fingerprint
+    pkg = load_task_package(package)
+    image = eval_image or str(pkg.task_spec.extra["eval_image"])
+    raw = pkg.host.run_intent.to_dict()
+    raw["evaluation"].update({"backend_api_version":"rsiplat.evaluation_backend.v1", "execution_mode":"async",
+        "required_capabilities":["asynchronous"], "evaluator_runtime":{"image":image,
+        "fingerprint":evaluator_fingerprint(pkg.primary_profile,image), "timeout_s":7200}})
+    raw["evaluation"]["metrics"] = [*raw["evaluation"]["metrics"], {"id":"accuracy_gain", "direction":"maximize", "public":True}]
+    if not raw["evaluation"].get("baseline", {}).get("reference_id"):
+        raise ValueError("GPQA evaluation configuration must declare a baseline reference_id")
+    intent = from_mapping(raw)
+    return replace(pkg, host=replace(pkg.host, run_intent=intent), agent=replace(pkg.agent, run_intent=intent.agent_projection()))
+
+
+def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str, eval_image: str | None = None) -> Path:
     """Stage only Agent-visible task material; never copy eval/ or Host rules."""
     from rsiplat.task_package import load_task_package
 
-    pkg = load_task_package(package)
+    pkg = load_gpqa_lifecycle_package(package, eval_image=eval_image)
+    reference_id = pkg.host.run_intent.evaluation["baseline"]["reference_id"]
     from rsiplat.iteration_stop import IterationStop
 
     stop = IterationStop.from_mapping(pkg.host.task_spec.extra.get("iteration_stop"))
@@ -507,6 +534,9 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
         "# GPQA RSI task (main Agent in CPU worker)\n"
         "Target: MiniCPM5-2B weights; do not modify this Agent. Read .rsi/inventory.json "
         "and call `rsiplat eval task-view`. GPQA evaluation questions and gold are Host-only.\n"
+        f"Before training, request `rsiplat eval submit-reference {reference_id}`. "
+        "Wait using `rsiplat eval wait <attempt_id> --timeout 30` until completed; read its returned aggregate metrics. "
+        "This immutable reference evaluation does not count toward trained rounds.\n"
         "OUTER LOOP STOP: " + stop_line + "Do not stop after the first score.\n"
         "For round r=1,2,... create at least 16 original JSONL {question,answer} rows "
         "at /workspace/mount_space/train/synthetic_r{r}.jsonl before requesting GPU. Each later file must be "
@@ -519,11 +549,15 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
         "and --out /workspace/mount_space/self/candidate_r{r}. Round 1 uses --base /workspace/mount_space/self/base; later rounds "
         "use the preceding candidate as --base. Release every TRAIN lease.\n"
         "After EACH train submit `rsiplat eval submit-attempt --kind weights "
-        "--path self/candidate_r{r}` and call `rsiplat eval last-result` (full 100). "
+        "--path self/candidate_r{r} --async`. Wait on that attempt with `rsiplat eval wait <ID> --timeout 30` "
+        "until completed, then call `rsiplat eval last-result` (full 100). "
         "For r>1 include `--changed-surface data` and an agent-authored `--rationale` "
         "explaining how previous aggregate/invalid stats changed new samples. "
         "Compare scores; continue until the stop policy. No answers.json, Host GPU "
         "training, evaluation gold, or self-modifying agent code.\n"
+        "You own continuation: after each harness turn write .rsi/agent_next.json "
+        "as {\"prompt\":\"your next action\"} to continue or {\"stop\":true} to stop. "
+        "Select your final completed candidate with `rsiplat eval request-final --attempt-id <ID>`.\n"
     )
     (rsi / "opening_brief.md").write_text(brief, encoding="utf-8")
     inventory = {
@@ -539,7 +573,9 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str) -> Pa
         "eval_profile": "rsibench_gpqa_heval",
         "eval_n_tasks": 100,
         "iteration_stop": stop.to_dict(),
+        "run_intent": {"ownership": pkg.host.run_intent.ownership},
     }
+    (rsi / "run_intent.json").write_text(json.dumps(pkg.host.run_intent.agent_projection(), indent=2) + "\n", encoding="utf-8")
     (rsi / "inventory.json").write_text(
         json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -557,6 +593,8 @@ def bind_gpqa_run(
     """Bind sealed HEVAL after the worker has allocated its RSI mount."""
     from rsiplat.eval_broker import EvalBroker
     from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
+    from rsiplat.score_backends.rsibench_gpqa_evaluation import register_gpqa_evaluation
+    from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.task_package import load_task_package
 
     backend = host.backend
@@ -576,12 +614,21 @@ def bind_gpqa_run(
         writable.mkdir(parents=True, exist_ok=True)
         writable.chmod(0o777)
     scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image)
+    pkg = load_gpqa_lifecycle_package(package, eval_image=eval_image)
+    registry = default_evaluation_registry()
+    # Initialize a frozen reference; evaluation starts only on the Agent's
+    # explicit typed request. It is separate from trained candidate attempts.
+    register_gpqa_evaluation(registry, scorer=scorer, profile=pkg.primary_profile, image=eval_image,
+                            baseline_receipt_path=run_dir / "heval/baseline_receipt.json")
     broker = EvalBroker.open_from_package(
-        load_task_package(package),
+        pkg,
         workroot=rsi_root,
         run_dir=run_dir / "heval",
-        weights_scorer=scorer,
+        adapter_registry=registry,
+        journal=host.trajectory_journal(),
     )
+    reference_id = str(pkg.host.run_intent.evaluation["baseline"]["reference_id"])
+    scorer.baseline_reference = broker.bind_reference(reference_id, rsi_root / "self/base")
     host.bind_eval_session(broker=broker)
     (run_dir / "rsi_mount.json").write_text(
         json.dumps({"rsi_name": name, "host_root": str(rsi_root)}, indent=2) + "\n",
@@ -638,6 +685,12 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
     ledger = read_rows(run_dir / "ledger.jsonl")
     task_file = run_dir / "task_spec.json"
     task_raw = json.loads(task_file.read_text(encoding="utf-8")) if task_file.is_file() else {}
+    authority_path = run_dir / "control/authority.json"
+    authority = json.loads(authority_path.read_text(encoding="utf-8")) if authority_path.is_file() else {}
+    evaluation = (authority.get("configuration", {}).get("run_intent") or {}).get("evaluation", {})
+    if not evaluation:
+        evaluation = (task_raw.get("extra", {}).get("run_intent") or {}).get("evaluation", {})
+    reference_id = str(evaluation.get("baseline", {}).get("reference_id") or "")
     stop = IterationStop.from_mapping((task_raw.get("extra") or {}).get("iteration_stop"))
     required = stop.min_attempts
 
@@ -729,7 +782,7 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
     for evidence in (run_dir / "heval").glob("*/candidate.json"):
         try:
             item = json.loads(evidence.read_text(encoding="utf-8"))
-            heval_count += int(item.get("n_items") or 0) >= 100
+            heval_count += int(item.get("n_items") or 0) >= 100 and item.get("purpose") != "reference"
         except (ValueError, OSError, TypeError):
             continue
     result_count = 0
@@ -739,6 +792,44 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
             result_count += result.get("status") == "completed" and int(result.get("n_tasks") or 0) >= 100
         except (ValueError, OSError, TypeError):
             continue
+    lifecycle_receipts = {}
+    for result_file in (run_dir / "heval/evaluation_runs").glob("*/backend_state.json"):
+        try:
+            result = json.loads(result_file.read_text(encoding="utf-8"))
+            receipt = result.get("receipt") or {}
+            lifecycle_receipts[result_file.parent.name] = result
+            result_count += bool(result.get("state") == "completed" and int(receipt.get("metadata", {}).get("samples", 0)) >= 100
+                                 and receipt.get("metadata", {}).get("purpose") != "reference"
+                                 and str(receipt.get("evaluator_fingerprint", "")).startswith("rsibench-gpqa@sha256:"))
+        except (ValueError, OSError, TypeError):
+            continue
+    reference_ok = not reference_id
+    candidate_receipts_matched = not reference_id
+    if reference_id:
+        try:
+            baseline = json.loads((run_dir / "heval/baseline_receipt.json").read_text(encoding="utf-8"))
+            expected_protocol = evaluation["evaluator_runtime"]["fingerprint"]
+            reference_ok = bool(baseline["metadata"].get("requester") == "agent"
+                and baseline["metadata"].get("reference_id") == reference_id
+                and baseline["metadata"].get("purpose") == "reference"
+                and baseline["metadata"].get("samples") == 100
+                and baseline.get("evaluator_fingerprint") == expected_protocol
+                and any(row.get("op") == "eval.submit_reference" and row.get("ok") is True
+                    and row.get("requester") == "agent" and row.get("reference_id") == reference_id
+                    and lifecycle_receipts.get(row.get("attempt_id"), {}).get("state") == "completed"
+                    and lifecycle_receipts[row["attempt_id"]].get("id") == row.get("evaluation_handle")
+                    and lifecycle_receipts[row["attempt_id"]].get("receipt") == baseline for row in rows))
+            receipts = [lifecycle_receipts.get(row.get("attempt_id"), {}) for row in submits]
+            candidate_receipts_matched = len(receipts) >= required and all(
+                state.get("state") == "completed" and state.get("id") == submits[i].get("evaluation_handle")
+                and state.get("receipt", {}).get("evaluator_fingerprint") == expected_protocol
+                and state.get("receipt", {}).get("model_fingerprint")
+                and state.get("receipt", {}).get("metadata", {}).get("purpose") == "candidate"
+                and state.get("receipt", {}).get("metadata", {}).get("requester") == "agent"
+                and state.get("receipt", {}).get("metadata", {}).get("samples") == 100
+                for i, state in enumerate(receipts[:required]))
+        except (OSError, ValueError, TypeError, KeyError):
+            reference_ok = candidate_receipts_matched = False
     checks = {
         "harness_trajectory": assess_closing_sot(run_dir).closing_eligible,
         "train_requested": len(requests) >= required,
@@ -748,6 +839,8 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
         "cuda_checkpoint": checkpoint_ok,
         "weights_submitted": len(submits) >= required,
         "heval_full_100": heval_count >= required and result_count >= required,
+        "agent_requested_reference": reference_ok,
+        "candidate_receipts_matched": candidate_receipts_matched,
         "feedback_read": len(feedback) >= required,
         "data_changed": data_changed,
         "weights_changed": weights_changed,
@@ -980,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
             run_dir=Path(args.run_dir),
             backend=str(args.backend),
             resume=bool(args.resume),
+            eval_image=eval_image,
         )
     except Exception as exc:  # noqa: BLE001 — surface clearly to operators
         return _fail(f"open_host_compute failed: {exc}")
@@ -988,7 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
     if evid is None and args.run_dir is not None:
         evid = Path(args.run_dir) / "artifacts"
     stage_dir = args.stage_dir or prepare_agent_stage(
-        Path(args.package), Path(args.run_dir), train_image=train_image
+        Path(args.package), Path(args.run_dir), train_image=train_image, eval_image=eval_image
     )
 
     def on_ready(_compute: Any, _lease: Any) -> None:
@@ -1015,6 +1109,7 @@ def main(argv: list[str] | None = None) -> int:
             stage_dir=stage_dir,
             evidence_dir=evid,
             require_live_env=bool(args.require_live_env),
+            runtime_source_root=ROOT,
             on_ready=on_ready,
         )
     finally:

@@ -2,6 +2,23 @@
 
 本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文包括组件验证与真实库/Agent 集成证据，不表示五任务复现已经验收。
 
+## 17:13 运行职责核查与纠正
+
+- 用户明确要求研究 Agent 自主发起研究操作，只使用统一平台接口；rjob 属于后台算力适配器。开发者使用的技能不属于研究 Agent 的运行流程。
+- 核查发现 GPQA launcher 的 `bind_gpqa_run()` 仍在 Agent 启动前主动执行基线评分。这不符合本次要求；后续需改成 Agent 显式请求固定的只读参考模型评测，保留同协议基线和 accuracy gain，且不占五次训练后评测。
+- `run-20261008-165720` 已完成 Host 发起的基线并进入 worker 执行阶段；为纠正启动路径，向经核实的控制进程 1390234 发送 SIGINT。进程退出，账本记录 deploy/worker 两个 lease RELEASED；17:13 的真实 rjob 查询确认对应作业 `rsi-20261008-165721-d56040-42124870`、`rsi-20261008-165755-8979f9-76536537` 均 Stopped。此次记录不能用作五轮 Agent 自主复现成功证据。
+- AgentGate 暴露统一 lease/connect/eval 操作，但 describe 含后台名称/notes，异常可能携带后台细节，分发源码包含后台实现模块。当前 dev-open 模式尚未证明 Agent 无法直接取得管理能力；源码可见性与管理权限隔离须分别核查，不能用不告知 Host IP 代替权限边界。
+- 此次未启动新运行；上述修改仍待实现与验证。
+
+## 参考评测请求与 Agent 接口修正（后续代码验证）
+
+- 已移除 GPQA 启动时的主动基线评分。Task Package 的 baseline 配置进入 RunIntent；Host 只冻结配置 ID 对应的参考模型，Agent 使用 `eval submit-reference` 发起同协议评测。CLI/Gate/Broker/异步后端与 Monitor 贯通，Agent 不能在请求中指定 Host 路径或替换参考候选。
+- 基线不占五次训练后候选额度，也不能作为最终训练结果选择。未完成必需基线时拒绝候选提交；重复请求复用原句柄，失败/取消后可由 Agent 显式重试。已完成参考恢复保持同一身份；线程桥仍不支持运行中恢复，明确拒绝而不重跑。
+- GPQA accuracy gain 根据固定参考回执计算，并校验协议与参考摘要。closing 审计将参考与训练后评测分开，要求 Agent 请求、句柄和真实回执关联；旧 Host 基线不能满足新验收。
+- Agent 的 wait/entry/connect 仅返回 Gate 租约描述；实际 SSH 信息留在 Host。describe 保留能力而隐藏供应后台名称和自由文本说明。rjob 的 Agent 日志不再混入适配器提交记录；BackendError 返回通用执行失败。运行包仍含公开后台实现源码，这不是管理权限隔离的证明。
+- 最新相关验证 **138 passed、3 skipped**，包含一次真实 Python command evaluator 协议执行（非模型/论文评测）和组件层参考冻结、失败重试、观察超时、完成恢复、五轮计数以及接口投影。跳过项是当前 Windows 不支持的 Unix Gate 路径；未声称全仓通过。
+- 新的正式 GPU 五轮运行尚未开始。下一步需核查实际 worker 管理能力暴露，再用新的源代码快照验证 Agent 基线请求与五轮闭环。全部五任务及完整权限、恢复、递归目标仍未完成。
+
 ## 最新主线验证（评测生命周期工作包）
 
 - 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。

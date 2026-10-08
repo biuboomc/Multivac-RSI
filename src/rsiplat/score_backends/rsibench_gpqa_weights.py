@@ -15,7 +15,7 @@ import time
 import urllib.request
 import uuid
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Iterator
 
 from rsiplat.eval_contract import EvalProfile
@@ -96,13 +96,16 @@ class GpqaWeightsScorer:
         self.image = image
         self.port = int(port)
         self.last_meta: dict[str, object] = {}
+        self.baseline_reference: Path | None = None
 
-    def _candidate(self, path: Path) -> Path:
+    def _candidate(self, path: Path, *, baseline: bool = False) -> Path:
         candidate = Path(path).resolve()
         try:
             candidate.relative_to(self.rsi_root)
         except ValueError as exc:
-            raise ValueError("checkpoint must be inside this run's RSI mount") from exc
+            frozen_root = (self.host.run_dir / "heval" / "frozen_candidates").resolve() if self.host is not None else None
+            if frozen_root is None or not candidate.is_relative_to(frozen_root):
+                raise ValueError("checkpoint must be inside this run's RSI mount or its Host frozen candidates") from exc
         if not candidate.is_dir():
             raise ValueError("GPQA weights submission needs a checkpoint directory")
         if (candidate / "DRY_RUN_NOT_WEIGHTS").exists():
@@ -111,6 +114,10 @@ class GpqaWeightsScorer:
             raise ValueError("checkpoint lacks config.json; LoRA-only adapters are not directly scoreable")
         if not any(candidate.glob("*.safetensors")):
             raise ValueError("checkpoint lacks model safetensors")
+        if baseline:
+            if self.baseline_reference is None or candidate != self.baseline_reference.resolve():
+                raise ValueError("baseline must be the Host-frozen reference model")
+            return candidate
         meta_file = candidate / "trainer_meta.json"
         if not meta_file.is_file():
             raise ValueError("checkpoint lacks fixed-trainer provenance")
@@ -119,9 +126,10 @@ class GpqaWeightsScorer:
             raise ValueError("checkpoint is not a GPU-trained fixed-trainer output")
         return candidate
 
-    def __call__(self, path: Path, profile: EvalProfile) -> dict[str, str]:
-        candidate = self._candidate(path)
-        worker_model = PLATFORM_MOUNT_ROOT / candidate.relative_to(self.rsi_root)
+    def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False) -> dict[str, str]:
+        candidate = self._candidate(path, baseline=baseline)
+        in_shared_mount = candidate.is_relative_to(self.rsi_root)
+        worker_model = PurePosixPath(PLATFORM_MOUNT_ROOT.as_posix()) / candidate.relative_to(self.rsi_root).as_posix() if in_shared_mount else PurePosixPath("/job/frozen_model")
         generation = "gpqa-heval-" + uuid.uuid4().hex[:10]
         compute = self.host.host_compute()
         lease = self.host.request_deploy(
@@ -129,6 +137,20 @@ class GpqaWeightsScorer:
             image=self.image, timeout_s=7200, wait_timeout_s=7200,
         )
         try:
+            gpu_probe = compute.connect_exec(lease, ["python3","-c",
+                "import json,torch; assert torch.cuda.is_available(), 'CUDA unavailable'; "
+                "free,total=torch.cuda.mem_get_info(); print(json.dumps({'name':torch.cuda.get_device_name(0),"
+                "'free_bytes':free,'total_bytes':total,'visible_devices':torch.cuda.device_count()}))"],timeout_s=60)
+            preflight = self.host.run_dir / "heval" / generation
+            preflight.mkdir(parents=True,exist_ok=True)
+            (preflight / "gpu_preflight.json").write_text(json.dumps({"exit_code":gpu_probe.exit_code,
+                "gpu_info":gpu_probe.stdout,"stderr":gpu_probe.stderr,"lease_id":str(lease)},indent=2) + "\n",encoding="utf-8")
+            if gpu_probe.exit_code != 0:
+                raise RuntimeError("allocated GPQA evaluator worker failed its GPU runtime check; see Host gpu_preflight.json")
+            if not in_shared_mount:
+                # Transfer only the Host-frozen snapshot into this evaluator's
+                # private worker filesystem. Never score the live Agent tree.
+                compute.put(lease, candidate, str(worker_model))
             argv = build_vllm_serve_argv(
                 worker_model,
                 port=self.port,
@@ -187,6 +209,7 @@ class GpqaWeightsScorer:
                 json.dumps(
                     {
                         "checkpoint": str(candidate),
+                        "purpose": "reference" if baseline else "candidate",
                         "n_items": len(rows),
                         "letter_nonempty": sum(bool(row["letter"]) for row in rows),
                         "evaluated_at": time.time(),

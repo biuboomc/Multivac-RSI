@@ -341,7 +341,7 @@ class PolicyGateway:
             if rp.gpu_types and self._caps.gpu_types and not (set(rp.gpu_types) & self._caps.gpu_types):
                 why.append(f"task pins gpu types {rp.gpu_types}, backend has {sorted(self._caps.gpu_types)}")
             if why:
-                self._reject(rec, f"backend '{self._caps.name}' cannot honour lease: " + "; ".join(why), "capability")
+                self._reject(rec, "compute backend cannot honour lease: " + "; ".join(why), "capability")
             live = _Live(rec=rec, resolved=resolved)
             self._live[lid] = live
             rec.transition(LeaseState.QUEUED)
@@ -667,6 +667,10 @@ class PolicyGateway:
         self._authorize(live, requester, op="logs")
         if live.handle is None:
             return iter(())
+        if requester == Requester.AGENT:
+            worker_logs = getattr(self.backend, "agent_logs", None)
+            if callable(worker_logs):
+                return worker_logs(live.handle, since)
         return self.backend.logs(live.handle, since)
 
     # ---------------------------------------------------------------- session
