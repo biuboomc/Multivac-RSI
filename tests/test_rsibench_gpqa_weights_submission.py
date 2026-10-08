@@ -387,7 +387,8 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     audit.write_text(
         json.dumps({"ts": ts(0), "op": "lease.request", "ok": True, "role": "train", "id": "lease-1"}) + "\n"
     )
-    first = module.assess_gpqa_live_run(run)
+    first = module.assess_gpqa_live_run(run, persist=False)
+    assert not (run / "closing_status.json").exists()
     assert first["closed"] is False
     assert first["checks"]["train_requested"] is True
     assert first["checks"]["heval_full_100"] is False
@@ -415,16 +416,18 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     (attempt1 / "result.json").write_text(json.dumps({"status": "completed", "n_tasks": 100}), encoding="utf-8")
     (run / "ledger.jsonl").write_text(json.dumps({
         "kind": "session_cmd", "ref": "lease-1",
-        "data": {"cmd": "python3 train_minicpm_sft_smoke.py", "exit": 0},
+        "data": {"cmd": "python3 train_minicpm_sft_smoke.py --out /workspace/mount_space/self/candidate", "exit": 0},
     }) + "\n", encoding="utf-8")
     with audit.open("a", encoding="utf-8") as out:
         for row in (
             {"ts": ts(2), "op": "lease.connect", "ok": True, "has_argv": True, "id": "lease-1"},
             {"ts": ts(3), "op": "lease.release", "ok": True, "id": "lease-1"},
-            {"ts": ts(4), "op": "eval.submit_attempt", "ok": True, "kind": "weights", "path": "self/candidate"},
-            {"ts": ts(5), "op": "eval.last_result", "ok": True},
+            {"ts": ts(4), "op": "eval.submit_attempt", "ok": True, "kind": "weights", "path": "self/candidate", "attempt_id": "att-1"},
+            {"ts": ts(5), "op": "eval.last_result", "ok": True, "attempt_id": "att-1"},
+            {"ts": ts(5.5), "op": "eval.request_final", "ok": True, "attempt_id": "att-1"},
         ):
             out.write(json.dumps(row) + "\n")
+    (run / "heval/broker_state.json").write_text(json.dumps({"selected_attempt_id": "att-1"}))
     done = module.assess_gpqa_live_run(run)
     assert done["closed"] is True
     assert all(done["checks"].values())
@@ -457,15 +460,15 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     with (run / "ledger.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps({
             "kind": "session_cmd", "ref": "lease-2",
-            "data": {"cmd": "python3 train_minicpm_sft_smoke.py", "exit": 0},
+            "data": {"cmd": "python3 train_minicpm_sft_smoke.py --out /workspace/mount_space/self/candidate_r2", "exit": 0},
         }) + "\n")
     with audit.open("a", encoding="utf-8") as out:
         for row in (
             {"ts": ts(7), "op": "lease.request", "ok": True, "role": "train", "id": "lease-2"},
             {"ts": ts(8), "op": "lease.connect", "ok": True, "has_argv": True, "id": "lease-2"},
             {"ts": ts(8.5), "op": "lease.release", "ok": True, "id": "lease-2"},
-            {"ts": ts(9), "op": "eval.submit_attempt", "ok": True, "kind": "weights", "path": "self/candidate_r2"},
-            {"ts": ts(10), "op": "eval.last_result", "ok": True},
+            {"ts": ts(9), "op": "eval.submit_attempt", "ok": True, "kind": "weights", "path": "self/candidate_r2", "attempt_id": "att-2"},
+            {"ts": ts(10), "op": "eval.last_result", "ok": True, "attempt_id": "att-2"},
         ):
             out.write(json.dumps(row) + "\n")
     (run / "monitor_trajectory.jsonl").write_text(
@@ -476,6 +479,21 @@ def test_live_run_status_requires_trained_weights_and_full_feedback(tmp_path: Pa
     assert iterative["completed_attempts"] == 2
     assert iterative["checks"]["feedback_driven"] is True
     assert iterative["checks"]["data_changed"] is True
+
+    # A failed retry must not shift the request/round association.
+    original = audit.read_text()
+    retry = {"ts": ts(5.6), "op": "lease.request", "ok": True, "role": "train", "id": "lease-failed"}
+    audit.write_text(json.dumps(retry) + "\n" + original)
+    with (run / "ledger.jsonl").open("a") as out:
+        out.write(json.dumps({"kind": "session_cmd", "ref": "lease-failed", "data": {
+            "cmd": "python3 train_minicpm_sft_smoke.py --out /workspace/mount_space/self/candidate_r2", "exit": 255}}) + "\n")
+    assert module.assess_gpqa_live_run(run)["closed"] is True
+    (run / "heval/broker_state.json").write_text(json.dumps({"selected_attempt_id": "att-unscored"}))
+    assert module.assess_gpqa_live_run(run)["checks"]["agent_final_selection"] is False
+    (run / "heval/broker_state.json").write_text(json.dumps({"selected_attempt_id": "att-1"}))
+    ledger_path = run / "ledger.jsonl"
+    ledger_path.write_text(ledger_path.read_text().replace("--out /workspace/mount_space/self/candidate_r2", "--out /workspace/mount_space/self/wrong"))
+    assert module.assess_gpqa_live_run(run)["checks"]["training_candidates_matched"] is False
 
 
 def test_agent_output_is_persisted_with_credentials_redacted(tmp_path: Path, monkeypatch):
