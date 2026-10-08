@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -47,9 +48,8 @@ def test_backend_refuses_fixture_only(tmp_path: Path, pkg):
         backend.score(tmp_path, pkg.primary_profile)
 
 
-def test_backend_scores_via_heval(tmp_path: Path, pkg, monkeypatch):
-    monkeypatch.setenv("RSIBENCH_DATA", "/workspace/RSIBench-Data")
-    data = Path("/workspace/RSIBench-Data")
+def test_backend_scores_via_heval(tmp_path: Path, pkg):
+    data = Path(os.environ.get("RSIBENCH_DATA", "/workspace/RSIBench-Data"))
     if not data.is_dir():
         pytest.skip("RSIBench-Data not present")
     from rsiplat.eval_contract import load_eval_profile
@@ -78,4 +78,11 @@ def test_backend_scores_via_heval(tmp_path: Path, pkg, monkeypatch):
     assert scores["smoke_n2"]["gpqa_001"] == 1.0
     assert scores["smoke_n2"]["gpqa_004"] == 1.0
     assert backend.last_meta.get("path", "").startswith("rsiplat.heval")
+    harbor = backend.last_meta["harbor_local_verifier"]
+    assert harbor.get("skipped") is not True
+    assert set(harbor["tasks"]) == {it.id for it in smoke.items}
+    for case in harbor["tasks"].values():
+        assert case.get("skipped") is not True
+        assert case["exit_code"] == 0
+        assert case["reward"] == "1"
     assert not (tmp_path / "gold.json").exists()

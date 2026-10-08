@@ -8,6 +8,7 @@ stay Host-only. Does **not** claim package-1 closed.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -105,12 +106,11 @@ def test_last_result_matches_rsibench_whitelist_no_heval_internals(
     assert_no_host_leak(result, context="rsibench last_result answers")
 
 
-def test_weights_scorebackend_path_keeps_host_meta_off_agent_surface(
-    tmp_path: Path, smoke_profile, monkeypatch
+def test_legacy_scorebackend_result_keeps_host_meta_off_agent_surface(
+    tmp_path: Path, smoke_profile
 ):
     """ScoreBackend last_meta may hold Host gold; last_result must not."""
-    monkeypatch.setenv("RSIBENCH_DATA", "/workspace/RSIBench-Data")
-    if not Path("/workspace/RSIBench-Data").is_dir():
+    if not Path(os.environ.get("RSIBENCH_DATA", "/workspace/RSIBench-Data")).is_dir():
         pytest.skip("RSIBench-Data not present")
 
     ws = tmp_path / "ws"
@@ -139,6 +139,11 @@ def test_weights_scorebackend_path_keeps_host_meta_off_agent_surface(
         }
     )
     assert ack["accepted"] is True
+    harbor = backend.last_meta["harbor_local_verifier"]
+    assert harbor.get("skipped") is not True
+    for case in harbor["tasks"].values():
+        assert case.get("skipped") is not True
+        assert case["reward"] == case["expected_reward_if_gold"]
     result = broker.last_result({})
     assert set(result.keys()) <= RSIBENCH_AGENT_VISIBLE_RESULT_FIELDS
     assert _contains_gold_leak(result) is False
