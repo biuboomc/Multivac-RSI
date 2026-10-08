@@ -74,6 +74,16 @@ my-task = "my_package.setup:setup_factory"
 
 本示例沿用 Gemini 3.8 Flash driver，与 MiniCPM target 分开。用户本地 serve 可以通过 `driver.kind/base_url/model` 替换，且无需改 worker 生命周期；可达性和实际工具调用能力仍需实跑验证。代理通过 `agent.env` 显式配置，不从 Host 的环境自动继承。示例没有实际调用模型，配置检查不证明五轮研究闭环。
 
+`driver.api_key_env` 指控制端的凭据来源变量。配置入口读取后，使用内部的 `RSI_AGENT_DRIVER_API_KEY` 传入 worker，再交给所选 Harness。原始自定义变量名不会被复制到 worker；网关继续过滤保留的 `OPENAI_*` 执行变量。快照只保存来源变量名，值不写入配置。该内部变量仍属于 driver，不能替代调度器或 evaluator 凭据。
+
+## 原生会话证据
+
+`agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，默认 optional、64 MiB。正式复现示例显式 required。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。
+
+Harness adapter 声明当前会话的 JSONL/zstd JSONL 来源及标签。DSH 使用其 SDK 事件文件及对应原生 session 文件；exporter 不扫描整个 profile。Worker 在 Harness 结束后导出，按已知进程凭据和凭据字段脱敏，记录来源/保留字节摘要、行数、engine/session。Host 在同一 Compute lease 释放前取回并验证，再保存到 `agent_process/native_trace`（目录 0700、文件 0600）；Monitor 记录摘要与 session 的关联。上限覆盖解压源与保留数据，不能通过截断获得“完整”标记。
+
+required 导出或验证失败使运行报告失败，同时保留原始 Agent 报告；不会因日志缺失重开研究。optional 保存失败回执，disabled 不采集。原生文件的脱敏归档仍为 Host 私有证据，不是可直接交给 Agent/父层的安全重放投影。此功能不证明 Agent 无法篡改自身原生日志，跨层字段 ACL 仍需后续实现。
+
 ## 当前限制与验证
 
 非空 `run_dir` 拒绝重启，避免覆盖旧证据或重置预算；该入口尚未提供恢复。多 target 装配、其余任务迁移和五任务真实验收仍需继续。

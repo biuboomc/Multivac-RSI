@@ -19,6 +19,9 @@ from typing import Mapping
 
 from rsiplat.agent_driver import AgentDriverSpec, driver_env
 from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
+
+DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class AgentProcessSpec:
     timeout_s: int = 7200
     session_id: str = "agent"
     env: Mapping[str, str] = field(default_factory=dict)
+    evidence: AgentEvidenceSpec = field(default_factory=AgentEvidenceSpec)
 
     def __post_init__(self) -> None:
         if not self.harness.strip() or self.harness == "stub":
@@ -36,6 +40,8 @@ class AgentProcessSpec:
         if self.timeout_s < 1:
             raise ValueError("Agent process timeout_s must be positive")
         object.__setattr__(self, "env", freeze_json(self.env))
+        if not isinstance(self.evidence, AgentEvidenceSpec):
+            raise ValueError("Agent evidence must be an AgentEvidenceSpec")
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object]) -> "AgentProcessSpec":
@@ -47,7 +53,8 @@ class AgentProcessSpec:
                    python=str(raw.get("python") or sys.executable),
                    timeout_s=int(raw.get("timeout_s", 7200)),
                    session_id=str(raw.get("session_id") or "agent"),
-                   env=dict(raw.get("env") or {}))
+                   env=dict(raw.get("env") or {}),
+                   evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})))
 
 
 def configured_agent_env(spec: AgentProcessSpec) -> dict[str, str]:
@@ -56,18 +63,21 @@ def configured_agent_env(spec: AgentProcessSpec) -> dict[str, str]:
     Suitable for a remote worker; never copy the Host's ambient environment.
     """
     env = thaw_json(spec.env)
+    runtime_driver = spec.driver.to_dict()
     if spec.driver.api_key_env:
         key = os.environ.get(spec.driver.api_key_env)
         if not key:
             raise ValueError("configured Agent credential environment variable is missing")
-        env[spec.driver.api_key_env] = key
+        env[DRIVER_CREDENTIAL_ENV] = key
         env["OPENAI_API_KEY"] = key
+        runtime_driver["api_key_env"] = DRIVER_CREDENTIAL_ENV
     env.update(driver_env(spec.driver))
     env["RSI_AGENT_TIMEOUT_S"] = str(spec.driver.timeout_s)
-    env["RSI_AGENT_API_KEY_ENV"] = spec.driver.api_key_env
+    env["RSI_AGENT_API_KEY_ENV"] = runtime_driver["api_key_env"]
     env["RSI_TURN_TIMEOUT_S"] = str(spec.timeout_s)
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
-    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": spec.driver.to_dict()})
+    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": runtime_driver})
+    env[CONFIG_ENV] = json.dumps(spec.evidence.to_dict())
     return env
 
 
@@ -79,6 +89,8 @@ def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: 
         except ValueError:
             continue
         if isinstance(value, dict) and "stop" in value and "ok" in value:
+            if value.get("stop") == "evidence_capture_error" and report is not None:
+                value = {**value, "agent_report": report.get("agent_report", report)}
             report = value
     if timed_out:
         report = {"ok": False, "stop": "process_timeout"}
@@ -101,6 +113,8 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
     # Remove ambient provider selections: explicit driver is the single source.
     for name in ("DSH_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY"):
         env.pop(name, None)
+    if spec.driver.api_key_env:
+        env.pop(spec.driver.api_key_env, None)
     env.update(configured_agent_env(spec))
     # Linux Unix sockets have a short pathname limit; shared-storage run roots
     # commonly exceed it. This local transport uses a short ephemeral address.
@@ -123,6 +137,19 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
             return {"ok": False, "stop": "process_timeout", "session_id": spec.session_id}
     report = session_report((evidence / "stdout.log").read_text(encoding="utf-8"), proc.returncode,
                             session_id=spec.session_id)
+    if spec.evidence.native_trace != "disabled":
+        from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
+        from rsiplat.trace_retention import retain_local_native_trace
+        try:
+            native = retain_local_native_trace(host.workspace, destination=evidence / "native_trace",
+                engine=spec.harness, session_id=spec.session_id, spec=spec.evidence, secrets=credential_values(env))
+        except TraceEvidenceError:
+            native = json.loads((evidence / "native_trace/retention_receipt.json").read_text())
+            report = {"ok": False, "stop": "evidence_capture_error", "session_id": spec.session_id, "agent_report": report}
+        report["native_evidence"] = native
+        journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
+            ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
+            native_records=native.get("native_records"))
     journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report

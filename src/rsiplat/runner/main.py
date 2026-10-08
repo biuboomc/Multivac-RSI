@@ -51,7 +51,7 @@ def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
         os.environ.get("RSI_CODEX_MODEL") or os.environ.get("OPENAI_MODEL") or ""
     ).strip()
     api_key_set = bool(
-        (os.environ.get("RSI_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+        (os.environ.get(os.environ.get("RSI_AGENT_API_KEY_ENV", "")) or os.environ.get("RSI_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
     )
     resolved = CliHarnessGlue().turn_timeout_s()
     try:
@@ -227,7 +227,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     from rsiplat.gate_relay import worker_tool_gate_transport
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values
     from contextlib import ExitStack
+    try:
+        evidence = AgentEvidenceSpec.from_mapping(json.loads(os.environ.get(CONFIG_ENV, '{"native_trace":"disabled"}')))
+    except (TypeError, ValueError):
+        print(json.dumps({"ok": False, "stop": "evidence_configuration_error"}))
+        return 2
+    sensitive = credential_values(os.environ)  # Before the relay removes the upstream token.
     with ExitStack() as resources:
         try:
             resources.enter_context(worker_tool_gate_transport(os.environ.get("RSI_AGENT_TOOL_GATE_TRANSPORT", "direct")))
@@ -235,12 +242,17 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": False, "stop": "gate_transport_error", "error_kind": "infrastructure",
                               "harness": args.harness, "error": "worker tool Gate transport could not initialize"}))
             return 2
-        return _run_harness(args, workdir)
+        return _run_harness(args, workdir, evidence=evidence, sensitive=sensitive)
 
 
-def _run_harness(args, workdir):
+def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     harness = load_harness(args.harness)
     caps = harness.capabilities()
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    evidence = evidence or AgentEvidenceSpec(native_trace="disabled")
+    if evidence.native_trace == "required" and not getattr(caps, "native_trace_export", False):
+        print(json.dumps({"ok": False, "stop": "evidence_capability_error", "harness": caps.name}))
+        return 2
     if not caps.open_source:
         print(json.dumps({"ok": False, "error": "harness not open source", "name": caps.name}), file=sys.stderr)
         return 2
@@ -339,7 +351,27 @@ def _run_harness(args, workdir):
         }, ensure_ascii=False))
         return 0 if result.status == "ok" else 1
     finally:
+        pending_exception = sys.exc_info()[0] is not None
         harness.stop()
+        if evidence.native_trace != "disabled":
+            from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, export_native_trace
+            try:
+                receipt = export_native_trace(harness, session_id=args.session_id, destination=workdir / ARCHIVE_REL,
+                                              spec=evidence, secrets=sensitive)
+            except Exception as error:
+                receipt = {"ok": False, "engine": caps.name, "session_id": args.session_id,
+                           "error_type": type(error).__name__, "reason": "native session export failed"}
+            path = workdir / RECEIPT_REL
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8") as stream:
+                os.chmod(path, 0o600)
+                json.dump(receipt, stream)
+                stream.write("\n")
+            if not receipt["ok"] and evidence.native_trace == "required":
+                print(json.dumps({"ok": False, "stop": "evidence_capture_error", "harness": caps.name,
+                                  "error_kind": "evidence", "error": "required native trace was not exported"}))
+                if not pending_exception:
+                    return 2
 
 
 if __name__ == "__main__":

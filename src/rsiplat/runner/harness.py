@@ -23,6 +23,7 @@ class HarnessCapabilities:
     tools: bool = True
     subagents: bool = False
     notes: tuple[str, ...] = ()
+    native_trace_export: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,9 @@ class AgentHarness(Protocol):
 
     def resume(self, session_id: str, prompt: str) -> HarnessTurnResult:
         """Continue an existing session without starting a second harness."""
+
+    def trace_sources(self, session_id: str) -> tuple:
+        """Optional native evidence extension; capability must declare support."""
 
 
 class HarnessSession:
@@ -125,6 +129,10 @@ class HarnessAdapterBridge:
 
     def resume(self, session_id: str, prompt: str) -> HarnessTurnResult:
         return self.run_turn(prompt, session_id=session_id)
+
+    def trace_sources(self, session_id: str) -> tuple:
+        exporter = getattr(self.harness, "trace_sources", None)
+        return tuple(exporter(session_id)) if callable(exporter) else ()
 
 
 def require_open_source(caps: HarnessCapabilities) -> None:

@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_class": "native_session_export_and_compute_retention",
+  "research_acceptance": false,
+  "final_source_archive_sha256": "06aa72c5b4c4c2ffac4ae8212317e41d2d599343fbcc9a4aab04cecc8b17bb43",
+  "sdk_probe_source_archive_sha256": "7e3f4b743f0c99a037ade1764370ec7d8407e02d557321d7b1ddddd15b40ef10",
+  "windows_validation": {"passed": 51, "skipped": 1, "selection": ["test_native_trace_evidence", "test_configured_agent_process", "test_configured_agent_worker", "test_run_config", "test_harness_adapter"]},
+  "windows_extended_selection": {"passed": 72, "skipped": 3, "failed": 1, "failure": "Existing test_stage_copies_task_file_and_skips_home_and_symlink requires unavailable Windows symlink privilege; Linux executes it."},
+  "linux_validation": {"passed": 85, "selection": ["test_native_trace_evidence", "test_agent_cpu", "test_configured_agent_process", "test_configured_agent_worker", "test_run_config", "test_runner_harness", "test_harness_adapter"]},
+  "actual_sdk_probe": {
+    "receipt": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/native-trace-worker-probe-2/verified_probe_receipt.json",
+    "scripted_loopback_driver": true,
+    "external_model_calls": 0,
+    "runner_ok": true,
+    "native_files_retained": 2,
+    "native_records_retained": 40,
+    "retained_archive_sha256": "c72687bee42946099555be1cebcba4f601819e2181881b64974e660f15b13294",
+    "sdk_steps": 2,
+    "tool_calls": 1,
+    "tool_results": 1,
+    "authenticated_ping_result": true,
+    "shell_gate_token_env_present": false,
+    "shell_driver_key_env_present": false,
+    "retained_after_worker_release": true,
+    "diagnostic_jobs": [
+      {"name": "native-trace-diag-20261009-013803-68aa43-84790307", "phase": "Stopped"},
+      {"name": "native-trace-diag-20261009-014726-6b2aa8-47581006", "phase": "Stopped"}
+    ],
+    "diagnostic_qualifications": [
+      "First diagnostic did not enter the SDK because its OPENAI_API_KEY source was dropped by the existing reserved-variable policy; fixed by a dedicated driver credential alias.",
+      "Second diagnostic retained and validated the archive, then its reporting script tried to read a nonexistent ping audit file. Original failure retained; the successful native ping and artifact survival were verified read-only afterward.",
+      "Final source differs from SDK-tested source only by documentation/example settings, diagnostic observer/reporting correction, invalid-config tests and flattening repeated evidence-error reports."
+    ]
+  },
+  "verified_contracts": [
+    "Trace paths/formats belong to the selected Harness; DSH emits scoped SDK events and native session JSONL.",
+    "Known credentials and sensitive fields are masked; authentication profiles are not scanned.",
+    "Unknown configuration, unsupported required capability, malformed/oversized/linked sources, wrong session or changed member bytes fail validation.",
+    "Host gets and verifies the exact session archive before releasing the same worker lease.",
+    "Required retention failure preserves original Agent/provider-refusal reports and does not restart research.",
+    "Private retained copies use 0700 directories and 0600 files; Monitor carries session/hash linkage only.",
+    "Selected control-plane credential source is remapped to an internal API_KEY variable, preserving gateway protection and avoiding custom source-name inheritance."
+  ],
+  "limitations": [
+    "A scripted driver proves SDK/Compute retention, not Gemini research decisions or task completion.",
+    "DSH native zstd export currently requires libzstd.so.1 in its runtime.",
+    "Archive consistency does not prove the Agent could not modify its own logs; replay ACL and hard write scopes remain later work.",
+    "Previously stopped GPQA native files cannot be retroactively recovered by this implementation."
+  ]
+}

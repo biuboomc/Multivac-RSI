@@ -99,7 +99,7 @@ class RunConfig:
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")
-        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker"), "agent")
+        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence"), "agent")
         transport = agent.pop("transport", None)
         if transport not in {"local_process", "compute_worker"}:
             raise ValueError("agent.transport must select explicit local_process or compute_worker")
@@ -144,10 +144,10 @@ class RunConfig:
         if any(not isinstance(v, str) for v in agent_env.values()):
             raise ValueError("agent.env values must be strings")
         spec = AgentProcessSpec.from_mapping(agent)
-        secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", spec.driver.api_key_env}
+        secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", "RSI_AGENT_DRIVER_API_KEY", spec.driver.api_key_env}
         if secret_names & set(agent_env):
             raise ValueError("driver credentials must use driver.api_key_env, not literal agent.env values")
-        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT"} for key in agent_env):
+        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
         _fields(plugins, ("compute", "adapters"), "plugins")

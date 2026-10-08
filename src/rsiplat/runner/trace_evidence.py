@@ -1,0 +1,235 @@
+"""Private native-session export. File discovery belongs to Harness adapters."""
+from __future__ import annotations
+
+import ctypes
+from dataclasses import asdict, dataclass
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import tarfile
+from typing import Mapping
+
+SCHEMA = "rsiplat.native_trace.v1"
+ARCHIVE_REL = ".rsi/session_evidence.tar.gz"
+RECEIPT_REL = ".rsi/session_evidence_receipt.json"
+CONFIG_ENV = "RSI_AGENT_EVIDENCE_CONFIG"
+
+
+@dataclass(frozen=True)
+class AgentEvidenceSpec:
+    native_trace: str = "optional"
+    max_bytes: int = 64 * 1024 * 1024
+
+    def __post_init__(self):
+        if self.native_trace not in {"disabled", "optional", "required"}:
+            raise ValueError("native_trace must select disabled, optional or required")
+        if type(self.max_bytes) is not int or self.max_bytes < 1:
+            raise ValueError("evidence max_bytes must be a positive integer")
+
+    @classmethod
+    def from_mapping(cls, value):
+        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes"}:
+            raise ValueError("invalid Agent evidence configuration")
+        return cls(**dict(value))
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class TraceSource:
+    root: Path
+    relative_path: str
+    label: str
+    format: str = "jsonl"
+    kind: str = "native_jsonl"
+
+
+class TraceEvidenceError(RuntimeError):
+    pass
+
+
+def credential_values(environment: Mapping[str, str]) -> tuple[str, ...]:
+    selected = environment.get("RSI_AGENT_API_KEY_ENV")
+    names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", "RSI_AGENT_GATE_TOKEN"}
+    if selected:
+        names.add(selected)
+    names.update(name for name in environment if name.endswith(("_API_KEY", "_TOKEN", "_PASSWORD", "_SECRET")))
+    return tuple(sorted({environment[name] for name in names if environment.get(name)}, key=len, reverse=True))
+
+
+def _redact(value, secrets):
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[REDACTED]")
+        value = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", value)
+        return re.sub(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", value)
+    if isinstance(value, list):
+        return [_redact(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {key: "[REDACTED]" if re.search(r"(?i)(api_key|authorization|password|secret|(?:^|_)token$)", key)
+                else _redact(item, secrets) for key, item in value.items()}
+    return value
+
+
+def _relative(value):
+    path = PurePosixPath(value)
+    if not value or not path.parts or path.is_absolute() or ".." in path.parts or "\\" in value:
+        raise TraceEvidenceError("invalid native trace relative path")
+    return path
+
+
+def _read_source(source, max_bytes):
+    relative = _relative(source.relative_path)
+    root = Path(source.root)
+    if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
+        raise TraceEvidenceError("native trace root is a link")
+    if os.name == "posix":
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for index, part in enumerate(relative.parts):
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                if index < len(relative.parts) - 1:
+                    flags |= os.O_DIRECTORY
+                next_fd = os.open(part, flags, dir_fd=descriptor)
+                os.close(descriptor)
+                descriptor = next_fd
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                raise TraceEvidenceError("native trace is not a bounded regular file")
+            with os.fdopen(os.dup(descriptor), "rb") as stream:
+                data = stream.read(max_bytes + 1)
+        finally:
+            os.close(descriptor)
+    else:
+        path = root
+        for part in relative.parts:
+            path = path / part
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise TraceEvidenceError("native trace contains a link")
+        if not path.is_file() or path.stat().st_size > max_bytes:
+            raise TraceEvidenceError("native trace is not a bounded regular file")
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise TraceEvidenceError("native trace exceeds byte limit")
+    return data
+
+
+def _decode(data, format, max_bytes):
+    if format == "jsonl":
+        return data
+    if format != "zstd_jsonl":
+        raise TraceEvidenceError("unsupported native trace encoding")
+    lib = ctypes.CDLL("libzstd.so.1")
+    lib.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+    lib.ZSTD_decompress.restype = ctypes.c_size_t
+    lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+    lib.ZSTD_isError.restype = ctypes.c_uint
+    buffer = ctypes.create_string_buffer(max_bytes)
+    size = lib.ZSTD_decompress(buffer, len(buffer), data, len(data))
+    if lib.ZSTD_isError(size):
+        raise TraceEvidenceError("cannot decode bounded native zstd trace")
+    return buffer.raw[:size]
+
+
+def _native_records(rows, kind):
+    if kind == "sdk_events":
+        return sum(row.get("event") == "sdk_event" and isinstance(row.get("data"), dict) and bool(row["data"].get("type")) for row in rows)
+    if kind == "native_jsonl":
+        return sum(bool(row.get("type")) for row in rows)
+    raise TraceEvidenceError("unsupported native trace record kind")
+
+
+def export_native_trace(harness, *, session_id: str, destination: Path, spec: AgentEvidenceSpec, secrets=()) -> dict:
+    engine = harness.capabilities().name
+    if spec.native_trace == "disabled":
+        return {"ok": True, "mode": "disabled", "retained": False, "engine": engine, "session_id": session_id}
+    if not getattr(harness.capabilities(), "native_trace_export", False):
+        raise TraceEvidenceError("selected Harness does not declare native trace export")
+    sources = harness.trace_sources(session_id)
+    if not sources:
+        raise TraceEvidenceError("selected Harness has no native session sources")
+    files, members, total, retained_total = [], {}, 0, 0
+    for source in sources:
+        label = _relative(source.label).as_posix()
+        if label == "manifest.json" or label in members:
+            raise TraceEvidenceError("duplicate or reserved native trace label")
+        raw = _read_source(source, spec.max_bytes)
+        decoded = _decode(raw, source.format, spec.max_bytes)
+        total += len(decoded)
+        if total > spec.max_bytes:
+            raise TraceEvidenceError("native session exceeds total byte limit")
+        rows = [json.loads(line) for line in decoded.decode("utf-8").splitlines() if line.strip()]
+        if any(not isinstance(row, dict) for row in rows):
+            raise TraceEvidenceError("native trace records must be JSON objects")
+        if source.kind == "sdk_events":
+            rows = [row for row in rows if row.get("session_id") == session_id]
+        sanitized = [_redact(row, secrets) for row in rows]
+        payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in sanitized) + "\n").encode()
+        retained_total += len(payload)
+        if retained_total > spec.max_bytes:
+            raise TraceEvidenceError("sanitized native session exceeds total byte limit")
+        members[label] = payload
+        files.append({"path": label, "sha256": hashlib.sha256(payload).hexdigest(), "source_sha256": hashlib.sha256(raw).hexdigest(),
+                      "bytes": len(payload), "rows": len(rows), "kind": source.kind, "native_records": _native_records(rows, source.kind)})
+    if not any(item["native_records"] > 0 for item in files):
+        raise TraceEvidenceError("native trace contains no SDK/session events")
+    manifest = {"schema_version": SCHEMA, "engine": engine, "session_id": session_id,
+                "sanitized": True, "files": files, "decoded_source_bytes": total}
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    members["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+    with destination.open("xb") as stream:
+        os.chmod(destination, 0o600)
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            for name, payload in members.items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(payload), 0o600
+                archive.addfile(info, io.BytesIO(payload))
+    return {"ok": True, "schema_version": SCHEMA, "engine": engine, "session_id": session_id,
+            "archive_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+            "files": len(files), "native_records": sum(item["native_records"] for item in files)}
+
+
+def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes: int, secrets=()) -> dict:
+    with tarfile.open(path) as archive:
+        members = archive.getmembers()
+        if len({item.name for item in members}) != len(members) or any(not item.isfile() for item in members):
+            raise TraceEvidenceError("invalid native trace archive members")
+        for item in members:
+            _relative(item.name)
+        manifest_item = archive.getmember("manifest.json")
+        if manifest_item.size > 512 * 1024:
+            raise TraceEvidenceError("native trace manifest exceeds limit")
+        manifest = json.load(archive.extractfile(manifest_item))
+        if (manifest.get("schema_version"), manifest.get("engine"), manifest.get("session_id"), manifest.get("sanitized")) != (SCHEMA, engine, session_id, True):
+            raise TraceEvidenceError("native trace identity or sanitization mismatch")
+        files = manifest["files"]
+        if {item["path"] for item in files} | {"manifest.json"} != {item.name for item in members} or len(files) + 1 != len(members):
+            raise TraceEvidenceError("native trace manifest member mismatch")
+        total, native = 0, 0
+        for item in files:
+            member = archive.getmember(item["path"])
+            total += member.size
+            if total > max_bytes:
+                raise TraceEvidenceError("retained native trace exceeds limit")
+            payload = archive.extractfile(member).read()
+            if len(payload) != item["bytes"] or hashlib.sha256(payload).hexdigest() != item["sha256"]:
+                raise TraceEvidenceError("native trace integrity mismatch")
+            text = payload.decode("utf-8")
+            if any(secret in text for secret in secrets):
+                raise TraceEvidenceError("configured credential remains in native trace")
+            if re.search(r"sk-[A-Za-z0-9_-]{8,}|(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)", text):
+                raise TraceEvidenceError("credential-shaped value remains in native trace")
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+            if any(not isinstance(row, dict) for row in rows) or len(rows) != item["rows"] or _native_records(rows, item["kind"]) != item["native_records"]:
+                raise TraceEvidenceError("native trace row metadata mismatch")
+            native += item["native_records"]
+        if native < 1:
+            raise TraceEvidenceError("retained native trace has no session events")
+    return {"ok": True, "engine": engine, "session_id": session_id,
+            "archive_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "files": len(files), "native_records": native}
