@@ -233,6 +233,7 @@ class RjobRlaunchBackend:
         control_python: str = "/usr/bin/python3",
         automount_service_account_token: bool = False,
         process_boundary_policy: Mapping[str, object] | None = None,
+        proc_runtime_writes: bool = False,
         charged_group: str = DEFAULT_CHARGED_GROUP,
         image: str = DEFAULT_RJOB_IMAGE,
         max_gpu_per_lease: int = 1,
@@ -263,6 +264,10 @@ class RjobRlaunchBackend:
         self._control_python = control_python
         self._automount_service_account_token = automount_service_account_token
         self._process_boundary_policy = copy.deepcopy(dict(process_boundary_policy or _DEFAULT_PROCESS_BOUNDARY))
+        if not isinstance(proc_runtime_writes, bool):
+            raise ValueError("proc_runtime_writes must be boolean")
+        if proc_runtime_writes:
+            self._process_boundary_policy['proc_runtime_writes'] = True
         self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
         self._charged_group = charged_group
         self._default_image = image

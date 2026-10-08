@@ -38,7 +38,8 @@
 - 正式尝试 `run-20261008-190151` 已失败并退出，未发生模型调用、参考评测或训练。runtime 安装已成功，剩余启动错误是共享工作区 `harness` 创建权限不足。
 - rjob 新增 Host 配置 `workspace_mode`，仅对新建的适配器工作区显式设置权限，避免 Host umask 与容器 uid 映射破坏可写约定；已有目录不改权限、符号链接拒绝。GPQA 配置使用十进制 511（0777）。该模式允许其他可到达此共享目录的集群用户访问，不能作为多用户隔离承诺；父目录与存储 ACL 由部署者配置。它不恢复进程特权，不涉及研究内容生成。
 - `8c9a5da` 已同步至 GPQA 分支。Linux 相关测试 **54 passed**，覆盖 umask、已有目录和链接拒绝、Agent CPU、GPQA 生命周期及 runtime 安装权限；Windows 后端检查 **32 passed、1 skipped**，另一组 **23 passed、2 skipped、1 failed**（符号链接创建缺少系统权限，Linux 同项已通过）。真实受限容器中的 Harness 初始化、marker 和研究目录写入通过：[初始化证据](evidence/2026-10-08-harness-initialization.json)。此探针没有模型调用。
-- 新正式运行 `run-20261008-192036`，PID 1398944，Gemini 3.8 Flash / DSH，五次训练后完整 100 题评测；启动配置保持每个训练租约 1 GPU、8 CPU、128 GiB。当前已安装源码并冻结参考，尚无完整五轮闭环证据。Controller 现在向外返回实际 module exit code，不能因 SSH 返回成功而误判研究通过。
+- 正式运行 `run-20261008-192036`，PID 1398944，Gemini 3.8 Flash / DSH，五次训练后完整 100 题评测；启动配置保持每个训练租约 1 GPU、8 CPU、128 GiB。Agent 自行读取任务和训练器，制定五轮计划并请求 `pristine_model` 参考评测。参考的 GPU 预检失败，Agent 自行请求重试后再次失败；开发者随后中断运行以修复环境，PID 已退出、租约 RELEASED、真实 Agent rjob 查询 Stopped。没有任何训练后评测成功。[部分请求轨迹](evidence/2026-10-08-agent-reference-failed-cuda.jsonl)只证明这些请求来自 Agent。Controller 向外返回实际 module exit code，不能因 SSH 返回成功而误判研究通过。
+- CUDA Error 304 经只记录路径/ioctl 的 strace 定位为驱动写 `/proc/self/task/<tid>/comm` 时被拒绝。新增显式 `proc_runtime_writes` 配置：仅授予已有 proc 文件写入，不增加创建/删除或读取权限；启动要求 `/proc/sys`、`sysrq-trigger`、`irq`、`fs`、`bus` 已只读挂载，否则拒绝。它是 proc 运行时兼容策略，不能称为仅允许 thread comm 或完整进程隔离。H200 实测 GPU 优化器与子进程 CUDA 成功，私有路径和 root 别名打开被拒绝，`/etc/hosts` 与内核 hostname 的写打开被拒绝，capabilities 仍为 0、NoNewPrivs=1：[GPU 诊断证据](evidence/2026-10-08-confined-cuda-proc-policy.json)。诊断没有模型调用或 benchmark 评分。
 
 
 - 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
