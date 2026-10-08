@@ -111,3 +111,20 @@ Task Package 的 `extra.compute_backend_options.rjob` 可配置控制面 Python�
 `proc_runtime_writes` 默认 false，GPQA 显式开启以兼容 NVIDIA 驱动线程命名。它允许已有 proc 文件写入，不授予创建/删除或新增读取权限；`/proc/sys`、`/proc/sysrq-trigger`、`/proc/irq`、`/proc/fs`、`/proc/bus` 必须已只读挂载，否则启动拒绝。允许范围包括进程运行时接口，不能宣称仅允许修改 thread comm 或完整进程隔离。H200 上已验证优化器与子进程 CUDA 成功，同时 capabilities=0、NoNewPrivs=1，私有凭据及系统文件写打开仍被拒绝。
 
 `transfer_temp_root` 选择 Host 上有容量的大制品暂存盘；默认仍使用系统临时目录，设置后上传/下载 archive 均在指定根下建立独立临时目录并回收。GPQA 的 `extra.evaluation_runtime_options` 选择 `serve_timeout_s=7200` 和 `triton_cache_manager=same_directory`：后者使用可选环境兼容模块绕开 ABI1 的跨目录 rename 限制，保留同目录原子发布，并纳入 evaluator 指纹。服务健康检查按 deadline 等待，实际进程退出提前失败；失败启动日志在释放 worker 前留在 Host，Agent 只看到固定的评测失败投影。
+
+## 评测插件申请平台资源
+
+需要算力的插件可声明 factory 的显式关键字参数 `runtime_context`：
+
+```python
+def backend_factory(target, *, runtime_context):
+    return MyEvaluationBackend(target, runtime_context)
+```
+
+`Host.from_task_package` 注入 `EvaluationRuntimeContext`：`compute` 是 Host 身份的 ComputeAdapter，`artifacts` 是制品适配器，`journal` 是同一 Monitor 轨迹，`run_dir` 是运行目录。可选 `environment` 包装调用方通过 `evaluation_environment` 提供的 EnvironmentAdapter；预先创建的环境生命周期由调用方/插件负责，当前 CLI 尚未配置化装配该可选环境。
+
+评分后端使用 `context.compute.lease/wait/exec/put/get/release/usage`，按目标配置构造资源请求，固定协议执行完成或失败后释放租约。它不需要自己导入 rjob/Slurm 或取得调度器连接值。调用方直接构造 Broker 时，也可显式传 `runtime_context`；声明需要 context 而未提供时启动失败。
+
+这是可信 Host 插件的依赖注入，不是针对恶意插件的隔离边界。Context 不写入 target JSON、Agent 投影或回执；声明仅 `**kwargs` 的旧 factory 不会收到它。插件接入契约和实际支持的取消/恢复能力仍需分别验收。
+
+相关组件检查已实际通过 LocalProcessBackend 申请 HEVAL 租约、执行评分命令、留存制品、记录 Monitor 和释放/读取用量；这是插件/算力连通证据，没有模型调用，不能替代开源库或复现任务的真实验证。

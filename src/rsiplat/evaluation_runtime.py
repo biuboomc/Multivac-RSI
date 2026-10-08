@@ -10,6 +10,7 @@ and enforcing the task's data/network ACL.
 from __future__ import annotations
 
 import json
+import inspect
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -18,10 +19,39 @@ from typing import Mapping, Sequence
 
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.adapters import AdapterRegistry
+from rsiplat.adapters import ArtifactAdapter, ComputeAdapter, EnvironmentAdapter
 
 
 class EvaluationRuntimeError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class EvaluationRuntimeContext:
+    """Host-only dependencies for trusted evaluation plugins, never target JSON.
+
+    Evaluation implementations use the same policy-gated compute and artifact
+    interfaces as other platform operations. No scheduler connection or driver
+    credentials are included in this context.
+    """
+    compute: ComputeAdapter
+    artifacts: ArtifactAdapter
+    journal: object
+    run_dir: Path
+    environment: EnvironmentAdapter | None = None
+
+
+def _create_evaluation(registry, kind, name, target, runtime_context):
+    registration = registry.describe(kind, name)
+    parameters = inspect.signature(registration.factory).parameters
+    kwargs = {"target":target}
+    # Opt-in by a declared keyword, not by **kwargs: existing factories keep
+    # their contract and cannot accidentally forward a Host object to a library.
+    if "runtime_context" in parameters:
+        if runtime_context is None:
+            raise EvaluationRuntimeError("evaluation factory requires a Host runtime_context")
+        kwargs["runtime_context"] = runtime_context
+    return registry.create(kind,name,**kwargs)
 
 
 def default_evaluation_registry() -> AdapterRegistry:
@@ -43,19 +73,21 @@ def default_evaluation_registry() -> AdapterRegistry:
     return registry
 
 
-def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None) -> object:
+def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None,
+                                   runtime_context: EvaluationRuntimeContext | None = None) -> object:
     """Host-only assembly; configuration cannot import arbitrary Python code."""
     registry = registry if registry is not None else default_evaluation_registry()
     name = str(target.get("adapter") or "").strip()
-    adapter = registry.create("evaluation", name, target=target)
+    adapter = _create_evaluation(registry,"evaluation",name,target,runtime_context)
     return registry.validate("evaluation", adapter)
 
 
-def evaluation_backend_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None) -> object:
+def evaluation_backend_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None,
+                                   runtime_context: EvaluationRuntimeContext | None = None) -> object:
     from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
 
     registry = registry if registry is not None else default_evaluation_registry()
-    backend = registry.create("evaluation_backend", str(target.get("adapter") or ""), target=target)
+    backend = _create_evaluation(registry,"evaluation_backend",str(target.get("adapter") or ""),target,runtime_context)
     try:
         registry.validate("evaluation_backend", backend)
         capabilities = backend.capabilities()

@@ -158,6 +158,7 @@ class Host:
                           *, adapter_registry: object | None = None,
                           secrets: Mapping[str, str] | None = None,
                           agent_driver: AgentDriver | None = None,
+                          evaluation_environment: object | None = None,
                           resume: bool = False) -> "Host":
         """Assemble configured task, evaluator and Monitor through one entry."""
         from rsiplat.task_package import TaskPackage, load_task_package
@@ -169,9 +170,17 @@ class Host:
         host = cls.create(package.task_spec, backend, run_dir, secrets=secrets,
                           agent_driver=agent_driver, resume=resume, run_intent=package.host.run_intent)
         try:
+            from rsiplat.adapters import ArtifactStoreAdapter, ComputeClientAdapter, EnvironmentAdapterBridge
+            from rsiplat.evaluation_runtime import EvaluationRuntimeContext
+            runtime_context = EvaluationRuntimeContext(
+                compute=ComputeClientAdapter(host.host_compute()), artifacts=ArtifactStoreAdapter(host.artifacts),
+                journal=host.trajectory_journal(), run_dir=host.run_dir,
+                environment=EnvironmentAdapterBridge(evaluation_environment) if evaluation_environment is not None else None,
+            )
             broker = EvalBroker.open_from_package(
                 package, workroot=host.workspace, run_dir=host.run_dir / "heval",
                 journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
+                runtime_context=runtime_context,
             )
             host.bind_eval_session(broker=broker)
             projection = package.host.run_intent.agent_projection()

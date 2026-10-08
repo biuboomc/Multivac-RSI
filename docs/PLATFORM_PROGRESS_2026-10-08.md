@@ -8,6 +8,10 @@
 
 正式新运行 `run-20261008-203159`，控制 PID 1415193，使用 `platform-4412feb`；源码归档 SHA256 `cf9ac9175cb7b6c719128b7fd83c197d7b2b7a0c85f7b57c0696310c74ddbcd8`。Gemini 3.8 Flash / DSH，五次完整 seed23_random_100 训练后评测；当前已启动，五轮尚未验收。旧 `run-20261008-194238` 已因服务故障中断、相关租约释放，不能把其早先 running 标记视为当前活跃运行。
 
+21:00 补充：控制进程与 Agent worker 已重新确认存活。Agent 已自行调用 task-view 并在 20:54 提交 `pristine_model` 参考请求（`ref-209cdb505b4f4761a9268652099123a2`）；真实 H200 预检通过，评分句柄仍在运行。前期 Agent 搜索 Gate token 时核对了自有 runner/SDK 的环境字段存在性，确认已注入；未读取管理认证文件、未输出任何凭据值，也未替 Agent 提交参考。五次训练后评测仍待完成。
+
+公共评测装配新增 Host-only `EvaluationRuntimeContext`，以显式 factory keyword 注入 ComputeAdapter、ArtifactAdapter、Monitor、run_dir 和可选 EnvironmentAdapter。旧 factory 保持兼容，context 不进入 Agent/target JSON；这是可信插件依赖接口，不能作为恶意插件隔离承诺。真实 LocalProcessBackend HEVAL 租约执行/制品/日志/释放验证及相关回归 **56 passed**。环境对象的配置装配、多 target、远端统一入口与更多真实库仍未完成。
+
 ## 17:13 运行职责核查与纠正
 
 - 用户明确要求研究 Agent 自主发起研究操作，只使用统一平台接口；rjob 属于后台算力适配器。开发者使用的技能不属于研究 Agent 的运行流程。
