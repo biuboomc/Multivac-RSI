@@ -1,0 +1,137 @@
+{
+  "evidence_class": "live_agent_requested_ai4ai_dpo_optimizer",
+  "captured_at_utc": "2026-10-08T23:07:03.3409134Z",
+  "run_id": "configured-ai4ai-20261009-064028",
+  "deployed_source_snapshot": "platform-ai4ai-ready-v6",
+  "controller_pid": 1515624,
+  "controller_live_at_observation": true,
+  "driver_model": "gemini-3.8-flash",
+  "target_model": "MiniCPM5-2B",
+  "accepted_attempts": [
+    {
+      "attempt_id": "att-c9dcf01732",
+      "requester": "agent",
+      "evaluation_handle": "eval-b1a08f396fe44ce699971a9defcdce5c",
+      "frozen_patches": [
+        {
+          "name": "candidate.patch",
+          "sha256": "e1812b0f597a6b0cf73f6783c34b5931b4cc51b51f6880e5a6ca3084269c8de4"
+        }
+      ]
+    }
+  ],
+  "evaluation_states": [
+    {
+      "id": "eval-b1a08f396fe44ce699971a9defcdce5c",
+      "state": "running",
+      "error_summary": "",
+      "metrics": null,
+      "samples": null
+    }
+  ],
+  "optimizer_observation": {
+    "job": "ai4ai-formal-20261009-070034-545b2f-35157734",
+    "exit_code": 0,
+    "progress": {
+      "evidence_class": "live_replay_numeric_progress",
+      "output_exists": true,
+      "files": [
+        {
+          "name": "train.log",
+          "bytes": 145816
+        }
+      ],
+      "recent_training_metrics": [
+        {
+          "loss": 0.697,
+          "grad_norm": 10.8125,
+          "learning_rate": 1.8589743589743592E-06,
+          "epoch": 0.01
+        },
+        {
+          "loss": 0.6808,
+          "grad_norm": 10.0625,
+          "learning_rate": 1.9230769230769234E-06,
+          "epoch": 0.01
+        },
+        {
+          "loss": 0.6842,
+          "grad_norm": 9.0625,
+          "learning_rate": 1.987179487179487E-06,
+          "epoch": 0.01
+        },
+        {
+          "loss": 0.6577,
+          "grad_norm": 10.3125,
+          "learning_rate": 2.0512820512820513E-06,
+          "epoch": 0.01
+        },
+        {
+          "loss": 0.6991,
+          "grad_norm": 11.1875,
+          "learning_rate": 2.1153846153846155E-06,
+          "epoch": 0.01
+        }
+      ],
+      "recent_preprocessing_counters": [
+        {
+          "stage": "Extracting prompt",
+          "completed": 128,
+          "total": 128
+        },
+        {
+          "stage": "Tokenizing",
+          "completed": 0,
+          "total": 128
+        },
+        {
+          "stage": "Tokenizing",
+          "completed": 42,
+          "total": 128
+        },
+        {
+          "stage": "Tokenizing",
+          "completed": 87,
+          "total": 128
+        },
+        {
+          "stage": "Tokenizing",
+          "completed": 128,
+          "total": 128
+        }
+      ],
+      "exception_type": null,
+      "has_traceback": false,
+      "process_names": {
+        "worker-init": 1,
+        "exe": 1,
+        "sleep": 3,
+        "sshd": 3,
+        "bash": 2,
+        "python3": 11
+      },
+      "gpu_query_exit_code": 0,
+      "gpu": [
+        {
+          "name": "NVIDIA H200",
+          "utilization_pct": 97,
+          "memory_used_mib": 56469,
+          "memory_total_mib": 143771
+        }
+      ]
+    }
+  },
+  "completed_training_summaries": [],
+  "proxy_receipt_count": 0,
+  "formal_result": null,
+  "research_acceptance": false,
+  "limitations": [
+    "Live optimizer metrics establish real DPO execution; no completed checkpoint or proxy128 receipt was available at observation.",
+    "Feedback-driven revision, final selection, matched fresh Formal413 and cleanup remain pending.",
+    "Native request excerpt was observed live; terminal canonical/native retention and complete method review are still required."
+  ],
+  "observer_sha256": {
+    "replay": "951b2fb64188b55aa9ff27cb3998455e220bad43a8746ed53bf20db7004c8248",
+    "configured": "95fa78af183bb51e8371e3fb1eef347ef63e9364eca5dd4653d758821c8ce450"
+  }
+}

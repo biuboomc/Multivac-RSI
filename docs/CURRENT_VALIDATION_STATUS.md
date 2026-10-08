@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | v3/v4/v5 失败和原始轨迹保留。共有镜像 Python、断网启动与受保护程序包已在实际 worker 上验证；任务目录/适配源码冻结完成。固定资产、实际 setup、H200 CUDA optimizer 及依赖/grader 导入检查通过；诊断资源 Stopped。v6 Windows 183 passed/1 skipped、Linux 184 passed，安装/固定输入校验通过；`configured-ai4ai-20261009-064028` 已启动，06:43:09 观察 Agent worker Running | v6 真实 MiniCPM DPO 训练、proxy 反馈再修改、有效选择及 matched baseline/selected fresh Formal413 尚待验收。CUDA 小型 optimizer 和启动检查不能作为研究闭环证据 |
+| AI4AI DPO / Formal | v3/v4/v5 失败和原始轨迹保留。共有镜像 Python、断网启动与受保护程序包已在实际 worker 上验证；任务目录/适配源码冻结完成。固定资产、实际 setup、H200 CUDA optimizer 及依赖/grader 导入检查通过；诊断资源 Stopped。v6 Windows 183 passed/1 skipped、Linux 184 passed，安装/固定输入校验通过。`configured-ai4ai-20261009-064028` 的 Agent 已自主提交 `att-c9dcf01732`，H200 上真实 MiniCPM DPO optimizer 指标持续更新 | 第一轮完整 checkpoint/proxy128、反馈再修改、有效选择及 matched baseline/selected fresh Formal413 尚待验收。实时 optimizer 指标不能替代完成回执或整个研究闭环 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
@@ -36,5 +36,7 @@ AI4AI 分支 `a619cb9` 新增当前配置入口的只读审计，关联冻结权
 v5 来源为任务分支 `0675dc8`，源码归档摘要 `2f17dd0bff06a8ec2719846140741f09fa885a7cf6b14fdc08abe4fd59522d80`，wheel 摘要 `7a3a1b7c625cb8a72b0c29cd7a4492e2d79a77534515325eb3b9399ce11776d6`。v5 已失败/释放，原始 failure 分类保持 unknown/false。详见 `AI4AI_CONFIGURED_V5_RUNTIME_REPORT.md` 和 `docs/evidence/2026-10-09-ai4ai-v5-runtime-failure.json`。后续 v6 使用新不可变快照；driver 继续 Gemini 3.8 Flash、请求超时 7200 秒，target 独立为 MiniCPM5-2B。Agent 发研究请求，平台 Compute 后端转换调度申请。
 
 v6 来源为任务 `1de8eed`，源码摘要 `a2db57bd1f7426f0834d05694a73a129399d259e62d7dfbd3068a3087b7de3f5`，wheel 摘要 `b85bcc3c8ba1edc1dadb2484af6f59a5031610439bf9e72e02611d8dc248151d`。固定 grader 包摘要、原始/适配源码与目录布局进入任务协议，Agent 文件与 patch 起点一致。真实诊断发现的 cp-a ownership 失败已改成普通目录/字节复制，旧诊断保留；两个 GPU 诊断 worker 均 Stopped。启动证据 `docs/evidence/2026-10-09-ai4ai-v6-readiness-startup.json`，后续状态以实际控制进程和回执为准。
+
+v6 首次研究提交已进入真实 DPO 优化：Agent 自行生成 beta 0.01→0.05 的补丁并提交 `att-c9dcf01732`；Gate requester=agent，冻结 patch 摘要 `e1812b0f597a6b0cf73f6783c34b5931b4cc51b51f6880e5a6ca3084269c8de4`，评测句柄 `eval-b1a08f396fe44ce699971a9defcdce5c` 仍 running。实际 worker `ai4ai-formal-20261009-070034-545b2f-35157734` 正执行 proxy 阶段训练（job 前缀不代表正在测 Formal）；H200 上出现 loss/grad_norm/learning_rate 更新，GPU 97% 利用率、56469MiB 显存。Agent 已多次自主 wait 同一个句柄。观察时还没有完整 checkpoint、proxy128 回执或 Formal 结果，不能据此关单；原生工具轨迹的完整留存待收尾。证据 `docs/evidence/2026-10-09-ai4ai-v6-first-dpo-optimizer.json`。只读 observer 的修改不会改变已部署研究源码或发送研究操作。
 
 环境接入修复的当前证据：共有代码 Windows 82 passed/1 skipped、Linux 83 passed；同一后端实际按镜像使用 ROLL conda Python 和 Agent image 系统 Python。断网 ROLL 子进程的 namespace 与可信父进程不同，外网路由不可达，capabilities=0、NoNewPrivs=1、凭据边界通过。namespace 以受控 invocation 为单位，不能据此宣称长期本地 TCP 环境、CUDA 或完整不可信代码隔离已验收。见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。固定 setup 分类改动在任务分支 Windows/Linux 各 70 项检查通过；这不会自动重跑，也不改写已终态 v5 的错误记录。
