@@ -88,13 +88,21 @@ def extract_letter(text: str) -> str:
 class GpqaWeightsScorer:
     """Callable passed to EvalBroker as its Host-only weights_scorer."""
 
-    def __init__(self, host: Host, rsi_root: Path, *, image: str, port: int = 8000):
+    def __init__(self, host: Host, rsi_root: Path, *, image: str, port: int = 8000, serve_timeout_s: float = 7200,
+                 triton_cache_manager: str = "native"):
         if "@sha256:" not in image:
             raise ValueError("GPQA evaluation image must be digest-pinned")
         self.host = host
         self.rsi_root = Path(rsi_root).resolve()
         self.image = image
         self.port = int(port)
+        if serve_timeout_s <= 0:
+            raise ValueError("serve_timeout_s must be positive")
+        self.serve_timeout_s = float(serve_timeout_s)
+        if triton_cache_manager not in {"native", "same_directory"}:
+            raise ValueError("unsupported triton_cache_manager")
+        self.triton_cache_manager = triton_cache_manager
+        self.runtime_fingerprint_options = {"serve_timeout_s":self.serve_timeout_s,"triton_cache_manager":triton_cache_manager}
         self.last_meta: dict[str, object] = {}
         self.baseline_reference: Path | None = None
 
@@ -156,6 +164,12 @@ class GpqaWeightsScorer:
                 port=self.port,
                 extra=("--trust-remote-code", "--served-model-name", "gpqa-candidate"),
             )
+            if self.triton_cache_manager == "same_directory":
+                # Only public compatibility source is staged; no scheduling
+                # keys or private evaluator data enter this module.
+                helper = Path(__file__).parents[1] / "runtime_compat" / "triton_cache.py"
+                compute.put(lease, helper, "/job/compat/triton_same_directory.py")
+                argv = ["env", "PYTHONPATH=/job/compat", "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager", *argv]
             self.host.launch_vllm_serve(
                 lease, weight_dir=worker_model, port=self.port, argv=argv
             )
@@ -165,7 +179,9 @@ class GpqaWeightsScorer:
             if identity is None:
                 raise RuntimeError("GPQA deploy SSH identity is unavailable on Host")
             with _local_forward(entry, Path(identity), self.port) as url:
-                wait_serve_healthy(url, opener=opener.open, attempts=90, interval_s=2)
+                alive = getattr(self.host, "serve_process_alive", None)
+                wait_serve_healthy(url, opener=opener.open, deadline_s=self.serve_timeout_s, interval_s=2,
+                    is_alive=(lambda: alive(lease, port=self.port)) if callable(alive) else None)
                 answers: dict[str, str] = {}
                 rows: list[dict[str, str]] = []
                 endpoint = url + "/v1/chat/completions"
@@ -228,5 +244,18 @@ class GpqaWeightsScorer:
                 "trajectory_structure": {"n_items": len(rows)},
             }
             return answers
+        except Exception:
+            # Collect while the worker still exists. Diagnostics remain Host-only
+            # and must not replace the original scoring/transport failure.
+            evidence = self.host.run_dir / "heval" / generation
+            evidence.mkdir(parents=True, exist_ok=True)
+            try:
+                log = compute.connect_exec(lease, ["tail", "-n", "200", f"/tmp/vllm-serve-{self.port}.log"], timeout_s=30)
+                (evidence / "serve_diagnostics.json").write_text(json.dumps({"exit_code":log.exit_code,
+                    "stdout":log.stdout,"stderr":log.stderr},indent=2) + "\n",encoding="utf-8")
+            except Exception as diagnostic_error:
+                (evidence / "serve_diagnostics.json").write_text(json.dumps({"available":False,
+                    "error_type":type(diagnostic_error).__name__}) + "\n",encoding="utf-8")
+            raise
         finally:
             compute.release(lease)

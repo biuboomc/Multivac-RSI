@@ -496,10 +496,11 @@ def load_gpqa_lifecycle_package(package: Path, *, eval_image: str | None = None)
     from rsiplat.score_backends.rsibench_gpqa_evaluation import evaluator_fingerprint
     pkg = load_task_package(package)
     image = eval_image or str(pkg.task_spec.extra["eval_image"])
+    runtime_options = dict(pkg.task_spec.extra.get("evaluation_runtime_options", {}))
     raw = pkg.host.run_intent.to_dict()
     raw["evaluation"].update({"backend_api_version":"rsiplat.evaluation_backend.v1", "execution_mode":"async",
         "required_capabilities":["asynchronous"], "evaluator_runtime":{"image":image,
-        "fingerprint":evaluator_fingerprint(pkg.primary_profile,image), "timeout_s":7200}})
+        "fingerprint":evaluator_fingerprint(pkg.primary_profile,image,runtime_options), "timeout_s":7200, **runtime_options}})
     raw["evaluation"]["metrics"] = [*raw["evaluation"]["metrics"], {"id":"accuracy_gain", "direction":"maximize", "public":True}]
     if not raw["evaluation"].get("baseline", {}).get("reference_id"):
         raise ValueError("GPQA evaluation configuration must declare a baseline reference_id")
@@ -614,8 +615,10 @@ def bind_gpqa_run(
     for writable in (rsi_root / "train", rsi_root / "self", rsi_root / "self" / "candidate"):
         writable.mkdir(parents=True, exist_ok=True)
         writable.chmod(0o777)
-    scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image)
     pkg = load_gpqa_lifecycle_package(package, eval_image=eval_image)
+    runtime = pkg.host.run_intent.evaluation["evaluator_runtime"]
+    scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image, serve_timeout_s=float(runtime.get("serve_timeout_s",7200)),
+                             triton_cache_manager=str(runtime.get("triton_cache_manager","native")))
     registry = default_evaluation_registry()
     # Initialize a frozen reference; evaluation starts only on the Agent's
     # explicit typed request. It is separate from trained candidate attempts.

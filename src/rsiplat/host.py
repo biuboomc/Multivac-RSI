@@ -553,12 +553,14 @@ class Host:
                 shell = (
                     "nohup "
                     + " ".join(_shell_quote(a) for a in cmd)
-                    + f" > /tmp/vllm-serve-{port}.log 2>&1 &"
+                    + f" > /tmp/vllm-serve-{port}.log 2>&1 & echo $! > /tmp/vllm-serve-{port}.pid"
                 )
                 run_argv: list[str] = ["bash", "-lc", shell]
             else:
                 run_argv = list(cmd)
-            self.host_compute().connect_exec(lid, run_argv, timeout_s=60)
+            result = self.host_compute().connect_exec(lid, run_argv, timeout_s=60)
+            if result.exit_code != 0:
+                raise RuntimeError("model service launch failed; inspect worker diagnostics")
         host = public_host
         if not host:
             try:
@@ -567,6 +569,22 @@ class Host:
             except Exception:
                 host = "127.0.0.1"
         return serve_url_for(host, port)
+
+    def serve_process_alive(self, lease_id: LeaseId | str, *, port: int) -> bool:
+        """Read actual worker process state; a failed observation is not exit."""
+        code = (
+            "import json,os,pathlib,sys; p=pathlib.Path(sys.argv[1]); pid=int(p.read_text().strip()); "
+            "s=pathlib.Path('/proc')/str(pid)/'stat'; "
+            "print(json.dumps({'alive':s.exists() and s.read_text().rsplit(')',1)[1].split()[0]!='Z'}))"
+        )
+        result = self.host_compute().connect_exec(LeaseId(str(lease_id)),
+            ["python3", "-c", code, f"/tmp/vllm-serve-{int(port)}.pid"], timeout_s=30)
+        if result.exit_code != 0:
+            raise RuntimeError("model service process-state observation failed")
+        value = json.loads(result.stdout)
+        if not isinstance(value.get("alive"), bool):
+            raise RuntimeError("invalid model service process state")
+        return value["alive"]
 
     def mark_generation_served(
         self,

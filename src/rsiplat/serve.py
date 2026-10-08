@@ -165,15 +165,36 @@ def wait_serve_healthy(
     interval_s: float = 1.0,
     timeout_s: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
+    deadline_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    is_alive: Callable[[], bool] | None = None,
 ) -> str:
-    """Retry ``health_check_serve`` until success or attempts exhausted."""
+    """Wait within an explicit deadline, or retain legacy attempt semantics.
+
+    A deadline replaces the attempt limit rather than silently preserving the
+    short default limit. A trusted process probe can fail fast on actual exit.
+    """
+    if deadline_s is not None and deadline_s <= 0:
+        raise ValueError("serve readiness deadline_s must be positive")
+    deadline = clock() + deadline_s if deadline_s is not None else None
     last: Exception | None = None
-    for i in range(max(1, int(attempts))):
+    index = 0
+    while deadline is not None or index < max(1, int(attempts)):
+        remaining = deadline - clock() if deadline is not None else None
+        if remaining is not None and remaining <= 0:
+            raise RuntimeError(f"serve readiness timed out after {deadline_s}s: {last}")
         try:
-            return health_check_serve(url, opener=opener, timeout_s=timeout_s)
+            return health_check_serve(url, opener=opener, timeout_s=min(timeout_s, remaining) if remaining is not None else timeout_s)
         except RuntimeError as e:
             last = e
-            if i + 1 < attempts:
+            if is_alive is not None and not is_alive():
+                raise RuntimeError("serve process exited before becoming healthy") from e
+            index += 1
+            if deadline is not None:
+                remaining = deadline - clock()
+                if remaining > 0:
+                    sleep(min(interval_s, remaining))
+            elif index < attempts:
                 sleep(interval_s)
     raise RuntimeError(f"serve not healthy after {attempts} attempts: {last}")
 

@@ -1,0 +1,6 @@
+{
+  "exit_code": 0,
+  "stdout": "{\"passed\": true, \"native_exdev_verified\": true, \"binary_put\": true, \"atomic_replacement\": true, \"metadata_put\": true, \"model_calls\": 0, \"gpu\": 0}\n",
+  "stderr": "",
+  "evidence_class": "developer-real-triton-cache-contract"
+}
