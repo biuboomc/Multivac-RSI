@@ -261,6 +261,18 @@ class AgentGateHandler:
         return _ok(_compat_view_dict(view))
 
     def _op_request(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "op", "role", "image", "timeout_s", "gpu", "gpu_mem_gb",
+            "cpu", "mem_gb", "disk_gb", "exclusive", "label",
+        }
+        unknown = set(req) - allowed
+        if unknown:
+            aliases = {"mem": "mem_gb", "disk": "disk_gb", "timeout": "timeout_s", "gpu_mem": "gpu_mem_gb"}
+            hints = [f"{name} uses protocol field {aliases[name]}" for name in sorted(unknown) if name in aliases]
+            message = "unknown lease request fields: " + ", ".join(sorted(unknown))
+            if hints:
+                message += "; " + "; ".join(hints)
+            raise ValueError(message)
         role_raw = req.get("role", "env")
         role = Role(str(role_raw))
         if not self._as_host and role in (Role.DEPLOY, Role.HEVAL, Role.JUDGE):
@@ -303,7 +315,15 @@ class AgentGateHandler:
             label=str(req.get("label", "")),
         )
         lid = self._client.request(spec)
-        return _ok({"id": str(lid)})
+        return _ok({
+            "id": str(lid),
+            "resources": {
+                "role": spec.role.value, "image": spec.image,
+                "gpu": spec.gpu, "gpu_mem_gb": spec.gpu_mem_gb, "cpu": spec.cpu,
+                "mem_gb": spec.mem_gb, "disk_gb": spec.disk_gb,
+                "exclusive": spec.exclusive, "timeout_s": spec.timeout_s,
+            },
+        })
 
     def _op_handover_stop(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Model may initiate only as next_generation; never as platform.
