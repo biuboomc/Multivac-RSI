@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | v3 的首次提交在训练前因镜像 Python 不在默认 PATH 失败，已按基础设施原因中止；703 条原生记录留存并重新校验，两个任务 worker Stopped。公共修复通过同一镜像的 0 GPU 受控执行/凭据检查。v4 安装入口、固定输入和双平台各 94 项检查通过，`configured-ai4ai-20261009-034006` 的 Gemini worker 已 Running 并发出任务工具请求 | v4 正在验证真实源码/proxy128 闭环，尚无本轮候选或评分。之后验证 baseline/selected fresh Formal413、正常会话完整证据及资源释放；历史 closure 仅作对照 |
+| AI4AI DPO / Formal | v3 暴露镜像解释器配置问题并已修复。v4 的 Gemini Agent 自主修改 beta、提交 `att-08636cba15`，但第二 turn 因 SDK runtime 被重建而报同名 session 已存在。两个 worker Stopped，1180 条原生记录留存并重新校验。共有生命周期修复通过双平台各 38 项检查及真实 0 GPU SDK 两 turn/历史/留存验证 | 用新不可变快照继续真实 Gemini 源码/proxy128 闭环；仍无训练完成、proxy 分数或最终选择。之后验证 baseline/selected fresh Formal413 与完整收尾。真实 SDK 诊断不是研究验收 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |

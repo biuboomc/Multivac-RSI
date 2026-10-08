@@ -1,0 +1,30 @@
+{
+  "evidence_class": "dsh_live_worker_multi_turn_lifecycle_validation",
+  "source_snapshot_archive_sha256": "04024c83ea7d1f46b3afdeb4d0a9539a0895c29f2ca001494af64c5f5ac79c10",
+  "sdk_version": "0.1.5rc1",
+  "windows": {"passed": 38, "failed": 0, "skipped": 0},
+  "linux": {"passed": 38, "failed": 0, "skipped": 0},
+  "tests": ["test_dsh_session_lifecycle.py", "test_provider_refusal.py", "test_runner_harness.py", "test_agent_owned_session.py", "test_runtime_loop_authority.py"],
+  "real_sdk_diagnostic": {
+    "job": "dsh-session-diag-20261009-043947-e6f2c2-88423504",
+    "gpu": 0,
+    "external_model_calls": 0,
+    "driver": "scripted_loopback",
+    "turns": 2,
+    "driver_requests": 4,
+    "second_turn_history_present": true,
+    "agent_authored_continuation": true,
+    "stop": "agent",
+    "exec_exit": 0,
+    "native_trace_files": 2,
+    "native_records": 66,
+    "native_archive_sha256": "6b786f6212abcf9073022953acb371d302d0045f3fb42c0a947db3b796d664b9",
+    "retention_validation_after_release": true,
+    "scheduler_state": "Stopped"
+  },
+  "research_acceptance": false,
+  "limitations": [
+    "The diagnostic uses a scripted driver, not a Gemini research run or model training.",
+    "This validates continuing inside one live worker process, not worker/control-process restart or live evaluator resume."
+  ]
+}
