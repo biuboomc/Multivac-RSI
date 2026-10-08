@@ -88,6 +88,10 @@ class ComputeClient:
         """Resolve a host path; agent callers must stay under the gateway sandbox."""
         return self._gw._ensure_sandboxed_host_path(path, self._requester, op=op)
 
+    def install_platform_runtime(self, lease: LeaseId, archive: str, digest: str, destination: str) -> ExecResult | None:
+        """Host initialization only; never exposed by AgentGate."""
+        return self._gw.install_platform_runtime(lease,archive,digest,destination,requester=self._requester)
+
     def open_session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Session:
         return self._gw.open_session(lease, default_timeout_s, requester=self._requester)
 
