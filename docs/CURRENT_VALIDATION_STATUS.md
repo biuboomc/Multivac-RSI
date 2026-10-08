@@ -23,6 +23,8 @@
 
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 
+GPQA 分支已同步到共有 worker Python、失败分类和 DSH 会话生命周期修复，并将两个数据依赖检查改为读取 `RSIBENCH_DATA`。当前共有源码与任务分支源码一致；相关 Windows 检查 89 passed/2 skipped（本机无数据），Linux 在现有源任务树上 91 passed/0 skipped。完整 full100 profile 的答案与 100 个源任务的 solve/test 声明逐个一致；源任务树为无 Git 元数据的 staging，记录内容摘要而不虚报版本。证据 `docs/evidence/2026-10-09-gpqa-common-regression.json`。这是无 driver/无 GPU 的合约与源任务回归，不是新训练、full100 推理或最终公共版本验收。此前被跳过的答案文件冒充 weights fixture 已纠正为答案投影测试，真实 weights 必须有 Host checkpoint scorer 的门禁保留。
+
 补充修复：配置入口从冻结 RunIntent 注入循环所有权和停止规则，工作区 inventory 不能切到旧 Host 续提示循环。AI4AI 任务 staging 的所有权投影缺失已在实跑前修正。driver 凭据来源变量通过内部 API_KEY 别名传输，兼容网关保留变量过滤；不向工具继承任意自定义来源变量。GPQA 原生轨迹的历史缺口不能由新 SDK 诊断追溯补造。
 
 AI4AI 分支 `a619cb9` 新增当前配置入口的只读审计，关联冻结权威、Agent Gate 请求/前轮反馈、patch/proxy 回执、DSH 原生请求与 baseline/selected Formal 归档；Windows/Linux 各 105 项相关检查通过。v3 初查时会话仍存活且权威摘要成立，其他最终证据尚未产生；其后发生的真实基础设施失败与操作端中止另记于 `AI4AI_CONFIGURED_V3_INFRASTRUCTURE_REPORT.md`。审计自身不修改运行源码、不发研究请求，也不重启会话；研究推理、固定来源、隔离/原生日志真实性和实际 scheduler 释放仍需分别审查。

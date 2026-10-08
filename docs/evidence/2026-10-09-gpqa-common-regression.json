@@ -1,0 +1,31 @@
+{
+  "evidence_class": "gpqa_latest_common_contract_and_source_task_regression",
+  "shared_commit": "7e74e33",
+  "task_source_commit": "4f324ba",
+  "source_snapshot": "platform-gpqa-regression-20261009-v5",
+  "source_archive_sha256": "4b5e68739fb2c40b27a6e29471707e980c306526da4751eca0985dc54f9cbe7a",
+  "windows": {"passed": 89, "failed": 0, "skipped": 2, "skip_reason": "RSIBench-Data unavailable on Windows"},
+  "linux": {"passed": 91, "failed": 0, "skipped": 0, "data_root": "/home/account/RSIBench-Data"},
+  "tests": ["test_rsibench_gpqa_weights_submission.py", "test_rsibench_gpqa_minicpm_close_loop_extract.py", "test_rsibench_gpqa_heval_backend.py", "test_rsibench_gpqa_agent_projection.py", "test_gpqa_evaluation_lifecycle.py", "test_evaluation_runtime_context.py", "test_evaluation_runtime.py", "test_evaluation_failures.py", "test_run_config.py", "test_dsh_session_lifecycle.py", "test_provider_refusal.py", "test_agent_owned_session.py", "test_runtime_loop_authority.py"],
+  "source_task_check": {
+    "profile_sha256": "fc296a4210ba5dc17c2046107d8e1e3961af478045d7d3218c847b809fdeb94a",
+    "source_task_content_sha256": "ba39200303960fd0452f342ba0b617efbc476da0372f4e44fcb667268ca315f7",
+    "items": 100,
+    "mismatched_gold_count": 0,
+    "source_tree_git_provenance_available": false
+  },
+  "driver_calls": 0,
+  "resource_submissions": 0,
+  "new_training_runs": 0,
+  "research_acceptance": false,
+  "limitations": [
+    "The original Harbor verifier and feedback projection exercise two source tasks, not new full100 model inference.",
+    "The full100 source check compares current source task gold with the frozen profile; the staged tree has no Git revision metadata.",
+    "Checkpoint submission checks use fixtures and do not replace real CUDA training or frozen model inference evidence.",
+    "This source regression does not close the final public runtime regression or retrospectively recover the old GPQA native trace."
+  ],
+  "preserved_failed_checks": [
+    {"snapshot": "platform-gpqa-regression-20261009-v3", "result": "90 passed, 1 failed", "reason": "Previously skipped legacy fixture incorrectly submitted an answers file as weights; checkpoint-scorer rejection remains enforced."},
+    {"snapshot": "platform-gpqa-regression-20261009-v4", "result": "90 passed, 1 failed", "reason": "Fixture compared raw zero accuracy with legacy geometric aggregate's numerical floor; assertion now checks the declared raw dataset metric."}
+  ]
+}
