@@ -13,8 +13,12 @@ from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
 from rsiplat.runner.engines import KNOWN_ENGINES
 
 
-def select_loop_mode(inventory: dict | None) -> str:
+def select_loop_mode(inventory: dict | None, *, configured_ownership: str | None = None) -> str:
     """Select the loop from declared ownership, without task-specific logic."""
+    if configured_ownership is not None:
+        if configured_ownership != "agent_owned":
+            raise ValueError("configured runtime requires agent_owned loop")
+        return configured_ownership
     raw = inventory if isinstance(inventory, dict) else {}
     intent = raw.get("run_intent")
     if isinstance(intent, dict) and str(intent.get("ownership") or "").strip() == "agent_owned":
@@ -297,12 +301,12 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 inventory = {}
-        iteration_raw = inventory.get("iteration_stop") if isinstance(inventory, dict) else None
+        iteration_raw = start_cfg.get("iteration_stop", inventory.get("iteration_stop") if isinstance(inventory, dict) else None)
         if iteration_raw:
             from rsiplat.iteration_stop import IterationStop
 
             stop = IterationStop.from_mapping(iteration_raw)
-            if select_loop_mode(inventory) == "agent_owned":
+            if select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership")) == "agent_owned":
                 from rsiplat.runner.own_loop import run_owned_session
 
                 report = run_owned_session(

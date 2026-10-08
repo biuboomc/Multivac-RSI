@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_class": "configured_agent_loop_authority_contract",
+  "research_acceptance": false,
+  "source_archive_sha256": "520cf65695be051fe2105dc153d6e33c78eaf2362a49bc01a2ee152d1f579b51",
+  "windows_validation": {"passed": 38, "selection": ["test_runtime_loop_authority", "test_configured_agent_process", "test_configured_agent_worker", "test_run_config"]},
+  "linux_validation": {"passed": 70, "selection": ["test_runtime_loop_authority", "test_configured_agent_process", "test_configured_agent_worker", "test_run_config", "test_native_trace_evidence", "test_agent_cpu"]},
+  "verified_contracts": [
+    "Configured startup injects loop ownership and stop policy from the frozen Host RunIntent.",
+    "Workspace inventory cannot select the legacy Host continuation loop or increase the effective attempt policy.",
+    "Invalid configured ownership fails before the Agent transport.",
+    "Runner receives max_attempts=3/min_attempts=2 even when workspace hints request a Host loop with max_attempts=100."
+  ],
+  "limitations": [
+    "Tests use controlled transport/session functions; Gemini AI4AI autonomy still requires its new real run.",
+    "Legacy direct runner APIs retain historical inventory-based selection.",
+    "This is loop-choice/stop injection, not full write-scope isolation or cumulative budget recovery."
+  ]
+}

@@ -8,11 +8,12 @@ import tempfile
 import uuid
 
 from rsiplat.agent_cpu import container_gate_endpoint, run_agent_cpu_worker
-from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, configured_agent_env, session_report
+from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, bind_agent_runtime_authority, configured_agent_env, session_report
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None):
     env = configured_agent_env(spec)  # Missing keys fail before opening the port or allocating.
+    bind_agent_runtime_authority(host, env)
     env["RSI_AGENT_TOOL_GATE_TRANSPORT"] = worker.get("tool_gate_transport", "unix_relay")
     token = secrets.token_urlsafe(32)
     socket_path = Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock")

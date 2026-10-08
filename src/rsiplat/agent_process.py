@@ -76,9 +76,23 @@ def configured_agent_env(spec: AgentProcessSpec) -> dict[str, str]:
     env["RSI_AGENT_API_KEY_ENV"] = runtime_driver["api_key_env"]
     env["RSI_TURN_TIMEOUT_S"] = str(spec.timeout_s)
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
-    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": runtime_driver})
+    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": runtime_driver, "loop_ownership": "agent_owned"})
     env[CONFIG_ENV] = json.dumps(spec.evidence.to_dict())
     return env
+
+
+def bind_agent_runtime_authority(host, environment):
+    """Inject frozen run ownership/stop; workspace inventory cannot change them."""
+    authority = host.authority.to_dict() if getattr(host, "authority", None) is not None else {}
+    intent = authority.get("run_intent")
+    if not isinstance(intent, Mapping):
+        return
+    if intent.get("ownership") != "agent_owned":
+        raise ValueError("configured Agent runtime requires agent_owned authority")
+    runtime = json.loads(environment["RSI_AGENT_RUNTIME_CONFIG"])
+    runtime["loop_ownership"] = intent["ownership"]
+    runtime["iteration_stop"] = dict(intent["stop"])
+    environment["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps(runtime)
 
 
 def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: bool = False) -> dict[str, object]:
@@ -116,6 +130,7 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
     if spec.driver.api_key_env:
         env.pop(spec.driver.api_key_env, None)
     env.update(configured_agent_env(spec))
+    bind_agent_runtime_authority(host, env)
     # Linux Unix sockets have a short pathname limit; shared-storage run roots
     # commonly exceed it. This local transport uses a short ephemeral address.
     gate = host.agent_gate_path or host.start_agent_gate(Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock"), listen_tcp="")
