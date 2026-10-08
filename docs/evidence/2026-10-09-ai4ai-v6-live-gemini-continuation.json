@@ -1,0 +1,45 @@
+{
+  "evidence_class": "live_gemini_agent_authored_continuation_and_nonterminal_observation_timeout",
+  "run_id": "configured-ai4ai-20261009-064028",
+  "source_snapshot": "platform-ai4ai-ready-v6",
+  "driver_model": "gemini-3.8-flash",
+  "agent_job": "rsi-20261009-064028-399617-29484380",
+  "attempt_id": "att-c9dcf01732",
+  "evaluation_handle": "eval-b1a08f396fe44ce699971a9defcdce5c",
+  "replay_job": "ai4ai-formal-20261009-070034-545b2f-35157734",
+  "native_observation": {
+    "records": 897,
+    "turn_start_count": 2,
+    "turn_end_count": 1,
+    "completed_sdk_turns_in_canonical_trace": 1,
+    "agent_continuation_observed_at_step": 167,
+    "continuation_action": "Continue waiting for the same attempt, then check last-result",
+    "second_turn_status_query_step": 1,
+    "second_turn_status_query_at_utc": "2026-10-08T23:07:15.592Z",
+    "second_turn_wait_step": 2,
+    "second_turn_wait_observation_timed_out": true,
+    "second_turn_polling_tool_step": 3,
+    "polling_tool_timeout_ms": 60000
+  },
+  "subsequent_control_observation": {
+    "controller_pid": 1515624,
+    "controller_live": true,
+    "last_successful_status_query_at_utc": "2026-10-08T23:14:13Z",
+    "evaluation_state": "running",
+    "training_progress_counter": {"completed": 200, "total": 772},
+    "gpu": "NVIDIA H200",
+    "gpu_utilization_pct": 97,
+    "latest_loss": 0.4855,
+    "traceback_observed": false,
+    "completed_training_summaries": 0,
+    "proxy_receipts": 0
+  },
+  "observer_sha256": "948772b333790eb7ed5f0fb96d245ec77227d33a296632421223ece6b89b9476",
+  "research_acceptance": false,
+  "limitations": [
+    "This proves live continuation into a second real Gemini turn, not recovery after controller restart.",
+    "The first evaluation is still running; feedback-driven research revision and final selection remain unverified.",
+    "Native and canonical traces were inspected while the session was live; complete terminal retention, authenticity review and cleanup remain pending.",
+    "The observed SDK polling-tool timeout is distinct from the configured 7200-second driver API timeout and the training budget."
+  ]
+}
