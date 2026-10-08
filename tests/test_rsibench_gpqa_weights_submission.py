@@ -22,9 +22,10 @@ from rsiplat.task_package import load_task_package
 PKG = Path(__file__).resolve().parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
 
 
-def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("frozen", [False, True])
+def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeypatch, frozen):
     root = tmp_path / "rsi"
-    candidate = root / "self" / "candidate"
+    candidate = tmp_path / "heval/frozen_candidates/attempt/candidate" if frozen else root / "self" / "candidate"
     candidate.mkdir(parents=True)
     (candidate / "config.json").write_text("{}", encoding="utf-8")
     (candidate / "model.safetensors").write_bytes(b"weights")
@@ -36,6 +37,12 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
     seen = {}
 
     class Compute:
+        def connect_exec(self, lease, argv, timeout_s):
+            from rsiplat.compute.lease import ExecResult
+            assert "torch.cuda.is_available()" in argv[-1]
+            return ExecResult(0,"test GPU, 0 MiB, 80000 MiB","",0)
+        def put(self, lease, source, destination):
+            seen["copy"] = (lease, source, destination)
         def machine_entry(self, lease):
             assert lease == "deploy-1"
             return MachineEntry("cluster.example", 22, "replica-user", "ssh", lease)
@@ -57,6 +64,7 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
             return "deploy-1"
 
         def launch_vllm_serve(self, lease, **kwargs):
+            seen["serve_model"] = str(kwargs["weight_dir"])
             return "http://cluster.example:8000"  # cluster gateway is not the replica
 
     @contextmanager
@@ -93,6 +101,11 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
     assert seen["health_url"] == "http://127.0.0.1:18765"
     assert seen["request_url"] == "http://127.0.0.1:18765/v1/chat/completions"
     assert seen["released"] == "deploy-1"
+    if frozen:
+        assert seen["copy"] == ("deploy-1", candidate.resolve(), "/job/frozen_model")
+        assert seen["serve_model"] == "/job/frozen_model"
+    else:
+        assert "copy" not in seen
     assert diagnostics_from_host_meta(scorer.last_meta)["invalid_answer"] == {"count": 0, "n_tasks": 1}
 
 
@@ -234,6 +247,10 @@ def test_agent_stage_contains_task_brief_but_no_eval_assets(tmp_path: Path):
     inventory = (stage / ".rsi/inventory.json").read_text(encoding="utf-8")
     assert len(inventory) < 2000
     assert "opening_brief" not in inventory
+    assert json.loads(inventory)["run_intent"]["ownership"] == "agent_owned"
+    assert "agent_next.json" in brief
+    from rsiplat.runner.main import select_loop_mode
+    assert select_loop_mode(json.loads(inventory)) == "agent_owned"
     assert not (stage / "eval").exists()
     assert not (stage / "task_spec.json").exists()
     assert not (stage / "monitor_rules.json").exists()
@@ -259,7 +276,7 @@ def test_gpqa_waits_two_hours_for_rjob_ready(tmp_path: Path, monkeypatch):
             seen.update(kwargs)
 
     monkeypatch.setattr(rjob_rlaunch, "RjobRlaunchBackend", FakeBackend)
-    monkeypatch.setattr(Host, "create", lambda *args: object())
+    monkeypatch.setattr(Host, "create", lambda *args, **kwargs: object())
     monkeypatch.delenv("RSI_AGENT_GATE_LISTEN", raising=False)
     module.open_host_compute(PKG, tmp_path / "run", "rjob")
     assert seen["ready_timeout_s"] == 7200
@@ -293,11 +310,12 @@ def test_gpqa_resume_flag_restores_host_budget(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(rjob_rlaunch, "RjobRlaunchBackend", FakeBackend)
     monkeypatch.setattr(Host, "create", fake_create)
     module.open_host_compute(PKG, tmp_path / "run", "rjob", resume=True)
-    assert seen == {"resume": True}
+    assert seen["resume"] is True
+    assert seen["run_intent"].evaluation["backend_api_version"] == "rsiplat.evaluation_backend.v1"
     assert module.build_parser().parse_args(["--resume"]).resume is True
 
 
-def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
+def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path, monkeypatch):
     import importlib.util
 
     from rsiplat.compute.backends.local import LocalProcessBackend
@@ -318,6 +336,12 @@ def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
     (base / "config.json").write_text("{}", encoding="utf-8")
     run = tmp_path / "run"
     host = Host.create(pkg.host.task_spec, backend, run)
+    baseline_calls = []
+    def baseline_score(self, path, profile, *, baseline=False):
+        assert baseline is True
+        baseline_calls.append(path)
+        return {item.id:item.answer for item in profile.items}
+    monkeypatch.setattr(GpqaWeightsScorer,"__call__",baseline_score)
     try:
         root = module.bind_gpqa_run(
             host, PKG, run, model_source=base,
@@ -328,7 +352,16 @@ def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path):
         assert (root / "train").is_dir()
         assert (root / "self/candidate").is_dir()
         view = host._eval_broker.task_view({})
-        assert view["n_tasks"] == 100
+        assert view["suite"] == "GPQA Diamond"
+        assert baseline_calls == []
+        assert view["baseline"]["reference_id"] == "pristine_model"
+        assert not (run / "heval/baseline_receipt.json").exists()
+        baseline = host._eval_broker.submit_reference({"reference_id":"pristine_model"})
+        assert host._eval_broker.wait_attempt({"attempt_id":baseline["attempt_id"], "timeout_s":5})["status"] == "completed"
+        assert len(baseline_calls) == 1
+        assert baseline_calls[0].is_relative_to(run / "heval/frozen_candidates")
+        assert json.loads((run / "heval/baseline_receipt.json").read_text())["metadata"]["samples"] == 100
+        assert host._eval_broker.evaluation_backend.capabilities().name == "rsibench_gpqa_heval"
         assert "gpqa_001" not in json.dumps(view)
     finally:
         host.close()

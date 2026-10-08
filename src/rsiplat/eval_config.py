@@ -157,7 +157,7 @@ class UnifiedEvaluationConfig:
             "ownership": self.ownership,
             "baseline": {
                 str(k): v for k, v in self.baseline.items()
-                if str(k) in {"required", "comparison", "metric"}
+                if str(k) in {"required", "comparison", "metric", "reference_id"}
             },
             "targets": [t.agent_projection() for t in self.targets if t.public],
         }

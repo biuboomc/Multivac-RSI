@@ -151,6 +151,16 @@ def cmd_eval_submit_attempt(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_eval_submit_reference(args: argparse.Namespace) -> int:
+    payload = {"reference_id": args.reference_id}
+    if args.retry_failed:
+        payload["retry_failed"] = True
+    return _emit_response(
+        _call("eval.submit_reference", payload, timeout_s=float(args.timeout)),
+        raw=args.raw,
+    )
+
+
 def cmd_eval_last_result(args: argparse.Namespace) -> int:
     return _emit_response(
         _call("eval.last_result", {}, timeout_s=float(args.timeout)),
@@ -597,6 +607,12 @@ def build_parser() -> argparse.ArgumentParser:
     tv = ev_sub.add_parser("task-view", help="hill-climb names only")
     tv.add_argument("--timeout", type=float, default=120)
     tv.set_defaults(func=cmd_eval_task_view)
+
+    reference = ev_sub.add_parser("submit-reference", help="evaluate a configured immutable reference by ID")
+    reference.add_argument("reference_id")
+    reference.add_argument("--retry-failed", action="store_true", help="retry only a failed or cancelled reference evaluation")
+    reference.add_argument("--timeout", type=float, default=120)
+    reference.set_defaults(func=cmd_eval_submit_reference)
 
     subm = ev_sub.add_parser(
         "submit-attempt",

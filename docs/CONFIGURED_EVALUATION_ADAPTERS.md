@@ -54,6 +54,14 @@ rsiplat eval request-final --attempt-id <attempt-id>
 
 ## 自有评测插件
 
+### Agent 请求参考模型评测
+
+需要同协议基线的任务可声明 `baseline: {"required": true, "reference_id": "public-base", "comparison": "matched_base_model", "metric": "accuracy"}`。基线配置由 Task Package 传入 RunIntent；Host 在初始化时调用 `broker.bind_reference("public-base", pristine_model_path)`，只冻结参考对象，不执行评分。该 API 当前针对单个主 target 的参考对象，不能据此声称多 target 的 baseline 已完整装配。
+
+Agent 通过 `rsiplat eval submit-reference public-base` 发起异步评分，随后使用相同的 `eval wait/attempt-status` 接口读取公开聚合指标。请求只接受配置声明的 ID 和可选的 `--retry-failed`，不能传 Host 路径、候选或协议。重复请求保持原句柄；只在明确失败/取消后，Agent 显式请求重试才产生新句柄。基线完成前依赖它的训练后候选提交会被拒绝。参考评测消耗算力与时间，但不占训练后候选尝试次数，也不能被选作最终训练产物。
+
+后端收到 Host 构造的 `execution_context.purpose=reference`、参考 ID、冻结摘要和可信调用方；插件负责同协议基线评分及指标比较。GPQA 插件保存完整基线回执，并校验后续比较的协议和参考摘要。已完成参考可恢复原句柄；线程桥明确拒绝运行中恢复，不会悄悄重跑。此能力的组件测试包含权重冻结、失败重试、观察超时和五次训练后评测计数，不能代替真实模型/真实 GPU 的复现证据。
+
 旧同步插件使用 `evaluation` 类别，factory 接收 Host-only `target`，返回 `prepare/score/receipt/project_feedback`。原生异步插件使用 `evaluation_backend` 类别，实现上述生命周期并返回 `EvaluationCapabilities`。配置 `backend_api_version`、异步模式或 required capabilities 会选择生命周期路径。
 
 ```python
@@ -93,3 +101,5 @@ finally:
 任务必须声明 `ownership=agent_owned`。Host 只启动一次独立 runner 进程，初始目标来自任务 brief，后续研究 prompt 来自 Agent 的 `agent_next.json`。driver 的 `kind` 可选 `openai_compatible` 或 `local_serve`，base_url/model 与 target model 独立；harness 缺失会失败。
 
 此参考 transport 仅允许 `dev-open`，与 Host 共用文件系统，不提供隔离。远程容器路径继续使用 `agent_cpu` 启动同一 runner；当前参考进程不代表远程配置装配、完整累计预算和恢复已经验收。DSH 的权限模式通过其原生 `DSH_PERMISSION_MODE` 配置，不能把 dev-open 的工具成功当成 sandbox 支持。
+
+Agent 的 `lease wait/entry/connect` 返回 Gate 连接描述（租约 ID、`protocol=gate`）；实际 SSH 地址、端口、用户仍由 Host 和算力适配器持有。`describe` 保留资源/能力而不返回后台名称和自由文本说明。rjob 适配器的 Agent 日志仅返回 worker 输出，Host 日志仍可包含调度诊断；其他插件可实现 `agent_logs` 分开这两类日志。接口投影并不证明任意 shell 的管理权限已隔离，完整运行权限仍需单独验收。

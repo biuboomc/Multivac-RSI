@@ -260,6 +260,7 @@ def _synthesize_run_intent(
             "metrics": [metric.to_dict() for metric in primary.metrics],
             "candidate_kind": primary.candidate_kind,
             "feedback": primary.feedback,
+            "baseline": dict(evaluation_config.baseline),
             "stop": dict(primary.stop),
             "resources": dict(primary.resources),
             "input_contract": dict(primary.input_contract),

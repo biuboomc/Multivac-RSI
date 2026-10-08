@@ -643,6 +643,7 @@ class RjobRlaunchBackend:
             "UserKnownHostsFile=/dev/null",
             "-i",
             str(self._identity_file),
+            *(["-r"] if Path(src).is_dir() else []),
             src,
             remote,
         ]
@@ -703,6 +704,12 @@ class RjobRlaunchBackend:
         if job is None:
             return Usage()
         return Usage(wall_s=time.monotonic() - job.created, gpu_s=None, gpu_idle_s=None)
+
+    def agent_logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        """Worker output only; submit commands and adapter diagnostics are private."""
+        job = self._job(h)
+        output, _ = self._run_rjob(["logs", job.job_name, "--tail", "100"], timeout_s=60)
+        return iter((output or "").splitlines())
 
 
     def _cluster_teardown_argv(self, job_name: str) -> list[str]:

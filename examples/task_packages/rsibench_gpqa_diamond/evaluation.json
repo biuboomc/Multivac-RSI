@@ -3,7 +3,7 @@
   "config_id": "rsibench-gpqa-diamond-seed23",
   "benchmark": "GPQA Diamond",
   "ownership": "agent_owned",
-  "baseline": {"required": true, "comparison": "matched_base_model", "metric": "accuracy"},
+  "baseline": {"required": true, "reference_id": "pristine_model", "comparison": "matched_base_model", "metric": "accuracy"},
   "targets": [
     {
       "id": "seed23_random_100",

@@ -157,7 +157,8 @@ class CommandEvaluationAdapter:
         receipt = EvaluationReceipt(
             adapter=self.name,
             evaluator_fingerprint=str(raw.get("evaluator_fingerprint") or self.evaluator_fingerprint),
-            model_fingerprint=(None if raw.get("model_fingerprint") is None else str(raw["model_fingerprint"])),
+            model_fingerprint=(str(raw["model_fingerprint"]) if raw.get("model_fingerprint") is not None
+                               else str(target.get("execution_context", {}).get("candidate_sha256") or "") or None),
             metrics={str(k): float(v) for k, v in metrics.items()},
             artifact=str(receipt_path),
             metadata={"returncode": proc.returncode},

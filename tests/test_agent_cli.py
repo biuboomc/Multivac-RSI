@@ -167,7 +167,8 @@ def test_describe_optional(gated_host, capsys):
     gated_host._compatibility = layer.describe(TargetScope(TargetMode.OPEN))
     assert cli_main(["describe"]) == 0
     view = json.loads(capsys.readouterr().out)
-    assert view["backend"]["name"] == "local-process"
+    assert view["backend"]["name"] == "platform-compute"
+    assert "notes" not in view["backend"]
     assert "agent.gate" in view["features"]
 
 
@@ -211,11 +212,9 @@ def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
     st = call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
     assert st["ok"], st
     entry = st["result"]["entry"]
-    assert entry["protocol"] in ("local", "ssh")
-    assert entry["host"]
-    assert entry["user"]
+    assert entry["protocol"] == "gate"
+    assert set(entry) == {"lease_id", "protocol"}
     assert entry["lease_id"] == lid
-    assert isinstance(entry["port"], int)
     blob = json.dumps(st)
     assert "BEGIN" not in blob
     assert "PRIVATE" not in blob.upper()
@@ -284,8 +283,7 @@ def test_mock_rjob_connect_entry(tmp_path):
         lid = req["result"]["id"]
         st = call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 15})
         assert st["ok"] and "entry" in st["result"]
-        assert st["result"]["entry"]["protocol"] == "local"
-        assert st["result"]["entry"]["port"] > 0
+        assert st["result"]["entry"] == {"protocol":"gate", "lease_id":lid}
         conn = call_gate(
             sock,
             {

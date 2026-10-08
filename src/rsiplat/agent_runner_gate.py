@@ -34,6 +34,7 @@ payload = {
     "resolved_turn_timeout_s": resolved,
     "has_dump_worker_live_env": hasattr(runner_main, "dump_worker_live_env"),
     "has_assert_timeout_nail": hasattr(runner_main, "assert_timeout_nail_matches_glue"),
+    "agent_owned_mode": hasattr(runner_main, "select_loop_mode") and runner_main.select_loop_mode({"run_intent":{"ownership":"agent_owned"}}) == "agent_owned",
     "augment_has_four_step": ("FIRST tool actions" in out) or ("[rsiplat-compute]" in out),
     "augment": out,
     "rsiplat_file": getattr(__import__("rsiplat"), "__file__", ""),
@@ -73,6 +74,26 @@ def _assert_probe_payload(payload: dict[str, Any], *, source: str) -> None:
             f"{source}: HINT=0 still injects env-lease four-step "
             f"(stale CodexHarness._augment_prompt)"
         )
+
+
+def assert_source_tip_semantics(source_root: Path, *, python: str | None = None) -> dict[str, Any]:
+    """Verify the actual source snapshot selected for worker staging."""
+    source = (Path(source_root) / "src").resolve()
+    expected = source / "rsiplat/__init__.py"
+    if not expected.is_file():
+        raise AgentRunnerImageGateError("configured source snapshot lacks src/rsiplat")
+    env = {key:value for key,value in os.environ.items() if key not in {"PYTHONPATH","PYTHONHOME"}}
+    env.update(PYTHONPATH=str(source),PYTHONNOUSERSITE="1")
+    with tempfile.TemporaryDirectory(prefix="rsi-source-gate-") as temporary:
+        probe = subprocess.run([python or sys.executable,"-c",_PROBE_SNIPPET],env=env,cwd=temporary,
+                               capture_output=True,text=True,check=False,timeout=30)
+    if probe.returncode != 0:
+        raise AgentRunnerImageGateError("configured source semantics probe failed: " + (probe.stderr or "")[-1000:])
+    payload = json.loads(probe.stdout.strip().splitlines()[-1])
+    if Path(payload["rsiplat_file"]).resolve() != expected or payload.get("agent_owned_mode") is not True:
+        raise AgentRunnerImageGateError("source probe did not select the configured Agent-owned runtime")
+    _assert_probe_payload(payload,source="configured source")
+    return payload
 
 
 def assert_committed_wheel_tip_semantics(

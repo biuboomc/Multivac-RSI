@@ -71,6 +71,7 @@ def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
         "resolved_turn_timeout_s": resolved,
         "rsiplat_file": rsiplat_file,
         "rsiplat_version": rsiplat_version,
+        "platform_source_sha256": os.environ.get("RSI_PLATFORM_SOURCE_SHA256") or None,
         "sys_path_0": str(sys.path[0]) if sys.path else "",
     }
     rsi = workdir / ".rsi"

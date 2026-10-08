@@ -180,6 +180,8 @@ class EvalBroker:
     _state_path: Path | None = field(default=None, repr=False)
     _resume: bool = field(default=False, repr=False)
     _selected_attempt_id: str | None = field(default=None, repr=False)
+    _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
+    _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
@@ -349,6 +351,13 @@ class EvalBroker:
             ],
             "last_result": self._last_result,
             "selected_attempt_id": self._selected_attempt_id,
+            "references": {rid: {"path": str(path), "candidate_sha256": digest,
+                "attempt_id": self._reference_attempts.get(rid)} for rid, (path, digest) in self._reference_candidates.items()},
+            "reference_evaluations": {aid: {"reference_id": entry["reference_id"],
+                "candidate_sha256": entry["candidate_sha256"], "handle": {"id": entry["handle"].id,
+                "backend": entry["handle"].backend, "run_dir": str(entry["handle"].run_dir)}}
+                for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
+                and self._reference_attempts.get(entry["reference_id"]) == aid},
         }
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
@@ -382,18 +391,43 @@ class EvalBroker:
             self._history = history
             self._last_result = raw.get("last_result") if isinstance(raw.get("last_result"), dict) else None
             self._selected_attempt_id = (None if raw.get("selected_attempt_id") is None else str(raw["selected_attempt_id"]))
-        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
+            for rid, reference in raw.get("references", {}).items():
+                path = Path(reference["path"])
+                digest = str(reference["candidate_sha256"])
+                root = (self._state_path.parent / "frozen_candidates").resolve()
+                if not path.resolve().is_relative_to(root) or payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path) != digest:
+                    raise EvalBrokerError("saved reference candidate integrity mismatch", "runtime")
+                self._reference_candidates[rid] = (path, digest)
+                if reference.get("attempt_id"):
+                    self._reference_attempts[rid] = str(reference["attempt_id"])
+            for aid, saved in raw.get("reference_evaluations", {}).items():
+                from rsiplat.evaluation_backend import EvaluationHandle
+                descriptor = saved["handle"]
+                handle = EvaluationHandle(descriptor["id"], descriptor["backend"], Path(descriptor["run_dir"]))
+                if not handle.run_dir.resolve().is_relative_to((self._state_path.parent / "evaluation_runs").resolve()):
+                    raise EvalBrokerError("saved reference handle is outside this run", "runtime")
+                # The bridge explicitly refuses a running resume. Never start
+                # another evaluation just because the observer restarted.
+                self.evaluation_backend.resume(handle)
+                self._pending_evaluations[aid] = {"handle":handle, "reference_id":saved["reference_id"],
+                    "candidate_sha256":saved["candidate_sha256"], "finalized":False, "error":None}
+        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            if isinstance(locals().get("raw"), Mapping) and raw.get("references"):
+                raise EvalBrokerError("saved reference state cannot be restored", "runtime") from exc
             return
 
     def task_view(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
-        if self.profile is None:
+        if self.profile is None or self._external_evaluation:
             target = self.evaluation_target
             visible = {key: target[key] for key in ("config_id", "modality", "suite", "split", "candidate_kind", "feedback", "backend_api_version", "execution_mode") if key in target}
             visible["metrics"] = [
                 {key: goal[key] for key in ("id", "direction", "weight", "target", "minimum_delta") if key in goal}
                 for goal in target.get("metrics", ()) if isinstance(goal, Mapping) and goal.get("public", True)
             ]
+            baseline = target.get("baseline", {})
+            if isinstance(baseline, Mapping) and baseline.get("reference_id"):
+                visible["baseline"] = {key: baseline[key] for key in ("reference_id", "required", "comparison", "metric") if key in baseline}
             return visible
         if is_rsibench_gpqa_profile(self.profile):
             # Pack1 §1.D: no GPQA stems/options/gold on the agent surface.
@@ -409,15 +443,84 @@ class EvalBroker:
         )
         return payload
 
-    def submit_attempt(self, req: Mapping[str, Any]) -> dict[str, Any]:
+    def bind_reference(self, reference_id: str, source: Path) -> Path:
+        """Host initialization freezes a configured reference without scoring it."""
+        baseline = self.evaluation_target.get("baseline", {})
+        if not isinstance(baseline, Mapping) or baseline.get("reference_id") != reference_id:
+            raise EvalBrokerError("reference is not declared by evaluation configuration", "policy")
+        if reference_id in self._reference_candidates:
+            if self._resume:
+                return self._reference_candidates[reference_id][0]
+            raise EvalBrokerError("reference is already bound", "policy")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", reference_id):
+            raise EvalBrokerError("reference_id must be a safe single identifier", "policy")
+        if self.evaluation_backend is None or self.artifact_adapter is None:
+            raise EvalBrokerError("reference requires lifecycle backend and artifact freezer", "policy")
+        source = Path(source).resolve()
+        frozen = self.artifact_adapter.freeze(source, metadata={"reference_id": reference_id})
+        path = self._frozen_candidate_path("reference-" + reference_id, source, frozen)
+        if path is None or path == source:
+            raise EvalBrokerError("reference was not frozen into Host storage", "runtime")
+        digest = payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path)
+        self._reference_candidates[reference_id] = (path, digest)
+        self._persist_state()
+        self.monitor.note_gate("reference_bound", ok=True, reference_id=reference_id, candidate_sha256=digest)
+        return path
+
+    def submit_reference(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:
+        """Agent requests a fixed reference by opaque ID, never by Host path."""
+        if set(req) - {"reference_id", "retry_failed", "op", "gate_token"}:
+            raise EvalBrokerError("reference request accepts only reference_id and retry_failed", "policy")
+        retry_failed = req.get("retry_failed", False)
+        if not isinstance(retry_failed, bool):
+            raise EvalBrokerError("retry_failed must be boolean", "policy")
+        rid = str(req.get("reference_id") or "")
+        if rid not in self._reference_candidates:
+            raise EvalBrokerError("unknown evaluation reference_id", "policy")
+        with self._evaluation_result_lock:
+            previous = self._reference_attempts.get(rid)
+            if previous:
+                status = self.attempt_status({"attempt_id": previous})
+                if not retry_failed or status["status"] not in {"failed", "cancelled"}:
+                    return {**status, "accepted": True, "reference_id": rid}
+            # Reference scoring consumes wall time/compute, but no trained attempt.
+            elapsed = max(0.0, time.time() - self._started_at_wall) if self._resume else time.monotonic() - self._started_at
+            reason = self.iteration_stop.reject_submit(completed_attempts=0, elapsed_s=elapsed)
+            if reason:
+                raise EvalBrokerError(reason, "budget")
+            path, digest = self._reference_candidates[rid]
+            if payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path) != digest:
+                raise EvalBrokerError("bound reference content changed", "runtime")
+            aid = "ref-" + uuid.uuid4().hex
+            target = dict(self.evaluation_target)
+            target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest,
+                                           "purpose": "reference", "reference_id": rid, "requester": requester.value}
+            root = self._state_path.parent if self._state_path else self.workroot
+            handle = self.evaluation_backend.evaluate(path, target, run_dir=root / "evaluation_runs" / aid)
+            self._pending_evaluations[aid] = {"handle": handle, "reference_id": rid,
+                "candidate_sha256": digest, "finalized": False, "error": None}
+            self._reference_attempts[rid] = aid
+            self._persist_state()
+            self.monitor.note_gate("reference_requested", ok=True, requester=requester.value, reference_id=rid,
+                                   attempt_id=aid, evaluation_handle=handle.id, candidate_sha256=digest)
+            return {"attempt_id": aid, "accepted": True, "reference_id": rid,
+                    "status": self.attempt_status({"attempt_id": aid})["status"], "evaluation_handle": handle.agent_projection()}
+
+    def submit_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:
         self._reject_profile_path(req)
         self._refresh_evaluations()
+        baseline = self.evaluation_target.get("baseline", {})
+        if isinstance(baseline, Mapping) and baseline.get("required") and baseline.get("reference_id"):
+            rid = str(baseline["reference_id"])
+            reference = self._reference_attempts.get(rid)
+            if reference is None or self.attempt_status({"attempt_id": reference})["status"] != "completed":
+                raise EvalBrokerError("request and complete the configured reference evaluation first", "policy")
         asynchronous = req.get("async", self.evaluation_target.get("execution_mode") == "async")
         if not isinstance(asynchronous, bool):
             raise EvalBrokerError("async must be boolean", "policy")
         if asynchronous and self.evaluation_backend is None:
             raise EvalBrokerError("asynchronous submission requires an evaluation lifecycle backend", "policy")
-        reserved = sum(not entry["finalized"] for entry in self._pending_evaluations.values())
+        reserved = sum(not entry["finalized"] and not entry.get("reference_id") for entry in self._pending_evaluations.values())
         reason = self.iteration_stop.reject_submit(
             completed_attempts=len(self._history) + reserved,
             elapsed_s=max(0.0, time.time() - self._started_at_wall)
@@ -523,7 +626,7 @@ class EvalBroker:
             if self.evaluation_backend is not None:
                 root = self._state_path.parent if self._state_path is not None else self.workroot
                 target = dict(self.evaluation_target)
-                target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest}
+                target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
                 self.monitor.note_gate("eval_started", ok=True, attempt_id=aid, evaluation_handle=handle.id, digest=digest[:16])
@@ -584,12 +687,22 @@ class EvalBroker:
                     try:
                         if receipt is None:
                             raise EvalBrokerError("completed evaluation has no receipt", "runtime")
-                        self._complete_record(entry["record"], self._adapter_metrics(receipt))
+                        if entry.get("reference_id"):
+                            if receipt.model_fingerprint != entry["candidate_sha256"]:
+                                raise EvalBrokerError("reference receipt candidate digest differs", "runtime")
+                            entry["metrics"] = self._adapter_metrics(receipt)["_adapter"]
+                            self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
+                                attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])
+                        else:
+                            self._complete_record(entry["record"], self._adapter_metrics(receipt))
                     except EvalBrokerError as exc:
                         entry["error"] = str(exc)
                 entry["finalized"] = True
+                if entry.get("reference_id"):
+                    self._persist_state()
             public_state = "failed" if entry["error"] else state.state
             return {"attempt_id": aid, "status": public_state, "evaluation_handle": entry["handle"].agent_projection(),
+                    **({"reference_id": entry["reference_id"], "metrics": dict(entry.get("metrics", {}))} if entry.get("reference_id") and public_state == "completed" else {}),
                     **({"error": "evaluation failed; evaluator diagnostics retained by Host"} if public_state == "failed" else {})}
 
     def wait_attempt(self, req: Mapping[str, Any]) -> dict[str, Any]:

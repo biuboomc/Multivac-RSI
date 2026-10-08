@@ -82,6 +82,11 @@ def _jsonable(obj: Any) -> Any:
     return str(obj)
 
 
+def _agent_entry(entry: Any) -> dict[str, str]:
+    """The Agent connects by lease ID through Gate; SSH topology stays private."""
+    return {"lease_id": str(entry.lease_id), "protocol": "gate"}
+
+
 def _ok(result: Any) -> dict[str, Any]:
     return {"ok": True, "result": _jsonable(result)}
 
@@ -89,7 +94,7 @@ def _ok(result: Any) -> dict[str, Any]:
 def _err(exc: BaseException, *, typ: str | None = None, code: str | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "type": typ or type(exc).__name__,
-        "message": str(exc),
+        "message": "compute backend operation failed; contact platform operator for diagnostics" if isinstance(exc, BackendError) else str(exc),
     }
     if code is not None:
         payload["code"] = code
@@ -153,7 +158,7 @@ class AgentGateHandler:
         op = str(req.get("op") or "").strip()
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
-        if op in {"eval.task_view", "eval.submit_attempt", "eval.last_result", "eval.request_final", "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel"}:
+        if op in {"eval.task_view", "eval.submit_attempt", "eval.submit_reference", "eval.last_result", "eval.request_final", "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel"}:
             try:
                 return self._op_eval(op, req)
             except LeaseRejected as e:
@@ -235,7 +240,9 @@ class AgentGateHandler:
         if op == "eval.cancel":
             return _ok(broker.cancel_attempt(req))
         if op == "eval.submit_attempt":
-            return _ok(broker.submit_attempt(req))
+            return _ok(broker.submit_attempt(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
+        if op == "eval.submit_reference":
+            return _ok(broker.submit_reference(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
         if op == "eval.last_result":
             return _ok(broker.last_result(req))
         if op == "eval.request_final":
@@ -343,9 +350,10 @@ class AgentGateHandler:
         out: dict[str, Any] = {"id": str(lid), "state": st.value}
         if st.value in ("READY", "RUNNING"):
             try:
-                out["entry"] = self._client.machine_entry(lid).to_dict()
+                entry = self._client.machine_entry(lid)
+                out["entry"] = entry.to_dict() if self._as_host else _agent_entry(entry)
             except Exception as e:  # noqa: BLE001 — entry is best-effort on wait
-                out["entry_error"] = f"{type(e).__name__}: {e}"
+                out["entry_error"] = "worker connection entry is not available yet"
         return _ok(out)
 
     def _op_state(self, req: Mapping[str, Any]) -> dict[str, Any]:
@@ -412,7 +420,7 @@ class AgentGateHandler:
     def _op_entry(self, req: Mapping[str, Any]) -> dict[str, Any]:
         lid = self._lease_id(req)
         entry = self._client.machine_entry(lid)
-        return _ok({"id": str(lid), "entry": entry.to_dict()})
+        return _ok({"id": str(lid), "entry": entry.to_dict() if self._as_host else _agent_entry(entry)})
 
     def _op_connect(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """One-shot connect (argv required). Interactive uses duplex shell mode."""
@@ -427,7 +435,8 @@ class AgentGateHandler:
         res = self._client.connect_exec(lid, [str(a) for a in argv], timeout_s)
         out = _exec_result_dict(res)
         out["id"] = str(lid)
-        out["entry"] = self._client.machine_entry(lid).to_dict()
+        entry = self._client.machine_entry(lid)
+        out["entry"] = entry.to_dict() if self._as_host else _agent_entry(entry)
         return _ok(out)
 
 
@@ -462,7 +471,7 @@ def _compat_view_dict(view: CompatibilityView) -> dict[str, Any]:
     caps_d: dict[str, Any]
     if isinstance(caps, Capabilities):
         caps_d = {
-            "name": caps.name,
+            "name": "platform-compute",
             "max_gpu_per_lease": caps.max_gpu_per_lease,
             "gpu_types": sorted(caps.gpu_types),
             "network_modes": sorted(m.value for m in caps.network_modes),
@@ -476,7 +485,6 @@ def _compat_view_dict(view: CompatibilityView) -> dict[str, Any]:
             "may_queue": caps.may_queue,
             "may_preempt": caps.may_preempt,
             "supports_pools": caps.supports_pools,
-            "notes": caps.notes,
         }
     else:
         caps_d = _jsonable(caps)
@@ -578,6 +586,8 @@ class AgentGateServer:
             "error_type": None,
         }
         kind = req.get("kind")
+        if req.get("reference_id"):
+            row["reference_id"] = str(req["reference_id"])[:128]
         if kind:
             row["kind"] = str(kind)[:32]
         path = req.get("path")
@@ -596,6 +606,11 @@ class AgentGateServer:
             if isinstance(result, Mapping):
                 # lease.request returns {id: ...} in result — record for smoke evidence
                 rid = result.get("id") or result.get("lease_id")
+                if result.get("attempt_id"):
+                    row["attempt_id"] = str(result["attempt_id"])
+                handle = result.get("evaluation_handle")
+                if isinstance(handle, Mapping) and handle.get("id"):
+                    row["evaluation_handle"] = str(handle["id"])
                 if rid and not row["id"]:
                     row["id"] = str(rid)
                 entry = result.get("entry")
@@ -829,7 +844,7 @@ class AgentGateServer:
                 "id": str(entry.lease_id),
                 "mode": "interactive",
                 "isolation": "session",
-                "entry": entry.to_dict(),
+                "entry": _agent_entry(entry),
                 "heval_requested": False,
             }
         )
