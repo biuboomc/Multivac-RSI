@@ -107,3 +107,5 @@ Agent 的 `lease wait/entry/connect` 返回 Gate 连接描述（租约 ID、`pro
 rjob 适配器默认使用控制面的已安装 SDK 关闭 Pod token 自动挂载；SSH 显式关闭 agent forwarding。实际 H worker 仍挂载 BrainPP 私有认证目录，因此普通 exec/connect 与文件传输均通过继承式 Landlock 限制，阻止私有文件读取及系统写入，清零 capabilities。双镜像实测覆盖直接路径与 `/proc` root 别名；这不等于完整网络隔离或对抗性沙箱。
 
 Task Package 的 `extra.compute_backend_options.rjob` 可配置控制面 Python、`process_boundary_policy`、`automount_service_account_token` 和 `workspace_mode`（整数 POSIX 权限位，默认 493/0755）。仅新建的适配器工作区应用 mode 并覆盖 umask；绑定已有目录保留权限并拒绝链接。GPQA 使用 511/0777 兼容共享存储的容器 uid 映射，部署者须配置父目录/存储 ACL；该 mode 本身不隔离其他集群用户。启用 token automount 属于显式 legacy/dev 行为，不提供凭据隔离保证。平台源码经 Host 专用安装接口验证摘要后写入 `/opt`，Agent 无法调用安装接口。
+
+`proc_runtime_writes` 默认 false，GPQA 显式开启以兼容 NVIDIA 驱动线程命名。它允许已有 proc 文件写入，不授予创建/删除或新增读取权限；`/proc/sys`、`/proc/sysrq-trigger`、`/proc/irq`、`/proc/fs`、`/proc/bus` 必须已只读挂载，否则启动拒绝。允许范围包括进程运行时接口，不能宣称仅允许修改 thread comm 或完整进程隔离。H200 上已验证优化器与子进程 CUDA 成功，同时 capabilities=0、NoNewPrivs=1，私有凭据及系统文件写打开仍被拒绝。

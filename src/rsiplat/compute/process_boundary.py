@@ -40,10 +40,24 @@ def _paths(values):
     return tuple(Path(value).resolve() for value in values)
 
 
+def _check_proc_runtime_mounts():
+    # Existing proc files include thread names needed by CUDA, but also kernel
+    # controls. The provider must mount those controls read-only before this
+    # compatibility policy is enabled; capabilities alone are insufficient.
+    for value in ("/proc/sys", "/proc/sysrq-trigger", "/proc/irq", "/proc/fs", "/proc/bus"):
+        if not os.statvfs(value).f_flag & getattr(os, "ST_RDONLY", 1):
+            raise ProcessBoundaryError("proc runtime writes require read-only mount: " + value)
+
+
 def apply_boundary(policy: dict) -> int:
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"}:
         raise ProcessBoundaryError("process boundary requires a supported Linux architecture")
     denied = _paths(policy.get("deny_read_roots", []))
+    proc_writes = policy.get("proc_runtime_writes", False)
+    if not isinstance(proc_writes, bool):
+        raise ProcessBoundaryError("proc_runtime_writes must be boolean")
+    if proc_writes:
+        _check_proc_runtime_mounts()
     writable = _paths(policy.get("writable_roots", []))
     if not denied or not writable or Path("/") in denied or Path("/") in writable:
         raise ProcessBoundaryError("boundary requires explicit private and writable roots")
@@ -109,6 +123,10 @@ def apply_boundary(policy: dict) -> int:
         allow_public(Path("/"))
         for root in writable:
             allow(root, handled)
+        if proc_writes:
+            # Only existing-file writes; no proc entry creation/removal, no
+            # extra read grants. Covers child processes and future threads.
+            allow(Path("/proc"), (1 << 1) | ((1 << 14) if abi >= 3 else 0))
         # Device access is an explicit adapter policy; no device is invented.
         for value in policy.get("writable_devices", []):
             device = Path(value)
