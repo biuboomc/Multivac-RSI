@@ -176,6 +176,10 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
                 host._eval_broker.last_result()
         def close(self,host):
             events.append('close')
+        def finalize(self,host,package,report):
+            assert report['ok'] is True and report['stop'] == 'agent'
+            events.append('finalize')
+            return {'ok':True,'selected_protocol':'custom'}
     class Entry:
         name='custom'
         def load(self):
@@ -193,7 +197,7 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
         return {'ok':True,'stop':'agent'}
     monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
     assert run_from_config(config)['ok']
-    assert events == ['load','prepare_package','prepare_agent','allocate','bind_worker','agent','close']
+    assert events == ['load','prepare_package','prepare_agent','allocate','bind_worker','agent','finalize','close']
 
 
 def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatch):
@@ -207,6 +211,8 @@ def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatc
             raise RuntimeError('asset failure')
         def close(self,host):
             closed.append(host)
+        def finalize(self,host,package,report):
+            raise AssertionError('startup failure must not run finalization')
     class Entry:
         name='broken'
         def load(self): return Broken
