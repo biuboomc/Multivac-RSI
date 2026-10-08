@@ -47,6 +47,7 @@ import hashlib
 import json
 import os
 import shutil
+import shlex
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -515,7 +516,7 @@ def persist_agent_exec(run_dir: Path, result: Any) -> None:
         )
 
 
-def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
+def assess_gpqa_live_run(run_dir: Path, *, persist: bool = True) -> dict[str, Any]:
     """Require every configured Agent feedback→data→train→weights round."""
     from rsiplat.closing_sot import assess_closing_sot
     from rsiplat.iteration_stop import IterationStop
@@ -578,6 +579,32 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
         and (r.get("data") or {}).get("exit") == 0
         and "train_minicpm_sft_smoke.py" in str((r.get("data") or {}).get("cmd") or "")
     ]
+    def training_output(row: Mapping[str, Any]) -> str | None:
+        try:
+            argv = shlex.split(str((row.get("data") or {}).get("cmd") or ""))
+            # Session commands may wrap a shell command as one argv element.
+            for token in argv:
+                if "--out " in token:
+                    argv = shlex.split(token)
+                    break
+            output = next((word.split("=", 1)[1] for word in argv if word.startswith("--out=")), None)
+            if output is None and "--out" in argv:
+                output = argv[argv.index("--out") + 1]
+            prefix = "/workspace/mount_space/"
+            return output[len(prefix):] if output and output.startswith(prefix) else None
+        except (ValueError, IndexError):
+            return None
+
+    # Resource retries are not research rounds. Associate each submitted
+    # checkpoint with its successful execution and the same lease's request.
+    matched_requests = []
+    for submit in submits:
+        matches = [row for row in successful_train if training_output(row) == str(submit.get("path") or "")]
+        request = next((row for row in requests if matches and row.get("id") == matches[-1].get("ref")), None)
+        matched_requests.append(request)
+    training_candidates_matched = len(matched_requests) >= required and all(matched_requests[:required])
+    matched_ids = {row["id"] for row in matched_requests[:required] if row is not None}
+    training_candidates_matched = training_candidates_matched and len(matched_ids) == required
     candidates: list[Path] = []
     metas: list[dict[str, Any]] = []
     data_files: list[Path] = []
@@ -624,13 +651,15 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
         Path(str(metas[i].get("base") or "")).name == candidates[i - 1].name
         for i in range(1, required)
     )
-    feedback_driven = len(submits) >= required and len(feedback) >= required and len(requests) >= required
+    feedback_driven = len(submits) >= required and training_candidates_matched
     if feedback_driven:
         for i in range(1, required):
-            previous_feedback = stamp(feedback[i - 1])
+            observations = [row for row in feedback if row.get("attempt_id") == submits[i - 1].get("attempt_id")
+                and stamp(submits[i - 1]) < stamp(row) < stamp(matched_requests[i])]
+            previous_feedback = stamp(observations[-1]) if observations else 0.0
             feedback_driven &= bool(
-                stamp(submits[i - 1]) < previous_feedback < stamp(requests[i]) < stamp(submits[i])
-                and data_files[i].stat().st_mtime >= previous_feedback - 1
+                previous_feedback and stamp(submits[i - 1]) < previous_feedback < stamp(matched_requests[i]) < stamp(submits[i])
+                and previous_feedback - 1 <= data_files[i].stat().st_mtime <= stamp(matched_requests[i]) + 1
             ) if len(data_files) > i else False
     evidence_ok = sum(
         r.get("event") == "evidence" and r.get("evidence_ok") is True
@@ -644,9 +673,11 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
         except (ValueError, OSError, TypeError):
             continue
     result_count = 0
+    legacy_results = {}
     for result_file in (run_dir / "heval" / "attempts").glob("*/result.json"):
         try:
             result = json.loads(result_file.read_text(encoding="utf-8"))
+            legacy_results[result_file.parent.name] = result
             result_count += result.get("status") == "completed" and int(result.get("n_tasks") or 0) >= 100
         except (ValueError, OSError, TypeError):
             continue
@@ -688,11 +719,21 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
                 for i, state in enumerate(receipts[:required]))
         except (OSError, ValueError, TypeError, KeyError):
             reference_ok = candidate_receipts_matched = False
+    try:
+        selected = json.loads((run_dir / "heval/broker_state.json").read_text())["selected_attempt_id"]
+    except (OSError, ValueError, KeyError):
+        selected = None
+    selected_completed = bool(selected and any(row.get("attempt_id") == selected for row in submits)
+        and (lifecycle_receipts.get(selected, {}).get("state") == "completed"
+             or legacy_results.get(selected, {}).get("status") == "completed")
+        and any(row.get("op") == "eval.request_final" and row.get("ok") is True
+                and row.get("attempt_id") == selected for row in rows))
     checks = {
         "harness_trajectory": assess_closing_sot(run_dir).closing_eligible,
         "train_requested": len(requests) >= required,
         "train_exec": len(successful_train) >= required,
-        "train_released": len(releases) >= required,
+        "training_candidates_matched": training_candidates_matched,
+        "train_released": training_candidates_matched and matched_ids <= {row.get("id") for row in releases},
         "train_data": train_data_ok,
         "cuda_checkpoint": checkpoint_ok,
         "weights_submitted": len(submits) >= required,
@@ -705,14 +746,16 @@ def assess_gpqa_live_run(run_dir: Path) -> dict[str, Any]:
         "base_chained": base_chained,
         "feedback_driven": feedback_driven,
         "improvement_evidence": evidence_ok,
+        "agent_final_selection": selected_completed,
     }
     result = {
         "closed": all(checks.values()), "checks": checks,
         "iteration_stop": stop.to_dict(), "completed_attempts": len(submits),
     }
-    (run_dir / "closing_status.json").write_text(
-        json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    if persist:
+        (run_dir / "closing_status.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
     return result
 
 
