@@ -49,6 +49,7 @@ from typing import Iterator, Mapping, Sequence
 
 from rsiplat.compute.backend import (
     BackendError,
+    BackendObservationError,
     BackendState,
     Capabilities,
     DestroyReport,
@@ -780,8 +781,8 @@ class RjobRlaunchBackend:
             return BackendState.GONE
         try:
             return self._refresh(job)
-        except BackendError:
-            return job.state
+        except BackendError as error:
+            raise BackendObservationError("scheduler status query unavailable; existing handle retained") from error
 
     def exec(
         self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int

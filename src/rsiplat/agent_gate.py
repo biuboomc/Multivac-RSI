@@ -28,7 +28,7 @@ from typing import Any, Callable, Mapping
 
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compatibility import CompatibilityView
-from rsiplat.compute.backend import BackendError, Capabilities
+from rsiplat.compute.backend import BackendError, BackendObservationError, Capabilities
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway
 from rsiplat.compute.session import CommandDenied
@@ -100,6 +100,9 @@ def _err(exc: BaseException, *, typ: str | None = None, code: str | None = None)
         payload["code"] = code
     elif isinstance(exc, LeaseRejected):
         payload["code"] = exc.code
+    if isinstance(exc, BackendObservationError):
+        payload.update(message="lease status observation unavailable; retry the same lease",
+                       code="observation_unavailable", retryable=True, lease_retained=True)
     return {"ok": False, "error": payload}
 
 
