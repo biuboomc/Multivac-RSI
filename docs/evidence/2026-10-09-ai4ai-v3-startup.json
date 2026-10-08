@@ -1,0 +1,26 @@
+{
+  "evidence_class": "configured_ai4ai_real_session_startup",
+  "run_id": "configured-ai4ai-20261009-022356",
+  "run_dir": "/home/account/ai4ai-dpo-private/configured/configured-ai4ai-20261009-022356",
+  "controller_pid": 1470203,
+  "source_archive_sha256": "3541b72e2508f55ebd361b406642876caa761ea974e21f6d983b7ea31faf162f",
+  "wheel_sha256": "f2904a297d2598c6c3f2eb674d641e75dd605f808a8043e5ef3aa0c7f4b7e251",
+  "driver_model": "gemini-3.8-flash",
+  "driver_timeout_s": 7200,
+  "target_model": "MiniCPM5-2B",
+  "ownership": "agent_owned",
+  "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
+  "agent_worker": "rsi-20261009-022356-90cd3a-37088061",
+  "scheduler_state_at_observation": "Running",
+  "first_agent_request": {"op": "eval.task_view", "ok": true, "ts": "2026-10-08T18:25:17Z"},
+  "native_evidence_policy": "required",
+  "proxy_samples": 128,
+  "formal_samples": 413,
+  "evaluation_receipts_at_observation": 0,
+  "research_acceptance": false,
+  "limitations": [
+    "Startup and a successful Agent tool request do not prove feedback iteration or final selection.",
+    "Fresh training, Formal scoring, native trace retention and worker cleanup require later audit.",
+    "The running v3 source snapshot remains immutable; later source changes are not installed into this session."
+  ]
+}

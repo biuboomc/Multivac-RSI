@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | 独立分支 v3 已实现配置入口、异步评测、选后 Formal、源码/训练归档/评分权重关联和 required 原生轨迹。安装入口、固定输入 preflight、Linux 90 项检查成功；启动脚本已准备 | 等待可复用 driver 凭据位置，启动新 Gemini 源码/proxy128 闭环及 baseline/selected fresh Formal413 实跑；历史 closure 仅作对照 |
+| AI4AI DPO / Formal | 独立分支 v3 已实现配置入口、异步评测、选后 Formal、源码/训练归档/评分权重关联和 required 原生轨迹。安装入口、固定输入 preflight、Linux 90 项检查成功；`configured-ai4ai-20261009-022356` 已启动，Gemini 3.8 Flash Agent worker Running，已请求 `eval.task_view` | 正在验证源码/proxy128 自主闭环；尚无本轮训练/评测回执。之后验证 baseline/selected fresh Formal413、原生轨迹和资源释放；历史 closure 仅作对照 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
