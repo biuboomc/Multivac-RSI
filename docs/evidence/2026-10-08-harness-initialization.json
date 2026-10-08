@@ -1,0 +1,8 @@
+{
+  "evidence_class": "developer-harness-initialization-only",
+  "model_calls": 0,
+  "exit_code": 0,
+  "stdout": "HARNESS_INIT_OK\n",
+  "stderr": "",
+  "passed": true
+}
