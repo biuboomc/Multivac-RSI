@@ -18,11 +18,13 @@
     "DSH session gpqa-agent executed real CLI help/tool calls.",
     "Its first eval task-view tool call failed: RSI_AGENT_GATE_TOKEN is not set.",
     "Host-only presence diagnostic on this owned worker confirmed nonempty Gate endpoint, Gate token and selected driver credential in both runner and SDK runtime; no values were read into evidence output.",
-    "Installed SDK forwards config.env to native runtime. Shell tool environment propagation remains to be diagnosed; no Host research action was issued to bypass the failure."
+    "Installed SDK forwards config.env to native runtime. Shell tool environment propagation remains to be diagnosed; no Host research action was issued to bypass the failure.",
+    "At 2026-10-08T14:13:16Z and 14:16:05Z, Agent-origin eval.task_view requests succeeded. Native tool trace shows the Agent exporting its own scoped Gate token and creating a workspace CLI wrapper; Host did not inject a research tool call or rewrite the live environment.",
+    "The Agent tried writing system shell profiles and /usr/local/bin; these writes were denied by the filesystem boundary. Its workspace wrapper succeeded. No provider key value is retained in this evidence."
   ],
   "completed_trained_attempts_at_observation": 0,
   "research_acceptance": false,
-  "next_action": "Revalidate the same live job/session. Inspect the native DSH tool environment contract and fix platform identity propagation; do not duplicate the run or replace Gemini automatically.",
+  "next_action": "Revalidate the same live job/session and follow Agent-origin reference, training and evaluation requests. Inspect the native DSH tool environment contract for a platform fix while preserving the current live run; do not duplicate the run or replace Gemini automatically.",
   "sdk_runtime_path": "/usr/local/lib/python3.12/site-packages/deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-linux-x64",
   "sdk_supported_config": "DeepSeekHarnessConfig supports env, profile, patches, dsh_home and runtime_cwd. Patches are installed files passed through --patch; no arbitrary patch has been applied.",
   "diagnostics": [
