@@ -29,7 +29,14 @@
 - 扩大检查发现 **Agent runner 镜像与 ROLL TRAIN 镜像仍均出现 `/.auth/accesskey_id`、`/.auth/accesskey_secret` 文件名**。只检查了路径和文件名，未读取内容、未使用这些凭据调用 API。SDK 源码确认 rjob client 会从此目录读取管理认证信息，所以单凭不安装 rjob 不能证明管理权限隔离。
 - 已增加执行前凭据检查，发现上述目录、已知私钥或管理环境时拒绝执行；同时关闭 SSH agent forwarding。真实 guarded worker 已被拒绝执行。后续一次 **开发者专用的 0-GPU inventory** 暂时绕过此检查，只执行路径/名称诊断，未启动 Agent、driver、训练或评测，不能算作研究成功或隔离证据。
 - [实际环境 inventory](evidence/2026-10-08-worker-management-boundary.json) 分别记录 worker 和 TRAIN 镜像。检查涉及的作业均在真实 rjob 查询中确认 Stopped：`rsi-20261008-173920-b06ae1-60853273`、`rsi-20261008-174709-a21476-29802423`、`rsi-20261008-175209-9d881b-30660618`、`rsi-20261008-175355-e387d0-35794299`、`rsi-20261008-175425-c49f4f-66146331`。
-- **当前不能启动正式研究运行：**新默认会在管理凭据检查处拒绝该环境。下一步核查 `/.auth` 的注入/挂载来源，优先通过算力/环境插件移除；若采用进程或容器隔离，必须验证普通路径及 `/proc` 等别名访问均被阻止，并覆盖 Gate exec/connect 与文件传输。不能仅隐藏地址、删除 CLI 或关闭一个 token 挂载后宣称完成。
+- 上述是初次凭据检查时的阻塞，后续进程边界和当前状态见下节。
+
+### 进程边界与启动修复
+
+- 两个镜像已验证继承式 Landlock 文件系统限制：直接私有路径及 `/proc` root 别名无法打开，系统目录写入被拒绝；进程 capabilities 清零、NoNewPrivs 生效。Gate exec/connect/get/put 使用同一限制，正常目录及二进制文件往返、拒绝后的继续执行、ROLL CPU 优化器及产物保存通过。[Gate 检查](evidence/2026-10-08-confined-gate-contract.json)与[双镜像检查](evidence/2026-10-08-landlock-worker-train.jsonl)均为开发验证，不是自主研究证据。
+- Reviewed runtime 由 Host 专用安装接口校验摘要并安装到 `/opt`；Agent 无法调用此接口。普通执行仍受边界限制。这是文件系统边界，未提供完整网络隔离或完整对抗性沙箱。
+- 正式尝试 `run-20261008-190151` 已失败并退出，未发生模型调用、参考评测或训练。runtime 安装已成功，剩余启动错误是共享工作区 `harness` 创建权限不足。
+- rjob 新增 Host 配置 `workspace_mode`，仅对新建的适配器工作区显式设置权限，避免 Host umask 与容器 uid 映射破坏可写约定；已有目录不改权限、符号链接拒绝。GPQA 配置使用十进制 511（0777）。该模式允许其他可到达此共享目录的集群用户访问，不能作为多用户隔离承诺；父目录与存储 ACL 由部署者配置。它不恢复进程特权，不涉及研究内容生成。
 
 
 - 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。

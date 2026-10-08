@@ -254,6 +254,7 @@ class RjobRlaunchBackend:
         delete_job_on_destroy: bool = False,
         extra_submit_args: Sequence[str] = (),
         rsi_host_root: str | Path | None = None,
+        workspace_mode: int = 0o755,
     ) -> None:
         self._transport = transport or LocalTransport()
         self._rjob = rjob_bin
@@ -291,6 +292,9 @@ class RjobRlaunchBackend:
         self._delete_job_on_destroy = bool(delete_job_on_destroy)
         self._extra_submit_args = tuple(extra_submit_args)
         self._rsi_host_root = Path(rsi_host_root) if rsi_host_root else RSI_HOST_ROOT
+        if isinstance(workspace_mode, bool) or not isinstance(workspace_mode, int) or not 0 <= workspace_mode <= 0o777:
+            raise ValueError("workspace_mode must be an integer permission mode between 0 and 0o777")
+        self._workspace_mode = workspace_mode
         # Shared RSI directory name for this adapter instance. First lease may
         # create it; Role.DEPLOY / TRAIN / INFER remount it and must not mkdir
         # a new child. WORKER still creates a new child.
@@ -383,9 +387,14 @@ class RjobRlaunchBackend:
             if path.parent != root:
                 raise BackendError("refusing an RSI directory that is not a direct child")
             try:
-                path.mkdir(mode=0o755, exist_ok=False)
+                path.mkdir(mode=self._workspace_mode, exist_ok=False)
             except FileExistsError:
                 continue
+            # Apply explicitly: the Host umask must not remove permissions
+            # required by a differently mapped container uid on shared storage.
+            # Only fresh adapter-owned directories are changed; never chmod
+            # a pre-existing mount or any user-supplied tree.
+            path.chmod(self._workspace_mode)
             return name
         raise BackendError("could not create a new RSI directory")
 
@@ -415,7 +424,13 @@ class RjobRlaunchBackend:
             path = self._rsi_host_root / raw
             if path.parent != self._rsi_host_root:
                 raise BackendError("refusing an RSI directory that is not a direct child")
-            path.mkdir(mode=0o755, exist_ok=True)
+            try:
+                path.mkdir(mode=self._workspace_mode, exist_ok=False)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_dir():
+                    raise BackendError("RSI directory must be an ordinary directory")
+            else:
+                path.chmod(self._workspace_mode)
             self._platform_rsi_name = raw
             return raw
         if self._platform_rsi_name:
