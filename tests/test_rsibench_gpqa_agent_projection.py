@@ -106,7 +106,7 @@ def test_last_result_matches_rsibench_whitelist_no_heval_internals(
     assert_no_host_leak(result, context="rsibench last_result answers")
 
 
-def test_legacy_scorebackend_result_keeps_host_meta_off_agent_surface(
+def test_answer_feedback_does_not_expose_host_verifier_metadata(
     tmp_path: Path, smoke_profile
 ):
     """ScoreBackend last_meta may hold Host gold; last_result must not."""
@@ -124,18 +124,20 @@ def test_legacy_scorebackend_result_keeps_host_meta_off_agent_surface(
         smoke_profile,
         workroot=ws,
         run_dir=run,
-        dataset_scorer=backend.score,
     )
     answers = {it.id: "A" for it in smoke_profile.items}
     (ws / "answers.json").write_text(
         json.dumps({"answers": answers}, ensure_ascii=False), encoding="utf-8"
     )
+    # This CPU check scores answer files and their feedback projection. Actual
+    # checkpoint evaluation is covered by the separate weights submission path.
+    host_scores = backend.score(ws, smoke_profile)
     ack = broker.submit_attempt(
         {
-            "kind": "weights",
+            "kind": "answers",
             "path": "answers.json",
-            "rationale": "t1 weights+ScoreBackend projection probe",
-            "changed_surface": "weights",
+            "rationale": "answer feedback projection probe",
+            "changed_surface": "answers",
         }
     )
     assert ack["accepted"] is True
@@ -145,12 +147,14 @@ def test_legacy_scorebackend_result_keeps_host_meta_off_agent_surface(
         assert case.get("skipped") is not True
         assert case["reward"] == case["expected_reward_if_gold"]
     result = broker.last_result({})
+    values = [value for scores in host_scores.values() for value in scores.values()]
+    assert result["aggregate"] == pytest.approx(sum(values) / len(values))
     assert set(result.keys()) <= RSIBENCH_AGENT_VISIBLE_RESULT_FIELDS
     assert _contains_gold_leak(result) is False
     blob = json.dumps(result, ensure_ascii=False)
     for needle in RSIBENCH_FORBIDDEN_SUBSTRINGS:
         assert needle not in blob, f"agent last_result leaked {needle}"
-    assert_no_host_leak(result, context="rsibench last_result weights")
+    assert_no_host_leak(result, context="rsibench last_result answers and Host verifier metadata")
 
     assert "_host_gold_letter" not in blob
     assert "attempt_dir" not in blob
