@@ -50,20 +50,12 @@ class AgentProcessSpec:
                    env=dict(raw.get("env") or {}))
 
 
-def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
-    """Host launches one process; it does not supply follow-up research plans."""
-    if host.task.isolation_label != "dev-open":
-        raise ValueError("shared-filesystem Agent process supports dev-open tasks only")
-    intent = host.authority.to_dict().get("run_intent") if host.authority else None
-    if not isinstance(intent, Mapping) or intent.get("ownership") != "agent_owned":
-        raise ValueError("Agent process requires configured agent_owned task ownership")
-    if host._eval_broker is None:
-        raise ValueError("configure evaluation before launching the Agent")
-    env = os.environ.copy()
-    env.update(thaw_json(spec.env))
-    # Remove ambient provider selections: explicit driver is the single source.
-    for name in ("DSH_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY"):
-        env.pop(name, None)
+def configured_agent_env(spec: AgentProcessSpec) -> dict[str, str]:
+    """Only explicit Agent settings and the selected driver credential.
+
+    Suitable for a remote worker; never copy the Host's ambient environment.
+    """
+    env = thaw_json(spec.env)
     if spec.driver.api_key_env:
         key = os.environ.get(spec.driver.api_key_env)
         if not key:
@@ -76,9 +68,43 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
     env["RSI_TURN_TIMEOUT_S"] = str(spec.timeout_s)
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
     env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": spec.driver.to_dict()})
+    return env
+
+
+def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: bool = False) -> dict[str, object]:
+    report = None
+    for line in stdout.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "stop" in value and "ok" in value:
+            report = value
+    if timed_out:
+        report = {"ok": False, "stop": "process_timeout"}
+    if report is None:
+        report = {"ok": False, "stop": "missing_session_report"}
+    return {**report, "ok": report.get("ok") is True and returncode == 0 and not timed_out,
+            "returncode": returncode, "session_id": session_id}
+
+
+def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
+    """Host launches one process; it does not supply follow-up research plans."""
+    if host.task.isolation_label != "dev-open":
+        raise ValueError("shared-filesystem Agent process supports dev-open tasks only")
+    intent = host.authority.to_dict().get("run_intent") if host.authority else None
+    if not isinstance(intent, Mapping) or intent.get("ownership") != "agent_owned":
+        raise ValueError("Agent process requires configured agent_owned task ownership")
+    if host._eval_broker is None:
+        raise ValueError("configure evaluation before launching the Agent")
+    env = os.environ.copy()
+    # Remove ambient provider selections: explicit driver is the single source.
+    for name in ("DSH_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY"):
+        env.pop(name, None)
+    env.update(configured_agent_env(spec))
     # Linux Unix sockets have a short pathname limit; shared-storage run roots
     # commonly exceed it. This local transport uses a short ephemeral address.
-    gate = host.agent_gate_path or host.start_agent_gate(Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock"))
+    gate = host.agent_gate_path or host.start_agent_gate(Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock"), listen_tcp="")
     env["RSI_AGENT_GATE"] = str(gate)
     env["RSI_WORKDIR"] = str(host.workspace.resolve())
     argv = [spec.python, "-m", "rsiplat.runner.main", "--harness", spec.harness,
@@ -95,18 +121,8 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
         except subprocess.TimeoutExpired:
             journal.append("agent_session_end", session_id=spec.session_id, ok=False, stop_reason="process_timeout")
             return {"ok": False, "stop": "process_timeout", "session_id": spec.session_id}
-    report = None
-    for line in (evidence / "stdout.log").read_text(encoding="utf-8").splitlines():
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict) and "stop" in value and "ok" in value:
-            report = value
-    if report is None:
-        report = {"ok": False, "stop": "missing_session_report"}
-    report = {**report, "ok": report.get("ok") is True and proc.returncode == 0,
-              "returncode": proc.returncode, "session_id": spec.session_id}
+    report = session_report((evidence / "stdout.log").read_text(encoding="utf-8"), proc.returncode,
+                            session_id=spec.session_id)
     journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report

@@ -159,6 +159,7 @@ class Host:
                           secrets: Mapping[str, str] | None = None,
                           agent_driver: AgentDriver | None = None,
                           evaluation_environment: object | None = None,
+                          defer_evaluation: bool = False,
                           resume: bool = False) -> "Host":
         """Assemble configured task, evaluator and Monitor through one entry."""
         from rsiplat.task_package import TaskPackage, load_task_package
@@ -177,12 +178,13 @@ class Host:
                 journal=host.trajectory_journal(), run_dir=host.run_dir,
                 environment=EnvironmentAdapterBridge(evaluation_environment) if evaluation_environment is not None else None,
             )
-            broker = EvalBroker.open_from_package(
-                package, workroot=host.workspace, run_dir=host.run_dir / "heval",
-                journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
-                runtime_context=runtime_context,
-            )
-            host.bind_eval_session(broker=broker)
+            if not defer_evaluation:
+                broker = EvalBroker.open_from_package(
+                    package, workroot=host.workspace, run_dir=host.run_dir / "heval",
+                    journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
+                    runtime_context=runtime_context,
+                )
+                host.bind_eval_session(broker=broker)
             projection = package.host.run_intent.agent_projection()
             write_run_intent(host.workspace, projection)
             rsi = host.workspace / ".rsi"
@@ -308,7 +310,9 @@ class Host:
         return self._init_result
 
     # ---- agent gate (design A) ---------------------------------------------
-    def start_agent_gate(self, sock_path: str | Path | None = None) -> Path:
+    def start_agent_gate(self, sock_path: str | Path | None = None, *,
+                         listen_tcp: str | None = None, token: str | None = None,
+                         unix_socket: bool = True) -> Path:
         """Start the Host-side Unix JSON gate the agent CLI talks to.
 
         Socket defaults to ``<run_dir>/agent.gate.sock``. Sets
@@ -321,11 +325,19 @@ class Host:
         """
         import os
 
+        # Explicit arguments override ambient settings, including an empty
+        # listen address to keep a local gate from opening an ambient TCP port.
+        listen = os.environ.get(AGENT_GATE_LISTEN_ENV, "").strip() if listen_tcp is None else listen_tcp
+        presented = os.environ.get(AGENT_GATE_TOKEN_ENV, "") if token is None else token
+        if not unix_socket and not listen:
+            raise ValueError("TCP-only Agent gate requires a listen address")
         path = Path(sock_path) if sock_path else (self.run_dir / "agent.gate.sock")
         existing = self._agent_gate
         if existing is not None and getattr(existing, "path", None) == path:
-            if getattr(existing, "_thread", None) is not None:
+            if getattr(existing, "_thread", None) is not None or getattr(existing, "_tcp_thread", None) is not None:
                 existing.set_trajectory(self.trajectory_journal())
+                if listen:
+                    existing.listen_tcp(listen, presented)
                 return path
         if existing is not None:
             existing.stop()
@@ -344,7 +356,8 @@ class Host:
             audit_path=audit,
         )
         gate.set_trajectory(journal)
-        gate.start()
+        if unix_socket:
+            gate.start()
         self._agent_gate = gate
         if self._eval_broker is not None:
             gate.set_eval_broker(self._eval_broker)
@@ -352,11 +365,9 @@ class Host:
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
         # Address and token come from the process env. They are not written into images.
-        listen = os.environ.get(AGENT_GATE_LISTEN_ENV, "").strip()
         if listen:
-            token = os.environ.get(AGENT_GATE_TOKEN_ENV, "")
             try:
-                gate.listen_tcp(listen, token)
+                gate.listen_tcp(listen, presented)
             except Exception:
                 gate.stop()
                 self._agent_gate = None

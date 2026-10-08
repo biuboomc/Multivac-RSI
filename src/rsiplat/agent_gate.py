@@ -1026,11 +1026,11 @@ def _tcp_host_port(endpoint: str, *, allow_zero: bool) -> tuple[str, int]:
     return host, port
 
 
-def parse_gate_endpoint(raw: str) -> tuple[str, str] | tuple[str, str, int]:
+def parse_gate_endpoint(raw: str, *, allow_zero: bool = False) -> tuple[str, str] | tuple[str, str, int]:
     """Unix path, or ``tcp://host:port``. A path is never parsed as a host."""
     text = str(raw).strip()
     if text.startswith("tcp://"):
-        host, port = _tcp_host_port(text, allow_zero=False)
+        host, port = _tcp_host_port(text, allow_zero=allow_zero)
         return ("tcp", host, port)
     return ("unix", text)
 

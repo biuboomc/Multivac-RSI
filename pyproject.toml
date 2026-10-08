@@ -20,6 +20,9 @@ rsiplat-run = "rsiplat.run_config:main"
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
+[project.entry-points."rsiplat.task_setups"]
+rsibench-gpqa = "rsiplat.task_setups.rsibench_gpqa:GpqaTaskSetup"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

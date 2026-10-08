@@ -66,7 +66,7 @@ def test_process_launches_once_with_declared_driver_and_records_worker_report(tm
     package = _external_package(target)
     package = replace(package, host=replace(package.host, run_intent=replace(package.host.run_intent, ownership="agent_owned")))
     host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), tmp_path / "run")
-    monkeypatch.setattr(host, "start_agent_gate", lambda path=None: tmp_path / "gate.sock")
+    monkeypatch.setattr(host, "start_agent_gate", lambda path=None, **kwargs: tmp_path / "gate.sock")
     calls = []
     monkeypatch.setenv("CONTROLLER_KEY", "selected-secret")
     def run(argv, **kwargs):

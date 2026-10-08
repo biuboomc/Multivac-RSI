@@ -1,0 +1,101 @@
+"""Transport wiring evidence, not a real-model autonomy claim."""
+import json
+
+import pytest
+
+from rsiplat.agent_cpu import agent_cpu_lease_spec, agent_cpu_argv
+from rsiplat.agent_driver import AgentDriverSpec
+from rsiplat.agent_process import AgentProcessSpec
+from rsiplat.agent_worker import run_configured_worker
+from rsiplat.compute.lease import ExecResult, Role
+
+
+def test_worker_resource_and_interpreter_selection():
+    spec=agent_cpu_lease_spec(timeout_s=7200,cpu=8,mem_gb=128,disk_gb=40)
+    assert (spec.role,spec.gpu,spec.cpu,spec.mem_gb,spec.disk_gb)==(Role.WORKER,0,8,128,40)
+    argv=agent_cpu_argv(prompt='task',python='python',session_id='configured')
+    assert argv[0]=='python'
+    assert argv[-2:]==['--session-id','configured']
+
+
+@pytest.mark.parametrize('code,timed_out,stop,ok',[(0,False,'agent',True),(1,False,'turn_error',False),(0,True,'process_timeout',False)])
+def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path,monkeypatch,code,timed_out,stop,ok):
+    monkeypatch.setenv('SELECTED_KEY','selected-test-key')
+    monkeypatch.setenv('DSH_API_KEY','unrelated-ambient-key')
+    spec=AgentProcessSpec(harness='dsh',python='python',timeout_s=7200,session_id='run-agent',
+        driver=AgentDriverSpec(kind='local_serve',base_url='http://model.internal:8000/v1',model='controller',api_key_env='SELECTED_KEY',timeout_s=7200))
+    worker={'image':'registry.example/agent@sha256:'+'a'*64,'workdir':'/workspace',
+            'gate':{'listen':'tcp://0.0.0.0:0','advertise_host':'192.0.2.1'},
+            'resources':{'cpu':8,'mem_gb':128,'disk_gb':40}}
+    launches=[]
+    def launch(compute,**kwargs):
+        launches.append(kwargs)
+        env=kwargs['env']
+        assert env['OPENAI_API_KEY']=='selected-test-key'
+        assert 'DSH_API_KEY' not in env
+        assert env['RSI_AGENT_MODEL']=='controller'
+        assert json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])['agent_driver']['kind']=='local_serve'
+        assert kwargs['cpu']==8 and kwargs['mem_gb']==128
+        assert kwargs['timeout_s']==7200 and kwargs['python']=='python'
+        assert not kwargs['gate_endpoint'].endswith(':0')
+        assert kwargs['session_id']=='run-agent'
+        return ExecResult(code,json.dumps({'ok':code==0,'stop':stop})+'\nselected-test-key '+kwargs['gate_token'],
+                          'selected-test-key '+kwargs['gate_token'],1,timed_out=timed_out)
+    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',launch)
+    try:
+        report=run_configured_worker(gpu_host,spec,worker,stage_dir=tmp_path)
+        assert report['ok']==ok and report['stop']==stop
+        assert len(launches)==1
+        for path in (gpu_host.run_dir/'agent_process').iterdir():
+            body=path.read_text()
+            assert 'selected-test-key' not in body
+            assert launches[0]['gate_token'] not in body
+        assert launches[0]['gate_token'] not in (gpu_host.run_dir/'monitor_trajectory.jsonl').read_text()
+    finally:
+        gpu_host.close()
+
+
+def test_missing_selected_credential_fails_before_worker_or_gate(gpu_host,tmp_path,monkeypatch):
+    monkeypatch.delenv('MISSING_DRIVER_KEY',raising=False)
+    spec=AgentProcessSpec(harness='dsh',driver=AgentDriverSpec(base_url='http://driver/v1',model='driver',api_key_env='MISSING_DRIVER_KEY'))
+    with pytest.raises(ValueError,match='credential'):
+        run_configured_worker(gpu_host,spec,{},stage_dir=tmp_path)
+    assert gpu_host._agent_gate is None
+    assert not gpu_host.backend.provisioned
+
+
+def test_explicit_tcp_only_gate_authentication_and_cleanup(gpu_host,monkeypatch):
+    from rsiplat.agent_gate import call_gate
+    monkeypatch.setenv('RSI_AGENT_GATE_TOKEN','ambient-unused-token')
+    gpu_host.start_agent_gate(listen_tcp='tcp://127.0.0.1:0',token='explicit-token',unix_socket=False)
+    gate=gpu_host._agent_gate
+    endpoint=gate.tcp_endpoint
+    assert call_gate(endpoint,{'op':'ping'},token='explicit-token')['ok']
+    assert not call_gate(endpoint,{'op':'ping'},token='ambient-unused-token')['ok']
+    assert gate._listen is None
+    gpu_host.close()
+    assert gate._tcp_listen is None
+
+
+def test_worker_failure_dump_redacts_before_persistence(tmp_path):
+    from rsiplat.agent_cpu import _dump_exec_evidence
+    result=ExecResult(1,'selected-key gate-token','gate-token selected-key',1)
+    _dump_exec_evidence(tmp_path,result,redact_values=('selected-key','gate-token'))
+    assert (tmp_path/'exec_stdout.txt').read_text()=='[REDACTED] [REDACTED]'
+    assert (tmp_path/'exec_stderr.txt').read_text()=='[REDACTED] [REDACTED]'
+
+
+def test_live_evidence_failure_releases_worker_and_redacts_dump(gpu_host,tmp_path,monkeypatch):
+    from rsiplat.agent_cpu import run_agent_cpu_worker
+    from rsiplat.compute.backend import BackendState
+    compute=gpu_host.host_compute()
+    monkeypatch.setattr(compute,'exec',lambda *args,**kwargs:ExecResult(0,'custom-key gate-token','custom-key',1))
+    def fail(*args,**kwargs): raise RuntimeError('missing live evidence')
+    monkeypatch.setattr('rsiplat.agent_cpu._pull_worker_live_env',fail)
+    with pytest.raises(RuntimeError,match='missing live evidence'):
+        run_agent_cpu_worker(compute,prompt='task',evidence_dir=tmp_path,
+                             env={'MY_CREDENTIAL':'custom-key','RSI_AGENT_API_KEY_ENV':'MY_CREDENTIAL',
+                                  'RSI_AGENT_GATE_TOKEN':'gate-token'})
+    assert 'custom-key' not in (tmp_path/'exec_stdout.txt').read_text()
+    assert 'gate-token' not in (tmp_path/'exec_stdout.txt').read_text()
+    assert all(unit.state is BackendState.GONE for unit in gpu_host.backend.units.values())

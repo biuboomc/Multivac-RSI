@@ -130,15 +130,17 @@ def assert_agent_registry_lease_image(image: str) -> str:
     return assert_image_digest_pinned(img)
 
 
-def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None) -> LeaseSpec:
+def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None,
+                         cpu: float = 2.0, mem_gb: int = 8, disk_gb: int = 20) -> LeaseSpec:
     img = resolve_agent_runner_image(image)
     spec = LeaseSpec(
         role=Role.WORKER,
         image=img,
         timeout_s=max(1, int(timeout_s)),
         gpu=0,
-        cpu=2.0,
-        mem_gb=8,
+        cpu=cpu,
+        mem_gb=mem_gb,
+        disk_gb=disk_gb,
         label="agent-cpu",
     )
     if spec.gpu != 0:
@@ -152,10 +154,12 @@ def agent_cpu_argv(
     harness: str = "stub",
     workdir: str = "/workspace",
     max_turns: int | None = None,
+    python: str = "python3",
+    session_id: str | None = None,
 ) -> list[str]:
     # One harness process. The agent continues inside that process.
-    return [
-        "python3",
+    argv = [
+        python,
         "-m",
         "rsiplat.runner.main",
         "--harness",
@@ -165,6 +169,9 @@ def agent_cpu_argv(
         "--prompt",
         prompt,
     ]
+    if session_id is not None:
+        argv.extend(["--session-id", session_id])
+    return argv
 
 
 def _resolved_home(host_home: Path | None) -> Path:
@@ -394,11 +401,15 @@ def _worker_live_env_paths(workdir: str) -> tuple[str, str]:
     return f"{base}/{_LIVE_ENV_REL}", f"{base}/{_LIVE_ENV_ART_REL}"
 
 
-def _dump_exec_evidence(evidence_dir: Path, result: ExecResult) -> None:
+def _dump_exec_evidence(evidence_dir: Path, result: ExecResult, *, redact_values=()) -> None:
     """Persist exec stdout/stderr (+ WORKER_LIVE_ENV_JSON line) before fail-loud raise."""
     evidence_dir.mkdir(parents=True, exist_ok=True)
     stdout = getattr(result, "stdout", "") or ""
     stderr = getattr(result, "stderr", "") or ""
+    for secret in redact_values:
+        if secret:
+            stdout = stdout.replace(secret, "[REDACTED]")
+            stderr = stderr.replace(secret, "[REDACTED]")
     (evidence_dir / "exec_stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
     (evidence_dir / "exec_stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
     live_line = ""
@@ -563,6 +574,11 @@ def run_agent_cpu_worker(
     require_live_env: bool | None = None,
     runtime_source_root: Path | None = None,
     on_ready: Callable[[Any, Any], None] | None = None,
+    cpu: float = 2.0,
+    mem_gb: int = 8,
+    disk_gb: int = 20,
+    python: str = "python3",
+    session_id: str | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -612,7 +628,7 @@ def run_agent_cpu_worker(
         if key == AGENT_GATE_ENV:
             _reject_unix_gate(text)
         _reject_host_home(str(key), text, home)
-    spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image)
+    spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image, cpu=cpu, mem_gb=mem_gb, disk_gb=disk_gb)
     # Keys we temporarily push into policy env; restore previous or clear.
     pushed_keys: list[str] = []
     previous_extra: dict[str, str | None] = {}
@@ -665,6 +681,8 @@ def run_agent_cpu_worker(
                     harness=harness,
                     workdir=work,
                     max_turns=max_turns,
+                    python=python,
+                    session_id=session_id,
                 ),
                 timeout_s=timeout_s,
                 env=merged or None,
@@ -699,7 +717,10 @@ def run_agent_cpu_worker(
                 # dump exec tails so Codex/1s / WORKER_LIVE_ENV_JSON evidence is not lost.
                 if evid is not None:
                     try:
-                        _dump_exec_evidence(evid, result)
+                        selected_key = merged.get("RSI_AGENT_API_KEY_ENV", "")
+                        sensitive = [value for key, value in merged.items()
+                                     if key.endswith(("_API_KEY", "_TOKEN")) or key == selected_key]
+                        _dump_exec_evidence(evid, result, redact_values=sensitive)
                     except OSError:
                         pass
                 raise

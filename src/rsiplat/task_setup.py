@@ -1,0 +1,46 @@
+"""Trusted startup plugins. Research turns are outside this lifecycle.
+
+Plugins are installed Host code selected explicitly by entry-point name.
+They may transform a package before authority freeze, stage public assets,
+and bind a fixed evaluator after worker allocation. They must not launch
+research turns, score eagerly, or choose the Agent's next experiment.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Protocol
+
+
+class TaskSetup(Protocol):
+    # A worker-ready evaluator needs a freshly allocated physical environment.
+    evaluation_binding: str
+
+    def prepare_package(self, package): ...
+    def prepare_agent(self, host, package) -> Path: ...
+    def bind_worker(self, host, package, compute, lease) -> None: ...
+    def close(self, host) -> None: ...
+
+
+class DefaultTaskSetup:
+    evaluation_binding = "startup"
+
+    def prepare_package(self, package):
+        return package
+
+    def prepare_agent(self, host, package):
+        return host.workspace
+
+    def bind_worker(self, host, package, compute, lease):
+        pass
+
+    def close(self, host):
+        pass
+
+
+def validate_setup(setup):
+    if getattr(setup, "evaluation_binding", None) not in {"startup", "worker_ready"}:
+        raise ValueError("task setup must declare startup or worker_ready evaluation binding")
+    for method in ("prepare_package", "prepare_agent", "bind_worker", "close"):
+        if not callable(getattr(setup, method, None)):
+            raise TypeError("task setup is missing " + method)
+    return setup
