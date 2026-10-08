@@ -13,6 +13,7 @@ from rsiplat.agent_process import AgentProcessSpec, configured_agent_env, sessio
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None):
     env = configured_agent_env(spec)  # Missing keys fail before opening the port or allocating.
+    env["RSI_AGENT_TOOL_GATE_TRANSPORT"] = worker.get("tool_gate_transport", "unix_relay")
     token = secrets.token_urlsafe(32)
     socket_path = Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock")
     host.start_agent_gate(socket_path, listen_tcp=worker["gate"]["listen"], token=token, unix_socket=False)

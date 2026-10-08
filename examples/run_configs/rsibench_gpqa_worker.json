@@ -30,7 +30,7 @@
       "HTTP_PROXY": "http://198.51.100.11:17890",
       "HTTPS_PROXY": "http://198.51.100.11:17890",
       "NO_PROXY": "localhost,127.0.0.1",
-      "DSH_PERMISSION_MODE": "bypassPermissions",
+      "DSH_PERMISSION_MODE": "danger-full-access",
       "RSI_MAX_TOKENS": "4096"
     },
     "worker": {
@@ -41,6 +41,7 @@
         "disk_gb": 20
       },
       "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
       "runtime_source_root": "../..",
       "gate": {
         "listen": "tcp://0.0.0.0:0",
