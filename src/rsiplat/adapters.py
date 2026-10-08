@@ -229,8 +229,10 @@ class ArtifactStoreAdapter:
         return self._store.add_path(candidate, name=name)
 
     def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None) -> object:
-        ref = self._ref(candidate)
-        return {"artifact": json.loads(json.dumps(ref.__dict__)), "metadata": dict(metadata or {})}
+        metadata = dict(metadata or {})
+        source_root = metadata.pop("source_root", None)
+        ref = self._store.add_path(candidate,source_root=Path(source_root)) if source_root is not None else self._ref(candidate)
+        return {"artifact": json.loads(json.dumps(ref.__dict__)), "metadata": metadata}
 
     def fingerprint(self, candidate: object) -> str:
         return self._ref(candidate).sha256

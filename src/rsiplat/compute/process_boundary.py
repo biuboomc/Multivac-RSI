@@ -1,0 +1,150 @@
+"""Linux process filesystem boundary; no scheduler or benchmark knowledge.
+
+Runs as an inline trusted launcher before arbitrary worker commands. Landlock
+rules and no-new-privileges are inherited by children. This is a filesystem
+boundary, not a network or complete adversarial sandbox.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+
+
+class ProcessBoundaryError(RuntimeError):
+    pass
+
+
+class Ruleset(ctypes.Structure):
+    _fields_ = [("handled_access_fs", ctypes.c_uint64)]
+
+
+class PathRule(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+def _call(libc, number, *args):
+    result = libc.syscall(number, *args)
+    if result < 0:
+        raise ProcessBoundaryError("boundary syscall failed, errno=" + str(ctypes.get_errno()))
+    return result
+
+
+def _paths(values):
+    if not isinstance(values, (list, tuple)) or not all(isinstance(value, str) and value.startswith("/") for value in values):
+        raise ProcessBoundaryError("boundary paths must be absolute")
+    return tuple(Path(value).resolve() for value in values)
+
+
+def apply_boundary(policy: dict) -> int:
+    if platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"}:
+        raise ProcessBoundaryError("process boundary requires a supported Linux architecture")
+    denied = _paths(policy.get("deny_read_roots", []))
+    writable = _paths(policy.get("writable_roots", []))
+    if not denied or not writable or Path("/") in denied or Path("/") in writable:
+        raise ProcessBoundaryError("boundary requires explicit private and writable roots")
+    if any(root == private or root.is_relative_to(private) or private.is_relative_to(root)
+           for root in writable for private in denied):
+        raise ProcessBoundaryError("writable roots overlap private paths")
+    for root in writable:
+        root.mkdir(parents=True, exist_ok=True)
+    for root in _paths(policy.get("prepare_roots", [])):
+        if root not in writable:
+            raise ProcessBoundaryError("prepared directory must be an explicit writable root")
+        if root.stat().st_uid != os.getuid() or root.stat().st_gid != os.getgid():
+            os.chown(root, os.getuid(), os.getgid())
+    home = policy.get("home")
+    if home:
+        home_path = Path(home).resolve()
+        if not any(home_path == root or home_path.is_relative_to(root) for root in writable):
+            raise ProcessBoundaryError("boundary home must be writable")
+        home_path.mkdir(parents=True, exist_ok=True)
+        os.environ["HOME"] = str(home_path)
+        os.environ.setdefault("XDG_CACHE_HOME", str(home_path / ".cache"))
+    for name in policy.get("scrub_environment", []):
+        os.environ.pop(name, None)
+    if policy.get("path"):
+        os.environ["PATH"] = str(policy["path"])
+    libc = ctypes.CDLL(None, use_errno=True)
+    abi = _call(libc, 444, 0, 0, 1)
+    # ABI 1 covers the essential rights. Later ABI additions are declared
+    # when available, so a newer runtime cannot silently permit those writes.
+    read = (1 << 0) | (1 << 2)  # execute/read-file; listing metadata is public.
+    write = (1 << 1) | sum(1 << bit for bit in range(4, 13))
+    if abi >= 2:
+        write |= 1 << 13  # cross-directory refer
+    if abi >= 3:
+        write |= 1 << 14  # truncate
+    handled = read | write
+    rules = Ruleset(handled)
+    rules_fd = _call(libc, 444, ctypes.byref(rules), ctypes.sizeof(rules), 0)
+    def allow(path, rights):
+        fd = os.open(str(path), os.O_PATH | os.O_CLOEXEC)
+        try:
+            if not path.is_dir():
+                rights &= (1 << 0) | (1 << 1) | (1 << 2) | (1 << 14)
+            if rights:
+                rule = PathRule(rights, fd)
+                _call(libc, 445, rules_fd, 1, ctypes.byref(rule), 0)
+        finally:
+            os.close(fd)
+    seen = set()
+    def allow_public(path):
+        path = path.resolve()
+        if path in seen or any(path == private or path.is_relative_to(private) for private in denied):
+            return
+        seen.add(path)
+        if any(private.is_relative_to(path) for private in denied):
+            if not path.is_dir():
+                raise ProcessBoundaryError("private path has a non-directory ancestor")
+            for child in path.iterdir():
+                allow_public(child)
+        else:
+            allow(path, read)
+    try:
+        allow_public(Path("/"))
+        for root in writable:
+            allow(root, handled)
+        # Device access is an explicit adapter policy; no device is invented.
+        for value in policy.get("writable_devices", []):
+            device = Path(value)
+            if device.exists():
+                allow(device, read | (1 << 1))
+        if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+            raise ProcessBoundaryError("cannot set no-new-privileges")
+        # Keep root ownership compatibility while dropping privileged actions.
+        class CapHeader(ctypes.Structure):
+            _fields_ = [("version",ctypes.c_uint32),("pid",ctypes.c_int)]
+        class CapData(ctypes.Structure):
+            _fields_ = [("effective",ctypes.c_uint32),("permitted",ctypes.c_uint32),("inheritable",ctypes.c_uint32)]
+        caps = (CapData * 2)()
+        header = CapHeader(0x20080522,0)
+        if libc.capset(ctypes.byref(header),ctypes.byref(caps)) != 0:
+            raise ProcessBoundaryError("cannot drop process capabilities")
+        _call(libc, 446, rules_fd, 0)
+    finally:
+        os.close(rules_fd)
+    # Do not carry pre-boundary descriptors into research processes.
+    os.closerange(3, 1048576)
+    return abi
+
+
+def main():
+    try:
+        policy = json.loads(sys.argv[1])
+        argv = sys.argv[2:]
+        if not argv:
+            raise ProcessBoundaryError("worker command is required")
+        apply_boundary(policy)
+        os.execvpe(argv[0], argv, os.environ)
+    except Exception as error:
+        print("Process boundary refused execution: " + str(error), file=sys.stderr)
+        return 125
+
+
+if __name__ == "__main__":
+    sys.exit(main())

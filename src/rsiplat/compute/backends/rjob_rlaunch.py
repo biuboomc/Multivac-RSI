@@ -34,13 +34,17 @@ to mock/local.
 from __future__ import annotations
 
 import os
+import copy
+import json
 import re
 import shlex
 import threading
 import time
+import tempfile
+import tarfile
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping, Sequence
 
 from rsiplat.compute.backend import (
@@ -56,8 +60,8 @@ from rsiplat.compute.backend import (
 )
 
 
-from rsiplat.compute.lease import ExecResult, Role, Usage
-from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
+from rsiplat.compute.lease import ExecResult, Role, Usage, LeaseRejected
+from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget, ConfinedSshChannel
 from rsiplat.compute.transport import CommandTransport, LocalTransport
 
 
@@ -88,6 +92,60 @@ found += [name for name in names if os.environ.get(name)]
 if found:
     print('Management credential paths/names found: ' + ', '.join(found))
     sys.exit(23)
+"""
+
+_PRIVATE_ENV_NAMES = ['BRAINPP_ACCESS_KEY_ID','BRAINPP_SECRET_ACCESS_KEY','RJOB_TOKEN','RJOB_API_KEY','KUBECONFIG','KUBE_TOKEN','SSH_AUTH_SOCK']
+_DEFAULT_PROCESS_BOUNDARY = {
+    'deny_read_roots':['/.auth','/root/.auth','/root/.ssh','/root/.kube','/var/run/secrets'],
+    'writable_roots':['/workspace','/job','/tmp','/dev/shm'],
+    'prepare_roots':['/workspace','/job'], 'home':'/workspace/.rsi-home',
+    'scrub_environment':_PRIVATE_ENV_NAMES,
+    'writable_devices':['/dev/null','/dev/zero','/dev/random','/dev/urandom',
+        '/dev/nvidiactl','/dev/nvidia-uvm','/dev/nvidia-uvm-tools',
+        *['/dev/nvidia'+str(i) for i in range(16)]]}
+
+_CONFINED_CREDENTIAL_PROBE = """
+import os,sys
+names=['BRAINPP_ACCESS_KEY_ID','BRAINPP_SECRET_ACCESS_KEY','RJOB_TOKEN','RJOB_API_KEY','KUBECONFIG','KUBE_TOKEN','SSH_AUTH_SOCK']
+if any(os.environ.get(name) for name in names):sys.exit(23)
+paths=['/.auth/accesskey_id','/.auth/accesskey_secret','/root/.auth/accesskey_secret',
+       '/var/run/secrets/kubernetes.io/serviceaccount/token','/root/.kube/config',
+       '/root/.ssh/id_rsa','/root/.ssh/id_ed25519']
+paths += ['/proc/1/root'+p for p in paths[:2]]
+paths += ['/proc/self/root'+p for p in paths[:2]]
+for path in paths:
+    try:
+        descriptor=os.open(path,os.O_RDONLY)
+        os.close(descriptor)
+        sys.exit(23)  # Never read credential bytes, even on failure.
+    except (PermissionError,FileNotFoundError):pass
+"""
+
+_PACK_FILE = """
+import pathlib,sys,tarfile
+path=pathlib.Path(sys.argv[1])
+with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as archive:
+    archive.add(path,arcname=path.name,recursive=True)
+"""
+
+_RECEIVE_FILE = """
+import pathlib,sys,tarfile
+destination=pathlib.Path(sys.argv[1])
+with tarfile.open(fileobj=sys.stdin.buffer,mode='r|') as archive:
+    for member in archive:
+        parts=pathlib.PurePosixPath(member.name).parts
+        if not (member.isfile() or member.isdir()) or not parts or parts[0]!='payload' or '..' in parts:
+            raise PermissionError('unsafe artifact member')
+        path=destination.joinpath(*parts[1:])
+        if member.isdir():path.mkdir(parents=True,exist_ok=True)
+        else:
+            path.parent.mkdir(parents=True,exist_ok=True)
+            source=archive.extractfile(member)
+            with path.open('wb') as output:
+                import shutil
+                shutil.copyfileobj(source,output)
+            import os
+            os.chmod(path,member.mode & 0o777)
 """
 
 DEFAULT_RJOB_IMAGE = (
@@ -160,6 +218,7 @@ class _Job:
     lock: threading.RLock = field(default_factory=threading.RLock)
     destroyed: bool = False
     credential_boundary_checked: bool = False
+    boundary_python: str | None = None
 
 
 class RjobRlaunchBackend:
@@ -172,6 +231,7 @@ class RjobRlaunchBackend:
         rjob_bin: str = "rjob",
         control_python: str = "/usr/bin/python3",
         automount_service_account_token: bool = False,
+        process_boundary_policy: Mapping[str, object] | None = None,
         charged_group: str = DEFAULT_CHARGED_GROUP,
         image: str = DEFAULT_RJOB_IMAGE,
         max_gpu_per_lease: int = 1,
@@ -200,6 +260,8 @@ class RjobRlaunchBackend:
             raise ValueError("automount_service_account_token must be boolean")
         self._control_python = control_python
         self._automount_service_account_token = automount_service_account_token
+        self._process_boundary_policy = copy.deepcopy(dict(process_boundary_policy or _DEFAULT_PROCESS_BOUNDARY))
+        self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
         self._charged_group = charged_group
         self._default_image = image
         self._max_gpu = max(0, int(max_gpu_per_lease))
@@ -494,14 +556,14 @@ class RjobRlaunchBackend:
                 return
             channel = self._channel_for(job)
             try:
-                result = channel.run(["python3", "-c", _CREDENTIAL_BOUNDARY_PROBE], 60)
+                result = channel.run(["python3", "-c", _CONFINED_CREDENTIAL_PROBE], 60)
             finally:
                 channel.close()
             if result.exit_code != 0:
                 self._log(job, "[credential boundary] " + (result.stdout or "probe failed"))
                 raise BackendError("worker management credential boundary check failed; refusing execution")
             job.credential_boundary_checked = True
-            self._log(job, "[credential boundary] known management credential paths/env absent")
+            self._log(job, "[credential boundary] known management credential reads denied/absent")
 
     def _channel_for(self, job: _Job) -> SshSessionChannel:
         if not self._enable_sshd:
@@ -515,7 +577,7 @@ class RjobRlaunchBackend:
                 "adapter SSH identity missing on control plane "
                 "(set RSIPLAT_RJOB_SSH_IDENTITY); keys must not enter agent workspace"
             )
-        return SshSessionChannel(
+        channel = SshSessionChannel(
             SshTarget(
                 host=job.ssh_host,
                 user=job.ssh_user,
@@ -524,6 +586,21 @@ class RjobRlaunchBackend:
                 strict_host_key_checking=False,
             )
         )
+        if self._automount_service_account_token:
+            return channel
+        if job.boundary_python is None:
+            located = channel.run(['bash','-lc','command -v python3'],30)
+            python = located.stdout.strip().splitlines()[-1] if located.stdout.strip() else ''
+            if located.exit_code or not python.startswith('/'):
+                channel.close()
+                raise BackendError('cannot resolve trusted worker interpreter')
+            if any(PurePosixPath(python).is_relative_to(PurePosixPath(root)) for root in self._process_boundary_policy['writable_roots']):
+                channel.close()
+                raise BackendError('boundary interpreter must be outside research writable roots')
+            job.boundary_python = python
+        policy = copy.deepcopy(self._process_boundary_policy)
+        policy['path'] = str(PurePosixPath(job.boundary_python).parent) + ':/usr/local/bin:/usr/bin:/bin'
+        return ConfinedSshChannel(channel,job.boundary_python,policy,self._process_boundary_source)
 
     # -------------------------------------------------------------- lifecycle
     def provision(self, req: ResolvedLease) -> Handle:
@@ -681,6 +758,8 @@ class RjobRlaunchBackend:
     def copy_in(self, h: Handle, src: str, dst: str) -> None:
         job = self._job(h)
         self._wait_running(job)
+        if not self._automount_service_account_token:
+            return self._confined_copy_in(job,Path(src),dst)
         if not Path(src).exists():
             raise BackendError(f"copy_in: source missing on control plane: {src}")
         if self._identity_file is None:
@@ -719,6 +798,8 @@ class RjobRlaunchBackend:
     def copy_out(self, h: Handle, src: str, dst: str) -> None:
         job = self._job(h)
         self._wait_running(job)
+        if not self._automount_service_account_token:
+            return self._confined_copy_out(job,src,Path(dst))
         if self._identity_file is None:
             raise BackendError("copy_out: adapter identity missing")
         Path(dst).mkdir(parents=True, exist_ok=True)
@@ -744,6 +825,63 @@ class RjobRlaunchBackend:
                 raise FileNotFoundError(f"copy_out: {src} not found in unit")
             raise BackendError(f"copy_out scp failed: {res.stderr or res.stdout}")
         self._log(job, f"[scp out] {src} -> {target}")
+
+    @staticmethod
+    def _stream_path(value: str) -> PurePosixPath:
+        path = PurePosixPath(value)
+        if not path.is_absolute() or '..' in path.parts or path == PurePosixPath('/'):
+            raise LeaseRejected('artifact path must be an absolute non-root path','authz')
+        return path
+
+    @staticmethod
+    def _stream_result(result: ExecResult) -> None:
+        if result.timed_out:
+            raise BackendError('artifact stream timed out')
+        if result.exit_code != 0:
+            if 'permission' in result.stderr.lower() or 'unsafe artifact' in result.stderr.lower():
+                raise LeaseRejected('artifact transfer refused by filesystem boundary','authz')
+            if 'no such file' in result.stderr.lower():
+                raise FileNotFoundError('artifact source is missing')
+            raise BackendError('artifact stream failed; control-plane diagnostics required')
+
+    def _confined_copy_in(self, job: _Job, source: Path, destination: str) -> None:
+        self._stream_path(destination)
+        if source.is_symlink() or not source.exists():
+            raise LeaseRejected('artifact upload source must be a regular object','authz')
+        with tempfile.TemporaryDirectory(prefix='rsi-upload-') as temporary:
+            packet = Path(temporary)/'payload.tar'
+            def regular(member):
+                if not (member.isfile() or member.isdir()):
+                    raise LeaseRejected('artifact upload cannot contain links or special files','authz')
+                return member
+            with tarfile.open(packet,'w') as archive:
+                archive.add(source,arcname='payload',recursive=True,filter=regular)
+            channel = self._channel_for(job)
+            try:
+                result = channel.run_io(['python3','-c',_RECEIVE_FILE,destination],7200,input_path=packet)
+            finally:
+                channel.close()
+            self._stream_result(result)
+        self._log(job,'[confined upload] '+destination)
+
+    def _confined_copy_out(self, job: _Job, source: str, destination: Path) -> None:
+        path = self._stream_path(source)
+        destination.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='rsi-download-') as temporary:
+            packet = Path(temporary)/'payload.tar'
+            channel = self._channel_for(job)
+            try:
+                result = channel.run_io(['python3','-c',_PACK_FILE,source],7200,output_path=packet)
+            finally:
+                channel.close()
+            self._stream_result(result)
+            with tarfile.open(packet,'r') as archive:
+                for member in archive:
+                    parts = PurePosixPath(member.name).parts
+                    if not (member.isfile() or member.isdir()) or not parts or parts[0] != path.name or '..' in parts or PurePosixPath(member.name).is_absolute():
+                        raise LeaseRejected('artifact download cannot contain unsafe members','authz')
+                archive.extractall(destination)
+        self._log(job,'[confined download] '+source)
 
     def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
         key = str(h)
