@@ -167,6 +167,7 @@ class Capabilities:
     supports_pools: bool = False
     notes: str = ""
     scoped_filesystem: bool = False  # readonly root plus explicitly writable directories
+    protected_runtime: bool = False  # Host-only immutable program installation
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""

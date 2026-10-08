@@ -381,6 +381,9 @@ class RjobRlaunchBackend:
             may_queue=True,
             may_preempt=True,
             supports_pools=True,
+            protected_runtime=not self._automount_service_account_token and not any(
+                root in {'/', '/opt'} or root.startswith('/opt/rsiplat-runtime')
+                for root in self._process_boundary_policy['writable_roots']),
             notes=(
                 "real PJLab rjob; zero mounts; SSH keys adapter-held; "
                 "gpu metrics not sampled"
@@ -691,19 +694,19 @@ class RjobRlaunchBackend:
         job = self._job(h)
         if not re.fullmatch('[0-9a-f]{64}',digest) or destination != '/opt/rsiplat-runtime-'+digest[:16] or archive != '/tmp/rsiplat-runtime-'+digest[:16]+'.tar.gz':
             raise BackendError('runtime installer accepts only a checksummed platform snapshot')
+        if not self.capabilities().protected_runtime:
+            raise BackendError('protected runtime installation requires a protected filesystem boundary')
         self._wait_running(job)
         with job.lock:
             if job.platform_runtime_installed:
                 raise BackendError('platform runtime was already installed for this lease')
             channel = self._channel_for(job)
             raw = channel.inner if isinstance(channel,ConfinedSshChannel) else channel
-            code = "import hashlib,pathlib,tarfile,sys; p=pathlib.Path(sys.argv[1]); d=pathlib.Path(sys.argv[3]); " \
-                "assert hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[2]; assert not d.exists(); " \
-                "t=tarfile.open(p); assert all(m.isfile() and m.name.startswith('src/rsiplat/') and " \
-                "not pathlib.PurePosixPath(m.name).is_absolute() and '..' not in pathlib.PurePosixPath(m.name).parts for m in t.getmembers()); " \
-                "t.extractall(d); t.close(); p.unlink()"
+            code = Path(__file__).parents[1].joinpath('runtime_install.py').read_text(encoding='utf-8')
             try:
-                result = raw.run([job.boundary_python or 'python3','-I','-S','-c',code,archive,digest,destination],120)
+                result = raw.run([job.boundary_python or 'python3','-I','-S','-c',code,archive,digest,destination,
+                    json.dumps(self._process_boundary_policy['writable_roots']),
+                    json.dumps(self._process_boundary_policy['deny_read_roots'])],120)
                 if result.exit_code == 0:job.platform_runtime_installed=True
             finally:
                 channel.close()

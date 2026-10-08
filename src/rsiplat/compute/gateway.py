@@ -625,8 +625,10 @@ class PolicyGateway:
         if requester is not Requester.HOST:
             raise LeaseRejected('platform runtime installation is Host-only','authz')
         live = self._live_of(lid)
-        if live.rec.spec.role not in {Role.AGENT,Role.WORKER} or live.rec.state is not LeaseState.READY:
-            raise LeaseRejected('runtime installation requires a ready Agent worker','authz')
+        if live.rec.requester is not Requester.HOST or live.rec.state is not LeaseState.READY:
+            raise LeaseRejected('runtime installation requires a ready Host-owned lease','authz')
+        if not self.backend.capabilities().protected_runtime:
+            return None
         installer = getattr(self.backend,'install_platform_runtime',None)
         if not callable(installer):return None
         with live.lock:
