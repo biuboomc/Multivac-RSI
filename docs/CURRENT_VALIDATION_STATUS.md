@@ -4,8 +4,8 @@
 
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
-| RSIBench GPQA Diamond | 当前真实 Gemini Agent 已完成 4/5 轮 MiniCPM 权重 full100 评测；0.37、0.27、0.32、0.33，基线 0.37。第 5 轮由 Agent 创建数据、申请 TRAIN 并等待 READY | 第 5 轮真实训练/全量回执、Agent final selection、完整来源审计与资源收尾；实际会话仍使用最初配置快照 |
-| AI4AI DPO / Formal | 新独立分支 `repro/ai4ai-dpo-configured` 已实现统一入口插件、异步源码评测和固定选后 Formal；Windows 62、Linux 87 项测试及安装入口 check、固定输入 preflight 成功 | 新 Gemini 多轮源码/proxy128 闭环、同预算 baseline 与 selected fresh retrain、Formal413/raw checkpoint 审计。历史 closure 仅作对照 |
+| RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
+| AI4AI DPO / Formal | 独立分支已实现配置入口、异步评测、选后 Formal 和源码/训练归档/逐 checkpoint 评分权重关联；最新 Linux 92 项测试、安装入口 check、固定输入 preflight 成功 | 补原生轨迹自动留存后，使用可复用 driver 凭据启动新 Gemini 源码/proxy128 闭环及 baseline/selected fresh Formal413 实跑；历史 closure 仅作对照 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
@@ -18,7 +18,7 @@
 | 研究循环 | Agent 请求、候选冻结、反馈和最终选择、停止规则 | 改数据/源码/权重、trainer 与方法 | 当前 DPO 准备只支持次数预算；时间/自主模式须补装配 |
 | 评测 | 异步句柄、能力协商、数字回执、反馈 ACL | GPQA full100、IFEval proxy/Formal、DROP、AIME、AAR 私有协议 | running cancel/live resume、真实 VLM/Agent 库接入 |
 | 固定收尾 | 可选 TaskSetup.finalize、保持 Agent 选择、失败报告和独立清理 | AI4AI matched baseline、fresh retrain、checkpoint 规则 | 同一预算账本覆盖所有 Host/层；baseline 生命周期统一 |
-| Monitor | session/request/candidate/evaluation 关联及保留 | 任务专用审计、原始 checkpoint 证据 | 字段级安全重放、跨层关联和恢复审计 |
+| Monitor | session/request/candidate/evaluation 关联及保留 | 任务专用审计、原始 checkpoint 证据 | 原生 SDK 轨迹释放前导出、字段级安全重放、跨层关联和恢复审计 |
 | 权限与恢复 | 基础身份和受控 Compute/评测接口 | 具体环境隔离能力 | 硬 TargetScope、累计预算恢复、多层 RSI 尚未关单 |
 
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
