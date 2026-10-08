@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_class": "partial_agent_owned_trained_gpqa_loop",
+  "five_round_acceptance": false,
+  "run_dir": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/configured-run-20261008-220214",
+  "controller_live_at_observation": true,
+  "driver_model": "gemini-3.8-flash",
+  "completed_trained_rounds": 4,
+  "round_4": {
+    "candidate": "candidate_r4", "train_lease": "lease-010040ba0c1d", "training_exit_code": 0,
+    "training_duration_s": 23.263505059992895, "rows": 16, "steps": 1,
+    "cuda": true, "lora_merged": true, "loss": 1.6817779541015625,
+    "attempt_id": "att-82d87d3388", "evaluation_id": "eval-a0a9e1ebe6094e4fbec9d0f62b389057",
+    "samples": 100, "accuracy": 0.33, "accuracy_gain": -0.04
+  },
+  "agent_trace": [
+    {"step": 191, "action": "Agent submitted trained round 4 weights; its rationale changed sample focus using round 3 feedback."},
+    {"step": 194, "action": "Agent read completed round 4 aggregate feedback."},
+    {"step": 195, "action": "Agent checked four completed attempts and the configured five-attempt rule."},
+    {"step": 196, "action": "Agent created 16 new rows in train/synthetic_r5.jsonl after that feedback."},
+    {"step": 197, "action": "Agent requested TRAIN lease-4164658f091b with GPU 1, CPU 8, memory 128 GiB."},
+    {"step": 198, "action": "Agent waited on the same lease and observed READY."}
+  ],
+  "host_research_actions_added_this_goal_turn": 0,
+  "limitations": [
+    "Fifth lease readiness does not establish fifth trained evaluation or final selection.",
+    "The four scores are 0.37, 0.27, 0.32, 0.33; none exceeds the matched untrained baseline 0.37.",
+    "Training is an adapted 16-row one-step LoRA loop, not original-paper scale.",
+    "The running controller remains on its original snapshot; later common fixes are independently validated, not hot installed."
+  ]
+}
