@@ -256,6 +256,7 @@ class RjobRlaunchBackend:
         extra_submit_args: Sequence[str] = (),
         rsi_host_root: str | Path | None = None,
         workspace_mode: int = 0o755,
+        transfer_temp_root: str | Path | None = None,
     ) -> None:
         self._transport = transport or LocalTransport()
         self._rjob = rjob_bin
@@ -300,6 +301,9 @@ class RjobRlaunchBackend:
         if isinstance(workspace_mode, bool) or not isinstance(workspace_mode, int) or not 0 <= workspace_mode <= 0o777:
             raise ValueError("workspace_mode must be an integer permission mode between 0 and 0o777")
         self._workspace_mode = workspace_mode
+        self._transfer_temp_root = Path(transfer_temp_root).resolve() if transfer_temp_root else None
+        if self._transfer_temp_root is not None:
+            self._transfer_temp_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Shared RSI directory name for this adapter instance. First lease may
         # create it; Role.DEPLOY / TRAIN / INFER remount it and must not mkdir
         # a new child. WORKER still creates a new child.
@@ -891,7 +895,7 @@ class RjobRlaunchBackend:
         self._stream_path(destination)
         if source.is_symlink() or not source.exists():
             raise LeaseRejected('artifact upload source must be a regular object','authz')
-        with tempfile.TemporaryDirectory(prefix='rsi-upload-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='rsi-upload-', dir=self._transfer_temp_root) as temporary:
             packet = Path(temporary)/'payload.tar'
             def regular(member):
                 if not (member.isfile() or member.isdir()):
@@ -910,7 +914,7 @@ class RjobRlaunchBackend:
     def _confined_copy_out(self, job: _Job, source: str, destination: Path) -> None:
         path = self._stream_path(source)
         destination.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='rsi-download-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='rsi-download-', dir=self._transfer_temp_root) as temporary:
             packet = Path(temporary)/'payload.tar'
             channel = self._channel_for(job)
             try:

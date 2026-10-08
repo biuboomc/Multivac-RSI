@@ -16,9 +16,14 @@ from rsiplat.eval_contract import EvalProfile
 from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
 
-def evaluator_fingerprint(profile: EvalProfile, image: str) -> str:
+def evaluator_fingerprint(profile: EvalProfile, image: str, runtime_options: Mapping[str, object] | None = None) -> str:
+    options = dict(runtime_options or {})
+    options = {"serve_timeout_s":float(options.get("serve_timeout_s",7200)),
+               "triton_cache_manager":str(options.get("triton_cache_manager","native"))}
     manifest = {"plugin_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "inference_source_sha256": hashlib.sha256(Path(__file__).with_name("rsibench_gpqa_weights.py").read_bytes()).hexdigest(),
+                "cache_compat_source_sha256": hashlib.sha256((Path(__file__).parents[1]/"runtime_compat/triton_cache.py").read_bytes()).hexdigest(),
+                "runtime_options":options,
                 "items": [asdict(item) for item in profile.items], "image": image,
                 "protocol": {"temperature": 0, "max_tokens": 2048, "enable_thinking": False,
                              "answer_format": "FINAL: X", "dataset_order": profile.official_eval.dataset_order}}
@@ -90,7 +95,7 @@ class GpqaEvaluationAdapter:
 def register_gpqa_evaluation(registry: object, *, scorer: object, profile: EvalProfile, image: str,
                              baseline_score: float | None = None, baseline_receipt_path: Path | None = None) -> str:
     """Explicit Host plugin registration; no task imports in shared runtime."""
-    fingerprint = evaluator_fingerprint(profile, image)
+    fingerprint = evaluator_fingerprint(profile, image, getattr(scorer,"runtime_fingerprint_options",None))
     def adapter(target):
         if target.get("evaluator_runtime", {}).get("fingerprint") != fingerprint:
             raise ValueError("GPQA evaluator fingerprint differs from bound profile/image/protocol")
