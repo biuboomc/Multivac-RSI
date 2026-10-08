@@ -1,0 +1,43 @@
+{
+  "evidence_class": "configured_ai4ai_v6_installed_readiness_and_startup",
+  "task_source_commit": "1de8eed",
+  "common_protected_runtime_commit": "100e5e4",
+  "source_archive_sha256": "a2db57bd1f7426f0834d05694a73a129399d259e62d7dfbd3068a3087b7de3f5",
+  "wheel_sha256": "b85bcc3c8ba1edc1dadb2484af6f59a5031610439bf9e72e02611d8dc248151d",
+  "source_snapshot": "platform-ai4ai-ready-v6",
+  "installed_runtime": "ai4ai-ready-wheel-runtime-v6",
+  "windows": {"passed": 183, "failed": 0, "skipped": 1},
+  "linux": {"passed": 184, "failed": 0, "skipped": 0},
+  "installed_cli_check": true,
+  "pinned_input_preflight": true,
+  "evaluator_fingerprint": "ai4ai-dpo@sha256:b115c85ee15a6fe11192baa968c3943ef5796e8b5dc3525ead9fed057ba94be1",
+  "protected_program_bundle_sha256": "13ab4bd8361ff6a18b6e075dd77895bfec8f2ec89bdde927d1546ef8ffefacc1",
+  "runtime_prerequisite": {
+    "diagnostic_snapshot_sha256": "58ef647600b618e63edddd994bf365fb1ea288a49c6e7bc47b4b39dac3ca1832",
+    "job": "ai4ai-runtime-cuda-check-20261009-063622-231-6442a",
+    "gpu": 1, "cpu": 8, "mem_gb": 128,
+    "fixed_asset_hashes_verified": true,
+    "fixed_setup_passed": true,
+    "git": "2.34.1",
+    "device": "NVIDIA H200",
+    "cuda_optimizer_step_finite": true,
+    "protected_grader_imports": true,
+    "versions": {"transformers": "4.57.6", "trl": "1.9.2", "peft": "0.19.1", "datasets": "5.0.0"},
+    "formal_data_copied": false,
+    "driver_calls": 0, "research_calls": 0,
+    "scheduler_state": "Stopped"
+  },
+  "preserved_previous_diagnostic_failure": {"job": "ai4ai-runtime-cuda-check-20261009-063149-7d8-a0e4d", "reason": "cp -a attempted privileged ownership preservation", "scheduler_state": "Stopped"},
+  "run": {
+    "id": "configured-ai4ai-20261009-064028",
+    "controller_pid": 1515624,
+    "controller_live_at_observation": true,
+    "worker": "rsi-20261009-064028-399617-29484380",
+    "driver_model": "gemini-3.8-flash",
+    "driver_timeout_s": 7200,
+    "target_model": "MiniCPM5-2B",
+    "receipts_at_observation": 0
+  },
+  "research_acceptance": false,
+  "limitations": ["Prerequisite CUDA exercises a small optimizer operation, not MiniCPM DPO training or Formal scoring.", "Installed readiness and startup do not prove feedback-driven iteration, final selection or fresh matched Formal closure.", "Original failed snapshots, diagnostics and operator interventions remain unchanged."]
+}
