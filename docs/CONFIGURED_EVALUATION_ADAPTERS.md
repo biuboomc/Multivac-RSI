@@ -125,6 +125,8 @@ def backend_factory(target, *, runtime_context):
 
 评分后端使用 `context.compute.lease/wait/exec/put/get/release/usage`，按目标配置构造资源请求，固定协议执行完成或失败后释放租约。它不需要自己导入 rjob/Slurm 或取得调度器连接值。调用方直接构造 Broker 时，也可显式传 `runtime_context`；声明需要 context 而未提供时启动失败。
 
+`exec` 的 argv 和路径属于所申请的 worker 环境，例如镜像内的 `python` 或明确的容器解释器路径；不要把 Host 的 `sys.executable` 路径当作通用 worker 命令。
+
 这是可信 Host 插件的依赖注入，不是针对恶意插件的隔离边界。Context 不写入 target JSON、Agent 投影或回执；声明仅 `**kwargs` 的旧 factory 不会收到它。插件接入契约和实际支持的取消/恢复能力仍需分别验收。
 
 相关组件检查已实际通过 LocalProcessBackend 申请 HEVAL 租约、执行评分命令、留存制品、记录 Monitor 和释放/读取用量；这是插件/算力连通证据，没有模型调用，不能替代开源库或复现任务的真实验证。
