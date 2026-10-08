@@ -1,0 +1,6 @@
+{
+  "exit_code": 0,
+  "stdout": "{\"choices\": 1, \"usage\": {\"prompt_tokens\": 17, \"total_tokens\": 20, \"completion_tokens\": 3, \"prompt_tokens_details\": null}, \"model\": \"gpqa-candidate\"}\n",
+  "stderr": "",
+  "evidence_class": "developer-public-prompt-serving-check"
+}
