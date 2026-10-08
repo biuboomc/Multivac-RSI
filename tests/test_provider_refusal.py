@@ -44,3 +44,13 @@ def test_refusal_does_not_trigger_hidden_retry_or_new_host_research_prompt(tmp_p
     report=runner(Harness(),prompt='original objective',workdir=tmp_path,session_id='same-session',stop=stop)
     assert report['stop']=='provider_refusal'
     assert calls==['original objective'] and report['completed_attempts']==0
+
+
+def test_attempt_count_cannot_mask_provider_refusal(tmp_path):
+    class Harness:
+        def run_turn(self,prompt,session_id=None):
+            return HarnessTurnResult((),status='error',error='provider refused',error_kind='provider_refusal')
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
+        progress_reader=lambda:{'completed_attempts':1,'feedback_read':True})
+    assert report['stop']=='provider_refusal' and report['completed_attempts']==1

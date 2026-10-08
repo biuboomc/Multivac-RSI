@@ -121,6 +121,15 @@ def run_owned_session(
         result = harness.run_turn(current, session_id=session_id)
         turn += 1
 
+        if getattr(result,"error_kind",None)=="provider_refusal":
+            report = {"stop":"provider_refusal","turns":turn,"error":getattr(result,"error",None)}
+            if stop is not None:
+                try:
+                    report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
+                except Exception:
+                    report["completed_attempts"] = None
+            return report
+
         if stop is not None:
             try:
                 state = progress()
