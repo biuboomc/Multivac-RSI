@@ -42,10 +42,12 @@
   "research_acceptance": false,
   "next_action": "Revalidate the same live job/session and follow Agent-origin second-round training and evaluation requests. The new tool relay is implemented and tested separately. Inspect pending lease state freshness: the current runtime's PolicyGateway.state returns only its cached receipt state, while wait drives backend advancement. Correct the shared observation contract without silently destroying a lease on transient polling failure; do not duplicate the live run or inject research requests.",
   "pending_compute_observation": {
-    "lease_id": "lease-76edc1182964",
+    "lease_id": "lease-05784761cb03",
     "agent_behavior": "Repeated lease.state requests observed approximately every five seconds.",
     "verified_source_fact": "Current-run PolicyGateway.state only authorizes and returns live.rec.state; it does not refresh the backend. wait performs advancement.",
-    "not_yet_proven": "The actual physical scheduler state of this second lease has not been mapped to an exact owned job in this observation. Do not infer terminal state from the polling pattern."
+    "agent_recovery": "Native session step 150 shows the Agent, after reading the installed gateway code, invoking lease.wait with timeout_s=10. The same lease returned READY; no Host prompt or research request was injected.",
+    "second_training": "Native step 151 invokes the fixed trainer with synthetic_r2.jsonl, candidate_r1 as base and candidate_r2 as output. It prints loss=2.685764; Host execution ledger records exit_code=255 after approximately 25.34 seconds. Only config/generation_config files were observed in candidate_r2 and no trainer_meta or completed trained receipt was present.",
+    "not_yet_proven": "The second checkpoint was not proven complete. Exit 255 alone does not establish physical job termination; revalidate the same handle and inspect the transport/worker state."
   },
   "sdk_runtime_path": "/usr/local/lib/python3.12/site-packages/deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-linux-x64",
   "sdk_supported_config": "DeepSeekHarnessConfig supports env, profile, patches, dsh_home and runtime_cwd. Patches are installed files passed through --patch; no arbitrary patch has been applied.",
