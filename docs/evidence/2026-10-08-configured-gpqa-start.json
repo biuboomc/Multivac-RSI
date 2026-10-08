@@ -40,7 +40,13 @@
     "remaining_acceptance": "Four more trained full100 receipts, Agent feedback-to-data modification evidence and final selection."
   },
   "research_acceptance": false,
-  "next_action": "Revalidate the same live job/session and follow Agent-origin reference, training and evaluation requests. Inspect the native DSH tool environment contract for a platform fix while preserving the current live run; do not duplicate the run or replace Gemini automatically.",
+  "next_action": "Revalidate the same live job/session and follow Agent-origin second-round training and evaluation requests. The new tool relay is implemented and tested separately. Inspect pending lease state freshness: the current runtime's PolicyGateway.state returns only its cached receipt state, while wait drives backend advancement. Correct the shared observation contract without silently destroying a lease on transient polling failure; do not duplicate the live run or inject research requests.",
+  "pending_compute_observation": {
+    "lease_id": "lease-76edc1182964",
+    "agent_behavior": "Repeated lease.state requests observed approximately every five seconds.",
+    "verified_source_fact": "Current-run PolicyGateway.state only authorizes and returns live.rec.state; it does not refresh the backend. wait performs advancement.",
+    "not_yet_proven": "The actual physical scheduler state of this second lease has not been mapped to an exact owned job in this observation. Do not infer terminal state from the polling pattern."
+  },
   "sdk_runtime_path": "/usr/local/lib/python3.12/site-packages/deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-linux-x64",
   "sdk_supported_config": "DeepSeekHarnessConfig supports env, profile, patches, dsh_home and runtime_cwd. Patches are installed files passed through --patch; no arbitrary patch has been applied.",
   "diagnostics": [
