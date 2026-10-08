@@ -601,6 +601,22 @@ class PolicyGateway:
         return out
 
     # ------------------------------------------------------------- put / get
+    def install_platform_runtime(self, lid: LeaseId, archive: str, digest: str, destination: str,
+                                 requester: Requester = Requester.HOST) -> ExecResult | None:
+        if requester is not Requester.HOST:
+            raise LeaseRejected('platform runtime installation is Host-only','authz')
+        live = self._live_of(lid)
+        if live.rec.spec.role not in {Role.AGENT,Role.WORKER} or live.rec.state is not LeaseState.READY:
+            raise LeaseRejected('runtime installation requires a ready Agent worker','authz')
+        installer = getattr(self.backend,'install_platform_runtime',None)
+        if not callable(installer):return None
+        with live.lock:
+            handle = self._require_ready(live)
+            result = installer(handle,archive,digest,destination)
+        self.budget.ledger.record(LedgerKind.NOTE,ref=str(lid),charged=False,
+                                 note='Host platform runtime installation',data={'source_sha256':digest,'exit_code':result.exit_code})
+        return result
+
     def put(
         self,
         lid: LeaseId,

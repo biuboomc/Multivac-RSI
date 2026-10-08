@@ -535,7 +535,10 @@ def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[
             "and '..' not in pathlib.PurePosixPath(m.name).parts for m in t.getmembers()); "
             f"t.extractall({destination!r}); t.close(); p.unlink()"
         )
-        result = compute.exec(lease, ["python3", "-c", code], timeout_s=120)
+        installer = getattr(compute,'install_platform_runtime',None)
+        result = installer(lease,remote_archive,digest,destination) if callable(installer) else None
+        if result is None:
+            result = compute.exec(lease, ["python3", "-c", code], timeout_s=120)
         if result.exit_code != 0:
             raise RuntimeError("worker could not verify and extract the configured platform runtime")
     return {"PYTHONPATH": destination + "/src", "RSI_PLATFORM_SOURCE_SHA256": digest}

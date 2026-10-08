@@ -219,6 +219,7 @@ class _Job:
     destroyed: bool = False
     credential_boundary_checked: bool = False
     boundary_python: str | None = None
+    platform_runtime_installed: bool = False
 
 
 class RjobRlaunchBackend:
@@ -603,6 +604,28 @@ class RjobRlaunchBackend:
         return ConfinedSshChannel(channel,job.boundary_python,policy,self._process_boundary_source)
 
     # -------------------------------------------------------------- lifecycle
+    def install_platform_runtime(self, h: Handle, archive: str, digest: str, destination: str) -> ExecResult:
+        job = self._job(h)
+        if not re.fullmatch('[0-9a-f]{64}',digest) or destination != '/opt/rsiplat-runtime-'+digest[:16] or archive != '/tmp/rsiplat-runtime-'+digest[:16]+'.tar.gz':
+            raise BackendError('runtime installer accepts only a checksummed platform snapshot')
+        self._wait_running(job)
+        with job.lock:
+            if job.platform_runtime_installed:
+                raise BackendError('platform runtime was already installed for this lease')
+            channel = self._channel_for(job)
+            raw = channel.inner if isinstance(channel,ConfinedSshChannel) else channel
+            code = "import hashlib,pathlib,tarfile,sys; p=pathlib.Path(sys.argv[1]); d=pathlib.Path(sys.argv[3]); " \
+                "assert hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[2]; assert not d.exists(); " \
+                "t=tarfile.open(p); assert all(m.isfile() and m.name.startswith('src/rsiplat/') and " \
+                "not pathlib.PurePosixPath(m.name).is_absolute() and '..' not in pathlib.PurePosixPath(m.name).parts for m in t.getmembers()); " \
+                "t.extractall(d); t.close(); p.unlink()"
+            try:
+                result = raw.run([job.boundary_python or 'python3','-I','-S','-c',code,archive,digest,destination],120)
+                if result.exit_code == 0:job.platform_runtime_installed=True
+            finally:
+                channel.close()
+            return result
+
     def provision(self, req: ResolvedLease) -> Handle:
         self._reject_mounts(tuple(req.policy.mounts))
         if req.spec.gpu > self._max_gpu:
