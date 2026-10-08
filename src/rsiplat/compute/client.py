@@ -57,6 +57,7 @@ class ComputeClient:
         return self._gw.release(lease, requester=self._requester)
 
     def state(self, lease: LeaseId) -> LeaseState:
+        """Refresh status; an observation error retains the original lease."""
         return self._gw.state(lease, requester=self._requester)
 
     # ---- I/O ---------------------------------------------------------------

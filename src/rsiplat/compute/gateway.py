@@ -28,6 +28,7 @@ from rsiplat.budget import Budget, LedgerKind
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.backend import (
     BackendError,
+    BackendObservationError,
     BackendState,
     ComputeBackend,
     Handle,
@@ -350,21 +351,33 @@ class PolicyGateway:
             rec.transition(LeaseState.PROVISIONING)
             try:
                 live.handle = self.backend.provision(resolved)
-                self._advance_from_backend(live)
+                try:
+                    self._advance_from_backend(live)
+                except BackendObservationError:
+                    # The backend accepted the resource and returned a handle.
+                    # Return that same lease ID even if its first query failed.
+                    pass
             except BackendError as e:
                 self._fail(live, str(e))
         return lid
 
-    def _advance_from_backend(self, live: _Live) -> None:
+    def _advance_from_backend(self, live: _Live) -> BackendState:
         """Map backend status onto the lease state machine (idempotent)."""
         assert live.handle is not None
-        st = self.backend.status(live.handle)
+        try:
+            st = self.backend.status(live.handle)
+        except BackendError as error:
+            self.budget.ledger.record(LedgerKind.NOTE, ref=str(live.rec.id), charged=False,
+                note="backend status observation unavailable; lease retained",
+                data={"operation":"status", "observation_error_type":type(error).__name__, "lease_retained":True})
+            raise BackendObservationError("lease status observation unavailable; query the same lease again") from error
         rec = live.rec
         if rec.state == LeaseState.PROVISIONING and st == BackendState.RUNNING:
             rec.transition(LeaseState.READY)
             live.ready_deadline = time.monotonic() + rec.spec.timeout_s
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
+        return st
 
     def _fail(self, live: _Live, reason: str) -> None:
         rec = live.rec
@@ -485,19 +498,23 @@ class PolicyGateway:
         live = self._live_of(lid)
         self._authorize(live, requester, op="wait")
         deadline = time.monotonic() + timeout_s
+        last_observation_error = None
         while True:
             with live.lock:
+                self._enforce_timeout(live)
+                observed = None
+                last_observation_error = None
                 if not live.rec.state.terminal and live.handle is not None:
                     try:
-                        self._advance_from_backend(live)  # PROVISIONING->READY, or preemption -> FAILED
-                    except BackendError as e:
-                        self._fail(live, str(e))
+                        observed = self._advance_from_backend(live)
+                    except BackendObservationError as error:
+                        last_observation_error = error
                 self._enforce_timeout(live)
                 st = live.rec.state
-                if until == "READY" and st in (LeaseState.READY, LeaseState.RUNNING):
+                if last_observation_error is None and until == "READY" and st in (LeaseState.READY, LeaseState.RUNNING):
                     return st
                 if until == "DONE" and live.handle is not None and st in (LeaseState.READY, LeaseState.RUNNING):
-                    if self.backend.status(live.handle) == BackendState.EXITED:
+                    if observed == BackendState.EXITED:
                         return st
                 if st.terminal:
                     raise RuntimeError(
@@ -505,6 +522,8 @@ class PolicyGateway:
                     )
             if time.monotonic() >= deadline:
                 st = live.rec.state
+                if last_observation_error is not None:
+                    raise BackendObservationError("wait deadline reached without observing lease status; same lease retained") from last_observation_error
                 raise RuntimeError(
                     f"lease {lid} wait until={until} timed out after {timeout_s:g}s "
                     f"(state={st.value})"
@@ -951,9 +970,27 @@ class PolicyGateway:
 
     # -------------------------------------------------------------- inspect
     def state(self, lid: LeaseId, requester: Requester = Requester.HOST) -> LeaseState:
+        """Observe the original resource, without replacing it on query failure."""
         live = self._live_of(lid)
         self._authorize(live, requester, op="state")
-        return live.rec.state
+        # An active foreground exec may hold this lock for hours. A status
+        # request must not silently wait behind it or report an old snapshot.
+        if not live.lock.acquire(blocking=False):
+            raise BackendObservationError("lease operation is busy; retry status on the same lease")
+        try:
+            self._enforce_timeout(live)
+            observation_error = None
+            if not live.rec.state.terminal and live.handle is not None:
+                try:
+                    self._advance_from_backend(live)
+                except BackendObservationError as error:
+                    observation_error = error
+                self._enforce_timeout(live)
+            if observation_error is not None and not live.rec.state.terminal:
+                raise observation_error
+            return live.rec.state
+        finally:
+            live.lock.release()
 
     def active_leases(self) -> list[LeaseId]:
         return [lid for lid, l in self._live.items() if not l.rec.state.terminal]

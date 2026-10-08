@@ -15,8 +15,9 @@ Contract summary
 * ``provision`` receives a ``ResolvedLease`` (spec + policy already merged by
   the gateway). The adapter must apply *all* policy fields it declares
   support for; it must not invent extra mounts / network / env.
-* Every method may raise ``BackendError`` (infra) -> lease goes to FAILED
-  and is not charged to the agent.
+* Execution/provision failures may raise ``BackendError`` (infra). A failed
+  status observation is not evidence of task failure: preserve the handle and
+  raise an observation error rather than return a cached successful state.
 * ``usage()`` returns ``None`` for anything not measured; never 0.
 * Interactive sessions are optional (``Capabilities.sessions``). If offered,
   ``open_channel`` returns a ``SessionChannel``; the gateway wraps it in
@@ -46,6 +47,14 @@ Handle = NewType("Handle", str)
 
 class BackendError(RuntimeError):
     """Infrastructure failure. Not attributable to the agent; not billed."""
+
+
+class BackendObservationError(BackendError):
+    """A status query could not observe the existing resource.
+
+    This is retryable on the same handle; it does not justify destroying or
+    replacing that resource. Terminal states require a successful observation.
+    """
 
 
 class NetworkMode(str, enum.Enum):
