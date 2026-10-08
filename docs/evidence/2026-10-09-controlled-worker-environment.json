@@ -1,0 +1,21 @@
+{
+  "evidence_class": "configured_image_python_and_offline_controlled_invocation",
+  "source_commit": "04e99ff",
+  "source_snapshot": "platform-worker-environment-20261009",
+  "source_archive_sha256": "53aa7be6346dba47f3e2a67db5842737b3926bf78a7f1e3431ac6e9b2c2eb772",
+  "windows": {"passed": 82, "failed": 0, "skipped": 1},
+  "linux": {"passed": 83, "failed": 0, "skipped": 0},
+  "tests": ["test_rjob_worker_environment.py", "test_rjob_worker_python.py", "test_rjob_credential_boundary.py", "test_rjob_rlaunch.py", "test_proc_runtime_policy.py", "test_runtime_installer_authority.py", "test_rjob_directory_transfer.py"],
+  "real_image_checks": {
+    "roll": {"image_digest": "sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820", "resolved_python": "/opt/conda/bin/python3.11", "network": "none", "job": "worker-offline-diag-v2-20261009-053956-e1a89-77e1a", "exit_code": 0, "cap_eff": "0000000000000000", "no_new_privs": "1", "external_route_errno": 101, "child_unshare_errno": 1, "namespace_differs_from_trusted_parent": true, "credential_boundary_checked": true, "scheduler_state": "Stopped"},
+    "agent": {"image_digest": "sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9", "resolved_python": "/usr/local/bin/python3.12", "network": "open", "job": "worker-env-diag-20261009-053625-72e187-86239439", "exit_code": 0, "credential_boundary_checked": true, "scheduler_state": "Stopped"}
+  },
+  "preserved_first_offline_probe": {"job": "worker-env-diag-20261009-053554-3def1e-55072157", "exit_code": 1, "metadata": null, "stderr_retained": false, "scheduler_state": "Stopped", "next_probe_observation": "Controlled child cannot read container init namespace metadata (errno 13); corrected probe compares with independently observed trusted parent and retains stderr."},
+  "all_v5_and_diagnostic_jobs_stopped": true,
+  "exact_owned_job_count": 10,
+  "gpu": 0,
+  "driver_calls": 0,
+  "research_calls": 0,
+  "research_acceptance": false,
+  "limitations": ["Network namespaces are per controlled invocation, not shared persistent loopback environments.", "No GPU/CUDA or model-training validation is implied.", "Protected fixed-grader staging, task layout adaptation and fresh AI4AI real closure remain pending."]
+}

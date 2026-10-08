@@ -12,3 +12,5 @@
 6. 新不可变源码/wheel 快照通过 Windows/Linux 合约、已安装入口、固定资产 preflight 与同镜像实际 setup/断网诊断；再验证 CUDA 和真实 Agent patch→proxy128→再修改→选择→matched baseline/selected fresh Formal413。此前失败不计完成轮次。
 
 状态：诊断已取得实际失败证据，任务运行已操作端中止并保留。实现和上述最终运行验收尚未完成；本工作包是训练/评测能执行所需的环境接入，不代替后续完整 TargetScope、恢复和递归目标。
+
+阶段进展：第 1/2 项共有实现 `04e99ff` 已通过 Windows 82 passed/1 skipped、Linux 83 passed，以及两镜像实际解释器/角色网络诊断。ROLL 子进程确实断网，保留 cap=0/NoNewPrivs=1/凭据边界；创建权限仅用于可信启动器。旧 namespace 元数据探针失败保留，修正观察方式后成功，10 个 task/diagnostic worker 全部 Stopped。第 3–6 项尚未完成；不开始 v6 研究运行。
