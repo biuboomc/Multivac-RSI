@@ -1,13 +1,12 @@
 """User-facing configuration entry for configured autonomous Agent runs.
 
-The first transport uses the existing local process runner. Container transports
-remain explicit launchers until their environment preparation contract is shared.
+Local and Compute worker transports share configured startup and task plugins.
 This module never supplies follow-up research instructions or scores a baseline.
 """
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import metadata
 import json
 from pathlib import Path
@@ -64,16 +63,22 @@ class RunConfig:
     agent: Mapping
     compute_plugins: tuple[str, ...] = ()
     adapter_plugins: tuple[str, ...] = ()
+    transport: str = "local_process"
+    worker: Mapping = field(default_factory=dict)
+    task_setup: str | None = None
+    task_setup_options: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
         object.__setattr__(self, "agent", freeze_json(self.agent))
+        object.__setattr__(self, "worker", freeze_json(self.worker))
+        object.__setattr__(self, "task_setup_options", freeze_json(self.task_setup_options))
 
     @classmethod
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -94,9 +99,43 @@ class RunConfig:
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")
-        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env"), "agent")
-        if agent.pop("transport", None) != "local_process":
-            raise ValueError("this entry currently supports only explicit local_process transport")
+        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker"), "agent")
+        transport = agent.pop("transport", None)
+        if transport not in {"local_process", "compute_worker"}:
+            raise ValueError("agent.transport must select explicit local_process or compute_worker")
+        worker = agent.pop("worker", {})
+        if transport == "local_process" and worker:
+            raise ValueError("local_process does not accept worker settings")
+        if transport == "compute_worker":
+            from rsiplat.agent_cpu import agent_cpu_lease_spec, container_gate_endpoint
+            from rsiplat.agent_gate import parse_gate_endpoint
+            worker = _object(worker, "agent.worker")
+            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root"), "agent.worker")
+            if not isinstance(worker.get("image"), str) or not worker["image"].strip():
+                raise ValueError("agent.worker.image is required")
+            resources = _object(worker.get("resources", {}), "agent.worker.resources")
+            _fields(resources, ("cpu", "mem_gb", "disk_gb"), "agent.worker.resources")
+            resources = {"cpu": 2.0, "mem_gb": 8, "disk_gb": 20, **resources}
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in resources.values()):
+                raise ValueError("worker resources must be positive numbers")
+            if any(not isinstance(resources[key], int) for key in ("mem_gb", "disk_gb")):
+                raise ValueError("worker mem_gb and disk_gb must be integers")
+            agent_cpu_lease_spec(timeout_s=int(agent.get("timeout_s", 7200)), image=worker["image"], **resources)
+            gate = _object(worker.get("gate"), "agent.worker.gate")
+            _fields(gate, ("listen", "advertise_host"), "agent.worker.gate")
+            if not isinstance(gate.get("listen"), str) or parse_gate_endpoint(gate["listen"], allow_zero=True)[0] != "tcp":
+                raise ValueError("worker gate.listen must be a tcp:// address")
+            if not isinstance(gate.get("advertise_host"), str) or not gate["advertise_host"].strip():
+                raise ValueError("worker gate.advertise_host is required")
+            container_gate_endpoint("tcp://0.0.0.0:1", advertise_host=gate["advertise_host"])
+            workdir = worker.get("workdir", "/workspace")
+            from pathlib import PurePosixPath
+            if not isinstance(workdir, str) or not PurePosixPath(workdir).is_absolute() or ".." in PurePosixPath(workdir).parts:
+                raise ValueError("worker workdir must be an absolute worker path")
+            worker = {**worker, "resources": resources, "gate": gate, "workdir": workdir}
+            if worker.get("runtime_source_root") is not None:
+                worker["runtime_source_root"] = str(resolve(worker["runtime_source_root"], "runtime_source_root"))
+            agent.setdefault("python", "python3")
         agent_env = _object(agent.get("env", {}), "agent.env")
         if any(not isinstance(v, str) for v in agent_env.values()):
             raise ValueError("agent.env values must be strings")
@@ -104,28 +143,44 @@ class RunConfig:
         secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", spec.driver.api_key_env}
         if secret_names & set(agent_env):
             raise ValueError("driver credentials must use driver.api_key_env, not literal agent.env values")
+        if any(key.startswith("RSI_AGENT_GATE") or key == "RSI_AGENT_RUNTIME_CONFIG" for key in agent_env):
+            raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
         _fields(plugins, ("compute", "adapters"), "plugins")
+        setup = _object(raw.get("task_setup", {}), "task_setup")
+        _fields(setup, ("plugin", "options"), "task_setup")
+        setup_name = setup.get("plugin")
+        if setup and (not isinstance(setup_name, str) or not setup_name.strip()):
+            raise ValueError("task_setup.plugin is required")
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
-                   _names(plugins.get("adapters", []), "plugins.adapters"))
+                   _names(plugins.get("adapters", []), "plugins.adapters"),
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")))
 
     def to_dict(self):
-        return {"schema_version": SCHEMA, "package": str(self.package), "run_dir": str(self.run_dir),
+        agent = {"transport": self.transport, **thaw_json(self.agent)}
+        if self.transport == "compute_worker":
+            agent["worker"] = thaw_json(self.worker)
+        raw = {"schema_version": SCHEMA, "package": str(self.package), "run_dir": str(self.run_dir),
                 "compute": {"backend": self.backend, "options": thaw_json(self.backend_options)},
-                "agent": {"transport": "local_process", **thaw_json(self.agent)},
+                "agent": agent,
                 "plugins": {"compute": list(self.compute_plugins), "adapters": list(self.adapter_plugins)}}
+        if self.task_setup:
+            raw["task_setup"] = {"plugin": self.task_setup, "options": thaw_json(self.task_setup_options)}
+        return raw
 
     def check(self):
         from rsiplat.compute.backends import available
         from rsiplat.task_package import load_task_package
         package = load_task_package(self.package)
-        if package.task_spec.isolation_label != "dev-open":
+        if self.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
             raise ValueError("local_process transport requires a dev-open task")
         if package.host.run_intent.ownership != "agent_owned":
             raise ValueError("configured runs require agent_owned task ownership")
         _selected_entries("rsiplat.backends", self.compute_plugins)
         _selected_entries("rsiplat.adapters", self.adapter_plugins)
+        if self.task_setup:
+            _selected_entries("rsiplat.task_setups", (self.task_setup,))
         if set(self.compute_plugins) & set(available()):
             raise ValueError("compute plugins cannot shadow built-in backend names")
         if self.backend not in set(available()) | set(self.compute_plugins):
@@ -138,6 +193,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
     from rsiplat.compute.backends import get_backend
     from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.host import Host
+    from rsiplat.task_setup import DefaultTaskSetup, validate_setup
     package = config.check()
     if config.run_dir.exists() and any(config.run_dir.iterdir()):
         raise ValueError("run_dir is not empty; do not reset an existing run or its budget")
@@ -151,17 +207,50 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
         factories[entry.name] = factory
     options = thaw_json(config.backend_options)
     backend = factories[config.backend](**options) if config.backend in factories else get_backend(config.backend, **options)
-    host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry)
+    setup = DefaultTaskSetup()
+    if config.task_setup:
+        entry, = _selected_entries("rsiplat.task_setups", (config.task_setup,))
+        factory = entry.load()
+        if not callable(factory):
+            raise TypeError("task setup plugin must provide a factory")
+        setup = validate_setup(factory(**thaw_json(config.task_setup_options)))
+    host = None
     try:
+        if setup.evaluation_binding == "worker_ready" and config.transport != "compute_worker":
+            raise ValueError("worker_ready task setup requires compute_worker transport")
+        package = setup.prepare_package(package)
+        if package.host.run_intent.ownership != "agent_owned":
+            raise ValueError("prepared task must retain agent_owned ownership")
+        if config.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
+            raise ValueError("prepared local_process task must remain dev-open")
+        host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
+                                      defer_evaluation=setup.evaluation_binding == "worker_ready")
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.
         with path.open("x", encoding="utf-8") as stream:
             json.dump(config.to_dict(), stream, ensure_ascii=False, indent=2)
             stream.write("\n")
-        return run_agent_process(host, AgentProcessSpec.from_mapping(thaw_json(config.agent)))
+        stage = Path(setup.prepare_agent(host, package))
+        if not stage.is_dir():
+            raise ValueError("task setup must provide an Agent staging directory")
+        spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
+        if config.transport == "local_process":
+            if stage.resolve() != host.workspace.resolve():
+                raise ValueError("local_process setup must prepare the Host workspace")
+            return run_agent_process(host, spec)
+        from rsiplat.agent_worker import run_configured_worker
+        def on_ready(compute, lease):
+            setup.bind_worker(host, package, compute, lease)
+            if host._eval_broker is None:
+                raise ValueError("task setup did not bind configured evaluation before Agent execution")
+        return run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
     finally:
-        host.close()
+        try:
+            setup.close(host)
+        finally:
+            if host is not None:
+                host.close()
 
 
 def main(argv=None):
@@ -174,7 +263,7 @@ def main(argv=None):
         if args.check:
             package = config.check()
             report = {"ok": True, "mode": "configuration_check", "task_id": package.task_spec.task_id,
-                      "transport": "local_process", "backend": config.backend,
+                      "transport": config.transport, "backend": config.backend,
                       "driver": AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.to_dict()}
         else:
             report = run_from_config(config)

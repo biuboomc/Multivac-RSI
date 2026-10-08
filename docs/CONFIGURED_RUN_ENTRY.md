@@ -2,7 +2,7 @@
 
 `rsiplat-run <config.json>` 把已有 Task Package、算力后端、配置评测器、Monitor 和真实 Harness 进程装配起来。Host 初始化一次；样本、源码、执行请求、评测请求与后续研究 prompt 由 Agent 产生。
 
-当前入口支持显式 `local_process` transport 和 `dev-open` 任务。它与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。远端 GPQA 仍走现有 CPU worker launcher，容器准备/任务插件的统一装配还未完成。不会把不支持的 transport 降级成本地进程。
+入口支持显式 `local_process` 和 `compute_worker` transport。本地进程仅支持 `dev-open`，与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。Compute worker 的隔离、网络和挂载由所选后端与 TaskSpec 决定；选择这个 transport 本身不提供隔离保证。不会将未知 transport 降级成本地进程。
 
 ## 本地开源库示例
 
@@ -40,8 +40,34 @@ my-cluster = "my_package.compute:backend_factory"
 
 密钥只通过 `driver.api_key_env` 引用运行进程环境，不写进 `agent.env` 或配置快照。Host 在 `control/run_config.json` 保存启动选择，RunIntent 继续承载任务权威配置；此快照不等同于硬权限控制。
 
+## Compute worker 与任务准备插件
+
+`examples/run_configs/rsibench_gpqa_worker.json` 展示相同入口如何启动远端 GPQA。先安装当前版本平台以注册 `rsiplat.task_setups` entry point，再在控制端填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host`、后端路径及公开模型资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。
+
+Agent 的 `worker.image` 显式使用 digest pin；`resources` 只接受 CPU、内存、磁盘，初始研究 Agent worker 保持零 GPU。训练资源由 Agent 通过 Gate 另外申请。`python` 是 worker 中的解释器名称或路径；不会默认复制控制端解释器。`runtime_source_root` 可选，指定包含 `src/rsiplat` 的已审核源码，由现有平台运行时传输机制校验并安装。没有设置时使用镜像中的平台版本，部署者须确认版本兼容。
+
+`gate.listen` 接受端口 0，由系统分配实际端口；`advertise_host` 必须是 worker 可到达的控制端地址。TCP Gate 令牌在本次进程内生成，通过执行通道传给 worker，不写入启动快照。它属于 Agent 平台访问身份；调度器凭据留在后端。控制端不依赖 Unix socket。当前 TCP 没有 TLS，应使用受信网络或由部署环境提供加密通道。
+
+任务准备代码通过已安装 entry point 接入：
+
+```toml
+[project.entry-points."rsiplat.task_setups"]
+my-task = "my_package.setup:setup_factory"
+```
+
+配置选择 `task_setup.plugin="my-task"`，`task_setup.options` 传给 factory；不接受任意 Python 导入路径。插件实现 `TaskSetup`：
+
+1. `prepare_package(package)` 返回最终任务包，发生在权威配置冻结前。
+2. `prepare_agent(host, package)` 返回只含 Agent 可见资产的 staging 目录。本地 transport 必须直接准备 `host.workspace`。
+3. `bind_worker(host, package, compute, lease)` 在 worker 就绪后、Agent 进程启动前绑定固定 evaluator、引用模型与候选空间。使用 `evaluation_binding="worker_ready"` 时，Host 延迟创建 Broker；插件必须完成绑定，否则拒绝启动 Agent。普通任务可声明 `"startup"`。
+4. `close(host)` 回收插件自己的资源；初始化失败时 host 可能为 None。平台另负责 Host 与 worker 租约的关闭。
+
+这些是可信控制端插件，不是 Agent 可改脚本。插件只做固定环境准备和协议绑定，不主动评分或编排研究下一轮。GPQA 插件的公开模型复制、trainer、共享挂载和评分器绑定已从旧 launcher 迁出；旧脚本保留兼容导出。该插件当前要求 rjob 分配的共享 RSI 目录，换物理环境需替换/适配任务准备插件。其他远端任务也须确保 evaluator 使用同一冻结候选来源；默认 staging 并不会自动把远端写入同步回 Host workspace。
+
+本示例沿用 Gemini 3.8 Flash driver，与 MiniCPM target 分开。用户本地 serve 可以通过 `driver.kind/base_url/model` 替换，且无需改 worker 生命周期；可达性和实际工具调用能力仍需实跑验证。代理通过 `agent.env` 显式配置，不从 Host 的环境自动继承。示例没有实际调用模型，配置检查不证明五轮研究闭环。
+
 ## 当前限制与验证
 
-非空 `run_dir` 拒绝重启，避免覆盖旧证据或重置预算；该入口尚未提供恢复。统一容器 transport、私有资产准备、多 target 装配和五任务迁移仍需继续。
+非空 `run_dir` 拒绝重启，避免覆盖旧证据或重置预算；该入口尚未提供恢复。多 target 装配、其余任务迁移和五任务真实验收仍需继续。
 
-相关检查覆盖路径解析、未知字段/transport 拒绝、凭据引用、显式插件加载、配置留存、一次真实 command evaluator 评分/最终选择，以及旧目录保护。测试中的 Agent transport 是脚本替身，仅证明装配，不证明模型自主性。
+相关检查覆盖路径解析、未知字段/transport 拒绝、凭据引用、显式插件加载、配置留存、一次真实 command evaluator 评分/最终选择、旧目录保护、包变换/worker 绑定顺序、资源与解释器传递、TCP 身份校验、错误清理及失败报告保真。测试中的 Agent transport 是脚本替身，仅证明装配，不证明模型自主性。

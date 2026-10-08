@@ -74,7 +74,7 @@ def test_startup_freezes_config_runs_real_evaluator_and_does_not_replace_existin
     assert (config.run_dir / 'control/run_config.json').read_bytes() == frozen
 
 
-@pytest.mark.parametrize('transport',['compute_worker',None])
+@pytest.mark.parametrize('transport',['unknown',None])
 def test_unsupported_transport_does_not_fall_back(tmp_path,transport):
     path, raw = setup_config(tmp_path)
     raw['agent']['transport'] = transport
@@ -96,6 +96,150 @@ def test_literal_driver_credentials_are_rejected_and_check_never_resolves_key(tm
     assert main([str(path),'--check']) == 0
     assert 'test-secret' not in capsys.readouterr().out
     assert not (tmp_path / 'run').exists()
+
+
+def worker_settings():
+    return {'image':'registry.example/agent@sha256:' + 'a'*64,
+            'resources':{'cpu':8,'mem_gb':128,'disk_gb':40},
+            'gate':{'listen':'tcp://0.0.0.0:0','advertise_host':'192.0.2.1'}}
+
+
+def test_worker_configuration_is_explicit_and_roundtrips(tmp_path):
+    path, raw = setup_config(tmp_path)
+    raw['agent'].update(transport='compute_worker', worker=worker_settings())
+    path.write_text(json.dumps(raw))
+    config = RunConfig.load(path)
+    config.check()
+    assert config.agent['python'] == 'python3'
+    assert config.worker['resources']['mem_gb'] == 128
+    path.write_text(json.dumps(config.to_dict()))
+    assert RunConfig.load(path).to_dict() == config.to_dict()
+    assert not config.run_dir.exists()
+
+
+@pytest.mark.parametrize('change', ['image','gpu','gate','workdir','literal_gate_token','resource'])
+def test_invalid_worker_settings_fail_without_resources(tmp_path, change):
+    path, raw = setup_config(tmp_path)
+    worker = worker_settings()
+    if change == 'image': worker['image'] = 'floating:tag'
+    if change == 'gpu': worker['resources']['gpu'] = 1
+    if change == 'gate': worker['gate']['advertise_host'] = '127.0.0.1'
+    if change == 'workdir': worker['workdir'] = '../host'
+    if change == 'literal_gate_token': worker['gate']['token'] = 'secret'
+    if change == 'resource': worker['resources']['cpu'] = False
+    raw['agent'].update(transport='compute_worker', worker=worker)
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError): RunConfig.load(path)
+    assert not (tmp_path/'run').exists()
+
+
+def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tmp_path,monkeypatch):
+    from dataclasses import replace
+    from rsiplat.task_setup import DefaultTaskSetup
+    path, raw = setup_config(tmp_path)
+    raw['agent'].update(transport='compute_worker',worker=worker_settings())
+    raw['task_setup'] = {'plugin':'custom','options':{'asset':'public'}}
+    path.write_text(json.dumps(raw))
+    events = []
+    class Setup(DefaultTaskSetup):
+        evaluation_binding = 'worker_ready'
+        def prepare_package(self,package):
+            events.append('prepare_package')
+            task = replace(package.task_spec,extra={**package.task_spec.extra,'setup_marker':'prepared'})
+            return replace(package,host=replace(package.host,task_spec=task))
+        def prepare_agent(self,host,package):
+            events.append('prepare_agent')
+            assert host._eval_broker is None
+            assert host.task.extra['setup_marker'] == 'prepared'
+            assert (host.run_dir/'control/authority.json').is_file()
+            return host.workspace
+        def bind_worker(self,host,package,compute,lease):
+            events.append('bind_worker')
+            from rsiplat.eval_broker import EvalBroker
+            host.bind_eval_session(broker=EvalBroker.open_from_package(package,workroot=host.workspace,
+                run_dir=host.run_dir/'heval',journal=host.trajectory_journal()))
+            from rsiplat.eval_broker import EvalBrokerError
+            with pytest.raises(EvalBrokerError, match='no eval result'):
+                host._eval_broker.last_result()
+        def close(self,host):
+            events.append('close')
+    class Entry:
+        name='custom'
+        def load(self):
+            events.append('load')
+            return lambda asset: Setup()
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    config=RunConfig.load(path)
+    config.check()
+    assert events == []
+    def launch(host,spec,worker,*,stage_dir,on_ready):
+        events.append('allocate')
+        on_ready(host.host_compute(),'lease-test')
+        events.append('agent')
+        assert host._eval_broker is not None
+        return {'ok':True,'stop':'agent'}
+    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    assert run_from_config(config)['ok']
+    assert events == ['load','prepare_package','prepare_agent','allocate','bind_worker','agent','close']
+
+
+def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatch):
+    from rsiplat.task_setup import DefaultTaskSetup
+    path,raw=setup_config(tmp_path)
+    raw['task_setup']={'plugin':'broken'}
+    path.write_text(json.dumps(raw))
+    closed=[]
+    class Broken(DefaultTaskSetup):
+        def prepare_agent(self,host,package):
+            raise RuntimeError('asset failure')
+        def close(self,host):
+            closed.append(host)
+    class Entry:
+        name='broken'
+        def load(self): return Broken
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    with pytest.raises(RuntimeError,match='asset failure'):
+        run_from_config(RunConfig.load(path))
+    assert len(closed)==1
+    assert (tmp_path/'run/control/run_config.json').exists()
+
+
+def test_configured_gpqa_plugin_binds_public_assets_without_eager_evaluation(tmp_path,monkeypatch):
+    from pathlib import Path
+    from rsiplat.compute.backends.local import LocalProcessBackend
+    from rsiplat.task_setups.rsibench_gpqa import GpqaTaskSetup
+    path, raw=setup_config(tmp_path)
+    raw['package']=str(Path(__file__).resolve().parents[1]/'examples/task_packages/rsibench_gpqa_diamond')
+    raw['agent'].update(transport='compute_worker',worker=worker_settings())
+    model=tmp_path/'model'
+    model.mkdir()
+    (model/'config.json').write_text('{}')
+    raw['task_setup']={'plugin':'rsibench-gpqa','options':{'model_source':str(model)}}
+    path.write_text(json.dumps(raw))
+    class Entry:
+        name='rsibench-gpqa'
+        def load(self): return GpqaTaskSetup
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    backend=LocalProcessBackend(tmp_path/'units')
+    backend._rsi_host_root=tmp_path/'rsi'
+    backend._platform_rsi_name='owned-test-mount'
+    monkeypatch.setattr('rsiplat.compute.backends.get_backend',lambda *args,**kwargs:backend)
+    launches=[]
+    def launch(host,spec,worker,*,stage_dir,on_ready):
+        launches.append(spec)
+        assert host._eval_broker is None
+        assert host.authority.to_dict()['run_intent']['evaluation']['execution_mode']=='async'
+        on_ready(host.host_compute(),'owned-test-lease')
+        view=host._eval_broker.task_view({})
+        assert view['baseline']['reference_id']=='pristine_model'
+        assert (tmp_path/'rsi/owned-test-mount/self/base/config.json').is_file()
+        assert not (host.run_dir/'heval/baseline_receipt.json').exists()
+        assert not (stage_dir/'eval').exists()
+        assert 'request-final' in (stage_dir/'.rsi/opening_brief.md').read_text()
+        return {'ok':False,'stop':'test_transport_only'}
+    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    report=run_from_config(RunConfig.load(path))
+    assert report['ok'] is False and len(launches)==1
 
 
 def test_only_explicit_plugin_selection_is_imported(tmp_path,monkeypatch):
