@@ -265,6 +265,7 @@ class EvalBroker:
         backend_kwargs: Mapping[str, Any] | None = None,
         resume: bool = False,
         adapter_registry: Any = None,
+        runtime_context: Any = None,
     ) -> "EvalBroker":
         """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
         from rsiplat.task_package import TaskPackage
@@ -278,13 +279,13 @@ class EvalBroker:
             target.get("backend_api_version") or target.get("execution_mode") == "async" or target.get("required_capabilities")
         ):
             from rsiplat.evaluation_runtime import evaluation_backend_from_config
-            evaluation_backend = evaluation_backend_from_config(target, registry=adapter_registry)
+            evaluation_backend = evaluation_backend_from_config(target, registry=adapter_registry, runtime_context=runtime_context)
         if evaluation_adapter is None and evaluation_backend is None and (
             adapter_registry is not None or configured_name in {"command", "lm_eval_harness"}
             or isinstance(runtime, Mapping) and runtime.get("command")
         ):
             from rsiplat.evaluation_runtime import evaluation_adapter_from_config
-            evaluation_adapter = evaluation_adapter_from_config(target, registry=adapter_registry)
+            evaluation_adapter = evaluation_adapter_from_config(target, registry=adapter_registry, runtime_context=runtime_context)
         profile = package.host.eval_profiles[0] if package.host.eval_profiles else None
         # Ensure profile.raw carries the package score_backend name when missing.
         raw = dict(profile.raw or {}) if profile is not None else {}
