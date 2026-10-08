@@ -1,0 +1,150 @@
+{
+  "evidence_class": "configured_ai4ai_v6_completed_training_fixed_grader_environment_failure",
+  "run_id": "configured-ai4ai-20261009-064028",
+  "source_snapshot": "platform-ai4ai-ready-v6",
+  "deployed_source_sha256": "a2db57bd1f7426f0834d05694a73a129399d259e62d7dfbd3068a3087b7de3f5",
+  "driver_model": "gemini-3.8-flash",
+  "target_model": "MiniCPM5-2B",
+  "controller_live": false,
+  "controller_status": "failed",
+  "accepted_attempts": [
+    {
+      "attempt_id": "att-c9dcf01732",
+      "requester": "agent",
+      "evaluation_handle": "eval-b1a08f396fe44ce699971a9defcdce5c",
+      "frozen_patches": [
+        {
+          "name": "candidate.patch",
+          "sha256": "e1812b0f597a6b0cf73f6783c34b5931b4cc51b51f6880e5a6ca3084269c8de4"
+        }
+      ]
+    }
+  ],
+  "training_summaries": [
+    {
+      "token": "f09440ec6d",
+      "offline": true,
+      "export_mode": "adapter",
+      "steps_requested": 772,
+      "steps_completed": 707,
+      "train_rows": 61135,
+      "train_pool_rows": 61135,
+      "eval_rows": 128,
+      "global_pair_batch": 16,
+      "initial_reward_accuracy": null,
+      "final_reward_accuracy": null,
+      "best_reward_accuracy": null,
+      "train_loss": 0.5924436961744597,
+      "train_runtime_seconds": 2235.8933,
+      "wall_seconds": 2403.9836837071925,
+      "optimizer_steps_per_second": 0.31620471334656264
+    }
+  ],
+  "original_failure": {
+    "phase": "proxy_score",
+    "retryable": false,
+    "timed_out": false,
+    "kind": "unknown",
+    "cause": "Permission denied: '/out/.ai4ai-operation.lock'",
+    "exit_code": 1
+  },
+  "platform_report": {
+    "ok": false,
+    "stop": "task_finalization_failed",
+    "returncode": 255,
+    "session_id": "ai4ai-agent",
+    "native_evidence": {
+      "ok": true,
+      "engine": "dsh",
+      "session_id": "ai4ai-agent",
+      "archive_sha256": "b489d86c83ed2b102185ff9dc207090a274a02afb518a2101375ff528e705fb9",
+      "files": 2,
+      "native_records": 2016,
+      "mode": "required",
+      "retained": true,
+      "artifact_id": "art-67e1906d400c"
+    },
+    "task_finalization": {
+      "ok": false,
+      "reason": "Agent session did not complete; no Formal replay started"
+    },
+    "agent_stop": "missing_session_report"
+  },
+  "operator_intervention": {
+    "evidence_class": "operator_infrastructure_interruption",
+    "initiator": "operator",
+    "run_dir": "/home/account/ai4ai-dpo-private/configured/configured-ai4ai-20261009-064028",
+    "job": "rsi-20261009-064028-399617-29484380",
+    "reason": "Fixed proxy grader lock defaults to /out outside the configured writable runtime layout",
+    "original_failure_token": "f09440ec6d",
+    "retained_live_trace": {
+      "ok": true,
+      "engine": "dsh",
+      "session_id": "ai4ai-agent",
+      "archive_sha256": "ac4a4d7cc58d317042d070e881c400b521e51b0fbe0e83e5e9b9804b122d7d2e",
+      "files": 2,
+      "native_records": 2014
+    },
+    "signal_exit_code": 0,
+    "target": {
+      "target_pid": 291,
+      "signal": "SIGINT",
+      "session_id": "ai4ai-agent"
+    },
+    "observed_at": 1791503195.2647862,
+    "research_changes": 0,
+    "research_acceptance": false
+  },
+  "owned_jobs": [
+    {
+      "job": "ai4ai-formal-20261009-070034-545b2f-35157734",
+      "role": "replay",
+      "mount": "rsi-20261009-064051-5022f859",
+      "state": "Stopped"
+    },
+    {
+      "job": "rsi-20261009-064028-399617-29484380",
+      "role": "agent",
+      "mount": "rsi-20261009-064028-8078f76a",
+      "state": "Stopped"
+    }
+  ],
+  "all_owned_jobs_stopped": true,
+  "research_acceptance": false,
+  "proxy_receipt_count": 0,
+  "formal_result": null,
+  "repair": {
+    "linux": {
+      "passed": 55,
+      "failed": 0
+    },
+    "task_source_commit": "e1be4b9",
+    "full_proxy_diagnostic_status": "running",
+    "preserved_first_diagnostic_failure": {
+      "evidence_class": "fixed_grader_proxy128_environment_diagnostic",
+      "source_snapshot": "platform-ai4ai-score-layout-v1-20261009",
+      "source_archive_sha256": "818bd8c03f7ba6af2bd5166bfaf78a09abd4c22f5a984a4646687476613a0d78",
+      "source_commit": "e1be4b9",
+      "gpu": 1,
+      "cpu": 8,
+      "mem_gb": 128,
+      "driver_calls": 0,
+      "new_training_runs": 0,
+      "research_acceptance": false,
+      "formal_data_copied": false,
+      "reused_training_steps": 707,
+      "checkpoint_sha256_observed_after_failure": "018395c32a2cc5f642f11787319703bbc15f1092b498c1c8450af6cb67c8d120",
+      "original_failed_run": "configured-ai4ai-20261009-064028",
+      "original_attempt_id": "att-c9dcf01732",
+      "ok": false,
+      "error_type": "FileNotFoundError",
+      "error_summary": "/mnt/shared-storage-user/account/rsi/rsi-20261009-075225-9cbd986e/assets/ultrafeedback"
+    },
+    "windows": {
+      "passed": 55,
+      "failed": 0
+    },
+    "source_archive_sha256": "818bd8c03f7ba6af2bd5166bfaf78a09abd4c22f5a984a4646687476613a0d78",
+    "limitation": "A Host fixed-grader diagnostic does not turn the original failed attempt into a successful Agent loop."
+  }
+}
