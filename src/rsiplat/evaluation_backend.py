@@ -33,6 +33,29 @@ class EvaluationCapabilityError(EvaluationBackendError):
     pass
 
 
+@dataclass(frozen=True)
+class EvaluationFailure:
+    """Public diagnostic category; never carries arbitrary exception text."""
+    kind: str
+    retryable: bool = False
+
+    def __post_init__(self):
+        if type(self.kind) is not str or self.kind not in {"infrastructure", "candidate", "evaluator", "provider", "unknown"}:
+            raise ValueError("invalid evaluation failure kind")
+        if type(self.retryable) is not bool:
+            raise ValueError("evaluation failure retryable must be boolean")
+
+    def agent_projection(self) -> dict[str, object]:
+        return {"kind": self.kind, "retryable": self.retryable}
+
+
+class EvaluationExecutionError(EvaluationBackendError):
+    """An adapter declares failure semantics while retaining private details."""
+    def __init__(self, message: str, *, kind: str, retryable: bool = False):
+        super().__init__(message)
+        self.failure = EvaluationFailure(kind, retryable)
+
+
 def _digest(value: object) -> str:
     blob = json.dumps(thaw_json(value), sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -88,6 +111,7 @@ class EvaluationStatus:
     started_at: float | None = None
     ended_at: float | None = None
     error: str | None = None
+    failure: EvaluationFailure | None = None
 
 
 class EvaluationBackend(Protocol):
@@ -145,6 +169,7 @@ class ThreadedEvaluationBackend:
             "run_dir": str(status.handle.run_dir), "state": status.state,
             "created_at": status.created_at, "started_at": status.started_at, "ended_at": status.ended_at,
             "error": status.error, "target_sha256": _digest(entry.target), "receipt": receipt_data,
+            "failure": status.failure.agent_projection() if status.failure is not None else None,
         }
         document["sha256"] = _digest(document)
         path = status.handle.run_dir / "backend_state.json"
@@ -183,7 +208,7 @@ class ThreadedEvaluationBackend:
             receipt = adapter.score(candidate, target, run_dir=entry.status.handle.run_dir)
             expected = target.get("evaluator_runtime", {}).get("fingerprint")
             if expected and receipt.evaluator_fingerprint != expected:
-                raise EvaluationBackendError("evaluator fingerprint differs from configured target")
+                raise EvaluationExecutionError("evaluator fingerprint differs from configured target", kind="evaluator")
             # Ensure plugins return a serializable, detached receipt.
             receipt = replace(receipt, metrics=freeze_json(receipt.metrics), metadata=freeze_json(receipt.metadata))
             with entry.lock:
@@ -193,7 +218,8 @@ class ThreadedEvaluationBackend:
         except Exception as exc:
             with entry.lock:
                 entry.receipt = None
-                entry.status = replace(entry.status, state="failed", ended_at=time.time(), error=str(exc))
+                failure = exc.failure if isinstance(exc, EvaluationExecutionError) else EvaluationFailure("unknown")
+                entry.status = replace(entry.status, state="failed", ended_at=time.time(), error=str(exc), failure=failure)
                 try:
                     self._persist(entry)
                 except OSError:

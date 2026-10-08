@@ -54,6 +54,24 @@ rsiplat eval request-final --attempt-id <attempt-id>
 
 ## 自有评测插件
 
+### 失败分类
+
+异步状态可以提供 `EvaluationStatus.failure=EvaluationFailure(kind, retryable)`。`kind` 仅支持 `infrastructure`、`candidate`、`evaluator`、`provider`、`unknown`；`retryable` 必须为布尔值。旧后端未提供分类时，Broker 返回 `unknown/false`。分类不包含自由文本，原始报错留在控制侧。
+
+同步库适配器通过共有异常显式声明语义，线程桥会将它持久化到原句柄：
+
+```python
+from rsiplat.evaluation_backend import EvaluationExecutionError
+
+raise EvaluationExecutionError(
+    private_diagnostic,
+    kind="infrastructure",
+    retryable=False,
+)
+```
+
+不要将所有 `ValueError` 或非零退出猜成候选失败；只有适配器了解任务语义时才标明类别。Broker 校验回执失败属于 `evaluator`。Agent 的 `attempt-status/wait` 只获得通用错误及 `failure` 的两个白名单字段。`retryable` 是诊断声明，平台不会因此重跑评分、切换 driver 或产生研究方案；provider refusal 也不能用于自动绕过或重试。当前线程桥仍不支持恢复失败/正在运行的句柄，新增分类不改变这些能力。
+
 ### Agent 请求参考模型评测
 
 需要同协议基线的任务可声明 `baseline: {"required": true, "reference_id": "public-base", "comparison": "matched_base_model", "metric": "accuracy"}`。基线配置由 Task Package 传入 RunIntent；Host 在初始化时调用 `broker.bind_reference("public-base", pristine_model_path)`，只冻结参考对象，不执行评分。该 API 当前针对单个主 target 的参考对象，不能据此声称多 target 的 baseline 已完整装配。
