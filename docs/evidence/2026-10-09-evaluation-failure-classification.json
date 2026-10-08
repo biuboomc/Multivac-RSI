@@ -1,0 +1,21 @@
+{
+  "evidence_class": "evaluation_failure_contract_validation",
+  "source_snapshot_archive_sha256": "714a5786046df4565fab4f08756f1a9c446017029fe4006e1832b711671db826",
+  "windows": {"passed": 35, "failed": 0, "skipped": 0},
+  "linux": {"passed": 35, "failed": 0, "skipped": 0},
+  "tests": ["test_evaluation_failures.py", "test_evaluation_backend.py", "test_eval_broker_adapter.py", "test_evaluation_runtime_context.py"],
+  "verified": [
+    "Typed categories and retryability are persisted on the original asynchronous handle.",
+    "Agent projection excludes raw diagnostic text, private paths and provider response content.",
+    "Unclassified exceptions and legacy status objects project unknown/false.",
+    "Receipt contract failure projects evaluator/false without producing completed research history.",
+    "Repeated status queries do not rerun the scorer even when retryable is true.",
+    "Observation timeout and completed-receipt restoration regressions retain their existing semantics."
+  ],
+  "research_acceptance": false,
+  "limitations": [
+    "The live AI4AI v4 snapshot is unchanged and does not include this new contract field.",
+    "Third-party adapters must declare meaningful failure categories explicitly; this does not prove all libraries classify their real failures.",
+    "Running cancellation and failed/live resume remain unsupported in the threaded bridge."
+  ]
+}

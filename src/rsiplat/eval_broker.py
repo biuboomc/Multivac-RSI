@@ -703,9 +703,16 @@ class EvalBroker:
                 if entry.get("reference_id"):
                     self._persist_state()
             public_state = "failed" if entry["error"] else state.state
+            failure = None
+            if public_state == "failed":
+                from rsiplat.evaluation_backend import EvaluationFailure
+                declared = getattr(state, "failure", None)
+                failure = (EvaluationFailure("evaluator") if entry["error"] else
+                           declared if isinstance(declared, EvaluationFailure) else EvaluationFailure("unknown"))
             return {"attempt_id": aid, "status": public_state, "evaluation_handle": entry["handle"].agent_projection(),
                     **({"reference_id": entry["reference_id"], "metrics": dict(entry.get("metrics", {}))} if entry.get("reference_id") and public_state == "completed" else {}),
-                    **({"error": "evaluation failed; evaluator diagnostics retained by Host"} if public_state == "failed" else {})}
+                    **({"error": "evaluation failed; evaluator diagnostics retained by Host",
+                        "failure": failure.agent_projection()} if failure is not None else {})}
 
     def wait_attempt(self, req: Mapping[str, Any]) -> dict[str, Any]:
         aid = str(req.get("attempt_id") or "")

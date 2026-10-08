@@ -107,6 +107,21 @@ class DshHarness(CliHarnessGlue):
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
 
+    def __init__(self):
+        super().__init__()
+        self._sdk_context = None
+        self._sdk = None
+        self._sdk_options = None
+
+    def stop(self):
+        context = self._sdk_context
+        self._sdk_context = self._sdk = self._sdk_options = None
+        try:
+            if context is not None:
+                context.__exit__(None, None, None)
+        finally:
+            super().stop()
+
     def capabilities(self) -> HarnessCapabilities:
         caps = super().capabilities()
         notes = list(caps.notes)
@@ -226,8 +241,15 @@ class DshHarness(CliHarnessGlue):
             model=str(kwargs.get("model") or "") or None,
         )
         try:
-            with DeepSeekHarness(**kwargs) as harness:  # type: ignore[arg-type]
-                result = harness.run(prompt, session_id=session_id)
+            if self._sdk_context is None:
+                self._sdk_options = kwargs
+                self._sdk_context = DeepSeekHarness(**kwargs)  # type: ignore[arg-type]
+                self._sdk = self._sdk_context.__enter__()
+            elif kwargs != self._sdk_options:
+                return HarnessTurnResult(messages=(), status="error", error="DSH runtime options changed during a live session")
+            if self._sdk is None:
+                return HarnessTurnResult(messages=(), status="error", error="DSH runtime did not initialize")
+            result = self._sdk.run(prompt, session_id=session_id)
             events = getattr(result, "events", ()) or ()
             # Preserve actual SDK events for the ownership audit. This is
             # observational evidence; it never generates a research action.

@@ -1,0 +1,35 @@
+{
+  "evidence_class": "configured_ai4ai_v4_installed_readiness_and_live_startup",
+  "task_source_commit": "23e3d04",
+  "common_compute_commit": "dbfa94b",
+  "source_archive_sha256": "b713661b4381ee44a99532228bb7dd239f70cac239226e7fa1c7e4a843bfa9b6",
+  "wheel_sha256": "8ca310875849d018c59927d289c70428a035cd43b8967b04bcb61c5b53893b65",
+  "source_snapshot": "platform-ai4ai-ready-v4",
+  "installed_runtime": "ai4ai-ready-wheel-runtime-v4",
+  "windows_targeted_tests": {"passed": 94, "failed": 0, "skipped": 0},
+  "linux_targeted_tests": {"passed": 94, "failed": 0, "skipped": 0},
+  "installed_cli_check": true,
+  "pinned_input_preflight": true,
+  "upstream_revision": "5ced1e2eb1882baf52e6d928f9257006aa71968c",
+  "proxy_evaluator_fingerprint": "ai4ai-dpo@sha256:321193819504ceba207e3dc6e4019a27200dc5ebced7666ef9a5fb335a64384f",
+  "replay_compute": {"worker_python": "/opt/conda/bin/python3", "proc_runtime_writes": true, "automount_service_account_token": false},
+  "run": {
+    "run_id": "configured-ai4ai-20261009-034006",
+    "run_dir": "/home/account/ai4ai-dpo-private/configured/configured-ai4ai-20261009-034006",
+    "controller_pid": 1482589,
+    "controller_live_at_observation": true,
+    "driver_model": "gemini-3.8-flash",
+    "driver_timeout_s": 7200,
+    "target_model": "MiniCPM5-2B",
+    "worker": "rsi-20261009-034007-e99162-7823105",
+    "scheduler_state_at_observation": "Running",
+    "first_task_view": {"ok": true, "ts": "2026-10-08T19:41:25Z"},
+    "receipts_at_observation": 0
+  },
+  "research_acceptance": false,
+  "limitations": [
+    "Readiness and live startup do not prove GPU training, feedback iteration, final selection or Formal evaluation.",
+    "The interpreter/confinement diagnostic used zero GPUs and no research calls.",
+    "The previous v3 infrastructure failure and operator interruption are preserved independently."
+  ]
+}

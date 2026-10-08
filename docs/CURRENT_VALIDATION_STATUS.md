@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | 独立分支 v3 已实现配置入口、异步评测、选后 Formal、源码/训练归档/评分权重关联和 required 原生轨迹。安装入口、固定输入 preflight、Linux 90 项检查成功；启动脚本已准备 | 等待可复用 driver 凭据位置，启动新 Gemini 源码/proxy128 闭环及 baseline/selected fresh Formal413 实跑；历史 closure 仅作对照 |
+| AI4AI DPO / Formal | v3 暴露镜像解释器配置问题并已修复。v4 的 Gemini Agent 自主修改 beta、提交 `att-08636cba15`，但第二 turn 因 SDK runtime 被重建而报同名 session 已存在。两个 worker Stopped，1180 条原生记录留存并重新校验。共有生命周期修复通过双平台各 38 项检查及真实 0 GPU SDK 两 turn/历史/留存验证。v5 新快照通过 Windows/Linux 各 137 项检查、安装入口及固定输入 preflight；`configured-ai4ai-20261009-045348` 已启动，04:54:24 观察 Agent worker Running | 真实 Gemini 源码/proxy128 闭环仍待验收，启动观察时无训练完成、proxy 分数或最终选择。之后验证 baseline/selected fresh Formal413 与完整收尾。真实 SDK 诊断不是研究验收；后续状态以运行记录为准 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
@@ -15,7 +15,7 @@
 | 适配维度 | 平台共有职责 | 任务配置/插件职责 | 尚需公共改进或验证 |
 | --- | --- | --- | --- |
 | 启动 | 一个配置入口、明确插件选择、权威快照、Agent worker 生命周期 | 公共材料准备、固定引用、物理环境绑定 | 非共享挂载环境接入与外部用户首跑 |
-| 研究循环 | Agent 请求、候选冻结、反馈和最终选择、停止规则 | 改数据/源码/权重、trainer 与方法 | 当前 DPO 准备只支持次数预算；时间/自主模式须补装配 |
+| 研究循环 | Agent 请求、候选冻结、反馈和最终选择、停止规则 | 改数据/源码/权重、trainer 与方法 | AI4AI 分支 `f01b11c` 新增显式 replay 总额度，装配时间/自主模式而不增加隐藏轮数上限；Windows/Linux 各 101 项检查通过，尚无这两种模式的真实训练验收。已结束的 v3 使用次数模式，因基础设施失败没有完成轮次 |
 | 评测 | 异步句柄、能力协商、数字回执、反馈 ACL | GPQA full100、IFEval proxy/Formal、DROP、AIME、AAR 私有协议 | running cancel/live resume、真实 VLM/Agent 库接入 |
 | 固定收尾 | 可选 TaskSetup.finalize、保持 Agent 选择、失败报告和独立清理 | AI4AI matched baseline、fresh retrain、checkpoint 规则 | 同一预算账本覆盖所有 Host/层；baseline 生命周期统一 |
 | Monitor | session/request/candidate/evaluation 关联；原生 SDK 轨迹释放前导出已有真实 SDK/脚本 driver 验证：2 文件、40 原生记录，worker Stopped 后可读 | 任务专用审计、原始 checkpoint 证据 | 下一次 Gemini 实跑确认留存；字段级安全重放、跨层关联和恢复审计 |
@@ -24,3 +24,9 @@
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 
 补充修复：配置入口从冻结 RunIntent 注入循环所有权和停止规则，工作区 inventory 不能切到旧 Host 续提示循环。AI4AI 任务 staging 的所有权投影缺失已在实跑前修正。driver 凭据来源变量通过内部 API_KEY 别名传输，兼容网关保留变量过滤；不向工具继承任意自定义来源变量。GPQA 原生轨迹的历史缺口不能由新 SDK 诊断追溯补造。
+
+AI4AI 分支 `a619cb9` 新增当前配置入口的只读审计，关联冻结权威、Agent Gate 请求/前轮反馈、patch/proxy 回执、DSH 原生请求与 baseline/selected Formal 归档；Windows/Linux 各 105 项相关检查通过。v3 初查时会话仍存活且权威摘要成立，其他最终证据尚未产生；其后发生的真实基础设施失败与操作端中止另记于 `AI4AI_CONFIGURED_V3_INFRASTRUCTURE_REPORT.md`。审计自身不修改运行源码、不发研究请求，也不重启会话；研究推理、固定来源、隔离/原生日志真实性和实际 scheduler 释放仍需分别审查。
+
+后续共有改进 `8f9b99c` 为 EvaluationStatus 增加类型化失败，Broker 只投影类别和可重试布尔值，私有错误正文留在控制侧；Windows/Linux 各 35 项检查通过。AI4AI 分支 `6d43faa` 将 Compute 异常明确映射为 infrastructure/false，相关检查两端各 67 项通过。分类不会触发自动重试或研究指导；已终态的 v4 不热安装该改动，v5 新快照已包含；真实失败反馈和其他第三方库的语义映射仍待验证。
+
+v5 来源为任务分支 `0675dc8`，源码归档摘要 `2f17dd0bff06a8ec2719846140741f09fa885a7cf6b14fdc08abe4fd59522d80`，wheel 摘要 `7a3a1b7c625cb8a72b0c29cd7a4492e2d79a77534515325eb3b9399ce11776d6`。driver 继续 Gemini 3.8 Flash、请求超时 7200 秒，target 独立为 MiniCPM5-2B；Agent 发研究请求，平台 Compute 后端转换调度申请。任务分支 `docs/evidence/2026-10-09-ai4ai-v5-readiness-startup.json` 保存当时启动证据，不代表运行已完成。
