@@ -134,7 +134,7 @@ def run_owned_session(
                 return {"stop": "wall_time", "turns": turn, "completed_attempts": completed}
             if getattr(result, "status", None) != "ok":
                 return {
-                    "stop": "turn_error",
+                    "stop": "provider_refusal" if getattr(result,"error_kind",None)=="provider_refusal" else "turn_error",
                     "turns": turn,
                     "completed_attempts": completed,
                     "error": getattr(result, "error", None),
@@ -142,7 +142,7 @@ def run_owned_session(
 
         if getattr(result, "status", None) != "ok":
             return {
-                "stop": "turn_error",
+                "stop": "provider_refusal" if getattr(result,"error_kind",None)=="provider_refusal" else "turn_error",
                 "turns": turn,
                 "error": getattr(result, "error", None),
             }

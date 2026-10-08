@@ -1,0 +1,19 @@
+{
+  "adapter": "rsibench_gpqa_heval",
+  "evaluator_fingerprint": "rsibench-gpqa@sha256:4c4a628a0c7f7965920443d242d24715fc79940e9fed9684e971faf40215c665",
+  "model_fingerprint": "aeec97377ccd9c57cd13dae58aba48aeb3b71b76804db08c0f3a4529dca8b086",
+  "metrics": {
+    "accuracy": 0.37,
+    "invalid_answer_rate": 0.5,
+    "accuracy_gain": 0.0
+  },
+  "artifact": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/run-20261008-203159/heval/evaluation_runs/ref-209cdb505b4f4761a9268652099123a2/receipt.json",
+  "metadata": {
+    "samples": 100,
+    "split": "seed23_random_100",
+    "invalid_answers": 50,
+    "purpose": "reference",
+    "requester": "agent",
+    "reference_id": "pristine_model"
+  }
+}

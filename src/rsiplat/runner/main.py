@@ -309,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
                 session_id=args.session_id,
                 max_turns=cap,
             )
-            ok = report.get("stop") != "turn_error"
+            ok = report.get("stop") not in {"turn_error", "provider_refusal"}
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)
@@ -317,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
             "ok": result.status == "ok",
             "status": result.status,
             "error": result.error,
+            "error_kind": getattr(result,"error_kind",None),
             "harness": caps.name,
             "messages": [
                 {"role": m.role, "content": m.content, "meta": dict(m.meta or {})}

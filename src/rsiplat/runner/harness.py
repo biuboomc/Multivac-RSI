@@ -37,6 +37,7 @@ class HarnessTurnResult:
     messages: tuple[HarnessMessage, ...]
     status: str = "ok"
     error: str | None = None
+    error_kind: str | None = None
 
 
 class AgentHarness(Protocol):
