@@ -460,6 +460,35 @@ def test_ensure_platform_rsi_dir_then_train_remounts(backend):
     assert not any(c[1] == "delete" for c in tr.calls)
 
 
+@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX permission contract")
+def test_workspace_mode_overrides_umask_only_for_fresh_directories(tmp_path):
+    import os
+    import stat
+    backend = RjobRlaunchBackend(rsi_host_root=tmp_path, workspace_mode=0o777)
+    previous = os.umask(0o077)
+    try:
+        name = backend.ensure_platform_rsi_dir()
+        assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o777
+        backend.ensure_platform_rsi_dir("named-workspace")
+        assert stat.S_IMODE((tmp_path / "named-workspace").stat().st_mode) == 0o777
+    finally:
+        os.umask(previous)
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o700)
+    backend.ensure_platform_rsi_dir("existing")
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o700
+    link = tmp_path / "linked"
+    link.symlink_to(existing, target_is_directory=True)
+    with pytest.raises(BackendError, match="ordinary directory"):
+        backend.ensure_platform_rsi_dir("linked")
+
+
+@pytest.mark.parametrize("mode", [True, -1, 0o1777, "777"])
+def test_workspace_mode_rejects_invalid_config(mode):
+    with pytest.raises(ValueError, match="workspace_mode"):
+        RjobRlaunchBackend(workspace_mode=mode)
+
+
 def test_train_and_infer_remount_existing_not_new_child(backend):
     b, tr = backend
     h1 = b.provision(_role_req(Role.TRAIN, gpu=1))

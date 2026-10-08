@@ -104,4 +104,6 @@ finally:
 
 Agent 的 `lease wait/entry/connect` 返回 Gate 连接描述（租约 ID、`protocol=gate`）；实际 SSH 地址、端口、用户仍由 Host 和算力适配器持有。`describe` 保留资源/能力而不返回后台名称和自由文本说明。rjob 适配器的 Agent 日志仅返回 worker 输出，Host 日志仍可包含调度诊断；其他插件可实现 `agent_logs` 分开这两类日志。接口投影并不证明任意 shell 的管理权限已隔离，完整运行权限仍需单独验收。
 
-rjob 适配器现在默认使用控制面的已安装 SDK 关闭 Pod token 自动挂载，并在执行前检查已知管理凭据路径/环境；SSH 通道显式关闭 agent forwarding。Task Package 可通过 `extra.compute_backend_options.rjob` 配置控制面 Python 和 `automount_service_account_token`；启用后者属于显式 legacy/dev 行为，不提供凭据隔离保证。实际 H worker 在关闭 Kubernetes token 后仍挂载 BrainPP `/.auth`，因此新默认会拒绝执行；完整的来源隔离尚待实现，当前不能把这些设置称作可安全部署的完整方案。
+rjob 适配器默认使用控制面的已安装 SDK 关闭 Pod token 自动挂载；SSH 显式关闭 agent forwarding。实际 H worker 仍挂载 BrainPP 私有认证目录，因此普通 exec/connect 与文件传输均通过继承式 Landlock 限制，阻止私有文件读取及系统写入，清零 capabilities。双镜像实测覆盖直接路径与 `/proc` root 别名；这不等于完整网络隔离或对抗性沙箱。
+
+Task Package 的 `extra.compute_backend_options.rjob` 可配置控制面 Python、`process_boundary_policy`、`automount_service_account_token` 和 `workspace_mode`（整数 POSIX 权限位，默认 493/0755）。仅新建的适配器工作区应用 mode 并覆盖 umask；绑定已有目录保留权限并拒绝链接。GPQA 使用 511/0777 兼容共享存储的容器 uid 映射，部署者须配置父目录/存储 ACL；该 mode 本身不隔离其他集群用户。启用 token automount 属于显式 legacy/dev 行为，不提供凭据隔离保证。平台源码经 Host 专用安装接口验证摘要后写入 `/opt`，Agent 无法调用安装接口。
