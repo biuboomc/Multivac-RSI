@@ -26,3 +26,5 @@
 补充修复：配置入口从冻结 RunIntent 注入循环所有权和停止规则，工作区 inventory 不能切到旧 Host 续提示循环。AI4AI 任务 staging 的所有权投影缺失已在实跑前修正。driver 凭据来源变量通过内部 API_KEY 别名传输，兼容网关保留变量过滤；不向工具继承任意自定义来源变量。GPQA 原生轨迹的历史缺口不能由新 SDK 诊断追溯补造。
 
 AI4AI 分支 `a619cb9` 新增当前配置入口的只读审计，关联冻结权威、Agent Gate 请求/前轮反馈、patch/proxy 回执、DSH 原生请求与 baseline/selected Formal 归档；Windows/Linux 各 105 项相关检查通过。v3 初查时会话仍存活且权威摘要成立，其他最终证据尚未产生；其后发生的真实基础设施失败与操作端中止另记于 `AI4AI_CONFIGURED_V3_INFRASTRUCTURE_REPORT.md`。审计自身不修改运行源码、不发研究请求，也不重启会话；研究推理、固定来源、隔离/原生日志真实性和实际 scheduler 释放仍需分别审查。
+
+后续共有改进 `8f9b99c` 为 EvaluationStatus 增加类型化失败，Broker 只投影类别和可重试布尔值，私有错误正文留在控制侧；Windows/Linux 各 35 项检查通过。AI4AI 分支 `6d43faa` 将 Compute 异常明确映射为 infrastructure/false，相关检查两端各 67 项通过。分类不会触发自动重试或研究指导；正在运行的 v4 不热安装该改动，其真实失败反馈和其他第三方库的语义映射仍待验证。
