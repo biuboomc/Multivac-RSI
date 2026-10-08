@@ -29,10 +29,15 @@ def test_readiness_stops_at_deadline_and_on_verified_exit(monkeypatch):
 
 
 def test_failed_process_observation_is_not_treated_as_exit(monkeypatch):
-    monkeypatch.setattr(serve,'health_check_serve',lambda *a,**k: (_ for _ in ()).throw(RuntimeError('not ready')))
+    calls=[]
+    def health(*args,**kwargs):
+        calls.append(True)
+        if len(calls)==1: raise RuntimeError('not ready')
+        return '/health'
+    monkeypatch.setattr(serve,'health_check_serve',health)
     def observe(): raise OSError('observation unavailable')
-    with pytest.raises(OSError,match='observation unavailable'):
-        serve.wait_serve_healthy('http://local',deadline_s=7200,is_alive=observe)
+    assert serve.wait_serve_healthy('http://local',deadline_s=7200,is_alive=observe,sleep=lambda _:None)=='/health'
+    assert len(calls)==2
 
 
 def test_host_distinguishes_worker_exit_from_observation_failure():

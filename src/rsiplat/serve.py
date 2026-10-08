@@ -187,8 +187,16 @@ def wait_serve_healthy(
             return health_check_serve(url, opener=opener, timeout_s=min(timeout_s, remaining) if remaining is not None else timeout_s)
         except RuntimeError as e:
             last = e
-            if is_alive is not None and not is_alive():
-                raise RuntimeError("serve process exited before becoming healthy") from e
+            if is_alive is not None:
+                try:
+                    alive = is_alive()
+                except (OSError, RuntimeError, ValueError) as observation_error:
+                    # An unavailable observation is not verified process exit.
+                    # Keep the same service and deadline; do not restart it.
+                    alive = None
+                    last = RuntimeError("serve process observation unavailable: " + str(observation_error))
+                if alive is False:
+                    raise RuntimeError("serve process exited before becoming healthy") from e
             index += 1
             if deadline is not None:
                 remaining = deadline - clock()
