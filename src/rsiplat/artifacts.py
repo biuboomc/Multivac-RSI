@@ -8,6 +8,9 @@ through here, so provenance is one lookup away.
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
+from itertools import chain
 import shutil
 import uuid
 from pathlib import Path
@@ -15,7 +18,51 @@ from pathlib import Path
 from rsiplat.candidate import ArtifactRef
 
 
+def _reject_links(p: Path) -> None:
+    for item in chain((p,),p.rglob("*")):
+        mode = item.lstat().st_mode
+        if stat.S_ISLNK(mode) or getattr(item,"is_junction",lambda:False)() or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            raise ValueError("artifact cannot contain links or special files")
+
+
+def _copy_fd(source_fd: int, destination: Path) -> None:
+    mode = os.fstat(source_fd).st_mode
+    if stat.S_ISDIR(mode):
+        destination.mkdir()
+        for name in sorted(os.listdir(source_fd)):
+            entry = os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=source_fd)
+            try:
+                _copy_fd(entry,destination/name)
+            finally:
+                os.close(entry)
+        os.chmod(destination,stat.S_IMODE(mode) & 0o777)
+    elif stat.S_ISREG(mode):
+        with os.fdopen(os.dup(source_fd),"rb") as source, destination.open("wb") as output:
+            shutil.copyfileobj(source,output,1<<20)
+        os.chmod(destination,stat.S_IMODE(mode) & 0o777)
+    else:
+        raise ValueError("artifact cannot contain links or special files")
+
+
+def _copy_scoped(source: Path, destination: Path, root: Path) -> None:
+    relative = source.relative_to(root)
+    if '..' in relative.parts:
+        raise ValueError("artifact source escapes its scope")
+    descriptor = os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        for part in relative.parts:
+            next_fd = os.open(part,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_fd
+        _copy_fd(descriptor,destination)
+    except OSError as error:
+        raise ValueError("artifact source changed or contains an unsafe path") from error
+    finally:
+        os.close(descriptor)
+
+
 def _hash_path(p: Path) -> tuple[str, int]:
+    _reject_links(p)
     h = hashlib.sha256()
     size = 0
     if p.is_dir():
@@ -40,28 +87,44 @@ class ArtifactStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._index: dict[str, Path] = {}
 
-    def add_path(self, src: str | Path, name: str | None = None) -> ArtifactRef:
+    def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None) -> ArtifactRef:
         src = Path(src)
+        label = Path(name or src.name)
+        if label.is_absolute() or '..' in label.parts or label.name in {'','.','..'}:
+            raise ValueError("artifact name must stay inside its storage directory")
         if not src.exists():
             raise FileNotFoundError(src)
-        sha, size = _hash_path(src)
+        _reject_links(src)
         art_id = "art-" + uuid.uuid4().hex[:12]
         dst_dir = self.root / art_id
         dst_dir.mkdir(parents=True)
-        dst = dst_dir / (name or src.name)
-        if src.is_dir():
-            shutil.copytree(src, dst)
-        else:
-            shutil.copy2(src, dst)
-        ref = ArtifactRef(id=art_id, sha256=sha, size_bytes=size, name=name or src.name, is_dir=src.is_dir())
+        dst = dst_dir / label
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        try:
+            if source_root is not None and os.name == 'posix':
+                _copy_scoped(src,dst,Path(source_root).resolve())
+            elif src.is_dir():
+                shutil.copytree(src,dst,symlinks=True)
+            else:
+                shutil.copy2(src,dst,follow_symlinks=False)
+            # Hash the detached snapshot, never re-open the Agent's live tree.
+            sha, size = _hash_path(dst)
+        except Exception:
+            shutil.rmtree(dst_dir)
+            raise
+        ref = ArtifactRef(id=art_id, sha256=sha, size_bytes=size, name=name or src.name, is_dir=dst.is_dir())
         self._index[art_id] = dst
         return ref
 
     def add_bytes(self, data: bytes, name: str) -> ArtifactRef:
+        label = Path(name)
+        if label.is_absolute() or '..' in label.parts or label.name in {'','.','..'}:
+            raise ValueError("artifact name must stay inside its storage directory")
         art_id = "art-" + uuid.uuid4().hex[:12]
         dst_dir = self.root / art_id
         dst_dir.mkdir(parents=True)
-        dst = dst_dir / name
+        dst = dst_dir / label
+        dst.parent.mkdir(parents=True,exist_ok=True)
         dst.write_bytes(data)
         ref = ArtifactRef(id=art_id, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data), name=name)
         self._index[art_id] = dst
@@ -72,6 +135,8 @@ class ArtifactStore:
 
     def resolve(self, ref: ArtifactRef) -> Path:
         """Host-only. Verifies the hash on every access so a tampered store is detected."""
+        if not ref.id or ref.id in {'.','..'} or '/' in ref.id or '\\' in ref.id or Path(ref.id).is_absolute():
+            raise ValueError("artifact id must be a single identifier")
         p = self._index.get(ref.id)
         if p is None:
             cand = list((self.root / ref.id).iterdir()) if (self.root / ref.id).exists() else []

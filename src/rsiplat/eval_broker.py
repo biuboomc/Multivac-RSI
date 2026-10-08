@@ -457,7 +457,8 @@ class EvalBroker:
         if self.evaluation_backend is None or self.artifact_adapter is None:
             raise EvalBrokerError("reference requires lifecycle backend and artifact freezer", "policy")
         source = Path(source).resolve()
-        frozen = self.artifact_adapter.freeze(source, metadata={"reference_id": reference_id})
+        reference_root = self.workroot.resolve() if source.is_relative_to(self.workroot.resolve()) else source.parent
+        frozen = self.artifact_adapter.freeze(source, metadata={"reference_id": reference_id,"source_root":str(reference_root)})
         path = self._frozen_candidate_path("reference-" + reference_id, source, frozen)
         if path is None or path == source:
             raise EvalBrokerError("reference was not frozen into Host storage", "runtime")
@@ -597,7 +598,7 @@ class EvalBroker:
             ):
                 frozen = self.artifact_adapter.freeze(
                     path,
-                    metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed},
+                    metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed, "source_root":str(self.workroot)},
                 )
                 candidate_ref = dict(frozen) if isinstance(frozen, Mapping) else {"value": str(frozen)}
             frozen_path = self._frozen_candidate_path(aid, path, candidate_ref)

@@ -21,6 +21,7 @@ Hold worker reference (DO NOT delete until PM/Dean say)::
 from __future__ import annotations
 
 import os
+import json
 import shlex
 import shutil
 import subprocess
@@ -160,6 +161,49 @@ class SshSessionChannel:
             except OSError:
                 pass
             self._temp_identity = None
+
+    def run_io(self, argv: list[str], timeout_s: int, *, input_path: Path | None = None,
+               output_path: Path | None = None) -> ExecResult:
+        """Stream binary artifacts without buffering model directories in RAM."""
+        if self._closed or not argv:
+            raise RuntimeError("SSH binary stream requires an open channel and command")
+        command = " ".join(shlex.quote(arg) for arg in argv)
+        started = time.monotonic()
+        incoming = input_path.open("rb") if input_path is not None else subprocess.DEVNULL
+        outgoing = output_path.open("wb") if output_path is not None else subprocess.DEVNULL
+        try:
+            result = subprocess.run(self._ssh_base() + [command], stdin=incoming, stdout=outgoing,
+                stderr=subprocess.PIPE, timeout=max(1,timeout_s), env={key:os.environ[key]
+                for key in ("PATH","HOME","USER","LANG","LC_ALL") if key in os.environ})
+            return ExecResult(result.returncode,"",(result.stderr or b"").decode("utf-8","replace"),time.monotonic()-started)
+        except subprocess.TimeoutExpired:
+            return ExecResult(124,"","artifact stream observation timed out",time.monotonic()-started,timed_out=True)
+        finally:
+            if input_path is not None: incoming.close()
+            if output_path is not None: outgoing.close()
+
+
+@dataclass
+class ConfinedSshChannel:
+    """Apply a Host-owned filesystem policy to every command and stream."""
+    inner: SshSessionChannel
+    python: str
+    policy: Mapping[str, object]
+    source: str
+
+    def _argv(self, argv: list[str]) -> list[str]:
+        # Isolated startup ignores user site hooks and Python environment flags.
+        return [self.python,"-I","-S","-c",self.source,json.dumps(dict(self.policy)),*argv]
+
+    def run(self, argv: list[str], timeout_s: int, *, stdin_text: str | None = None) -> ExecResult:
+        return self.inner.run(self._argv(argv),timeout_s,stdin_text=stdin_text)
+
+    def run_io(self, argv: list[str], timeout_s: int, *, input_path: Path | None = None,
+               output_path: Path | None = None) -> ExecResult:
+        return self.inner.run_io(self._argv(argv),timeout_s,input_path=input_path,output_path=output_path)
+
+    def close(self) -> None:
+        self.inner.close()
 
 
 def ssh_channel_from_machine_entry(

@@ -611,7 +611,7 @@ def bind_gpqa_run(
     shutil.copy2(trainer, dest)
     # GPFS may squash container root to an unprivileged uid. The per-run
     # writable surfaces must be created by Host before the worker starts.
-    for writable in (rsi_root / "train", rsi_root / "self" / "candidate"):
+    for writable in (rsi_root / "train", rsi_root / "self", rsi_root / "self" / "candidate"):
         writable.mkdir(parents=True, exist_ok=True)
         writable.chmod(0o777)
     scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image)

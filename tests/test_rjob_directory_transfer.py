@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import tarfile
 import pytest
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rsiplat.compute.lease import ExecResult
@@ -19,13 +20,21 @@ def test_copy_in_transfers_full_frozen_model_directory(tmp_path,monkeypatch,dire
     backend=RjobRlaunchBackend(transport=transport,identity_file=key)
     monkeypatch.setattr(backend,'_job',lambda _:SimpleNamespace(ssh_user='worker',ssh_host='cluster'))
     monkeypatch.setattr(backend,'_wait_running',lambda _:None)
-    monkeypatch.setattr(backend,'_channel_for',lambda _:SimpleNamespace(run=lambda *a,**k:ExecResult(0,'','',0),close=lambda:None))
+    seen = {}
+    def stream(argv,timeout_s,*,input_path):
+        with tarfile.open(input_path) as archive:
+            seen['members'] = [item.name for item in archive]
+            entry = 'payload/model.safetensors' if directory else 'payload'
+            seen['bytes'] = archive.extractfile(entry).read()
+        seen['argv'] = argv
+        return ExecResult(0,'','',0)
+    monkeypatch.setattr(backend,'_channel_for',lambda _:SimpleNamespace(run_io=stream,close=lambda:None))
     monkeypatch.setattr(backend,'_log',lambda *a:None)
     backend.copy_in('lease',str(source),'/job/model')
-    scp=transport.calls[-1]
-    assert scp[0]=='scp'
-    assert ('-r' in scp)==directory
-    assert scp[-2:]==[str(source),'worker@cluster:/job/model']
+    assert seen['bytes'] == b'weights'
+    assert seen['argv'][-1] == '/job/model'
+    assert seen['members'] == (['payload','payload/model.safetensors'] if directory else ['payload'])
+    assert not any(command[0]=='scp' for command in transport.calls)
 
 
 def test_agent_logs_do_not_include_adapter_control_history(tmp_path,monkeypatch):
