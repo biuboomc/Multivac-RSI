@@ -120,6 +120,9 @@ def run_iteration_session(
         turn += 1
         progress = _progress(workdir)
         completed = int(progress.get("completed_attempts") or 0)
+        if getattr(result,"error_kind",None)=="provider_refusal":
+            return {"stop":"provider_refusal","turns":turn,"completed_attempts":completed,
+                    "error":getattr(result,"error",None)}
         feedback_read = progress.get("feedback_read") is True
         if completed > last_completed:
             consecutive_errors = 0
