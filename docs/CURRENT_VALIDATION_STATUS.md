@@ -15,7 +15,7 @@
 | 适配维度 | 平台共有职责 | 任务配置/插件职责 | 尚需公共改进或验证 |
 | --- | --- | --- | --- |
 | 启动 | 一个配置入口、明确插件选择、权威快照、Agent worker 生命周期 | 公共材料准备、固定引用、物理环境绑定 | 非共享挂载环境接入与外部用户首跑 |
-| 研究循环 | Agent 请求、候选冻结、反馈和最终选择、停止规则 | 改数据/源码/权重、trainer 与方法 | 当前 DPO 准备只支持次数预算；时间/自主模式须补装配 |
+| 研究循环 | Agent 请求、候选冻结、反馈和最终选择、停止规则 | 改数据/源码/权重、trainer 与方法 | AI4AI 分支 `f01b11c` 新增显式 replay 总额度，装配时间/自主模式而不增加隐藏轮数上限；Windows/Linux 各 101 项检查通过，尚无这两种模式的真实训练验收。运行中的 v3 仍保持次数模式 |
 | 评测 | 异步句柄、能力协商、数字回执、反馈 ACL | GPQA full100、IFEval proxy/Formal、DROP、AIME、AAR 私有协议 | running cancel/live resume、真实 VLM/Agent 库接入 |
 | 固定收尾 | 可选 TaskSetup.finalize、保持 Agent 选择、失败报告和独立清理 | AI4AI matched baseline、fresh retrain、checkpoint 规则 | 同一预算账本覆盖所有 Host/层；baseline 生命周期统一 |
 | Monitor | session/request/candidate/evaluation 关联；原生 SDK 轨迹释放前导出已有真实 SDK/脚本 driver 验证：2 文件、40 原生记录，worker Stopped 后可读 | 任务专用审计、原始 checkpoint 证据 | 下一次 Gemini 实跑确认留存；字段级安全重放、跨层关联和恢复审计 |
