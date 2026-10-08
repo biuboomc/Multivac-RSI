@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_class": "live_startup_observation_not_task_acceptance",
+  "run_id": "configured-run-20261008-220214",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/configured-run-20261008-220214",
+  "controller_pid": 1428701,
+  "local_exec_session": 24804,
+  "worker_job": "rsi-20261008-220214-55b520-35329601",
+  "observed_worker_state": "Running",
+  "driver": "gemini-3.8-flash",
+  "transport": "compute_worker",
+  "harness": "dsh",
+  "source_archive_sha256": "023524802713fb76e58f9d37b22c46a4ca96e23fd9f0710fc0b5c490fa76ee4d",
+  "wheel_sha256": "2a00991651371b5c98f114a6026760de634905de8a588e4cdb77c979cbb9e801",
+  "observations": [
+    "Previous controller 1415193 was terminal and absent before startup.",
+    "New controller was live; public model/reference binding completed without eager scoring.",
+    "DSH session gpqa-agent executed real CLI help/tool calls.",
+    "Its first eval task-view tool call failed: RSI_AGENT_GATE_TOKEN is not set.",
+    "Host-only presence diagnostic on this owned worker confirmed nonempty Gate endpoint, Gate token and selected driver credential in both runner and SDK runtime; no values were read into evidence output.",
+    "Installed SDK forwards config.env to native runtime. Shell tool environment propagation remains to be diagnosed; no Host research action was issued to bypass the failure."
+  ],
+  "completed_trained_attempts_at_observation": 0,
+  "research_acceptance": false,
+  "next_action": "Revalidate the same live job/session. Inspect the native DSH tool environment contract and fix platform identity propagation; do not duplicate the run or replace Gemini automatically.",
+  "sdk_runtime_path": "/usr/local/lib/python3.12/site-packages/deepseek_harness_runtime/runtime/deepseek-harness-sdk-runtime-linux-x64",
+  "sdk_supported_config": "DeepSeekHarnessConfig supports env, profile, patches, dsh_home and runtime_cwd. Patches are installed files passed through --patch; no arbitrary patch has been applied.",
+  "diagnostics": [
+    "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/inspect_configured_progress.py",
+    "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/inspect_gate_presence_configured.py",
+    "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/inspect_dsh_environment_contract.py"
+  ]
+}
