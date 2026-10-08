@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,9 +57,13 @@ from rsiplat.plan_compile import LogicalCycleIntent, MediumUnsupportedError, com
 class FakeTransport:
     def __init__(self, get_body: str | None = None):
         self.calls: list[list[str]] = []
+        self.wire_calls: list[list[str]] = []
         self._get_body = get_body
 
     def run(self, argv, timeout_s=120, env=None, cwd=None):
+        self.wire_calls.append(list(argv))
+        if len(argv) > 3 and argv[1] == "-c" and "automountServiceAccountToken" in argv[2]:
+            argv = ["rjob", *argv[3:]]  # Simulate the SDK wrapper's CLI parser.
         self.calls.append(list(argv))
         cmd = argv[1] if len(argv) > 1 else ""
         name = argv[2] if len(argv) > 2 else "job"
@@ -114,7 +119,7 @@ def identity(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def backend(identity: Path, tmp_path: Path) -> tuple[RjobRlaunchBackend, FakeTransport]:
+def backend(identity: Path, tmp_path: Path, monkeypatch) -> tuple[RjobRlaunchBackend, FakeTransport]:
     tr = FakeTransport()
     root = tmp_path / "rsi"
     root.mkdir()
@@ -125,6 +130,8 @@ def backend(identity: Path, tmp_path: Path) -> tuple[RjobRlaunchBackend, FakeTra
         poll_interval_s=0.05,
         rsi_host_root=root,
     )
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0,"","",0), close=lambda:None))
     return b, tr
 
 

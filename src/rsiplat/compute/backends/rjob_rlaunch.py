@@ -54,9 +54,41 @@ from rsiplat.compute.backend import (
     ResolvedLease,
     SessionChannel,
 )
+
+
 from rsiplat.compute.lease import ExecResult, Role, Usage
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
 from rsiplat.compute.transport import CommandTransport, LocalTransport
+
+
+_NO_SERVICE_ACCOUNT_SUBMIT = """
+from brainpp.rjob.struct import Job
+from brainpp.rjob.__main__ import main
+original = Job.to_k8s_template
+def private_worker_template(self, *args, **kwargs):
+    document = original(self, *args, **kwargs)
+    tasks = document['spec']['taskSpecs']
+    if not tasks:
+        raise RuntimeError('rjob submission has no task templates')
+    for task in tasks.values():
+        task['template']['spec']['automountServiceAccountToken'] = False
+    return document
+Job.to_k8s_template = private_worker_template
+main()
+"""
+
+_CREDENTIAL_BOUNDARY_PROBE = """
+import os,pathlib,sys
+paths = ['/var/run/secrets/kubernetes.io/serviceaccount/token', '/.auth', '/root/.auth',
+         '/root/.kube/config', '/root/.ssh/id_rsa', '/root/.ssh/id_ed25519']
+names = ['BRAINPP_ACCESS_KEY_ID', 'BRAINPP_SECRET_ACCESS_KEY', 'RJOB_TOKEN', 'RJOB_API_KEY',
+         'KUBECONFIG', 'KUBE_TOKEN', 'SSH_AUTH_SOCK']
+found = [path for path in paths if pathlib.Path(path).exists()]
+found += [name for name in names if os.environ.get(name)]
+if found:
+    print('Management credential paths/names found: ' + ', '.join(found))
+    sys.exit(23)
+"""
 
 DEFAULT_RJOB_IMAGE = (
     "registry.example/project-gpu/account_images:ROLL_0722"
@@ -127,6 +159,7 @@ class _Job:
     log_lines: list[tuple[float, str]] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock)
     destroyed: bool = False
+    credential_boundary_checked: bool = False
 
 
 class RjobRlaunchBackend:
@@ -137,6 +170,8 @@ class RjobRlaunchBackend:
         *,
         transport: CommandTransport | None = None,
         rjob_bin: str = "rjob",
+        control_python: str = "/usr/bin/python3",
+        automount_service_account_token: bool = False,
         charged_group: str = DEFAULT_CHARGED_GROUP,
         image: str = DEFAULT_RJOB_IMAGE,
         max_gpu_per_lease: int = 1,
@@ -161,6 +196,10 @@ class RjobRlaunchBackend:
     ) -> None:
         self._transport = transport or LocalTransport()
         self._rjob = rjob_bin
+        if not isinstance(automount_service_account_token, bool):
+            raise ValueError("automount_service_account_token must be boolean")
+        self._control_python = control_python
+        self._automount_service_account_token = automount_service_account_token
         self._charged_group = charged_group
         self._default_image = image
         self._max_gpu = max(0, int(max_gpu_per_lease))
@@ -236,7 +275,14 @@ class RjobRlaunchBackend:
 
     # ---------------------------------------------------------------- helpers
     def _run_rjob(self, args: list[str], *, timeout_s: float) -> tuple[str, str]:
-        res = self._transport.run([self._rjob, *args], timeout_s=timeout_s)
+        argv = [self._rjob, *args]
+        if args and args[0] == "submit" and not self._automount_service_account_token:
+            # The installed CLI has no flag for this Pod field. Use its own
+            # SDK and parser, changing the generated task templates before
+            # creation. Auth stays on the control plane. Never fall back to
+            # a credential-bearing worker if the SDK/schema is unsupported.
+            argv = [self._control_python, "-c", _NO_SERVICE_ACCOUNT_SUBMIT, *args]
+        res = self._transport.run(argv, timeout_s=timeout_s)
         if res.timed_out:
             raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
         if res.exit_code != 0:
@@ -431,6 +477,7 @@ class RjobRlaunchBackend:
         while time.monotonic() < deadline:
             st = self._refresh(job)
             if st == BackendState.RUNNING and job.replica and job.ssh_user:
+                self._check_credential_boundary(job)
                 return
             if st in (BackendState.EXITED, BackendState.GONE, BackendState.PREEMPTED):
                 raise BackendError(
@@ -438,6 +485,23 @@ class RjobRlaunchBackend:
                 )
             time.sleep(self._poll_interval_s)
         raise BackendError(f"rjob {job.job_name} not Running within {limit}s")
+
+    def _check_credential_boundary(self, job: _Job) -> None:
+        if self._automount_service_account_token:
+            return  # Explicit legacy/dev configuration; no isolation claim.
+        with job.lock:
+            if job.credential_boundary_checked:
+                return
+            channel = self._channel_for(job)
+            try:
+                result = channel.run(["python3", "-c", _CREDENTIAL_BOUNDARY_PROBE], 60)
+            finally:
+                channel.close()
+            if result.exit_code != 0:
+                self._log(job, "[credential boundary] " + (result.stdout or "probe failed"))
+                raise BackendError("worker management credential boundary check failed; refusing execution")
+            job.credential_boundary_checked = True
+            self._log(job, "[credential boundary] known management credential paths/env absent")
 
     def _channel_for(self, job: _Job) -> SshSessionChannel:
         if not self._enable_sshd:
