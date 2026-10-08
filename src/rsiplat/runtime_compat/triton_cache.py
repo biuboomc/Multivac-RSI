@@ -17,6 +17,11 @@ class SameDirectoryFileCacheManager(FileCacheManager):
             raise RuntimeError("Triton cache directory is unavailable")
         if not isinstance(filename, str) or Path(filename).name != filename or filename in {".", ".."}:
             raise ValueError("cache filename must be an ordinary basename")
+        # Match Triton's API: IR modules and metadata are rendered as text;
+        # the upstream implementation infers binary mode from the payload.
+        binary = isinstance(data, bytes)
+        if not binary:
+            data = str(data)
         destination = Path(self._make_path(filename))
         temporary = None
         try:
