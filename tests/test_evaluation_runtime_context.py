@@ -30,7 +30,8 @@ def test_plugin_executes_and_releases_evaluation_compute_without_provider_api(tm
             lease=ctx.compute.lease({'role':'heval','image':'python:3.12-slim','gpu':0,'cpu':1,'mem_gb':1,'timeout_s':30})
             try:
                 ctx.compute.wait(lease,'READY',30)
-                result=ctx.compute.exec(lease,[sys.executable,'-c',"import json; print(json.dumps({'score':.75}))"],timeout_s=30)
+                # argv belongs to the worker image, not the Host interpreter.
+                result=ctx.compute.exec(lease,['python','-c',"import json; print(json.dumps({'score':.75}))"],timeout_s=30)
                 assert result.exit_code==0
                 score=json.loads(result.stdout)['score']
                 ctx.journal.append('external_evaluator_compute',lease_id=str(lease),research_owner='agent',protocol_executor='evaluation_plugin')
