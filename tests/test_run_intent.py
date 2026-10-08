@@ -112,3 +112,38 @@ def test_agent_owned_inventory_exposes_stop_and_brief_protocol_only(tmp_path):
     brief = build_opening_brief(ctx)
     assert "agent_owned" in brief
     assert ".rsi/agent_next.json" in brief
+
+
+def test_run_intent_detaches_nested_authority_from_input():
+    raw = _raw()
+    intent = from_mapping(raw)
+    raw["evaluation"]["metrics"][0]["direction"] = "minimize"
+    raw["evaluation"]["evaluator_runtime"]["image"] = "replacement"
+    assert intent.to_dict()["evaluation"]["metrics"][0]["direction"] == "maximize"
+    assert intent.to_dict()["evaluation"]["evaluator_runtime"]["image"] == "registry/private@sha256:deadbeef"
+
+
+def test_run_intent_rejects_nested_mutation():
+    intent = from_mapping(_raw())
+    with pytest.raises(TypeError):
+        intent.evaluation["metrics"][0]["direction"] = "minimize"
+    with pytest.raises(TypeError):
+        intent.stop["max_attempts"] = 999
+
+
+def test_run_intent_exports_do_not_mutate_authority():
+    intent = from_mapping(_raw())
+    exported = intent.to_dict()
+    exported["evaluation"]["metrics"][0]["direction"] = "minimize"
+    projection = intent.agent_projection()
+    projection["stop"]["max_attempts"] = 999
+    assert json.loads(json.dumps(intent.to_dict()))["evaluation"]["metrics"][0]["direction"] == "maximize"
+    assert intent.agent_projection()["stop"]["max_attempts"] == 3
+
+
+@pytest.mark.parametrize("unsafe", [float("nan"), float("inf"), object(), {1: "ambiguous-key"}])
+def test_run_intent_rejects_non_json_authority(unsafe):
+    raw = _raw()
+    raw["monitor"]["extension"] = unsafe
+    with pytest.raises(RunIntentError, match="JSON"):
+        from_mapping(raw)

@@ -40,7 +40,7 @@ class LmEvalHarnessAdapter:
     evaluator_fingerprint: str
     command: tuple[str, ...]
     name: str = "lm_eval_harness"
-    timeout_s: int = 3600
+    timeout_s: int = 7200
     env: Mapping[str, str] = field(default_factory=dict)
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
@@ -64,7 +64,7 @@ class LmEvalHarnessAdapter:
         return cls(
             evaluator_fingerprint=fingerprint,
             command=tuple(str(x) for x in command),
-            timeout_s=int(runtime.get("timeout_s") or 3600),
+            timeout_s=int(runtime.get("timeout_s") or 7200),
             env={str(k): str(v) for k, v in dict(runtime.get("env") or {}).items()},
         )
 

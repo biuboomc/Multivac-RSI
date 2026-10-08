@@ -70,18 +70,18 @@ def test_build_run_argv_drops_caps_no_privileged_no_host_net():
     assert "docker.sock" not in joined
 
 
-def test_build_run_argv_whitelist_skips_host_network():
+def test_build_run_argv_open_skips_host_network():
     argv = build_run_argv(
         docker_bin=["sudo", "-n", "docker"],
         name="n",
         image="img",
         mem_gb=2,
         cpu=1.0,
-        network=NetworkMode.WHITELIST,
+        network=NetworkMode.OPEN,
         env={},
     )
     assert argv[0:3] == ["sudo", "-n", "docker"]
-    assert "--network" not in argv  # default bridge; proxy baked in image
+    assert "--network" not in argv  # unrestricted default bridge, explicitly OPEN
     assert "--gpus" not in argv
 
 

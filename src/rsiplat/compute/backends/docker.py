@@ -118,6 +118,8 @@ def build_run_argv(
     mounts: Sequence[Mount] = (),
     gpu: int = 0,
     workdir: str = "/workspace",
+    read_only_root: bool = False,
+    writable_paths: Sequence[str] = (),
 ) -> list[str]:
     """Construct ``docker run -d ...`` argv for a long-lived work unit.
 
@@ -125,6 +127,12 @@ def build_run_argv(
     stays alive for subsequent ``docker exec`` calls (its default entrypoint
     would otherwise run a one-shot harness turn and exit).
     """
+    if network == NetworkMode.WHITELIST:
+        raise BackendError("docker backend cannot enforce whitelist egress; refusing unfiltered bridge")
+    from rsiplat.compute.backend import validate_filesystem_scope
+    validate_filesystem_scope(read_only_root, tuple(writable_paths), tuple(mounts))
+    if read_only_root and any(not _is_host_path_mount(mount.src) for mount in mounts):
+        raise BackendError("scoped docker filesystem requires resolved mounts; unresolved URI mount")
     argv: list[str] = [
         *docker_bin,
         "run",
@@ -148,8 +156,11 @@ def build_run_argv(
     ]
     if network == NetworkMode.NONE:
         argv.extend(["--network", "none"])
-    # WHITELIST / OPEN: default bridge. Image-baked proxy reaches host mihomo;
-    # no host-network required. True domain filtering is a future sidecar job.
+    if read_only_root:
+        argv.append("--read-only")
+        for path in writable_paths:
+            if not any(not mount.read_only and mount.dst == path for mount in mounts):
+                argv.extend(["--tmpfs", f"{path}:rw,nosuid,nodev"])
 
     if gpu > 0:
         # Best-effort; daemon without the nvidia runtime will fail at provision.
@@ -323,7 +334,7 @@ class DockerSiblingBackend:
             name="docker-sibling",
             max_gpu_per_lease=self._max_gpu,
             gpu_types=self._gpu_types,
-            network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN}),
+            network_modes=frozenset({NetworkMode.NONE, NetworkMode.OPEN}),
             read_only_mounts=True,
             read_write_mounts=True,
             env_injection=True,
@@ -335,6 +346,7 @@ class DockerSiblingBackend:
             may_queue=False,
             may_preempt=False,
             supports_pools=True,
+            scoped_filesystem=True,
             notes=(
                 "host-side sibling containers via docker CLI; never mounts "
                 "docker.sock into the agent; no --privileged / host-network; "
@@ -404,6 +416,8 @@ class DockerSiblingBackend:
             mounts=req.policy.mounts,
             gpu=req.spec.gpu,
             workdir=self._workdir,
+            read_only_root=req.policy.read_only_root,
+            writable_paths=req.policy.writable_paths,
         )
         proc = self._run_cli(argv, timeout_s=120)
         if proc.returncode != 0:

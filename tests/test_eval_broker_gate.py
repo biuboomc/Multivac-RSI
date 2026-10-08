@@ -245,7 +245,10 @@ def test_host_resume_propagates_to_new_eval_binding(fake_backend, tmp_path: Path
     from conftest import make_task
     from rsiplat.host import Host
 
-    host = Host.create(make_task(strict=False), fake_backend, tmp_path / "run", resume=True)
+    task = make_task(strict=False)
+    first = Host.create(task, fake_backend, tmp_path / "run")
+    first.close()
+    host = Host.create(task, fake_backend, tmp_path / "run", resume=True)
     try:
         broker = host.bind_eval_session(_multi_profile(tmp_path), workroot=host.workspace)
         assert host.resumed is True

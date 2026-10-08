@@ -217,7 +217,7 @@ class RjobRlaunchBackend:
             gpu_types=(
                 frozenset({"A100-80G", "H800", "H200"}) if self._max_gpu > 0 else frozenset()
             ),
-            network_modes=frozenset({NetworkMode.WHITELIST, NetworkMode.OPEN}),
+            network_modes=frozenset({NetworkMode.OPEN}),
             read_only_mounts=False,
             read_write_mounts=False,
             env_injection=True,
@@ -471,6 +471,9 @@ class RjobRlaunchBackend:
             )
         if not self._enable_sshd and req.policy.allow_session:
             raise BackendError("lease requires session but enable_sshd=False")
+        unsupported = self.capabilities().unsupported(req)
+        if unsupported:
+            raise BackendError("rjob cannot honour policy: " + "; ".join(unsupported))
 
         image = (req.spec.image or "").strip() or self._default_image
         if image.startswith("local:") or image.startswith("mock:"):

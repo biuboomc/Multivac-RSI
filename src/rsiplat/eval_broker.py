@@ -7,6 +7,9 @@ The agent never selects the profile and never sees gold.
 from __future__ import annotations
 
 import json
+import math
+import re
+import threading
 import statistics
 import time
 import uuid
@@ -167,6 +170,8 @@ class EvalBroker:
     _started_at: float = field(default_factory=time.monotonic, repr=False)
     _started_at_wall: float = field(default_factory=time.time, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
+    _claimed_attempt_ids: set[str] = field(default_factory=set, repr=False)
+    _attempt_claim_lock: Any = field(default_factory=threading.Lock, repr=False)
     _last_result: dict[str, Any] | None = field(default=None, repr=False)
     _saw_last_result: bool = field(default=False, repr=False)
     _state_path: Path | None = field(default=None, repr=False)
@@ -245,12 +250,22 @@ class EvalBroker:
         evaluation_adapter: Any = None,
         backend_kwargs: Mapping[str, Any] | None = None,
         resume: bool = False,
+        adapter_registry: Any = None,
     ) -> "EvalBroker":
         """Open a broker from ``TaskPackage`` (Host-only; explicit score_backend name)."""
         from rsiplat.task_package import TaskPackage
 
         if not isinstance(package, TaskPackage):
             raise TypeError("open_from_package expects TaskPackage")
+        target = package.host.run_intent.to_dict()["evaluation"] if package.host.run_intent is not None else {}
+        configured_name = str(target.get("adapter") or "")
+        runtime = target.get("evaluator_runtime")
+        if evaluation_adapter is None and (
+            adapter_registry is not None or configured_name in {"command", "lm_eval_harness"}
+            or isinstance(runtime, Mapping) and runtime.get("command")
+        ):
+            from rsiplat.evaluation_runtime import evaluation_adapter_from_config
+            evaluation_adapter = evaluation_adapter_from_config(target, registry=adapter_registry)
         profile = package.primary_profile
         # Ensure profile.raw carries the package score_backend name when missing.
         raw = dict(profile.raw or {})
@@ -260,8 +275,9 @@ class EvalBroker:
 
             profile = replace(profile, raw=raw)
         from rsiplat.eval_backends import resolve_score_backend
-        backend = resolve_score_backend(
-            profile, run_dir=Path(run_dir), **dict(backend_kwargs or {})
+        backend = (
+            resolve_score_backend(profile, run_dir=Path(run_dir), **dict(backend_kwargs or {}))
+            if evaluation_adapter is None else None
         )
         scorer = backend.score if backend is not None else None
         artifact_adapter = None
@@ -281,11 +297,7 @@ class EvalBroker:
             weights_scorer=weights_scorer,
             code_scorer=code_scorer,
             evaluation_adapter=evaluation_adapter,
-            evaluation_target=(
-                dict(package.host.run_intent.evaluation)
-                if evaluation_adapter is not None and getattr(package.host, "run_intent", None) is not None
-                else None
-            ),
+            evaluation_target=target if evaluation_adapter is not None else None,
             dataset_scorer=scorer,
             score_backend=backend,
             artifact_adapter=artifact_adapter,
@@ -382,14 +394,31 @@ class EvalBroker:
         if reason:
             raise EvalBrokerError(reason, "budget")
         kind = str(req.get("kind") or "answers").strip().lower()
+        expected_kind = self.evaluation_target.get("candidate_kind")
+        if self.evaluation_adapter is not None and expected_kind and kind != expected_kind:
+            raise EvalBrokerError("candidate kind does not match evaluation configuration", "policy")
         raw_backend = str((self.profile.raw or {}).get("score_backend") or "").strip()
         if (
             kind in {"code", "source_patch", "source_solver"}
             and self.code_scorer is None
+            and self.evaluation_adapter is None
             and raw_backend in {"ai4ai_dpo", "godel_host_eval"}
         ):
             raise EvalBrokerError("Host-bound source scorer is required for code candidates", "policy")
         aid = str(req.get("attempt_id") or _new_attempt_id())
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", aid):
+            raise EvalBrokerError("attempt_id must be a safe single identifier", "policy")
+        with self._attempt_claim_lock:
+            if aid in self._claimed_attempt_ids or any(item.attempt_id == aid for item in self._history):
+                raise EvalBrokerError("duplicate attempt_id", "policy")
+            if self._state_path is not None:
+                claim = self._state_path.parent / "attempt_claims" / aid
+                claim.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    claim.mkdir()
+                except FileExistsError as exc:
+                    raise EvalBrokerError("duplicate attempt_id", "policy") from exc
+            self._claimed_attempt_ids.add(aid)
         rationale = str(req.get("rationale") or "")
         changed = str(req.get("changed_surface") or "")
         rel = req.get("path")
@@ -608,6 +637,11 @@ class EvalBroker:
         )
         return snap
 
+    def iteration_status(self) -> dict[str, object]:
+        """Read Host progress without marking feedback as consumed by Agent."""
+        return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
+                "iteration_stop": self.iteration_stop.to_dict()}
+
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
         # Worker-visible progress contains only safe aggregate metadata. This
         # contract is generic so any task can use the worker-resident
@@ -639,13 +673,14 @@ class EvalBroker:
         if not any(item.attempt_id == aid for item in self._history):
             raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
         self._selected_attempt_id = aid
-        if self.code_scorer is not None:
+        if self.code_scorer is not None or self.evaluation_adapter is not None:
             # Source scorers return Host aggregate metrics directly and do not
             # populate the answer-based EvalSession. Keep final selection in a
             # separate Host receipt while preserving the same API.
-            selection_path = (self._state_path.parent if self._state_path else self.workroot) / "source_selection.json"
+            selection_name = "candidate_selection.json" if self.evaluation_adapter is not None else "source_selection.json"
+            selection_path = (self._state_path.parent if self._state_path else self.workroot) / selection_name
             selection_path.write_text(
-                json.dumps({"attempt_id": aid, "kind": "code", "selected": True}, ensure_ascii=False) + "\n",
+                json.dumps({"attempt_id": aid, "kind": next(item.kind for item in self._history if item.attempt_id == aid), "selected": True}, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
             self._persist_state()
@@ -738,18 +773,36 @@ class EvalBroker:
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
         if self.evaluation_adapter is not None:
-            run_dir = self._state_path.parent if self._state_path is not None else self.workroot
+            root = self._state_path.parent if self._state_path is not None else self.workroot
+            run_dir = root / "evaluation_runs" / attempt_id
+            run_dir.mkdir(parents=True, exist_ok=True)
             target = dict(self.evaluation_target)
-            if not getattr(self, "_adapter_prepared", False):
-                self.evaluation_adapter.prepare(target, run_dir=run_dir)
-                self._adapter_prepared = True
+            self.evaluation_adapter.prepare(target, run_dir=run_dir)
             candidate: object = path if path is not None else dict(answers)
             receipt = self.evaluation_adapter.score(candidate, target, run_dir=run_dir)
-            feedback = self.evaluation_adapter.project_feedback(receipt, policy={})
+            goals = target.get("metrics")
+            if isinstance(goals, (list, tuple)):
+                declared = [goal for goal in goals if isinstance(goal, Mapping) and goal.get("id")]
+                if any(str(goal["id"]) not in receipt.metrics for goal in declared):
+                    raise EvalBrokerError("evaluator receipt missing configured metrics", "runtime")
+                names = [str(goal["id"]) for goal in declared if goal.get("public", True)]
+            else:
+                names = list(receipt.metrics)
+            try:
+                if any(not math.isfinite(float(value)) for value in receipt.metrics.values()):
+                    raise ValueError("non-finite metric")
+            except (TypeError, ValueError) as exc:
+                raise EvalBrokerError("evaluator receipt has invalid numeric metrics", "runtime") from exc
+            mode = str(target.get("feedback") or "aggregate")
+            if mode == "none":
+                names = []
+            elif mode != "aggregate":
+                raise EvalBrokerError(f"configured evaluator does not support feedback mode {mode!r}", "policy")
+            feedback = self.evaluation_adapter.project_feedback(receipt, policy={"metrics": names, "feedback": mode})
             metrics = feedback.get("metrics") if isinstance(feedback, Mapping) else None
             if not isinstance(metrics, Mapping):
                 metrics = receipt.metrics
-            return {"_adapter": {str(k): float(v) for k, v in metrics.items()}}
+            return {"_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names}}
         if kind == "code" and self.code_scorer is not None:
             if path is None:
                 raise EvalBrokerError("code_scorer needs a source path", "policy")
@@ -782,6 +835,28 @@ class EvalBroker:
         dataset_scores: Mapping[str, Mapping[str, float]],
         evidence,
     ) -> dict[str, Any]:
+        if self.evaluation_adapter is not None:
+            metrics = dict(dataset_scores.get("_adapter", {}))
+            goals = self.evaluation_target.get("metrics")
+            public_goals = [goal for goal in goals if isinstance(goal, Mapping) and goal.get("public", True)] if isinstance(goals, (list, tuple)) else []
+            primary = str(public_goals[0].get("id") or "") if public_goals else next(iter(metrics)) if len(metrics) == 1 else None
+            aggregate = metrics.get(primary) if primary else None
+            improved = None
+            previous = self._last_result.get("metrics", {}) if self._last_result else {}
+            if aggregate is not None and isinstance(previous, Mapping) and primary in previous:
+                goal = public_goals[0] if public_goals else {}
+                delta = float(aggregate) - float(previous[primary])
+                if goal.get("direction") == "minimize":
+                    delta = -delta
+                improved = delta > 0 and delta >= float(goal.get("minimum_delta") or 0)
+            return {
+                "attempt_id": attempt_id, "status": "completed", "ok": True,
+                "score": aggregate, "aggregate": aggregate, "metrics": metrics,
+                "primary_metric": primary, "profile_id": self.profile.profile_id,
+                "improved": improved, "per_item": None, "n_tasks": self.profile.n_tasks,
+                "selected": False, "evidence_ok": evidence.evidence_ok,
+                "monitor": evidence.to_dict(), "capability_ok": None, "datasets": [],
+            }
         hill_vals: list[float] = []
         datasets_out: list[dict[str, Any]] = []
         capability_ok: bool | None = None

@@ -17,10 +17,29 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from rsiplat.adapters import EvaluationReceipt
+from rsiplat.adapters import AdapterRegistry
 
 
 class EvaluationRuntimeError(RuntimeError):
     pass
+
+
+def default_evaluation_registry() -> AdapterRegistry:
+    """Built-in evaluators and user plugins use the same factory contract."""
+    from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
+
+    registry = AdapterRegistry()
+    registry.register("evaluation", "command", lambda target: CommandEvaluationAdapter.from_target(target))
+    registry.register("evaluation", "lm_eval_harness", lambda target: LmEvalHarnessAdapter.from_target(target))
+    return registry
+
+
+def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None) -> object:
+    """Host-only assembly; configuration cannot import arbitrary Python code."""
+    registry = registry if registry is not None else default_evaluation_registry()
+    name = str(target.get("adapter") or "").strip()
+    adapter = registry.create("evaluation", name, target=target)
+    return registry.validate("evaluation", adapter)
 
 
 @dataclass
@@ -28,7 +47,7 @@ class CommandEvaluationAdapter:
     name: str
     command: tuple[str, ...]
     evaluator_fingerprint: str
-    timeout_s: int = 3600
+    timeout_s: int = 7200
     env: Mapping[str, str] = field(default_factory=dict)
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
@@ -48,7 +67,7 @@ class CommandEvaluationAdapter:
             name=str(target.get("adapter") or "command").strip(),
             command=tuple(str(x) for x in command),
             evaluator_fingerprint=fingerprint,
-            timeout_s=int(runtime.get("timeout_s") or 3600),
+            timeout_s=int(runtime.get("timeout_s") or 7200),
             env={str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, Mapping) else {},
         )
 
@@ -128,4 +147,4 @@ class CommandEvaluationAdapter:
         return {"adapter": receipt.adapter, "metrics": selected}
 
 
-__all__ = ["CommandEvaluationAdapter", "EvaluationRuntimeError"]
+__all__ = ["CommandEvaluationAdapter", "EvaluationRuntimeError", "default_evaluation_registry", "evaluation_adapter_from_config"]

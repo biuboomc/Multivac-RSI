@@ -1,5 +1,7 @@
 # Cross-task platform consolidation
 
+> Status correction (2026-10-08): the matrix below is historical and does not establish that all five tasks are verified under the current shared runtime. See the [current work goals and acceptance plan](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md) for evidence limitations, remaining gaps and migration order.
+
 This matrix records the capabilities exercised by the five adapted benchmark
 tasks. A row is shared only when the evidence came from more than one task;
 benchmark semantics stay in the task package and are never inferred from the

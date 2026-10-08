@@ -589,7 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
         "submit-attempt",
         help="submit workroot-relative artifact; Host scores",
     )
-    subm.add_argument("--kind", required=True, choices=("weights", "answers", "code"))
+    subm.add_argument("--kind", required=True, help="Candidate kind declared by the task's evaluation configuration")
     subm.add_argument("--path", required=True, help="workroot-relative path")
     subm.add_argument("--rationale", default="")
     subm.add_argument("--changed-surface", default="", dest="changed_surface")

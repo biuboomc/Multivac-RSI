@@ -25,6 +25,16 @@ def select_loop_mode(inventory: dict | None) -> str:
     return "host_orchestrated"
 
 
+def owned_progress_from_gate() -> dict:
+    """Worker uses Host state; reading status does not consume Agent feedback."""
+    from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
+
+    response = call_gate(gate_endpoint_from_env(), {"op": "eval.status"})
+    if not response.get("ok") or not isinstance(response.get("result"), dict):
+        raise RuntimeError("cannot read authoritative evaluation progress from AgentGate")
+    return response["result"]
+
+
 def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
     """Write redacted live-env evidence under ``workdir/.rsi/worker_live_env.json``.
 
@@ -265,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
                 report = run_owned_session(
                     harness, prompt=prompt, workdir=workdir,
                     session_id=args.session_id, stop=stop,
+                    progress_reader=owned_progress_from_gate,
                 )
             else:
                 from rsiplat.runner.iteration_session import run_iteration_session

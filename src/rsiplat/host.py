@@ -18,7 +18,7 @@ from rsiplat.agent import AgentContext, LLMClient
 from rsiplat.agent_driver import AgentDriver
 from rsiplat.archive import Archive, ArchiveClient
 from rsiplat.artifacts import ArtifactStore
-from rsiplat.budget import Budget, Ledger
+from rsiplat.budget import Budget, Ledger, LedgerKind
 from rsiplat.compatibility import CompatibilityView, ComputeCompatibilityLayer
 from rsiplat.compute.backend import ComputeBackend
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_LISTEN_ENV, AGENT_GATE_TOKEN_ENV, AgentGateServer
@@ -46,6 +46,8 @@ from rsiplat.initialization import Initializer, InitializationResult, default_wo
 from rsiplat.plan_compile import ExecutionPlan, LogicalCycleIntent, compile_cycle_plan as _compile_cycle_plan
 from rsiplat.services import ArtifactClient, EnvService, InferService, TrainService
 from rsiplat.spec import TaskSpec
+from rsiplat.run_authority import RunAuthority, RunAuthorityError, bind_run_authority
+from rsiplat.run_intent import RunIntent
 from rsiplat.targets import TargetDescriptor, TargetScope
 from rsiplat.verify import VerifyService
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
@@ -84,6 +86,7 @@ class Host:
     archive: Archive
     feedback: FeedbackChannel
     workspace: Path
+    authority: RunAuthority | None = None
     resumed: bool = False
     llm: LLMClient | None = None
     # Explicit name for the controller model. ``llm`` remains as a backward
@@ -101,18 +104,33 @@ class Host:
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
                secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None,
                *, resume: bool = False,
-               agent_driver: AgentDriver | None = None) -> "Host":
+               agent_driver: AgentDriver | None = None,
+               run_intent: RunIntent | None = None) -> "Host":
         if llm is not None and agent_driver is not None:
             raise ValueError("pass either llm or agent_driver, not both")
         run_dir = Path(run_dir)
+        # Detach role policies and nested extras from caller-owned dictionaries.
+        task = TaskSpec.from_dict(task.to_dict())
+        if run_intent is not None:
+            from dataclasses import replace
+            task = replace(task, extra={**task.extra, "run_intent": run_intent.agent_projection()})
+        authority = RunAuthority.from_configuration(task, run_intent)
+        bind_run_authority(run_dir, authority, resume=resume)
         run_dir.mkdir(parents=True, exist_ok=True)
-        task.save(run_dir / "task_spec.json")
+        if resume and not (run_dir / "ledger.jsonl").is_file():
+            raise RunAuthorityError("cannot resume authority without persisted budget ledger")
         ledger = Ledger(run_dir / "ledger.jsonl", load_existing=resume)
+        if resume and not any(event.ref == "budget.start" for event in ledger.of_kind(LedgerKind.NOTE)):
+            raise RunAuthorityError("cannot resume authority without budget.start in ledger")
+        task.save(run_dir / "task_spec.json")
         budget = Budget.resume(task.budget, ledger) if resume else Budget(task.budget, ledger)
+        ledger.record(LedgerKind.NOTE, ref="run.authority", charged=False, data={
+            "sha256": authority.fingerprint, "run_id": task.run_id, "task_id": task.task_id, "resumed": resume,
+        })
         artifacts = ArtifactStore(run_dir / "artifacts")
         workspace = run_dir / "workspace"
         workspace.mkdir(exist_ok=True)
-        sandbox_roots: list[Path] = [run_dir, workspace, artifacts.root, run_dir / "scratch"]
+        sandbox_roots: list[Path] = [workspace, artifacts.root, run_dir / "scratch"]
         broot = getattr(backend, "root", None)
         if broot is not None:
             sandbox_roots.append(Path(broot))
@@ -124,13 +142,16 @@ class Host:
             SecretStore(secrets),
             run_dir / "scratch",
             path_sandbox_roots=sandbox_roots,
+            protected_host_paths=[run_dir / name for name in (
+                "control", "task_spec.json", "ledger.jsonl", "archive.jsonl", "monitor_trajectory.jsonl",
+            )],
         )
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
         return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
                    gateway=gateway, archive=archive, feedback=feedback, workspace=workspace,
                    llm=llm, agent_driver=agent_driver,
-                   resumed=resume)
+                   resumed=resume, authority=authority)
 
     def set_rsi_id(self, rsi_id: str | None) -> None:
         """Bind this Host/Gateway to a platform RSI id (handover overlap key)."""

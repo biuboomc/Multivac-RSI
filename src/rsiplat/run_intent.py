@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from rsiplat.config_snapshot import freeze_json, thaw_json
+
 
 SCHEMA_VERSION = "rsiplat.run_intent.v1"
 _STOP_MODES = frozenset({"attempts", "wall_time", "agent_decides"})
@@ -120,6 +122,12 @@ class RunIntent:
     source_path: str | None = None
 
     def __post_init__(self) -> None:
+        for name in ("evaluation", "loop", "adapters", "stop", "recursive", "monitor", "visibility"):
+            try:
+                value = _mapping(getattr(self, name), label=name)
+                object.__setattr__(self, name, freeze_json(value))
+            except ValueError as exc:
+                raise RunIntentError(f"invalid {name}: {exc}") from exc
         if self.schema_version != SCHEMA_VERSION:
             raise RunIntentError(f"unsupported run-intent schema: {self.schema_version!r}")
         for name, value in (("run_id", self.run_id), ("task_id", self.task_id), ("candidate_kind", self.candidate_kind)):
@@ -177,13 +185,13 @@ class RunIntent:
             "task_id": self.task_id,
             "ownership": self.ownership,
             "candidate_kind": self.candidate_kind,
-            "evaluation": dict(self.evaluation),
-            "loop": dict(self.loop),
-            "adapters": dict(self.adapters),
-            "stop": dict(self.stop),
-            "recursive": dict(self.recursive),
-            "monitor": dict(self.monitor),
-            "visibility": dict(self.visibility),
+            "evaluation": thaw_json(self.evaluation),
+            "loop": thaw_json(self.loop),
+            "adapters": thaw_json(self.adapters),
+            "stop": thaw_json(self.stop),
+            "recursive": thaw_json(self.recursive),
+            "monitor": thaw_json(self.monitor),
+            "visibility": thaw_json(self.visibility),
         }
 
     def agent_projection(self) -> dict[str, object]:
@@ -211,7 +219,7 @@ class RunIntent:
                 ]
             },
             "adapters": adapters,
-            "stop": dict(self.stop),
+            "stop": thaw_json(self.stop),
         }
         if recursive:
             out["recursive"] = recursive

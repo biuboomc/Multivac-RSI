@@ -153,7 +153,7 @@ class AgentGateHandler:
         op = str(req.get("op") or "").strip()
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
-        if op in {"eval.task_view", "eval.submit_attempt", "eval.last_result", "eval.request_final"}:
+        if op in {"eval.task_view", "eval.submit_attempt", "eval.last_result", "eval.request_final", "eval.status"}:
             try:
                 return self._op_eval(op, req)
             except LeaseRejected as e:
@@ -226,6 +226,8 @@ class AgentGateHandler:
             raise LeaseRejected("eval session not bound on this gate", "policy")
         if op == "eval.task_view":
             return _ok(broker.task_view(req))
+        if op == "eval.status":
+            return _ok(broker.iteration_status())
         if op == "eval.submit_attempt":
             return _ok(broker.submit_attempt(req))
         if op == "eval.last_result":

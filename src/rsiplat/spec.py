@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
-from rsiplat.compute.backend import Mount, NetworkMode
+from rsiplat.compute.backend import Mount, NetworkMode, validate_filesystem_scope
 from rsiplat.compute.lease import AGENT_REQUESTABLE_ROLES, Role
 
 
@@ -52,6 +52,12 @@ class RolePolicySpec:
     command_denylist: tuple[str, ...] = ()
     gpu_pool: str | None = None
     idle_gpu_release_s: int | None = None
+    read_only_root: bool = False
+    writable_paths: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        validate_filesystem_scope(self.read_only_root, self.writable_paths, self.ro_mounts + self.rw_mounts)
+        object.__setattr__(self, "writable_paths", tuple(self.writable_paths))
 
 
 @dataclass(frozen=True)
@@ -222,7 +228,7 @@ class TaskSpec:
             p["network"] = NetworkMode(p["network"])
             for key in ("ro_mounts", "rw_mounts"):
                 p[key] = tuple(Mount(**m) if isinstance(m, dict) else m for m in p.get(key, ()))
-            for key in ("egress_whitelist", "gpu_types", "secret_names", "command_denylist"):
+            for key in ("egress_whitelist", "gpu_types", "secret_names", "command_denylist", "writable_paths"):
                 p[key] = tuple(p.get(key, ()))
             roles[Role(k)] = RolePolicySpec(**p)
         hidden = d.get("hidden", {})

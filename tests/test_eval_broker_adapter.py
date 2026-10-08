@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import sys
+from dataclasses import replace
+import pytest
 
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.eval_broker import EvalBroker
+from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.eval_contract import load_eval_profile
+from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from rsiplat.task_package import load_task_package
+from rsiplat.run_intent import from_mapping
+from rsiplat.adapters import AdapterRegistry
 
 
 def test_eval_broker_can_score_through_generic_evaluation_adapter(tmp_path: Path):
@@ -97,3 +105,213 @@ def test_generic_adapter_freezes_directory_candidates_before_scoring(tmp_path: P
     assert seen and seen[0].is_relative_to(tmp_path / "heval")
     assert (seen[0] / "model.bin").read_bytes() == b"before"
     assert broker.selected_payload_path() == seen[0]
+
+
+def test_package_authority_exports_a_serializable_target_for_external_evaluators(tmp_path):
+    package = load_task_package(Path(__file__).parents[1] / "examples/task_packages/demo_control")
+    adapter = CommandEvaluationAdapter("external", (sys.executable, "{receipt}"), "sha256:external")
+    broker = EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=tmp_path / "heval", evaluation_adapter=adapter)
+    prepared = adapter.prepare(broker.evaluation_target, run_dir=tmp_path / "prepare")
+    target = json.loads(prepared.read_text(encoding="utf-8"))
+    assert target["metrics"][0]["direction"] == "maximize"
+    broker.evaluation_target["metrics"][0]["direction"] = "minimize"
+    assert package.host.run_intent.evaluation["metrics"][0]["direction"] == "maximize"
+
+
+def _external_package(target):
+    package = load_task_package(Path(__file__).parents[1] / "examples/task_packages/demo_control")
+    raw = package.host.run_intent.to_dict()
+    raw["candidate_kind"] = str(target.get("candidate_kind") or "code")
+    raw["evaluation"] = target
+    # A configured external evaluator must not initialise a legacy native scorer.
+    profile = replace(package.primary_profile, raw={"score_backend": "unavailable-native"})
+    return replace(package, host=replace(package.host, run_intent=from_mapping(raw), eval_profiles=(profile,)))
+
+
+@pytest.mark.parametrize("native_name", ["unavailable-native", "ai4ai_dpo", "godel_host_eval"])
+def test_package_creates_command_evaluator_from_configuration(tmp_path, native_name):
+    script = tmp_path / "evaluate.py"
+    script.write_text("import json,sys; json.dump({'metrics': {'accuracy': 0.75}}, open(sys.argv[1], 'w'))", encoding="utf-8")
+    target = {
+        "adapter": "command", "suite": "external-suite", "candidate_kind": "code",
+        "metrics": [{"id": "accuracy", "direction": "maximize", "public": True}],
+        "feedback": "aggregate",
+        "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"], "fingerprint": "eval@sha256:test"},
+    }
+    package = _external_package(target)
+    package = replace(package, host=replace(package.host, eval_profiles=(replace(package.primary_profile, raw={"score_backend": native_name}),)))
+    candidate = tmp_path / "solver.py"
+    candidate.write_text("print(42)", encoding="utf-8")
+    broker = EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=tmp_path / "heval")
+    ack = broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "configured evaluator", "changed_surface": "solver"})
+    assert ack["accepted"] is True
+    assert broker.iteration_status()["completed_attempts"] == 1
+    assert broker.iteration_status()["feedback_read"] is False
+    assert broker.last_result()["aggregate"] == 0.75
+    assert broker.iteration_status()["feedback_read"] is True
+    assert broker.evaluation_adapter.name == "command"
+    selected = broker.request_final({"attempt_id": ack["attempt_id"]})
+    assert selected == {"attempt_id": ack["attempt_id"], "selected": True}
+    assert broker.selected_payload_path().read_text(encoding="utf-8") == "print(42)"
+
+
+def test_package_loads_user_evaluator_from_the_same_plugin_registry(tmp_path):
+    target = {"adapter": "user-eval", "suite": "custom-suite", "candidate_kind": "code", "metrics": [{"id": "score"}]}
+    registry = AdapterRegistry()
+    registry.register("evaluation", "user-eval", lambda target: CommandEvaluationAdapter("user-eval", (sys.executable, "{receipt}"), "eval@sha256:test"))
+    package = _external_package(target)
+    broker = EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=tmp_path / "heval", adapter_registry=registry)
+    assert broker.evaluation_adapter.name == "user-eval"
+    assert broker.evaluation_target["suite"] == "custom-suite"
+
+
+def test_configured_metrics_preserve_direction_and_exclude_private_scores(tmp_path):
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    candidate = tmp_path / "candidate.bin"
+    candidate.write_bytes(b"one")
+    calls = []
+
+    class Adapter:
+        name = "multi-metric"
+        def prepare(self, target, *, run_dir):
+            pass
+        def score(self, candidate, target, *, run_dir):
+            loss = 0.4 if Path(candidate).read_bytes() == b"one" else 0.2
+            return EvaluationReceipt(self.name, "eval@sha256:test", "model", {"loss": loss, "accuracy": 0.9, "private_probe": 123.0})
+        def receipt(self):
+            return None
+        def project_feedback(self, receipt, *, policy):
+            calls.append(policy)
+            # Gateway must enforce ACL even if a third-party projection ignores it.
+            return {"metrics": dict(receipt.metrics)}
+
+    broker = EvalBroker.open(profile, workroot=tmp_path, run_dir=tmp_path / "eval", evaluation_adapter=Adapter(), evaluation_target={
+        "feedback": "aggregate", "metrics": [
+            {"id": "loss", "direction": "minimize", "public": True},
+            {"id": "accuracy", "direction": "maximize", "public": True},
+            {"id": "private_probe", "public": False},
+        ],
+    })
+    broker.submit_attempt({"kind": "custom", "path": "candidate.bin", "rationale": "first", "changed_surface": "model"})
+    result = broker.last_result()
+    assert result["metrics"] == {"loss": 0.4, "accuracy": 0.9}
+    assert result["primary_metric"] == "loss"
+    assert result["aggregate"] == 0.4
+    assert calls[0]["metrics"] == ["loss", "accuracy"]
+    candidate.write_bytes(b"two")
+    broker.submit_attempt({"kind": "custom", "path": "candidate.bin", "rationale": "reduce loss", "changed_surface": "model"})
+    assert broker.last_result()["improved"] is True
+
+
+def test_none_feedback_does_not_leak_adapter_metric(tmp_path):
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    candidate = tmp_path / "candidate.bin"
+    candidate.write_bytes(b"candidate")
+    class Adapter:
+        name = "private"
+        def prepare(self, target, *, run_dir):
+            pass
+        def score(self, candidate, target, *, run_dir):
+            return EvaluationReceipt(self.name, "eval", "model", {"score": 0.123})
+        def receipt(self):
+            return None
+        def project_feedback(self, receipt, *, policy):
+            return {"metrics": dict(receipt.metrics)}
+    broker = EvalBroker.open(profile, workroot=tmp_path, run_dir=tmp_path / "eval", evaluation_adapter=Adapter(),
+                             evaluation_target={"feedback": "none", "metrics": [{"id": "score"}]})
+    broker.submit_attempt({"kind": "custom", "path": "candidate.bin", "rationale": "candidate", "changed_surface": "model"})
+    result = broker.last_result()
+    assert result["aggregate"] is None
+    assert result["metrics"] == {}
+
+
+def test_each_evaluation_uses_its_own_receipt_directory(tmp_path):
+    script = tmp_path / "eval.py"
+    script.write_text(
+        "import pathlib,json,sys\n"
+        "if pathlib.Path(sys.argv[1]).read_text() == 'first':\n"
+        "    pathlib.Path(sys.argv[2]).write_text(json.dumps({'metrics': {'score': 0.8}}))\n",
+        encoding="utf-8",
+    )
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, str(script), "{candidate}", "{receipt}"], "fingerprint": "eval@sha256:test"}}
+    package = _external_package(target)
+    candidate = tmp_path / "solver.py"
+    candidate.write_text("first", encoding="utf-8")
+    broker = EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=tmp_path / "heval")
+    first = broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "first", "changed_surface": "solver"})
+    broker.last_result()
+    candidate.write_text("no receipt", encoding="utf-8")
+    with pytest.raises(EvaluationRuntimeError, match="receipt"):
+        broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "second", "changed_surface": "solver"})
+    assert first["accepted"] is True
+
+
+def test_reused_attempt_id_cannot_reuse_receipt_or_replace_frozen_candidate(tmp_path):
+    script = tmp_path / "eval.py"
+    script.write_text("import json,sys; json.dump({'metrics': {'score': 0.8}}, open(sys.argv[1], 'w'))", encoding="utf-8")
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"], "fingerprint": "eval@sha256:test"}}
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
+    candidate = tmp_path / "solver.py"
+    candidate.write_text("first", encoding="utf-8")
+    request = {"attempt_id": "same-id", "kind": "code", "path": "solver.py", "rationale": "first", "changed_surface": "solver"}
+    broker.submit_attempt(request)
+    broker.last_result()
+    candidate.write_text("second", encoding="utf-8")
+    with pytest.raises(EvalBrokerError, match="duplicate"):
+        broker.submit_attempt(request)
+    assert broker.iteration_status()["completed_attempts"] == 1
+    broker.request_final({"attempt_id": "same-id"})
+    assert broker.selected_payload_path().read_text(encoding="utf-8") == "first"
+
+
+@pytest.mark.parametrize("metrics", [{"different_metric": 0.8}, {"score": float("nan")}])
+def test_configured_evaluation_rejects_missing_or_invalid_metric_receipts(tmp_path, metrics):
+    script = tmp_path / "eval.py"
+    script.write_text(f"import json,sys; json.dump({{'metrics': json.loads({json.dumps(json.dumps(metrics))})}}, open(sys.argv[1], 'w'))", encoding="utf-8")
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"], "fingerprint": "eval@sha256:test"}}
+    candidate = tmp_path / "solver.py"
+    candidate.write_text("candidate", encoding="utf-8")
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
+    with pytest.raises(EvalBrokerError, match="metrics"):
+        broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "candidate", "changed_surface": "solver"})
+    assert broker.iteration_status()["completed_attempts"] == 0
+
+
+def test_agent_cli_can_submit_the_configured_final_model_kind(tmp_path, monkeypatch, capsys):
+    from rsiplat.agent_cli import main
+    from rsiplat.agent_gate import AgentGateHandler
+    from rsiplat.compute.backends.local import LocalProcessBackend
+    from rsiplat.host import Host
+    from conftest import make_task
+    script = tmp_path / "eval.py"
+    script.write_text("import json,sys; json.dump({'metrics': {'score': 0.8}}, open(sys.argv[1], 'w'))", encoding="utf-8")
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "final_model", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"], "fingerprint": "eval@sha256:test"}}
+    model = tmp_path / "final_model"
+    model.mkdir()
+    (model / "config.json").write_text("{}", encoding="utf-8")
+    (model / "weights.bin").write_bytes(b"model")
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
+    host = Host.create(make_task(strict=False, train_gpu=0), LocalProcessBackend(tmp_path / "units"), tmp_path / "host")
+    try:
+        handler = AgentGateHandler(host.agent_context().compute, eval_broker=broker, gateway=host.gateway)
+        monkeypatch.setattr("rsiplat.agent_cli._call", lambda op, payload, **kwargs: handler.handle({"op": op, **payload}))
+        assert main(["eval", "submit-attempt", "--kind", "final_model", "--path", "final_model", "--rationale", "candidate", "--changed-surface", "weights"]) == 0
+        assert json.loads(capsys.readouterr().out)["accepted"] is True
+        assert broker.iteration_status()["completed_attempts"] == 1
+    finally:
+        host.close()
+
+
+def test_configured_evaluator_rejects_the_wrong_candidate_kind_before_execution(tmp_path):
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "final_model", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": ["must-not-run", "{receipt}"], "fingerprint": "eval@sha256:test"}}
+    candidate = tmp_path / "answers.json"
+    candidate.write_text("{}", encoding="utf-8")
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
+    with pytest.raises(EvalBrokerError, match="candidate kind"):
+        broker.submit_attempt({"kind": "answers", "path": "answers.json", "rationale": "candidate", "changed_surface": "weights"})
+    assert not (tmp_path / "heval" / "evaluation_runs").exists()

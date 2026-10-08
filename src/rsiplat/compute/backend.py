@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Iterator, Mapping, NewType, Protocol, runtime_checkable
 
 from rsiplat.compute.lease import ExecResult, LeaseId, LeaseSpec, Requester, Usage
@@ -75,6 +76,38 @@ class Mount:
     read_only: bool = True
 
 
+def validate_filesystem_scope(read_only_root: bool, writable_paths: tuple[str, ...], mounts: tuple[Mount, ...]) -> None:
+    """Validate an enforceable directory scope, not a shell-command filter."""
+    if not isinstance(read_only_root, bool):
+        raise ValueError("read_only_root must be boolean")
+    if writable_paths and not read_only_root:
+        raise ValueError("writable_paths requires read_only_root")
+    if not isinstance(writable_paths, (tuple, list)) or any(not isinstance(path, str) for path in writable_paths):
+        raise ValueError("writable_paths must be a list of directory paths")
+    if len(set(writable_paths)) != len(writable_paths):
+        raise ValueError("writable_paths must contain unique directory paths")
+    for value in writable_paths:
+        if not isinstance(value, str):
+            raise ValueError("writable_paths entries must be paths")
+        path = PurePosixPath(value)
+        if not path.is_absolute() or value.startswith("//") or value != path.as_posix() or ".." in path.parts:
+            raise ValueError("writable_paths requires canonical absolute POSIX paths")
+        if value == "/" or any(value == prefix or value.startswith(prefix + "/") for prefix in ("/proc", "/sys", "/dev")):
+            raise ValueError("writable_paths cannot expose root or kernel directories")
+        if any(character in value for character in (":", ",", "\\", "\x00", "\n", "\r")):
+            raise ValueError("writable_paths contains invalid path characters")
+    if read_only_root:
+        for mount in mounts:
+            destination = PurePosixPath(mount.dst)
+            if not destination.is_absolute() or mount.dst.startswith("//") or ".." in destination.parts or mount.dst != destination.as_posix():
+                raise ValueError("scoped mount requires a canonical absolute POSIX destination")
+            if not mount.read_only and not any(
+                PurePosixPath(mount.dst) == PurePosixPath(root) or PurePosixPath(root) in PurePosixPath(mount.dst).parents
+                for root in writable_paths
+            ):
+                raise ValueError("read-write mount is outside writable_paths")
+
+
 @dataclass(frozen=True)
 class Policy:
     """Everything an agent is *not* allowed to choose. Produced by the gateway."""
@@ -87,6 +120,12 @@ class Policy:
     command_denylist: tuple[str, ...] = ()                    # regexes, enforced by Session
     gpu_pool: str | None = None                               # e.g. "heval" pool must differ from agent pool
     idle_gpu_release_s: int | None = None                     # WORKER role: auto-release when GPU idle
+    read_only_root: bool = False
+    writable_paths: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        validate_filesystem_scope(self.read_only_root, self.writable_paths, self.mounts)
+        object.__setattr__(self, "writable_paths", tuple(self.writable_paths))
 
 
 @dataclass(frozen=True)
@@ -118,11 +157,14 @@ class Capabilities:
     may_preempt: bool = False
     supports_pools: bool = False
     notes: str = ""
+    scoped_filesystem: bool = False  # readonly root plus explicitly writable directories
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""
         why: list[str] = []
         spec, pol = resolved.spec, resolved.policy
+        if pol.read_only_root and not self.scoped_filesystem:
+            why.append("needs scoped filesystem (read-only root and writable_paths)")
         if spec.gpu > self.max_gpu_per_lease:
             why.append(f"needs {spec.gpu} GPU, backend max {self.max_gpu_per_lease}")
         if pol.network not in self.network_modes:

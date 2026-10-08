@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
@@ -167,6 +168,19 @@ def test_honest_capabilities_zero_mount_gpu1(backend):
     assert caps.measures_gpu_idle is False
     assert caps.sessions is True
     assert NetworkMode.NONE not in caps.network_modes
+
+
+@pytest.mark.parametrize("policy", [
+    Policy(network=NetworkMode.WHITELIST, egress_whitelist=("model.example",)),
+    Policy(network=NetworkMode.OPEN, read_only_root=True, writable_paths=("/workspace",)),
+])
+def test_rjob_refuses_isolation_it_cannot_enforce_before_submit(backend, policy):
+    runner, transport = backend
+    request = replace(_req(), policy=policy)
+    assert runner.capabilities().unsupported(request)
+    with pytest.raises(BackendError, match="cannot honour"):
+        runner.provision(request)
+    assert transport.calls == []
 
 
 def test_refuse_mounts_no_silent_gpfs(backend):
