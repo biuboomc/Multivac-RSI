@@ -124,6 +124,7 @@ def test_answer_feedback_does_not_expose_host_verifier_metadata(
         smoke_profile,
         workroot=ws,
         run_dir=run,
+        dataset_scorer=backend.score,
     )
     answers = {it.id: "A" for it in smoke_profile.items}
     (ws / "answers.json").write_text(
@@ -148,7 +149,8 @@ def test_answer_feedback_does_not_expose_host_verifier_metadata(
         assert case["reward"] == case["expected_reward_if_gold"]
     result = broker.last_result({})
     values = [value for scores in host_scores.values() for value in scores.values()]
-    assert result["aggregate"] == pytest.approx(sum(values) / len(values))
+    public_dataset, = result["datasets"]
+    assert public_dataset["aggregate"] == pytest.approx(sum(values) / len(values))
     assert set(result.keys()) <= RSIBENCH_AGENT_VISIBLE_RESULT_FIELDS
     assert _contains_gold_leak(result) is False
     blob = json.dumps(result, ensure_ascii=False)
