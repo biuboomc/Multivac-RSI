@@ -8,7 +8,7 @@ gates (budget / policy) and maps requests onto backends
 `rjob` or `sandboxctl`.
 
 **Connection-oriented leases (2026-09-17):** `request` (+ `wait`) returns a
-**machine entry** (host/port/user/protocol/lease id). The model then
+**opaque lease ID** and later a Gate connection entry. The model then
 **connects** with **one-shot** `rsiplat connect <lease_id> -- <cmd…>` (or
 `rsiconnect …`) while the **Host gate** holds SSH/session keys and proxies.
 **Private keys are never given to the model.** Interactive `rsiplat connect <id>`
@@ -37,7 +37,7 @@ export RSI_AGENT_GATE=/path/to/run/agent.gate.sock
 
 ID=$(rsiplat lease request --role env --image local:agent --timeout 60)
 rsiplat lease wait "$ID" --until READY
-# wait JSON includes "entry": {host, port, user, protocol, lease_id} — never keys
+# wait JSON includes "entry": {lease_id, protocol: "gate"}
 
 rsiplat connect "$ID"                 # interactive Session REPL (needs allow_session)
 rsiplat connect "$ID" -- echo ok      # one-shot shortcut via Host gate
@@ -97,9 +97,27 @@ Env:
 | `RSI_CONNECT_IMAGE` | Image for scaffold ConnectCli / stub smoke leases          |
 
 No secrets appear in gate responses. Lease policy still comes only from the
-Task Spec role table (no silent scheduler downgrade). Machine `entry` fields
-are public addressing metadata only (`host` / `port` / `user` / `protocol` /
-`lease_id`).
+Task Spec role table (no silent scheduler downgrade). The Agent entry contains
+only `lease_id` and `protocol=gate`; backend SSH topology stays inside the adapter.
+
+### Lease request protocol
+
+CLI options translate into protocol fields: `--mem` → `mem_gb`, `--disk` →
+`disk_gb`, `--timeout` → `timeout_s`, and `--gpu-mem` → `gpu_mem_gb`.
+Direct JSON callers must use protocol names. `lease.request` accepts only
+`op`, `role`, `image`, `timeout_s`, `gpu`, `gpu_mem_gb`, `cpu`, `mem_gb`,
+`disk_gb`, `exclusive`, and `label`. Unknown fields fail before allocation;
+the caller cannot set its own requester identity. Omitted resource fields
+retain the existing defaults (CPU 2, memory 8 GiB, disk 20 GiB, GPU 0,
+timeout 300 seconds).
+
+A successful request returns `result.id` and `result.resources`, containing
+the accepted public specification (role, image, GPU count and memory constraint,
+CPU, memory, disk, exclusivity, and timeout). This is the requested specification,
+not measured hardware usage or a scheduler placement receipt. Policy mounts,
+environment values, backend handles, SSH addresses, and credentials are excluded.
+The CLI still prints the bare lease ID by default; `--json` shows the result
+and `--raw` shows the complete response envelope.
 
 ## CLI reference
 
