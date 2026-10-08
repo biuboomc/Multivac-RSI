@@ -34,6 +34,7 @@ def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path
         assert env['OPENAI_API_KEY']=='selected-test-key'
         assert 'DSH_API_KEY' not in env
         assert env['RSI_AGENT_MODEL']=='controller'
+        assert env['RSI_AGENT_TOOL_GATE_TRANSPORT']=='unix_relay'
         assert json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])['agent_driver']['kind']=='local_serve'
         assert kwargs['cpu']==8 and kwargs['mem_gb']==128
         assert kwargs['timeout_s']==7200 and kwargs['python']=='python'
@@ -99,3 +100,24 @@ def test_live_evidence_failure_releases_worker_and_redacts_dump(gpu_host,tmp_pat
     assert 'custom-key' not in (tmp_path/'exec_stdout.txt').read_text()
     assert 'gate-token' not in (tmp_path/'exec_stdout.txt').read_text()
     assert all(unit.state is BackendState.GONE for unit in gpu_host.backend.units.values())
+
+
+def test_relay_requires_worker_unix_socket_capability(monkeypatch):
+    import socket
+    from rsiplat.gate_relay import WorkerGateRelay
+    monkeypatch.delattr(socket,'AF_UNIX',raising=False)
+    with pytest.raises(RuntimeError,match='Unix socket support'):
+        WorkerGateRelay('tcp://127.0.0.1:1','test-only-placeholder')
+
+
+def test_runner_classifies_missing_relay_identity_before_harness(tmp_path,monkeypatch,capsys):
+    from rsiplat.runner.main import main
+    monkeypatch.setenv('RSI_AGENT_GATE','tcp://127.0.0.1:1')
+    monkeypatch.delenv('RSI_AGENT_GATE_TOKEN',raising=False)
+    monkeypatch.setenv('RSI_AGENT_TOOL_GATE_TRANSPORT','unix_relay')
+    def unexpected(*args):raise AssertionError('Harness must not start without Gate transport')
+    monkeypatch.setattr('rsiplat.runner.main.load_harness',unexpected)
+    assert main(['--harness','dsh','--workdir',str(tmp_path),'--prompt','unused'])==2
+    report=json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report['ok'] is False and report['stop']=='gate_transport_error'
+    assert report['error_kind']=='infrastructure'

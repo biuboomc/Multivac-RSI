@@ -48,6 +48,12 @@ Agent 的 `worker.image` 显式使用 digest pin；`resources` 只接受 CPU、�
 
 `gate.listen` 接受端口 0，由系统分配实际端口；`advertise_host` 必须是 worker 可到达的控制端地址。TCP Gate 令牌在本次进程内生成，通过执行通道传给 worker，不写入启动快照。它属于 Agent 平台访问身份；调度器凭据留在后端。控制端不依赖 Unix socket。当前 TCP 没有 TLS，应使用受信网络或由部署环境提供加密通道。
 
+`worker.tool_gate_transport` 选择工具怎样访问 Gate，默认 `unix_relay`。worker runner 在本机打开私有 Unix socket，转发进程在内存中持有上游的 Agent 令牌；shell 工具只继承 socket 地址，不需要令牌变量，也不需把令牌写入 wrapper 或 shell profile。所有调用仍进入同一个 Host Gate 的授权、预算与 Monitor 路径；转发不主动发起任何研究操作，并保留交互协议。显式 `direct` 沿用工具直接访问 TCP 的旧方式，要求 Harness 正确传递令牌。未知方式或缺少 Unix socket 能力时拒绝进入 Harness，不自动降级。Unix socket 的目录/节点权限分别为 0700/0600；这与 worker 内的用户身份隔离能力是两件事。
+
+DSH 的实际 subprocess 层会删除继承变量名含 KEY/PASSWORD/SECRET/TOKEN 的值，因而只验证 SDK 进程收到令牌不足以证明 shell 接通。转发已有真实 DSH SDK 的纯基础设施测试：脚本 driver 返回一次 shell 工具调用，工具不持有 Gate/模型令牌，完成一次经认证的测试 Gate `ping`。此证据只验证工具接入，不证明真实模型自主研究或五轮复现。当前已经运行的 Gemini 会话继续使用其原配置和 Agent 自行生成的 wrapper，不在运行中替换平台代码。
+
+已安装 DSH SDK/runtime 的 Unix 环境可运行 `python scripts/probe_dsh_gate_transport.py /tmp/my-new-gate-probe`；路径必须全新且足够短以容纳 Unix socket。该工具使用脚本 HTTP driver 和独立测试 Host，输出 `probe_receipt.json`。它用独立 HOME 和 shell 启动环境，防止既有研究 Agent 的 shell profile 污染测试。安装了 SDK 不代表此检查必然通过，配置检查也不会自动执行它。
+
 任务准备代码通过已安装 entry point 接入：
 
 ```toml

@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_class": "worker_tool_transport_integration",
+  "research_acceptance": false,
+  "source_snapshot": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/platform-gate-relay-v3",
+  "source_archive_sha256": "5df09662ea20f7b52a809e55334ec4d23706e01b3bc58dce7ebf372064842724",
+  "relay_module_sha256": "a5526a3053128290c3badf019eb3e76f50a82168a02a584a51c8de8d02a35367",
+  "linux_validation": {
+    "passed": 75,
+    "selection": ["test_worker_gate_relay", "test_run_config", "test_configured_agent_worker", "test_runner_harness", "test_agent_cpu", "test_agent_gate_tcp", "test_configured_agent_process"]
+  },
+  "windows_validation": {
+    "passed": 45,
+    "skipped": 6,
+    "selection": ["test_worker_gate_relay", "test_run_config", "test_configured_agent_worker", "test_runner_harness"],
+    "skip_reason": "Worker Unix socket flow is validated on Linux; this Windows Python has no AF_UNIX.",
+    "separate_broader_selection": "63 passed, 8 skipped, 1 failed: existing symlink staging test cannot create symlinks without Windows privilege; the same test passed in the Linux selection."
+  },
+  "native_sdk_probe": {
+    "script": "scripts/probe_dsh_gate_transport.py",
+    "physical_worker": "rsi-20261008-220214-55b520-35329601",
+    "isolated_directory": "/workspace/relay-diag-ab40e81abbae/public-probe",
+    "ok": true,
+    "driver_requests": 2,
+    "driver_type": "scripted_local_HTTP_fixture",
+    "successful_authenticated_gate_pings": 1,
+    "shell_gate_token_present": false,
+    "shell_driver_key_present": false,
+    "sdk_finish_reason": "completed",
+    "sdk_model_service_calls_to_real_provider": 0,
+    "scope": "The actual installed native DSH SDK invoked its bash tool. A fixed test Agent Gate accepted one ping through the new relay. Handler instrumentation counted the authenticated request. The image's older installed Host did not produce a gate audit file; current-source audit and permission behavior are covered by Linux tests.",
+    "isolation_from_research_session": "Separate process, profile, HOME, test Gate, and scripted driver. No live research prompt, credential, or evaluation request was changed."
+  },
+  "verified_contracts": [
+    "Scoped Agent identity is fixed by the relay; a caller-supplied gate token cannot replace it.",
+    "An attempted HEVAL lease with requester=host remains denied through the relay.",
+    "Interactive protocol bytes and half-close behavior are preserved.",
+    "Invalid and oversized initial requests do not reach upstream; transport errors do not disclose tokens.",
+    "Harness failure closes the relay and restores the process environment.",
+    "Missing transport capability or identity fails before Harness startup with an infrastructure report."
+  ],
+  "diagnostic_learning": "The first native probe used weak text matching and the existing worker HOME; stronger checks found a Gate token reintroduced by the research Agent's own shell profile. Independent HOME and exact boolean checks were required before claiming token-free tool execution.",
+  "limitations": [
+    "This is infrastructure evidence with a scripted driver, not autonomous research evidence.",
+    "The current Gemini research run uses its original runtime and Agent-authored wrapper; the new relay was not hot-installed into that session.",
+    "Socket permissions do not establish separate-user, network, or adversarial isolation."
+  ]
+}

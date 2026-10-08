@@ -226,6 +226,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
         return 2
 
+    from rsiplat.gate_relay import worker_tool_gate_transport
+    from contextlib import ExitStack
+    with ExitStack() as resources:
+        try:
+            resources.enter_context(worker_tool_gate_transport(os.environ.get("RSI_AGENT_TOOL_GATE_TRANSPORT", "direct")))
+        except (ValueError, RuntimeError, OSError):
+            print(json.dumps({"ok": False, "stop": "gate_transport_error", "error_kind": "infrastructure",
+                              "harness": args.harness, "error": "worker tool Gate transport could not initialize"}))
+            return 2
+        return _run_harness(args, workdir)
+
+
+def _run_harness(args, workdir):
     harness = load_harness(args.harness)
     caps = harness.capabilities()
     if not caps.open_source:

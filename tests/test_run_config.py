@@ -112,9 +112,22 @@ def test_worker_configuration_is_explicit_and_roundtrips(tmp_path):
     config.check()
     assert config.agent['python'] == 'python3'
     assert config.worker['resources']['mem_gb'] == 128
+    assert config.worker['tool_gate_transport'] == 'unix_relay'
     path.write_text(json.dumps(config.to_dict()))
     assert RunConfig.load(path).to_dict() == config.to_dict()
     assert not config.run_dir.exists()
+
+
+def test_explicit_direct_worker_gate_and_unknown_mode(tmp_path):
+    path,raw=setup_config(tmp_path)
+    worker=worker_settings()
+    worker['tool_gate_transport']='direct'
+    raw['agent'].update(transport='compute_worker',worker=worker)
+    path.write_text(json.dumps(raw))
+    assert RunConfig.load(path).worker['tool_gate_transport']=='direct'
+    worker['tool_gate_transport']='unsupported'
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError,match='tool_gate_transport'):RunConfig.load(path)
 
 
 @pytest.mark.parametrize('change', ['image','gpu','gate','workdir','literal_gate_token','resource'])

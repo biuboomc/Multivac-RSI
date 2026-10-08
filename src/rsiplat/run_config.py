@@ -110,7 +110,7 @@ class RunConfig:
             from rsiplat.agent_cpu import agent_cpu_lease_spec, container_gate_endpoint
             from rsiplat.agent_gate import parse_gate_endpoint
             worker = _object(worker, "agent.worker")
-            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root"), "agent.worker")
+            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root", "tool_gate_transport"), "agent.worker")
             if not isinstance(worker.get("image"), str) or not worker["image"].strip():
                 raise ValueError("agent.worker.image is required")
             resources = _object(worker.get("resources", {}), "agent.worker.resources")
@@ -133,6 +133,10 @@ class RunConfig:
             if not isinstance(workdir, str) or not PurePosixPath(workdir).is_absolute() or ".." in PurePosixPath(workdir).parts:
                 raise ValueError("worker workdir must be an absolute worker path")
             worker = {**worker, "resources": resources, "gate": gate, "workdir": workdir}
+            tool_transport = worker.get("tool_gate_transport", "unix_relay")
+            if tool_transport not in {"unix_relay", "direct"}:
+                raise ValueError("worker tool_gate_transport must select unix_relay or direct")
+            worker["tool_gate_transport"] = tool_transport
             if worker.get("runtime_source_root") is not None:
                 worker["runtime_source_root"] = str(resolve(worker["runtime_source_root"], "runtime_source_root"))
             agent.setdefault("python", "python3")
@@ -143,7 +147,7 @@ class RunConfig:
         secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", spec.driver.api_key_env}
         if secret_names & set(agent_env):
             raise ValueError("driver credentials must use driver.api_key_env, not literal agent.env values")
-        if any(key.startswith("RSI_AGENT_GATE") or key == "RSI_AGENT_RUNTIME_CONFIG" for key in agent_env):
+        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
         _fields(plugins, ("compute", "adapters"), "plugins")
