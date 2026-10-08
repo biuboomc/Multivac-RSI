@@ -76,6 +76,8 @@ my-task = "my_package.setup:setup_factory"
 
 `driver.api_key_env` 指控制端的凭据来源变量。配置入口读取后，使用内部的 `RSI_AGENT_DRIVER_API_KEY` 传入 worker，再交给所选 Harness。原始自定义变量名不会被复制到 worker；网关继续过滤保留的 `OPENAI_*` 执行变量。快照只保存来源变量名，值不写入配置。该内部变量仍属于 driver，不能替代调度器或 evaluator 凭据。
 
+配置入口同时从 Host 冻结的 RunIntent 注入 `agent_owned` 与停止规则。Runner 使用这份控制配置选择自主循环和次数/时间/自主停止模式；工作区 inventory 是提示投影，改它不能切回旧的 Host 续提示循环或改变生效停止规则。直接使用旧 runner API 时仍保留历史 inventory 分支，不能据此宣称旧入口已经采用配置入口的行为。
+
 ## 原生会话证据
 
 `agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，默认 optional、64 MiB。正式复现示例显式 required。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。
