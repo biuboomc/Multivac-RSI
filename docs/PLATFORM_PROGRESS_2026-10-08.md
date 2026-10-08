@@ -21,6 +21,17 @@
 
 ## 最新主线验证（评测生命周期工作包）
 
+### Linux 验证与实际 worker 凭据检查补充
+
+- 公共改动已提交至整合分支并同步至 `repro/rsibench-gpqa-diamond`。最新执行代码为 `12e6a0f`；Windows 相关检查 **146 passed、3 skipped**，control-host 的 Python 3.10 上 **73 passed**，包括真实 TCP/Unix Gate 和 CLI 的本地执行协议。GPQA `--check` 通过，未因此声明正式五轮运行成功。
+- Linux 实测发现 Python 3.10 的 Future 超时异常不同于内置 TimeoutError，已在后端统一为观察超时；同一句柄继续运行，不重跑。
+- 初次 0-GPU worker 检查发现 Kubernetes service-account token 自动挂载。已通过已安装 rjob SDK 修改提交的 Pod 模板：`automountServiceAccountToken=false`。实际新 worker 验证该 token 路径消失；CLI 没有此字段开关，SDK/模板不兼容时不回退到普通提交。
+- 扩大检查发现 **Agent runner 镜像与 ROLL TRAIN 镜像仍均出现 `/.auth/accesskey_id`、`/.auth/accesskey_secret` 文件名**。只检查了路径和文件名，未读取内容、未使用这些凭据调用 API。SDK 源码确认 rjob client 会从此目录读取管理认证信息，所以单凭不安装 rjob 不能证明管理权限隔离。
+- 已增加执行前凭据检查，发现上述目录、已知私钥或管理环境时拒绝执行；同时关闭 SSH agent forwarding。真实 guarded worker 已被拒绝执行。后续一次 **开发者专用的 0-GPU inventory** 暂时绕过此检查，只执行路径/名称诊断，未启动 Agent、driver、训练或评测，不能算作研究成功或隔离证据。
+- [实际环境 inventory](evidence/2026-10-08-worker-management-boundary.json) 分别记录 worker 和 TRAIN 镜像。检查涉及的作业均在真实 rjob 查询中确认 Stopped：`rsi-20261008-173920-b06ae1-60853273`、`rsi-20261008-174709-a21476-29802423`、`rsi-20261008-175209-9d881b-30660618`、`rsi-20261008-175355-e387d0-35794299`、`rsi-20261008-175425-c49f4f-66146331`。
+- **当前不能启动正式研究运行：**新默认会在管理凭据检查处拒绝该环境。下一步核查 `/.auth` 的注入/挂载来源，优先通过算力/环境插件移除；若采用进程或容器隔离，必须验证普通路径及 `/proc` 等别名访问均被阻止，并覆盖 Gate exec/connect 与文件传输。不能仅隐藏地址、删除 CLI 或关闭一个 token 挂载后宣称完成。
+
+
 - 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
 - `Host.from_task_package()` 装配权威配置、评测后端、Monitor 与 Agent 安全目标投影。版本化外部 evaluator 无需借用旧 QA profile 或虚构 gold item。
 - **真实 lm-eval 已通过：**`library-arc-cpu-20261008-073756`，ROLL_0722、0 GPU，tiny-gpt2，ARC Easy test 两题，seed23。score=0.0；该分数不用于论文效果结论。查询超时保持同一 handle，随后 completed，并选定冻结模型。
