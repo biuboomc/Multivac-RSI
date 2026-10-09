@@ -68,7 +68,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             assert env['PYTHONPATH']=='/job/platform-src:/job/upstream'
             assert not any('KEY' in name or 'TOKEN' in name for name in env)
             assert '--mailbox-root' in argv and self.spec.role is Role.HEVAL
-            client=WorkerJudgeClient(AarJudgeMailbox(self.mount/'judge_mailbox'),timeout_s=2,poll_s=.01)
+            client=WorkerJudgeClient(AarJudgeMailbox(self.mount/'judge_mailbox',worker=True),timeout_s=2,poll_s=.01)
             assert client.call('gpt-4','Private judge prompt') is True
             protocol=json.loads((self.root/'job/protocol.json').read_text())
             output=self.root/'job/private_output'; output.mkdir()

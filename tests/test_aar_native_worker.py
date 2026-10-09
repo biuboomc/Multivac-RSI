@@ -1,6 +1,7 @@
 """AAR native worker's seven-input and private-output boundary."""
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from rsiplat.score_backends import aar_native_worker as worker
 from rsiplat.score_backends.aar_evaluation import evaluator_fingerprint
 from rsiplat.score_backends.aar_native_composite import BENCHMARKS, HELD_OUT, SOURCE_SHA256
+from rsiplat.score_backends.aar_judge_rpc import AarJudgeMailbox
 from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
 
 
@@ -42,6 +44,7 @@ def fixture(tmp_path,monkeypatch):
     kwargs=dict(upstream_root=upstream,suite_dir=suite,contract_path=contract_path,
         model=model,mailbox_root=tmp_path/'mailbox',protocol_path=protocol_path,
         output_dir=tmp_path/'private_output')
+    AarJudgeMailbox(kwargs['mailbox_root'])
     return kwargs
 
 
@@ -62,7 +65,8 @@ def test_worker_retains_complete_private_seven_benchmark_receipt(tmp_path,monkey
     assert result['status']=='passed' and result['benchmark_count']==7
     receipt=json.loads(Path(result['receipt_path']).read_text())
     assert set(receipt['per_benchmark'])==set(BENCHMARKS)
-    assert Path(result['receipt_path']).stat().st_mode & 0o077 == 0
+    if os.name == 'posix':
+        assert Path(result['receipt_path']).stat().st_mode & 0o077 == 0
     public=json.loads((kwargs['output_dir']/'public_stripped.json').read_text())
     assert not (set(public['per_benchmark']) & set(HELD_OUT))
 

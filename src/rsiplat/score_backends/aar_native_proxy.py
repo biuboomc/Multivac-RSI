@@ -49,7 +49,7 @@ def run_native_with_host_judge(*, upstream_root: str | Path, suite: str | Path,
             sys.path.remove(str(upstream_root))
     if Path(module.__file__).resolve(strict=True) != source:
         raise ValueError("AAR native evaluator imported from another source tree")
-    client = WorkerJudgeClient(AarJudgeMailbox(mailbox_root), timeout_s=timeout_s)
+    client = WorkerJudgeClient(AarJudgeMailbox(mailbox_root, worker=True), timeout_s=timeout_s)
     original = module._resolve_judge_fn
     def resolve(model_id=None):
         # run_eval calls once without a model before the benchmark loop, then

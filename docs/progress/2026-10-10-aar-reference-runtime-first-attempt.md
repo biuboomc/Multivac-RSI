@@ -35,3 +35,15 @@ keeping Agent feedback generic. The current run keeps its original immutable
 snapshot. Do not restart it based on an observation timeout; wait for its
 controller and evaluation handles to become terminal before a new independent
 diagnostic run.
+
+The later diagnostic run `aar-20261010-aed0739602` exposed the next precise
+failure: both native workers exited before scoring because the worker UID could
+not traverse the Host-owned `0700` judge-mailbox `requests` directory on GPFS.
+The source fix gives only the isolated mailbox root and reply directory search
+permission (`0711`), makes requests write/search with the sticky bit (`1733`),
+and keeps Host-only claims at `0700`. The worker now validates the pre-created
+mailbox without creating or changing its modes. Request and reply files are
+`0644` so the distinct Host and worker UIDs can exchange them; the enclosing
+run remains Host-private (`0700`). Selected local AAR tests passed. A fresh
+immutable snapshot and live cross-UID HEVAL run are still needed to prove the
+GPFS behavior and reach a native score.

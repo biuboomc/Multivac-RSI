@@ -58,7 +58,10 @@ def test_judge_verdict_round_trip_without_worker_provider_key(tmp_path,answer):
     assert 'api_key' not in request.read_text()
     if os.name == 'posix':
         assert request.stat().st_mode & 0o777 == 0o644
-        assert mailbox.requests.stat().st_mode & 0o777 == 0o700
+        assert mailbox.root.stat().st_mode & 0o777 == 0o711
+        assert mailbox.requests.stat().st_mode & 0o1777 == 0o1733
+        assert mailbox.replies.stat().st_mode & 0o777 == 0o711
+        assert next(mailbox.replies.glob('*.json')).stat().st_mode & 0o777 == 0o644
 
 
 def test_provider_failure_is_not_a_valid_skip_and_unknown_model_is_not_sent(tmp_path):
@@ -155,7 +158,7 @@ def test_single_host_owner_and_private_mailbox_permissions(tmp_path):
     mailbox=AarJudgeMailbox(tmp_path/'private-eval')
     host=HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},
         judge=lambda model,prompt: True,max_requests=1)
-    assert mailbox.root.stat().st_mode & 0o077 == 0
+    assert mailbox.claims.stat().st_mode & 0o777 == 0o700
     with pytest.raises(AarJudgeProtocolError,match='already has a Host owner'):
         HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},
             judge=lambda model,prompt: True,max_requests=1)

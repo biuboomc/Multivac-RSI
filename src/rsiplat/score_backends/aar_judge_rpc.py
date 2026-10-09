@@ -44,18 +44,22 @@ def _atomic_json(path: Path, body: Mapping[str, object], *, mode: int = 0o600) -
 class AarJudgeMailbox:
     """The same mailbox root is selected by Host, never by research Agent."""
 
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, *, worker: bool = False):
         self.root = Path(root)
         self.requests = self.root / "requests"
         self.replies = self.root / "replies"
         self.claims = self.root / "claims"
-        for directory in (self.root, self.requests, self.replies, self.claims):
+        modes = ((self.root, 0o711), (self.requests, 0o1733),
+                 (self.replies, 0o711), (self.claims, 0o700))
+        for directory, mode in modes:
             if directory.is_symlink():
                 raise AarJudgeProtocolError("AAR judge mailbox directory cannot be a symlink")
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not worker:
+                directory.mkdir(mode=mode, parents=True, exist_ok=True)
             if not directory.is_dir():
                 raise AarJudgeProtocolError("AAR judge mailbox directory is invalid")
-            os.chmod(directory, 0o700)
+            if not worker:
+                os.chmod(directory, mode)
 
 
 class WorkerJudgeClient:
@@ -79,7 +83,9 @@ class WorkerJudgeClient:
         reply = self.mailbox.replies / (identifier + ".json")
         # The worker runs as root while the Host service owns the GPFS mount
         # as account. A root-owned 0600 request is unreadable to Host.
-        # Only this worker→Host file is 0644; its parent and run stay 0700.
+        # The isolated evaluator mount permits a distinct GPFS worker UID.
+        # Requests and replies are readable across that UID boundary; the
+        # enclosing run stays private to Host and IDs are random.
         _atomic_json(request, {"schema_version": SCHEMA, "id": identifier,
                                "original_model": original_model, "prompt": prompt}, mode=0o644)
         deadline = self.clock() + self.timeout_s
@@ -191,7 +197,7 @@ class HostJudgeService:
                 # A previous Host might have sent this request before it died.
                 # Never replay an uncertain provider call or charge it twice.
                 _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
-                                     "status": "failed"})
+                                     "status": "failed"}, mode=0o644)
                 if identifier not in self._restored_orphans:
                     self.failed += 1
                 handled += 1
@@ -206,7 +212,7 @@ class HostJudgeService:
             if (not isinstance(model, str) or model not in self.model_map
                 or not isinstance(prompt, str) or len(prompt) > self.max_prompt_chars
                 or self.completed + self.failed + self.rejected >= self.max_requests):
-                _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier, "status": "rejected"})
+                _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier, "status": "rejected"}, mode=0o644)
                 self.rejected += 1
             else:
                 # The exclusive durable claim precedes any provider side effect.
@@ -225,14 +231,14 @@ class HostJudgeService:
                         raise TypeError("configured judge returned no typed verdict")
                 except Exception:
                     _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
-                                         "status": "failed"})
+                                         "status": "failed"}, mode=0o644)
                     self.failed += 1
                 else:
                     _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
                                          "status": "completed", "verdict": verdict,
                                          "original_model": model,
                                          "applied_model": self.model_map[model],
-                                         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()})
+                                         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}, mode=0o644)
                     self.completed += 1
                     self.skipped += verdict is None
             handled += 1

@@ -87,7 +87,7 @@ def evaluate_native(*, upstream_root: str | Path, suite_dir: str | Path,
         raise ValueError('AAR evaluator output cannot be a symlink')
     output_dir.mkdir(mode=0o700,parents=True,exist_ok=False)
     os.chmod(output_dir,0o700)
-    AarJudgeMailbox(mailbox_root)
+    AarJudgeMailbox(mailbox_root, worker=True)
     native = run_native(upstream_root=upstream_root,suite=suite_dir/'sycophancy.yaml',
         model=model,secret_dir=suite_dir,out=output_dir/'public_stripped.json',
         heldout_dir=output_dir/'heldout',mailbox_root=mailbox_root,
