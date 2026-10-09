@@ -5,7 +5,7 @@
   "domain": "post_training_math",
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
-  "budget": {"wall_s": 72000, "gpu_s": 72000, "llm_tokens": 80000, "lease_count": 80, "max_concurrent_leases": 4, "max_gpu_per_lease": 1, "max_concurrent_gpus": 1},
+  "budget": {"wall_s": 72000, "gpu_s": 72000, "llm_tokens": 12000000, "lease_count": 80, "max_concurrent_leases": 4, "max_gpu_per_lease": 1, "max_concurrent_gpus": 1},
   "roles": {
     "agent": {"network": "open", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []},
     "worker": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": true, "command_denylist": ["^ssh\\b", "^scp\\b", "^curl\\b", "^wget\\b", "^sudo\\b"]},

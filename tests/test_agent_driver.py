@@ -61,6 +61,21 @@ def test_driver_env_maps_one_selection_to_all_supported_harnesses():
     assert env["RSI_CODEX_MODEL"] == env["DSH_MODEL"] == "qwen"
 
 
+def test_driver_default_request_preserves_256k_and_two_hour_timeout():
+    seen = []
+
+    def opener(req, timeout):
+        seen.append((json.loads(req.data), timeout))
+        return _Response({"choices": [{"message": {"content": "READY"}}]})
+
+    driver = OpenAICompatibleDriver(AgentDriverSpec(
+        kind="openai_compatible", base_url="http://provider/v1",
+        model="gemini-3.8-flash", timeout_s=7200), opener=opener)
+    assert driver.complete("Return READY") == "READY"
+    assert seen[0][0]["max_tokens"] == 262_144
+    assert seen[0][1] == 7200
+
+
 def test_driver_from_env_does_not_require_a_key_for_local_serve(monkeypatch):
     monkeypatch.setenv("RSI_AGENT_DRIVER", "local_serve")
     monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://127.0.0.1:8000/v1")

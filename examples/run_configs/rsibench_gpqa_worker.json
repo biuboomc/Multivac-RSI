@@ -32,7 +32,7 @@
       "HTTPS_PROXY": "http://198.51.100.11:17890",
       "NO_PROXY": "localhost,127.0.0.1",
       "DSH_PERMISSION_MODE": "danger-full-access",
-      "RSI_MAX_TOKENS": "4096"
+      "RSI_MAX_TOKENS": "262144"
     },
     "worker": {
       "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",

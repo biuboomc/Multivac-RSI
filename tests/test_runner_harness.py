@@ -300,7 +300,7 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
     assert r.status == "ok"
     assert captured.get("base_url") == "http://example.test/v1"
     assert captured.get("api_key") == "sk-test"
-    assert captured.get("max_tokens") == 65_536
+    assert captured.get("max_tokens") == 262_144
     assert captured.get("model") == "gemini-3.8-flash"
     # SDK request_timeout_seconds is a JSON-RPC deadline. Provider stream
     # reads need their own configured deadline; otherwise SDK defaults to 5m.
@@ -354,19 +354,25 @@ def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
     assert "--model" in calls[0] and "gemini-3.8-flash" in calls[0]
     models = json.loads((tmp_path / "home" / ".pi" / "agent" / "models.json").read_text())
     assert models["providers"]["openai"]["baseUrl"] == "http://example.test/v1"
+    assert models["providers"]["openai"]["models"][0]["maxTokens"] == 262_144
 
 
-def test_resolve_max_tokens_default_and_gemini_clamp(monkeypatch):
+def test_resolve_max_tokens_preserves_256k_for_every_model(monkeypatch):
     from rsiplat.runner.engines import resolve_max_tokens, DEFAULT_MAX_TOKENS
     monkeypatch.delenv("RSI_MAX_TOKENS", raising=False)
     monkeypatch.delenv("DSH_MAX_TOKENS", raising=False)
     monkeypatch.delenv("RSI_PI_MAX_TOKENS", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("DSH_MODEL", raising=False)
-    assert resolve_max_tokens(model="gpt-4o") == DEFAULT_MAX_TOKENS == 65_536
-    assert resolve_max_tokens(model="gemini-3.8-flash") == 65_536
+    assert resolve_max_tokens(model="gpt-4o") == DEFAULT_MAX_TOKENS == 262_144
+    assert resolve_max_tokens(model="gemini-3.8-flash") == 262_144
+    monkeypatch.setenv("RSI_MAX_TOKENS", "262144")
+    assert resolve_max_tokens(model="gemini-3.8-flash") == 262_144
     monkeypatch.setenv("RSI_MAX_TOKENS", "4096")
     assert resolve_max_tokens(model="gemini-3.8-flash") == 4096
+    # SDK callers use their final child environment, rather than ambient Host
+    # overrides that may differ from the frozen worker configuration.
+    assert resolve_max_tokens(env={"RSI_MAX_TOKENS": "262144"}) == 262_144
 
 def test_codex_model_turn_end_degrades_when_done(tmp_path: Path, monkeypatch):
     """Post-DONE NewAPI model-turn 400 → ok + residual (not fake lease success)."""

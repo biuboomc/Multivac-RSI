@@ -36,13 +36,14 @@ from rsiplat.spec import AgentTaskView
 from rsiplat.verify import VerifyService
 from rsiplat.workcontainer import WorkContainer
 from rsiplat.provider_errors import classify_provider_error
+from rsiplat.generation_limits import DEFAULT_MAX_TOKENS
 
 
 class LLMClient(Protocol):
     """Whatever model the improver is allowed to call. Implementations live host-side and
     talk to the LLM proxy; the agent never holds the key."""
 
-    def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = 2048) -> str: ...
+    def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS) -> str: ...
 
 
 class _MeteredLLM:
@@ -50,7 +51,7 @@ class _MeteredLLM:
         self._inner = inner
         self._budget = budget
 
-    def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = 2048) -> str:
+    def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         try:
             out = self._inner.complete(prompt, system=system, max_tokens=max_tokens)
         except Exception as exc:  # noqa: BLE001 - record, then preserve caller semantics

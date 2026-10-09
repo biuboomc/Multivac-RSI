@@ -22,6 +22,7 @@ from typing import Callable, Mapping, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from rsiplat.generation_limits import DEFAULT_MAX_TOKENS
 
 class AgentDriver(Protocol):
     """Minimal host-side contract for the model that drives the agent."""
@@ -31,7 +32,7 @@ class AgentDriver(Protocol):
         prompt: str,
         *,
         system: str | None = None,
-        max_tokens: int = 2048,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> str: ...
 
     def health(self) -> bool: ...
@@ -193,7 +194,7 @@ class OpenAICompatibleDriver:
         return json.loads(raw.decode("utf-8"))
 
     def complete(self, prompt: str, *, system: str | None = None,
-                 max_tokens: int = 2048) -> str:
+                 max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         messages: list[dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})

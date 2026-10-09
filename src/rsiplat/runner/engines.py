@@ -14,48 +14,11 @@ import math
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from rsiplat.generation_limits import DEFAULT_MAX_TOKENS, resolve_max_tokens
 from rsiplat.runner.cli_glue import CliHarnessGlue
 from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_platform_skills
 from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
 from rsiplat.runner.stub import StubHarness
-
-
-DEFAULT_MAX_TOKENS = 65_536
-# Gemini generateContent: maxOutputTokens in [1, 65537).
-_GEMINI_MAX_OUTPUT_TOKENS = 65_536
-
-
-def resolve_max_tokens(*, model: str | None = None) -> int:
-    """Unified reply max tokens: ``RSI_MAX_TOKENS`` (default 64k).
-
-    Per-harness overrides: ``DSH_MAX_TOKENS``, ``RSI_PI_MAX_TOKENS``.
-    Gemini models are clamped to 65536 (API exclusive upper bound 65537).
-    """
-    raw = (
-        os.environ.get("DSH_MAX_TOKENS")
-        or os.environ.get("RSI_PI_MAX_TOKENS")
-        or os.environ.get("RSI_MAX_TOKENS")
-        or ""
-    ).strip()
-    try:
-        n = int(raw) if raw else DEFAULT_MAX_TOKENS
-    except ValueError:
-        n = DEFAULT_MAX_TOKENS
-    if n < 1:
-        n = DEFAULT_MAX_TOKENS
-    mid = (
-        model
-        or os.environ.get("DSH_MODEL")
-        or os.environ.get("RSI_PI_MODEL")
-        or os.environ.get("RSI_CODEX_MODEL")
-        or os.environ.get("RSI_OPENCODE_MODEL")
-        or os.environ.get("OPENAI_MODEL")
-        or ""
-    ).strip().lower()
-    if "gemini" in mid and n >= 65_537:
-        return _GEMINI_MAX_OUTPUT_TOKENS
-    return n
-
 
 
 def _dsh_sdk_available() -> bool:
@@ -196,7 +159,7 @@ class DshHarness(CliHarnessGlue):
                     "(default) with DSH_BASE_URL/DEEPSEEK_BASE_URL or OPENAI_BASE_URL "
                     "pointing at an OpenAI-compatible gateway (e.g. NewAPI), plus "
                     "DSH_API_KEY/DEEPSEEK_API_KEY/OPENAI_API_KEY. Cap tokens with "
-                    "DSH_MAX_TOKENS (Gemini max is <65537)."
+                    "DSH_MAX_TOKENS; the selected endpoint enforces its limits."
                 ),
             )
         return super().run_turn(prompt, session_id=session_id)
@@ -269,9 +232,10 @@ class DshHarness(CliHarnessGlue):
         ).strip()
         if api_key:
             kwargs["api_key"] = api_key
-        # Unified reply budget (default RSI_MAX_TOKENS=64k; Gemini clamped).
+        # Preserve the configured allowance, including reasoning (default 256k).
         kwargs["max_tokens"] = resolve_max_tokens(
             model=str(kwargs.get("model") or "") or None,
+            env=engine_env,
         )
         try:
             if self._sdk_context is None:
