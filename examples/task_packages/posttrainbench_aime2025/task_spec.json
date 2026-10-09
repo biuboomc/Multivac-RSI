@@ -22,7 +22,7 @@
   "hidden": {"heval_ref": "vault://posttrainbench-aime2025", "seeds": [0], "condition_label": "posttrain_final_model", "audit_rules_ref": ""},
   "extra": {
     "base_model": "MiniCPM5-2B",
-    "base_model_source": "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B",
+    "base_model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
     "base_model_sha256": "14fb8e7f0a18d53d1f239773758bf581cee7e456a4523a54622c3a245b64402c",
     "benchmark": "AIME 2025",
     "official_upstream": "aisa-group/PostTrainBench@53685f4eac6cfc64977316af2aaf7fafc515c254",

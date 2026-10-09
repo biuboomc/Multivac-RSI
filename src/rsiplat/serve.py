@@ -1,7 +1,7 @@
 """Host-side model copy + vLLM serve helpers for RSI deploy/handover.
 
 Platform owns copy and health-gated ``mark_served``. Agents never see the
-parent ``rsi/models`` tree — only the allocated ``self/<generation>/`` copy
+parent model-asset tree — only the allocated ``self/<generation>/`` copy
 inside the RSI mount. This module does not submit rjobs or touch Kernel /
 RecursiveSubject.
 """
@@ -19,7 +19,7 @@ from urllib.request import urlopen as _stdlib_urlopen
 # Example MiniCPM path for smokes/docs only — NOT a Host / platform default.
 # Host.copy_base_model_into requires ``source=`` or env ``RSI_BASE_MODEL_SOURCE``.
 EXAMPLE_BASE_MODEL_SOURCE = Path(
-    "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B"
+    "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B"
 )
 
 # Example DEPLOY image for smokes/docs only — NOT welded as a platform default.
@@ -74,9 +74,9 @@ UrlOpener = Callable[..., object]
 def copy_model_tree(source: Path | str, dest: Path | str) -> Path:
     """Host-side recursive copy into an allocated weight dir (dirs_exist_ok).
 
-    ``source`` is the platform model store (or a test tmp_path). ``dest`` is
+    ``source`` is the configured model asset (or a test tmp_path). ``dest`` is
     typically ``allocate_weight_dir`` output under ``<mount>/self/<gen>/``.
-    Does not mount the parent ``rsi/models`` tree into the agent view.
+    Does not mount the parent model asset tree into the agent view.
     """
     src = Path(source)
     dst = Path(dest)

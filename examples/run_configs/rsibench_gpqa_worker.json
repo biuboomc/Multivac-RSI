@@ -1,7 +1,7 @@
 {
   "schema_version": "rsiplat.run_config.v1",
   "package": "../task_packages/rsibench_gpqa_diamond",
-  "run_dir": "/mnt/shared-storage-user/account/rsi/configured-gpqa/NEW_RUN_ID",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/rsibench-gpqa-NEW_RUN_ID",
   "compute": {
     "backend": "rjob",
     "options": {
@@ -9,7 +9,8 @@
       "control_python": "/usr/bin/python3",
       "workspace_mode": 511,
       "proc_runtime_writes": true,
-      "transfer_temp_root": "/mnt/shared-storage-user/account/rsi/platform-transfer-20261008",
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
       "ready_timeout_s": 7200
     }
   },
@@ -55,7 +56,7 @@
   "task_setup": {
     "plugin": "rsibench-gpqa",
     "options": {
-      "model_source": "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B"
+      "model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B"
     }
   }
 }

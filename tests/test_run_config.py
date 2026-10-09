@@ -1,6 +1,7 @@
 """Configured startup checks; scripted transport is not Agent-autonomy proof."""
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -259,6 +260,16 @@ def test_configured_gpqa_plugin_binds_public_assets_without_eager_evaluation(tmp
     monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
     report=run_from_config(RunConfig.load(path))
     assert report['ok'] is False and len(launches)==1
+
+
+def test_gpqa_example_routes_every_worker_file_into_its_run():
+    source = Path(__file__).resolve().parents[1] / 'examples/run_configs/rsibench_gpqa_worker.json'
+    raw = json.loads(source.read_text(encoding='utf-8'))
+    assert raw['run_dir'].startswith('/mnt/shared-storage-user/account/rsi/runs/')
+    config = RunConfig.load(source)
+    assert config.backend_options['rsi_host_root'] == str(config.run_dir)
+    assert Path(config.backend_options['transfer_temp_root']) == config.run_dir / 'transfer_temp'
+    assert '/rsi/source/assets/models/' in config.task_setup_options['model_source']
 
 
 def test_only_explicit_plugin_selection_is_imported(tmp_path,monkeypatch):

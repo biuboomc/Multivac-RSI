@@ -24,6 +24,7 @@ from rsiplat.compute.backends.rjob_rlaunch import (
     RSI_MOUNT_DST,
     RjobRlaunchBackend,
 )
+from rsiplat.compute.backends import rjob_rlaunch as rjob_module
 from rsiplat.compute.backends.stubs import RjobRlaunchBackend as RjobRlaunchBackendStub
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Requester, Role, new_lease_id
 
@@ -50,6 +51,31 @@ def test_rjob_env_is_sent_via_ssh_stdin(monkeypatch):
     assert "OPENAI_API_KEY=sensitive-test-key" in seen["stdin_text"]
     assert "sensitive-test-key" not in " ".join(seen["argv"])
     assert seen["closed"] is True
+
+
+def test_run_scoped_rsi_host_root_maps_to_matching_gpfs_mount(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    run = shared / "rsi" / "runs" / "configured-gpqa-001"
+    run.mkdir(parents=True)
+    monkeypatch.setattr(rjob_module, "GPFS_HOST_BASE", shared)
+    backend = RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=run)
+    name = backend.ensure_platform_rsi_dir()
+    assert (run / name).is_dir()
+    assert backend._platform_rsi_mount(name).src == (
+        "gpfs://gpfs1/account/rsi/runs/configured-gpqa-001/" + name)
+    assert backend._platform_rsi_mount(name).dst == RSI_MOUNT_DST
+
+
+def test_external_rsi_host_root_accepts_explicit_gpfs_mapping(tmp_path):
+    root = tmp_path / "another-share" / "run-001"
+    root.mkdir(parents=True)
+    backend = RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=root,
+                                rsi_gpfs_prefix="gpfs://other/site/runs/run-001")
+    name = backend.ensure_platform_rsi_dir()
+    assert backend._platform_rsi_mount(name).src == "gpfs://other/site/runs/run-001/" + name
+    with pytest.raises(ValueError, match="canonical GPFS"):
+        RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=root,
+                           rsi_gpfs_prefix="gpfs://other/site/../escaped")
 from rsiplat.compute.transport import CmdResult
 from rsiplat.plan_compile import LogicalCycleIntent, MediumUnsupportedError, compile_cycle_plan
 

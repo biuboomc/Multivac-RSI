@@ -167,8 +167,10 @@ DEFAULT_CHARGED_GROUP = "project_gpu"
 DEFAULT_SSH_GATEWAY = "cluster.example"
 DEFAULT_SSH_NAMESPACE = "ailab-project"
 # Platform-owned RSI directory. The agent never supplies this path.
-RSI_HOST_ROOT = Path("/mnt/shared-storage-user/account/rsi")
-RSI_GPFS_PREFIX = "gpfs://gpfs1/account/rsi"
+RSI_HOST_ROOT = Path("/mnt/shared-storage-user/account/rsi/runs")
+RSI_GPFS_PREFIX = "gpfs://gpfs1/account/rsi/runs"
+GPFS_HOST_BASE = Path("/mnt/shared-storage-user/account")
+GPFS_URI_BASE = "gpfs://gpfs1/account"
 RSI_MOUNT_DST = "/workspace/mount_space"
 RSI_FUSE_ARG = ("--custom-resources", "brainpp.cn/fuse=1")
 _FORBIDDEN_RSI_NAMES = frozenset({"", ".", "..", "test_mount"})
@@ -273,6 +275,7 @@ class RjobRlaunchBackend:
         delete_job_on_destroy: bool = False,
         extra_submit_args: Sequence[str] = (),
         rsi_host_root: str | Path | None = None,
+        rsi_gpfs_prefix: str | None = None,
         workspace_mode: int = 0o755,
         transfer_temp_root: str | Path | None = None,
     ) -> None:
@@ -353,7 +356,22 @@ class RjobRlaunchBackend:
         self._keep_job_on_destroy = bool(keep_job_on_destroy)
         self._delete_job_on_destroy = bool(delete_job_on_destroy)
         self._extra_submit_args = tuple(extra_submit_args)
-        self._rsi_host_root = Path(rsi_host_root) if rsi_host_root else RSI_HOST_ROOT
+        self._rsi_host_root = Path(rsi_host_root).resolve() if rsi_host_root else RSI_HOST_ROOT
+        if rsi_gpfs_prefix is not None:
+            prefix = str(rsi_gpfs_prefix).rstrip("/")
+            if (not prefix.startswith("gpfs://") or ":" in prefix[7:] or "//" in prefix[7:]
+                or ".." in prefix.split("/") or any(char in prefix for char in ("\\", "\x00", "\n", "\r"))):
+                raise ValueError("rsi_gpfs_prefix must be a canonical GPFS path")
+            self._rsi_gpfs_prefix = prefix
+        else:
+            try:
+                relative = self._rsi_host_root.relative_to(GPFS_HOST_BASE)
+            except ValueError:
+                # Preserve existing local/fake backends; a different production
+                # filesystem must declare its GPFS prefix explicitly.
+                self._rsi_gpfs_prefix = RSI_GPFS_PREFIX
+            else:
+                self._rsi_gpfs_prefix = GPFS_URI_BASE + "/" + relative.as_posix()
         if isinstance(workspace_mode, bool) or not isinstance(workspace_mode, int) or not 0 <= workspace_mode <= 0o777:
             raise ValueError("workspace_mode must be an integer permission mode between 0 and 0o777")
         self._workspace_mode = workspace_mode
@@ -477,7 +495,7 @@ class RjobRlaunchBackend:
                 "not test_mount, not the parent, not an agent path"
             )
         return Mount(
-            src=f"{RSI_GPFS_PREFIX}/{name}",
+            src=f"{self._rsi_gpfs_prefix}/{name}",
             dst=RSI_MOUNT_DST,
             read_only=False,
         )
