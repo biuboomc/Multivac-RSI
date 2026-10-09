@@ -9,9 +9,16 @@ import uuid
 
 from rsiplat.agent_cpu import container_gate_endpoint, run_agent_cpu_worker
 from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, bind_agent_runtime_authority, configured_agent_env, session_report
+from rsiplat.compute.lease import Role
+from rsiplat.compute.backend import NetworkMode
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None):
+    lease_role = Role(worker.get("role", "agent"))
+    if lease_role not in {Role.AGENT, Role.WORKER}:
+        raise ValueError("configured Agent runtime role must be agent or worker")
+    if host.gateway.task.roles[lease_role].network is not NetworkMode.OPEN:
+        raise ValueError("configured driver and TCP Gate require a connected runtime role")
     env = configured_agent_env(spec)  # Missing keys fail before opening the port or allocating.
     bind_agent_runtime_authority(host, env)
     env["RSI_AGENT_TOOL_GATE_TRANSPORT"] = worker.get("tool_gate_transport", "unix_relay")
@@ -26,6 +33,8 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
     journal.append("agent_session_start", session_id=spec.session_id, harness=spec.harness,
                    driver_model=spec.driver.model, initiator="platform", research_owner="agent",
                    transport="compute_worker")
+    journal.append("agent_runtime_role", session_id=spec.session_id, role=lease_role.value,
+                   network="open", initiator="configured_transport")
     try:
         result = run_agent_cpu_worker(
             host.host_compute(), prompt="Read .rsi/opening_brief.md and pursue the configured task.",
@@ -35,6 +44,7 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
             evidence_dir=evidence, require_live_env=True,
             runtime_source_root=worker.get("runtime_source_root"), on_ready=on_ready,
             native_evidence=spec.evidence, artifacts_resolve=getattr(getattr(host, "artifacts", None), "resolve", None),
+            lease_role=lease_role,
             **worker["resources"],
         )
     except Exception:

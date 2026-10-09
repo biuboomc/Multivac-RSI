@@ -20,6 +20,11 @@ def test_worker_resource_and_interpreter_selection():
 
 @pytest.mark.parametrize('code,timed_out,stop,ok',[(0,False,'agent',True),(1,False,'turn_error',False),(0,True,'process_timeout',False)])
 def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path,monkeypatch,code,timed_out,stop,ok):
+    from dataclasses import replace
+    from rsiplat.compute.backend import NetworkMode
+    roles=dict(gpu_host.gateway.task.roles)
+    roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
+    gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
     monkeypatch.setenv('SELECTED_KEY','selected-test-key')
     monkeypatch.setenv('DSH_API_KEY','unrelated-ambient-key')
     spec=AgentProcessSpec(harness='dsh',python='python',timeout_s=7200,session_id='run-agent',
@@ -38,6 +43,7 @@ def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path
         assert json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])['agent_driver']['kind']=='local_serve'
         assert kwargs['cpu']==8 and kwargs['mem_gb']==128
         assert kwargs['timeout_s']==7200 and kwargs['python']=='python'
+        assert kwargs['lease_role'] is Role.AGENT
         assert not kwargs['gate_endpoint'].endswith(':0')
         assert kwargs['session_id']=='run-agent'
         return ExecResult(code,json.dumps({'ok':code==0,'stop':stop})+'\nselected-test-key '+kwargs['gate_token'],
@@ -57,12 +63,39 @@ def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path
 
 
 def test_missing_selected_credential_fails_before_worker_or_gate(gpu_host,tmp_path,monkeypatch):
+    from dataclasses import replace
+    from rsiplat.compute.backend import NetworkMode
+    roles=dict(gpu_host.gateway.task.roles)
+    roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
+    gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
     monkeypatch.delenv('MISSING_DRIVER_KEY',raising=False)
     spec=AgentProcessSpec(harness='dsh',driver=AgentDriverSpec(base_url='http://driver/v1',model='driver',api_key_env='MISSING_DRIVER_KEY'))
     with pytest.raises(ValueError,match='credential'):
         run_configured_worker(gpu_host,spec,{},stage_dir=tmp_path)
     assert gpu_host._agent_gate is None
     assert not gpu_host.backend.provisioned
+
+
+def test_configured_driver_cannot_inherit_offline_research_worker(gpu_host,tmp_path):
+    from dataclasses import replace
+    from rsiplat.compute.backend import NetworkMode
+    # Other research roles keep their original policies; only the selected
+    # runtime role is checked. This is an early refusal, never a network fallback.
+    roles = dict(gpu_host.gateway.task.roles)
+    roles[Role.WORKER] = replace(roles[Role.WORKER],network=NetworkMode.NONE)
+    gpu_host.gateway.task = replace(gpu_host.gateway.task,roles=roles)
+    spec = AgentProcessSpec(harness='dsh', driver=AgentDriverSpec(kind='local_serve',base_url='http://driver/v1',model='controller'))
+    with pytest.raises(ValueError,match='connected runtime'):
+        run_configured_worker(gpu_host,spec,{'role':'worker'},stage_dir=tmp_path)
+    assert gpu_host._agent_gate is None
+    assert not gpu_host.backend.provisioned
+
+
+def test_runtime_agent_role_retains_sealed_compute_ownership():
+    selected=agent_cpu_lease_spec(timeout_s=7200,lease_role=Role.AGENT)
+    assert selected.role is Role.AGENT and selected.gpu==0
+    with pytest.raises(ValueError,match='runtime lease role'):
+        agent_cpu_lease_spec(timeout_s=7200,lease_role=Role.INFER)
 
 
 def test_explicit_tcp_only_gate_authentication_and_cleanup(gpu_host,monkeypatch):

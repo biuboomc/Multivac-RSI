@@ -131,10 +131,14 @@ def assert_agent_registry_lease_image(image: str) -> str:
 
 
 def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None,
-                         cpu: float = 2.0, mem_gb: int = 8, disk_gb: int = 20) -> LeaseSpec:
+                         cpu: float = 2.0, mem_gb: int = 8, disk_gb: int = 20,
+                         lease_role: Role = Role.WORKER) -> LeaseSpec:
+    lease_role = Role(lease_role)
+    if lease_role not in {Role.AGENT, Role.WORKER}:
+        raise ValueError("Agent runtime lease role must be agent or worker")
     img = resolve_agent_runner_image(image)
     spec = LeaseSpec(
-        role=Role.WORKER,
+        role=lease_role,
         image=img,
         timeout_s=max(1, int(timeout_s)),
         gpu=0,
@@ -581,6 +585,7 @@ def run_agent_cpu_worker(
     session_id: str | None = None,
     native_evidence: Any = None,
     artifacts_resolve: Callable | None = None,
+    lease_role: Role = Role.WORKER,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -637,7 +642,7 @@ def run_agent_cpu_worker(
         if key == AGENT_GATE_ENV:
             _reject_unix_gate(text)
         _reject_host_home(str(key), text, home)
-    spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image, cpu=cpu, mem_gb=mem_gb, disk_gb=disk_gb)
+    spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image, cpu=cpu, mem_gb=mem_gb, disk_gb=disk_gb, lease_role=lease_role)
     # Keys we temporarily push into policy env; restore previous or clear.
     pushed_keys: list[str] = []
     previous_extra: dict[str, str | None] = {}

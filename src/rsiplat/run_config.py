@@ -110,7 +110,10 @@ class RunConfig:
             from rsiplat.agent_cpu import agent_cpu_lease_spec, container_gate_endpoint
             from rsiplat.agent_gate import parse_gate_endpoint
             worker = _object(worker, "agent.worker")
-            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root", "tool_gate_transport"), "agent.worker")
+            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root", "tool_gate_transport", "role"), "agent.worker")
+            if worker.get("role", "agent") not in {"agent", "worker"}:
+                raise ValueError("agent.worker.role must be agent or worker")
+            worker["role"] = worker.get("role", "agent")
             if not isinstance(worker.get("image"), str) or not worker["image"].strip():
                 raise ValueError("agent.worker.image is required")
             resources = _object(worker.get("resources", {}), "agent.worker.resources")
@@ -181,6 +184,11 @@ class RunConfig:
             raise ValueError("local_process transport requires a dev-open task")
         if package.host.run_intent.ownership != "agent_owned":
             raise ValueError("configured runs require agent_owned task ownership")
+        if self.transport == "compute_worker":
+            from rsiplat.compute.lease import Role
+            from rsiplat.compute.backend import NetworkMode
+            if package.task_spec.roles[Role(self.worker.get("role", "agent"))].network is not NetworkMode.OPEN:
+                raise ValueError("configured driver and TCP Gate require a connected runtime role")
         _selected_entries("rsiplat.backends", self.compute_plugins)
         _selected_entries("rsiplat.adapters", self.adapter_plugins)
         if self.task_setup:
