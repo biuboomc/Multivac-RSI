@@ -34,7 +34,9 @@ def test_loopback_requires_controlled_network_and_boolean_config():
         RjobRlaunchBackend(offline_loopback=True)
     backend = RjobRlaunchBackend(enforce_network_policy=True, offline_loopback=True)
     assert backend.capabilities().offline_loopback
+    assert backend.supports("offline_loopback")
     assert not RjobRlaunchBackend().capabilities().offline_loopback
+    assert not RjobRlaunchBackend().supports("offline_loopback")
 
 
 def test_capability_patch_is_only_used_by_selected_submit():

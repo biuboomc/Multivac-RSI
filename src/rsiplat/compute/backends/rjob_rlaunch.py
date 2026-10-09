@@ -370,6 +370,8 @@ class RjobRlaunchBackend:
 
     # ------------------------------------------------------------------ caps
     def supports(self, feature: str) -> bool:
+        if feature == "offline_loopback":
+            return self._offline_loopback
         return feature in {
             "capabilities",
             "declare",
