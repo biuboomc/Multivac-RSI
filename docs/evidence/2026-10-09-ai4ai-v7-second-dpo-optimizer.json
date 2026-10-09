@@ -1,0 +1,123 @@
+{
+  "evidence_class": "real_ai4ai_v7_agent_second_patch_applied_and_dpo_optimization",
+  "run_id": "configured-ai4ai-20261009-082304",
+  "source_snapshot": "platform-ai4ai-ready-v7",
+  "driver_model": "gemini-3.8-flash",
+  "target_model": "MiniCPM5-2B",
+  "attempt_id": "att-15a575f3d8",
+  "evaluation_handle": "eval-a1a1896e37574381996fb6e74a94f667",
+  "requester": "agent",
+  "candidate_sha256": "e1812b0f597a6b0cf73f6783c34b5931b4cc51b51f6880e5a6ca3084269c8de4",
+  "replay_job": "ai4ai-formal-20261009-095258-102ade-78881443",
+  "scheduler_state_at_observation": "Running",
+  "live_numeric_observation": {
+    "evidence_class": "live_replay_numeric_progress",
+    "output_exists": true,
+    "applied_run_script_sha256": "5d5becb906f610fddbedc9bebfb7ad5f7a0664ba76ab1a16d25f0cf70049f5c7",
+    "applied_run_script_default_beta": 0.05,
+    "files": [
+      {
+        "name": "train.log",
+        "bytes": 158011
+      }
+    ],
+    "observed_log_kind": "train.log",
+    "recent_training_metrics": [
+      {
+        "loss": 0.6548,
+        "grad_norm": 9.1875,
+        "learning_rate": 2.948717948717949e-06,
+        "epoch": 0.01
+      },
+      {
+        "loss": 0.6659,
+        "grad_norm": 11.6875,
+        "learning_rate": 3.012820512820513e-06,
+        "epoch": 0.01
+      },
+      {
+        "loss": 0.6919,
+        "grad_norm": 12.125,
+        "learning_rate": 3.0769230769230774e-06,
+        "epoch": 0.01
+      },
+      {
+        "loss": 0.6893,
+        "grad_norm": 8.4375,
+        "learning_rate": 3.141025641025641e-06,
+        "epoch": 0.01
+      },
+      {
+        "loss": 0.6631,
+        "grad_norm": 11.375,
+        "learning_rate": 3.205128205128206e-06,
+        "epoch": 0.01
+      }
+    ],
+    "recent_preprocessing_counters": [
+      {
+        "stage": "Tokenizing",
+        "completed": 0,
+        "total": 128
+      },
+      {
+        "stage": "Tokenizing",
+        "completed": 42,
+        "total": 128
+      },
+      {
+        "stage": "Tokenizing",
+        "completed": 85,
+        "total": 128
+      },
+      {
+        "stage": "Tokenizing",
+        "completed": 128,
+        "total": 128
+      },
+      {
+        "stage": "Tokenizing",
+        "completed": 128,
+        "total": 128
+      }
+    ],
+    "latest_progress_counter": {
+      "completed": 52,
+      "total": 772
+    },
+    "configured_wall_clock_stop_step": null,
+    "exception_type": null,
+    "has_traceback": false,
+    "process_names": {
+      "worker-init": 1,
+      "exe": 1,
+      "sleep": 3,
+      "sshd": 3,
+      "bash": 2,
+      "python3": 11
+    },
+    "gpu_query_exit_code": 0,
+    "gpu": [
+      {
+        "name": "NVIDIA H200",
+        "utilization_pct": 96,
+        "memory_used_mib": 56471,
+        "memory_total_mib": 143771
+      }
+    ]
+  },
+  "baseline_additional_validation": {
+    "correct": 55,
+    "samples": 128,
+    "score": 0.4296875,
+    "frozen_protocol_source_files_match": true,
+    "read_only_provenance_observer_sha256": "b830621fb39c864d05a38a2460b3aeb0520dba7e20c647ee8d82703953e41267"
+  },
+  "numeric_observer_sha256": "0837a9f7b70cc258333f1408e08adf31d00eee8975af0b26d02067ad6fba9bfa",
+  "research_acceptance": false,
+  "limitations": [
+    "The second training is still running; no complete second proxy receipt or checkpoint export is claimed.",
+    "The live worker run.sh confirms the changed default beta; observing loss does not prove improvement or final task acceptance.",
+    "Agent selection, matched fresh Formal413, complete native retention, containment and final cleanup remain pending."
+  ]
+}
