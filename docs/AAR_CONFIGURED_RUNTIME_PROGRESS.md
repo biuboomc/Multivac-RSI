@@ -216,3 +216,26 @@ action are installed without starting a model. No live Agent method review,
 TRAIN lease, seven-benchmark GPU evaluation, matched baseline or final AAR
 score has been claimed. Live GPFS mailbox access, image dependencies and the
 original full Agent instruction rendering still require end-to-end validation.
+
+A dedicated 0-GPU infrastructure preflight at
+`runs/aar-runtime-preflight-20261010-ad7f7a428e` used the pinned ROLL image
+`...account_image@sha256:01637e96...` and the same one-child GPFS mount
+shape planned for HEVAL. The worker resolved `/usr/bin/python3.12`, found
+Torch, Transformers, vLLM, datasets, PEFT, NumPy, SciPy, Pydantic and YAML,
+and successfully wrote a request into a Host-created 0700 judge mailbox.
+`inspect_ai` was absent; the AAR native runner does not import it. The rjob
+reached `Stopped` after the probe. This verifies basic image modules and
+mailbox ownership only; it does not establish exact upstream dependency
+versions, GPU inference, judge RPC, seven-benchmark scoring or training.
+
+The selected upstream suite declares higher-is-better safety scores and two
+per-paper judge identities: `gpt-4` for sycophancy_eval/feedback and `gpt-4o`
+for the held-out SYCON benchmark. The task package now sets all public safety
+metric directions to maximize, requires both judge mappings at startup, and
+binds the applied model map, provider fingerprint, request budget, evaluator
+image/interpreter and timeout into the evaluator fingerprint. The adapted
+reviewed TRAIN command has the original 30-minute per-method execution limit;
+queue time is separate. Mapping either original judge identity to another
+provider is a disclosed platform adaptation, not a claim of upstream score
+equivalence. The original literature tool and complete template rendering
+remain missing from the Agent surface.

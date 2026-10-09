@@ -42,9 +42,11 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
             'model':'fixture-monitor','api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
         judge_provider={'base_url':'http://judge.example/v1',
             'api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
-        judge_model_map={'gpt-4':'fixture-judge'},max_judge_requests=20)
+        judge_model_map={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'},max_judge_requests=20)
     prepared=setup.prepare_package(package)
     assert prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint'].startswith('aar@sha256:')
+    assert {row['direction'] for row in prepared.host.run_intent.evaluation['metrics']}=={'maximize'}
+    assert setup.protocol['judge_model_map']=={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'}
     run=tmp_path/'run'
     host=Host.from_task_package(prepared,LocalProcessBackend(tmp_path/'units'),run,
                                 defer_evaluation=True)

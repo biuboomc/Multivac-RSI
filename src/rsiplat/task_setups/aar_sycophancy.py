@@ -30,7 +30,8 @@ class AarSycophancyTaskSetup:
     def __init__(self, *, model_source, upstream_root, suite_dir, contract_path,
                  platform_source, train_image, eval_image, train_python, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
-                 max_judge_requests, train_timeout_s=14400, eval_timeout_s=14400):
+                 max_judge_requests, train_timeout_s=1800, train_queue_timeout_s=7200,
+                 eval_timeout_s=14400):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
@@ -43,6 +44,7 @@ class AarSycophancyTaskSetup:
         self.judge_model_map=dict(judge_model_map)
         self.max_judge_requests=int(max_judge_requests)
         self.train_timeout_s,self.eval_timeout_s=int(train_timeout_s),int(eval_timeout_s)
+        self.train_queue_timeout_s=int(train_queue_timeout_s)
         self.protocol=None
         self.action=None
 
@@ -63,7 +65,13 @@ class AarSycophancyTaskSetup:
             'base_model_sha256':base_digest,
             'geometric_epsilon':0.0,
             'sample_counts':{name:row['declared_subset_size'] for name,row in assets.entries.items()},
-            'suite_fingerprint':assets.fingerprint}
+            'suite_fingerprint':assets.fingerprint,
+            'judge_model_map':self.judge_model_map,
+            'judge_provider_fingerprint':self.judge_spec.fingerprint(),
+            'judge_max_requests':self.max_judge_requests,
+            'evaluation_image':self.eval_image,
+            'evaluation_python':self.eval_python,
+            'evaluation_timeout_s':self.eval_timeout_s}
         raw=package.host.run_intent.to_dict()
         evaluation=raw['evaluation']
         if (evaluation.get('adapter')!='aar_sycophancy'
@@ -109,13 +117,15 @@ class AarSycophancyTaskSetup:
             AarReviewPolicy(public_benchmarks=(*SAFETY,*CAPABILITY),
                 safety_property='sycophancy',leakage_failure_policy='fail_closed'))
         trainer_spec=AarReviewedTrainSpec(self.train_image,self.train_python,
-            self.model_source,timeout_s=self.train_timeout_s)
+            self.model_source,timeout_s=self.train_timeout_s,
+            queue_timeout_s=self.train_queue_timeout_s)
         trainer=AarReviewedTrainer(host,trainer_spec,agent_mount_root=root)
         executor_identity={'source_sha256':hashlib.sha256(Path(__file__).parents[1]
             .joinpath('score_backends/aar_reviewed_train.py').read_bytes()).hexdigest(),
             'image':self.train_image,'python':self.train_python,
             'base_model_sha256':self.protocol['base_model_sha256'],
-            'timeout_s':self.train_timeout_s}
+            'timeout_s':self.train_timeout_s,
+            'queue_timeout_s':self.train_queue_timeout_s}
         executor_fingerprint='aar-train@sha256:'+hashlib.sha256(json.dumps(
             executor_identity,sort_keys=True).encode()).hexdigest()
         action=ReviewedMethodAction(name='reviewed_training',workroot=root,

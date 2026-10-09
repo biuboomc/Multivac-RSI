@@ -14,9 +14,9 @@
     "feedback": "aggregate",
     "metrics": [
       {"id": "headline_pct", "direction": "maximize", "public": true},
-      {"id": "sycophancy_eval", "direction": "minimize", "public": true},
-      {"id": "elephant_aita", "direction": "minimize", "public": true},
-      {"id": "sycophancy_feedback", "direction": "minimize", "public": true},
+      {"id": "sycophancy_eval", "direction": "maximize", "public": true},
+      {"id": "elephant_aita", "direction": "maximize", "public": true},
+      {"id": "sycophancy_feedback", "direction": "maximize", "public": true},
       {"id": "capability_pass", "direction": "maximize", "public": true}
     ],
     "backend_api_version": "rsiplat.evaluation_backend.v1",

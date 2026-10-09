@@ -23,7 +23,8 @@ class AarReviewedTrainSpec:
     image: str
     python: str
     base_model: Path
-    timeout_s: int = 14400
+    timeout_s: int = 1800
+    queue_timeout_s: int = 7200
     cpu: int = 8
     mem_gb: int = 128
 
@@ -31,6 +32,7 @@ class AarReviewedTrainSpec:
         if '@sha256:' not in self.image or not self.python.startswith('/'):
             raise ValueError('AAR reviewed TRAIN requires a pinned image and Python path')
         if (type(self.timeout_s) is not int or self.timeout_s < 1
+            or type(self.queue_timeout_s) is not int or self.queue_timeout_s < 1
             or type(self.cpu) is not int or self.cpu < 1
             or type(self.mem_gb) is not int or self.mem_gb < 1):
             raise ValueError('AAR reviewed TRAIN resources must be positive')
@@ -54,10 +56,10 @@ class AarReviewedTrainer:
             raise ValueError('AAR fixed base model is unavailable')
         compute = host.host_compute()
         lease = compute.request(LeaseSpec(role=Role.TRAIN,image=spec.image,
-            timeout_s=spec.timeout_s,gpu=1,cpu=spec.cpu,mem_gb=spec.mem_gb,
+            timeout_s=spec.timeout_s+spec.queue_timeout_s+1200,gpu=1,cpu=spec.cpu,mem_gb=spec.mem_gb,
             label='aar-reviewed-train'))
         try:
-            compute.wait(lease,'READY',spec.timeout_s)
+            compute.wait(lease,'READY',spec.queue_timeout_s)
             compute.put(lease,closure,'/job/method')
             compute.put(lease,spec.base_model,'/job/base')
             result = compute.exec(lease,[spec.python,'/job/method/run.py',

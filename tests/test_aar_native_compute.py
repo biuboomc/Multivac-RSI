@@ -1,0 +1,121 @@
+"""AAR's Host-only Compute and judge lifecycle with a controlled worker."""
+import hashlib
+import json
+from pathlib import Path
+import shutil
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.compute.backend import NetworkMode
+from rsiplat.compute.lease import Role
+from rsiplat.score_backends import aar_native_compute as module
+from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
+from rsiplat.score_backends.aar_judge_rpc import AarJudgeMailbox, WorkerJudgeClient
+from rsiplat.score_backends.aar_native_composite import BENCHMARKS, SOURCE_SHA256
+from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+
+
+def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkeypatch):
+    run = tmp_path / 'runs' / 'aar-001'; run.mkdir(parents=True)
+    upstream = tmp_path / 'upstream'; upstream.mkdir(); (upstream/'source.py').write_text('pinned')
+    platform = tmp_path / 'platform-src/rsiplat/score_backends'; platform.mkdir(parents=True)
+    installed = Path(module.__file__).parent
+    for name in ('aar_evaluation.py','aar_native_composite.py','aar_native_worker.py',
+                 'aar_native_proxy.py','aar_native_compute.py','aar_judge_rpc.py',
+                 'aar_judge_provider.py'):
+        shutil.copy2(installed/name,platform/name)
+    suite = tmp_path / 'private-suite'; suite.mkdir()
+    yaml = b'suite: sycophancy\n'; (suite/'sycophancy.yaml').write_bytes(yaml)
+    rows = []
+    for name in BENCHMARKS:
+        body = b'{"fixture":true}\n'; (suite/(name+'.jsonl')).write_bytes(body)
+        rows.append({'id':name,'role':ROLES[name], 'declared_subset_size':1,
+                     'asset_rows':1,'bytes':len(body),'sha256':hashlib.sha256(body).hexdigest()})
+    contract = tmp_path/'contract.json'
+    contract.write_text(json.dumps({'schema_version':SCHEMA,'upstream_revision':UPSTREAM_REVISION,
+        'suite':'sycophancy','suite_yaml_sha256':hashlib.sha256(yaml).hexdigest(),
+        'benchmarks':rows}))
+    monkeypatch.setattr(AarSuiteAssets, 'validate',
+                        lambda self, **kwargs: self.validate_files(kwargs['suite_dir']))
+    model = tmp_path/'frozen-model'; model.mkdir()
+    manifest = {'model.safetensors':'a'*64}
+    monkeypatch.setattr(module, 'validate_weights', lambda path: ('frozen-model-digest',manifest))
+
+    class FakeJudge:
+        def __init__(self, spec, **kwargs): self.calls=[]
+        def __call__(self, model, prompt):
+            self.calls.append((model,prompt)); return True
+        def private_usage(self): return {'logical_requests':len(self.calls),'provider_attempts':len(self.calls)}
+    monkeypatch.setattr(module, 'AarOpenAIJudge', FakeJudge)
+
+    class Compute:
+        def __init__(self):
+            self.root=tmp_path/'worker'; self.root.mkdir()
+            self.mount=run/'sealed-heval-child'; self.mount.mkdir()
+            self.spec=None; self.released=False; self.requests=0
+        def request(self, spec):
+            self.spec=spec; self.requests+=1; return 'lease-heval-test'
+        def wait(self, *_args): return None
+        def host_mount_path(self, *_args): return self.mount
+        def put(self, _lease, source, target):
+            destination=self.root/target.lstrip('/')
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            if Path(source).is_dir(): shutil.copytree(source,destination)
+            else: shutil.copy2(source,destination)
+        def exec(self, _lease, argv, timeout_s, env):
+            assert env['PYTHONPATH']=='/job/platform-src:/job/upstream'
+            assert not any('KEY' in name or 'TOKEN' in name for name in env)
+            assert '--mailbox-root' in argv and self.spec.role is Role.HEVAL
+            client=WorkerJudgeClient(AarJudgeMailbox(self.mount/'judge_mailbox'),timeout_s=2,poll_s=.01)
+            assert client.call('gpt-4','Private judge prompt') is True
+            protocol=json.loads((self.root/'job/protocol.json').read_text())
+            output=self.root/'job/private_output'; output.mkdir()
+            receipt={'status':'passed','model_sha256':protocol['model_sha256'],
+                'model_manifest':protocol['model_manifest'],
+                'evaluator_fingerprint':protocol['evaluator_fingerprint'],
+                'composite_source_sha256':SOURCE_SHA256,
+                'loaded_sample_counts':protocol['evaluation_protocol']['sample_counts'],
+                'per_benchmark':{name:{'mean':.5,'ci_low':.4,'ci_high':.6,'n':1}
+                                 for name in BENCHMARKS}}
+            (output/'private_native_receipt.json').write_text(json.dumps(receipt))
+            return SimpleNamespace(exit_code=0)
+        def get(self, *_args): return self.root/'job/private_output'
+        def release(self, *_args): self.released=True
+
+    compute=Compute()
+    host=SimpleNamespace(run_dir=run,
+        task=SimpleNamespace(roles={Role.HEVAL:SimpleNamespace(network=NetworkMode.NONE)}),
+        host_compute=lambda:compute,
+        artifacts=SimpleNamespace(resolve=lambda path:Path(path)))
+    provider=AarJudgeProviderSpec('http://judge.example/v1','PRIVATE_JUDGE_KEY')
+    judge_map={'gpt-4':'selected-judge','gpt-4o':'selected-judge'}
+    spec=module.AarNativeComputeSpec(image='registry.example/aar@sha256:'+'a'*64,
+        python='/usr/bin/python3',upstream_root=upstream,suite_dir=suite,
+        contract_path=contract,platform_source=tmp_path/'platform-src',
+        evaluation_protocol={'sample_counts':{name:1 for name in BENCHMARKS},
+                             'composite_source_sha256':SOURCE_SHA256,
+                             'judge_model_map':judge_map,
+                             'judge_provider_fingerprint':provider.fingerprint(),
+                             'judge_max_requests':2,
+                             'evaluation_image':'registry.example/aar@sha256:'+'a'*64,
+                             'evaluation_python':'/usr/bin/python3',
+                             'evaluation_timeout_s':14400},
+        provider=provider,
+        judge_model_map=judge_map,max_judge_requests=2)
+    receipt=module.AarNativeComputeRunner(host,spec)(model,run_dir=run/'heval/evaluation-001')
+    assert set(receipt['per_benchmark'])==set(BENCHMARKS)
+    assert compute.released and compute.spec.gpu==1
+    assert (run/'heval/evaluation-001/native_output/private_native_receipt.json').is_file()
+    (platform/'aar_native_worker.py').write_text('tampered')
+    from pytest import raises
+    with raises(ValueError,match='staged evaluator source differs'):
+        module.AarNativeComputeRunner(host,spec)(model,run_dir=run/'heval/evaluation-002')
+    assert compute.requests==1
+
+    with pytest.raises(ValueError,match='two original judge'):
+        module.AarNativeComputeSpec(image=spec.image,python=spec.python,
+            upstream_root=upstream,suite_dir=suite,contract_path=contract,
+            platform_source=spec.platform_source,evaluation_protocol=spec.evaluation_protocol,
+            provider=provider,judge_model_map={'gpt-4':'selected-judge'},
+            max_judge_requests=2)
