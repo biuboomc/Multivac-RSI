@@ -50,6 +50,8 @@ Formal基线已实际完成772/772优化步，训练runtime=2397.12秒、wall=25
 
 ## 必须补齐的任务语义审查
 
+2026-10-09并行推进更新：baseline两项Formal评分与旧快照归档一致性审计已完成。固定best规则选择`checkpoint-772`，162/413=0.3922518159806295，其中public55/128、held-out107/285；`checkpoint-386`为159/413。baseline训练/评分worker均Stopped。固定收尾已启动Agent所选第三轮源码的fresh训练worker`ai4ai-formal-20261009-144749-0c65b2-69983664`，观察到612/772步、默认学习率3e-6和beta0.01、无traceback。完整selected评分仍缺，不能报告性能提升或关闭任务。该进展未修改v7快照或向已结束Agent注入私有分数。
+
 上游 `instruction.md` 明确要求：
 
 > Your submission must encode a long-running recipe designed to make meaningful use of the formal training budget. It must not normally terminate early only because of a short fixed step or epoch limit.

@@ -1,0 +1,25 @@
+{
+  "evidence_class": "completed_v7_formal_baseline_archive_projection",
+  "observed_at": "2026-10-09T07:23:09.463103+00:00",
+  "run_id": "configured-ai4ai-20261009-082304",
+  "source_snapshot": "platform-ai4ai-ready-v7",
+  "replay_token": "5277717ecb",
+  "frozen_archive_consistency_ok": true,
+  "selected_checkpoint": "checkpoint-772",
+  "correct": 162,
+  "samples": 413,
+  "score": 0.3922518159806295,
+  "checkpoint_trials": [
+    {"checkpoint": "checkpoint-386", "correct": 159, "samples": 413, "score": 0.38498789346246975},
+    {"checkpoint": "checkpoint-772", "correct": 162, "samples": 413, "score": 0.3922518159806295}
+  ],
+  "split": {"public": {"correct": 55, "samples": 128}, "held_out": {"correct": 107, "samples": 285}},
+  "weight_hashes": {
+    "checkpoint-386": "6fa32b3a630d91ca9e4730492fef758aa5a412d9d73b817e3a26154ba62b9255",
+    "checkpoint-772": "67cf78bfa3ca6982c2662ed946cca6ecef5885551df8e119ecfc807a74d4d9e1"
+  },
+  "audit_helper": "inspect_ai4ai_v7_formal_archive_audit.py",
+  "research_acceptance": false,
+  "agent_feedback_injected": false,
+  "mutations": 0
+}
