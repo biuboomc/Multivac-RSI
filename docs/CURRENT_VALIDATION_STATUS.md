@@ -45,4 +45,6 @@ v6 已实际执行 Gemini 的 Agent 自写 continuation：第一 SDK turn 结束
 
 上述启动门禁现已满足：独立真实 public128 评分完成，score=0.4140625；v7 实际 `_prepare_training` 的 grader guard 通过，旧 `/out` 的负例仍拒绝。三个评分/guard 诊断资源均 Stopped，见 `docs/evidence/2026-10-09-ai4ai-score-guard-repair.json`。`configured-ai4ai-20261009-082304` 使用新不可变 v7 源码/安装包、Gemini 3.8 Flash 和原 7200 秒 API 请求上限启动；PID 1538427 存活，Agent 已成功 task-view。当前仍无 v7 接受候选/训练/回执，见 `docs/evidence/2026-10-09-ai4ai-v7-startup.json`。原 v6 failure 的 unknown/false 分类保持原样，不因后来的诊断成功而重写。
 
+随后 v7 Agent 自主提交默认训练参数的基线 `att-d1ccb2304a`（仅追加源码注释），冻结 patch `2e43493891ddc51a67e480bc8cc3526dea77f3de8b13c42d600764876028179b`，句柄 `eval-72683749c9d146cca3326b1c2e069b4c` running；实际 H200 worker `ai4ai-formal-20261009-085156-5d553f-17053042` 已开始 61,135 对数据的预处理。Agent 自行决定先取得基线反馈，再提出改进；观察时还无完整训练/proxy 回执。它此前申请/释放的公共 TRAIN 测试 lease held=0，scheduler 确认 Stopped，不算研究迭代。见 `docs/evidence/2026-10-09-ai4ai-v7-first-baseline-submission.json`。
+
 环境接入修复的当前证据：共有代码 Windows 82 passed/1 skipped、Linux 83 passed；同一后端实际按镜像使用 ROLL conda Python 和 Agent image 系统 Python。断网 ROLL 子进程的 namespace 与可信父进程不同，外网路由不可达，capabilities=0、NoNewPrivs=1、凭据边界通过。namespace 以受控 invocation 为单位，不能据此宣称长期本地 TCP 环境、CUDA 或完整不可信代码隔离已验收。见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。固定 setup 分类改动在任务分支 Windows/Linux 各 70 项检查通过；这不会自动重跑，也不改写已终态 v5 的错误记录。
