@@ -33,6 +33,10 @@ kubebrain environment. It contains no benchmark score. A second run,
 `aar-20261010-09c07e3d77`, was launched with that environment and acquired
 its Agent lease. The Agent submitted a baseline HEVAL itself. The HEVAL rjob
 was running at the last check; no native score or candidate is claimed yet.
+The native evaluator subsequently crossed the former failure point and used
+the Host judge service: 20 replies had completed in the live mailbox at the
+latest read-only check. The evaluation remained running, so this verifies
+real request/reply transport but still does not establish a baseline score.
 
 The separate fresh Gödel run `godel-20261010-bb68a8a4a1` completed its
 reference evaluation at GPQA accuracy 1.0 and DROP F1 0.8845828125. One
