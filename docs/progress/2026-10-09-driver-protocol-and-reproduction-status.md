@@ -57,6 +57,10 @@ or Formal result is being claimed. Its source contains the original long Formal
 requirements; the actual Agent-selected recipe and fresh-retrain still need
 real acceptance.
 
+Follow-up: AI4AI V12 has now queried `eval.task_view` and `eval.last_result`,
+beyond the runner's initial status read. It remains live with no completed
+training candidate yet.
+
 Gödel V2 remains live with its original 8,192 driver and 512 evaluated-policy
 allowances; its frozen identity was not modified. Its measured validation
 reference is GPQA20/32 (.625), DROP .849734375. Two completed code candidates are
@@ -65,6 +69,12 @@ The Agent selected `att-3d8f8b2231`. These are the validation subset results,
 not full166x5+DROP800 formal acceptance. The reference/failed provider attempts
 remain retained. A helper's `baseline_receipt_present:false` reads an obsolete
 field; it does not negate the actual completed reference receipt.
+
+Follow-up: the actual sealed Agent report is `ok:true`, `stop:agent`,
+`completed_attempts:2`, and its owned driver job is Stopped. The Host controller
+remains live in the configured post-selection formal protocol, with an owned
+solver evaluation job Running. Do not treat the stopped driver as termination
+of that formal evaluation. The full166x5+DROP800 outcome is still pending.
 
 AIME V3 remains live with its frozen 8,192-token driver. Its official 30-question
 reference is 12/30 (.4). It has requested several compute leases but has no
