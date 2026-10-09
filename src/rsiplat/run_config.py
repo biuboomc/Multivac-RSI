@@ -9,6 +9,7 @@ import argparse
 from dataclasses import dataclass, field
 from importlib import metadata
 import json
+import os
 from pathlib import Path
 from typing import Mapping
 
@@ -276,6 +277,19 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
                 setup.bind_worker(host, package, compute, lease)
                 if host._eval_broker is None:
                     raise ValueError("task setup did not bind configured evaluation before Agent execution")
+                # Authority is frozen earlier; this distinct marker means the
+                # worker lease and selected evaluator were actually bound.
+                # It does not claim a model turn, candidate or completed run.
+                marker = config.run_dir / "control" / "agent_lease_ready.json"
+                if marker.exists() or marker.is_symlink():
+                    raise ValueError("agent lease readiness was already recorded")
+                temporary = marker.with_suffix(".tmp")
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"schema_version": "rsiplat.agent_lease_ready.v1",
+                               "session_id": spec.session_id, "lease_id": str(lease),
+                               "evaluation_bound": True}, stream, sort_keys=True)
+                    stream.write("\n")
+                os.replace(temporary, marker)
             report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
         # A selected trusted plugin may apply a fixed post-selection protocol.
         # Cleanup runs separately, including when Agent startup/execution fails.

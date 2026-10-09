@@ -195,10 +195,28 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
         on_ready(host.host_compute(),'lease-test')
         events.append('agent')
         assert host._eval_broker is not None
+        marker=json.loads((host.run_dir/'control/agent_lease_ready.json').read_text())
+        assert marker=={'schema_version':'rsiplat.agent_lease_ready.v1',
+                        'session_id':spec.session_id,'lease_id':'lease-test',
+                        'evaluation_bound':True}
         return {'ok':True,'stop':'agent'}
     monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
     assert run_from_config(config)['ok']
     assert events == ['load','prepare_package','prepare_agent','allocate','bind_worker','agent','finalize','close']
+
+
+def test_default_compute_worker_records_lease_readiness_without_task_mount(tmp_path,monkeypatch):
+    path, raw = setup_config(tmp_path)
+    raw['agent'].update(transport='compute_worker',worker=worker_settings())
+    path.write_text(json.dumps(raw))
+    def launch(host,spec,worker,*,stage_dir,on_ready):
+        assert not (host.run_dir/'control/agent_lease_ready.json').exists()
+        on_ready(host.host_compute(),'lease-default')
+        marker=json.loads((host.run_dir/'control/agent_lease_ready.json').read_text())
+        assert marker['lease_id']=='lease-default' and marker['evaluation_bound'] is True
+        return {'ok':True,'stop':'agent'}
+    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    assert run_from_config(RunConfig.load(path))['ok']
 
 
 def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatch):
