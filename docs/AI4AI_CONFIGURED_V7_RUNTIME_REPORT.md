@@ -44,6 +44,8 @@ Agent 原生step220读基线反馈后，自行生成beta补丁并在step225提�
 - [三份完整回执、Agent选择/结束与Formal启动](evidence/2026-10-09-ai4ai-v7-agent-closure-formal-start.json)
 - [共有 driver 超时修复](evidence/2026-10-09-dsh-provider-timeout-binding.json)
 
+Formal基线已实际完成772/772优化步，训练runtime=2397.12秒、wall=2557.57秒、日志epoch约0.21。冻结源码/模型与协议一致，导出 `checkpoint-386` 和 `checkpoint-772`；权重摘要分别 `6fa32b3a630d91ca9e4730492fef758aa5a412d9d73b817e3a26154ba62b9255`、`67cf78bfa3ca6982c2662ed946cca6ecef5885551df8e119ecfc807a74d4d9e1`。基线训练worker已Stopped，独立评分worker `ai4ai-formal-20261009-125246-1fa583-67488817` Running，正式413逐题生成已启动；完整基线回执及selected fresh replay仍待完成。见[正式基线训练/导出证据](evidence/2026-10-09-ai4ai-v7-formal-baseline-training-complete.json)。772步完成与12小时上限仍不能证明长Formal方案要求。
+
 ## 必须补齐的任务语义审查
 
 上游 `instruction.md` 明确要求：
@@ -57,6 +59,8 @@ Agent 原生step220读基线反馈后，自行生成beta补丁并在step225提�
 任务分支后续修复 `98ea359` 将完整上游instruction原文/摘要冻结至控制面和Agent stage，保留任务包brief，并将摘要绑定权威evaluator runtime与协议；缺失/非UTF-8/空文件或准备间变更在研究启动前拒绝，新审计核对权威、协议与两个文件。Windows/Linux各77项相关回归通过，见[要求传递修复证据](evidence/2026-10-09-ai4ai-instruction-fidelity-repair.json)。这是传递/审查链修复，不证明真实Agent已编码合格长方案；也未热改v7或把v7旧回执赋予新协议身份。
 
 新要求传递版本已单独构建并安装为 `ai4ai-instruction-wheel-runtime-v1-20261009`，wheel SHA256为 `6999f44ff7ba3e0a88c2dd0976ba47604bba8cecd03c2a7ed66654f96bfedb5e`。安装后CLI配置检查及实际插件固定输入预检通过，driver配置为 `gemini-3.8-flash`，新evaluator指纹为 `ai4ai-dpo@sha256:bc90ec6c956ed1a8b76fd6785135409e4e8e778996db58fddbf3197b85936962`。此次检查没有模型调用或资源提交，v7未改动，尚未启动该版本的真实Agent研究；见[安装证据](evidence/2026-10-09-ai4ai-instruction-installed-readiness.json)与[固定输入预检](evidence/2026-10-09-ai4ai-instruction-installed-preflight.json)。
+
+另一个原任务差异已在后续任务分支 `c31bcce` 修正：上游要求先发现全部checkpoint并逐个通过冻结loadability gate，再取进度最大的最多三个有效产物；v7包装器则先截取最后三个目录，并可能把评分异常当成checkpoint无效。新版本将固定上游 `validate_checkpoint.py`（SHA256 `b70c8ff755ac1876e316b185e221d12bdb212ab6c71c960494d08a772636a5fe`）加入保护bundle与协议，保存全部加载验证及权重关联，评分错误不被静默略过。Windows/Linux各111项回归与独立安装预检通过，见[新选择协议准备证据](evidence/2026-10-09-ai4ai-checkpoint-selection-readiness.json)。新版本无Agent/GPU调用，v7未热改；两个导出checkpoint及后续旧协议评分不能被标成已执行新加载验证协议。
 
 ## 公共能力、任务差异与剩余验收
 

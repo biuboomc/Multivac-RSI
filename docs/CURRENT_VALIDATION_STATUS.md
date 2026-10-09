@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | v7三轮完整proxy128：55/128、53/128、55/128；配置、补丁、导出/评分权重均匹配。Agent显式选择第三轮，按配置次数上限正常结束；native/canonical两文件3798记录保留并通过关联检查。Agent及三个proxy worker Stopped，固定baseline Formal训练新worker Running。任务分支98ea359已修复完整上游要求冻结/投影/审计，Windows/Linux各77项通过，未热改v7 | matched fresh Formal413、真实Agent长Formal方案、原生真实性/权限与最后资源释放待验收。要求传递修复不能代替新方案/运行证据；v7仅确认完整自主proxy闭环与配置停止 |
+| AI4AI DPO / Formal | v7三轮完整proxy128：55/128、53/128、55/128；配置、补丁、导出/评分权重均匹配。Agent显式选择第三轮，按配置次数上限正常结束；native/canonical两文件3798记录保留并通过关联检查。Agent及三个proxy worker Stopped；固定Formal基线772步完成并导出两个checkpoint，训练worker Stopped、独立评分worker Running。任务分支c31bcce包含完整上游要求冻结/投影与“全部加载验证后选最新有效三个”修复，Windows/Linux各111项及安装预检通过，未热改v7 | matched fresh Formal413、真实Agent长Formal方案、新加载验证协议实跑、原生真实性/权限与最后资源释放待验收。新代码/预检不能代替运行证据；v7仅确认完整自主proxy闭环与配置停止 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
@@ -22,6 +22,8 @@
 | 权限与恢复 | 基础身份和受控 Compute/评测接口 | 具体环境隔离能力 | 硬 TargetScope、累计预算恢复、多层 RSI 尚未关单 |
 
 AI4AI要求传递修复已在独立安装runtime验证CLI及实际插件固定输入预检；wheel SHA256 `6999f44ff7ba3e0a88c2dd0976ba47604bba8cecd03c2a7ed66654f96bfedb5e`，driver仍为Gemini 3.8 Flash。检查无模型调用、无资源提交、未热改v7；不能代替新Agent的长Formal方案/运行证据。见 `docs/evidence/2026-10-09-ai4ai-instruction-installed-readiness.json` 与 `docs/evidence/2026-10-09-ai4ai-instruction-installed-preflight.json`。
+
+AI4AI v7正式基线已完成772步，冻结来源一致，导出checkpoint-386/772；训练worker Stopped，独立评分worker Running，完整Formal基线及selected回执未完成。任务分支 `c31bcce` 另修正“先冻结加载验证全部checkpoint，再选择最新有效三个”的上游规则及评分异常处理；Windows/Linux各111项回归、新独立安装及固定输入预检通过。变化属于任务/评测插件，未增加Kernel特例，尚未在新真实Agent运行中验证。见 `docs/evidence/2026-10-09-ai4ai-v7-formal-baseline-training-complete.json` 与 `docs/evidence/2026-10-09-ai4ai-checkpoint-selection-readiness.json`。v7使用原快照，仍需长Formal方案与新加载验证协议的真实证据。
 
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 

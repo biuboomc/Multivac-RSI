@@ -1,0 +1,28 @@
+{
+  "evidence_class": "installed_frozen_loadability_and_latest_valid_selection_readiness",
+  "source_commit": "c31bcce",
+  "source_snapshot": "platform-ai4ai-checkpoint-selection-v1-20261009",
+  "source_archive_sha256": "c693175e848c3ad65912d97df753305cdfc678b173d749beed4b5573a03b366b",
+  "installed_runtime": "ai4ai-checkpoint-selection-wheel-runtime-v1-20261009",
+  "wheel_sha256": "788e85de2bfd5797b6c961b22dd1bc00d768955a2394e0ebd8e3f672dfe1eede",
+  "windows_passed": 111,
+  "linux_passed": 111,
+  "red_regression_failures": 5,
+  "cli_check": true,
+  "pinned_input_preflight": true,
+  "frozen_validator_sha256": "b70c8ff755ac1876e316b185e221d12bdb212ab6c71c960494d08a772636a5fe",
+  "protected_bundle_sha256": "9bc83e1708943b969b9844d314aac32f4c6f1d31d60f4ff39242d42ac8b3d78c",
+  "frozen_validator_in_protected_bundle": true,
+  "frozen_validator_infrastructure_classification_import": true,
+  "evaluation_fingerprint": "ai4ai-dpo@sha256:5a383ba062d57c683996d8c3673f4c7d4905c2685b352729097c50513d66a0f5",
+  "driver_model": "gemini-3.8-flash",
+  "driver_calls": 0,
+  "resource_submissions": 0,
+  "live_v7_modified": false,
+  "research_acceptance": false,
+  "limitations": [
+    "No real model load or generation in this readiness check.",
+    "Live v7 retains its original scorer; new loadability protocol still needs a real run.",
+    "New Agent-authored long Formal source and execution remain required."
+  ]
+}

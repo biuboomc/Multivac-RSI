@@ -1,0 +1,52 @@
+{
+  "evidence_class": "formal_baseline_training_complete_not_final_score",
+  "observed_at": "2026-10-09T04:53:45.143410+00:00",
+  "run_id": "configured-ai4ai-20261009-082304",
+  "token": "5277717ecb",
+  "controller_live": true,
+  "driver_model": "gemini-3.8-flash",
+  "formal_training_budget_s": 43200,
+  "training": {
+    "offline": true,
+    "export_mode": "adapter",
+    "steps_requested": 772,
+    "steps_completed": 772,
+    "train_rows": 61135,
+    "train_pool_rows": 61135,
+    "global_pair_batch": 16,
+    "train_loss": 0.6353384656686857,
+    "train_runtime_seconds": 2397.1241,
+    "wall_seconds": 2557.5710799414665,
+    "optimizer_steps_per_second": 0.3220525795890167
+  },
+  "replay_manifest_present": true,
+  "formal_score_receipt_present": false,
+  "matched_final_result_present": false,
+  "research_acceptance": false,
+  "driver_calls": 0,
+  "resource_submissions": 0,
+  "live_run_modified": false,
+  "limitations": [
+    "Completed 772 fixed steps do not demonstrate a long Formal training design.",
+    "61,135 is the training input pool; logged epoch is about 0.21.",
+    "Archive consistency does not prove scoring completion or runtime containment."
+  ],
+  "frozen_source_matches_protocol": true,
+  "baseline_default_max_steps_772": true,
+  "manifest": {
+    "phase": "formal",
+    "purpose": "baseline",
+    "patch_sha256": null,
+    "fixed_model_sha256": "14fb8e7f0a18d53d1f239773758bf581cee7e456a4523a54622c3a245b64402c",
+    "source_archive_sha256": "4533afb0a4b33ca736368d67ef235c0407758dbed440c33fa887c59f23358a21"
+  },
+  "manifest_fixed_inputs_match_protocol": true,
+  "exported_checkpoints": [
+    "checkpoint-386",
+    "checkpoint-772"
+  ],
+  "exported_weight_sha256": {
+    "checkpoint-386": "6fa32b3a630d91ca9e4730492fef758aa5a412d9d73b817e3a26154ba62b9255",
+    "checkpoint-772": "67cf78bfa3ca6982c2662ed946cca6ecef5885551df8e119ecfc807a74d4d9e1"
+  }
+}
