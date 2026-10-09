@@ -7,7 +7,28 @@ tasks. A row is shared only when the evidence came from more than one task;
 benchmark semantics stay in the task package and are never inferred from the
 shared runtime.
 
-## Capability matrix
+## Current shared-runtime evidence (2026-10-09)
+
+The following evidence supersedes the historical coverage claims below. Current
+task status and evidence links are maintained in
+[CURRENT_VALIDATION_STATUS.md](CURRENT_VALIDATION_STATUS.md).
+
+| Capability | Current behavior evidence | Configuration/plugin boundary | Remaining acceptance |
+| --- | --- | --- | --- |
+| Configured Agent research loop | GPQA completed five Agent-requested training/full100 rounds and Agent selection; AI4AI v7 Agent read baseline proxy128 feedback and independently generated/submitted a beta change | Task edit surface, trainer, feedback fields and stop policy | AI4AI second evaluation, selection and Formal; current Gödel, AIME and AAR runs |
+| Driver/target separation | Gemini 3.8 Flash drives current AI4AI; MiniCPM5-2B is independently trained offline | Driver endpoint/model/timeout versus target assets and trainer | Same runtime driven by a real local serve |
+| Evaluation execution | GPQA weight receipts and AI4AI real proxy scorer execute through task backends; AI4AI v7 complete proxy128 scored 0.4296875 with exported/scored weight hashes matched | Fixed full100 or proxy128/Formal413 protocol, metric and fresh-retrain rules | AI4AI matched fresh Formal; lifecycle recovery and real LLM/VLM/Agent library coverage |
+| Protected runtime and environment | Protected program installation and real write-denial diagnostics; configured image selects its Python; offline invocation has a separate network namespace | Compute/Environment capability and fixed interpreter/image bindings | Persistent service networking, full untrusted-code containment and task-specific boundary audit |
+| Monitor retention | v6 failure retained actual native/canonical evidence before cleanup; original failure is preserved | Task provenance audit and permitted feedback projection | Successful v7 research/selection retention, safe recursive replay and recovery |
+
+The training source's output-lock prerequisite is an AI4AI task-backend repair;
+program-bundle installation, image interpreter selection, network execution
+policy and native-session retention are shared platform mechanisms. Neither a
+successful infrastructure diagnostic nor a completed training phase establishes
+the task's research-loop acceptance. Original failures and diagnostic runs remain
+separate from Agent research results.
+
+## Historical capability matrix
 
 | Capability | Verified across | Shared platform contract | Task-specific configuration |
 | --- | --- | --- | --- |
