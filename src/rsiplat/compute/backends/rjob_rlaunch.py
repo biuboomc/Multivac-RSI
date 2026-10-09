@@ -67,6 +67,7 @@ from rsiplat.compute.transport import CommandTransport, LocalTransport
 
 
 _NO_SERVICE_ACCOUNT_SUBMIT = """
+OFFLINE_LOOPBACK = False
 from brainpp.rjob.struct import Job
 from brainpp.rjob.__main__ import main
 original = Job.to_k8s_template
@@ -76,7 +77,17 @@ def private_worker_template(self, *args, **kwargs):
     if not tasks:
         raise RuntimeError('rjob submission has no task templates')
     for task in tasks.values():
-        task['template']['spec']['automountServiceAccountToken'] = False
+        pod = task['template']['spec']
+        pod['automountServiceAccountToken'] = False
+        if OFFLINE_LOOPBACK:
+            # Trusted namespace bootstrap needs NET_ADMIN to bring up lo.
+            # The process boundary clears capabilities before research exec.
+            for container in pod['containers']:
+                security = container.setdefault('securityContext', {})
+                capabilities = security.setdefault('capabilities', {})
+                added = capabilities.setdefault('add', [])
+                if 'NET_ADMIN' not in added:
+                    added.append('NET_ADMIN')
     return document
 Job.to_k8s_template = private_worker_template
 main()
@@ -222,6 +233,7 @@ class _Job:
     boundary_python: str | None = None
     platform_runtime_installed: bool = False
     network: NetworkMode = NetworkMode.OPEN
+    offline_loopback: bool = False
 
 
 class RjobRlaunchBackend:
@@ -237,6 +249,7 @@ class RjobRlaunchBackend:
         worker_python_by_image: Mapping[str, str] | None = None,
         automount_service_account_token: bool = False,
         enforce_network_policy: bool = False,
+        offline_loopback: bool = False,
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
         charged_group: str = DEFAULT_CHARGED_GROUP,
@@ -292,6 +305,11 @@ class RjobRlaunchBackend:
         if enforce_network_policy and automount_service_account_token:
             raise ValueError('enforce_network_policy requires controlled execution without service account tokens')
         self._enforce_network_policy = enforce_network_policy
+        if not isinstance(offline_loopback, bool):
+            raise ValueError('offline_loopback must be boolean')
+        if offline_loopback and not enforce_network_policy:
+            raise ValueError('offline_loopback requires enforced network policy')
+        self._offline_loopback = offline_loopback
         self._automount_service_account_token = automount_service_account_token
         if process_boundary_policy is not None and 'network' in process_boundary_policy:
             raise ValueError('network is resolved from role policy; use enforce_network_policy')
@@ -384,6 +402,7 @@ class RjobRlaunchBackend:
             protected_runtime=not self._automount_service_account_token and not any(
                 root in {'/', '/opt'} or root.startswith('/opt/rsiplat-runtime')
                 for root in self._process_boundary_policy['writable_roots']),
+            offline_loopback=self._offline_loopback,
             notes=(
                 "real PJLab rjob; zero mounts; SSH keys adapter-held; "
                 "gpu metrics not sampled"
@@ -391,14 +410,15 @@ class RjobRlaunchBackend:
         )
 
     # ---------------------------------------------------------------- helpers
-    def _run_rjob(self, args: list[str], *, timeout_s: float) -> tuple[str, str]:
+    def _run_rjob(self, args: list[str], *, timeout_s: float, offline_loopback: bool = False) -> tuple[str, str]:
         argv = [self._rjob, *args]
         if args and args[0] == "submit" and not self._automount_service_account_token:
             # The installed CLI has no flag for this Pod field. Use its own
             # SDK and parser, changing the generated task templates before
             # creation. Auth stays on the control plane. Never fall back to
             # a credential-bearing worker if the SDK/schema is unsupported.
-            argv = [self._control_python, "-c", _NO_SERVICE_ACCOUNT_SUBMIT, *args]
+            program = _NO_SERVICE_ACCOUNT_SUBMIT.replace('OFFLINE_LOOPBACK = False', 'OFFLINE_LOOPBACK = True', 1) if offline_loopback else _NO_SERVICE_ACCOUNT_SUBMIT
+            argv = [self._control_python, "-c", program, *args]
         res = self._transport.run(argv, timeout_s=timeout_s)
         if res.timed_out:
             raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
@@ -626,7 +646,7 @@ class RjobRlaunchBackend:
             finally:
                 channel.close()
             if result.exit_code != 0:
-                self._log(job, "[credential boundary] " + (result.stdout or "probe failed"))
+                self._log(job, "[credential boundary] " + (result.stdout or result.stderr or "probe failed"))
                 raise BackendError("worker management credential boundary check failed; refusing execution")
             job.credential_boundary_checked = True
             self._log(job, "[credential boundary] known management credential reads denied/absent")
@@ -687,6 +707,7 @@ class RjobRlaunchBackend:
         policy = copy.deepcopy(self._process_boundary_policy)
         policy['path'] = str(PurePosixPath(job.boundary_python).parent) + ':/usr/local/bin:/usr/bin:/bin'
         policy['network'] = getattr(job, 'network', NetworkMode.OPEN).value if self._enforce_network_policy else NetworkMode.OPEN.value
+        policy['offline_loopback'] = getattr(job, 'offline_loopback', False)
         return ConfinedSshChannel(channel,job.boundary_python,policy,self._process_boundary_source)
 
     # -------------------------------------------------------------- lifecycle
@@ -785,12 +806,13 @@ class RjobRlaunchBackend:
             gpu=int(req.spec.gpu),
             ssh_host=self._ssh_gateway,
             network=req.policy.network,
+            offline_loopback=self._offline_loopback and req.policy.network is NetworkMode.NONE,
         )
         with self._lock:
             self._jobs[str(h)] = job
 
         try:
-            out, err = self._run_rjob(args, timeout_s=120)
+            out, err = self._run_rjob(args, timeout_s=120, offline_loopback=True) if job.offline_loopback else self._run_rjob(args, timeout_s=120)
             text = (out or "") + "\n" + (err or "")
             actual = None
             m = _CREATED_NAME_RE.search(text) or _META_NAME_RE.search(text)

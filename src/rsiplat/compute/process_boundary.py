@@ -18,14 +18,35 @@ class ProcessBoundaryError(RuntimeError):
     pass
 
 
-def _enter_network_namespace(mode):
+def _enable_loopback():
+    """Allow local IPC only inside the newly created network namespace."""
+    import fcntl
+    import socket
+    import struct
+    request = bytearray(40)  # Linux ifreq; enough space for its native union.
+    request[:2] = b'lo'
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+            fcntl.ioctl(control.fileno(), 0x8913, request, True)  # SIOCGIFFLAGS
+            flags = struct.unpack_from('H', request, 16)[0]
+            struct.pack_into('H', request, 16, flags | 1)  # IFF_UP; no external device.
+            fcntl.ioctl(control.fileno(), 0x8914, request, True)  # SIOCSIFFLAGS
+    except OSError as error:
+        raise ProcessBoundaryError('cannot enable isolated loopback, errno=' + str(error.errno)) from error
+
+
+def _enter_network_namespace(mode, *, loopback=False):
     """Trusted launch preparation, before privileges are dropped permanently."""
     if mode not in ('open', 'none'):
         raise ProcessBoundaryError('controlled network mode must be open or none')
+    if not isinstance(loopback, bool):
+        raise ProcessBoundaryError('offline_loopback must be boolean')
     if mode == 'none':
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.unshare(0x40000000) != 0:  # CLONE_NEWNET; no interfaces/routes inherited.
             raise ProcessBoundaryError('cannot create offline network namespace, errno=' + str(ctypes.get_errno()))
+        if loopback:
+            _enable_loopback()
 
 
 class Ruleset(ctypes.Structure):
@@ -62,7 +83,7 @@ def _check_proc_runtime_mounts():
 def apply_boundary(policy: dict) -> int:
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"}:
         raise ProcessBoundaryError("process boundary requires a supported Linux architecture")
-    _enter_network_namespace(policy.get('network', 'open'))
+    _enter_network_namespace(policy.get('network', 'open'), loopback=policy.get('offline_loopback', False))
     denied = _paths(policy.get("deny_read_roots", []))
     proc_writes = policy.get("proc_runtime_writes", False)
     if not isinstance(proc_writes, bool):

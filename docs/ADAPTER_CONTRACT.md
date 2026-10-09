@@ -59,6 +59,18 @@ SHA-256 receipt. The task evaluator still owns benchmark semantics.
 
 ## Resource ceilings (Host / PolicyGateway)
 
+For offline libraries requiring local TCP IPC, rjob has an opt-in
+`offline_loopback=true` with `enforce_network_policy=true`. It declares
+`capabilities().offline_loopback`, adds only the namespace bootstrap NET_ADMIN
+capability for offline leases, enables lo in the new namespace, and then clears
+research-process capabilities through the existing boundary. Open-network
+leases do not receive this added capability. No external interface or route is
+created; a setup failure refuses execution. Default offline behavior is retained.
+This backend setting is not an Agent LeaseSpec field. Actual CPU/library-cache
+and localhost/no-external-route evidence is retained in
+`docs/evidence/2026-10-09-offline-loopback-real-worker.json`; it does not establish
+GPU/model or general adversarial isolation acceptance.
+
 Unified run-level ceilings live on ``BudgetSpec`` (not a second config tree).
 The gateway **rejects** over-limit requests — never silently clamps GPU or
 concurrency. Backend ``capabilities().max_gpu_per_lease`` remains an additional

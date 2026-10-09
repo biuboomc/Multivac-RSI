@@ -1,0 +1,27 @@
+{
+  "evidence_class": "real_offline_loopback_and_library_cache_prerequisite",
+  "run_dir": "/home/account/aime-private/prerequisites/offline-cache-capability-v3-20261009",
+  "job": "aime-offline-cache-20261009-163124-8e4ff2-84843890",
+  "control_runtime": "loopback-control-runtime-v1-20261009",
+  "source_hashes": {
+    "process_boundary.py": "622c7642e309cdd05abb8c16961d029e3d1c5bbe9019387ff956c784e20b1539",
+    "backend.py": "b260eb789f2890fdd78b5d5637d68285b32a9e0af49695c798757bab059a119e",
+    "rjob_rlaunch.py": "aae6508738bcb0b0ba59c08a0cdb4061aa9da0386bd3d52b6789c1a71a4a913f"
+  },
+  "ok": true,
+  "gpu": 0,
+  "cpu": 2,
+  "mem_gb": 8,
+  "offline_dataset_loaded": true,
+  "samples": 30,
+  "interfaces": ["lo"],
+  "external_route_rows": 0,
+  "loopback_connect": true,
+  "research_capabilities": {"CapInh": 0, "CapPrm": 0, "CapEff": 0, "CapAmb": 0},
+  "credential_boundary_checked": true,
+  "provider_calls": 0,
+  "model_loads": 0,
+  "benchmark_evaluations": 0,
+  "research_acceptance": false,
+  "original_ai4ai_snapshot_modified": false
+}
