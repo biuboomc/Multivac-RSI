@@ -1,0 +1,40 @@
+# AAR monitor transport and parallel run status
+
+Date: 2026-10-10. Evidence is scoped to the operations below; none of the five
+tasks is marked complete here.
+
+## Active Agent runs at inspection
+
+- GPQA `runs/gpqa-20261010-f222c346ee`: the Agent requested the fixed pristine
+  MiniCPM reference and was waiting on its full `seed23_random_100` evaluation.
+  No trained candidate or completed five-attempt series was present.
+- Gödel `runs/godel-20261010-beb7cece41`: its first source candidate was
+  completed (GPQA 0.96875, DROP F1 0.78611328125), below the initial DROP F1
+  0.8611453125. The Agent submitted a second candidate; its evaluator was
+  still running. There was no selected final solver.
+- AIME `runs/aime-20261010-8e3d3cc5e4`: the Agent had a live TRAIN lease and
+  multiple command execution receipts. Its official base reference was 10/30.
+  No complete `final_model` or candidate score was recorded. An accepted Gate
+  `lease.exec` response alone does not establish that its command exited zero
+  or that GPU training occurred.
+- AI4AI's 2026-10-10 Gemini and Luna runs remained terminal without a DPO
+  attempt or Formal score. A different driver choice is pending.
+
+## AAR real monitor call and durable judge budget
+
+The Host-only fixture run `runs/aar-monitor-preflight-20261010-a26f0b230e`
+made three actual configured Gemini 3.8 Flash calls through AAR's pinned
+monitor prompts. All three returned parseable observed decisions. Data policy
+and the results-free paper gate approved; description/code faithfulness rejected
+the deliberately non-training fixture. It was not an Agent-authored method and
+did not train, submit a model or score any AAR benchmark. Its restricted summary
+records three calls, 2,212 prompt tokens and 1,525 completion tokens.
+
+AAR branch `49f5b35` adds a Host-private fsynced provider-attempt journal and
+configured attempt ceiling. A service restart restores the count; a call past
+the ceiling fails before network access. Journal entries retain model identity
+and a prompt hash, without raw prompt or key. The immutable source, archive and
+wheel are indexed by `SOURCE_INDEX_20261010_v13.json`, and 38 selected installed
+Linux tests passed. The completed baseline, original seven-benchmark execution,
+reviewed offline method execution, token/cost accounting and task registration
+remain open.
