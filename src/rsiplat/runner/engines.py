@@ -315,6 +315,9 @@ class DshHarness(CliHarnessGlue):
             with trace.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"event": "run_turn", "requester": "agent",
                     "session_id": session_id, "engine": "dsh", "model": kwargs.get("model"),
+                    "provider": kwargs.get("provider") or "deepseek-official",
+                    "max_tokens": kwargs["max_tokens"], "api_protocol": protocol,
+                    "output_limit_parameter": parameter,
                     "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}) + "\n")
                 for event in events:
                     row = json.dumps({"event": "sdk_event", "session_id": session_id, "data": event}, ensure_ascii=False)

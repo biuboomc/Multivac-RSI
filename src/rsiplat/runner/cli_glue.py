@@ -140,13 +140,10 @@ class CliHarnessGlue:
             try:
                 from rsiplat.agent_driver import AgentDriverSpec, driver_env
 
-                spec = AgentDriverSpec(
-                    kind=str(driver_cfg.get("kind") or "local_serve"),
-                    base_url=str(driver_cfg.get("base_url") or ""),
-                    model=str(driver_cfg.get("model") or ""),
-                    api_key_env=str(driver_cfg.get("api_key_env") or ""),
-                    timeout_s=float(driver_cfg.get("timeout_s") or 120),
-                )
+                # The selected driver is already the shared typed contract.
+                # Rebuilding a hand-picked subset silently loses new protocol
+                # fields and can override the correctly configured child env.
+                spec = AgentDriverSpec(**dict(driver_cfg))
                 self._agent_driver_env = driver_env(spec)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"invalid agent driver configuration: {exc}") from exc

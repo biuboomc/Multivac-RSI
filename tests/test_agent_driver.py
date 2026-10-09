@@ -128,3 +128,17 @@ def test_harness_receives_explicit_driver_without_using_target_serve_url(tmp_pat
     assert env["OPENAI_BASE_URL"] == "http://controller:8000/v1"
     assert env["RSI_SERVE_URL"] == "http://target:8000/v1"
     assert env["RSI_AGENT_MODEL"] == "controller-model"
+
+
+def test_harness_keeps_complete_driver_contract_over_conflicting_ambient_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "chat_completions")
+    monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
+    spec = AgentDriverSpec(kind="openai_compatible", base_url="http://controller/v1",
+        model="any-reasoning-model", timeout_s=7200, api_protocol="responses",
+        output_limit_parameter="max_output_tokens", health_path="/custom-models")
+    harness = CliHarnessGlue()
+    harness.start(workdir=tmp_path, config={"agent_driver": spec.to_dict()})
+    env = harness._engine_env()
+    assert env["RSI_AGENT_API_PROTOCOL"] == "responses"
+    assert env["RSI_AGENT_OUTPUT_LIMIT_PARAMETER"] == "max_output_tokens"
+    assert env["RSI_AGENT_TIMEOUT_S"] == "7200"
