@@ -92,3 +92,35 @@ def test_runtime_options_change_is_rejected_without_recreating_session(tmp_path,
         assert observed['instances'] == 1 and observed['prompts'] == ['initial task']
     finally:
         harness.stop()
+
+
+@pytest.mark.parametrize('timeout', ['0', '-1', 'nan', 'inf', '2147484'])
+def test_invalid_provider_timer_does_not_start_sdk(tmp_path, monkeypatch, timeout):
+    observed = sdk(monkeypatch, tmp_path)
+    monkeypatch.setenv('RSI_AGENT_TIMEOUT_S', timeout)
+    harness = DshHarness()
+    harness.start(workdir=tmp_path, config={})
+    try:
+        result = harness.run_turn('initial task', session_id='owned-session')
+        assert result.status == 'error' and 'timeout patch' in result.error
+        assert observed['instances'] == 0 and observed['prompts'] == []
+    finally:
+        harness.stop()
+
+
+def test_changed_provider_overlay_is_rejected_without_recreating_session(tmp_path, monkeypatch):
+    from pathlib import Path
+    observed = sdk(monkeypatch, tmp_path)
+    monkeypatch.setenv('RSI_AGENT_TIMEOUT_S', '7200')
+    harness = DshHarness()
+    harness.start(workdir=tmp_path, config={})
+    try:
+        assert harness.run_turn('initial task', session_id='owned-session').status == 'ok'
+        patch = Path(harness._sdk_options['patches'][0])
+        patch.write_text('[]', encoding='utf-8')
+        result = harness.run_turn('new input', session_id='owned-session')
+        assert result.status == 'error' and 'timeout patch' in result.error
+        assert patch.read_text(encoding='utf-8') == '[]'
+        assert observed['instances'] == 1 and observed['prompts'] == ['initial task']
+    finally:
+        harness.stop()

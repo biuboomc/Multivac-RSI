@@ -27,6 +27,7 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
 | `DSH_BASE_URL` / `DEEPSEEK_BASE_URL` / `OPENAI_BASE_URL` | gateway `/v1` |
 | `DSH_API_KEY` / `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | bearer |
 | `RSI_MAX_TOKENS` / `DSH_MAX_TOKENS` | reply budget; default **65536** (64k); Gemini clamped to 65536 |
+| `RSI_AGENT_TIMEOUT_S` | default SDK route: RPC response deadline and provider stream idle deadline; 7200 seconds maps to `streamIdleTimeoutMs=7200000` through the SDK loader overlay; does not cap the whole Agent turn |
 
 ## Pi vendor checklist
 

@@ -1,0 +1,59 @@
+{
+  "evidence_class": "dsh_provider_timeout_binding_regression_and_installed_sdk_configuration_diagnostic",
+  "observed_at_utc": "2026-10-09T02:22:36.197105+00:00",
+  "base_commit": "f77fb49",
+  "validation_source_archive_sha256": "7329a8e5830efdedae42c9df4e791f030ce77f45e059abb4d735c3cefa053e85",
+  "configured_timeout_seconds": 7200,
+  "configured_provider_stream_idle_timeout_ms": 7200000,
+  "sdk_provider_default_stream_idle_timeout_ms": 300000,
+  "sdk_rpc_timeout_is_model_api_timeout": false,
+  "sdk_session_run_notification_wait_has_rpc_deadline": false,
+  "red_regression": "Existing code omitted SDK patches: the model stream retained its five-minute provider default despite request_timeout_seconds=7200.",
+  "validation": {
+    "windows_passed": 42,
+    "linux_passed": 42,
+    "test_files": [
+      "test_runner_harness.py",
+      "test_dsh_session_lifecycle.py",
+      "test_provider_refusal.py",
+      "test_configured_agent_process.py",
+      "test_agent_driver.py"
+    ],
+    "installed_sdk_profile_composition": {
+      "default_provider_row_found": true,
+      "default_explicit_stream_idle_timeout_ms": null,
+      "configured_provider_row_found": true,
+      "configured_stream_idle_timeout_ms": 7200000,
+      "exit_code": 0
+    },
+    "diagnostic_script_sha256": "924960130e59d576149b101b9907b5e465a3ab29e110eef59d6e041474e61485",
+    "driver_calls": 0,
+    "new_gpu_allocations": 0,
+    "active_v7_profile_modified": false
+  },
+  "existing_v7_native_sdk_retries": [
+    {
+      "time_unix_ms": 1791508266115,
+      "code": "TIMEOUT"
+    },
+    {
+      "time_unix_ms": 1791510231889,
+      "code": "TRANSPORT"
+    },
+    {
+      "time_unix_ms": 1791510989394,
+      "code": "TRANSPORT"
+    },
+    {
+      "time_unix_ms": 1791511289941,
+      "code": "TIMEOUT"
+    }
+  ],
+  "research_acceptance": false,
+  "limitations": [
+    "Configuration composition proves the installed SDK accepts the provider overlay; it does not prove a two-hour live provider request.",
+    "The fixed adapter applies to the builtin deepseek-official SDK route, including API-compatible remote or local endpoints; other registered provider routes require their own timeout binding.",
+    "The running immutable AI4AI v7 source/profile was not changed. Its original transient SDK errors and research results remain separate from this diagnostic.",
+    "Gateway/server transport closures can still occur before the configured client idle timeout."
+  ]
+}

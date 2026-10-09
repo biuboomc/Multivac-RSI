@@ -292,6 +292,7 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("DSH_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://example.test/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("RSI_AGENT_TIMEOUT_S", "7200")
     monkeypatch.delenv("DSH_PROVIDER", raising=False)
     h = DshHarness()
     h.start(workdir=tmp_path, config={})
@@ -301,6 +302,16 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
     assert captured.get("api_key") == "sk-test"
     assert captured.get("max_tokens") == 65_536
     assert captured.get("model") == "gemini-3.8-flash"
+    # SDK request_timeout_seconds is a JSON-RPC deadline. Provider stream
+    # reads need their own configured deadline; otherwise SDK defaults to 5m.
+    assert captured.get("request_timeout_seconds") == 7200
+    patches = captured.get("patches")
+    assert patches and len(patches) == 1
+    body = Path(patches[0]).read_text(encoding="utf-8")
+    import json
+    assert json.loads(body) == [{"id": "llm-deepseek", "name": "@deepseek-ai/dsh-llm-deepseek",
+                               "config": {"streamIdleTimeoutMs": 7200000}}]
+    assert "sk-test" not in body and "example.test" not in body
 
 
 def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):

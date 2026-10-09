@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -63,6 +64,30 @@ def _dsh_sdk_available() -> bool:
         return True
     except ImportError:
         return False
+
+
+def _dsh_provider_timeout_patch(profile: Path, timeout_s: float) -> Path:
+    """Bind the builtin DeepSeek provider's stream deadline, without secrets.
+
+    Python SDK request_timeout_seconds governs JSON-RPC responses, not model
+    streams. The SDK's supported loader overlay configures the actual provider.
+    Its default sdk profile has no additional llm-deepseek config to preserve.
+    """
+    timeout_ms = timeout_s * 1000
+    if not math.isfinite(timeout_ms) or not 0 < timeout_ms <= 2_147_483_647:
+        raise ValueError("DSH provider timeout must fit a positive timer delay")
+    data = (json.dumps([{"id": "llm-deepseek", "name": "@deepseek-ai/dsh-llm-deepseek",
+                         "config": {"streamIdleTimeoutMs": timeout_ms}}], sort_keys=True) + "\n").encode()
+    directory = Path(profile) / "runtime_patches"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / ("provider-timeout-" + hashlib.sha256(data).hexdigest()[:16] + ".json")
+    try:
+        with path.open("xb") as stream:
+            stream.write(data)
+    except FileExistsError:
+        if path.stat().st_size != len(data) or path.read_bytes() != data:
+            raise ValueError("DSH provider timeout patch changed during the session")
+    return path
 
 
 def _toml_string(value: str) -> str:
@@ -215,6 +240,14 @@ class DshHarness(CliHarnessGlue):
             "env": engine_env,
             "request_timeout_seconds": float(engine_env.get("RSI_AGENT_TIMEOUT_S") or 7200),
         }
+        if not provider or provider == "deepseek-official":
+            try:
+                patch = _dsh_provider_timeout_patch(
+                    self._surface.paths.profile, float(kwargs["request_timeout_seconds"]),
+                )
+            except (OSError, ValueError):
+                return HarnessTurnResult(messages=(), status="error", error="DSH provider timeout patch is invalid or changed")
+            kwargs["patches"] = (str(patch),)
         if engine_env.get("DSH_MODEL"):
             kwargs["model"] = engine_env["DSH_MODEL"]
         if provider:

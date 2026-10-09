@@ -36,6 +36,10 @@ host = Host.create(task, backend, run_dir, agent_driver=driver)
 
 服务商 API 适配只是 `OpenAICompatibleDriver` 的另一种 `kind`（`openai_compatible`）；它和本地 serve 走同一接口，不再把 NewAPI 的环境变量约定当成平台核心。`health()` 只做 readiness，`describe()` 返回 endpoint、model fingerprint 和 usage 统计，但不返回密钥。
 
+DSH SDK 的默认 `deepseek-official` 路由可用于 OpenAI-compatible 网关或本地 serve。driver 的 `timeout_s`（进程映射为 `RSI_AGENT_TIMEOUT_S`）同时绑定 SDK 的 RPC 响应期限与 provider 的 `streamIdleTimeoutMs`；7200 秒对应 7,200,000 ms 的流空闲期限。后者通过 SDK 官方 loader overlay 设置，文件只含配置值，不含 endpoint 或密钥。SDK 的 RPC deadline 不限制 `run()` 持续等待 session 通知的整次 turn；它也不能替代模型 provider 的流超时。其他已注册 provider 需由对应适配器落实超时语义，不能依据这一默认路由的诊断宣称全部 provider 已验证。
+
+配置组合检查已在真实安装的 SDK 上执行，Windows/Linux 相关检查各 42 项通过，见 [超时绑定证据](evidence/2026-10-09-dsh-provider-timeout-binding.json)。这不是两小时真实模型请求的验证，也无法阻止上游网关提前关闭连接。AI4AI v7 的既有快照未热安装此修复，原有 SDK TIMEOUT/TRANSPORT 事件仍保留。
+
 ## 一次任务的调用顺序
 
 1. Host 读取任务包并创建 Agent driver；target model 尚未因此成为 controller。
