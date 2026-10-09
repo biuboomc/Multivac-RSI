@@ -107,3 +107,38 @@ recursive RSI and external-user acceptance requirements.
 Evidence: `docs/evidence/2026-10-09-production_entrypoint_*`,
 `2026-10-09-luna_sdk_maximum_probe_*`, installed readiness receipts and
 `2026-10-09-runtime_supported_maximum_v12_state_20261009.json`.
+
+## Later terminal and storage observations
+
+Read-only follow-up confirms Gödel V2 is terminal: its Agent selected a code
+candidate after two completed validation attempts, but the platform report is
+`ok:false`, `stop:task_finalization_failed`. The fixed full formal protocol
+failed in the initial/reference phase with a provider connection interruption.
+All owned jobs are Stopped. Process `status:complete` is not task acceptance.
+
+AIME V3 has now failed and its controller is absent; all owned jobs are Stopped.
+The broker retains the official 12/30 reference, zero completed research
+candidates and no selected attempt. No new final_model acceptance is claimed.
+AI4AI V12 remains live and has submitted a first evaluation request; that request
+alone does not prove a completed training candidate or Formal pass.
+
+Both storage paths are constrained: the root filesystem has approximately20KiB
+free, and shared storage remains below1GiB. AAR action installation failed during
+extraction with disk quota exhaustion, before an installed wheel/test receipt.
+The AAR branch now has a task-selected three-monitor reviewer (`e8a7396`), with48
+selected Windows fixture checks, but no real monitor/training/benchmark acceptance.
+
+The user explicitly requests a **read-only list of old experiment directories**
+and will perform cleanup personally. Do not delete old experiment directories or
+rerun cleanup helpers autonomously. A local manual-review list records27.35GiB
+of failed AIME snapshots on root,46.98GiB of zero-attempt GPQA debug snapshots on
+shared storage, optional older checkpoint weights and paths to preserve. Logs,
+methods, Monitor/native evidence, fixed original assets, active V12 and the
+recorded five-round GPQA candidates are excluded from blanket cleanup.
+
+Local inventory/report:
+`D:/test_for_skill/artifacts/rsi-gpqa-v2-20261008/DELETE_CANDIDATES.md`.
+Shared-disk scans of unrelated research directories do not establish their
+deletion safety. The observed lack of a process reference cannot prove absence
+of future dependencies. New training must wait for actual usable storage;
+independent local platform work remains possible and the overall goal is active.
