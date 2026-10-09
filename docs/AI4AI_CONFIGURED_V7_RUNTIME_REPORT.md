@@ -50,6 +50,12 @@ Formal基线已实际完成772/772优化步，训练runtime=2397.12秒、wall=25
 
 ## 必须补齐的任务语义审查
 
+后续只读观测：selected训练worker已Stopped；独立评分worker
+`ai4ai-formal-20261009-153646-062ebc-7587854`仍Running。
+selected的`checkpoint-386`完整413评分passed，分数0.36803874092009686；
+`checkpoint-772`当前64/413，无traceback。这是实时单项/进度证据，尚未取得
+完整selected归档一致性与最终best选择，不能将第一项视为最终结果或宣布提升。
+
 2026-10-09并行推进更新：baseline两项Formal评分与旧快照归档一致性审计已完成。固定best规则选择`checkpoint-772`，162/413=0.3922518159806295，其中public55/128、held-out107/285；`checkpoint-386`为159/413。baseline训练/评分worker均Stopped。固定收尾已启动Agent所选第三轮源码的fresh训练worker`ai4ai-formal-20261009-144749-0c65b2-69983664`，观察到612/772步、默认学习率3e-6和beta0.01、无traceback。完整selected评分仍缺，不能报告性能提升或关闭任务。该进展未修改v7快照或向已结束Agent注入私有分数。
 
 上游 `instruction.md` 明确要求：
