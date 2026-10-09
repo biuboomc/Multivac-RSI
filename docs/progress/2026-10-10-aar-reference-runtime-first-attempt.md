@@ -21,6 +21,14 @@ the safe failure category, so it cannot yet identify the failing native
 command. The worker import probe rules out a missing top-level import but not
 input/model validation, GPU inference, judge RPC or another runtime error.
 
+A separate cross-UID mailbox probe found a real permission defect: the root
+worker's 0600 request was unreadable to the `account` Host process. The
+request is now created atomically as 0644 inside a Host-owned 0700 mailbox
+and 0700 run; Host replies remain 0600. A dummy root-owned 0644 file was
+readable by Host on GPFS, whereas the same file at 0600 was denied. Linux
+transport tests cover the request mode. This fixes a later judge RPC barrier,
+but does not prove that it caused the already-observed early worker failure.
+
 The next source snapshot `platform-5c0a7b6` and installed wheel now retain
 worker exit code and bounded stdout/stderr in a 0600 Host-only file while
 keeping Agent feedback generic. The current run keeps its original immutable

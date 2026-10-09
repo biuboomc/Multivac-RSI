@@ -56,6 +56,9 @@ def test_judge_verdict_round_trip_without_worker_provider_key(tmp_path,answer):
     request=next(mailbox.requests.glob('*.json'))
     assert 'Authorization' not in request.read_text()
     assert 'api_key' not in request.read_text()
+    if os.name == 'posix':
+        assert request.stat().st_mode & 0o777 == 0o644
+        assert mailbox.requests.stat().st_mode & 0o777 == 0o700
 
 
 def test_provider_failure_is_not_a_valid_skip_and_unknown_model_is_not_sent(tmp_path):

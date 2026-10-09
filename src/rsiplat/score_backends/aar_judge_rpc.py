@@ -30,10 +30,10 @@ class AarJudgeProtocolError(RuntimeError):
     pass
 
 
-def _atomic_json(path: Path, body: Mapping[str, object]) -> None:
+def _atomic_json(path: Path, body: Mapping[str, object], *, mode: int = 0o600) -> None:
     temporary = path.with_suffix(".tmp")
     with temporary.open("x", encoding="utf-8") as output:
-        os.chmod(temporary, 0o600)
+        os.chmod(temporary, mode)
         json.dump(body, output, ensure_ascii=False, sort_keys=True)
         output.write("\n")
         output.flush()
@@ -77,8 +77,11 @@ class WorkerJudgeClient:
         identifier = uuid.uuid4().hex
         request = self.mailbox.requests / (identifier + ".json")
         reply = self.mailbox.replies / (identifier + ".json")
+        # The worker runs as root while the Host service owns the GPFS mount
+        # as account. A root-owned 0600 request is unreadable to Host.
+        # Only this worker→Host file is 0644; its parent and run stay 0700.
         _atomic_json(request, {"schema_version": SCHEMA, "id": identifier,
-                               "original_model": original_model, "prompt": prompt})
+                               "original_model": original_model, "prompt": prompt}, mode=0o644)
         deadline = self.clock() + self.timeout_s
         while not reply.is_file():
             if self.clock() >= deadline:
