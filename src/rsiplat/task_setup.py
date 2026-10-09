@@ -49,4 +49,6 @@ def validate_setup(setup):
             raise TypeError("task setup is missing " + method)
     if hasattr(setup, "finalize") and not callable(setup.finalize):
         raise TypeError("task setup finalize must be callable")
+    if hasattr(setup, "configure_compute") and not callable(setup.configure_compute):
+        raise TypeError("task setup configure_compute must be callable")
     return setup

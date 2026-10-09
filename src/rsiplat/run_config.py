@@ -202,7 +202,7 @@ class RunConfig:
 
 def run_from_config(config: RunConfig, *, adapter_registry=None):
     """Initialize once and delegate the entire research session to the Agent."""
-    from rsiplat.compute.backends import get_backend
+    from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup
@@ -217,8 +217,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
         if not callable(factory):
             raise TypeError("compute plugin must provide a backend factory")
         factories[entry.name] = factory
-    options = thaw_json(config.backend_options)
-    backend = factories[config.backend](**options) if config.backend in factories else get_backend(config.backend, **options)
+    resolver = ComputeBackendResolver(factories)
+    backend = resolver.create({"backend": config.backend, "options": config.backend_options})
     setup = DefaultTaskSetup()
     if config.task_setup:
         entry, = _selected_entries("rsiplat.task_setups", (config.task_setup,))
@@ -228,6 +228,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
         setup = validate_setup(factory(**thaw_json(config.task_setup_options)))
     host = None
     try:
+        configure_compute = getattr(setup, "configure_compute", None)
+        if configure_compute is not None:
+            configure_compute(resolver)
         if setup.evaluation_binding == "worker_ready" and config.transport != "compute_worker":
             raise ValueError("worker_ready task setup requires compute_worker transport")
         package = setup.prepare_package(package)
