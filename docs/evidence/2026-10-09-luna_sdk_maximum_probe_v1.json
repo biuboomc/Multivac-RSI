@@ -1,0 +1,12 @@
+{
+  "evidence_class": "actual_sdk_synthetic_gateway_dialect",
+  "research_acceptance": false,
+  "gpu_allocation": 0,
+  "sdk_version": "0.1.5rc1",
+  "sdk_archive_sha256": "5ba3a97009079d0d503df8e1e861a93d43becbdd8d8372be3bda3c4d228a3c3d",
+  "maximum_tokens": 128000,
+  "provider_timeout_s": 7200,
+  "key_persisted": false,
+  "mock_error_type": "JsonRpcError",
+  "mock_error": "no adapter registered for provider \"rsiplat-compatible\""
+}

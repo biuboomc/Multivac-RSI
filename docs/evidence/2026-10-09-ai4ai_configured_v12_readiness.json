@@ -1,0 +1,18 @@
+{
+  "evidence_class": "installed_ai4ai_configured_readiness",
+  "source_snapshot": "platform-ai4ai-configured-v12-20261009",
+  "source_commit": "461a6d8",
+  "runtime": "ai4ai-configured-wheel-runtime-v12-20261009",
+  "source_archive_sha256": "4ea1f4bdd06f9411473fd5ab2006957feb24ca5f9803b93b3e1d0d49b3cd34b3",
+  "wheel_sha256": "9c5ff285c739469d2ce9d2df11c9c4aa340cf190f65809d79564fc20b579f106",
+  "cli_check": true,
+  "pinned_input_preflight": true,
+  "driver_model": "gpt-6-luna",
+  "driver_max_tokens": 128000,
+  "provider_timeout_s": 7200,
+  "linux_tests": ".................................                                        [100%]",
+  "provider_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false,
+  "live_runs_modified": false
+}

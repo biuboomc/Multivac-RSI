@@ -1,0 +1,31 @@
+{
+  "evidence_class": "installed_godel_configured_readiness",
+  "source_snapshot": "platform-godel-configured-v7-20261009",
+  "source_commit": "42c0c96",
+  "runtime": "godel-configured-wheel-runtime-v7-20261009",
+  "source_archive_sha256": "6620ce1f7b81721c4c25dc90433939721b3ead4bdc183eff8a26a231b3445c42",
+  "wheel_sha256": "42973605bdca5e4352bf1fa798c2f0c33c415d5276e8195ea5820dc0d8fba27e",
+  "cli_check": true,
+  "pinned_assets_preflight": true,
+  "staged_validation_prompt_counts": {
+    "gpqa": 32,
+    "drop": 128
+  },
+  "evaluator_fingerprint": "godel@sha256:b75fda031d3c868d6aca2f69f9514be8675b1fd562c446db0c89fe8ccff49fe6",
+  "driver_model": "gpt-6-luna",
+  "policy_model": "gemini-3.8-flash",
+  "policy_max_tokens": 65536,
+  "driver_max_tokens": 128000,
+  "provider_timeout_s": 7200,
+  "provider_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false,
+  "linux_tests": ".......................................................................  [100%]",
+  "dependencies": {
+    "numpy": "2.2.6",
+    "pandas": "2.3.3",
+    "scipy": "1.15.3",
+    "pytest": "9.1.1"
+  },
+  "live_ai4ai_modified": false
+}

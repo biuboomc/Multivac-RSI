@@ -1,0 +1,24 @@
+{
+  "evidence_class": "installed_production_entrypoint_live_api_synthetic_tool_check",
+  "maximum_tokens": 128000,
+  "provider_timeout_s": 7200,
+  "benchmark_calls": 0,
+  "external_sdk_turns": 1,
+  "external_provider_request_count_verified": false,
+  "gpu_allocation": 0,
+  "key_persisted": false,
+  "research_acceptance": false,
+  "exit_code": 1,
+  "status": "error",
+  "error_kind": null,
+  "error": "OpenAI API error (503): {\"message\":\"No available channel for model gpt-6-luna under group azgpt (distributor) (request id: 202610091247530577834458268d9d6bJJJSsey)\",\"type\":\"new_api_error\",\"param\":\"\",\"code\":\"model_not_found\"}",
+  "tool_execution_marker_verified": false,
+  "actual_constructor": {
+    "provider": "rsiplat-compatible",
+    "model": "gpt-6-luna",
+    "api_protocol": "responses",
+    "output_limit_parameter": "max_output_tokens",
+    "max_tokens": 128000
+  },
+  "ok": false
+}

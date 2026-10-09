@@ -1,5 +1,13 @@
 # Agent generation allowance and request protocol
 
+**Current availability (2026-10-09):** the production-entrypoint Luna probe now
+receives an upstream HTTP503 `No available channel`. Its constructor is correctly
+Responses / max_output_tokens / 128,000. The same complete entrypoint and a real
+tool side effect pass with Gemini at 65,536. AI4AI V12 therefore explicitly uses
+Gemini / Chat Completions / 65,536 / 7,200 seconds. Luna 128,000 configurations
+remain ready for later runs when its channel is available. This is a recorded
+startup choice, not a hidden clamp or a mutation of an existing session.
+
 The selected API Agent driver is GPT-6-luna with a **128,000-token**
 per-response allowance and a **7,200-second** provider/stream timeout. This is
  the larger verified provider maximum after the user accepted using the maximum
@@ -59,3 +67,10 @@ Live source/configuration identities and persistent SDK sessions are frozen.
 Repository edits do not hot-update existing runs. Build a new source/wheel and
 record a new startup identity; preserve old evidence and release owned resources
 before replacing that run.
+
+The full serialized `AgentDriverSpec` must survive every boundary. Both the
+Harness and the worker entrypoint previously rebuilt partial dictionaries and
+discarded the protocol. The entrypoint now preserves the frozen runtime spec;
+only an absent runtime spec uses the centralized `AgentDriverSpec.from_env`
+compatibility mapping. The private native run-turn record includes the actual
+constructor's provider, protocol, parameter and allowance.

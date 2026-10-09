@@ -1,0 +1,157 @@
+{
+  "read_only": true,
+  "new_resources": 0,
+  "runs": [
+    {
+      "task": "ai4ai",
+      "version": "v12",
+      "status": "running",
+      "controller_alive": true,
+      "run_dir": "/home/account/ai4ai-dpo-private/configured/configured-ai4ai-20261009-205737",
+      "source_snapshot": "platform-ai4ai-configured-v12-20261009",
+      "driver_model": "gemini-3.8-flash",
+      "driver_max_tokens": 65536,
+      "provider_timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "jobs": [
+        {
+          "job": "rsi-20261009-205737-a8bbe2-58703806",
+          "state": "Running"
+        }
+      ],
+      "live_snapshot_modified": false,
+      "gate_operation_counts": {}
+    },
+    {
+      "task": "godel",
+      "version": "v2",
+      "status": "running",
+      "controller_alive": true,
+      "run_dir": "/home/account/godel-private/configured/configured-godel-20261009-174656",
+      "source_snapshot": "platform-godel-configured-v2-20261009",
+      "driver_model": "gemini-3.8-flash",
+      "driver_max_tokens": 8192,
+      "provider_timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "jobs": [
+        {
+          "job": "godel-agent-20261009-174700-423520-20943376",
+          "state": "Running"
+        },
+        {
+          "job": "godel-solver-20261009-174953-a5b879-99169990",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-175947-ba3850-88440257",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-182003-3b728e-4506563",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-185040-929ed4-40759358",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-185832-db51bf-13298186",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-193143-9e5d17-4250097",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-195346-89dc90-27228989",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-201941-28961b-82041757",
+          "state": "Stopped"
+        },
+        {
+          "job": "godel-solver-20261009-203114-5dd83f-75038027",
+          "state": "Stopped"
+        }
+      ],
+      "live_snapshot_modified": false,
+      "policy_max_tokens": 512,
+      "gate_operation_counts": {
+        "eval.task_view": 1,
+        "eval.submit_reference": 3,
+        "eval.wait": 91,
+        "eval.last_result": 5,
+        "eval.attempt_status": 4,
+        "eval.status": 5,
+        "eval.submit_attempt": 3,
+        "eval.request_final": 1
+      }
+    },
+    {
+      "task": "aime",
+      "version": "v3",
+      "status": "running",
+      "controller_alive": true,
+      "run_dir": "/home/account/aime-private/configured/configured-aime-20261009-175458",
+      "source_snapshot": "platform-aime-configured-v3-20261009",
+      "driver_model": "gemini-3.8-flash",
+      "driver_max_tokens": 8192,
+      "provider_timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "jobs": [
+        {
+          "job": "aime-agent-20261009-175504-dfc73c-5537849",
+          "state": "Running"
+        },
+        {
+          "job": "aime-agent-20261009-182925-e10965-66684230",
+          "state": "Stopped"
+        },
+        {
+          "job": "aime-agent-20261009-184557-6d0b0b-58257439",
+          "state": "Stopped"
+        },
+        {
+          "job": "aime-agent-20261009-185059-0f2753-60222151",
+          "state": "Stopped"
+        },
+        {
+          "job": "aime-agent-20261009-190618-b9a768-79056621",
+          "state": "Stopped"
+        },
+        {
+          "job": "aime-agent-20261009-202331-bcb787-12597580",
+          "state": "Stopped"
+        },
+        {
+          "job": "aime-agent-20261009-203812-03389d-93103900",
+          "state": "Stopped"
+        },
+        {
+          "job": "official-aime-20261009-181236-c69732-57411555",
+          "state": "Stopped"
+        }
+      ],
+      "live_snapshot_modified": false,
+      "gate_operation_counts": {
+        "eval.submit_reference": 2,
+        "describe": 4,
+        "eval.task_view": 2,
+        "eval.attempt_status": 5,
+        "eval.wait": 2,
+        "eval.last_result": 1,
+        "eval.status": 1,
+        "lease.request": 9,
+        "lease.wait": 7,
+        "lease.exec": 3,
+        "lease.state": 7,
+        "lease.logs": 3,
+        "lease.release": 6,
+        "lease.entry": 4,
+        "lease.connect": 1,
+        "invalid_test_op": 1
+      }
+    }
+  ]
+}
