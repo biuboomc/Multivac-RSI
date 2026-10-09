@@ -46,6 +46,8 @@ Agent 原生step220读基线反馈后，自行生成beta补丁并在step225提�
 
 Formal基线已实际完成772/772优化步，训练runtime=2397.12秒、wall=2557.57秒、日志epoch约0.21。冻结源码/模型与协议一致，导出 `checkpoint-386` 和 `checkpoint-772`；权重摘要分别 `6fa32b3a630d91ca9e4730492fef758aa5a412d9d73b817e3a26154ba62b9255`、`67cf78bfa3ca6982c2662ed946cca6ecef5885551df8e119ecfc807a74d4d9e1`。基线训练worker已Stopped，独立评分worker `ai4ai-formal-20261009-125246-1fa583-67488817` Running，正式413逐题生成已启动；完整基线回执及selected fresh replay仍待完成。见[正式基线训练/导出证据](evidence/2026-10-09-ai4ai-v7-formal-baseline-training-complete.json)。772步完成与12小时上限仍不能证明长Formal方案要求。
 
+首个完整Formal基线checkpoint结果已取得：`checkpoint-386` 为159/413=0.38498789346246975，其中public54/128=0.421875、held-out105/285=0.3684210526315789。观测核对离线passed、413行、拆分总和/比例、checkpoint身份及评分权重与已保留训练权重摘要一致；见[首个正式checkpoint数值回执](evidence/2026-10-09-ai4ai-v7-first-formal-checkpoint.json)。这是仍运行的baseline评分worker中完成的单项结果；`checkpoint-772`随后已开始完整413评分，最终基线需按固定best规则完成两项选择，selected fresh retrain仍未开始。没有向已结束Agent注入这些held-out数值。
+
 ## 必须补齐的任务语义审查
 
 上游 `instruction.md` 明确要求：

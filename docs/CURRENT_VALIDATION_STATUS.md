@@ -27,6 +27,10 @@ AI4AI v7正式基线已完成772步，冻结来源一致，导出checkpoint-386/
 
 AI4AI后续任务源码现为 `d8bcdc0`：Formal只收集编号checkpoint系列，proxy保留单目录；摘要契约进入冻结协议与初始目标。Windows111 passed/2 skipped、Linux113 passed；Linux真实shell复现旧收集错误并确认新行为，安装预检通过。相同保护bundle的冻结加载器已在独立GPU诊断中实际加载两个留存checkpoint并拒绝不完整目录，诊断worker Stopped；这是基础设施证据，未调用Agent/训练/评分。v8启动器实际拒绝与存活v7重叠启动，driver仍Gemini 3.8 Flash/7200秒，新研究尚未开始。证据为 `docs/evidence/2026-10-09-ai4ai-output-contract-readiness.json`、`2026-10-09-ai4ai-real-frozen-loadability.json` 及 `2026-10-09-ai4ai-v8-output-contract-overlap-guard.json`。当前完整Formal和真实Agent长方案仍未验收。
 
+AI4AI首次完整Formal checkpoint结果已完成：baseline checkpoint-386为159/413（公开54/128、held-out105/285），权重与训练导出一致；checkpoint-772正在评分，最终best baseline与selected fresh replay仍未完成。见 `docs/evidence/2026-10-09-ai4ai-v7-first-formal-checkpoint.json`。这仍是原v7适配设置的局部正式结果，不能作为AI4AI完整关单。
+
+代码层面的共有抽象缺口也已核对：公共Broker保留GPQA视图/诊断和权重门禁、按旧任务名判断源码scorer的legacy分支。当前external evaluator配置路径已绕开这些分支，但最终Kernel无benchmark专用分支的要求尚未成立。后续抽离须保留隐私投影和真实权重/源码执行门禁，不能仅删除任务名。实施入口和回归重点见 `docs/superpowers/plans/2026-10-09-broker-legacy-policy-extraction.md`；当前实跑与不可变准备包未改动。
+
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 
 GPQA 分支现已 fast-forward 到公共 `0abaf65`，包含受保护 evaluator 程序包安装能力。新增回归覆盖原 GPQA 权重/源任务/评测生命周期、Agent 所有权及 protected runtime/worker 环境：Windows 125 passed/3 skipped，Linux 128 passed/0 skipped。Windows 跳过两项源数据检查及实际 Linux no-follow；Linux 在现有 RSIBench-Data 上全部执行。源码归档与传输摘要一致，见 `docs/evidence/2026-10-09-gpqa-protected-runtime-regression.json`。无 driver 调用、无 worker 分配；不代替新的真实训练/full100 推理，也不弥补历史原生轨迹缺口。
