@@ -8,7 +8,7 @@ import pytest
 
 from conftest import make_task
 from rsiplat.compute.lease import Requester
-from rsiplat.run_config import RunConfig, main, run_from_config
+from rsiplat.run_config import RunConfig, _initial_run_dir_available, main, run_from_config
 
 
 def setup_config(tmp_path):
@@ -270,6 +270,25 @@ def test_gpqa_example_routes_every_worker_file_into_its_run():
     assert config.backend_options['rsi_host_root'] == str(config.run_dir)
     assert Path(config.backend_options['transfer_temp_root']) == config.run_dir / 'transfer_temp'
     assert '/rsi/source/assets/models/' in config.task_setup_options['model_source']
+
+
+def test_selected_launch_file_and_controller_logs_can_bootstrap_an_empty_run(tmp_path):
+    path, raw = setup_config(tmp_path)
+    run = tmp_path / 'run'
+    run.mkdir()
+    raw['run_dir'] = str(run)
+    launch = run / 'launch.json'
+    launch.write_text(json.dumps(raw), encoding='utf-8')
+    for name in ('controller.stdout.log', 'controller.stderr.log'):
+        (run / name).write_text('', encoding='utf-8')
+    selected = RunConfig.load(launch)
+    assert _initial_run_dir_available(selected)
+    assert selected.source_path == launch
+    # The original external config cannot adopt this directory after it has
+    # been prepared for a different launch entrypoint.
+    assert not _initial_run_dir_available(RunConfig.load(path))
+    (run / 'ledger.jsonl').write_text('prior-run\n', encoding='utf-8')
+    assert not _initial_run_dir_available(selected)
 
 
 def test_only_explicit_plugin_selection_is_imported(tmp_path,monkeypatch):

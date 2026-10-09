@@ -67,6 +67,7 @@ class RunConfig:
     worker: Mapping = field(default_factory=dict)
     task_setup: str | None = None
     task_setup_options: Mapping = field(default_factory=dict)
+    source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -162,7 +163,7 @@ class RunConfig:
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")))
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -200,6 +201,21 @@ class RunConfig:
         return package
 
 
+def _initial_run_dir_available(config: RunConfig) -> bool:
+    """Allow only the selected launch file and empty bootstrap log filenames."""
+    if not config.run_dir.exists():
+        return True
+    entries = list(config.run_dir.iterdir())
+    if not entries:
+        return True
+    source = config.source_path
+    if source is None or source != config.run_dir / "launch.json":
+        return False
+    allowed = {"launch.json", "controller.stdout.log", "controller.stderr.log"}
+    return all(entry.name in allowed and entry.is_file() and not entry.is_symlink()
+               for entry in entries) and (config.run_dir / "launch.json").is_file()
+
+
 def run_from_config(config: RunConfig, *, adapter_registry=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from rsiplat.compute.resolver import ComputeBackendResolver
@@ -207,8 +223,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup
     package = config.check()
-    if config.run_dir.exists() and any(config.run_dir.iterdir()):
-        raise ValueError("run_dir is not empty; do not reset an existing run or its budget")
+    if not _initial_run_dir_available(config):
+        raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins))
     factories = {}
