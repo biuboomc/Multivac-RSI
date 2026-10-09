@@ -42,3 +42,12 @@ wheel are indexed by `SOURCE_INDEX_20261010_v13.json`, and 38 selected installed
 Linux tests passed. The completed baseline, original seven-benchmark execution,
 reviewed offline method execution, token/cost accounting and task registration
 remain open.
+
+The later AAR `085bdc4` snapshot adds an evaluator-only worker for the full
+seven-input suite. It verifies staged source, each private input, full model
+identity and the native scorer's private-versus-stripped outputs before writing
+a private receipt. The retained protected suite passed its Linux hash/row check;
+41 selected tests passed from the installed wheel. This is still a boundary
+contract, not a GPU evaluation or a registered runnable TaskSetup. The source
+and runtime identities are indexed by `SOURCE_INDEX_20261010_v14.json` and
+recorded in `source/development_records/aar/native_worker_v14_20261010.json`.
