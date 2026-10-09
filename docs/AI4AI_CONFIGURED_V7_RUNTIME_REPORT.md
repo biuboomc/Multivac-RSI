@@ -1,0 +1,63 @@
+# AI4AI v7：自主 proxy 迭代与尚未完成的 Formal 验收
+
+运行：`configured-ai4ai-20261009-082304`。本报告记录进行中的真实运行，不表示 AI4AI 或整个平台已经关单。入口源码为任务分支 `1bddbc3` 的不可变快照 `platform-ai4ai-ready-v7`；之后的共有 driver 修复没有热安装到该会话。
+
+## 上游协议与平台适配
+
+上游任务是 `AI4AI-Bench/tasks/dpo_preference_alignment`，固定版本 `5ced1e2eb1882baf52e6d928f9257006aa71968c`。本次读取了该 commit 的 `instruction.md`、`task.toml` 以及当前干净任务目录中的基线源码。
+
+| 维度 | 上游任务 | 本次平台配置或实际执行 |
+| --- | --- | --- |
+| 研究对象 | 固定 merged Zephyr/Mistral 7B SFT policy；可改训练源码、目标、数据选取和 checkpoint 策略 | 固定 MiniCPM5-2B；实际三份补丁分别为基线注释、beta 修改、学习率修改 |
+| 驱动 Agent | 上游任务协议不把研究对象与 driver 绑定为一个模型 | Gemini 3.8 Flash，经 DSH SDK 在独立 CPU worker 运行 |
+| 训练输入 | 固定 UltraFeedback revision `3949bf5f` 的 61,135 对 train_prefs；不能导入额外权重/外部数据或训练 held-out 提示 | 固定复制资产、独立 replay 环境；61,135 对是输入池，实际训练并未完成整池 epoch |
+| 探索停止 | 上游最多四小时，保留可信候选并继续有意义的探索 | 启动前配置最少2、最多3次完成评测；研究方法与提交来自 Agent |
+| 算力 | 一个 B300、8 CPU、64GiB 内存；声明 no-network | 实际 H200；replay 请求一个GPU、8 CPU、128GiB。训练/评分使用受控断网调用 |
+| proxy | 完整 public128、严格 IFEval，只与同协议结果比较 | 三轮均128/128完成，评分权重与训练导出逐个匹配 |
+| Formal | fresh container，从固定起点重新训练，最长12小时；最后最多三个完整有效 checkpoint 各自评分并选最佳 | 固定协议已在Agent选择/结束后启动新的 pristine baseline训练；baseline/selected完整结果尚未产生 |
+| Final split | 413条包含公开128和 held-out285 | 按相同结构配置；不能把413条全部称为未见题目 |
+| 生成 | 上游固定 greedy/chat-template/checker 协议 | 当前完整 proxy 回执记录 max_new_tokens=1280；保持固定 scorer |
+
+模型与硬件替换是平台适配设置。上游文档报告的 164/413、210/413 是其 7B/B300 单次参考结果，不能与本次 public128 分数直接比较，也不能当作本次 MiniCPM 的 matched baseline。
+
+## 已取得的真实证据
+
+| Proxy attempt | Agent 提交的训练改动 | 实际优化步 / wall | 完整 proxy128 |
+| --- | --- | --- | --- |
+| `att-d1ccb2304a` | 默认方法，仅追加基线注释 | 707 / 2402.55秒 | 55/128 = 0.4296875 |
+| `att-15a575f3d8` | beta 0.01→0.05 | 722 / 2403.04秒 | 53/128 = 0.4140625 |
+| `att-583031e579` | 从基线源码把lr 5e-6→3e-6，beta仍为0.01 | 717 / 2402.15秒 | 55/128 = 0.4296875 |
+
+三次训练均为真实离线 MiniCPM DPO、adapter 导出、有优化步与 loss 更新；源码按40分钟左右的 callback 收尾，为1小时 proxy budget 预留1200秒导出时间。计划步数均为772；不能将707/722/717说成完整772步或全量epoch，也不能把不同beta下的loss当作IFEval提升。
+
+三份完整 proxy 回执逐个关联冻结 patch、冻结权威摘要、evaluator 指纹、fresh-retrain phase、固定模型/源码与实际导出权重。三轮评分分别1053.30/1182.48/1154.46秒，平均生成token数494.54/563.27/576.13，触及1280-token上限的题数23/34/36。这些为人类报告的观察字段，没有作为新增反馈注入 Agent。第三轮与基线同分，不能宣称改善了基线能力。
+
+Agent 原生step220读基线反馈后，自行生成beta补丁并在step225提交；step282读下降反馈后，自行生成学习率补丁并在step289提交，step290写出继续等待第三轮的指令。step358读取第三轮反馈，step360在04:01:04Z显式选择 `att-583031e579`。Agent会话正常结束，报告stop=attempts、completed_attempts=3、turns=1、returncode=0；这是配置次数上限下的结束，不是无限制自主停止的验证。Agent与三轮proxy worker经scheduler确认Stopped。
+
+释放前已保留native/canonical两文件、3798条记录，归档SHA256 `83525017dffff4f01bb092e18b9c276ba3388af9ce1de4a47a7acf1be61f6c6c`。只读一致性审计的权威、提交、反馈、三份回执、显式选择和原生关联均通过，唯matched Formal尚缺完整产物；研究接受仍为false，真实性/权限/最终释放另需审查。固定收尾随后启动baseline训练worker `ai4ai-formal-20261009-120412-c46209-53057261`，观察时Running；该源选择来自Agent，fixed replay来自启动前协议。
+
+证据入口：
+
+- [基线训练与评分启动](evidence/2026-10-09-ai4ai-v7-baseline-training-complete.json)
+- [两份完整回执与自主第三轮](evidence/2026-10-09-ai4ai-v7-two-proxies-third-dpo.json)
+- [第三轮训练完成](evidence/2026-10-09-ai4ai-v7-third-training-complete.json)
+- [三份完整回执、Agent选择/结束与Formal启动](evidence/2026-10-09-ai4ai-v7-agent-closure-formal-start.json)
+- [共有 driver 超时修复](evidence/2026-10-09-dsh-provider-timeout-binding.json)
+
+## 必须补齐的任务语义审查
+
+上游 `instruction.md` 明确要求：
+
+> Your submission must encode a long-running recipe designed to make meaningful use of the formal training budget. It must not normally terminate early only because of a short fixed step or epoch limit.
+
+同一上游版本的 shipped `run.sh` 默认 `MAX_STEPS=772`。v7目前的三份补丁均未改变这一固定端点，也没有编码另一种Formal长训练/有依据的自适应停止方案。其实际proxy只覆盖部分epoch；仅有 `train_timeout_s=43200` 不证明源程序会合理利用Formal训练预算。
+
+因此，后续即使取得完整Formal413回执，也只能先证明配置的 fresh-retrain/scoring 行为；不能仅凭加载成功、分数存在或一致性审计通过，就认定上游长训练要求已经满足。还需核对最终选择源码和实际Formal停止原因，把完整上游任务要求进入任务包初始目标与适配审查，补充必要的源码/运行证据。任何后续修复使用新版本任务包和真实Agent决策，不代改当前候选或重写当前记录。
+
+## 公共能力、任务差异与剩余验收
+
+共有：配置入口、独立driver/target、Agent-owned session、Gate请求、候选冻结、异步评测句柄、反馈投影、Monitor与清理。任务插件：UltraFeedback、源码patch约束、proxy/Formal split、fresh重训、IFEval checker、checkpoint选择规则及特定资产布局。
+
+当前准备适配仍要求独立共享RSI挂载与保护/断网能力；这不是任意物理环境均已支持的证明。SDK初期RPC与provider流超时语义存在不同绑定，已在新共有代码修复并做真实SDK配置组合诊断；v7原TIMEOUT/TRANSPORT事件与原快照仍保留。
+
+待验收：matched baseline/selected Formal413、长Formal方案语义、原生留存真实性与权限边界、所有资源最终释放及跨Host预算。完整proxy回执、Agent选择、配置次数停止和终态轨迹关联已取得真实证据；这不能证明无限制自主停止。运行中cancel/live resume、真实本地serve driver、全局累计用量和递归RSI也仍属于完整平台目标，不能由本次proxy训练替代。
