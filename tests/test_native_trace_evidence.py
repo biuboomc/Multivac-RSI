@@ -88,6 +88,21 @@ def test_export_byte_limit_or_no_native_events_fail_without_archive(tmp_path):
         export_native_trace(sdk, session_id="missing", destination=tmp_path / "missing.tar.gz", spec=AgentEvidenceSpec())
 
 
+def test_unicode_line_separator_inside_native_json_does_not_split_record(tmp_path):
+    (tmp_path / 'session.jsonl').write_text(
+        json.dumps({'type':'tool/call','data':{'content':'before\u2028after'}},
+                   ensure_ascii=False)+'\n',encoding='utf-8')
+    sdk = SimpleNamespace(
+        capabilities=lambda: HarnessCapabilities('dsh', True, native_trace_export=True),
+        trace_sources=lambda _session: (TraceSource(tmp_path,'session.jsonl','native/session.jsonl'),))
+    archive=tmp_path/'recovered.tar.gz'
+    receipt=export_native_trace(sdk,session_id='one',destination=archive,
+                                spec=AgentEvidenceSpec(native_trace='required'))
+    assert receipt['native_records']==1
+    assert validate_native_trace(archive,engine='dsh',session_id='one',
+                                 max_bytes=AgentEvidenceSpec().max_bytes)['native_records']==1
+
+
 def test_optional_missing_evidence_records_failure_required_raises(tmp_path):
     optional = retain_local_native_trace(tmp_path, destination=tmp_path / "optional", engine="dsh", session_id="one", spec=AgentEvidenceSpec())
     assert optional["retained"] is False

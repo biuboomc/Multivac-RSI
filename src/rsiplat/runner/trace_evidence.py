@@ -164,7 +164,9 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
         total += len(decoded)
         if total > spec.max_bytes:
             raise TraceEvidenceError("native session exceeds total byte limit")
-        rows = [json.loads(line) for line in decoded.decode("utf-8").splitlines() if line.strip()]
+        # JSONL records are delimited by byte LF. Unicode line separators may
+        # occur inside a JSON string and str.splitlines() would corrupt it.
+        rows = [json.loads(line) for line in decoded.split(b"\n") if line.strip()]
         if any(not isinstance(row, dict) for row in rows):
             raise TraceEvidenceError("native trace records must be JSON objects")
         if source.kind == "sdk_events":
@@ -225,7 +227,7 @@ def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes
                 raise TraceEvidenceError("configured credential remains in native trace")
             if re.search(r"sk-[A-Za-z0-9_-]{8,}|(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)", text):
                 raise TraceEvidenceError("credential-shaped value remains in native trace")
-            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+            rows = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
             if any(not isinstance(row, dict) for row in rows) or len(rows) != item["rows"] or _native_records(rows, item["kind"]) != item["native_records"]:
                 raise TraceEvidenceError("native trace row metadata mismatch")
             native += item["native_records"]
