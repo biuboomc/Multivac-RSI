@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | v6 Agent 自主提交后完成真实离线 DPO 707 步/61,135 对数据，并导出 adapter checkpoint；固定 proxy grader 的旧 `/out` 锁目录触发权限失败。原失败与训练产物保留，native/canonical 两份轨迹已归档，两个任务 worker 均 Stopped。评分命令输出目录修复在任务分支 `e1be4b9`，Windows/Linux 各 55 项检查通过，真实评分环境诊断进行中 | 当前没有完整 proxy128 回执、反馈再修改、最终选择或 matched fresh Formal413。v6 未完成研究闭环，后续需新的不可变运行；详见 `AI4AI_CONFIGURED_V6_RUNTIME_REPORT.md` |
+| AI4AI DPO / Formal | v6 Agent 提交后完成真实离线 DPO 707 步，数据池 61,135 对，导出 adapter checkpoint；固定 proxy grader 旧 `/out` 锁目录触发权限失败。原失败及两份真实轨迹保留，两个任务 worker Stopped。修复后的独立评分诊断完成 public128，score=0.4140625；新训练前 guard 实机允许配置目录、拒绝旧 `/out`，三个诊断 worker 均 Stopped。v7 Windows 186 passed/1 skipped、Linux 187 passed，安装/固定输入通过；`configured-ai4ai-20261009-082304` 已启动，Agent task-view 成功 | v7 自主提交、完整 proxy 反馈再修改、有效选择及 matched fresh Formal413 尚待验收。独立诊断不构成 v6 或 v7 的 Agent 闭环完成 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
@@ -42,5 +42,7 @@ v6 首次研究提交已进入真实 DPO 优化：Agent 自行生成 beta 0.01�
 v6 已实际执行 Gemini 的 Agent 自写 continuation：第一 SDK turn 结束前写出继续等待同一 attempt 的指令，第二 turn 成功调用 status/wait。原生轨迹观察到 2 个 turn/start、1 个 turn/end，canonical 已保留首个完成 turn；此前 v4 的 SDK 第二轮 session-already-exists 阻塞在本次真实 driver 路径中未复现。第二轮轮询 shell 触及 SDK 60000ms 工具时限后，Agent 再次查询原句柄成功，原训练继续到 200/772，未重启。详见 `docs/evidence/2026-10-09-ai4ai-v6-live-gemini-continuation.json`。这是进程存活期间的 continuation 与非终态观测超时证据，不是重启恢复、完整轨迹归档或反馈驱动的第二份研究补丁。
 
 上述 v6 live 观察之后发生固定 proxy 评分路径失败；当前 v6 已终态，707 步训练、原失败及 native/canonical 归档保留，任务资源均 Stopped，详见 `AI4AI_CONFIGURED_V6_RUNTIME_REPORT.md`。后续任务修复 `e1be4b9` / `1bddbc3` 绑定评分输出锁并在训练前执行实际 guard 检查；v7 已安装验证：Windows 186 passed/1 skipped、Linux 187 passed，CLI/固定输入预检通过。独立 public128 评分诊断使用 v6 保留的 checkpoint，不复写原运行，也不作为 Agent 闭环结果；诊断完成前不启动新研究会话。
+
+上述启动门禁现已满足：独立真实 public128 评分完成，score=0.4140625；v7 实际 `_prepare_training` 的 grader guard 通过，旧 `/out` 的负例仍拒绝。三个评分/guard 诊断资源均 Stopped，见 `docs/evidence/2026-10-09-ai4ai-score-guard-repair.json`。`configured-ai4ai-20261009-082304` 使用新不可变 v7 源码/安装包、Gemini 3.8 Flash 和原 7200 秒 API 请求上限启动；PID 1538427 存活，Agent 已成功 task-view。当前仍无 v7 接受候选/训练/回执，见 `docs/evidence/2026-10-09-ai4ai-v7-startup.json`。原 v6 failure 的 unknown/false 分类保持原样，不因后来的诊断成功而重写。
 
 环境接入修复的当前证据：共有代码 Windows 82 passed/1 skipped、Linux 83 passed；同一后端实际按镜像使用 ROLL conda Python 和 Agent image 系统 Python。断网 ROLL 子进程的 namespace 与可信父进程不同，外网路由不可达，capabilities=0、NoNewPrivs=1、凭据边界通过。namespace 以受控 invocation 为单位，不能据此宣称长期本地 TCP 环境、CUDA 或完整不可信代码隔离已验收。见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。固定 setup 分类改动在任务分支 Windows/Linux 各 70 项检查通过；这不会自动重跑，也不改写已终态 v5 的错误记录。
