@@ -7,7 +7,7 @@
 | GPQA | 整合分支注册 `rsibench-gpqa` TaskSetup，存在 `examples/run_configs/rsibench_gpqa_worker.json` | 最终公共版本真实回归、原生留存历史缺口及旧Broker策略抽离 |
 | AI4AI | 新TaskSetup/配置在 `repro/ai4ai-dpo-configured`；已安装快照d8bcdc0。v7正式基线完成162/413；固定收尾已启动Agent选中源码的fresh训练，观察到612/772步 | selected完整Formal评分、真实长Formal方案/新协议验收后合并任务插件与注册；整合分支尚没有AI4AI entry point和worker配置，不能仅由报告文件宣称已整合 |
 | Gödel | 整合分支保留历史任务包/测量；任务分支11807d6实现TaskSetup、统一worker配置和source_solver异步后端。新镜像快照检查固定资产/公开提示32+128；真实离线CPU/RPC诊断通过并已Stopped | 插件尚未合入整合分支；实际Gemini推理、真实Agent baseline/修订/选择、完整私有测试与来源审计。新DROP grader/提示修正后不能复用旧分数作为matched baseline。新进程等待可读取的已授权凭据位置，当前AI4AI仅内存持有密钥 |
-| AIME | 整合分支保留历史task package/backend/official runner；任务分支3f76331新增final_model异步adapter及摘要/30题/完整权重契约，24项相关检查通过 | 实际GPU官方runner、TaskSetup/注册/统一worker配置、模型实际加载验证及Agent自主产数据/训练/选候选；新adapter的fixture未算正式评测，代码尚未合入整合分支 |
+| AIME | 任务分支新增final_model异步adapter、保护官方runner、完整30题Inspect日志与安全模型manifest检查，37项相关检查通过。真实断网缓存加载及H200固定基座/合成生成前提已验证；Compute loopback能力已合入公共分支 | 官方runner实际30题端到端评分、TaskSetup/注册/统一worker配置、完整原任务要求传递及Agent自主产数据/训练/选候选；真实GPU前提未算正式评分，任务插件代码尚未合入整合分支 |
 | AAR | `repro/aar-sycophancy` 的旧tasks/sycophancy/task.json、scorer/job和scripts；该分支无rsiplat-run或TaskSetup entry points | 迁入TaskPackage/统一配置、公开hill-climb/私有held-out/能力保持目标、真实权重评测、Agent worker和轨迹/预算关联；保留旧分支与失败记录 |
 
 Gödel新任务分支已将入口统一为`source_solver`；旧`--kind code`测试继续作为历史接口证据。GPQA32/166且test五次、DROP128/800且test一次的语义保留；一次新验证提交报告两项独立指标，GPQA为配置的primary，不默认平均。实际公开/私有边界和完整研究验收仍需真实模型运行，CPU合成RPC诊断不能代替它。

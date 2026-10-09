@@ -1,0 +1,168 @@
+{
+  "runtime-v3-20261009": {
+    "pid": 1622166,
+    "status": "complete",
+    "run_dir": "/home/account/aime-private/prerequisites/runtime-v3-20261009",
+    "started_at": 1791532451.5562208,
+    "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+    "provider_calls": 0,
+    "model_loads": 0,
+    "benchmark_evaluations": 0,
+    "research_acceptance": false,
+    "job": "aime-runtime-probe-20261009-155411-c2bdc6-52315771",
+    "worker_python": "/usr/bin/python3.12",
+    "ok": true,
+    "exit_code": 0,
+    "dependency_evidence": {
+      "versions": {
+        "inspect-ai": "0.3.150",
+        "inspect-evals": "0.3.102",
+        "vllm": "0.16.0rc2.dev502+gade81f17f.cu130",
+        "torch": "2.10.0+cu130",
+        "datasets": "3.1.0",
+        "transformers": "5.2.0",
+        "huggingface-hub": "1.4.1"
+      },
+      "aime_module": "/usr/local/lib/python3.12/dist-packages/inspect_evals/aime2025/__init__.py",
+      "hf_datasets_cache": "/workspace/.rsi-home/.cache/huggingface/datasets",
+      "hf_cache": "/workspace/.rsi-home/.cache/huggingface"
+    },
+    "credential_boundary_checked": true,
+    "ended_at": 1791532482.5719342,
+    "scheduler_state": "Stopped"
+  },
+  "offline-dataset-v3-20261009": {
+    "pid": 1625050,
+    "status": "complete",
+    "run_dir": "/home/account/aime-private/prerequisites/offline-dataset-v3-20261009",
+    "started_at": 1791533171.6130319,
+    "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+    "provider_calls": 0,
+    "model_loads": 0,
+    "benchmark_evaluations": 0,
+    "research_acceptance": false,
+    "purpose": "trusted public asset acquisition; network explicitly open only in this prerequisite",
+    "job": "aime-assets-prepare-20261009-160611-29db59-7-007b2",
+    "ok": true,
+    "asset_receipt": {
+      "dataset": "math-ai/aime25",
+      "split": "test",
+      "revision": "563bb8404243c5f09de6ec262f2db674fe5bce9b",
+      "samples": 30,
+      "row_sha256": "75cea965f1cc947baaa3b24d4ee54b46f38d65eaae2ee65e5e574f049d1faa37",
+      "cache_relative": "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143",
+      "cache_root": "/job/runtime-cache/inspect_ai",
+      "file_sha256": {
+        "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/data-00000-of-00001.arrow": "cb900d8c17074ac2421bc560cf7b75276ba8017f855ba118e534a528674726b1",
+        "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/state.json": "ab8e1beac4ca369ce2bece079e40396a545a2837056169a35bb139aee9d9d504",
+        "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/dataset_info.json": "b06ab0c6fbc18c9f93fc15bc3858c3a209f28c54dd934c60825c35ef5d465dae"
+      },
+      "task_source_sha256": "4e1504e3398753b6d08b477cda8fbd5fbb930034d5731e74018b736b04e91aee",
+      "versions": {
+        "inspect-ai": "0.3.150",
+        "inspect-evals": "0.3.102",
+        "datasets": "3.1.0",
+        "huggingface-hub": "1.4.1"
+      }
+    },
+    "cache_artifact": {
+      "id": "art-f716ac812619",
+      "sha256": "9dce40e2bbee353526c96f4aaa5e380b4fd23123f88400263385c9dd71844765",
+      "size_bytes": 16697,
+      "name": "inspect_ai",
+      "is_dir": true
+    },
+    "receipt_artifact": {
+      "id": "art-82d609a172a0",
+      "sha256": "889524ca995a72fd6ed5314bc6f1baa0caf912b390438827088488f9aacea2d7",
+      "size_bytes": 1057,
+      "name": "asset_receipt.json",
+      "is_dir": false
+    },
+    "credential_boundary_checked": true,
+    "ended_at": 1791533210.297586,
+    "scheduler_state": "Stopped"
+  },
+  "offline-cache-capability-v3-20261009": {
+    "pid": 1629451,
+    "status": "complete",
+    "run_dir": "/home/account/aime-private/prerequisites/offline-cache-capability-v3-20261009",
+    "started_at": 1791534684.1239822,
+    "provider_calls": 0,
+    "model_loads": 0,
+    "benchmark_evaluations": 0,
+    "research_acceptance": false,
+    "asset_record": "/home/account/aime-private/prerequisites/offline-dataset-v3-20261009/process.json",
+    "control_runtime": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/loopback-control-runtime-v1-20261009",
+    "job": "aime-offline-cache-20261009-163124-8e4ff2-84843890",
+    "ok": true,
+    "exit_code": 0,
+    "evidence": {
+      "offline_dataset_loaded": true,
+      "samples": 30,
+      "cache_manifest": {
+        "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/data-00000-of-00001.arrow": "cb900d8c17074ac2421bc560cf7b75276ba8017f855ba118e534a528674726b1",
+        "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/dataset_info.json": "b06ab0c6fbc18c9f93fc15bc3858c3a209f28c54dd934c60825c35ef5d465dae",
+        "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/state.json": "ab8e1beac4ca369ce2bece079e40396a545a2837056169a35bb139aee9d9d504"
+      },
+      "interfaces": [
+        "lo"
+      ],
+      "route_rows": 0,
+      "capabilities": {
+        "CapInh": 0,
+        "CapPrm": 0,
+        "CapEff": 0,
+        "CapAmb": 0
+      },
+      "loopback_connect": true
+    },
+    "credential_boundary_checked": true,
+    "ended_at": 1791534715.821634,
+    "scheduler_state": "Stopped"
+  },
+  "gpu-load-v1-20261009": {
+    "pid": 1630881,
+    "status": "complete",
+    "phase": "protected_model_load",
+    "started_at": 1791535278.5272307,
+    "run_dir": "/home/account/aime-private/prerequisites/gpu-load-v1-20261009",
+    "control_runtime": "loopback-control-runtime-v1-20261009",
+    "shared_root": "/mnt/shared-storage-user/account/rsi/rsi-20261009-164118-c1daf009",
+    "gpu": 1,
+    "cpu": 8,
+    "mem_gb": 128,
+    "provider_calls": 0,
+    "training_runs": 0,
+    "benchmark_evaluations": 0,
+    "benchmark_data_copied": false,
+    "agent_runs": 0,
+    "research_acceptance": false,
+    "fixed_model_weight_sha256": "14fb8e7f0a18d53d1f239773758bf581cee7e456a4523a54622c3a245b64402c",
+    "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+    "job": "aime-gpu-load-20261009-164132-67dcab-93311928",
+    "ok": true,
+    "exit_code": 0,
+    "evidence": {
+      "cuda": true,
+      "device": "NVIDIA H200",
+      "device_count": 1,
+      "free_bytes": 149843148800,
+      "total_bytes": 150393585664,
+      "versions": {
+        "vllm": "0.16.0rc2.dev502+gade81f17f.cu130",
+        "torch": "2.10.0+cu130",
+        "transformers": "5.2.0",
+        "inspect-ai": "0.3.150",
+        "inspect-evals": "0.3.102"
+      },
+      "generated_tokens": 8,
+      "generated_nonempty": true,
+      "scope": "fixed model load and synthetic generation only; no official Inspect scoring"
+    },
+    "credential_boundary_checked": true,
+    "protected_runtime_sha256": "04e3e74abd64f47a33db31ceeda87d163cb0ac2c76c41ecc53de0d79a2719ea2",
+    "ended_at": 1791535427.37533,
+    "scheduler_state": "Stopped"
+  }
+}
