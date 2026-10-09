@@ -54,6 +54,8 @@ Agent 原生step220读基线反馈后，自行生成beta补丁并在step225提�
 
 因此，后续即使取得完整Formal413回执，也只能先证明配置的 fresh-retrain/scoring 行为；不能仅凭加载成功、分数存在或一致性审计通过，就认定上游长训练要求已经满足。还需核对最终选择源码和实际Formal停止原因，把完整上游任务要求进入任务包初始目标与适配审查，补充必要的源码/运行证据。任何后续修复使用新版本任务包和真实Agent决策，不代改当前候选或重写当前记录。
 
+任务分支后续修复 `98ea359` 将完整上游instruction原文/摘要冻结至控制面和Agent stage，保留任务包brief，并将摘要绑定权威evaluator runtime与协议；缺失/非UTF-8/空文件或准备间变更在研究启动前拒绝，新审计核对权威、协议与两个文件。Windows/Linux各77项相关回归通过，见[要求传递修复证据](evidence/2026-10-09-ai4ai-instruction-fidelity-repair.json)。这是传递/审查链修复，不证明真实Agent已编码合格长方案；也未热改v7或把v7旧回执赋予新协议身份。
+
 ## 公共能力、任务差异与剩余验收
 
 共有：配置入口、独立driver/target、Agent-owned session、Gate请求、候选冻结、异步评测句柄、反馈投影、Monitor与清理。任务插件：UltraFeedback、源码patch约束、proxy/Formal split、fresh重训、IFEval checker、checkpoint选择规则及特定资产布局。

@@ -1,0 +1,28 @@
+{
+  "evidence_class": "task_instruction_freezing_projection_and_authority_regression",
+  "task_branch_base_commit": "e49821c",
+  "source_archive_sha256": "9cb05a8c00a6f969b16947605c9f62441f19ffaa37687364bcb88d0a4acb02b0",
+  "isolated_linux_snapshot": "platform-ai4ai-instruction-v1-20261009",
+  "red_regression_failures": 4,
+  "windows_passed": 77,
+  "linux_passed": 77,
+  "coverage": [
+    "Full UTF-8 upstream instruction reaches Agent stage and Host control storage with identical bytes.",
+    "Task-package opening brief is retained alongside infrastructure guidance.",
+    "Instruction digest enters the frozen evaluator runtime and full evaluator protocol.",
+    "Missing, invalid, empty or preparation-time changed instruction is rejected before research.",
+    "Changed requirements alter the evaluator fingerprint.",
+    "Control/stage/protocol tampering cannot silently rebind frozen authority.",
+    "Existing source replay, explicit Agent selection, native audit and driver-session behavior regressions pass."
+  ],
+  "driver_calls": 0,
+  "new_gpu_allocations": 0,
+  "live_v7_modified": false,
+  "research_acceptance": false,
+  "limitations": [
+    "These tests establish requirement delivery and consistency, not actual Agent understanding or satisfaction of the long Formal recipe requirement.",
+    "No arbitrary minimum steps or resource consumption threshold is substituted for meaningful Formal method and stopping evidence.",
+    "A new task version still needs real Agent-authored long/adaptive Formal source and execution evidence.",
+    "Current v7 results and its old audit remain under their original snapshot identity."
+  ]
+}
