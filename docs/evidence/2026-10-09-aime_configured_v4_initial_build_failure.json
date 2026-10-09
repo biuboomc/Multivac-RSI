@@ -1,0 +1,8 @@
+{
+  "phase": "pinned_asset_preflight",
+  "error_type": "FileNotFoundError",
+  "cause": "builder incorrectly renamed unchanged offline dataset v3 to v4",
+  "source_snapshot": "platform-aime-configured-v4-20261009",
+  "provider_calls": 0,
+  "resource_submissions": 0
+}

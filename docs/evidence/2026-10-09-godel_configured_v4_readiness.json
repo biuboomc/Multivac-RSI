@@ -1,0 +1,31 @@
+{
+  "evidence_class": "installed_godel_configured_readiness",
+  "source_snapshot": "platform-godel-configured-v4-20261009",
+  "source_commit": "9b0e49d",
+  "runtime": "godel-configured-wheel-runtime-v4-20261009",
+  "source_archive_sha256": "7347d90f83b0000e3b343b7ab607fe67c3cbc67798c74234154e812f0409784e",
+  "wheel_sha256": "419741d912d0a411ae5d9c5fc99ee1235ece57acb2712f5251860fbf0031298d",
+  "cli_check": true,
+  "pinned_assets_preflight": true,
+  "staged_validation_prompt_counts": {
+    "gpqa": 32,
+    "drop": 128
+  },
+  "evaluator_fingerprint": "godel@sha256:6c598e9ec593efd46514b35dc24c887ff0c08a9b4c08e0b7cd225725d9033cae",
+  "driver_model": "gemini-3.8-flash",
+  "policy_model": "gemini-3.8-flash",
+  "policy_max_tokens": 262144,
+  "driver_max_tokens": 262144,
+  "provider_timeout_s": 7200,
+  "provider_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false,
+  "linux_tests": ".................................................................        [100%]",
+  "dependencies": {
+    "numpy": "2.2.6",
+    "pandas": "2.3.3",
+    "scipy": "1.15.3",
+    "pytest": "9.1.1"
+  },
+  "live_ai4ai_modified": false
+}

@@ -1,0 +1,67 @@
+{
+  "evidence_class": "installed_aime_configured_readiness",
+  "source_snapshot": "platform-aime-configured-v4-20261009",
+  "source_commit": "a837b49",
+  "runtime": "aime-configured-wheel-runtime-v4-20261009",
+  "source_archive_sha256": "e07ba63abc09b494e953a8249b0796ebe33960c8e81fbd19bd57d9a58cf513a7",
+  "wheel_sha256": "ddbfa8133046267e9ba66d8bdcf27fc50fd3b5ea9439bc524a931cea356ff390",
+  "cli_check": true,
+  "pinned_input_preflight": true,
+  "public_stage_files": [
+    ".rsi/inventory.json",
+    ".rsi/opening_brief.md",
+    ".rsi/run_intent.json",
+    ".rsi/upstream_instruction.md"
+  ],
+  "evaluator_fingerprint": "aime@sha256:3de5c3cc453be2dee3ccd8f37306454fa08f4788988de545a0c9cd926c1f3e4e",
+  "instruction_sha256": "05d6a24a1699c8a8f6c14e5a3a06ed9db091420c67d6fba95e6caf141c46104a",
+  "dataset_revision": "563bb8404243c5f09de6ec262f2db674fe5bce9b",
+  "driver_model": "gemini-3.8-flash",
+  "authorized_driver_fallback": "gpt-6-luna",
+  "driver_max_tokens": 262144,
+  "provider_timeout_s": 7200,
+  "provider_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false,
+  "linux_tests": ".......................................                                  [100%]",
+  "configuration": "/mnt/shared-storage-user/account/rsi/platform-gpqa-v2-20261008/aime_configured_v4_preflight.json",
+  "protocol": {
+    "samples": 30,
+    "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+    "train_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+    "upstream_commit": "53685f4eac6cfc64977316af2aaf7fafc515c254",
+    "instruction_sha256": "05d6a24a1699c8a8f6c14e5a3a06ed9db091420c67d6fba95e6caf141c46104a",
+    "evaluate_sha256": "cc9415b6c0392e430d3cffdb2ff9b9a005d0614c762b9339aeaf3a3df90b3876",
+    "template_sha256": "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
+    "cache_manifest": {
+      "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/data-00000-of-00001.arrow": "cb900d8c17074ac2421bc560cf7b75276ba8017f855ba118e534a528674726b1",
+      "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/dataset_info.json": "b06ab0c6fbc18c9f93fc15bc3858c3a209f28c54dd934c60825c35ef5d465dae",
+      "hf_datasets/math-ai_aime25-e64a3394bf2f826177674e148bca0143/state.json": "ab8e1beac4ca369ce2bece079e40396a545a2837056169a35bb139aee9d9d504"
+    },
+    "dataset_revision": "563bb8404243c5f09de6ec262f2db674fe5bce9b",
+    "dataset_row_sha256": "75cea965f1cc947baaa3b24d4ee54b46f38d65eaae2ee65e5e574f049d1faa37",
+    "inspect_task_source_sha256": "4e1504e3398753b6d08b477cda8fbd5fbb930034d5731e74018b736b04e91aee",
+    "dependency_versions": {
+      "inspect-ai": "0.3.150",
+      "inspect-evals": "0.3.102",
+      "datasets": "3.1.0",
+      "huggingface-hub": "1.4.1"
+    },
+    "source_manifest": {
+      "task_setups/posttrain_aime.py": "6dfa6b3c3997e32dcefddcadab33a075ddf7d4ed30db22fa888c983981528399",
+      "score_backends/aime_lease.py": "301941a30494b6b9df611f4609f079f40820b02ce01849bf92dee7fa7f8d7cb9",
+      "score_backends/aime_score_worker.py": "1265dd4dc7db28bb9de30c888ee7ad4728a1ac820191f83c5540c95325716b91",
+      "score_backends/aime_model_identity.py": "a9669f7d8ad574e43c620b5e91b89269b37a30f2caf191805b23946cb1f0044b",
+      "score_backends/aime_inspect_receipt.py": "90bed5f80fccb5abc5650e964cfa474cc7f64ff52328a4c89a1910779a3e82c3",
+      "runtime_compat/triton_cache.py": "a6358815c15c3689f965647314d1002339bb2905f188f41f305222db6a684c9e"
+    },
+    "python": "/usr/bin/python3.12",
+    "train_python": "/opt/conda/bin/python3",
+    "execution_timeout_s": 7200,
+    "max_tokens": 16000,
+    "max_connections": 6,
+    "gpu_memory_utilization": 0.8,
+    "triton_cache_manager": "same_directory"
+  },
+  "live_ai4ai_modified": false
+}

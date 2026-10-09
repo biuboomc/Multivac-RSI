@@ -1,0 +1,18 @@
+{
+  "evidence_class": "installed_ai4ai_configured_readiness",
+  "source_snapshot": "platform-ai4ai-configured-v9-20261009",
+  "source_commit": "bf941cd",
+  "runtime": "ai4ai-configured-wheel-runtime-v9-20261009",
+  "source_archive_sha256": "f1c38dbeb8ef36896f61870ccf604d237a4c811b932e80d3f89407dc1f473193",
+  "wheel_sha256": "0468aa2e28213a4b3bb620da586a13e1e581e0ae8fe6d9bd907ae639e6d05e8c",
+  "cli_check": true,
+  "pinned_input_preflight": true,
+  "driver_model": "gemini-3.8-flash",
+  "driver_max_tokens": 262144,
+  "provider_timeout_s": 7200,
+  "linux_tests": "...........................                                              [100%]",
+  "provider_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false,
+  "live_runs_modified": false
+}
