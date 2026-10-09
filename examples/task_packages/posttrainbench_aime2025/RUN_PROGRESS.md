@@ -56,6 +56,16 @@ merged `final_model`; that candidate's score regressed to zero.
 This is current evidence for autonomous submission, feedback-led iteration and
 selection under a fixed evaluator. The first candidate's `training_receipt.json`
 is Agent-authored; selected weight differences alone do not independently
-verify its stated training recipe. A separate source-data audit is still needed
-before asserting that every training row meets the task's exclusion rule. The
+verify its stated training recipe. The source-data audit below has a narrower
+exact-overlap scope than full exclusion-rule proof. The
 adapted MiniCPM result is not the upstream paper's model-specific score.
+
+A Host-only exclusion audit now binds the two frozen training receipts to the
+actual `s1k_filtered.jsonl` (752 rows) and `combined_train.jsonl` (1,432 rows)
+by SHA256 and row count. Against the official 30-row AIME 2025 Arrow cache,
+normalized exact-problem matches and full-problem containment in training
+`prompt`/`answer` fields were **zero** for both files. The restricted receipt is
+`runs/aime-20261010-8e3d3cc5e4/operator_verification/aime_training_exclusion_audit.json`.
+This rules out direct verbatim inclusion under the checked normalization; it
+does not establish that paraphrases, mirrors or indirectly leaked solutions
+are absent. The training receipts remain Agent-authored statements of method.
