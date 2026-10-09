@@ -1,0 +1,12 @@
+{
+  "evidence_class": "exact_diagnostic_scheduler_cleanup_observation",
+  "job": "ai4ai-loadability-check-20261009-132123-0755-c8bfb",
+  "replica": "ai4ai-loadability-check-20261009-132123-0755-c8bfb-8mwf7",
+  "scheduler_state": "Stopped",
+  "replica_state": "STOPPED",
+  "active_replicas": 0,
+  "stopped_replicas": 1,
+  "observation_command": "rjob get ai4ai-loadability-check-20261009-132123-0755-c8bfb",
+  "observation_exit_code": 0,
+  "research_acceptance": false
+}

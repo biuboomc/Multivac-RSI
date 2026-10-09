@@ -62,6 +62,10 @@ Formal基线已实际完成772/772优化步，训练runtime=2397.12秒、wall=25
 
 另一个原任务差异已在后续任务分支 `c31bcce` 修正：上游要求先发现全部checkpoint并逐个通过冻结loadability gate，再取进度最大的最多三个有效产物；v7包装器则先截取最后三个目录，并可能把评分异常当成checkpoint无效。新版本将固定上游 `validate_checkpoint.py`（SHA256 `b70c8ff755ac1876e316b185e221d12bdb212ab6c71c960494d08a772636a5fe`）加入保护bundle与协议，保存全部加载验证及权重关联，评分错误不被静默略过。Windows/Linux各111项回归与独立安装预检通过，见[新选择协议准备证据](evidence/2026-10-09-ai4ai-checkpoint-selection-readiness.json)。新版本无Agent/GPU调用，v7未热改；两个导出checkpoint及后续旧协议评分不能被标成已执行新加载验证协议。
 
+新加载器已在独立ROLL/H200诊断中实际加载上述两个基线checkpoint，权重摘要与训练导出一致；合成的不完整编号目录被拒绝。诊断无driver、训练或评分调用、未复制proxy/Formal题目，scheduler确认worker Stopped；见[实际加载证据](evidence/2026-10-09-ai4ai-real-frozen-loadability.json)与[资源释放](evidence/2026-10-09-ai4ai-loadability-resource-cleanup.json)。这证明冻结加载函数可用，不能把诊断算作v7研究轮次或新协议完整Formal结果。
+
+后续任务修复 `d8bcdc0` 移除Formal对探索单 `checkpoint/` 目录的附加要求，正式只收集编号 `checkpoints/`；proxy仍要求单目录。训练摘要契约进入冻结协议/Agent inventory。Linux实际shell fixture先在旧安装包复现收集失败，再在新代码通过；Windows111 passed/2 skipped、Linux113 passed，安装入口与固定输入预检通过，见[收集契约修复](evidence/2026-10-09-ai4ai-output-contract-readiness.json)。新增接口说明不把候选自报摘要当成优化真实性证明。准备的v8操作端仍为Gemini 3.8 Flash/7200秒，逐字节检查源码/安装包并实际拒绝与v7重叠启动；尚未读取凭据或发起新Agent研究，见[启动检查](evidence/2026-10-09-ai4ai-v8-output-contract-launch-check.json)与[默认启动拒绝](evidence/2026-10-09-ai4ai-v8-output-contract-overlap-guard.json)。
+
 ## 公共能力、任务差异与剩余验收
 
 共有：配置入口、独立driver/target、Agent-owned session、Gate请求、候选冻结、异步评测句柄、反馈投影、Monitor与清理。任务插件：UltraFeedback、源码patch约束、proxy/Formal split、fresh重训、IFEval checker、checkpoint选择规则及特定资产布局。

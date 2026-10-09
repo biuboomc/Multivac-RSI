@@ -1,0 +1,12 @@
+{
+  "evidence_class": "actual_next_version_overlap_launch_rejected",
+  "launcher_sha256": "ea086405ebac2a71b2ff6aab54c7ac1ff703d88ffd4875ecacb2c9d09bb8f2d8",
+  "exit_code": 1,
+  "previous_live_guard": true,
+  "previous_owned_resource_guard": true,
+  "v8_record_absent": true,
+  "credential_input": false,
+  "driver_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false
+}

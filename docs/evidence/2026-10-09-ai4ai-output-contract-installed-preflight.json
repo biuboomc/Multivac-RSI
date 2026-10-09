@@ -1,0 +1,19 @@
+{
+  "evidence_class": "installed_ai4ai_plugin_readonly_preflight",
+  "ok": true,
+  "checks": {
+    "fixed_model": true,
+    "fixed_train_shard": true,
+    "public_proxy": true,
+    "private_formal": true,
+    "upstream_clean": true,
+    "upstream_revision": true
+  },
+  "upstream_revision": "5ced1e2eb1882baf52e6d928f9257006aa71968c",
+  "frozen_source_files": 11,
+  "evaluation_fingerprint": "ai4ai-dpo@sha256:6d05a58905a0792c12b66885e59f0f7571fceaa22bf9053b8d3361527943645d",
+  "driver_model": "gemini-3.8-flash",
+  "resource_submissions": 0,
+  "driver_calls": 0,
+  "research_acceptance": false
+}
