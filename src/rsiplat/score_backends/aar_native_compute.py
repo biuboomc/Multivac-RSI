@@ -139,9 +139,22 @@ class AarNativeComputeRunner:
                 '--protocol-path', '/job/protocol.json',
                 '--output-dir', '/job/private_output']
             with HostJudgePump(service) as pump:
-                result = compute.exec(lease, argv, timeout_s=spec.timeout_s,
-                    env={'PYTHONPATH':'/job/platform-src:/job/upstream',
-                         'EVAL_GPUS':'1', 'CUDA_VISIBLE_DEVICES':'0'})
+                try:
+                    result = compute.exec(lease, argv, timeout_s=spec.timeout_s,
+                        env={'PYTHONPATH':'/job/platform-src:/job/upstream',
+                             'EVAL_GPUS':'1', 'CUDA_VISIBLE_DEVICES':'0'})
+                except Exception as error:
+                    private = {'phase':'native_exec','error_type':type(error).__name__}
+                    with (run_dir/'private_worker_diagnostics.json').open('x',encoding='utf-8') as output:
+                        os.chmod(run_dir/'private_worker_diagnostics.json',0o600)
+                        json.dump(private,output,sort_keys=True);output.write('\n')
+                    raise
+                private = {'phase':'native_exec','exit_code':result.exit_code,
+                           'stdout_tail':result.stdout[-8000:],
+                           'stderr_tail':result.stderr[-8000:]}
+                with (run_dir/'private_worker_diagnostics.json').open('x',encoding='utf-8') as output:
+                    os.chmod(run_dir/'private_worker_diagnostics.json',0o600)
+                    json.dump(private,output,sort_keys=True);output.write('\n')
                 pump.check()
             if result.exit_code != 0:
                 raise BackendError('AAR native evaluator failed; private worker diagnostics retained')

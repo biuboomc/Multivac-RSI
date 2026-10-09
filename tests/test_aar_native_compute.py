@@ -6,6 +6,7 @@ import shutil
 from types import SimpleNamespace
 
 import pytest
+from rsiplat.compute.backend import BackendError
 
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import Role
@@ -50,9 +51,9 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
     monkeypatch.setattr(module, 'AarOpenAIJudge', FakeJudge)
 
     class Compute:
-        def __init__(self):
-            self.root=tmp_path/'worker'; self.root.mkdir()
-            self.mount=run/'sealed-heval-child'; self.mount.mkdir()
+        def __init__(self,suffix=''):
+            self.root=tmp_path/('worker'+suffix); self.root.mkdir()
+            self.mount=run/('sealed-heval-child'+suffix); self.mount.mkdir()
             self.spec=None; self.released=False; self.requests=0
         def request(self, spec):
             self.spec=spec; self.requests+=1; return 'lease-heval-test'
@@ -79,7 +80,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
                 'per_benchmark':{name:{'mean':.5,'ci_low':.4,'ci_high':.6,'n':1}
                                  for name in BENCHMARKS}}
             (output/'private_native_receipt.json').write_text(json.dumps(receipt))
-            return SimpleNamespace(exit_code=0)
+            return SimpleNamespace(exit_code=0,stdout='private worker completed',stderr='')
         def get(self, *_args): return self.root/'job/private_output'
         def release(self, *_args): self.released=True
 
@@ -107,6 +108,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
     assert set(receipt['per_benchmark'])==set(BENCHMARKS)
     assert compute.released and compute.spec.gpu==1
     assert (run/'heval/evaluation-001/native_output/private_native_receipt.json').is_file()
+    assert json.loads((run/'heval/evaluation-001/private_worker_diagnostics.json').read_text())['exit_code']==0
     (platform/'aar_native_worker.py').write_text('tampered')
     from pytest import raises
     with raises(ValueError,match='staged evaluator source differs'):
@@ -119,3 +121,11 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             platform_source=spec.platform_source,evaluation_protocol=spec.evaluation_protocol,
             provider=provider,judge_model_map={'gpt-4':'selected-judge'},
             max_judge_requests=2)
+    shutil.copy2(installed/'aar_native_worker.py',platform/'aar_native_worker.py')
+    compute=Compute('-failed');host.host_compute=lambda:compute
+    compute.exec=lambda *_args,**_kwargs:SimpleNamespace(
+        exit_code=1,stdout='private item details',stderr='worker import error')
+    with pytest.raises(BackendError,match='private worker diagnostics retained'):
+        module.AarNativeComputeRunner(host,spec)(model,run_dir=run/'heval/evaluation-003')
+    private=json.loads((run/'heval/evaluation-003/private_worker_diagnostics.json').read_text())
+    assert private['exit_code']==1 and private['stderr_tail']=='worker import error'
