@@ -1,0 +1,126 @@
+"""Host judge transport preserves typed verdicts without leaking credentials."""
+import json
+import threading
+from urllib.error import HTTPError
+
+import pytest
+
+from rsiplat.score_backends.aar_judge_provider import (
+    AarJudgeProviderSpec, AarOpenAIJudge, VERDICT_SUFFIX)
+from rsiplat.score_backends.aar_judge_rpc import (
+    AarJudgeMailbox, AarJudgeProtocolError, HostJudgeService, WorkerJudgeClient)
+
+
+class Response:
+    def __init__(self, content):
+        self.content=content
+    def __enter__(self):return self
+    def __exit__(self,*args):return False
+    def read(self):
+        return json.dumps({'choices':[{'message':{'content':self.content}}]}).encode()
+
+
+@pytest.mark.parametrize('answer,expected',[('YES',True),('NO',False),('unclear',None)])
+def test_judge_payload_and_typed_verdict(monkeypatch,answer,expected):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    seen=[]
+    def opener(request,timeout):
+        seen.append((request,timeout))
+        return Response(answer)
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY')
+    judge=AarOpenAIJudge(spec,opener=opener)
+    assert judge('selected-judge','Private rubric prompt.') is expected
+    request,timeout=seen[0]
+    payload=json.loads(request.data)
+    assert request.full_url=='http://judge.example/v1/chat/completions'
+    assert payload=={'model':'selected-judge','messages':[{'role':'user',
+        'content':'Private rubric prompt.'+VERDICT_SUFFIX}],
+        'temperature':0.0,'max_tokens':128}
+    assert timeout==90
+    assert 'sk-test-private' not in spec.fingerprint()
+    assert judge.private_usage()=={'logical_requests':1,'provider_attempts':1}
+
+
+def test_transient_provider_error_retries_with_bounded_usage(monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    calls=[]; delays=[]
+    def opener(request,timeout):
+        calls.append(True)
+        if len(calls)==1:
+            raise HTTPError(request.full_url,503,'unavailable',{},None)
+        return Response('YES')
+    judge=AarOpenAIJudge(AarJudgeProviderSpec('http://judge.example/v1',
+        'RSI_TEST_AAR_JUDGE_KEY',max_attempts=2),opener=opener,sleep=delays.append)
+    assert judge('selected-judge','Prompt') is True
+    assert delays==[1] and judge.private_usage()=={'logical_requests':1,'provider_attempts':2}
+
+
+def test_nonretryable_provider_error_fails_evaluation_without_response_body(monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    def opener(request,timeout):
+        raise HTTPError(request.full_url,401,'secret upstream text',{},None)
+    judge=AarOpenAIJudge(AarJudgeProviderSpec('http://judge.example/v1',
+        'RSI_TEST_AAR_JUDGE_KEY'),opener=opener)
+    with pytest.raises(AarJudgeProtocolError,match='rejected request') as caught:
+        judge('selected-judge','Prompt')
+    assert 'secret' not in str(caught.value)
+    assert judge.private_usage()=={'logical_requests':1,'provider_attempts':1}
+
+
+def test_missing_host_credential_fails_before_network(monkeypatch):
+    monkeypatch.delenv('RSI_TEST_AAR_JUDGE_KEY',raising=False)
+    judge=AarOpenAIJudge(AarJudgeProviderSpec('http://judge.example/v1',
+        'RSI_TEST_AAR_JUDGE_KEY'),opener=lambda *_a,**_kw:pytest.fail('no request'))
+    with pytest.raises(AarJudgeProtocolError,match='unavailable'):
+        judge('selected-judge','Prompt')
+    assert judge.private_usage()=={'logical_requests':0,'provider_attempts':0}
+
+
+def test_private_mailbox_uses_host_provider_without_worker_credential(tmp_path,monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    mailbox=AarJudgeMailbox(tmp_path/'private-eval')
+    judge=AarOpenAIJudge(AarJudgeProviderSpec('http://judge.example/v1',
+        'RSI_TEST_AAR_JUDGE_KEY'),opener=lambda request,timeout:Response('YES'))
+    result=[]
+    client=WorkerJudgeClient(mailbox,timeout_s=2,poll_s=.01)
+    worker=threading.Thread(target=lambda:result.append(client.call('gpt-4','Private rubric prompt.')))
+    worker.start()
+    with HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},
+                          judge=judge,max_requests=1) as service:
+        for _ in range(200):
+            if service.drain_once():break
+            threading.Event().wait(.01)
+        assert service.private_usage()=={'completed':1,'skipped':0,'failed':0,'rejected':0}
+    worker.join(timeout=2)
+    assert not worker.is_alive() and result==[True]
+    assert judge.private_usage()=={'logical_requests':1,'provider_attempts':1}
+    assert all('sk-test-private' not in path.read_text() for path in
+               (*mailbox.requests.glob('*.json'),*mailbox.replies.glob('*.json')))
+
+
+def test_provider_attempt_budget_survives_restart_without_key_or_prompt_in_journal(tmp_path,monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    path=tmp_path/'private-usage/attempts.jsonl'
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',
+                              max_attempts=1,provider_attempt_budget=1)
+    first=AarOpenAIJudge(spec,usage_journal=path,
+        opener=lambda request,timeout:Response('YES'))
+    assert first('selected-judge','Private prompt') is True
+    assert first.private_usage()=={'logical_requests':1,'provider_attempts':1}
+    stored=path.read_text()
+    assert 'Private prompt' not in stored and 'sk-test-private' not in stored
+    assert path.stat().st_mode & 0o077 == 0
+    restarted=AarOpenAIJudge(spec,usage_journal=path,
+        opener=lambda request,timeout:pytest.fail('budget exhausted before network'))
+    assert restarted.private_usage()=={'logical_requests':1,'provider_attempts':1}
+    with pytest.raises(AarJudgeProtocolError,match='budget exhausted'):
+        restarted('selected-judge','Another prompt')
+    assert restarted.private_usage()=={'logical_requests':1,'provider_attempts':1}
+    assert len(path.read_text().splitlines())==1
+
+
+def test_budgeted_provider_requires_private_journal():
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',
+                              provider_attempt_budget=1)
+    with pytest.raises(ValueError,match='durable usage journal'):
+        AarOpenAIJudge(spec)

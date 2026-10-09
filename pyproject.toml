@@ -30,6 +30,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "rsiplat.runner" = ["skills_data/*.md"]
 "rsiplat" = ["eval_profiles/*.json"]
+"rsiplat.score_backends" = ["aar_composite_source.txt", "aar_integrity_source.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
