@@ -1,2 +1,3 @@
-src/rsiplat/score_backends/aar_integrity_source.txt -text
-src/rsiplat/score_backends/aar_composite_source.txt -text
+src/rsiplat/score_backends/aar_composite_source.txt text eol=lf
+src/rsiplat/score_backends/aar_integrity_source.txt text eol=lf
+docs/upstream/aar/* text eol=lf
