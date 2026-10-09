@@ -91,6 +91,28 @@ class AgentDriverSpec:
             "api_protocol": self.api_protocol,
         }
 
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "AgentDriverSpec":
+        """One compatibility mapping; configured runtime specs take precedence."""
+        src = os.environ if env is None else env
+        try:
+            timeout = float(src.get("RSI_AGENT_TIMEOUT_S", "120"))
+        except ValueError:
+            timeout = 120.0
+        protocol = src.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
+        parameter = src.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER") or (
+            "max_output_tokens" if protocol == "responses" else "max_tokens")
+        return cls(
+            kind=(src.get("RSI_AGENT_DRIVER") or "local_serve").strip().lower(),
+            base_url=(src.get("RSI_AGENT_BASE_URL") or src.get("RSI_AGENT_SERVE_URL")
+                      or src.get("RSI_SERVE_URL") or src.get("OPENAI_BASE_URL") or "").strip(),
+            model=(src.get("RSI_AGENT_MODEL") or src.get("RSI_CODEX_MODEL")
+                   or src.get("OPENAI_MODEL") or "").strip(),
+            api_key_env=(src.get("RSI_AGENT_API_KEY_ENV") or "").strip(),
+            timeout_s=timeout, health_path=src.get("RSI_AGENT_HEALTH_PATH", "/models"),
+            output_limit_parameter=parameter, api_protocol=protocol,
+        )
+
 
 @dataclass
 class DriverUsage:
@@ -160,34 +182,11 @@ class OpenAICompatibleDriver:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "OpenAICompatibleDriver":
-        src = env or os.environ
-        kind = (src.get("RSI_AGENT_DRIVER") or "local_serve").strip().lower()
-        base = (
-            src.get("RSI_AGENT_BASE_URL")
-            or src.get("RSI_AGENT_SERVE_URL")
-            or src.get("RSI_SERVE_URL")
-            or src.get("OPENAI_BASE_URL")
-            or ""
-        ).strip()
-        model = (
-            src.get("RSI_AGENT_MODEL")
-            or src.get("RSI_CODEX_MODEL")
-            or src.get("OPENAI_MODEL")
-            or ""
-        ).strip()
-        key_env = (src.get("RSI_AGENT_API_KEY_ENV") or "").strip()
+        src = os.environ if env is None else env
+        spec = AgentDriverSpec.from_env(src)
+        key_env = spec.api_key_env
         key = src.get(key_env) if key_env else (src.get("RSI_AGENT_API_KEY") or None)
-        try:
-            timeout = float(src.get("RSI_AGENT_TIMEOUT_S", "120"))
-        except ValueError:
-            timeout = 120.0
-        return cls(
-            AgentDriverSpec(kind=kind, base_url=base, model=model,
-                            api_key_env=key_env, timeout_s=timeout,
-                            output_limit_parameter=src.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens"),
-                            api_protocol=src.get("RSI_AGENT_API_PROTOCOL", "chat_completions")),
-            api_key=key,
-        )
+        return cls(spec, api_key=key)
 
     def _request(self, path: str, payload: bytes | None = None) -> dict:
         headers = {"Accept": "application/json"}

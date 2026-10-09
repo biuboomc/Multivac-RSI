@@ -274,14 +274,15 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     if gate:
         start_cfg["agent_gate"] = gate
     driver_base = (os.environ.get("RSI_AGENT_BASE_URL") or "").strip()
-    if driver_base:
-        start_cfg["agent_driver"] = {
-            "kind": os.environ.get("RSI_AGENT_DRIVER", "local_serve"),
-            "base_url": driver_base,
-            "model": os.environ.get("RSI_AGENT_MODEL", ""),
-            "api_key_env": os.environ.get("RSI_AGENT_API_KEY_ENV", ""),
-            "timeout_s": float(os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")),
-        }
+    if "agent_driver" in start_cfg:
+        from rsiplat.agent_driver import AgentDriverSpec
+        # Startup configuration is the selected contract. Compatibility aliases
+        # must not rebuild a subset or override its declared protocol.
+        start_cfg["agent_driver"] = AgentDriverSpec(**start_cfg["agent_driver"]).to_dict()
+    elif driver_base:
+        from rsiplat.agent_driver import AgentDriverSpec
+        legacy_env = {**os.environ, "RSI_AGENT_TIMEOUT_S": os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")}
+        start_cfg["agent_driver"] = AgentDriverSpec.from_env(legacy_env).to_dict()
     harness.start(workdir=workdir, config=start_cfg)
     try:
         from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief

@@ -391,6 +391,44 @@ def test_resolve_max_tokens_preserves_configured_allowances(monkeypatch):
     # overrides that may differ from the frozen worker configuration.
     assert resolve_max_tokens(env={"RSI_MAX_TOKENS": "262144"}) == 262_144
 
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_worker_entrypoint_preserves_complete_driver_protocol(tmp_path, monkeypatch, configured):
+    import json
+    from types import SimpleNamespace
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.runner.main import _run_harness
+    from rsiplat.runner.stub import StubHarness
+
+    selected = AgentDriverSpec(kind="openai_compatible", base_url="http://controller/v1",
+        model="reasoning-driver", timeout_s=7200, api_protocol="responses",
+        output_limit_parameter="max_output_tokens", health_path="/custom-models")
+    seen = {}
+    class CapturedStartup(RuntimeError): pass
+    class CaptureHarness(StubHarness):
+        def start(self, *, workdir, config):
+            seen.update(config)
+            raise CapturedStartup()
+
+    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: CaptureHarness())
+    monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://controller/v1")
+    monkeypatch.setenv("RSI_AGENT_DRIVER", "openai_compatible")
+    monkeypatch.setenv("RSI_AGENT_MODEL", "reasoning-driver")
+    monkeypatch.setenv("RSI_AGENT_TIMEOUT_S", "7200")
+    monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "responses")
+    monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_output_tokens")
+    monkeypatch.setenv("RSI_AGENT_HEALTH_PATH", "/custom-models")
+    monkeypatch.delenv("RSI_AGENT_API_KEY_ENV", raising=False)
+    monkeypatch.delenv("RSI_AGENT_RUNTIME_CONFIG", raising=False)
+    if configured:
+        monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", json.dumps({"agent_driver": selected.to_dict()}))
+        # Explicit startup choices win even when compatibility aliases conflict.
+        monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "chat_completions")
+        monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
+    with pytest.raises(CapturedStartup):
+        _run_harness(SimpleNamespace(harness="dsh"), tmp_path)
+    assert seen["agent_driver"] == selected.to_dict()
+
 def test_codex_model_turn_end_degrades_when_done(tmp_path: Path, monkeypatch):
     """Post-DONE NewAPI model-turn 400 → ok + residual (not fake lease success)."""
     from subprocess import CompletedProcess
