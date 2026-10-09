@@ -11,3 +11,5 @@
 Agent worker `rsi-20261009-064028-399617-29484380` 和训练/评分 worker `ai4ai-formal-20261009-070034-545b2f-35157734` 均经 scheduler 确认 Stopped。原失败、训练摘要、冻结补丁、已导出的 checkpoint 和两个轨迹归档均保留。失败后观察到 checkpoint tar SHA256 `018395c32a2cc5f642f11787319703bbc15f1092b498c1c8450af6cb67c8d120`；该次评分未返回 replay manifest，因此不把后来观察到的摘要虚称为原始评分回执里的摘要。
 
 任务分支修复 `e1be4b9` 为 proxy 和 Formal 评分命令绑定声明的输出/锁目录，保持固定 grader 程序和权限边界。先复现两项失败测试，再通过 Windows/Linux 各 55 项相关检查。接下来在独立环境诊断中使用保留的 checkpoint 跑完整 public128，验证真实评分依赖及运行路径；这种 Host 固定评分诊断不修改原失败记录，不代表新的 Agent RSI 闭环。诊断通过后才创建新的不可变研究快照。
+
+补充 `1bddbc3` 在训练开始前及 Formal setup 后执行固定 `runtime_guard.exclusive_output`，使用同一配置输出目录；它触发的环境失败按 `score setup` 分类为 infrastructure/false，不把候选训练失败一概改成基础设施失败。新 v7 不可变源码/安装包已准备，Windows 186 passed/1 skipped、Linux 187 passed，安装入口及固定输入检查通过。完整 public128 评分环境诊断尚在运行，尚未启动 v7 Agent 研究会话。版本证据 `docs/evidence/2026-10-09-ai4ai-v7-installed-readiness.json`。

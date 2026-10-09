@@ -41,4 +41,6 @@ v6 首次研究提交已进入真实 DPO 优化：Agent 自行生成 beta 0.01�
 
 v6 已实际执行 Gemini 的 Agent 自写 continuation：第一 SDK turn 结束前写出继续等待同一 attempt 的指令，第二 turn 成功调用 status/wait。原生轨迹观察到 2 个 turn/start、1 个 turn/end，canonical 已保留首个完成 turn；此前 v4 的 SDK 第二轮 session-already-exists 阻塞在本次真实 driver 路径中未复现。第二轮轮询 shell 触及 SDK 60000ms 工具时限后，Agent 再次查询原句柄成功，原训练继续到 200/772，未重启。详见 `docs/evidence/2026-10-09-ai4ai-v6-live-gemini-continuation.json`。这是进程存活期间的 continuation 与非终态观测超时证据，不是重启恢复、完整轨迹归档或反馈驱动的第二份研究补丁。
 
+上述 v6 live 观察之后发生固定 proxy 评分路径失败；当前 v6 已终态，707 步训练、原失败及 native/canonical 归档保留，任务资源均 Stopped，详见 `AI4AI_CONFIGURED_V6_RUNTIME_REPORT.md`。后续任务修复 `e1be4b9` / `1bddbc3` 绑定评分输出锁并在训练前执行实际 guard 检查；v7 已安装验证：Windows 186 passed/1 skipped、Linux 187 passed，CLI/固定输入预检通过。独立 public128 评分诊断使用 v6 保留的 checkpoint，不复写原运行，也不作为 Agent 闭环结果；诊断完成前不启动新研究会话。
+
 环境接入修复的当前证据：共有代码 Windows 82 passed/1 skipped、Linux 83 passed；同一后端实际按镜像使用 ROLL conda Python 和 Agent image 系统 Python。断网 ROLL 子进程的 namespace 与可信父进程不同，外网路由不可达，capabilities=0、NoNewPrivs=1、凭据边界通过。namespace 以受控 invocation 为单位，不能据此宣称长期本地 TCP 环境、CUDA 或完整不可信代码隔离已验收。见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。固定 setup 分类改动在任务分支 Windows/Linux 各 70 项检查通过；这不会自动重跑，也不改写已终态 v5 的错误记录。

@@ -1,0 +1,25 @@
+{
+  "evidence_class": "ai4ai_v6_installed_readiness",
+  "source_snapshot": "platform-ai4ai-ready-v7",
+  "installed_runtime": "ai4ai-ready-wheel-runtime-v7",
+  "source_sha256": "9b22360017b3f2d5b0aadfccd27256388b0e254209af8954569337b664e7912e",
+  "wheel_sha256": "2959a97ea02a21766aa48c1879fca84a4d19127b86a4ae6b799af989fd78c159",
+  "linux_checks": "187 passed in 7.68s",
+  "cli_check": true,
+  "pinned_input_preflight": true,
+  "driver_calls": 0,
+  "resource_submissions": 0,
+  "research_acceptance": false,
+  "task_source_commit": "1bddbc3",
+  "windows": {
+    "failed": 0,
+    "skipped": 1,
+    "passed": 186
+  },
+  "linux": {
+    "failed": 0,
+    "skipped": 0,
+    "passed": 187
+  },
+  "note": "The helper retained a legacy v6 class label; source_snapshot and installed_runtime identify v7. No Agent run has started; actual full proxy scorer and runtime guard validation remain required."
+}
