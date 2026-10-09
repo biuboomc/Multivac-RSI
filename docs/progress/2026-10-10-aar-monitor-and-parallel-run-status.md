@@ -10,11 +10,15 @@ tasks is marked complete here.
   No trained candidate or completed five-attempt series was present.
 - Gödel `runs/godel-20261010-beb7cece41`: its first source candidate was
   completed (GPQA 0.96875, DROP F1 0.78611328125), below the initial DROP F1
-  0.8611453125. The Agent submitted a second candidate; its evaluator was
-  still running. There was no selected final solver.
+  0.8611453125. Its second completed candidate reached GPQA 0.96875 and DROP
+  F1 0.9042671875, above that baseline. The Agent independently submitted a
+  third candidate, whose evaluator was running at the later inspection. There
+  was no selected final solver.
 - AIME `runs/aime-20261010-8e3d3cc5e4`: the Agent had a live TRAIN lease and
   multiple command execution receipts. Its official base reference was 10/30.
-  No complete `final_model` or candidate score was recorded. An accepted Gate
+  It later released that TRAIN lease and requested another after several state
+  observations failed; a replacement TRAIN job reached Running. No complete
+  `final_model` or candidate score was recorded. An accepted Gate
   `lease.exec` response alone does not establish that its command exited zero
   or that GPU training occurred.
 - AI4AI's 2026-10-10 Gemini and Luna runs remained terminal without a DPO
