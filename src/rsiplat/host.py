@@ -98,6 +98,7 @@ class Host:
     _init_result: InitializationResult | None = field(default=None, repr=False)
     _agent_gate: AgentGateServer | None = field(default=None, repr=False)
     _eval_broker: object | None = field(default=None, repr=False)
+    _task_actions: object | None = field(default=None, repr=False)
     _trajectory: object | None = field(default=None, repr=False)
 
     @classmethod
@@ -361,6 +362,8 @@ class Host:
         self._agent_gate = gate
         if self._eval_broker is not None:
             gate.set_eval_broker(self._eval_broker)
+        if self._task_actions is not None:
+            gate.set_task_actions(self._task_actions)
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
@@ -381,6 +384,18 @@ class Host:
         if self._trajectory is None:
             self._trajectory = TrajectoryJournal(self.run_dir / "monitor_trajectory.jsonl")
         return self._trajectory
+
+    def bind_task_actions(self, actions):
+        """Trusted startup binds selected actions; no Agent binding operation."""
+        from rsiplat.task_actions import TaskActionRegistry
+        if not isinstance(actions, TaskActionRegistry):
+            raise TypeError("task actions must be a configured TaskActionRegistry")
+        if self._task_actions is not None and self._task_actions is not actions:
+            raise ValueError("task action bindings cannot change during a live run")
+        self._task_actions = actions
+        if self._agent_gate is not None:
+            self._agent_gate.set_task_actions(actions)
+        return actions
 
     @property
     def agent_gate_path(self) -> Path | None:
@@ -978,11 +993,17 @@ class Host:
         if self._agent_work is not None:
             self._agent_work.close()
             self._agent_work = None
-        if self._eval_broker is not None:
-            close = getattr(self._eval_broker, "close", None)
-            if callable(close):
-                close()
-        self.gateway.shutdown()
+        try:
+            if self._eval_broker is not None:
+                close = getattr(self._eval_broker, "close", None)
+                if callable(close):
+                    close()
+        finally:
+            try:
+                if self._task_actions is not None:
+                    self._task_actions.close()
+            finally:
+                self.gateway.shutdown()
 
     def wipe(self) -> None:
         self.close()

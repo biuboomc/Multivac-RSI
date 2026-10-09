@@ -118,6 +118,7 @@ class AgentGateHandler:
         default_image: str = "local:agent",
         gateway: PolicyGateway | None = None,
         eval_broker: Any | None = None,
+        task_actions: Any | None = None,
     ):
         self._client = client
         self._resolve = artifacts_resolve
@@ -130,10 +131,14 @@ class AgentGateHandler:
         self._default_image = default_image
         self._gateway = gateway
         self._eval_broker = eval_broker
+        self._task_actions = task_actions
         self._as_host = False
 
     def set_eval_broker(self, broker: Any | None) -> None:
         self._eval_broker = broker
+
+    def set_task_actions(self, actions: Any | None) -> None:
+        self._task_actions = actions
 
     def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Host enters through this gate. Sealed roles such as HEVAL are allowed.
@@ -150,6 +155,7 @@ class AgentGateHandler:
             default_image=self._default_image,
             gateway=self._gateway,
             eval_broker=self._eval_broker,
+            task_actions=self._task_actions,
         )
         host._as_host = True
         return host._dispatch(req)
@@ -180,6 +186,25 @@ class AgentGateHandler:
                 code="policy",
             )
         try:
+            if op.startswith("action."):
+                from rsiplat.task_actions import TaskActionError
+                if self._task_actions is None:
+                    raise TaskActionError("task actions are not configured")
+                if self._as_host:
+                    raise PermissionError("research task actions require an Agent request")
+                if op == "action.list":
+                    return _ok(self._task_actions.describe())
+                operation = op.split(".", 1)[1]
+                name = req.get("action")
+                payload = req.get("payload", {})
+                if not isinstance(name, str) or not isinstance(payload, Mapping):
+                    raise ValueError("task action name and payload are required")
+                try:
+                    return _ok(self._task_actions.call(name, operation, payload))
+                except TaskActionError:
+                    raise
+                except Exception as error:
+                    raise TaskActionError("task action operation failed; private diagnostics retained") from error
             if op == "ping":
                 return _ok({"pong": True})
             if op == "describe":
@@ -557,6 +582,9 @@ class AgentGateServer:
     def set_eval_broker(self, broker: Any | None) -> None:
         self._eval_broker = broker
         self._handler.set_eval_broker(broker)
+
+    def set_task_actions(self, actions: Any | None) -> None:
+        self._handler.set_task_actions(actions)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

@@ -179,6 +179,21 @@ def cmd_eval_lifecycle(args: argparse.Namespace) -> int:
     return _emit_response(_call(op, payload, timeout_s=timeout + 5), raw=args.raw)
 
 
+def cmd_task_action(args: argparse.Namespace) -> int:
+    payload = {}
+    if args.action_cmd == "submit":
+        payload = {"path": args.path}
+        if args.request_id:
+            payload["request_id"] = args.request_id
+    elif args.action_cmd != "list":
+        payload = {"method_id": args.method_id}
+    if args.action_cmd == "wait":
+        payload["timeout_s"] = args.timeout
+    request = {} if args.action_cmd == "list" else {"action": args.action, "payload": payload}
+    return _emit_response(_call("action." + args.action_cmd, request,
+                               timeout_s=float(args.timeout) + 5), raw=args.raw)
+
+
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {}
     if args.attempt_id:
@@ -648,6 +663,19 @@ def build_parser() -> argparse.ArgumentParser:
     final.add_argument("--timeout", type=float, default=120)
     final.set_defaults(func=cmd_eval_request_final)
 
+    action = sub.add_parser("action", help="configured task actions selected before startup")
+    action_sub = action.add_subparsers(dest="action_cmd", required=True)
+    listing = action_sub.add_parser("list", help="declared actions and actual capabilities")
+    listing.add_argument("--timeout", type=float, default=120)
+    listing.set_defaults(func=cmd_task_action)
+    for command in ("submit", "execute", "status", "wait"):
+        operation = action_sub.add_parser(command)
+        operation.add_argument("action")
+        operation.add_argument("--path", required=True) if command == "submit" else operation.add_argument("method_id")
+        if command == "submit":
+            operation.add_argument("--request-id", default=None, help="reuse this ID only to retry the same frozen submission")
+        operation.add_argument("--timeout", type=float, default=120)
+        operation.set_defaults(func=cmd_task_action)
     return p
 
 
