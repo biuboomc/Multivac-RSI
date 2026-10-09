@@ -58,8 +58,11 @@ def test_review_and_execution_use_same_frozen_bytes_despite_live_edits(tmp_path)
         assert 'private_note' not in json.dumps(result) and str(tmp_path) not in json.dumps(result)
         candidate=tmp_path/'candidate.txt';candidate.write_text('ORIGINAL')
         controller.require_output(ack['method_id'],candidate)
+        assert controller.require_any_output(candidate).method_id==ack['method_id']
         candidate.write_text('UNREVIEWED')
         with pytest.raises(TaskActionError,match='differs'):controller.require_output(ack['method_id'],candidate)
+        with pytest.raises(TaskActionError,match='not a completed approved'):
+            controller.require_any_output(candidate)
     finally:
         released.set();controller.close()
 

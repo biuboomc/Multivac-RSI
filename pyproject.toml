@@ -22,6 +22,7 @@ dev = ["pytest>=8"]
 
 [project.entry-points."rsiplat.task_setups"]
 rsibench-gpqa = "rsiplat.task_setups.rsibench_gpqa:GpqaTaskSetup"
+aar-sycophancy = "rsiplat.task_setups.aar_sycophancy:AarSycophancyTaskSetup"
 
 [tool.setuptools.packages.find]
 where = ["src"]

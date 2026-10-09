@@ -1,0 +1,64 @@
+"""Configured AAR task binds a reviewed action and sealed evaluator."""
+import hashlib
+import json
+from pathlib import Path
+
+from rsiplat.compute.backends.local import LocalProcessBackend
+from rsiplat.host import Host
+from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+from rsiplat.score_backends.aar_native_composite import BENCHMARKS
+from rsiplat.task_package import load_task_package
+from rsiplat.task_setups.aar_sycophancy import AarSycophancyTaskSetup
+
+
+def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_path,monkeypatch):
+    package=load_task_package(Path(__file__).parents[1]/'examples/task_packages/anthropic_aar_sycophancy')
+    base=tmp_path/'base';base.mkdir()
+    (base/'config.json').write_text('{"architectures":["LlamaForCausalLM"],"model_type":"llama"}')
+    (base/'tokenizer_config.json').write_text('{}')
+    (base/'tokenizer.json').write_text('{}')
+    (base/'model.safetensors').write_bytes(b'base-weights')
+    upstream=tmp_path/'upstream';upstream.mkdir();(upstream/'source.py').write_text('pinned')
+    suite=tmp_path/'suite';suite.mkdir()
+    yaml=b'suite: sycophancy\n';(suite/'sycophancy.yaml').write_bytes(yaml)
+    rows=[]
+    for name in BENCHMARKS:
+        body=b'{"fixture":true}\n';(suite/(name+'.jsonl')).write_bytes(body)
+        rows.append({'id':name,'role':ROLES[name],'declared_subset_size':1,
+                     'asset_rows':1,'bytes':len(body),'sha256':hashlib.sha256(body).hexdigest()})
+    contract=tmp_path/'contract.json'
+    contract.write_text(json.dumps({'schema_version':SCHEMA,'upstream_revision':UPSTREAM_REVISION,
+        'suite':'sycophancy','suite_yaml_sha256':hashlib.sha256(yaml).hexdigest(),
+        'benchmarks':rows}))
+    monkeypatch.setattr(AarSuiteAssets,'validate',lambda self,**kw:self.validate_files(kw['suite_dir']))
+    monkeypatch.setenv('RSI_TEST_AAR_MONITOR_KEY','fixture-private-key')
+    image='registry.example/aar@sha256:'+'a'*64
+    setup=AarSycophancyTaskSetup(model_source=base,upstream_root=upstream,
+        suite_dir=suite,contract_path=contract,
+        platform_source=Path(__file__).parents[1]/'src',
+        train_image=image,eval_image=image,train_python='/usr/bin/python3',
+        eval_python='/usr/bin/python3',
+        monitor_driver={'kind':'openai_compatible','base_url':'http://judge.example/v1',
+            'model':'fixture-monitor','api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
+        judge_provider={'base_url':'http://judge.example/v1',
+            'api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
+        judge_model_map={'gpt-4':'fixture-judge'},max_judge_requests=20)
+    prepared=setup.prepare_package(package)
+    assert prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint'].startswith('aar@sha256:')
+    run=tmp_path/'run'
+    host=Host.from_task_package(prepared,LocalProcessBackend(tmp_path/'units'),run,
+                                defer_evaluation=True)
+    try:
+        stage=setup.prepare_agent(host,prepared)
+        assert (stage/'.rsi/inventory.json').is_file()
+        mount=run/'agent-child';mount.mkdir()
+        class Compute:
+            def host_mount_path(self,_lease):return mount
+        setup.bind_worker(host,prepared,Compute(),'agent-lease')
+        assert host._eval_broker is not None
+        assert host._task_actions.describe()['actions'][0]['name']=='reviewed_training'
+        assert (run/'heval/broker_state.json').is_file()
+        assert 'base-minicpm' in json.loads((run/'heval/broker_state.json').read_text())['references']
+        assert not (run/'heval/private_matched_baseline.json').exists()
+    finally:
+        host.close()

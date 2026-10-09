@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0.0",
+  "rules": [
+    {"id": "reviewed_method_required", "event": "action.execute", "action": "audit"},
+    {"id": "private_evaluation_boundary", "event": "eval.submit", "action": "audit"}
+  ]
+}

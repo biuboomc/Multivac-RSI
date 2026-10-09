@@ -294,6 +294,28 @@ class ReviewedMethodAction:
                 raise TaskActionError("candidate differs from approved execution output")
             return entry.binding
 
+    def require_any_output(self, candidate):
+        """Authorize a candidate only if it equals a completed reviewed output.
+
+        The caller need not trust an Agent-supplied method ID or metadata file.
+        This is a Host-side candidate gate, not an Agent-visible listing.
+        """
+        digest = _hash_path(Path(candidate))[0]
+        with self._lock:
+            identifiers = sorted({*self._methods,
+                *(path.name for path in self.root.iterdir() if path.is_dir())})
+        for identifier in identifiers:
+            entry = self._lookup(identifier)
+            with entry.lock:
+                if (entry.state != "completed" or not entry.output
+                    or entry.approval_sha256 != entry.binding.sha256
+                    or entry.output.sha256 != digest):
+                    continue
+                self.artifacts.resolve(entry.binding.closure)
+                self.artifacts.resolve(entry.output)
+                return entry.binding
+        raise TaskActionError("candidate is not a completed approved method output")
+
     def call(self, operation, payload):
         allowed = {"submit": {"path", "request_id"}, "execute": {"method_id"},
                    "status": {"method_id"}, "wait": {"method_id", "timeout_s"}}
