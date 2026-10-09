@@ -1,9 +1,10 @@
 # PostTrainBench AIME 2025 progress
 
-Status: ROLL runtime adaptation closed; the matched baseline, feedback-driven
-candidate rounds, and official evaluator receipts below are complete. The
-remaining limitation is runtime adaptation rather than a missing platform
-closure.
+Status: Historical ROLL adaptation measurements are complete. Acceptance under
+the current unified, Agent-owned runtime is pending. The runs below include
+Host-generated follow-up training rows and Host candidate selection; they do
+not prove that an Agent independently completed the research loop. The original
+scores, receipts and runtime differences are retained as historical evidence.
 
 ## Verified
 
@@ -28,7 +29,7 @@ closure.
 - Matched scores: baseline `0.4`, candidate1 `0.4`, candidate2 `0.36666666666666664`.
 - A feedback-driven candidate3 round completed: Host read aggregate feedback, selected candidate1 as the tied best parent, generated new permitted arithmetic rows, trained three steps, and ran the same official evaluator. Candidate3 scored `0.36666666666666664`.
 - All training receipts record `aime2025_data_used=false`; no AIME question or answer was exposed to training.
-- The platform-level PostTrainBench AIME reproduction is closed for this ROLL adaptation. Remaining limitation: this is not an upstream numerical reproduction because the runtime uses ROLL's vLLM `0.16.0rc2.dev502+gade81f17f` rather than the upstream vLLM pin.
+- The historical ROLL adaptation was closed under its earlier execution scope. Current acceptance additionally requires an Agent-owned run from the unified configuration, exact final_model freezing and official evaluation receipts. This is not an upstream numerical reproduction because the runtime uses ROLL's vLLM `0.16.0rc2.dev502+gade81f17f` rather than the upstream vLLM pin.
 
 Evidence receipts:
 

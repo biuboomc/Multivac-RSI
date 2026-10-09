@@ -31,6 +31,8 @@ AI4AI首次完整Formal checkpoint结果已完成：baseline checkpoint-386为15
 
 代码层面的共有抽象缺口也已核对：公共Broker保留GPQA视图/诊断和权重门禁、按旧任务名判断源码scorer的legacy分支。当前external evaluator配置路径已绕开这些分支，但最终Kernel无benchmark专用分支的要求尚未成立。后续抽离须保留隐私投影和真实权重/源码执行门禁，不能仅删除任务名。实施入口和回归重点见 `docs/superpowers/plans/2026-10-09-broker-legacy-policy-extraction.md`；当前实跑与不可变准备包未改动。
 
+后续任务的代码迁移情况已逐项核对，见 `docs/REPRO_MIGRATION_MATRIX.md`。整合分支目前只注册GPQA TaskSetup；AI4AI新配置/插件仍在独立任务分支。Gödel/AIME任务包和旧scorer不能代替统一worker入口；AAR历史分支仍是旧tasks/scripts布局。Gödel/AIME包内旧closed说明已明确限定为历史适配证据，原始结果保留；没有据此改变当前逐任务验收顺序。
+
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 
 GPQA 分支现已 fast-forward 到公共 `0abaf65`，包含受保护 evaluator 程序包安装能力。新增回归覆盖原 GPQA 权重/源任务/评测生命周期、Agent 所有权及 protected runtime/worker 环境：Windows 125 passed/3 skipped，Linux 128 passed/0 skipped。Windows 跳过两项源数据检查及实际 Linux no-follow；Linux 在现有 RSIBench-Data 上全部执行。源码归档与传输摘要一致，见 `docs/evidence/2026-10-09-gpqa-protected-runtime-regression.json`。无 driver 调用、无 worker 分配；不代替新的真实训练/full100 推理，也不弥补历史原生轨迹缺口。

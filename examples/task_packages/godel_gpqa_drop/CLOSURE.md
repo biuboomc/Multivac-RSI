@@ -1,6 +1,6 @@
-# Adapted Gödel GPQA + DROP task closure
+# Historical adapted Gödel GPQA + DROP evidence
 
-Technical adapted-task closure: verified. This is a platform applicability replay with a source-editable solver and gpt-6-luna Host adapter. It is not a numerical reproduction of the paper's GPT-4o/GPT-3.5 setup or its unrestricted six-cycle search.
+Historical adapted-task closure: verified under its earlier scope. Current unified-runtime acceptance is pending: the source-agent pilot used the Host loop, while the new standard requires an independently running Agent worker, configured source-candidate/backend lifecycle and actual private-data/inference boundaries. The measurements below are retained as source-editable-solver applicability evidence with a gpt-6-luna Host adapter. They are not a numerical reproduction of the paper's GPT-4o/GPT-3.5 setup or its unrestricted six-cycle search.
 
 ## Evidence
 
@@ -21,4 +21,4 @@ The results are descriptive adapted-model measurements. They do not establish st
 
 Shared capabilities verified: source candidate freezing, Host-only source scoring, aggregate feedback, earlier candidate selection, append-only evidence, resumable per-row evaluation, Host-mediated tools, nonroot/no-capability/network isolation probes and separate task configuration. Task-specific configuration owns solver.py, GPQA/DROP prompt construction, metrics, splits, model adapter parameters and repeat rules. Remaining platform gaps are cumulative resource-budget recovery, provider-wide rate/error scheduling and a generic long-run repeat orchestrator.
 
-This closure is sufficient to move to the next benchmark branch while preserving the limitations above.
+This historical closure supported subsequent work under the earlier plan. It does not authorize treating the current unified Gödel task as complete or bypassing the active plan's sequential validation.
