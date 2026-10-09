@@ -7,8 +7,11 @@ it does not claim any task reproduction is complete.
 
 - Gödel `runs/godel-20261010-beb7cece41`: controller and Agent worker still
   running. The Agent requested a second reference evaluation after a provider
-  failure; it remained running at inspection. No new solver candidate or final
-  GPQA+DROP result is established.
+  failure. That fixed reference completed with public aggregate GPQA accuracy
+  0.96875 and DROP F1 0.8611453125. The Agent can read reference metrics via
+  `eval.wait` or `eval.attempt_status`; `eval.last_result` is reserved for
+  candidate results. No new solver candidate or final GPQA+DROP result is
+  established.
 - AIME `runs/aime-20261010-9116efec1c`: controller and original Agent worker
   still running. Official 30-item initial reference is 13/30. The Agent made
   three accepted TRAIN lease requests after correcting an initial image-pin
@@ -49,3 +52,10 @@ than a valid skipped row. Its source and installed runtime are versioned under
 `source/`; 20 related Linux checks and the upstream toy suite passed. Real
 seven-benchmark scoring, protected staging, Host service and Agent research
 run are still outstanding.
+
+The subsequent `b3e8bc1` makes the private judge mailbox single-owner on
+Linux and writes a durable request claim before a provider call. A Host restart
+turns an unanswered claim into a counted failure, avoiding an uncertain repeat
+call. Its versioned `source/` snapshot passed 23 selected installed Linux
+checks. This is recovery of judge-request identity only; full evaluation-job
+resume and the original seven-task runtime remain unverified.
