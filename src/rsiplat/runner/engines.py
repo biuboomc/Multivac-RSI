@@ -53,6 +53,46 @@ def _dsh_provider_timeout_patch(profile: Path, timeout_s: float) -> Path:
     return path
 
 
+def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
+                                   max_tokens: int, timeout_s: float,
+                                   output_limit_parameter: str,
+                                   api: str = "openai-completions") -> Path:
+    """Use the SDK's supported gateway adapter for a declared wire dialect.
+
+    No model-name heuristics or custom credential proxy. The installed pi-ai
+    adapter owns streaming and tool messages; the file holds credential names.
+    """
+    parameters = {"max_output_tokens"} if api == "openai-responses" else {"max_tokens", "max_completion_tokens"}
+    if api not in {"openai-completions", "openai-responses"} or output_limit_parameter not in parameters:
+        raise ValueError("unsupported output limit parameter")
+    timeout_ms = timeout_s * 1000
+    if not math.isfinite(timeout_ms) or not 0 < timeout_ms <= 2_147_483_647:
+        raise ValueError("DSH provider timeout must fit a positive timer delay")
+    if not base_url or not model or type(max_tokens) is not int or max_tokens < 1:
+        raise ValueError("configured DSH gateway requires endpoint, model and allowance")
+    compat = ({"supportsMaxOutputTokens": True} if api == "openai-responses" else
+              {"maxTokensField": output_limit_parameter, "supportsReasoningEffort": False})
+    config = [{"id": "llm-pi-ai", "name": "@deepseek-ai/dsh-llm-pi-ai",
+        "config": {"providers": {"rsiplat-compatible": {
+            "apiKeyEnv": "DEEPSEEK_API_KEY", "api": api,
+            "baseURL": base_url, "streamIdleTimeoutMs": timeout_ms,
+            "timeoutMs": timeout_ms,
+            "compat": compat,
+            "models": [{"id": model, "maxTokens": max_tokens}],
+        }}}}]
+    data = (json.dumps(config, sort_keys=True) + "\n").encode()
+    directory = Path(profile) / "runtime_patches"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / ("provider-compatible-" + hashlib.sha256(data).hexdigest()[:16] + ".json")
+    try:
+        with path.open("xb") as stream:
+            stream.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError("DSH gateway patch changed during the session")
+    return path
+
+
 def _toml_string(value: str) -> str:
     """Quote a value for Codex ``-c key=...`` TOML overrides."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
@@ -184,7 +224,7 @@ class DshHarness(CliHarnessGlue):
                     "(default) with DSH_BASE_URL/DEEPSEEK_BASE_URL or OPENAI_BASE_URL "
                     "pointing at an OpenAI-compatible gateway (e.g. NewAPI), plus "
                     "DSH_API_KEY/DEEPSEEK_API_KEY/OPENAI_API_KEY. Cap tokens with "
-                    "DSH_MAX_TOKENS (Gemini max is <65537)."
+                    "DSH_MAX_TOKENS; the selected endpoint enforces its limits."
                 ),
             )
         try:
@@ -232,11 +272,31 @@ class DshHarness(CliHarnessGlue):
         ).strip()
         if api_key:
             kwargs["api_key"] = api_key
-        # Preserve the configured allowance, including reasoning (default 256k).
+        # Preserve the configured allowance, including reasoning.
         kwargs["max_tokens"] = resolve_max_tokens(
             model=str(kwargs.get("model") or "") or None,
             env=engine_env,
         )
+        parameter = engine_env.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
+        protocol = engine_env.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
+        if protocol not in {"chat_completions", "responses"}:
+            return HarnessTurnResult(messages=(), status="error", error="unsupported driver API protocol")
+        if parameter == "max_completion_tokens" or protocol == "responses":
+            try:
+                patch = _dsh_compatible_provider_patch(
+                    self._surface.paths.profile, base_url=base_url,
+                    model=str(kwargs.get("model") or ""),
+                    max_tokens=int(kwargs["max_tokens"]),
+                    timeout_s=float(kwargs["request_timeout_seconds"]),
+                    output_limit_parameter=parameter,
+                    api="openai-responses" if protocol == "responses" else "openai-completions",
+                )
+            except (OSError, ValueError):
+                return HarnessTurnResult(messages=(), status="error", error="DSH gateway configuration is invalid or changed")
+            kwargs["provider"] = "rsiplat-compatible"
+            kwargs["patches"] = (str(patch),)
+        elif parameter != "max_tokens":
+            return HarnessTurnResult(messages=(), status="error", error="unsupported driver output limit parameter")
         try:
             if self._sdk_context is None:
                 self._sdk_options = kwargs
@@ -737,16 +797,16 @@ class PiHarness(CliHarnessGlue):
         agent = home / ".pi" / "agent"
         agent.mkdir(parents=True, exist_ok=True)
         mid = model or "gemini-3.8-flash"
+        responses = os.environ.get("RSI_AGENT_API_PROTOCOL") == "responses"
         cfg = {
             "providers": {
                 provider: {
                     "baseUrl": base_url,
-                    "api": "openai-completions",
+                    "api": "openai-responses" if responses else "openai-completions",
                     "apiKey": "$OPENAI_API_KEY",
-                    "compat": {
-                        "supportsDeveloperRole": False,
-                        "supportsReasoningEffort": False,
-                    },
+                    "compat": {"supportsDeveloperRole": False,
+                               **({"supportsMaxOutputTokens": True} if responses else
+                                  {"supportsReasoningEffort": False})},
                     "models": [
                         {
                             "id": mid,

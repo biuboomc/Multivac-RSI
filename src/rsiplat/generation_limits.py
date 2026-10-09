@@ -10,7 +10,7 @@ import os
 from typing import Mapping
 
 
-DEFAULT_MAX_TOKENS = 262_144
+DEFAULT_MAX_TOKENS = 128_000
 
 
 def resolve_max_tokens(*, model: str | None = None,

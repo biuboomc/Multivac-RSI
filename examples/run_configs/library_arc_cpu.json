@@ -15,7 +15,7 @@
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 7200
     },
-    "env": {"DSH_PERMISSION_MODE": "danger-full-access", "RSI_MAX_TOKENS": "262144"}
+    "env": {"DSH_PERMISSION_MODE": "danger-full-access", "RSI_MAX_TOKENS": "128000"}
   },
   "plugins": {"compute": [], "adapters": []}
 }

@@ -266,7 +266,8 @@ def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
 
 
 
-def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("parameter", ["max_tokens", "max_completion_tokens", "max_output_tokens"])
+def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, parameter):
     import sys
     import types
     from rsiplat.runner.engines import DshHarness
@@ -293,6 +294,8 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENAI_BASE_URL", "http://example.test/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("RSI_AGENT_TIMEOUT_S", "7200")
+    monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", parameter)
+    monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "responses" if parameter == "max_output_tokens" else "chat_completions")
     monkeypatch.delenv("DSH_PROVIDER", raising=False)
     h = DshHarness()
     h.start(workdir=tmp_path, config={})
@@ -300,7 +303,7 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
     assert r.status == "ok"
     assert captured.get("base_url") == "http://example.test/v1"
     assert captured.get("api_key") == "sk-test"
-    assert captured.get("max_tokens") == 262_144
+    assert captured.get("max_tokens") == 128_000
     assert captured.get("model") == "gemini-3.8-flash"
     # SDK request_timeout_seconds is a JSON-RPC deadline. Provider stream
     # reads need their own configured deadline; otherwise SDK defaults to 5m.
@@ -309,9 +312,23 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch):
     assert patches and len(patches) == 1
     body = Path(patches[0]).read_text(encoding="utf-8")
     import json
-    assert json.loads(body) == [{"id": "llm-deepseek", "name": "@deepseek-ai/dsh-llm-deepseek",
-                               "config": {"streamIdleTimeoutMs": 7200000}}]
-    assert "sk-test" not in body and "example.test" not in body
+    if parameter == "max_tokens":
+        assert json.loads(body) == [{"id": "llm-deepseek", "name": "@deepseek-ai/dsh-llm-deepseek",
+                                   "config": {"streamIdleTimeoutMs": 7200000}}]
+        assert "example.test" not in body
+    else:
+        assert captured["provider"] == "rsiplat-compatible"
+        assert json.loads(body)[0]["id"] == "llm-pi-ai"
+        route = json.loads(body)[0]["config"]["providers"]["rsiplat-compatible"]
+        assert route["baseURL"] == "http://example.test/v1"
+        if parameter == "max_output_tokens":
+            assert route["api"] == "openai-responses"
+            assert route["compat"] == {"supportsMaxOutputTokens": True}
+        else:
+            assert route["compat"]["maxTokensField"] == "max_completion_tokens"
+        assert route["streamIdleTimeoutMs"] == route["timeoutMs"] == 7200000
+        assert route["models"] == [{"id": "gemini-3.8-flash", "maxTokens": 128000}]
+    assert "sk-test" not in body
 
 
 def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
@@ -354,18 +371,18 @@ def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
     assert "--model" in calls[0] and "gemini-3.8-flash" in calls[0]
     models = json.loads((tmp_path / "home" / ".pi" / "agent" / "models.json").read_text())
     assert models["providers"]["openai"]["baseUrl"] == "http://example.test/v1"
-    assert models["providers"]["openai"]["models"][0]["maxTokens"] == 262_144
+    assert models["providers"]["openai"]["models"][0]["maxTokens"] == 128_000
 
 
-def test_resolve_max_tokens_preserves_256k_for_every_model(monkeypatch):
+def test_resolve_max_tokens_preserves_configured_allowances(monkeypatch):
     from rsiplat.runner.engines import resolve_max_tokens, DEFAULT_MAX_TOKENS
     monkeypatch.delenv("RSI_MAX_TOKENS", raising=False)
     monkeypatch.delenv("DSH_MAX_TOKENS", raising=False)
     monkeypatch.delenv("RSI_PI_MAX_TOKENS", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("DSH_MODEL", raising=False)
-    assert resolve_max_tokens(model="gpt-4o") == DEFAULT_MAX_TOKENS == 262_144
-    assert resolve_max_tokens(model="gemini-3.8-flash") == 262_144
+    assert resolve_max_tokens(model="gpt-4o") == DEFAULT_MAX_TOKENS == 128_000
+    assert resolve_max_tokens(model="gemini-3.8-flash") == 128_000
     monkeypatch.setenv("RSI_MAX_TOKENS", "262144")
     assert resolve_max_tokens(model="gemini-3.8-flash") == 262_144
     monkeypatch.setenv("RSI_MAX_TOKENS", "4096")

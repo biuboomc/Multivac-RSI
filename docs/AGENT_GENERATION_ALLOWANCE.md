@@ -1,36 +1,61 @@
-# Agent generation allowance
+# Agent generation allowance and request protocol
 
-The current default per-response allowance is **262,144 tokens (256k)**.
-It includes model reasoning when the provider accounts for reasoning in its
-completion budget. It is separate from the input context window and the total
-run budget.
+The selected API Agent driver is GPT-6-luna with a **128,000-token**
+per-response allowance and a **7,200-second** provider/stream timeout. This is
+ the larger verified provider maximum after the user accepted using the maximum
+available allowance. The shared direct/metered driver default is 128,000.
+It is distinct from the input context window and cumulative run token budget.
 
-`agent.env.RSI_MAX_TOKENS` configures the harness allowance. Explicit
-`DSH_MAX_TOKENS` and `RSI_PI_MAX_TOKENS` overrides retain precedence. The DSH
-SDK receives the final worker environment's value as `max_tokens`; Pi receives
-it as `models[].maxTokens`. Direct AgentDriver and metered LLM calls use the
-same 256k default. A caller can still explicitly choose a smaller allowance.
+The initial 256k deployment was not supported in real Agent execution:
+Gemini's streaming request rejected 262,144 and reported the range [1,65,537).
+A short non-streaming gateway response with HTTP 200 did not prove that the
+upstream model honored that allowance. Luna rejects more than 128,000.
+Historical diagnostics and failed runs remain unchanged.
 
-No model-name clamp is applied. If the selected endpoint rejects the requested
-allowance, preserve and report that failure instead of reducing it or changing
-models automatically. Provider/stream timeouts in the research worker examples
-remain 7,200 seconds (2 hours); the overall Agent session can be longer.
+`agent.env.RSI_MAX_TOKENS` selects the harness allowance. Explicit
+`DSH_MAX_TOKENS` and `RSI_PI_MAX_TOKENS` overrides retain precedence. DSH uses
+the final worker environment, never silently applying a model-name clamp.
+A selected provider that rejects the configured value fails transparently.
+For Gemini, configure 65,536 explicitly; for other local or remote endpoints,
+configure their supported allowance instead of assuming the default.
 
-The four research task examples' cumulative LLM budgets are 12,000,000 tokens,
-instead of the former 50,000/80,000, so a single allowed 256k response does not
-already exceed the entire run budget. This is a finite total budget, not a
-promise of unlimited 256k responses. Gödel's evaluated-policy calls have a
-separate cumulative budget and configured per-response allowance. Official
-target decode protocols, such as AIME's 16,000 tokens, are independent.
+The driver configuration declares wire protocol and parameter spelling:
 
-Live runs use frozen source/configuration identities and persistent SDK
-sessions. Editing the repository does not hot-update them. Build and record a
-new source/wheel/configuration identity for subsequent launches; retain old
-run evidence and release its owned resources before replacement.
+```json
+{
+  "kind": "openai_compatible",
+  "base_url": "http://YOUR_GATEWAY/v1",
+  "model": "gpt-6-luna",
+  "api_key_env": "RSI_DRIVER_KEY",
+  "timeout_s": 7200,
+  "api_protocol": "responses",
+  "output_limit_parameter": "max_output_tokens"
+}
+```
 
-On 2026-10-09 a synthetic request with no benchmark input verified that the
-current NewAPI Gemini endpoint accepted `max_tokens=262144` (HTTP 200). A short
-response establishes parameter acceptance, not the endpoint's effective
-maximum on a long generation. The authorized GPT-6-luna fallback rejected
-`max_completion_tokens=262144` (HTTP 400), reporting a 128,000-token maximum.
-Do not select that fallback while requiring a 256k completion allowance.
+`chat_completions` accepts `max_tokens` or `max_completion_tokens`;
+`responses` requires `max_output_tokens`. Direct driver requests use the
+selected endpoint and response/usage schema. DSH configures its installed
+`llm-pi-ai` plugin through the SDK's supported overlay for Responses or the
+`max_completion_tokens` dialect; the existing DeepSeek route remains the
+default Chat Completions path. Pi's model configuration also selects the API.
+Configuration files contain credential variable names, never credential values.
+
+The actual Luna Chat Completions tool request rejected reasoning with function
+tools and required Responses or reasoning disabled. The selected implementation
+uses Responses and does not disable reasoning to work around that restriction.
+An actual SDK fixture verified streaming, a bash function call and its returned
+tool result at 128,000. A separate real Luna SDK call completed the synthetic
+READY prompt through the same route with the complete tool catalog present.
+These are infrastructure checks, not research-loop acceptance or a forced
+128,000-token long generation.
+
+Four research examples have a separate 12,000,000-token cumulative LLM budget.
+Godel's evaluated solver policy is a separate model/protocol binding; changing
+the Agent driver does not change it implicitly. Fixed target decode protocols,
+such as AIME's 16,000-token evaluation, are also independent.
+
+Live source/configuration identities and persistent SDK sessions are frozen.
+Repository edits do not hot-update existing runs. Build a new source/wheel and
+record a new startup identity; preserve old evidence and release owned resources
+before replacing that run.

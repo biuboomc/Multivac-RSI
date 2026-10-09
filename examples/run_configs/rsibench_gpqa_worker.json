@@ -23,16 +23,18 @@
     "driver": {
       "kind": "openai_compatible",
       "base_url": "http://203.0.113.10:3888/v1",
-      "model": "gemini-3.8-flash",
+      "model": "gpt-6-luna",
       "api_key_env": "RSI_DRIVER_KEY",
-      "timeout_s": 7200
+      "timeout_s": 7200,
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
     },
     "env": {
       "HTTP_PROXY": "http://198.51.100.11:17890",
       "HTTPS_PROXY": "http://198.51.100.11:17890",
       "NO_PROXY": "localhost,127.0.0.1",
       "DSH_PERMISSION_MODE": "danger-full-access",
-      "RSI_MAX_TOKENS": "262144"
+      "RSI_MAX_TOKENS": "128000"
     },
     "worker": {
       "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",

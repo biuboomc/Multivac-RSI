@@ -59,6 +59,8 @@ class AgentDriverSpec:
     api_key_env: str = ""
     timeout_s: float = 120.0
     health_path: str = "/models"
+    output_limit_parameter: str = "max_tokens"
+    api_protocol: str = "chat_completions"
 
     def __post_init__(self) -> None:
         if not self.base_url.strip():
@@ -67,6 +69,11 @@ class AgentDriverSpec:
             raise ValueError("agent driver timeout_s must be positive")
         if self.kind not in {"local_serve", "openai_compatible"}:
             raise ValueError(f"unknown agent driver kind: {self.kind!r}")
+        if self.api_protocol not in {"chat_completions", "responses"}:
+            raise ValueError("agent driver api_protocol is invalid")
+        parameters = {"max_output_tokens"} if self.api_protocol == "responses" else {"max_tokens", "max_completion_tokens"}
+        if self.output_limit_parameter not in parameters:
+            raise ValueError("agent driver output_limit_parameter is invalid")
 
     @property
     def normalized_base_url(self) -> str:
@@ -80,6 +87,8 @@ class AgentDriverSpec:
             "api_key_env": self.api_key_env,
             "timeout_s": self.timeout_s,
             "health_path": self.health_path,
+            "output_limit_parameter": self.output_limit_parameter,
+            "api_protocol": self.api_protocol,
         }
 
 
@@ -174,7 +183,9 @@ class OpenAICompatibleDriver:
             timeout = 120.0
         return cls(
             AgentDriverSpec(kind=kind, base_url=base, model=model,
-                            api_key_env=key_env, timeout_s=timeout),
+                            api_key_env=key_env, timeout_s=timeout,
+                            output_limit_parameter=src.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens"),
+                            api_protocol=src.get("RSI_AGENT_API_PROTOCOL", "chat_completions")),
             api_key=key,
         )
 
@@ -199,24 +210,32 @@ class OpenAICompatibleDriver:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        body = json.dumps({"model": self.spec.model, "messages": messages,
-                           "max_tokens": int(max_tokens)}).encode("utf-8")
+        input_field = "input" if self.spec.api_protocol == "responses" else "messages"
+        endpoint = "/responses" if self.spec.api_protocol == "responses" else "/chat/completions"
+        body = json.dumps({"model": self.spec.model, input_field: messages,
+                           self.spec.output_limit_parameter: int(max_tokens)}).encode("utf-8")
         self.usage.requests += 1
         try:
-            result = self._request("/chat/completions", body)
+            result = self._request(endpoint, body)
         except Exception:
             self.usage.failures += 1
             raise
-        choices = result.get("choices") or []
-        if not choices or not isinstance(choices[0], dict):
-            raise RuntimeError("agent driver returned no choices")
-        message = choices[0].get("message") or {}
-        text = message.get("content") if isinstance(message, dict) else None
+        if self.spec.api_protocol == "responses":
+            blocks = [block for item in result.get("output", ()) if isinstance(item, dict)
+                      and item.get("type") == "message" for block in item.get("content", ())
+                      if isinstance(block, dict) and block.get("type") == "output_text"]
+            text = "".join(str(block.get("text") or "") for block in blocks) if blocks else None
+        else:
+            choices = result.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                raise RuntimeError("agent driver returned no choices")
+            message = choices[0].get("message") or {}
+            text = message.get("content") if isinstance(message, dict) else None
         if not isinstance(text, str):
             raise RuntimeError("agent driver returned no message content")
         usage = result.get("usage") or {}
-        self.usage.prompt_tokens += int(usage.get("prompt_tokens") or 0)
-        self.usage.completion_tokens += int(usage.get("completion_tokens") or 0)
+        self.usage.prompt_tokens += int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        self.usage.completion_tokens += int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         return text
 
     def health(self) -> bool:
@@ -259,6 +278,8 @@ def driver_env(spec: AgentDriverSpec) -> dict[str, str]:
         "RSI_AGENT_BASE_URL": base,
         "RSI_AGENT_MODEL": spec.model,
         "RSI_AGENT_TIMEOUT_S": str(spec.timeout_s),
+        "RSI_AGENT_OUTPUT_LIMIT_PARAMETER": spec.output_limit_parameter,
+        "RSI_AGENT_API_PROTOCOL": spec.api_protocol,
         "OPENAI_BASE_URL": base,
         "RSI_CODEX_BASE_URL": base,
         "DSH_BASE_URL": base,

@@ -61,7 +61,7 @@ def test_driver_env_maps_one_selection_to_all_supported_harnesses():
     assert env["RSI_CODEX_MODEL"] == env["DSH_MODEL"] == "qwen"
 
 
-def test_driver_default_request_preserves_256k_and_two_hour_timeout():
+def test_driver_configured_dialect_preserves_maximum_and_two_hour_timeout():
     seen = []
 
     def opener(req, timeout):
@@ -70,10 +70,35 @@ def test_driver_default_request_preserves_256k_and_two_hour_timeout():
 
     driver = OpenAICompatibleDriver(AgentDriverSpec(
         kind="openai_compatible", base_url="http://provider/v1",
-        model="gemini-3.8-flash", timeout_s=7200), opener=opener)
+        model="gpt-6-luna", timeout_s=7200,
+        output_limit_parameter="max_completion_tokens"), opener=opener)
     assert driver.complete("Return READY") == "READY"
-    assert seen[0][0]["max_tokens"] == 262_144
+    assert seen[0][0]["max_completion_tokens"] == 128_000
+    assert "max_tokens" not in seen[0][0]
     assert seen[0][1] == 7200
+
+
+def test_driver_responses_protocol_is_explicit_and_tracks_reasoning_in_usage():
+    seen = []
+
+    def opener(req, timeout):
+        seen.append((req.full_url, json.loads(req.data), timeout))
+        return _Response({"output": [{"type": "reasoning", "summary": []},
+            {"type": "message", "content": [{"type": "output_text", "text": "READY"}]}],
+            "usage": {"input_tokens": 11, "output_tokens": 29,
+                      "output_tokens_details": {"reasoning_tokens": 28}}})
+
+    spec = AgentDriverSpec(kind="openai_compatible", base_url="http://provider/v1",
+        model="any-model", timeout_s=7200, api_protocol="responses",
+        output_limit_parameter="max_output_tokens")
+    driver = OpenAICompatibleDriver(spec, opener=opener)
+    assert driver.complete("Return READY") == "READY"
+    url, body, timeout = seen[0]
+    assert url == "http://provider/v1/responses"
+    assert body["max_output_tokens"] == 128000
+    assert "messages" not in body and body["input"][0]["content"] == "Return READY"
+    assert timeout == 7200 and driver.usage.completion_tokens == 29
+    assert driver_env(spec)["RSI_AGENT_API_PROTOCOL"] == "responses"
 
 
 def test_driver_from_env_does_not_require_a_key_for_local_serve(monkeypatch):
