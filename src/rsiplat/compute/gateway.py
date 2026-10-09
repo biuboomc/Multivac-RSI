@@ -761,6 +761,19 @@ class PolicyGateway:
                 host=host, port=port, user=user, protocol=protocol, lease_id=str(lid)
             )
 
+    def host_mount_path(self, lid: LeaseId, requester: Requester = Requester.HOST) -> Path:
+        """Expose an exact lease child mount only to trusted Host adapters."""
+        if requester is not Requester.HOST:
+            raise LeaseRejected("agent cannot inspect Host lease mounts", "authz")
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="host_mount_path")
+        with live.lock:
+            handle = self._require_ready(live)
+            getter = getattr(self.backend, "host_mount_path", None)
+            if not callable(getter):
+                raise BackendError("compute backend has no Host shared mount capability")
+            return Path(getter(handle))
+
     def connect_exec(
         self,
         lid: LeaseId,

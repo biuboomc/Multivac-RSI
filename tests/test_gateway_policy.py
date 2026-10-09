@@ -5,7 +5,7 @@ import dataclasses
 import pytest
 
 from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import NetworkMode
+from rsiplat.compute.backend import BackendError, NetworkMode
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
 from rsiplat.compute.session import CommandDenied
@@ -37,6 +37,15 @@ def test_host_may_request_heval(gpu_host: Host):
     req = gpu_host.backend.provisioned[-1]
     assert req.policy.gpu_pool == "heval"
     assert any(m.dst == "/heval" and m.read_only for m in req.policy.mounts)
+    gpu_host.host_compute().release(lid)
+
+
+def test_shared_host_mount_is_host_only_and_requires_backend_support(gpu_host: Host):
+    lid = gpu_host.host_compute().request(_spec(Role.HEVAL, gpu=1))
+    with pytest.raises(LeaseRejected, match="agent cannot inspect"):
+        gpu_host.agent_context().compute.host_mount_path(lid)
+    with pytest.raises(BackendError, match="no Host shared mount"):
+        gpu_host.host_compute().host_mount_path(lid)
     gpu_host.host_compute().release(lid)
 
 

@@ -76,6 +76,23 @@ def test_external_rsi_host_root_accepts_explicit_gpfs_mapping(tmp_path):
     with pytest.raises(ValueError, match="canonical GPFS"):
         RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=root,
                            rsi_gpfs_prefix="gpfs://other/site/../escaped")
+
+
+def test_heval_mount_does_not_replace_research_remount_target(backend):
+    adapter, _transport = backend
+    research_name = adapter.ensure_platform_rsi_dir()
+    request = _req()
+    heval_request = replace(request, id=new_lease_id(),
+                            spec=replace(request.spec, role=Role.HEVAL))
+    handle = adapter.provision(heval_request)
+    sealed = adapter.host_mount_path(handle)
+    assert sealed.is_dir() and sealed.parent == adapter._rsi_host_root
+    assert sealed.name != research_name
+    assert adapter._platform_rsi_name == research_name
+    train_request = replace(request, id=new_lease_id(),
+                            spec=replace(request.spec, role=Role.TRAIN))
+    train_handle = adapter.provision(train_request)
+    assert adapter.host_mount_path(train_handle) == adapter._rsi_host_root / research_name
 from rsiplat.compute.transport import CmdResult
 from rsiplat.plan_compile import LogicalCycleIntent, MediumUnsupportedError, compile_cycle_plan
 

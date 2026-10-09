@@ -224,6 +224,7 @@ class _Job:
     created: float
     image: str
     gpu: int
+    platform_rsi_name: str = ""
     replica: str | None = None
     ssh_user: str | None = None
     ssh_host: str = DEFAULT_SSH_GATEWAY
@@ -810,7 +811,13 @@ class RjobRlaunchBackend:
         # Platform RSI directory. Not from the lease command, not from the agent.
         # DEPLOY / TRAIN / INFER remount the existing RSI dir; WORKER still
         # creates a new child.
-        platform_name = self._resolve_platform_rsi_dir(req.spec.role)
+        with self._lock:
+            previous_platform_name = self._platform_rsi_name
+            platform_name = self._resolve_platform_rsi_dir(req.spec.role)
+            if req.spec.role is Role.HEVAL:
+                # A sealed evaluator has its own child mount. It must not
+                # become the target of a later research TRAIN/INFER remount.
+                self._platform_rsi_name = previous_platform_name
         platform_mount = self._platform_rsi_mount(platform_name)
         self._reject_mounts((platform_mount,), platform_name=platform_name)
         args.append(f"--mount={platform_mount.src}:{platform_mount.dst}")
@@ -824,6 +831,7 @@ class RjobRlaunchBackend:
             created=time.monotonic(),
             image=image,
             gpu=int(req.spec.gpu),
+            platform_rsi_name=platform_name,
             ssh_host=self._ssh_gateway,
             network=req.policy.network,
             offline_loopback=self._offline_loopback and req.policy.network is NetworkMode.NONE,
@@ -876,6 +884,17 @@ class RjobRlaunchBackend:
                 job.state = BackendState.GONE
             raise
         return h
+
+    def host_mount_path(self, h: Handle) -> Path:
+        """Return this lease's exact Host-side child mount for trusted IPC."""
+        job = self._job(h)
+        name = job.platform_rsi_name
+        if not self._rsi_dir_name_ok(name):
+            raise BackendError("lease has no valid platform mount")
+        path = self._rsi_host_root / name
+        if path.is_symlink() or not path.is_dir() or path.parent != self._rsi_host_root:
+            raise BackendError("lease platform mount is missing or unsafe")
+        return path
 
     def status(self, h: Handle) -> BackendState:
         key = str(h)
