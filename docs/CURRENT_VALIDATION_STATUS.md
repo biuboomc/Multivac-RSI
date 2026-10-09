@@ -5,7 +5,7 @@
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
 | --- | --- | --- |
 | RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | v7 默认参数基线完成真实离线 DPO 707 步及完整 proxy128：0.4296875；冻结补丁、replay manifest、导出 checkpoint 与评分权重摘要一致。Agent 在读取结果后自主把 beta 0.01→0.05 并提交第二轮；新 worker 中实际 run.sh 已应用 beta=0.05，DPO 优化到 52/772 步、GPU 96%，第一轮 worker Stopped。v6 失败及诊断单独保留，不混入 v7 结果 | 第二轮训练/评分、最终选择、matched fresh Formal413、完整收尾轨迹及资源释放待验收；已确认首个真实反馈→修改→再训练链 |
+| AI4AI DPO / Formal | v7 默认参数基线完成真实离线 DPO 707 步及完整 proxy128：0.4296875；冻结补丁、replay manifest、导出 checkpoint 与评分权重摘要一致。Agent 自主把 beta 0.01→0.05 并提交第二轮；实际 run.sh 已应用 beta=0.05，第二轮 DPO 完成 722 步、wall=2403 秒，进入真实 proxy 评分。第一轮 worker Stopped。v6 失败及诊断单独保留，不混入 v7 结果 | 第二轮完整评分及权重关联、最终选择、matched fresh Formal413、完整收尾轨迹及资源释放待验收；已确认首个真实反馈→修改→再训练链 |
 | Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
 | PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
 | Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
@@ -54,3 +54,5 @@ v7 基线现已完成离线 DPO 707 步并导出 adapter，数据池 61,135 对�
 环境接入修复的当前证据：共有代码 Windows 82 passed/1 skipped、Linux 83 passed；同一后端实际按镜像使用 ROLL conda Python 和 Agent image 系统 Python。断网 ROLL 子进程的 namespace 与可信父进程不同，外网路由不可达，capabilities=0、NoNewPrivs=1、凭据边界通过。namespace 以受控 invocation 为单位，不能据此宣称长期本地 TCP 环境、CUDA 或完整不可信代码隔离已验收。见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。固定 setup 分类改动在任务分支 Windows/Linux 各 70 项检查通过；这不会自动重跑，也不改写已终态 v5 的错误记录。
 
 共有 driver 修复 `f4f6495` 已同步至 AI4AI `e49821c` 和 GPQA；三个 checkout 的 engine/相关会话回归文件逐字一致。真实 SDK 原生错误检查发现两次 TIMEOUT、两次 TRANSPORT，随后 Agent 自行恢复工具调用，训练句柄保持同一个。原先的 `request_timeout_seconds=7200` 只绑定 SDK RPC 响应期限，不等于 provider 流超时，也不会截断 SDK `run()` 的整次通知等待。新代码通过官方 loader overlay 将默认 `deepseek-official` 路由的流空闲期限设为 7,200,000 ms，文件不含 endpoint/密钥；Windows/Linux 相关 42 项检查及真实安装 SDK 的独立 profile 组合诊断通过。现有 v7 快照未热改，原瞬态错误保留；尚未验证两小时真实模型请求。见 `docs/evidence/2026-10-09-dsh-provider-timeout-binding.json`。这属于 driver 插件共有机制，不改变任务研究方法；其他 SDK provider 的超时语义需分别验证。v7 第二轮继续优化至观察时 524/772，H200 100%、无 traceback，尚无第二轮完整回执。
+
+v7 第二轮随后按源码 wall-clock callback 在 722 步收尾，离线 adapter 模式；训练池 61,135 对、pair batch16、train runtime=2236.04 秒、wall=2403.04 秒。已生成训练摘要并进入真实 public128 评分，H200 利用率44%、6793MiB；观察时没有第二轮完整回执或失败。基线707步与第二轮722步遵守相同源码时间规则，不能写成相同优化步数的实验；不同 beta 的 DPO loss 也不能用来宣称 IFEval 提升。见 `docs/evidence/2026-10-09-ai4ai-v7-second-training-complete.json`。Agent 持续查询原评测句柄，最终选择与 matched fresh Formal413 仍待完成。
