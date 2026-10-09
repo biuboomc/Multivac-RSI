@@ -21,6 +21,8 @@
 | Monitor | session/request/candidate/evaluation 关联；v6 Gemini 失败会话实际保留 native/canonical 两份轨迹后释放。v7 live 原生请求关联基线反馈和第二轮补丁/提交 | 任务专用审计、原始 checkpoint 证据 | v7 成功研究收尾的完整留存；字段级安全重放、跨层关联和恢复审计 |
 | 权限与恢复 | 基础身份和受控 Compute/评测接口 | 具体环境隔离能力 | 硬 TargetScope、累计预算恢复、多层 RSI 尚未关单 |
 
+AI4AI要求传递修复已在独立安装runtime验证CLI及实际插件固定输入预检；wheel SHA256 `6999f44ff7ba3e0a88c2dd0976ba47604bba8cecd03c2a7ed66654f96bfedb5e`，driver仍为Gemini 3.8 Flash。检查无模型调用、无资源提交、未热改v7；不能代替新Agent的长Formal方案/运行证据。见 `docs/evidence/2026-10-09-ai4ai-instruction-installed-readiness.json` 与 `docs/evidence/2026-10-09-ai4ai-instruction-installed-preflight.json`。
+
 主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
 
 GPQA 分支现已 fast-forward 到公共 `0abaf65`，包含受保护 evaluator 程序包安装能力。新增回归覆盖原 GPQA 权重/源任务/评测生命周期、Agent 所有权及 protected runtime/worker 环境：Windows 125 passed/3 skipped，Linux 128 passed/0 skipped。Windows 跳过两项源数据检查及实际 Linux no-follow；Linux 在现有 RSIBench-Data 上全部执行。源码归档与传输摘要一致，见 `docs/evidence/2026-10-09-gpqa-protected-runtime-regression.json`。无 driver 调用、无 worker 分配；不代替新的真实训练/full100 推理，也不弥补历史原生轨迹缺口。

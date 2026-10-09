@@ -56,6 +56,8 @@ Agent 原生step220读基线反馈后，自行生成beta补丁并在step225提�
 
 任务分支后续修复 `98ea359` 将完整上游instruction原文/摘要冻结至控制面和Agent stage，保留任务包brief，并将摘要绑定权威evaluator runtime与协议；缺失/非UTF-8/空文件或准备间变更在研究启动前拒绝，新审计核对权威、协议与两个文件。Windows/Linux各77项相关回归通过，见[要求传递修复证据](evidence/2026-10-09-ai4ai-instruction-fidelity-repair.json)。这是传递/审查链修复，不证明真实Agent已编码合格长方案；也未热改v7或把v7旧回执赋予新协议身份。
 
+新要求传递版本已单独构建并安装为 `ai4ai-instruction-wheel-runtime-v1-20261009`，wheel SHA256为 `6999f44ff7ba3e0a88c2dd0976ba47604bba8cecd03c2a7ed66654f96bfedb5e`。安装后CLI配置检查及实际插件固定输入预检通过，driver配置为 `gemini-3.8-flash`，新evaluator指纹为 `ai4ai-dpo@sha256:bc90ec6c956ed1a8b76fd6785135409e4e8e778996db58fddbf3197b85936962`。此次检查没有模型调用或资源提交，v7未改动，尚未启动该版本的真实Agent研究；见[安装证据](evidence/2026-10-09-ai4ai-instruction-installed-readiness.json)与[固定输入预检](evidence/2026-10-09-ai4ai-instruction-installed-preflight.json)。
+
 ## 公共能力、任务差异与剩余验收
 
 共有：配置入口、独立driver/target、Agent-owned session、Gate请求、候选冻结、异步评测句柄、反馈投影、Monitor与清理。任务插件：UltraFeedback、源码patch约束、proxy/Formal split、fresh重训、IFEval checker、checkpoint选择规则及特定资产布局。
