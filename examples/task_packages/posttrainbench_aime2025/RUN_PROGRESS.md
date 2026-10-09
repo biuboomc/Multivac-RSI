@@ -35,3 +35,27 @@ Evidence receipts:
 
 - `artifacts/posttrain-aime-roll/posttrain_aime_roll_receipt.json`
 - `artifacts/posttrain-aime-roll/feedback_loop_candidate3_receipt.json`
+
+## Current configured Agent run (2026-10-10)
+
+The separate canonical run at
+`runs/aime-20261010-8e3d3cc5e4` has now stopped by the Agent's explicit
+choice, after two completed `final_model` candidates. The fixed official
+30-item evaluator measured the base reference at **10/30**, candidate
+`att-f6d1728789` at **11/30**, and candidate `att-8701b39325` at **0/30**.
+The Broker's persisted `candidate_selection.json` selects the first candidate;
+its frozen full-model digest is
+`7cddc58750addff9d02fe0d4baaf9dd20c5a8bb32d9bb8c6d8ae016b901329c4`.
+The Agent report records `stop=agent` and two completed attempts. Gate audit
+links first submission, feedback read, a later TRAIN request, second
+submission and final selection. The two candidates have different frozen
+digests, and the first differs from the base on eight independently inspected
+attention tensors. The second training log records 350 optimizer steps and a
+merged `final_model`; that candidate's score regressed to zero.
+
+This is current evidence for autonomous submission, feedback-led iteration and
+selection under a fixed evaluator. The first candidate's `training_receipt.json`
+is Agent-authored; selected weight differences alone do not independently
+verify its stated training recipe. A separate source-data audit is still needed
+before asserting that every training row meets the task's exclusion rule. The
+adapted MiniCPM result is not the upstream paper's model-specific score.
