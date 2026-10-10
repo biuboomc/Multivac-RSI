@@ -68,10 +68,12 @@ def default_evaluation_registry() -> AdapterRegistry:
         CommandEvaluationAdapter.from_target,
         EvaluationCapabilities(name="command", modalities=frozenset({"*"}), candidate_kinds=frozenset({"*"})),
     ))
-    registry.register("evaluation_backend", "lm_eval_harness", lambda target: ThreadedEvaluationBackend(
-        LmEvalHarnessAdapter.from_target,
-        EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}), candidate_kinds=frozenset({"weights", "final_model"})),
-    ))
+    def lm_eval_backend(target):
+        LmEvalHarnessAdapter.from_target(target)
+        return ThreadedEvaluationBackend(LmEvalHarnessAdapter.from_target,
+            EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}),
+                candidate_kinds=frozenset({"weights", "final_model"})))
+    registry.register("evaluation_backend", "lm_eval_harness", lm_eval_backend)
     def inspect_backend(target):
         # Validate trusted task/protocol configuration before creating an
         # executor or accepting an asynchronous evaluation handle.

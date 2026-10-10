@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -67,6 +68,7 @@ class LmEvalHarnessAdapter:
     timeout_s: int = 7200
     env: Mapping[str, str] = field(default_factory=dict)
     native_cli: bool = False
+    expected_versions: Mapping[str, str] = field(default_factory=dict)
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -74,6 +76,11 @@ class LmEvalHarnessAdapter:
             raise ValueError("lm-eval evaluator_fingerprint must be digest-pinned")
         if not self.command:
             raise ValueError("lm-eval command is required")
+        if not isinstance(self.expected_versions, Mapping) or any(
+            not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',name)
+            or not isinstance(version,str) or not version.strip()
+            for name,version in self.expected_versions.items()):
+            raise ValueError('lm-eval dependency versions must be explicit package/version strings')
 
     @classmethod
     def from_target(cls, target: Mapping[str, object]) -> "LmEvalHarnessAdapter":
@@ -100,13 +107,43 @@ class LmEvalHarnessAdapter:
         fingerprint = str(runtime.get("fingerprint") or runtime.get("image") or "").strip()
         if not fingerprint:
             raise LmEvalRuntimeError("evaluator fingerprint or image is required")
+        dependencies=runtime.get('dependencies',{})
+        if not isinstance(dependencies, Mapping):
+            raise LmEvalRuntimeError('lm-eval dependencies must be a version mapping')
+        pins=dict(dependencies)
+        if 'version' in runtime:
+            version=runtime['version']
+            if not isinstance(version,str) or not version.strip():
+                raise LmEvalRuntimeError('lm-eval version must be explicit')
+            if 'lm_eval' in pins and pins['lm_eval']!=version:
+                raise LmEvalRuntimeError('lm-eval library version declarations conflict')
+            pins['lm_eval']=version
         return cls(
             evaluator_fingerprint=fingerprint,
             command=tuple(str(x) for x in command),
             timeout_s=int(runtime.get("timeout_s") or 7200),
             env={str(k): str(v) for k, v in dict(runtime.get("env") or {}).items()},
             native_cli=native_cli,
+            expected_versions=pins,
         )
+
+    def _verify_versions(self, run, env):
+        if not self.expected_versions:return {}
+        # Probe the same interpreter and environment as the selected command.
+        # Reading distribution metadata never imports model/library code.
+        script='import json,sys;from importlib.metadata import version;print(json.dumps({name:version(name) for name in json.loads(sys.argv[1])}))'
+        try:
+            result=subprocess.run([self.command[0],'-c',script,json.dumps(sorted(self.expected_versions))],
+                cwd=str(run),env=env,capture_output=True,text=True,timeout=min(self.timeout_s,60),check=False)
+        except (OSError,subprocess.TimeoutExpired) as error:
+            raise LmEvalRuntimeError('lm-eval dependency version probe failed') from error
+        if result.returncode!=0:
+            raise LmEvalRuntimeError('lm-eval declared dependency is unavailable')
+        try:observed=json.loads(result.stdout)
+        except ValueError as error:raise LmEvalRuntimeError('lm-eval dependency probe returned invalid metadata') from error
+        if observed!=dict(self.expected_versions):
+            raise LmEvalRuntimeError('lm-eval dependency version differs from configured protocol')
+        return observed
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
         run = Path(run_dir)
@@ -149,6 +186,7 @@ class LmEvalHarnessAdapter:
         results_dir = run / ("lm_eval_output_" + uuid.uuid4().hex[:12])
         env = os.environ.copy()
         env.update(self.env)
+        observed_versions=self._verify_versions(run,env)
         try:
             proc = subprocess.run(
                 self._argv(candidate=candidate, target_path=target_path,
@@ -187,6 +225,8 @@ class LmEvalHarnessAdapter:
         metrics = _numeric_metrics(results)
         if not metrics:
             raise LmEvalRuntimeError("lm-eval results contain no numeric metrics")
+        if observed_versions and self._verify_versions(run,env)!=observed_versions:
+            raise LmEvalRuntimeError('lm-eval dependency versions changed during scoring')
         # The official CLI chooses splits through task definitions, not a
         # --split flag. Verify its actual task configs rather than silently
         # claiming that the target's declared split was executed.
@@ -204,6 +244,7 @@ class LmEvalHarnessAdapter:
         metadata = {"library": "lm-evaluation-harness", "returncode": proc.returncode,
                     "samples": raw.get("n-samples", {}), "task_versions": raw.get("versions", {}),
                     "actual_splits": actual_splits}
+        if observed_versions:metadata['dependency_versions']=observed_versions
         receipt_path = run / "receipt.json"
         receipt_raw = {
             "schema": "rsiplat.evaluator_receipt.v1",

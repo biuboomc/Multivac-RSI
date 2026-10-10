@@ -124,3 +124,48 @@ def test_native_lm_eval_receipt_binds_complete_candidate_and_rejects_mutation(tm
     with pytest.raises(LmEvalRuntimeError, match="changed during evaluation"):
         mutated.score(candidate, target, run_dir=tmp_path / "mutated")
     assert not (tmp_path / "mutated/receipt.json").exists()
+
+
+def test_declared_versions_use_selected_python_environment_before_scoring(tmp_path):
+    import pytest
+    from rsiplat.evaluators.lm_eval_harness import LmEvalRuntimeError
+    packages=tmp_path/'packages';metadata=packages/'rsi_version_fixture-1.2.3.dist-info'
+    metadata.mkdir(parents=True)
+    (metadata/'METADATA').write_text('Metadata-Version: 2.1\nName: rsi-version-fixture\nVersion: 1.2.3\n')
+    script="import json,sys;json.dump({'results':{'demo':{'acc,none':1.0}}},open(sys.argv[1],'w'))"
+    adapter=LmEvalHarnessAdapter('lm-eval@sha256:'+'f'*64,(sys.executable,'-c',script,'{results}'),
+        env={'PYTHONPATH':str(packages)},expected_versions={'rsi-version-fixture':'1.2.3'})
+    receipt=adapter.score('candidate',{'suite':'demo'},run_dir=tmp_path/'valid')
+    assert receipt.metadata['dependency_versions']=={'rsi-version-fixture':'1.2.3'}
+    adapter.expected_versions={'rsi-version-fixture':'2.0.0'}
+    with pytest.raises(LmEvalRuntimeError,match='differs'):
+        adapter.score('candidate',{'suite':'demo'},run_dir=tmp_path/'wrong')
+    assert adapter.receipt() is None
+    assert not (tmp_path/'wrong/results.json').exists()
+    assert not (tmp_path/'wrong/receipt.json').exists()
+    adapter.expected_versions={'rsi-version-fixture':'1.2.3'}
+    metadata_file=metadata/'METADATA'
+    mutate_script="import json,sys,pathlib;pathlib.Path(sys.argv[2]).write_text('Metadata-Version: 2.1\\nName: rsi-version-fixture\\nVersion: 2.0.0\\n');json.dump({'results':{'demo':{'acc,none':1.0}}},open(sys.argv[1],'w'))"
+    adapter.command=(sys.executable,'-c',mutate_script,'{results}',str(metadata_file))
+    with pytest.raises(LmEvalRuntimeError,match='differs'):
+        adapter.score('candidate',{'suite':'demo'},run_dir=tmp_path/'mutated')
+    assert adapter.receipt() is None
+    assert not (tmp_path/'mutated/receipt.json').exists()
+
+
+def test_native_configuration_carries_explicit_library_and_dependency_versions():
+    target={'suite':'arc_easy','evaluator_runtime':{'fingerprint':'lm-eval@sha256:'+'e'*64,
+        'version':'0.4.9.2','dependencies':{'transformers':'4.57.6'}}}
+    adapter=LmEvalHarnessAdapter.from_target(target)
+    assert adapter.expected_versions=={'lm_eval':'0.4.9.2','transformers':'4.57.6'}
+
+
+def test_backend_rejects_conflicting_pins_before_starting_lifecycle():
+    import pytest
+    from rsiplat.evaluation_runtime import evaluation_backend_from_config
+    from rsiplat.evaluators.lm_eval_harness import LmEvalRuntimeError
+    target={'adapter':'lm_eval_harness','suite':'arc_easy','modality':'llm','candidate_kind':'weights',
+        'evaluator_runtime':{'fingerprint':'lm-eval@sha256:'+'c'*64,
+            'version':'0.4.9.2','dependencies':{'lm_eval':'0.4.0'}}}
+    with pytest.raises(LmEvalRuntimeError,match='conflict'):
+        evaluation_backend_from_config(target)
