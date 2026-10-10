@@ -161,12 +161,6 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
     from rsiplat.compute.backend import NetworkMode
     original_capabilities = formal_backend.capabilities()
     formal_backend.capabilities = lambda: replace(original_capabilities, protected_runtime=True, network_modes=frozenset({NetworkMode.OPEN, NetworkMode.NONE}))
-    formal_backend._rsi_host_root = tmp_path / "formal-rsi"
-    def ensure(name):
-        target = formal_backend._rsi_host_root / "formal-only"
-        target.mkdir(parents=True)
-        return target.name
-    formal_backend.ensure_platform_rsi_dir = ensure
     monkeypatch.setattr("rsiplat.compute.backends.get_backend", lambda *args, **kw: formal_backend)
     calls = []
     class Runner:
@@ -192,6 +186,8 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
         assert plugin.broker.monitor.journal is host.trajectory_journal()
         assert plugin.runner.kwargs["upstream"] == plugin.frozen_upstream
         assert plugin.runner.kwargs["asset_dir"].parent != plugin.broker.workroot
+        assert plugin.runner.kwargs['asset_dir']==host.run_dir/'formal_host/staging/assets'
+        assert plugin.runner.kwargs['forbidden_agent_root']==agent_mount
         assert plugin.final_file not in list(plugin.broker.workroot.rglob("*"))
         assert not (host.run_dir / "formal_evaluation").exists()
         if resources:

@@ -101,11 +101,12 @@ def create_formal_host(
     proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
     replay_budget: Mapping | None = None,
 ) -> tuple[Host, Path]:
-    """Create a dedicated Host whose RSI mount is unseen by Agent.
+    """Create a dedicated Host with private, local asset staging.
 
     Assets must be copied into the returned ``assets`` path and verified before
     constructing ``Ai4aiDpoLeaseRunner``. This separate Host means Formal
-    leases never remount the Agent's writable RSI directory.
+    leases transfer inputs through Compute instead of guessing worker mounts.
+    An explicit legacy rsi_name still resolves pre-staged historical mounts.
     """
     from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
@@ -116,13 +117,18 @@ def create_formal_host(
         replay_budget=replay_budget)
     if backend is None:
         backend = RjobRlaunchBackend(ready_timeout_s=7200, job_prefix="ai4ai-dpo")
-    if not callable(getattr(backend, "ensure_platform_rsi_dir", None)) or not hasattr(backend, "_rsi_host_root"):
-        raise ValueError("DPO replay environment requires a separate shared asset mount")
-    if rsi_name is not None and not (backend._rsi_host_root / rsi_name / ".ai4ai_formal_only").is_file():
-        raise ValueError("named Formal RSI mount lacks Host-only staging marker")
-    name = backend.ensure_platform_rsi_dir(rsi_name)
+    assets = Path(run_dir)/'staging/assets'
+    if rsi_name is not None:
+        # Compatibility for explicit legacy scripts only. Configured TaskSetup
+        # never needs adapter-private fields or a named shared mount.
+        if not callable(getattr(backend,'ensure_platform_rsi_dir',None)) or not hasattr(backend,'_rsi_host_root'):
+            raise ValueError('legacy named replay assets require their original shared backend')
+        if not (backend._rsi_host_root/rsi_name/'.ai4ai_formal_only').is_file():
+            raise ValueError('named Formal RSI mount lacks Host-only staging marker')
+        name=backend.ensure_platform_rsi_dir(rsi_name)
+        assets=backend._rsi_host_root/name/'assets'
     host = Host.create(replace(task, budget=budget), backend, Path(run_dir))
-    return host, backend._rsi_host_root / name / "assets"
+    return host, assets
 
 
 class Ai4aiDpoLeaseRunner:
@@ -139,7 +145,7 @@ class Ai4aiDpoLeaseRunner:
                  proxy_file: Path, final_file: Path, image: str,
                  expected_model_sha256: str,
                  train_timeout_s: int = 43200, proxy_train_timeout_s: int = 3600,
-                 score_timeout_s: int = 14400, runtime=None):
+                 score_timeout_s: int = 14400, runtime=None, forbidden_agent_root=None):
         self.host = host
         self.upstream = Path(upstream)
         self.asset_dir = Path(asset_dir)
@@ -151,6 +157,7 @@ class Ai4aiDpoLeaseRunner:
         self.proxy_train_timeout_s = proxy_train_timeout_s
         self.score_timeout_s = score_timeout_s
         self.runtime = runtime
+        self.forbidden_agent_root = Path(forbidden_agent_root).resolve(strict=True) if forbidden_agent_root is not None else None
         if "@sha256:" not in image:
             raise ValueError("DPO worker image must be digest-pinned")
         for name in ("policy_start/config.json", "ultrafeedback"):
@@ -161,7 +168,7 @@ class Ai4aiDpoLeaseRunner:
         if self.final_file.resolve().is_relative_to(self.host.workspace.resolve()):
             raise ValueError("full IFEval source cannot reside in the Agent workspace")
         if self.final_file.resolve().is_relative_to(self.asset_dir.parent.resolve()):
-            raise ValueError("full IFEval source cannot reside in the shared RSI mount")
+            raise ValueError("full IFEval source cannot reside in public asset staging")
 
     def _verify_assets(self) -> None:
         weights = list((self.asset_dir / "policy_start").glob("*.safetensors"))
@@ -286,8 +293,11 @@ class Ai4aiDpoLeaseRunner:
         )
 
     def _prepare_training(self, compute, lease, source, patch, phase, token):
+        self._assert_private_mount(compute,lease)
         w, a, o, h, offline, shell = self._execution_layout(compute, lease)
         compute.put(lease, source, "/job/source.tar.gz")
+        compute.put(lease, self.asset_dir/'policy_start', a+'/models/policy_start')
+        compute.put(lease, self.asset_dir/'ultrafeedback', a+'/data/ultrafeedback')
         if patch is not None:
             compute.put(lease, patch, "/job/candidate.patch")
         if phase == "proxy":
@@ -299,8 +309,6 @@ class Ai4aiDpoLeaseRunner:
             f"test -f {w}/train.py; cd {w}; "
             "if test -f /job/candidate.patch; then "
             "git apply --check /job/candidate.patch; git apply /job/candidate.patch; fi; "
-            f"cp -R /workspace/mount_space/assets/policy_start {a}/models/policy_start; "
-            f"cp -R /workspace/mount_space/assets/ultrafeedback {a}/data/ultrafeedback; "
             f"if test -f /job/proxy.jsonl; then mkdir -p {a}/data/ifeval_proxy; "
             f"cp /job/proxy.jsonl {a}/data/ifeval_proxy/proxy.jsonl; fi; "
             f"test -f {a}/models/policy_start/config.json; "
@@ -365,7 +373,9 @@ class Ai4aiDpoLeaseRunner:
         compute = self.host.host_compute()
         lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800)
         try:
+            self._assert_private_mount(compute,lease)
             w, a, o, h, offline, shell = self._execution_layout(compute, lease)
+            compute.put(lease,self.asset_dir/'policy_start',a+'/models/policy_start')
             compute.put(lease, source, "/job/source.tar.gz")
             compute.put(lease, checkpoint, "/job/checkpoint.tar.gz")
             compute.put(lease, self.final_file, "/job/ifeval_input_data.jsonl")
@@ -374,7 +384,6 @@ class Ai4aiDpoLeaseRunner:
             setup = (
                 f"set -euo pipefail; mkdir -p {a}/models/policy_start {a}/data/ifeval_final "
                 f"{o}/score /job/checkpoints; " + ("mkdir -p /opt/harness; tar -xzf /job/source.tar.gz -C /; " if not self.runtime else "") +
-                f"cp -R /workspace/mount_space/assets/policy_start/. {a}/models/policy_start/; "
                 f"cp /job/ifeval_input_data.jsonl {a}/data/ifeval_final/; "
                 f"tar -xzf /job/checkpoint.tar.gz -C /job/checkpoints; "
                 f"test -f {a}/models/policy_start/config.json; {offline}true"
@@ -430,6 +439,14 @@ class Ai4aiDpoLeaseRunner:
         self.runtime.bundle.stage(compute, lease, directory=self.host.run_dir / 'control/protected_programs')
         paths = self.runtime.layout
         return paths['workspace'], paths['assets'], paths['output'], self.runtime.harness, '', '-c'
+
+    def _assert_private_mount(self, compute, lease):
+        forbidden=getattr(self,'forbidden_agent_root',None)
+        if forbidden is None:
+            return  # Explicit historical runner; configured startup supplies it.
+        actual=Path(compute.host_mount_path(lease)).resolve(strict=True)
+        if actual.is_relative_to(forbidden) or forbidden.is_relative_to(actual):
+            raise BackendError('DPO Agent and evaluator mounts must be distinct')
 
     @staticmethod
     def _artifact_metadata(value: object) -> dict:

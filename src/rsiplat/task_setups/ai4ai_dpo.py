@@ -206,13 +206,12 @@ class Ai4aiDpoTaskSetup:
             backend=formal_backend, proxy_attempts=self.proxy_attempts, formal_replays=2,
             proxy_train_timeout_s=self.timeouts["proxy_train_timeout_s"], score_timeout_s=self.timeouts["score_timeout_s"],
             replay_budget=self.replay_budget)
-        if assets.parent.resolve() == mount.resolve():
+        if assets.parent.resolve().is_relative_to(mount.resolve()) or mount.resolve().is_relative_to(assets.parent.resolve()):
             raise ValueError("DPO Formal and Agent workroots must be separate")
         for destination in (assets, mount / "assets"):
             destination.mkdir(parents=True, exist_ok=True)
             shutil.copytree(self.model_source, destination / "policy_start", ignore=shutil.ignore_patterns(".cache"))
             shutil.copytree(self.ultrafeedback_source, destination / "ultrafeedback", ignore=shutil.ignore_patterns(".cache"))
-        (assets.parent / ".ai4ai_formal_only").write_text("Host-only replay mount\n", encoding="utf-8")
         proxy_dir = mount / "assets" / "ifeval_proxy"
         proxy_dir.mkdir()
         shutil.copy2(self.proxy_file, proxy_dir / "proxy.jsonl")
@@ -225,7 +224,8 @@ class Ai4aiDpoTaskSetup:
             target.chmod(0o666)
         self.runner = Ai4aiDpoLeaseRunner(self.formal_host, upstream=self.frozen_upstream, asset_dir=assets,
             proxy_file=self.proxy_file, final_file=self.final_file, image=self.image,
-            expected_model_sha256=self.expected_model_sha256, runtime=self.runtime, **self.timeouts)
+            expected_model_sha256=self.expected_model_sha256, runtime=self.runtime,
+            forbidden_agent_root=mount, **self.timeouts)
         self.runner._verify_assets()
         registry = default_evaluation_registry()
         register_dpo_evaluation(registry, runner=self.runner, profile=package.primary_profile,

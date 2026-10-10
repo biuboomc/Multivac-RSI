@@ -110,6 +110,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
     runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
     runner.final_file = tmp_path / 'private.jsonl'
+    runner.asset_dir = tmp_path/'public-assets'
     layout = ('/job/research', '/job/inputs', '/job/results', '/opt/fixed-grader', '', '-c')
     monkeypatch.setattr(runner, '_lease', lambda *args: 'fixed-lease')
     monkeypatch.setattr(runner, '_execution_layout', lambda *args: layout)
@@ -144,6 +145,7 @@ def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, mon
     runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
     runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: Compute())
     runner.proxy_file = tmp_path / 'proxy.jsonl'
+    runner.asset_dir = tmp_path/'public-assets'
     monkeypatch.setattr(runner, '_execution_layout', lambda *args:
         ('/job/workspace','/job/assets','/job/out','/opt/fixed-grader','','-c'))
     with pytest.raises(BackendError, match='score setup phase failed'):
@@ -151,3 +153,67 @@ def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, mon
     assert len(calls) == 2
     assert all('/run.sh > ' not in command for command in calls)
     assert 'AI4AI_LOCK_ROOT=/job/out' in calls[-1]
+
+
+@pytest.mark.parametrize('phase',['proxy','formal'])
+def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_path,monkeypatch,phase):
+    import json
+    from types import SimpleNamespace
+    transfers=[];commands=[]
+    class Compute:
+        def put(self,lease,source,destination):transfers.append((source,destination))
+        def get(self,*args):return 'fixture-artifact'
+        def release(self,*args):pass
+        def exec(self,lease,argv,timeout_s):
+            commands.append(argv[-1])
+            return SimpleNamespace(ok=True,stdout='RSI_DPO_RECEIPT_BEGIN\n'+json.dumps({'score':.5}))
+    compute=Compute()
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.runtime=SimpleNamespace(harness='/opt/pinned-grader')
+    runner.host=SimpleNamespace(run_dir=tmp_path,host_compute=lambda:compute)
+    runner.asset_dir=tmp_path/'private-stage/assets'
+    runner.proxy_file=tmp_path/'public-proxy.jsonl'
+    runner.final_file=tmp_path/'private-formal.jsonl'
+    runner.score_timeout_s=60
+    layout=('/job/research','/job/inputs','/job/results','/opt/pinned-grader','','-c')
+    monkeypatch.setattr(runner,'_execution_layout',lambda *args:layout)
+    monkeypatch.setattr(runner,'_verify_score_lock',lambda *args:None)
+    monkeypatch.setattr(runner,'_lease',lambda *args:'evaluator-lease')
+    if phase=='proxy':
+        runner._prepare_training(compute,'evaluator-lease',tmp_path/'source.tar.gz',None,phase,'fixture')
+        assert (runner.asset_dir/'ultrafeedback','/job/inputs/data/ultrafeedback') in transfers
+        assert (runner.proxy_file,'/job/proxy.jsonl') in transfers
+        assert all(source!=runner.final_file for source,_destination in transfers)
+    else:
+        runner._formal_score(tmp_path/'source.tar.gz','checkpoint-artifact','fixture')
+        assert (runner.final_file,'/job/ifeval_input_data.jsonl') in transfers
+        assert all(source!=runner.asset_dir/'ultrafeedback' for source,_destination in transfers)
+    assert (runner.asset_dir/'policy_start','/job/inputs/models/policy_start') in transfers
+    assert not any('/workspace/mount_space/assets' in command for command in commands)
+
+
+@pytest.mark.parametrize('alias',['equal','descendant','ancestor'])
+@pytest.mark.parametrize('phase',['proxy','formal'])
+def test_evaluator_alias_is_rejected_before_input_transfer(tmp_path,alias,phase):
+    from types import SimpleNamespace
+    from rsiplat.compute.backend import BackendError
+    agent=tmp_path/'agent';agent.mkdir()
+    mount=agent if alias=='equal' else agent/'child' if alias=='descendant' else tmp_path
+    mount.mkdir(exist_ok=True)
+    released=[]
+    class Compute:
+        def host_mount_path(self,lease):return mount
+        def put(self,*args):pytest.fail('aliased evaluator received an input')
+        def release(self,*args):released.append(True)
+    compute=Compute()
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.host=SimpleNamespace(host_compute=lambda:compute)
+    runner.forbidden_agent_root=agent
+    runner.score_timeout_s=60
+    runner._lease=lambda *args:'evaluator-lease'
+    with pytest.raises(BackendError,match='must be distinct'):
+        if phase=='proxy':
+            runner._prepare_training(compute,'evaluator-lease',tmp_path/'source',None,phase,'fixture')
+        else:
+            runner._formal_score(tmp_path/'source','checkpoint','fixture')
+    if phase=='formal':assert released==[True]
