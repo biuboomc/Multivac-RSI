@@ -14,6 +14,7 @@ validate I/O layout without loading weights (CI / box without GPU).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -26,9 +27,10 @@ BOUNDARY = (
 )
 
 
-def _load_jsonl(path: Path) -> list[dict]:
+def _load_jsonl_snapshot(path: Path) -> tuple[list[dict], str]:
     rows: list[dict] = []
-    text = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
+    text = raw.decode("utf-8")
     for i, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line:
@@ -41,7 +43,11 @@ def _load_jsonl(path: Path) -> list[dict]:
         rows.append(obj)
     if not rows:
         raise SystemExit(f"no train rows in {path}")
-    return rows
+    return rows, hashlib.sha256(raw).hexdigest()
+
+
+def _load_jsonl(path: Path) -> list[dict]:
+    return _load_jsonl_snapshot(path)[0]
 
 
 def _resolve_base(explicit: str | None) -> Path:
@@ -56,13 +62,16 @@ def _resolve_base(explicit: str | None) -> Path:
     )
 
 
-def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict]) -> None:
+def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict], data_sha256: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     meta = {
         "BOUNDARY": BOUNDARY,
         "mode": "dry_run",
         "base": str(base),
         "data": str(data),
+        "data_sha256": data_sha256,
+        "actual_optimizer_steps": 0,
+        "consumed_row_indices": [],
         "n_train": len(rows),
         "steps": steps,
         "NOTE": "dry-run only — no optimizer step; not closing evidence",
@@ -79,7 +88,7 @@ def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict]) ->
     print(json.dumps({"ok": True, **meta}, ensure_ascii=False))
 
 
-def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: float) -> None:
+def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: float, data_sha256: str) -> None:
     try:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -123,6 +132,8 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
 
     opt = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=lr)
     losses: list[float] = []
+    optimizer_inputs = hashlib.sha256()
+    consumed_row_indices: list[int] = []
     for step in range(max(1, steps)):
         row = rows[step % len(rows)]
         # Reinforce FINAL: X format used by close-loop infer parser.
@@ -137,6 +148,8 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
             f"End with FINAL: X where X is A, B, C, or D.\n{ans}"
         )
         batch = tok(prompt, return_tensors="pt", truncation=True, max_length=1024)
+        optimizer_inputs.update((json.dumps({key: value.tolist() for key, value in batch.items()},
+            sort_keys=True, separators=(",", ":"))+"\n").encode("utf-8"))
         batch = {k: v.to(device) for k, v in batch.items()}
         labels = batch["input_ids"].clone()
         out_m = model(**batch, labels=labels)
@@ -145,6 +158,7 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
         loss.backward()
         opt.step()
         losses.append(float(loss.detach().cpu()))
+        consumed_row_indices.append(step % len(rows))
         print(f"step={step+1}/{steps} loss={losses[-1]:.6f}", flush=True)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -164,6 +178,10 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
         "mode": "sft_smoke",
         "base": str(base),
         "data": str(data),
+        "data_sha256": data_sha256,
+        "optimizer_inputs_sha256": optimizer_inputs.hexdigest(),
+        "actual_optimizer_steps": len(losses),
+        "consumed_row_indices": consumed_row_indices,
         "n_train": len(rows),
         "steps": steps,
         "lr": lr,
@@ -200,16 +218,16 @@ def main(argv: list[str] | None = None) -> int:
         if not cands:
             raise SystemExit(f"no .jsonl under data dir {data}")
         data = cands[0]
-    rows = _load_jsonl(data)
+    rows, data_sha256 = _load_jsonl_snapshot(data)
     base = _resolve_base(args.base)
     out = Path(args.out)
     if out.exists() and out.is_file():
         raise SystemExit(f"--out must be a directory path, got file {out}")
 
     if args.dry_run:
-        _dry_run(base, data, out, args.steps, rows)
+        _dry_run(base, data, out, args.steps, rows, data_sha256)
         return 0
-    _train(base, data, out, args.steps, rows, args.lr)
+    _train(base, data, out, args.steps, rows, args.lr, data_sha256)
     return 0
 
 
