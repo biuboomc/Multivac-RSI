@@ -18,12 +18,29 @@ ARCHIVE_REL='.rsi/native_checkpoint.tar.gz'
 RECEIPT_REL='.rsi/native_checkpoint_receipt.json'
 
 
+class NativeCheckpointCredentialError(TraceEvidenceError):
+    """Safe diagnostic metadata; matched text is never retained on the error."""
+
+    def __init__(self, *, known_values_checked, known_value_matched, pattern_families):
+        super().__init__('checkpoint contains credentials; exact bytes cannot be redacted')
+        self.known_values_checked = bool(known_values_checked)
+        self.known_value_matched = bool(known_value_matched)
+        self.pattern_families = tuple(pattern_families)
+
+
 def _session(raw,*,session_id,max_bytes,secrets=()):
     if len(raw)>max_bytes:raise TraceEvidenceError('checkpoint exceeds compressed byte limit')
     decoded=_decode(raw,'zstd_jsonl',max_bytes)
     text=decoded.decode('utf-8')
-    if any(secret and secret in text for secret in secrets) or re.search(r'sk-[A-Za-z0-9_-]{8,}|(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)',text):
-        raise TraceEvidenceError('checkpoint contains credentials; exact bytes cannot be redacted')
+    known_values = tuple(secret for secret in secrets if secret)
+    known_value_matched = any(secret in text for secret in known_values)
+    families = tuple(name for name, pattern in (
+        ('sk_token', r'sk-[A-Za-z0-9_-]{8,}'),
+        ('bearer', r'(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)'),
+    ) if re.search(pattern, text))
+    if known_value_matched or families:
+        raise NativeCheckpointCredentialError(known_values_checked=bool(known_values),
+            known_value_matched=known_value_matched, pattern_families=families)
     def constant(value):raise ValueError('nonfinite native record')
     rows=[json.loads(line,parse_constant=constant) for line in decoded.split(b'\n') if line.strip()]
     if not rows or any(not isinstance(row,dict) for row in rows):raise TraceEvidenceError('invalid native session records')
