@@ -44,7 +44,7 @@
 
 | 类型 | 开源库 | 当前平台状态 |
 | --- | --- | --- |
-| LLM | EleutherAI `lm-evaluation-harness` | `LmEvalHarnessAdapter` 已实现 receipt/feedback contract；仍需在 digest-pinned evaluator image 中做真实库 replay |
+| LLM | EleutherAI `lm-evaluation-harness` | `LmEvalHarnessAdapter` 已在固定 ROLL 镜像中运行原生 ARC Easy test/2；回执绑定完整候选摘要，详见 `docs/progress/2026-10-10-lm-eval-native-runtime.md`。其他 suite、完整 Agent 任务和恢复能力仍待验证 |
 | LLM/VLM | OpenCompass | catalog descriptor |
 | LLM/VLM/Agent | ModelScope EvalScope | catalog descriptor |
 | LLM/Agent | Inspect AI | catalog descriptor；AIME 任务已有独立 adapted backend |
