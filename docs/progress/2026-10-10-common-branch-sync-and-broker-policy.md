@@ -56,3 +56,41 @@ and multiple protocol probes have been submitted by Agent; several probes
 were approved, but no approved method has executed or produced a retained
 trained output yet. Private method text and reviewer evidence were not emitted.
 Both controllers remain live; original handles and directories are retained.
+
+## Policy follow-up and fixed Gödel replay
+
+The extraction was committed as `b1848f913e820c4170348c0b0749fc238ff5d5b5`
+and propagated to task branches: GPQA `c0dd3ad`, Gödel `7929dd2`,
+AIME `950207b`, AAR `44fbd91`, AI4AI shared `b1848f9`. The affected-policy,
+generic-adapter, GPQA projection and lifecycle selection passed on each branch:
+29 passed, one POSIX case skipped per branch. This does not establish complete
+source equality or whole-repository acceptance across task branches.
+The snapshot was installed remotely with all five task entry points;
+wheel SHA256 `a84958e96947aac4d212bd0fb42f746697e01558d29aa510f3b1644e2e193916`.
+Critical source/archive/wheel/installed bytes matched before deployment.
+Running experiments retained their original snapshots.
+
+Private failure classification of the prior Gödel Luna run established a
+model-availability failure. A single non-benchmark probe with its captured
+decoder succeeded on `gpt-6-luna-2026-09-22`: configured max_tokens=65536,
+temperature=1.0, 14 actual tokens, unchanged provider timeout. This is only
+availability evidence, not a benchmark score.
+
+Fixed replay `godel-fixed-replay-20261010-3d591645f0` is live, its private
+solver scheduler job is Running and initial formal evaluation is running.
+It replays original run `godel-20261010-3d82488e30`'s explicit selection
+`att-e6a0ab7ef2`; Host generated no source modifications. Initial source SHA256
+`a78977569f71500b1b972733a00503a01d3c60ebf27299d506033040c343867a`,
+selected SHA256 `6dfed67a25125eef1bba64e454d078480da7f1d0ccff6cb80ca7577413393ceb`.
+All five captured task/RPC source hashes and evaluator fingerprint matched.
+The protocol retains full GPQA166 repeated five times and DROP800 once for
+both initial and selected source. The replay receives only the predecessor's
+remaining token/GPU/lease budget and original wall deadline; no old ledger is
+reset. It is independent fixed verification, not original Agent-session resume.
+No formal score is available yet.
+
+Two wrapper startup failures remain retained: `090caf9c2d` used an incorrect
+adapter string; `67bef523c8` violated the required `solver.py` basename.
+Both were confirmed terminal with no solver jobs, before model evaluation.
+The corrected wrapper reads the plugin's exported adapter name and validates
+each copied source before execution. No failed directory was reset or removed.
