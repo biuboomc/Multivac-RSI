@@ -4,15 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rsiplat-example-user-process"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.10"
 dependencies = ["rsiplat>=0.1.0", "rsiplat-example-json-accuracy==0.1.0"]
 
 [project.entry-points."rsiplat.backends"]
 user-process = "user_process:backend_factory"
 
+[project.entry-points."rsiplat.adapters"]
+"evaluation_backend.source_solver_accuracy" = "source_solver_accuracy:backend_factory"
+
 [project.scripts]
 rsiplat-example-user-init = "user_task_init:main"
 
 [tool.setuptools]
-py-modules = ["user_process", "user_task_init"]
+py-modules = ["user_process", "user_task_init", "source_solver_accuracy"]

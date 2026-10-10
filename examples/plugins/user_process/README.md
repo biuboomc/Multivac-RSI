@@ -1,8 +1,9 @@
 # 自有算力、评测器和任务的首跑示例
 
-这个包通过 `rsiplat.backends:user-process` 注册用户的 CPU 执行环境；
-既有 json_accuracy 包通过 `rsiplat.adapters:evaluation_backend.json_accuracy`
-注册独立评测后端。生成器创建自己的 Task Package 和统一启动配置，
+这个包通过 `rsiplat.backends:user-process` 注册用户的 CPU 执行环境，
+通过 `rsiplat.adapters:evaluation_backend.source_solver_accuracy` 注册源码
+评测后端。既有 json_accuracy 仍提供独立的答案 JSON 评测示例。
+生成器创建自己的 Task Package 和统一启动配置，
 无需修改平台核心。研究候选、solver 和反馈后的修改留给真实 Agent。
 
 这是开发环境示例：没有容器、GPU、文件系统或网络隔离，也不支持跨进程
@@ -30,14 +31,23 @@ rsiplat-run ./my-first-task/launch.json --check
 rsiplat-run ./my-first-task/launch.json
 ```
 
-Agent 创建自己的 triangular-number solver，通过 `rsiplat lease` 使用用户
-算力插件执行，提交 JSON 候选、读取真实反馈，继续修改/验证方法，最后自主
-选择合法候选。初始配置要求两次完成的评测，超时两小时。使用 `rsiplat lease
-request/put/exec/get/release`，而不是直接调用物理环境的管理接口。
+Agent 创建自己的 triangular-number solver，提交 `--kind code` 的源码候选、
+读取真实反馈，继续修改/验证程序，最后自主选择合法候选。初始配置要求两次
+完成的评测，超时两小时。评测插件通过 Host 注入的 EvaluationRuntimeContext
+申请 HEVAL CPU lease；同一个用户 Compute 后端执行冻结程序，读取固定公开
+输入并产生真实答案文件。程序接口是 `python solver.py inputs.json answers.json`。
+Agent 也可以申请 env lease 自测，使用 `rsiplat lease`，无需接触物理环境管理接口。
+
+固定评测执行是对 Agent 提交的响应。Host 不生成候选程序，不替 Agent 决定
+第二轮方法。相同输出可以来自不同源码版本，但重复源码仍由 Monitor 拒绝。
+执行失败、缺失/错误输出属于 candidate 错误；算力失败属于 infrastructure；
+固定评分材料变更属于 evaluator 错误。失败不产生伪造分数，并释放已申请 lease。
 
 `launch.json` 的 `compute.options.python/root` 是用户算力参数；
 `package/manifest.json` 中 target 的 `evaluator_runtime` 是独立评测参数。
-json_accuracy 的 fingerprint 绑定已安装插件源码和固定答案表字节。
+source_solver_accuracy 的 fingerprint 绑定已安装插件源码、公开输入和固定
+答案表字节。typed receipt 的 model_fingerprint 绑定冻结源码，metadata 同时
+记录实际执行 lease、输入摘要和取回输出 ArtifactRef；公开反馈仅为配置允许的指标。
 `requirements-evaluator.txt` 只记录直接安装版本，不是完整传递依赖锁。
 更换评分实现、答案表或路径后应生成新任务与运行目录，不修改旧权威配置。
 
@@ -50,5 +60,5 @@ json_accuracy 的 fingerprint 绑定已安装插件源码和固定答案表字�
 失败时保留目录和报告，按错误修正环境后生成新目录；不能通过覆盖旧 run
 清除预算。需要恢复研究会话时选择具有相应能力的 Compute worker transport。
 
-验证：`python -m pytest tests/test_user_process_example.py`；真实安装和模型
+验证：`python -m pytest tests/test_user_process_example.py tests/test_user_source_evaluator.py`；真实安装和模型
 首跑证据需另行记录，单元测试不能代替它们。

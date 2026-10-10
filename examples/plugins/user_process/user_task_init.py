@@ -4,41 +4,40 @@ This prepares fixed public inputs and scoring assets, never research candidates
 or follow-up Agent instructions. A real driver is required by rsiplat-run.
 """
 import argparse
-import hashlib
 from importlib import metadata
 import json
 from pathlib import Path
 import sys
 import uuid
 
-import json_accuracy
+import source_solver_accuracy
 from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 
-BRIEF = '''Write and improve a program for the public triangular-number task.
-For inputs one=2, two=3, three=5, four=8, return the sum of integers 1 through n
-as JSON mapping these identifiers to integers. Create your own solver and
-candidate data. Use the platform CPU lease interface at least once to execute
-your solver; request role env, gpu=0, then put/exec/get/release. Do not invoke
-schedulers directly. Image names are labels for this local process backend.
+BRIEF = '''Write and improve a source program for the public triangular-number task.
+The input is a JSON object mapping identifiers to integers (one=2, two=3,
+three=5, four=8). Return the sum of integers 1 through each n as a JSON object
+with exactly those identifiers and integer values. Your program accepts two
+command-line arguments: the input JSON filename and the output JSON filename.
+The evaluator will execute the frozen source as:
+python /job/solver.py /job/inputs.json /job/answers.json
+Choose and implement the algorithm yourself. Do not invoke schedulers directly.
 
-Start by reading .rsi/inventory.json and running rsiplat --help and
-rsiplat lease --help in the bash tool. These are real installed platform commands;
-do not simulate them or replace them with a local mock. The lease interface is:
-rsiplat lease request --role env --gpu 0 --cpu 1 --mem 1 --timeout 300
-rsiplat lease wait <returned-id>
-rsiplat lease put <returned-id> <your-workspace-file> /job/solver.py
-rsiplat lease exec <returned-id> -- python /job/solver.py
-rsiplat lease get <returned-id> <actual-output-path> --out <your-workspace-file>
-rsiplat lease release <returned-id>
-Choose the solver, arguments and output paths yourself; the commands above
-document the interface and do not supply an algorithm or research candidate.
-
-Submit a workspace-relative JSON candidate with rsiplat eval submit-attempt
---kind answers --path <file> --rationale <your reason> --changed-surface <your change>.
+Start by reading .rsi/inventory.json and running rsiplat eval --help in the bash
+tool. These are real installed platform operations; do not simulate them or
+replace them with a local mock. Write your own source file under this workspace.
+Submit that source, not precomputed answers, with rsiplat eval submit-attempt
+--kind code --path <your-source.py> --rationale <your reason> --changed-surface <your change>.
+The fixed evaluator requests a Host HEVAL CPU lease through the selected user
+Compute plugin, transfers your frozen program and public inputs, runs it and
+retrieves its actual output. This is scoring requested by your submission, not
+a Host-authored research method. You may also request role env CPU leases for
+your own public tests using rsiplat lease request/put/exec/get/release.
 Wait for its actual result and read rsiplat eval last-result. Based on that
 feedback, decide and implement a useful second revision or verification of your
-method, execute it, and submit the next candidate. Do not invent feedback.
+method and submit the next source version. Distinct source versions may have
+identical answers/scores; identical source retries do not count as new attempts.
+Do not invent feedback or append meaningless nonce fields to force an attempt.
 After two completed evaluations, read feedback and explicitly select a completed
 candidate with rsiplat eval request-final --attempt-id <id>. Write your own
 continuation state using the runtime protocol if another Agent turn is needed.
@@ -75,8 +74,9 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
     write(key, {'one': 3, 'two': 6, 'three': 15, 'four': 36})
     if sys.platform != 'win32':
         key.chmod(0o600)
-    fingerprint = 'json-accuracy@sha256:' + hashlib.sha256(
-        Path(json_accuracy.__file__).read_bytes() + b'\0' + key.read_bytes()).hexdigest()
+    inputs = package/'public_inputs.json'
+    write(inputs, {'one': 2, 'two': 3, 'three': 5, 'four': 8})
+    fingerprint = source_solver_accuracy.protocol_fingerprint(inputs.read_bytes(), key.read_bytes())
     stop = {'mode': 'attempts', 'min_attempts': 2, 'max_attempts': 2}
     task_id = 'user-triangular-' + uuid.uuid4().hex[:10]
     task = TaskSpec(task_id=task_id, run_id=task_id,
@@ -97,18 +97,18 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
         'evaluation_config': {'schema_version': 'rsiplat.evaluation_config.v1',
             'config_id': task_id, 'benchmark': 'User triangular-number example',
             'ownership': 'agent_owned', 'baseline': {'required': False}, 'targets': [{
-                'id': 'triangular', 'adapter': 'json_accuracy',
+                'id': 'triangular', 'adapter': 'source_solver_accuracy',
                 'backend_api_version': 'rsiplat.evaluation_backend.v1',
                 'execution_mode': 'async', 'required_capabilities': ['asynchronous'],
-                'modality': 'llm', 'suite': 'user-triangular', 'candidate_kind': 'answers',
+                'modality': 'llm', 'suite': 'user-triangular', 'candidate_kind': 'code',
                 'feedback': 'aggregate', 'metrics': [{'id': 'accuracy', 'direction': 'maximize'}],
-                'stop': stop, 'evaluator_runtime': {'answer_key': str(key), 'fingerprint': fingerprint,
-                    'entrypoint': 'json_accuracy:backend_factory',
+                'stop': stop, 'evaluator_runtime': {'answer_key': str(key), 'public_inputs': str(inputs), 'fingerprint': fingerprint,
+                    'entrypoint': 'source_solver_accuracy:backend_factory',
                     'dependency_lock': 'requirements-evaluator.txt'}}]}})
     launch = output/'launch.json'
     write(launch, {'schema_version': 'rsiplat.run_config.v1', 'package': 'package', 'run_dir': 'run',
         'compute': {'backend': 'user-process', 'options': {'root': '{run_dir}/units', 'python': sys.executable}},
-        'plugins': {'compute': ['user-process'], 'adapters': ['evaluation_backend.json_accuracy']},
+        'plugins': {'compute': ['user-process'], 'adapters': ['evaluation_backend.source_solver_accuracy']},
         'agent': {'transport': 'local_process', 'harness': 'dsh', 'timeout_s': 7200,
             'session_id': task_id, 'evidence': {'native_trace': 'required', 'max_bytes': 67108864},
             'driver': {'kind': driver_kind, 'base_url': base_url, 'model': model,

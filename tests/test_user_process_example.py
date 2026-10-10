@@ -52,9 +52,10 @@ def test_generated_user_task_is_loadable_and_cannot_overwrite_old_evidence(tmp_p
     package = load_task_package(output/'package')
     assert package.host.run_intent.ownership == 'agent_owned'
     assert package.host.run_intent.stop['max_attempts'] == 2
-    assert package.host.evaluation_config.primary.adapter == 'json_accuracy'
+    assert package.host.evaluation_config.primary.adapter == 'source_solver_accuracy'
+    assert package.host.evaluation_config.primary.candidate_kind == 'code'
     raw = json.loads(launch.read_text())
-    assert raw['plugins'] == {'compute': ['user-process'], 'adapters': ['evaluation_backend.json_accuracy']}
+    assert raw['plugins'] == {'compute': ['user-process'], 'adapters': ['evaluation_backend.source_solver_accuracy']}
     assert raw['compute']['options']['python'] == sys.executable
     assert raw['agent']['driver']['api_key_env'] == 'RSI_DRIVER_KEY'
     assert not (output/'run').exists()
