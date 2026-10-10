@@ -93,7 +93,7 @@ def test_invalid_programs_do_not_gain_scores_and_always_release(prepared, source
     assert states[0]['failure']['kind'] == 'candidate'
 
 
-@pytest.mark.parametrize('tamper', ['source-before', 'source-after', 'key-before', 'key-after', 'compute'])
+@pytest.mark.parametrize('tamper', ['source-before', 'source-after', 'key-before', 'key-after', 'compute', 'release'])
 def test_tampering_and_infrastructure_failure_are_classified_without_leaking_key(prepared, monkeypatch, tamper):
     module, host, output, context = prepared
     candidate = host.workspace/'direct.py'; candidate.write_text(SOLVER)
@@ -106,6 +106,12 @@ def test_tampering_and_infrastructure_failure_are_classified_without_leaking_key
         candidate.write_text('pass')
     elif tamper == 'key-before':
         key.write_text('{}')
+    elif tamper == 'release':
+        release = context.compute.release
+        def failed_release(*args, **kwargs):
+            release(*args, **kwargs)
+            raise BackendError('private release diagnostic')
+        monkeypatch.setattr(context.compute, 'release', failed_release)
     else:
         execute = context.compute.exec
         def changed_exec(*args, **kwargs):
@@ -118,7 +124,7 @@ def test_tampering_and_infrastructure_failure_are_classified_without_leaking_key
         monkeypatch.setattr(context.compute, 'exec', changed_exec)
     with pytest.raises(EvaluationExecutionError) as failure:
         evaluator.score(candidate, target, run_dir=output/'direct-eval')
-    expected = 'infrastructure' if tamper == 'compute' else 'evaluator' if tamper.startswith('key') else 'candidate'
+    expected = 'infrastructure' if tamper in {'compute', 'release'} else 'evaluator' if tamper.startswith('key') else 'candidate'
     assert failure.value.failure.kind == expected
     assert str(key) not in str(failure.value) and 'private backend diagnostic' not in str(failure.value)
     assert all(live.rec.state.terminal for live in host.gateway._live.values())

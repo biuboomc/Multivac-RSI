@@ -112,14 +112,13 @@ class SourceSolverEvaluator:
             if self._source_digest(candidate) != expected:
                 raise EvaluationExecutionError('frozen source changed during execution', kind='candidate')
             score = sum(predictions[key] == answer for key, answer in self.answers.items()) / len(self.answers)
-            self.last = EvaluationReceipt(NAME, self.fingerprint, expected, {'accuracy': score},
+            receipt = EvaluationReceipt(NAME, self.fingerprint, expected, {'accuracy': score},
                 metadata={'execution_lease': str(lease), 'output_artifact': asdict(artifact),
                           'samples': len(self.answers), 'source_sha256': expected,
                           'inputs_sha256': hashlib.sha256(self.inputs).hexdigest()})
             ctx.journal.append('user_source_evaluated', lease_id=str(lease),
                 candidate_sha256=expected, output_sha256=artifact.sha256,
                 research_owner='agent', protocol_executor='evaluation_plugin')
-            return self.last
         except BackendError:
             raise EvaluationExecutionError('compute infrastructure failed', kind='infrastructure', retryable=True) from None
         except LeaseRejected:
@@ -128,7 +127,12 @@ class SourceSolverEvaluator:
             raise EvaluationExecutionError('evaluation storage failed', kind='infrastructure', retryable=True) from None
         finally:
             if lease is not None:
-                ctx.compute.release(lease)
+                try:
+                    ctx.compute.release(lease)
+                except (BackendError, LeaseRejected, OSError):
+                    raise EvaluationExecutionError('compute release failed', kind='infrastructure', retryable=True) from None
+        self.last = receipt
+        return receipt
 
     def receipt(self):
         return self.last
