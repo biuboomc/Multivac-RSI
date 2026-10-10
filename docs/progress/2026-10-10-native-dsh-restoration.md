@@ -10,6 +10,8 @@
 
 将 `.mjs` 插件同时加入 wheel package-data 和 worker runtime source archive；避免 Host 能读取模块、worker 却只收到 Python 文件。Node 协议与相邻 Python 选集75 passed，无 skip/failure；其中 Node 假服务测试不算原生 DSH 证明。
 
+公共实现与 runtime staging 检查已同步五任务分支，各自 native restore/live session/runtime archive 选集26 passed，无 skip/failure。没有将重复分支测试累加为独立覆盖数量。
+
 ## 原生诊断
 
 `dsh-native-restore-probe-20261010-0df3e3a706` 使用已有固定 Agent 镜像与 cd0e47c source snapshot。0 GPU，脚本 loopback driver，零外部模型请求，不属于研究验收。
