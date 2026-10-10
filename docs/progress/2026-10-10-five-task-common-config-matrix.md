@@ -36,7 +36,7 @@ checkout. Shared evaluator changes were propagated into the other task branches;
 AAR-specific files were intentionally excluded from branches that do not own
 that plugin, rather than importing an incomplete AAR dependency tree.
 
-Latest installed snapshot is `platform-a73feb9-archive1-installed`; its 330 selected Linux checks passed with no skips. It includes private reviewed-training diagnostics, nonretryable execution-failure projection, Compute transport for AI4AI inputs, strict persisted accounting and stable receipt-charge deduplication. Actual existing research runs remain pinned to earlier snapshots. Named historical AI4AI mount scripts retain an explicit compatibility path; independent physical-backend real-run acceptance remains open.
+Latest installed snapshot is `platform-ce21dbb-archive1-installed`; its 396 selected Linux checks passed with no skips. It includes private reviewed-training diagnostics, nonretryable execution-failure projection, Compute transport for AI4AI inputs, strict persisted accounting, stable receipt-charge deduplication and persisted absolute Agent deadlines. Deadlines are enforced between turns; running cancellation/session reattachment are not implemented. Actual existing research runs remain pinned to earlier snapshots. Named historical AI4AI mount scripts retain an explicit compatibility path; independent physical-backend real-run acceptance remains open.
 
 Fixed Gödel replay `godel-fixed-replay-20261010-3d591645f0` also failed on a provider disconnect after five worker completions. Scheduler confirms the old worker is Stopped. Six private RPC responses exist but no retained solver prediction artifact; they cannot be treated as final predictions or formal scores.
 
