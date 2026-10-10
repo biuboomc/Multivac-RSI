@@ -36,4 +36,8 @@ Compute新增HOST-only prepare_workspace_restore，后端须声明retained_works
 
 Windows恢复入口、workspace binding、配置、worker、AI4AI setup、checkpoint与预算选集104 passed，无skip/failure。另一次相邻Rjob/Gateway/worker/owned-loop选集102 passed、1 POSIX skipped。集合有重叠，非全仓通过声明。
 
+实现59f008a85dab24cab0847a99d5f1afa11e889e28发布于 `source/runtime/platform/platform-59f008a-archive1-installed`，wheel SHA256 `802439436cb1633ce1af332cf182ee5b79e2503466f2ba041f447800d7f7aab1`。Linux同源选集 `native-continuation-contracts-20261010-feb4b37074` 全部通过（143个通过标记、无skip/failure）；无模型调用、无新lease，非全仓。配置续跑/workspace binding选集同步五分支各31 passed。非AI4AI分支保留原任务范围，不引入已删除的AI4AI setup；GPQA的通用启动与Compute resolver补齐至共享实现。
+
+远端旧AI4AI实际只读预检 `operator_recovery/native_continuation_preflight_59f008a.json`：checkpoint/session/工作区/原配置及输入身份通过，minimum_seq3930、重交付input_seq3890，prompt摘要`8fd0c3eba22cd6138c44ab792813affe3b805279e0cb0649e0226754e7a27e9f`；task_version_ok=false，有限失败类别evaluator_version。没有Host构造、lease申请、模型请求或评测，也没有消耗其checkpoint续跑claim。
+
 后续先核验远端实际版本差异，再接原固定evaluator snapshot或明示迁移；不得重置Formal预算或重评已有候选。AAR仍需处理凭据检测的原生状态迁移，Gödel第六题仍搁置。
