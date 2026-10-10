@@ -46,6 +46,10 @@ DSH SDK 的默认 `deepseek-official` 路由可用于 OpenAI-compatible 网关�
 
 ## 一次任务的调用顺序
 
+DSH 会话的审计轨迹与恢复 checkpoint 分开配置：`agent.evidence.native_trace` 保存脱敏的审计 JSONL；`agent.evidence.native_checkpoint` 可设为 `disabled`（默认）、`optional` 或 `required`，保存可恢复的原始 text-session 文件。checkpoint 不改写原始字节，发现凭据、未结束轮次、附件依赖或身份不一致时拒绝保存；`required` 失败会使运行报告失败。Host 在释放 lease 前校验并保存在私有 `agent_process/native_checkpoint/`，不通过 Monitor 反馈投影给 Agent 或父层。
+
+目前原生 checkpoint 只支持 DSH text session。实际 SDK 已验证 checkpoint 导出到归档、安装进新 profile、恢复历史与继续工具操作；使用0 GPU脚本 driver，未证明 AAR/AI4AI 真实续跑、旧 worker 重接或完整工作区恢复。详见 [原生恢复证据](progress/2026-10-10-native-dsh-restoration.md)。不得将脱敏审计 archive 直接作为原生 checkpoint 使用。
+
 1. Host 读取任务包并创建 Agent driver；target model 尚未因此成为 controller。
 2. Harness 在 Agent workspace 中启动，读取 driver 配置并维护会话。
 3. Agent 通过 `AgentContext` 观察允许的信息，向 `AgentGate` 请求 `TRAIN/INFER/DEPLOY` lease。

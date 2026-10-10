@@ -24,6 +24,7 @@
     "session_id": "godel-agent",
     "evidence": {
       "native_trace": "required",
+      "native_checkpoint": "required",
       "max_bytes": 67108864
     },
     "driver": {
