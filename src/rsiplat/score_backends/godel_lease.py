@@ -61,8 +61,10 @@ def provider_model_call(config, key, prompt):
 
 
 class GodelLeaseRunner:
-    def __init__(self, host, shared_root, *, gpqa_data, drop_data, protocol, model_call):
-        self.host, self.shared_root = host, Path(shared_root)
+    def __init__(self, host, shared_root, *, gpqa_data, drop_data, protocol, model_call,
+                 forbidden_agent_root=None):
+        self.host, self.shared_root = host, Path(shared_root).resolve() if shared_root is not None else None
+        self.forbidden_agent_root=Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.gpqa_data, self.drop_data = Path(gpqa_data), Path(drop_data)
         self.protocol, self.model_call = protocol, model_call
         self._lock = threading.RLock()
@@ -98,9 +100,6 @@ class GodelLeaseRunner:
     def _trial(self, source, rows, *, task, repeat, run_dir):
         run_dir.mkdir(parents=True, exist_ok=False)
         token = uuid.uuid4().hex[:12]
-        trial_root = self.shared_root / token
-        trial_root.mkdir(mode=0o777)
-        trial_root.chmod(0o777)
         inputs = [{"index": index, "prompt": prompt} for index, (prompt, _) in enumerate(rows)]
         input_file = run_dir / "prompts.json"
         input_file.write_text(json.dumps(inputs) + "\n", encoding="utf-8")
@@ -156,6 +155,16 @@ class GodelLeaseRunner:
             state = compute.wait(lease, timeout_s=7200)
             if state not in {LeaseState.READY, LeaseState.RUNNING}:
                 raise BackendError("Gödel solver lease did not become ready")
+            shared=Path(compute.host_mount_path(lease)).resolve(strict=True)
+            if self.forbidden_agent_root is not None and (shared.is_relative_to(self.forbidden_agent_root)
+                or self.forbidden_agent_root.is_relative_to(shared)):
+                raise BackendError('Gödel Agent and solver mounts must be distinct')
+            if self.shared_root is not None and shared!=self.shared_root:
+                raise BackendError('Gödel configured queue root differs from the actual lease mapping')
+            public_root=compute.agent_mount_path(lease)
+            trial_root=shared/token
+            trial_root.mkdir(mode=0o777)
+            trial_root.chmod(0o777)
             root = bundle.stage(compute, lease, directory=run_dir / "runtime")
             compute.put(lease, input_file, "/job/prompts.json")
             queue = trial_root / "queue"
@@ -170,7 +179,7 @@ class GodelLeaseRunner:
                 initiator="evaluation_plugin", protected_runtime_sha256=bundle.sha256)
             argv = [execution["python"], "-I", root + "/src/rsiplat/score_backends/godel_solver_worker.py",
                 "--solver", root + "/src/rsiplat/score_backends/solver.py", "--inputs", "/job/prompts.json",
-                "--queue", "/workspace/mount_space/" + token + "/queue",
+                "--queue", public_root + "/" + token + "/queue",
                 "--output", "/job/predictions.jsonl", "--rpc-timeout", str(self.protocol["model"]["timeout_s"]),
                 "--require-boundary"]
             result = compute.exec(lease, argv, timeout_s=execution["timeout_s"])

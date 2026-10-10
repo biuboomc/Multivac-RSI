@@ -110,6 +110,7 @@ def bind_gpqa_run(
     *,
     model_source: Path,
     eval_image: str,
+    mount_root: Path,
     prepared_package=None,
 ) -> Path:
     """Bind sealed HEVAL after the worker has allocated its RSI mount."""
@@ -119,12 +120,7 @@ def bind_gpqa_run(
     from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.task_package import load_task_package
 
-    backend = host.backend
-    name = getattr(backend, "_platform_rsi_name", None)
-    root = getattr(backend, "_rsi_host_root", None)
-    if not name or root is None:
-        raise RuntimeError("GPQA closing requires the rjob per-run RSI mount")
-    rsi_root = Path(root) / name
+    rsi_root = Path(mount_root)
     host.copy_base_model_into("base", source=model_source, mount_root=rsi_root)
     trainer = package / "fixed_trainer" / "train_minicpm_sft_smoke.py"
     dest = rsi_root / "fixed_trainer" / trainer.name
@@ -155,7 +151,7 @@ def bind_gpqa_run(
     scorer.baseline_reference = broker.bind_reference(reference_id, rsi_root / "self/base")
     host.bind_eval_session(broker=broker)
     (run_dir / "rsi_mount.json").write_text(
-        json.dumps({"rsi_name": name, "host_root": str(rsi_root)}, indent=2) + "\n",
+        json.dumps({"rsi_name": rsi_root.name, "host_root": str(rsi_root)}, indent=2) + "\n",
         encoding="utf-8",
     )
     return rsi_root
@@ -184,8 +180,11 @@ class GpqaTaskSetup:
                                    eval_image=self.eval_image, prepared_package=package)
 
     def bind_worker(self, host, package, compute, lease):
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
+        mount,public=resolve_submission_workspace(host,compute,lease)
+        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
         bind_gpqa_run(host, package.root, host.run_dir, model_source=self.model_source,
-                      eval_image=self.eval_image, prepared_package=package)
+                      eval_image=self.eval_image, mount_root=mount, prepared_package=package)
 
     def close(self, host):
         pass

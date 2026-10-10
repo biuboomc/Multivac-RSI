@@ -60,6 +60,14 @@ class Ai4aiDpoTaskSetup:
         self.formal_host = self.runner = self.broker = None
         self.protocol = None
         self.runtime_layout = runtime_layout
+        self.compute_resolver=None
+
+    def configure_compute(self,resolver):
+        self.compute_resolver=resolver
+
+    def _formal_backend(self):
+        from rsiplat.compute.resolver import ComputeBackendResolver
+        return (self.compute_resolver or ComputeBackendResolver()).create(self.formal_compute)
 
     def prepare_package(self, package):
         from rsiplat.agent_cpu import assert_image_digest_pinned
@@ -80,9 +88,8 @@ class Ai4aiDpoTaskSetup:
         self.runtime = build_dpo_runtime(self.upstream, _SOURCE_FILES, self.expected_model_sha256, layout=self.runtime_layout)
         self.original_manifest = original_manifest
         self.source_manifest = self.runtime.protocol()['adapted_source_files']
-        from rsiplat.compute.backends import get_backend
         from rsiplat.compute.backend import NetworkMode
-        capabilities = get_backend(self.formal_compute['backend'], **self.formal_compute['options']).capabilities()
+        capabilities = self._formal_backend().capabilities()
         if not capabilities.protected_runtime or NetworkMode.NONE not in capabilities.network_modes:
             raise ValueError('DPO configured replay requires protected runtime installation and offline execution')
         self.protocol = {"source_files": self.source_manifest, "original_source_files": original_manifest,
@@ -186,15 +193,12 @@ class Ai4aiDpoTaskSetup:
         return stage
 
     def bind_worker(self, host, package, compute, lease):
-        from rsiplat.compute.backends import get_backend
         from rsiplat.eval_broker import EvalBroker
         from rsiplat.evaluation_runtime import default_evaluation_registry
-        name = getattr(host.backend, "_platform_rsi_name", None)
-        root = getattr(host.backend, "_rsi_host_root", None)
-        if not name or root is None:
-            raise ValueError("DPO Agent environment requires a per-run shared workroot")
-        mount = Path(root) / name
-        formal_backend = get_backend(self.formal_compute["backend"], **self.formal_compute["options"])
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
+        mount,public=resolve_submission_workspace(host,compute,lease)
+        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
+        formal_backend = self._formal_backend()
         from rsiplat.compute.backend import NetworkMode
         if not formal_backend.capabilities().protected_runtime or NetworkMode.NONE not in formal_backend.capabilities().network_modes:
             raise ValueError('DPO worker binding lost required protected/offline capabilities')

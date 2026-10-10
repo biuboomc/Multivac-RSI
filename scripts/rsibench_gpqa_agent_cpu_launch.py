@@ -993,6 +993,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.run_dir),
             model_source=model_source,
             eval_image=eval_image,
+            mount_root=_compute.host_mount_path(_lease),
         )
 
     try:

@@ -11,6 +11,21 @@ from rsiplat.task_setups.ai4ai_dpo import Ai4aiDpoTaskSetup
 from rsiplat.score_backends.ai4ai_dpo_lease import _SOURCE_FILES
 from test_ai4ai_dpo_evaluation import PACKAGE, patch, receipt
 
+
+def test_formal_compute_uses_run_selected_external_factory(tmp_path):
+    from rsiplat.compute.resolver import ComputeBackendResolver
+    from rsiplat.compute.backend import NetworkMode
+    plugin=setup(tmp_path)
+    calls=[]
+    backend=SimpleNamespace(capabilities=lambda:SimpleNamespace(protected_runtime=True,
+        network_modes=frozenset({NetworkMode.NONE,NetworkMode.OPEN})))
+    def factory(marker):calls.append(marker);return backend
+    plugin.formal_compute={'backend':'user-physical-system','options':{'marker':'configured'}}
+    plugin.configure_compute(ComputeBackendResolver({'user-physical-system':factory}))
+    assert plugin.prepare_package(load_task_package(PACKAGE)).host.run_intent.ownership=='agent_owned'
+    assert plugin._formal_backend() is backend
+    assert calls==['configured','configured']
+
 INSTRUCTION = 'Full upstream task: preserve read-only inputs.\nThe submitted source must encode a long-running Formal recipe, not a short fixed endpoint.\n'
 
 def setup(tmp_path, *, replay_budget=None):
@@ -142,9 +157,6 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
         package = replace(package, host=replace(package.host, run_intent=from_mapping(raw)))
     package = plugin.prepare_package(package)
     agent_backend = LocalProcessBackend(tmp_path / "agent-units")
-    agent_backend._rsi_host_root = tmp_path / "agent-rsi"
-    agent_backend._platform_rsi_name = "agent-owned"
-    (agent_backend._rsi_host_root / "agent-owned").mkdir(parents=True)
     formal_backend = LocalProcessBackend(tmp_path / "formal-units")
     from rsiplat.compute.backend import NetworkMode
     original_capabilities = formal_backend.capabilities()
@@ -167,10 +179,15 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
             raise AssertionError("binding must not start research or baseline scoring")
     monkeypatch.setattr("rsiplat.task_setups.ai4ai_dpo.Ai4aiDpoLeaseRunner", Runner)
     host = Host.from_task_package(package, agent_backend, tmp_path / "run", defer_evaluation=True)
+    agent_mount=host.run_dir/'agent-owned';agent_mount.mkdir()
+    compute=SimpleNamespace(host_mount_path=lambda lease:agent_mount,
+        agent_mount_path=lambda lease:'/custom/agent-workspace')
     try:
         plugin.prepare_agent(host, package)
-        plugin.bind_worker(host, package, host.host_compute(), "existing-worker")
+        plugin.bind_worker(host, package, compute, "existing-worker")
         assert calls == ["verify_only"]
+        inventory=json.loads((host.run_dir/'agent_stage/.rsi/inventory.json').read_text())
+        assert inventory['public_assets']=='/custom/agent-workspace/assets'
         assert plugin.broker.evaluation_backend.capabilities().name == "ai4ai_dpo_replay"
         assert plugin.broker.monitor.journal is host.trajectory_journal()
         assert plugin.runner.kwargs["upstream"] == plugin.frozen_upstream

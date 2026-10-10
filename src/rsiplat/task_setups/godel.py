@@ -141,24 +141,15 @@ class GodelTaskSetup:
         from rsiplat.host import Host
         from rsiplat.eval_broker import EvalBroker
         from rsiplat.evaluation_runtime import default_evaluation_registry
-        backend = host.backend
-        name, root = getattr(backend, "_platform_rsi_name", None), getattr(backend, "_rsi_host_root", None)
-        if not name or root is None:
-            raise ValueError("Gödel Agent setup requires the configured shared-workspace backend")
-        mount = Path(root) / name
-        # A separate backend instance creates a distinct mount, never remounts the Agent workspace.
-        ensure = getattr(self.eval_backend, "ensure_platform_rsi_dir", None)
-        if not callable(ensure):
-            raise ValueError("Gödel solver backend requires a separate shared queue workspace")
-        eval_name = ensure()
-        eval_root = Path(self.eval_backend._rsi_host_root) / eval_name
-        if eval_root.resolve() == mount.resolve():
-            raise ValueError("Gödel Agent and solver mounts must be distinct")
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
+        mount,public=resolve_submission_workspace(host,compute,lease)
+        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
         eval_task = replace(package.task_spec, budget=replace(package.task_spec.budget,
             llm_tokens=self.policy_model["max_total_tokens"]))
         self.eval_host = Host.create(eval_task, self.eval_backend, host.run_dir / "evaluator_host")
-        self.runner = GodelLeaseRunner(self.eval_host, eval_root, gpqa_data=self.gpqa_data, drop_data=self.drop_data,
-            protocol=self.protocol, model_call=lambda prompt: provider_model_call(self.policy_model, self._provider_key, prompt))
+        self.runner = GodelLeaseRunner(self.eval_host, None, gpqa_data=self.gpqa_data, drop_data=self.drop_data,
+            protocol=self.protocol, model_call=lambda prompt: provider_model_call(self.policy_model, self._provider_key, prompt),
+            forbidden_agent_root=mount)
         mount.mkdir(parents=True, exist_ok=True)
         destination = mount / "solver.py"
         destination.write_bytes(self.initial.read_bytes())
@@ -169,7 +160,8 @@ class GodelTaskSetup:
             adapter_registry=registry, journal=host.trajectory_journal())
         self.broker.bind_reference("initial-solver", self.initial)
         host.bind_eval_session(broker=self.broker)
-        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount), "solver_root": str(eval_root)}) + "\n")
+        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount),
+            "solver_root_binding":"separate_evaluation_lease"}) + "\n")
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config

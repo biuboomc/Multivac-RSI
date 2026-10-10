@@ -171,17 +171,13 @@ class AimeTaskSetup:
         from rsiplat.host import Host
         from rsiplat.eval_broker import EvalBroker
         from rsiplat.evaluation_runtime import default_evaluation_registry
-        name, root = getattr(host.backend, "_platform_rsi_name", None), getattr(host.backend, "_rsi_host_root", None)
-        if not name or root is None:
-            raise ValueError("AIME Agent environment requires the configured shared workspace")
-        mount = Path(root) / name
-        self.eval_backend.ensure_platform_rsi_dir()
-        eval_root = Path(self.eval_backend._rsi_host_root) / self.eval_backend._platform_rsi_name
-        if eval_root.resolve() == mount.resolve():
-            raise ValueError("AIME scorer and Agent/TRAIN must have separate mounts")
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
+        mount,public=resolve_submission_workspace(host,compute,lease)
+        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
         self.eval_host = Host.create(package.task_spec, self.eval_backend, host.run_dir / "evaluator_host")
         self.runner = AimeLeaseRunner(self.eval_host, evaluator_source=self.frozen_evaluate, template=self.frozen_template,
-            cache=self.frozen_cache, protocol=self.protocol, fingerprint=self.fingerprint)
+            cache=self.frozen_cache, protocol=self.protocol, fingerprint=self.fingerprint,
+            forbidden_agent_root=mount)
         base = mount / "self/base"
         shutil.copytree(self.model_source, base, ignore=shutil.ignore_patterns(".cache"))
         for writable in (mount / "self", mount / "train"):
@@ -198,7 +194,8 @@ class AimeTaskSetup:
             adapter_registry=registry, journal=host.trajectory_journal())
         self.broker.bind_reference("base-minicpm", initial)
         host.bind_eval_session(broker=self.broker)
-        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount), "evaluator_root": str(eval_root)}) + "\n")
+        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount),
+            "evaluator_root_binding":"separate_evaluation_lease"}) + "\n")
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config

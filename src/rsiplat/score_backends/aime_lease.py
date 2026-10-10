@@ -19,8 +19,10 @@ TEMPLATE_SHA256 = "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fc
 
 
 class AimeLeaseRunner:
-    def __init__(self, host, *, evaluator_source, template, cache, protocol, fingerprint):
+    def __init__(self, host, *, evaluator_source, template, cache, protocol, fingerprint,
+                 forbidden_agent_root=None):
         self.host, self.cache = host, Path(cache)
+        self.forbidden_agent_root=Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.evaluator_source, self.template = Path(evaluator_source), Path(template)
         self.protocol, self.fingerprint = dict(protocol), fingerprint
         if (hashlib.sha256(self.evaluator_source.read_bytes()).hexdigest() != EVALUATE_SHA256
@@ -64,6 +66,11 @@ class AimeLeaseRunner:
             state = compute.wait(lease, timeout_s=7200)
             if state not in {LeaseState.READY, LeaseState.RUNNING}:
                 raise BackendError("AIME evaluation worker did not become ready")
+            if self.forbidden_agent_root is not None:
+                evaluator_root=Path(compute.host_mount_path(lease)).resolve(strict=True)
+                if (evaluator_root.is_relative_to(self.forbidden_agent_root)
+                    or self.forbidden_agent_root.is_relative_to(evaluator_root)):
+                    raise BackendError('AIME scorer and Agent/TRAIN must have separate mounts')
             root = bundle.stage(compute, lease, directory=run_dir / "protected_programs")
             compute.put(lease, candidate, "/job/final_model")
             compute.put(lease, self.cache, "/job/runtime-cache/inspect_ai")

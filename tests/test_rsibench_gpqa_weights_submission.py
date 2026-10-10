@@ -329,13 +329,12 @@ def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path, monkeypat
 
     pkg = load_task_package(PKG)
     backend = LocalProcessBackend(tmp_path / "units")
-    backend._rsi_host_root = tmp_path / "rsi"  # simulate the assigned per-run mount
-    backend._platform_rsi_name = "rsi-test"
     base = tmp_path / "base"
     base.mkdir()
     (base / "config.json").write_text("{}", encoding="utf-8")
     run = tmp_path / "run"
     host = Host.create(pkg.host.task_spec, backend, run)
+    assigned_mount=run/'assigned-workspace';assigned_mount.mkdir()
     baseline_calls = []
     def baseline_score(self, path, profile, *, baseline=False):
         assert baseline is True
@@ -346,6 +345,7 @@ def test_worker_ready_binds_real_task_and_scoped_model(tmp_path: Path, monkeypat
         root = module.bind_gpqa_run(
             host, PKG, run, model_source=base,
             eval_image="registry.example.test/gpu@sha256:" + "a" * 64,
+            mount_root=assigned_mount,
         )
         assert (root / "self/base/config.json").is_file()
         assert (root / "fixed_trainer/train_minicpm_sft_smoke.py").is_file()

@@ -107,9 +107,9 @@ class AarSycophancyTaskSetup:
         return stage
 
     def bind_worker(self,host,package,compute,lease):
-        root=compute.host_mount_path(lease).resolve(strict=True)
-        if root.parent != host.run_dir.resolve():
-            raise ValueError('AAR Agent workspace must be a direct run child')
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
+        root,public=resolve_submission_workspace(host,compute,lease)
+        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
         (root/'self').mkdir(mode=0o755,exist_ok=True)
         (root/'methods').mkdir(mode=0o777,exist_ok=True)
         (root/'self').chmod(0o755)

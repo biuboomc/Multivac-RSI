@@ -310,18 +310,19 @@ def test_configured_gpqa_plugin_binds_public_assets_without_eager_evaluation(tmp
         def load(self): return GpqaTaskSetup
     monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     backend=LocalProcessBackend(tmp_path/'units')
-    backend._rsi_host_root=tmp_path/'rsi'
-    backend._platform_rsi_name='owned-test-mount'
     monkeypatch.setattr('rsiplat.compute.backends.get_backend',lambda *args,**kwargs:backend)
     launches=[]
     def launch(host,spec,worker,*,stage_dir,on_ready):
         launches.append(spec)
         assert host._eval_broker is None
         assert host.authority.to_dict()['run_intent']['evaluation']['execution_mode']=='async'
-        on_ready(host.host_compute(),'owned-test-lease')
+        mount=host.run_dir/'owned-test-mount';mount.mkdir()
+        on_ready(SimpleNamespace(host_mount_path=lambda lease:mount,
+            agent_mount_path=lambda lease:'/research/custom'),'owned-test-lease')
         view=host._eval_broker.task_view({})
         assert view['baseline']['reference_id']=='pristine_model'
-        assert (tmp_path/'rsi/owned-test-mount/self/base/config.json').is_file()
+        assert (mount/'self/base/config.json').is_file()
+        assert '/research/custom' in (stage_dir/'.rsi/opening_brief.md').read_text()
         assert not (host.run_dir/'heval/baseline_receipt.json').exists()
         assert not (stage_dir/'eval').exists()
         assert 'request-final' in (stage_dir/'.rsi/opening_brief.md').read_text()

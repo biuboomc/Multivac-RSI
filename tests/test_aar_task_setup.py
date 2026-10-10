@@ -64,6 +64,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         mount=run/'agent-child';mount.mkdir()
         class Compute:
             def host_mount_path(self,_lease):return mount
+            def agent_mount_path(self,_lease):return '/custom/research'
         setup.bind_worker(host,prepared,Compute(),'agent-lease')
         assert host._eval_broker is not None
         assert host._task_actions.describe()['actions'][0]['name']=='reviewed_training'

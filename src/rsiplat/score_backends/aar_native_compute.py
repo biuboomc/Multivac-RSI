@@ -141,7 +141,7 @@ class AarNativeComputeRunner:
             argv = [spec.python, '-m', 'rsiplat.score_backends.aar_native_worker',
                 '--upstream-root', '/job/upstream', '--suite-dir', '/job/suite',
                 '--contract-path', '/job/contract.json', '--model', '/job/model',
-                '--mailbox-root', '/workspace/mount_space/judge_mailbox',
+                '--mailbox-root', compute.agent_mount_path(lease)+'/judge_mailbox',
                 '--protocol-path', '/job/protocol.json',
                 '--output-dir', '/job/private_output']
             with HostJudgePump(service) as pump:

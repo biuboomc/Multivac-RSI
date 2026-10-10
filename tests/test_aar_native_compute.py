@@ -60,6 +60,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             self.spec=spec; self.requests+=1; return 'lease-heval-test'
         def wait(self, *_args): return None
         def host_mount_path(self, *_args): return self.mount
+        def agent_mount_path(self, *_args): return '/site/private-evaluator'
         def put(self, _lease, source, target):
             destination=self.root/target.lstrip('/')
             destination.parent.mkdir(parents=True,exist_ok=True)
@@ -69,6 +70,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             assert env['PYTHONPATH']=='/job/platform-src:/job/upstream'
             assert not any('KEY' in name or 'TOKEN' in name for name in env)
             assert '--mailbox-root' in argv and self.spec.role is Role.HEVAL
+            assert argv[argv.index('--mailbox-root')+1]=='/site/private-evaluator/judge_mailbox'
             client=WorkerJudgeClient(AarJudgeMailbox(self.mount/'judge_mailbox',worker=True),timeout_s=2,poll_s=.01)
             assert client.call('gpt-4','P' * 21546) is True
             protocol=json.loads((self.root/'job/protocol.json').read_text())
