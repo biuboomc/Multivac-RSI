@@ -42,6 +42,8 @@ my-cluster = "my_package.compute:backend_factory"
 
 DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默认 `native` 使用 SDK 原生文件工具；`shell` 通过 SDK loader 关闭 `tool-fs`，由 Agent 自行使用 shell 读写文件。这个选择适用于不支持跨目录链接/重命名发布的环境，例如 Landlock ABI 1。它不改变运行时文件权限、任务目标、候选验证、评测协议或续跑要求。原生 search 工具与平台 Gate 仍可用；不要将这个配置视为修复所有原生文件工具。未知值或运行中被修改的配置补丁会拒绝执行。工具组合适配针对已核验的 `deepseek-harness-sdk==0.1.5rc1`，实际部署还应验证模型收到的工具列表及保护边界内的文件操作。
 
+`agent.env.RSI_DSH_GATE_TOOLS=evaluation` 可选启用 DSH 原生 `rsi_eval_*` 工具，覆盖任务视图、提交、状态、等待、反馈和最终选择；默认 `none` 保留 CLI 路径。这些工具转发已有 `eval.*` 请求，不代选研究方案或直接执行评分。必须配合 worker 的 `unix_relay`；适配器只读取本地 Unix 地址，上游身份由 relay 绑定，调用者不能覆盖 `op` 或 `gate_token`。模型收到的参数仍由 Gate、Broker 和所选后端按任务权威配置验证。观察超时或取消本地连接不等于取消已经接受的评测；使用明确的评测取消操作并读取后端状态。原生插件及配置摘要随冻结平台快照保存。
+
 ## Compute worker 与任务准备插件
 
 `examples/run_configs/rsibench_gpqa_worker.json` 展示相同入口如何启动远端 GPQA。先安装当前版本平台以注册 `rsiplat.task_setups` entry point，再在控制端填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host`、后端路径及公开模型资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。

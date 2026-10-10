@@ -341,6 +341,14 @@ class DshHarness(CliHarnessGlue):
                 kwargs['patches'] = (*kwargs.get('patches', ()), str(file_tools))
         except (OSError, ValueError):
             return HarnessTurnResult(messages=(), status='error', error='DSH file tool configuration is invalid or changed')
+        try:
+            from rsiplat.runner.native_gate_tools import native_gate_patch
+            native_tools = native_gate_patch(self._surface.paths.profile,
+                engine_env.get('RSI_DSH_GATE_TOOLS', 'none'), engine_env.get('RSI_AGENT_GATE'))
+            if native_tools is not None:
+                kwargs['patches'] = (*kwargs.get('patches', ()), str(native_tools))
+        except (OSError, ValueError):
+            return HarnessTurnResult(messages=(), status='error', error='DSH native Gate tool configuration is invalid or changed')
         if self._native_restore is not None:
             if session_id != self._native_restore.get('session_id'):
                 return HarnessTurnResult(messages=(),status='error',error='native restored session identity differs')

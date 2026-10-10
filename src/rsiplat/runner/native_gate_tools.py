@@ -1,0 +1,52 @@
+"""Optional native Harness advertisement of existing Agent Gate operations."""
+import hashlib
+import json
+from pathlib import Path
+
+
+def evaluation_operations():
+    aid = {'type': 'string', 'description': 'Attempt identifier returned by submission.'}
+    rows = [
+        ('task_view', 'Read the configured evaluation task and submission requirements.', {}, []),
+        ('status', 'Read aggregate iteration status.', {}, []),
+        ('submit_reference', 'Request the configured baseline/reference evaluation.', {}, []),
+        ('submit_attempt', 'Submit your frozen candidate for configured evaluation; do not supply your own score.',
+         {'kind': {'type': 'string', 'description': 'Candidate kind required by task_view.'},
+          'path': {'type': 'string', 'description': 'Candidate path relative to submission workspace.'},
+          'answers': {'type': 'object', 'additionalProperties': True},
+          'async': {'type': 'boolean'}}, ['kind']),
+        ('attempt_status', 'Observe an existing evaluation attempt.', {'attempt_id': aid}, ['attempt_id']),
+        ('wait', 'Wait on an existing attempt; a wait timeout does not mean evaluation failed.',
+         {'attempt_id': aid, 'timeout_s': {'type': 'number', 'minimum': 0, 'maximum': 7200}}, ['attempt_id']),
+        ('cancel', 'Cancel an existing evaluation if the configured backend supports it.', {'attempt_id': aid}, ['attempt_id']),
+        ('last_result', 'Read permitted completed aggregate feedback before deciding the next research step.', {}, []),
+        ('request_final', 'Choose a completed eligible candidate as your final result.', {'attempt_id': aid}, ['attempt_id']),
+    ]
+    return [{'name': 'rsi_eval_'+suffix, 'op': 'eval.'+suffix, 'description': description,
+             'parameters': {'type': 'object', 'properties': properties,
+                            'required': required, 'additionalProperties': True}}
+            for suffix, description, properties, required in rows]
+
+
+def native_gate_patch(profile, mode, endpoint):
+    if mode == 'none':
+        return None
+    if mode != 'evaluation':
+        raise ValueError('native Gate tools must select none or evaluation')
+    if not isinstance(endpoint, str) or not endpoint.startswith('unix:///'):
+        raise ValueError('native Gate tools require the worker Unix relay')
+    module = Path(__file__).with_name('native_gate_tools.mjs').resolve(strict=True)
+    identity = hashlib.sha256(module.read_bytes()).hexdigest()
+    rows = [{'insert': [{'id': 'rsiplat-gate-tools', 'name': str(module),
+             'config': {'operations': evaluation_operations(), 'module_sha256': identity}}]}]
+    data = (json.dumps(rows, sort_keys=True)+'\n').encode()
+    directory = Path(profile)/'runtime_patches'
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory/('native-gate-'+hashlib.sha256(data).hexdigest()[:16]+'.json')
+    try:
+        with path.open('xb') as stream:
+            stream.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError('native Gate tool configuration changed during the session')
+    return path
