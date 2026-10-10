@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import tarfile
 
-from rsiplat.runner.trace_evidence import TraceEvidenceError, _decode, _read_source, _relative
+from rsiplat.runner.trace_evidence import TraceEvidenceError, _decode, _read_source, _relative, _text_values, SK_TOKEN_PATTERN, BEARER_PATTERN
 
 SCHEMA='rsiplat.native_checkpoint.v1'
 ARCHIVE_REL='.rsi/native_checkpoint.tar.gz'
@@ -32,17 +32,21 @@ def _session(raw,*,session_id,max_bytes,secrets=()):
     if len(raw)>max_bytes:raise TraceEvidenceError('checkpoint exceeds compressed byte limit')
     decoded=_decode(raw,'zstd_jsonl',max_bytes)
     text=decoded.decode('utf-8')
+    def constant(value):raise ValueError('nonfinite native record')
+    try:
+        rows=[json.loads(line,parse_constant=constant) for line in decoded.split(b'\n') if line.strip()]
+    except ValueError:
+        raise TraceEvidenceError('invalid native session records') from None
+    values=(text,*_text_values(rows))
     known_values = tuple(secret for secret in secrets if secret)
-    known_value_matched = any(secret in text for secret in known_values)
+    known_value_matched = any(secret in value for secret in known_values for value in values)
     families = tuple(name for name, pattern in (
-        ('sk_token', r'sk-[A-Za-z0-9_-]{8,}'),
-        ('bearer', r'(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)'),
-    ) if re.search(pattern, text))
+        ('sk_token', SK_TOKEN_PATTERN),
+        ('bearer', BEARER_PATTERN),
+    ) if any(re.search(pattern, value) for value in values))
     if known_value_matched or families:
         raise NativeCheckpointCredentialError(known_values_checked=bool(known_values),
             known_value_matched=known_value_matched, pattern_families=families)
-    def constant(value):raise ValueError('nonfinite native record')
-    rows=[json.loads(line,parse_constant=constant) for line in decoded.split(b'\n') if line.strip()]
     if not rows or any(not isinstance(row,dict) for row in rows):raise TraceEvidenceError('invalid native session records')
     header=rows[0]
     if header.get('type')!='session' or header.get('version')!=3 or header.get('id')!=session_id or not isinstance(header.get('cwd'),str):

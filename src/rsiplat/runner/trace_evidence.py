@@ -17,6 +17,8 @@ SCHEMA = "rsiplat.native_trace.v1"
 ARCHIVE_REL = ".rsi/session_evidence.tar.gz"
 RECEIPT_REL = ".rsi/session_evidence_receipt.json"
 CONFIG_ENV = "RSI_AGENT_EVIDENCE_CONFIG"
+SK_TOKEN_PATTERN = r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}"
+BEARER_PATTERN = r"(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)"
 
 
 @dataclass(frozen=True)
@@ -65,16 +67,29 @@ def credential_values(environment: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(sorted({environment[name] for name in names if environment.get(name)}, key=len, reverse=True))
 
 
+def _text_values(value):
+    """Inspect JSON strings after unescaping, including dictionary keys."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            yield key
+            yield from _text_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _text_values(child)
+
+
 def _redact(value, secrets):
     if isinstance(value, str):
         for secret in secrets:
             value = value.replace(secret, "[REDACTED]")
-        value = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", value)
-        return re.sub(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", value)
+        value = re.sub(SK_TOKEN_PATTERN, "[REDACTED]", value)
+        return re.sub(BEARER_PATTERN, "Bearer [REDACTED]", value)
     if isinstance(value, list):
         return [_redact(item, secrets) for item in value]
     if isinstance(value, dict):
-        return {key: "[REDACTED]" if re.search(r"(?i)(api_key|authorization|password|secret|(?:^|_)token$)", key)
+        return {_redact(key, secrets): "[REDACTED]" if re.search(r"(?i)(api_key|authorization|password|secret|(?:^|_)token$)", key)
                 else _redact(item, secrets) for key, item in value.items()}
     return value
 
@@ -226,11 +241,12 @@ def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes
             if len(payload) != item["bytes"] or hashlib.sha256(payload).hexdigest() != item["sha256"]:
                 raise TraceEvidenceError("native trace integrity mismatch")
             text = payload.decode("utf-8")
-            if any(secret in text for secret in secrets):
-                raise TraceEvidenceError("configured credential remains in native trace")
-            if re.search(r"sk-[A-Za-z0-9_-]{8,}|(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)", text):
-                raise TraceEvidenceError("credential-shaped value remains in native trace")
             rows = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
+            values = (text, *_text_values(rows))
+            if any(secret and secret in value for secret in secrets for value in values):
+                raise TraceEvidenceError("configured credential remains in native trace")
+            if any(re.search(pattern, value) for pattern in (SK_TOKEN_PATTERN, BEARER_PATTERN) for value in values):
+                raise TraceEvidenceError("credential-shaped value remains in native trace")
             if any(not isinstance(row, dict) for row in rows) or len(rows) != item["rows"] or _native_records(rows, item["kind"]) != item["native_records"]:
                 raise TraceEvidenceError("native trace row metadata mismatch")
             native += item["native_records"]
