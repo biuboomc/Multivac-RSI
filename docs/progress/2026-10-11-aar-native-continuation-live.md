@@ -58,3 +58,24 @@ final summary was absent at the latest inspection. Gödel question six remains
 held. No user experiment storage was cleaned. The complete original platform
 goal remains active, including five-task audit, evaluation library acceptance,
 local serving, hard boundaries, recursive RSI and external-user usability.
+
+## Subsequent first method and submission
+
+At `2026-10-10T18:07:13Z`, Monitor recorded `method_executed` for
+`cand1-sft-arith`. Retained method state is completed with one execution,
+all three required checks true, and approval hash equal to the canonical
+MethodBinding digest. Closure SHA256 is
+`876c3d9b23650733ab8039abcf8d1508bfb31386a475344cc1ddcbcf22abe2e2`;
+output artifact SHA256 is
+`2fa5d1281fbced3c0abce9e1451082163c1bb4b4b4ffdea108bb7df310cbaff6`.
+Agent `eval.submit_attempt` succeeded at `18:08:40Z`. Completed evaluation
+history was still empty; this is an accepted scoring request, not a score.
+
+The diagnostic initially compared approval with a nonexistent serialized
+`binding.sha256` field. That field is a derived property, not stored by
+dataclass serialization. Recomputing its canonical digest confirmed matching
+approval. No method state or approval was changed to obtain this evidence.
+
+AI4AI Monitor recorded `task_final_evaluation_started` at `18:06:03Z` for
+the Agent-selected candidate, handle `eval-64f48d7ad6054c60a32665c09262aedb`.
+Final aggregate summary was still absent. The original goal remains open.
