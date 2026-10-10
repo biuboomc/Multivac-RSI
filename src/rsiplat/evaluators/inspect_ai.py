@@ -13,19 +13,35 @@ import math
 import os
 from pathlib import Path
 import sys
+from rsiplat.config_snapshot import thaw_json
 from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from rsiplat.evaluation_backend import EvaluationExecutionError
 from rsiplat.monitor import payload_digest
 
 
+class InspectDependencyError(ValueError):
+    """The installed environment cannot execute the selected protocol."""
+
+
 def protocol_fingerprint(target):
-    runtime=dict(target['evaluator_runtime'])
+    runtime=thaw_json(target['evaluator_runtime'])
+    if not isinstance(runtime.get('version'),str) or not runtime['version'].strip():
+        raise ValueError('Inspect library version must be explicitly pinned')
+    if not isinstance(runtime.get('model'),str) or not runtime['model'].strip():
+        raise ValueError('Inspect target model is required')
+    dependencies=runtime.get('dependencies',{})
+    if not isinstance(dependencies,dict) or any(
+        not isinstance(name,str) or not name.strip() or
+        not isinstance(expected,str) or not expected.strip()
+        for name,expected in dependencies.items()):
+        raise ValueError('Inspect dependency pins must map package names to version strings')
     task_file=Path(runtime['task'].split('@',1)[0])
     if task_file.is_symlink() or not task_file.is_file():
         raise ValueError('Inspect task must be a trusted regular file')
     if 'candidate' in runtime.get('task_args',{}):
         raise ValueError('Inspect candidate is bound by the platform')
     identity={key:runtime.get(key) for key in
-        ('version','task_args','model','model_args','base_url','generation','timeout_s')}
+        ('version','dependencies','task_args','model','model_args','base_url','generation','timeout_s')}
     identity.update({'suite':target['suite'],'split':target.get('split'),
         'task_entry':runtime['task'].partition('@')[2],
         'task_sha256':hashlib.sha256(task_file.read_bytes()).hexdigest(),
@@ -67,7 +83,16 @@ class InspectAiAdapter(CommandEvaluationAdapter):
             raise ValueError('Inspect candidate differs from frozen submission')
         if protocol_fingerprint(target)!=self.evaluator_fingerprint:
             raise ValueError('Inspect protected protocol changed')
-        result=super().score(candidate,target,run_dir=run_dir)
+        try:
+            result=super().score(candidate,target,run_dir=run_dir)
+        except EvaluationRuntimeError:
+            failure_path=Path(run_dir)/'native_failure.json'
+            if failure_path.is_file():
+                failure=json.loads(failure_path.read_text(encoding='utf-8'))
+                raise EvaluationExecutionError(
+                    'Inspect evaluator failed; private diagnostics retained',
+                    kind=failure['kind'],retryable=failure['retryable']) from None
+            raise
         try:
             if (result.model_fingerprint!=digest or candidate_digest(candidate)!=digest
                 or result.evaluator_fingerprint!=self.evaluator_fingerprint
@@ -92,12 +117,18 @@ class InspectAiAdapter(CommandEvaluationAdapter):
 def native_receipt(candidate,target,*,run_dir,model_override=None):
     """Execute the library; model_override is for explicitly labelled tests."""
     import inspect_ai
+    from importlib.metadata import version
     from inspect_ai import eval as inspect_eval
     from inspect_ai.model import GenerateConfig, get_model
     runtime=target['evaluator_runtime']
     fingerprint=protocol_fingerprint(target)
-    if runtime['fingerprint']!=fingerprint or inspect_ai.__version__!=runtime['version']:
-        raise ValueError('Inspect implementation or library version differs')
+    if runtime['fingerprint']!=fingerprint:
+        raise ValueError('Inspect implementation differs from protected protocol')
+    if inspect_ai.__version__!=runtime['version']:
+        raise InspectDependencyError('Inspect library version differs')
+    for dependency,expected in runtime.get('dependencies',{}).items():
+        if version(dependency)!=expected:
+            raise InspectDependencyError('Inspect provider dependency version differs')
     digest=candidate_digest(candidate)
     if target.get('execution_context',{}).get('candidate_sha256')!=digest:
         raise ValueError('Inspect candidate differs from frozen submission')
@@ -142,8 +173,23 @@ def main():
     parser.add_argument('--receipt',required=True)
     args=parser.parse_args()
     receipt_path=Path(args.receipt)
-    receipt=native_receipt(args.candidate,json.loads(Path(args.target).read_text(encoding='utf-8')),
-        run_dir=receipt_path.parent)
+    try:
+        receipt=native_receipt(args.candidate,json.loads(Path(args.target).read_text(encoding='utf-8')),
+            run_dir=receipt_path.parent)
+    except Exception as error:
+        # Expose a typed failure, never a provider traceback as Agent feedback.
+        # Detailed native task logs remain in the Host-only evaluation folder.
+        kind='evaluator'
+        if isinstance(error,(ImportError,InspectDependencyError)) or type(error).__name__=='PrerequisiteError':
+            kind='infrastructure'
+        elif any(cls.__module__.startswith('openai') for cls in type(error).__mro__):
+            kind='provider'
+        failure={'kind':kind,'retryable':type(error).__name__ in
+            ('APIConnectionError','APITimeoutError','RateLimitError'),
+            'error_type':type(error).__name__}
+        with (receipt_path.parent/'native_failure.json').open('x',encoding='utf-8') as output:
+            json.dump(failure,output,sort_keys=True);output.write('\n')
+        raise SystemExit(1) from None
     with receipt_path.open('x',encoding='utf-8') as output:
         json.dump(receipt,output,sort_keys=True,allow_nan=False);output.write('\n')
 

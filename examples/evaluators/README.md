@@ -29,6 +29,11 @@
 桥接源码、库版本、模型及解码配置、suite/split 和 protected_assets 的内容。
 私有数据文件应在 `protected_assets` 显式声明，不能只给路径而不绑定内容。
 task_args 不允许覆盖 candidate；Broker 提供冻结候选摘要。
+真实 OpenAI-compatible provider 需要另外安装 `openai` SDK；本次固定为
+`inspect-ai==0.3.278` 与 `openai==3.4.0`。该 Inspect 版本没有 `openai` extra，
+不能用 `inspect-ai[openai]` 代替显式 SDK 依赖。基础安装加 mockllm 验证
+不覆盖该 SDK。`dependencies` 可声明 provider SDK 的确切版本，
+也会绑定到协议并在执行前核对；依赖 manifest 应列入 protected_assets。
 
 评测返回库原生指标名（如 match.accuracy），保留 private_native_logs 原生日志；
 同时核对实际执行的 task、split、candidate 参数、完整样本数和前后摘要。

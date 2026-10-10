@@ -2,11 +2,15 @@
 import json
 from pathlib import Path
 import sys
+from types import MappingProxyType
 
 import pytest
 from rsiplat.evaluators.inspect_ai import InspectAiAdapter, native_receipt, protocol_fingerprint
 from rsiplat.monitor import payload_digest
 from rsiplat.evaluation_runtime import default_evaluation_registry
+from rsiplat.evaluation_runtime import evaluation_backend_from_config
+from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from rsiplat.evaluation_backend import EvaluationExecutionError
 
 
 def target_for(tmp_path,version='0.3.278'):
@@ -35,6 +39,46 @@ def test_inspect_protocol_binds_task_and_rejects_candidate_override(tmp_path):
     assert 'inspect_ai' in default_evaluation_registry().names('evaluation_backend')
 
 
+def test_inspect_dependency_failure_is_typed_without_private_traceback(tmp_path,monkeypatch):
+    candidate,target=target_for(tmp_path)
+    adapter=InspectAiAdapter.from_target(target)
+    def failing_command(self,candidate,target,*,run_dir):
+        Path(run_dir).mkdir()
+        (Path(run_dir)/'native_failure.json').write_text(json.dumps(
+            {'kind':'infrastructure','retryable':False,'error_type':'PrerequisiteError'}))
+        raise EvaluationRuntimeError('private provider configuration and traceback')
+    monkeypatch.setattr(CommandEvaluationAdapter,'score',failing_command)
+    with pytest.raises(EvaluationExecutionError) as caught:
+        adapter.score(candidate,target,run_dir=tmp_path/'failed')
+    assert caught.value.failure.kind=='infrastructure'
+    assert caught.value.failure.retryable is False
+    assert 'configuration' not in str(caught.value)
+    assert adapter.receipt() is None
+
+
+def test_inspect_backend_rejects_invalid_protocol_before_accepting_job(tmp_path):
+    _candidate,target=target_for(tmp_path)
+    target['evaluator_runtime']['fingerprint']='wrong'
+    with pytest.raises(ValueError,match='protocol fingerprint differs'):
+        evaluation_backend_from_config(target)
+
+
+@pytest.mark.parametrize('dependencies',[[],None,{'openai':3},{'':'3.4.0'},{'openai':''}])
+def test_inspect_dependency_config_is_validated_before_execution(tmp_path,dependencies):
+    _candidate,target=target_for(tmp_path)
+    target['evaluator_runtime']['dependencies']=dependencies
+    with pytest.raises(ValueError,match='dependency pins'):
+        evaluation_backend_from_config(target)
+
+
+def test_inspect_protocol_accepts_frozen_configuration_mapping(tmp_path):
+    _candidate,target=target_for(tmp_path)
+    expected=protocol_fingerprint(target)
+    target['evaluator_runtime']=MappingProxyType(dict(target['evaluator_runtime'],
+        generation=MappingProxyType(target['evaluator_runtime']['generation'])))
+    assert protocol_fingerprint(MappingProxyType(target))==expected
+
+
 def test_inspect_native_library_executes_tool_and_scores_bound_candidate(tmp_path):
     inspect_ai=pytest.importorskip('inspect_ai')
     from inspect_ai.model import get_model, ModelOutput, ChatCompletionChoice, ChatMessageAssistant
@@ -51,6 +95,18 @@ def test_inspect_native_library_executes_tool_and_scores_bound_candidate(tmp_pat
     assert receipt['metadata']['native_tool_messages']==1
     assert receipt['metadata']['test_model_override'] is True
     assert list((tmp_path/'run/private_native_logs').glob('*.json'))
+
+
+def test_inspect_rejects_provider_dependency_drift_before_model_call(tmp_path):
+    inspect_ai=pytest.importorskip('inspect_ai')
+    candidate,target=target_for(tmp_path,inspect_ai.__version__)
+    original=target['evaluator_runtime']['fingerprint']
+    target['evaluator_runtime']['dependencies']={'inspect-ai':'0.0.0'}
+    target['evaluator_runtime']['fingerprint']=protocol_fingerprint(target)
+    assert target['evaluator_runtime']['fingerprint']!=original
+    with pytest.raises(ValueError,match='provider dependency version differs'):
+        native_receipt(candidate,target,run_dir=tmp_path/'rejected')
+    assert not (tmp_path/'rejected/private_native_logs').exists()
 
 
 def test_inspect_native_command_receipt_through_platform_adapter(tmp_path,monkeypatch):
