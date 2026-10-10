@@ -13,7 +13,7 @@ import threading
 import statistics
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -177,6 +177,7 @@ class EvalBroker:
     _selected_attempt_id: str | None = field(default=None, repr=False)
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
     _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
+    _retired_reference_attempts: set[str] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
@@ -355,6 +356,14 @@ class EvalBroker:
                 "backend": entry["handle"].backend, "run_dir": str(entry["handle"].run_dir)}}
                 for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
                 and self._reference_attempts.get(entry["reference_id"]) == aid},
+            "candidate_evaluations": {aid: {"record": asdict(entry["record"]),
+                "handle": {"id": entry["handle"].id, "backend": entry["handle"].backend,
+                           "run_dir": str(entry["handle"].run_dir)}}
+                for aid, entry in self._pending_evaluations.items() if not entry.get("reference_id")
+                and not any(record.attempt_id == aid for record in self._history)},
+            "retired_reference_attempts": sorted(self._retired_reference_attempts | {
+                aid for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
+                and self._reference_attempts.get(entry["reference_id"]) != aid}),
         }
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
@@ -416,12 +425,13 @@ class EvalBroker:
                 raise ValueError("selected attempt is not in saved history")
             if raw["saw_last_result"] and last_result is None:
                 raise ValueError("observed feedback is missing")
-            for key in ("references", "reference_evaluations"):
+            for key in ("references", "reference_evaluations", "candidate_evaluations"):
                 if not isinstance(raw.get(key, {}), dict):
                     raise ValueError("invalid reference state")
             references: dict[str, tuple[Path, str]] = {}
             reference_attempts: dict[str, str] = {}
             handles: dict[str, tuple[Any, str, str]] = {}
+            from rsiplat.evaluation_backend import EvaluationHandle
             for rid, reference in raw.get("references", {}).items():
                 if not isinstance(reference, dict) or not isinstance(reference.get("path"), str):
                     raise ValueError("invalid reference descriptor")
@@ -439,7 +449,6 @@ class EvalBroker:
                         raise ValueError("invalid reference attempt identity")
                     reference_attempts[rid] = aid
             for aid, saved in raw.get("reference_evaluations", {}).items():
-                from rsiplat.evaluation_backend import EvaluationHandle
                 if not isinstance(saved, dict) or not isinstance(saved.get("handle"), dict):
                     raise ValueError("invalid saved reference handle")
                 rid = saved["reference_id"]
@@ -454,6 +463,48 @@ class EvalBroker:
                 handles[aid] = (handle, rid, saved["candidate_sha256"])
             if set(reference_attempts.values()) != set(handles):
                 raise ValueError("saved reference evaluation handle is missing")
+            candidates: dict[str, tuple[Any, SubmitRecord]] = {}
+            for aid, saved in raw.get("candidate_evaluations", {}).items():
+                if not isinstance(saved, dict) or not isinstance(saved.get("record"), dict) or not isinstance(saved.get("handle"), dict):
+                    raise ValueError("invalid saved candidate evaluation")
+                record = SubmitRecord(**saved["record"])
+                if aid != record.attempt_id or aid in seen or aid in handles:
+                    raise ValueError("candidate attempt identity mismatch")
+                if not isinstance(record.kind, str) or not record.kind or not isinstance(record.payload_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", record.payload_sha256):
+                    raise ValueError("invalid candidate identity")
+                if not isinstance(record.saw_last_result, bool) or not isinstance(record.answers, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in record.answers.items()):
+                    raise ValueError("invalid candidate feedback or answers")
+                if any(not isinstance(value, str) for value in (record.rationale, record.changed_surface)) or record.payload_path is not None and not isinstance(record.payload_path, str):
+                    raise ValueError("invalid candidate metadata")
+                if record.candidate_ref is not None and not isinstance(record.candidate_ref, dict):
+                    raise ValueError("invalid saved candidate reference")
+                frozen = (record.candidate_ref or {}).get("frozen_path")
+                path = Path(frozen) if isinstance(frozen, str) else None
+                if path is not None and not path.resolve().is_relative_to((self._state_path.parent / "frozen_candidates").resolve()):
+                    raise ValueError("saved candidate is outside frozen run storage")
+                if record.payload_path is not None and path is None:
+                    raise ValueError("saved candidate lacks frozen path")
+                if payload_digest(kind=record.kind, answers=record.answers, path=path) != record.payload_sha256:
+                    raise ValueError("saved candidate digest differs")
+                descriptor = saved["handle"]
+                if any(not isinstance(descriptor[key], str) or not descriptor[key] for key in ("id", "backend", "run_dir")):
+                    raise ValueError("invalid candidate handle")
+                handle = EvaluationHandle(descriptor["id"], descriptor["backend"], Path(descriptor["run_dir"]))
+                if handle.run_dir.resolve() != (self._state_path.parent / "evaluation_runs" / aid).resolve():
+                    raise ValueError("candidate handle directory mismatch")
+                candidates[aid] = (handle, record)
+            retired = raw.get("retired_reference_attempts", [])
+            if not isinstance(retired, list) or any(not isinstance(aid, str) or not re.fullmatch(r"ref-[A-Za-z0-9_.-]+", aid) for aid in retired) or len(set(retired)) != len(retired):
+                raise ValueError("invalid retired reference identity")
+            if set(retired) & (seen | set(handles) | set(candidates)):
+                raise ValueError("retired reference collides with active attempt")
+            # Old snapshots did not persist pending candidates. Refuse an
+            # incomplete restoration instead of losing the reservation or
+            # starting the evaluator again. Migration requires explicit proof.
+            evaluation_root = self._state_path.parent / "evaluation_runs"
+            known = seen | set(handles) | set(candidates) | set(retired)
+            if evaluation_root.exists() and any(path.is_dir() and path.name not in known for path in evaluation_root.iterdir()):
+                raise ValueError("evaluation directory has no saved attempt identity")
             # Validate primitive state before changing counters or reattaching a
             # backend. Corruption must never silently become a fresh session.
             self._started_at_wall = float(started)
@@ -463,12 +514,18 @@ class EvalBroker:
             self._selected_attempt_id = selected
             self._reference_candidates = references
             self._reference_attempts = reference_attempts
+            self._retired_reference_attempts = set(retired)
             for aid, (handle, rid, digest) in handles.items():
                 # The bridge explicitly refuses a running resume. Never start
                 # another evaluation just because the observer restarted.
                 self.evaluation_backend.resume(handle)
                 self._pending_evaluations[aid] = {"handle":handle, "reference_id":rid,
                     "candidate_sha256":digest, "finalized":False, "error":None}
+            for aid, (handle, record) in candidates.items():
+                self.evaluation_backend.resume(handle)
+                self._pending_evaluations[aid] = {"record":record, "handle":handle,
+                    "finalized":False, "error":None}
+            self._claimed_attempt_ids.update(known)
         except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
             raise EvalBrokerError("saved broker state cannot be restored", "runtime") from exc
 
@@ -680,6 +737,7 @@ class EvalBroker:
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
+                self._persist_state()
                 self.monitor.note_gate("eval_started", ok=True, attempt_id=aid, evaluation_handle=handle.id, digest=digest[:16])
                 if not asynchronous:
                     self.evaluation_backend.wait(handle)
@@ -751,8 +809,7 @@ class EvalBroker:
                     except EvalBrokerError as exc:
                         entry["error"] = str(exc)
                 entry["finalized"] = True
-                if entry.get("reference_id"):
-                    self._persist_state()
+                self._persist_state()
             public_state = "failed" if entry["error"] else state.state
             failure = None
             if public_state == "failed":
