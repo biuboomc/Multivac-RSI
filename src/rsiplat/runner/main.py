@@ -314,6 +314,8 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                     harness, prompt=prompt, workdir=workdir,
                     session_id=args.session_id, stop=stop,
                     progress_reader=owned_progress_from_gate,
+                    deadline_at=start_cfg.get('iteration_deadline_at'),
+                    budget_deadline_at=start_cfg.get('run_deadline_at'),
                 )
             else:
                 from rsiplat.runner.iteration_session import run_iteration_session

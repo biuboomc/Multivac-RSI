@@ -12,6 +12,7 @@ original prompt-only compatibility behavior.
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,6 +80,9 @@ def run_owned_session(
     max_turns: int | None = None,
     stop: IterationStop | None = None,
     progress_reader: Callable[[], Mapping[str, Any]] | None = None,
+    deadline_at: float | None = None,
+    budget_deadline_at: float | None = None,
+    wall_clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """Run turns until the agent stops.
 
@@ -109,10 +113,33 @@ def run_owned_session(
         return {}
 
     started = time.monotonic()
+    for deadline in (deadline_at,budget_deadline_at):
+        if deadline is not None and (type(deadline) not in (int,float)
+            or not math.isfinite(deadline) or deadline<0):
+            raise ValueError('session deadlines must be finite wall-clock timestamps')
+    if deadline_at is not None and (stop is None or stop.mode!='wall_time'):
+        raise ValueError('iteration deadline requires a wall_time stop policy')
+    clock=wall_clock or time.time
+    deadlines=[(value,reason) for value,reason in
+        ((deadline_at,'wall_time'),(budget_deadline_at,'budget_exhausted')) if value is not None]
+    deadlines.sort(key=lambda item:item[0])
+    def time_stop():
+        if deadlines and clock()>=deadlines[0][0]:
+            return deadlines[0][1]
+        if stop is not None and stop.mode=='wall_time' and deadline_at is None and time.monotonic()-started>=float(stop.wall_s or 0):
+            return 'wall_time'  # Explicit legacy caller without frozen timing.
+        return None
     current = prompt
     turn = 0
     safety_cap = max_turns
     while True:
+        reason=time_stop()
+        if reason:
+            report={'stop':reason,'turns':turn}
+            if stop is not None:
+                try:report['completed_attempts']=int(progress().get('completed_attempts') or 0)
+                except Exception:report['completed_attempts']=None
+            return report
         if safety_cap is not None and turn >= safety_cap:
             report: dict[str, Any] = {"stop": "max_turns", "turns": turn}
             if stop is not None:
@@ -139,8 +166,9 @@ def run_owned_session(
             feedback_read = state.get("feedback_read") is True
             if stop.mode == "attempts" and completed >= int(stop.max_attempts or 0) and feedback_read:
                 return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
-            if stop.mode == "wall_time" and time.monotonic() - started >= float(stop.wall_s or 0):
-                return {"stop": "wall_time", "turns": turn, "completed_attempts": completed}
+            reason=time_stop()
+            if reason:
+                return {'stop':reason,'turns':turn,'completed_attempts':completed}
             if getattr(result, "status", None) != "ok":
                 return {
                     "stop": "provider_refusal" if getattr(result,"error_kind",None)=="provider_refusal" else "turn_error",

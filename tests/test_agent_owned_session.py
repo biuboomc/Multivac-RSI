@@ -108,3 +108,55 @@ def test_trusted_progress_source_overrides_agent_writable_status(tmp_path):
                               progress_reader=lambda: {"completed_attempts": int(harness.turns >= 2), "feedback_read": harness.turns >= 2})
     assert report["turns"] == 2
     assert report["completed_attempts"] == 1
+
+
+def test_restart_after_frozen_deadline_does_not_launch_another_model_turn(tmp_path):
+    now=[1000];calls=[]
+    class Harness:
+        def run_turn(self,prompt,*,session_id):
+            calls.append(prompt);now[0]=1061
+            return SimpleNamespace(status='ok',error=None)
+    stop=IterationStop.from_mapping({'mode':'wall_time','wall_s':60})
+    kwargs={'prompt':'goal','workdir':tmp_path,'stop':stop,'deadline_at':1060,
+        'budget_deadline_at':1600,'wall_clock':lambda:now[0],
+        'progress_reader':lambda:{'completed_attempts':1,'feedback_read':True}}
+    first=run_owned_session(Harness(),**kwargs)
+    second=run_owned_session(Harness(),**kwargs)
+    assert first=={'stop':'wall_time','turns':1,'completed_attempts':1}
+    assert second=={'stop':'wall_time','turns':0,'completed_attempts':1}
+    assert calls==['goal']
+
+
+def test_budget_deadline_stops_agent_decides_without_inventing_attempt_cap(tmp_path):
+    class Harness:
+        def run_turn(self,*args,**kwargs):pytest.fail('expired run made a model request')
+    report=run_owned_session(Harness(),prompt='goal',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'agent_decides'}),budget_deadline_at=1000,
+        wall_clock=lambda:1001,progress_reader=lambda:{'completed_attempts':35})
+    assert report=={'stop':'budget_exhausted','turns':0,'completed_attempts':35}
+
+
+def test_earliest_authoritative_deadline_wins_and_workspace_cannot_reset_it(tmp_path):
+    rsi=tmp_path/'.rsi';rsi.mkdir()
+    (rsi/'inventory.json').write_text(json.dumps({'iteration_stop':{'mode':'wall_time','wall_s':999999},
+        'iteration_deadline_at':999999}))
+    class Harness:
+        def run_turn(self,*args,**kwargs):pytest.fail('workspace hint extended frozen deadline')
+    report=run_owned_session(Harness(),prompt='goal',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'wall_time','wall_s':600}),deadline_at=1600,
+        budget_deadline_at=1100,wall_clock=lambda:1200)
+    assert report['stop']=='budget_exhausted' and report['turns']==0
+
+
+@pytest.mark.parametrize('deadline',[True,-1,float('nan'),float('inf'),'1600'])
+def test_invalid_deadline_refused_before_driver_call(tmp_path,deadline):
+    with pytest.raises(ValueError,match='finite wall-clock'):
+        run_owned_session(None,prompt='goal',workdir=tmp_path,budget_deadline_at=deadline)
+
+
+def test_expired_deadline_preserves_unknown_progress_when_gate_unreachable(tmp_path):
+    def unavailable():raise RuntimeError('unreachable Gate')
+    report=run_owned_session(None,prompt='goal',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'agent_decides'}),budget_deadline_at=1000,
+        wall_clock=lambda:1001,progress_reader=unavailable)
+    assert report=={'stop':'budget_exhausted','turns':0,'completed_attempts':None}

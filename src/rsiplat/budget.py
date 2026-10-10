@@ -304,6 +304,15 @@ class Budget:
         self.ledger.record(LedgerKind.REJECTED, ref=ref, charged=False, note=reason, data={"code": code})
 
     # ---- querying -----------------------------------------------------------
+    @property
+    def started_at_wall(self) -> float:
+        """Persisted run origin; worker restarts must not choose a new origin."""
+        return float(self._started_at_wall)
+
+    @property
+    def deadline_at_wall(self) -> float:
+        return self.started_at_wall+self.spec.wall_s
+
     def elapsed_s(self) -> float:
         if self._resumed and self._started_at_wall is not None:
             return max(0.0, float(self._wall_clock()) - self._started_at_wall)

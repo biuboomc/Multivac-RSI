@@ -92,6 +92,12 @@ def bind_agent_runtime_authority(host, environment):
     runtime = json.loads(environment["RSI_AGENT_RUNTIME_CONFIG"])
     runtime["loop_ownership"] = intent["ownership"]
     runtime["iteration_stop"] = dict(intent["stop"])
+    budget=getattr(host,'budget',None)
+    if budget is None:
+        raise ValueError('configured Agent authority requires persisted run timing')
+    runtime['run_deadline_at']=budget.deadline_at_wall
+    runtime['iteration_deadline_at']=(budget.started_at_wall+float(intent['stop']['wall_s'])
+        if intent['stop']['mode']=='wall_time' else None)
     environment["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps(runtime)
 
 
