@@ -1,17 +1,26 @@
 """Host reassembly must preserve the Agent's retained research context."""
 import json
-from pathlib import Path
 
 import pytest
 
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
 from rsiplat.task_package import load_task_package
+from conftest import make_task
 
 
 @pytest.mark.parametrize('missing', [None, 'inventory.json', 'opening_brief.md', 'run_intent.json'])
 def test_package_resume_preserves_context_and_cumulative_budget(tmp_path, missing):
-    package = load_task_package(Path(__file__).parents[1]/'examples/task_packages/anthropic_aar_sycophancy')
+    root=tmp_path/'package';root.mkdir()
+    make_task(strict=False,train_gpu=0).save(root/'task.json')
+    (root/'manifest.json').write_text(json.dumps({
+        'schema_version':'1.0.0','task_spec':'task.json','opening_brief_text':'Research a code candidate.',
+        'evaluation_config':{'config_id':'fixture','benchmark':'fixture','ownership':'agent_owned',
+            'targets':[{'id':'main','adapter':'command','modality':'agent','suite':'fixture',
+                        'candidate_kind':'code','feedback':'aggregate',
+                        'metrics':[{'id':'score','direction':'maximize'}],
+                        'evaluator_runtime':{'fingerprint':'fixture@1','command':['python','-c','pass']}}]}}))
+    package = load_task_package(root)
     backend = LocalProcessBackend(tmp_path/'units')
     run = tmp_path/'run'
     first = Host.from_task_package(package, backend, run, defer_evaluation=True)
