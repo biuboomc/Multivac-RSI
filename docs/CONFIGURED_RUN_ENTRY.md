@@ -32,6 +32,13 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 工作目录和 driver，研究 solver 与候选留给 Agent。这个 CPU 示例只声明
 dev-open 能力，不表示它能保护私有评测材料。
 
+DSH 可以通过 `agent.env.RSI_DSH_ESCALATION_FIELDS` 选择 `native`（默认）
+或 `disabled`。禁用模式在 Agent scope 中隐藏 SDK 原生工具的
+`sandbox_permissions` 和配对的 `justification`，并拒绝夹带这些字段的调用。
+正常调用仍交给原 SDK 执行器；不会修改权限预设、文件系统、网络或沙箱策略。
+这适用于部署不提供逐次权限升级的工具接口，不提供额外隔离能力，也不会
+让缺少沙箱后端的 `workspace-write` 请求变成不受限执行。
+
 在自己的 Python 包中声明 entry point：
 
 ```toml
