@@ -14,6 +14,12 @@
 
 Windows：`uv run --extra dev python -m pytest tests/test_eval_broker_gate.py tests/test_gpqa_evaluation_lifecycle.py tests/test_godel_evaluation_lifecycle.py tests/test_aime_evaluation_lifecycle.py tests/test_aar_evaluation_lifecycle.py tests/test_evaluation_backend.py tests/test_budget_resume.py tests/test_run_authority.py -p no:cacheprovider`：125 passed、1 POSIX skipped。覆盖故障状态拒绝、合法恢复及相邻任务生命周期；非全仓测试。
 
+已发布独立快照 `source/runtime/platform/platform-2b9ffc2-archive1-installed`，对应实现提交 `2b9ffc2062efd4a376738deb58e5776b20b8b5da`；wheel SHA256 `4995801a0aa2b66bf981b9f3cbcf2caabbf2a437189cebb6dbebf4e90822f5a9`。从 Git LF archive 构建并校验 wheel 与源码字节，未改变旧运行的冻结版本。
+
+Linux 任务/运行时契约选集 `platform-linux-contracts-20261010-174bd21a5d`：396 passed，无 skip/failure。专项 Broker/Gate/reference/backend/authority 检查 `broker-restore-linux-20261010-a20728e5cd`：67 passed，无 skip/failure。两个集合有重叠，不累加成独立测试数，均没有真实 provider 请求或 GPU 申请，均非全仓测试。
+
+专项第一次 `broker-restore-linux-20261010-b86de8b279` 因 pytest 临时目录过长触发 AF_UNIX path too long，失败记录保留。改用唯一短 `/tmp/rsi-br-*` 临时目录后全选集通过；没有清理用户存储。
+
 ## 实跑观察
 
 读取两个主 Agent 的有界 SDK terminal reason，均为 `DeepSeek API error (HTTP 502)`。这是 SDK 错误标签，不能据此推断实际选择了 DeepSeek 模型，也不能将 502 说成 token 或余额不足。未输出 benchmark prompt/reply 或凭据。
