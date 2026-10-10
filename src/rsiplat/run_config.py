@@ -248,6 +248,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     episode = None
     failed = False
     failure_type = None
+    failure_frames = []
     try:
         configure_compute = getattr(setup, "configure_compute", None)
         if configure_compute is not None:
@@ -341,6 +342,14 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         return report
     except BaseException as error:
         failed=True;failure_type=type(error).__name__
+        cursor=error.__traceback__
+        while cursor is not None:
+            module=cursor.tb_frame.f_globals.get('__name__','')
+            if isinstance(module,str) and (module.startswith('rsiplat.') or module.startswith('_rsiplat_plugin_')):
+                failure_frames.append({'module':module,'function':cursor.tb_frame.f_code.co_name,
+                    'line':cursor.tb_lineno})
+            cursor=cursor.tb_next
+        failure_frames=failure_frames[-8:]
         raise
     finally:
         try:
@@ -354,7 +363,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if episode is not None:
                 ready=(episode/'agent_lease_ready.json').is_file()
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
-                    'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready}
+                    'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
+                    'failure_frames':failure_frames}
                 with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                     json.dump(outcome,output,indent=2);output.write('\n')
 
