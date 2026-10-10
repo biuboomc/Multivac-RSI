@@ -20,7 +20,7 @@ from typing import Mapping
 from rsiplat.artifacts import ArtifactStore, _hash_path
 from rsiplat.candidate import ArtifactRef
 from rsiplat.config_snapshot import freeze_json, thaw_json
-from rsiplat.task_actions import TaskActionCapabilities, TaskActionError,TaskActionFailure,TaskActionPreExecutionError
+from rsiplat.task_actions import TaskActionCapabilities, TaskActionError,TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 
 TERMINAL = frozenset({"approved", "rejected", "review_failed", "completed", "execution_failed"})
 
@@ -266,7 +266,7 @@ class ReviewedMethodAction:
             # A later lease request can fail after earlier work has executed.
             # Raw rejection alone is insufficient proof of safe replay.
             failure=TaskActionFailure(kind,code)
-        if phase=='execution' and isinstance(error,TaskActionPreExecutionError):
+        if phase=='execution' and isinstance(error,(TaskActionPreExecutionError,TaskActionExecutionError)):
             failure=error.failure
         with entry.lock:
             entry.state = "review_failed" if phase == "review" else "execution_failed"

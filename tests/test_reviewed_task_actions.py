@@ -72,6 +72,24 @@ def test_permanent_policy_rejection_is_not_reexecuted(tmp_path):
     finally:controller.close()
 
 
+def test_typed_execution_failure_is_projected_without_logs_or_retry(tmp_path):
+    from rsiplat.task_actions import TaskActionExecutionError,TaskActionFailure
+    calls=[]
+    def execute(*args):
+        calls.append(True)
+        raise TaskActionExecutionError(TaskActionFailure('execution','execution_failed'))
+    controller,_live,_calls,_store=action(tmp_path,executor=execute)
+    try:
+        ack=controller.submit('proposal');wait(controller,ack['method_id'])
+        controller.execute(ack['method_id']);failed=wait(controller,ack['method_id'])
+        assert failed['failure']=={'phase':'execution','kind':'execution',
+            'code':'execution_failed','retryable':False}
+        controller.execute(ack['method_id']);assert calls==[True]
+        with pytest.raises(ValueError):
+            TaskActionExecutionError(TaskActionFailure('resource','resource_unavailable',True))
+    finally:controller.close()
+
+
 def test_late_resource_rejection_does_not_repeat_partial_execution(tmp_path):
     from rsiplat.compute.lease import LeaseRejected
     side_effects=[]

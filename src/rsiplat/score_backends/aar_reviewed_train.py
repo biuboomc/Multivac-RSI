@@ -9,13 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import uuid
 
 from rsiplat.candidate import ArtifactRef
-from rsiplat.compute.backend import BackendError, NetworkMode
+from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import LeaseSpec, Role,LeaseRejected
-from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 from rsiplat.score_backends.aar_evaluation import validate_weights
 
 
@@ -73,8 +75,26 @@ class AarReviewedTrainer:
                 '--base','/job/base','--out','/job/final_model'],
                 timeout_s=spec.timeout_s,
                 env={'PYTHONPATH':'/job/method','CUDA_VISIBLE_DEVICES':'0'})
-            if result.exit_code != 0:
-                raise BackendError('AAR reviewed TRAIN failed; private worker diagnostics retained')
+            # Worker text remains in control-plane storage, never in action
+            # feedback. Retain it before releasing a failed training lease.
+            receipt_dir = host.run_dir/'reviewed_training'/binding.method_id
+            receipt_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+            diagnostics = receipt_dir/('execution-'+uuid.uuid4().hex)
+            diagnostics.mkdir(mode=0o700)
+            evidence = {
+                'schema_version':'rsiplat.private_method_execution.v1',
+                'method_id':binding.method_id,'binding_sha256':binding.sha256,
+                'closure_sha256':binding.closure.sha256,'lease_id':str(lease),
+                'exit_code':result.exit_code,'timed_out':result.timed_out}
+            for filename, text in (
+                ('stdout.log',result.stdout),('stderr.log',result.stderr),
+                ('status.json',json.dumps(evidence,sort_keys=True)+'\n')):
+                path=diagnostics/filename
+                with path.open('x',encoding='utf-8') as stream:
+                    os.chmod(path,0o600)
+                    stream.write(text)
+            if result.exit_code != 0 or result.timed_out:
+                raise TaskActionExecutionError(TaskActionFailure('execution','execution_failed'))
             output = compute.get(lease,'/job/final_model')
             saved = host.artifacts.resolve(output)
             model_digest,manifest = validate_weights(saved)
@@ -92,8 +112,6 @@ class AarReviewedTrainer:
                 raise ValueError('AAR published candidate differs from trained artifact')
             method_root.chmod(0o755)
             destination_root.chmod(0o755)
-            receipt_dir = host.run_dir/'reviewed_training'/binding.method_id
-            receipt_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
             receipt = {'schema_version':'rsiplat.aar_reviewed_train.v1',
                        'method_id':binding.method_id,
                        'closure_sha256':binding.closure.sha256,

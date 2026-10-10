@@ -46,6 +46,15 @@ class TaskActionPreExecutionError(TaskActionError):
         super().__init__(failure.code)
 
 
+class TaskActionExecutionError(TaskActionError):
+    """Trusted executor reports a typed failure after execution has started."""
+    def __init__(self, failure: TaskActionFailure):
+        if not isinstance(failure, TaskActionFailure) or failure.retryable:
+            raise ValueError('execution failure requires a nonretryable typed failure')
+        self.failure = failure
+        super().__init__(failure.code)
+
+
 @dataclass(frozen=True)
 class TaskActionCapabilities:
     name: str
