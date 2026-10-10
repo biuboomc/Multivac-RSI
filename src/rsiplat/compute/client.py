@@ -49,6 +49,10 @@ class ComputeClient:
         ``BackendError`` (infra). Never blocks on provisioning; call ``wait``."""
         return self._gw.request(spec, self._requester)
 
+    def prepare_workspace_restore(self,workspace: Path,role: Role) -> None:
+        """Host-only, one-shot retained workspace binding for the next runtime lease."""
+        self._gw.prepare_workspace_restore(workspace,role,requester=self._requester)
+
     def wait(self, lease: LeaseId, until: str = "READY", timeout_s: float = 3600) -> LeaseState:
         """``until`` is ``"READY"`` (usable) or ``"DONE"`` (unit exited on its own)."""
         return self._gw.wait(lease, until, timeout_s, requester=self._requester)

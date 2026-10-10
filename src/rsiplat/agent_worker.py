@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import secrets
 import tempfile
@@ -13,7 +14,10 @@ from rsiplat.compute.lease import Role
 from rsiplat.compute.backend import NetworkMode
 
 
-def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None):
+def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,continuation=None):
+    if continuation is not None:
+        # An explicit recovery episode must retain its successor state too.
+        spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
     lease_role = Role(worker.get("role", "agent"))
     if lease_role not in {Role.AGENT, Role.WORKER}:
         raise ValueError("configured Agent runtime role must be agent or worker")
@@ -21,30 +25,41 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
         raise ValueError("configured driver and TCP Gate require a connected runtime role")
     env = configured_agent_env(spec)  # Missing keys fail before opening the port or allocating.
     bind_agent_runtime_authority(host, env)
+    if continuation is not None:
+        runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])
+        runtime['native_session_restore']=continuation['binding']
+        runtime['native_resume_input']=continuation['prompt']
+        env['RSI_AGENT_RUNTIME_CONFIG']=json.dumps(runtime)
     env["RSI_AGENT_TOOL_GATE_TRANSPORT"] = worker.get("tool_gate_transport", "unix_relay")
     token = secrets.token_urlsafe(32)
     socket_path = Path(tempfile.gettempdir()) / ("rsiplat-" + uuid.uuid4().hex + ".sock")
     host.start_agent_gate(socket_path, listen_tcp=worker["gate"]["listen"], token=token, unix_socket=False)
     endpoint = container_gate_endpoint(host._agent_gate.tcp_endpoint,
                                       advertise_host=worker["gate"]["advertise_host"])
-    evidence = host.run_dir / "agent_process"
+    evidence = (Path(continuation['episode'])/'agent_process') if continuation is not None else host.run_dir/'agent_process'
     evidence.mkdir(exist_ok=True)
     journal = host.trajectory_journal()
     journal.append("agent_session_start", session_id=spec.session_id, harness=spec.harness,
                    driver_model=spec.driver.model, initiator="platform", research_owner="agent",
                    transport="compute_worker")
+    if continuation is not None:
+        journal.append('agent_runtime_recreated',session_id=spec.session_id,
+            checkpoint_sha256=continuation['checkpoint_sha256'],episode=Path(continuation['episode']).name,
+            live_reattachment=False)
     journal.append("agent_runtime_role", session_id=spec.session_id, role=lease_role.value,
                    network="open", initiator="configured_transport")
     try:
+        continuation_args={'stage_metadata_only':True} if continuation is not None else {}
         result = run_agent_cpu_worker(
             host.host_compute(), prompt="Read .rsi/opening_brief.md and pursue the configured task.",
             timeout_s=spec.timeout_s, harness=spec.harness, python=spec.python,
             session_id=spec.session_id, workdir=worker["workdir"], image=worker["image"],
             env=env, gate_endpoint=endpoint, gate_token=token, stage_dir=stage_dir,
             evidence_dir=evidence, require_live_env=True,
-            runtime_source_root=worker.get("runtime_source_root"), on_ready=on_ready,
+            runtime_source_root=continuation['runtime_source_root'] if continuation is not None else worker.get("runtime_source_root"), on_ready=on_ready,
             native_evidence=spec.evidence, artifacts_resolve=getattr(getattr(host, "artifacts", None), "resolve", None),
             lease_role=lease_role,
+            **continuation_args,
             **worker["resources"],
         )
     except Exception:

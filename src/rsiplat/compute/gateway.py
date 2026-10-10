@@ -763,6 +763,26 @@ class PolicyGateway:
                 host=host, port=port, user=user, protocol=protocol, lease_id=str(lid)
             )
 
+    def prepare_workspace_restore(self,workspace: Path,role: Role,*,requester: Requester = Requester.HOST) -> None:
+        if requester is not Requester.HOST:
+            raise LeaseRejected('agent cannot choose retained Host workspaces','authz')
+        role=Role(role)
+        if role not in {Role.AGENT,Role.WORKER}:
+            raise LeaseRejected('workspace restoration is for configured runtime roles','policy')
+        method=getattr(self.backend,'prepare_workspace_restore',None)
+        if not self._caps.retained_workspace_restore or not callable(method):
+            raise LeaseRejected('backend cannot restore retained workspace','capability')
+        workspace=Path(workspace)
+        if workspace.is_symlink() or not workspace.is_dir() or workspace.resolve().parent!=self._scratch.resolve().parent:
+            raise LeaseRejected('retained workspace must be a direct run child','policy')
+        resolved=workspace.resolve()
+        if any(resolved==path or path in resolved.parents for path in self._protected_host_paths):
+            raise LeaseRejected('retained workspace overlaps protected Host state','authz')
+        with self._lock:
+            if any(live.rec.spec.role in {Role.AGENT,Role.WORKER} and live.rec.state is not LeaseState.RELEASED for live in self._live.values()):
+                raise LeaseRejected('a runtime lease is already owned by this controller','policy')
+            method(resolved,role)
+
     def host_mount_path(self, lid: LeaseId, requester: Requester = Requester.HOST) -> Path:
         """Expose an exact lease child mount only to trusted Host adapters."""
         if requester is not Requester.HOST:

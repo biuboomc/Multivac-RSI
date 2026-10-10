@@ -31,6 +31,14 @@ class DefaultTaskSetup:
     def prepare_agent(self, host, package):
         return host.workspace
 
+    def restore_agent(self,host,package):
+        if not host.resumed:raise ValueError('workspace restore requires resumed Host')
+        return host.workspace
+
+    def restore_worker(self,host,package,compute,lease):
+        if self.evaluation_binding!='startup':
+            raise ValueError('worker-ready task must implement its own restoration binding')
+
     def bind_worker(self, host, package, compute, lease):
         pass
 
@@ -51,7 +59,7 @@ def validate_setup(setup):
         raise TypeError("task setup finalize must be callable")
     if hasattr(setup, "configure_compute") and not callable(setup.configure_compute):
         raise TypeError("task setup configure_compute must be callable")
-    for method in ("restore_agent", "restore_worker"):
+    for method in ("restore_package", "restore_agent", "restore_worker"):
         if hasattr(setup, method) and not callable(getattr(setup, method)):
             raise TypeError("task setup " + method + " must be callable")
     return setup

@@ -297,7 +297,11 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         if load_opening_brief(workdir) is None:
             write_opening_brief(workdir, engine_id=args.harness)
         raw_prompt = args.prompt if args.prompt is not None else os.environ.get("RSI_PROMPT")
-        prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
+        if start_cfg.get('native_session_restore') is not None:
+            prompt=start_cfg.get('native_resume_input')
+            if not isinstance(prompt,str) or not prompt.strip():raise ValueError('native continuation requires its original recorded input')
+        else:
+            prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
         inventory_path = workdir / ".rsi" / "inventory.json"
         inventory = {}
         if inventory_path.is_file():

@@ -574,6 +574,7 @@ def run_agent_cpu_worker(
     max_turns: int | None = None,
     host_home: Path | None = None,
     stage_dir: Path | None = None,
+    stage_metadata_only: bool = False,
     evidence_dir: Path | None = None,
     require_live_env: bool | None = None,
     runtime_source_root: Path | None = None,
@@ -671,7 +672,8 @@ def run_agent_cpu_worker(
                 on_ready(compute, lid)
             if stage_dir is not None:
                 stage_agent_files(
-                    compute, lid, stage_dir, work, host_home=home
+                    compute, lid, stage_dir/'.rsi' if stage_metadata_only else stage_dir,
+                    work+'/.rsi' if stage_metadata_only else work, host_home=home
                 )
             if runtime_source_root is not None:
                 runtime_env = stage_platform_runtime(compute, lid, runtime_source_root)

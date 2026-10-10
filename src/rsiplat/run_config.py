@@ -217,14 +217,15 @@ def _initial_run_dir_available(config: RunConfig) -> bool:
                for entry in entries) and (config.run_dir / "launch.json").is_file()
 
 
-def run_from_config(config: RunConfig, *, adapter_registry=None):
+def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup
     package = config.check()
-    if not _initial_run_dir_available(config):
+    restored = resume.validate(config) if resume is not None else None
+    if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins))
@@ -250,20 +251,35 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
             configure_compute(resolver)
         if setup.evaluation_binding == "worker_ready" and config.transport != "compute_worker":
             raise ValueError("worker_ready task setup requires compute_worker transport")
-        package = setup.prepare_package(package)
+        if resume is not None:
+            for name in ('restore_agent','restore_worker'):
+                if not callable(getattr(setup,name,None)):
+                    raise ValueError('task setup does not support explicit restoration')
+            restore_package=getattr(setup,'restore_package',None)
+            package=restore_package(package,config.run_dir) if callable(restore_package) else setup.prepare_package(package)
+        else:
+            package = setup.prepare_package(package)
         if package.host.run_intent.ownership != "agent_owned":
             raise ValueError("prepared task must retain agent_owned ownership")
         if config.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
             raise ValueError("prepared local_process task must remain dev-open")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
-                                      defer_evaluation=setup.evaluation_binding == "worker_ready")
+                                      defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None)
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.
-        with path.open("x", encoding="utf-8") as stream:
-            json.dump(config.to_dict(), stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        stage = Path(setup.prepare_agent(host, package))
+        if resume is None:
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(config.to_dict(), stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+            stage = Path(setup.prepare_agent(host, package))
+            episode=None
+        else:
+            episode=resume.claim(config,restored)
+            stage=Path(setup.restore_agent(host,package))
+            host.trajectory_journal().append('run_continuation_requested',session_id=restored['binding']['session_id'],
+                mode='native_checkpoint_new_worker',checkpoint_sha256=restored['checkpoint_sha256'],
+                input_seq=restored['input_seq'],prompt_sha256=restored['prompt_sha256'])
         if not stage.is_dir():
             raise ValueError("task setup must provide an Agent staging directory")
         spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
@@ -274,23 +290,37 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
         else:
             from rsiplat.agent_worker import run_configured_worker
             def on_ready(compute, lease):
-                setup.bind_worker(host, package, compute, lease)
+                if resume is None:
+                    setup.bind_worker(host, package, compute, lease)
+                else:
+                    if Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
+                        raise ValueError('restored Compute workspace differs')
+                    setup.restore_worker(host,package,compute,lease)
                 if host._eval_broker is None:
                     raise ValueError("task setup did not bind configured evaluation before Agent execution")
                 # Authority is frozen earlier; this distinct marker means the
                 # worker lease and selected evaluator were actually bound.
                 # It does not claim a model turn, candidate or completed run.
-                marker = config.run_dir / "control" / "agent_lease_ready.json"
+                marker = (episode if episode is not None else config.run_dir/'control')/'agent_lease_ready.json'
                 if marker.exists() or marker.is_symlink():
                     raise ValueError("agent lease readiness was already recorded")
                 temporary = marker.with_suffix(".tmp")
                 with temporary.open("x", encoding="utf-8") as stream:
-                    json.dump({"schema_version": "rsiplat.agent_lease_ready.v1",
+                    ready={"schema_version": "rsiplat.agent_lease_ready.v1",
                                "session_id": spec.session_id, "lease_id": str(lease),
-                               "evaluation_bound": True}, stream, sort_keys=True)
+                               "evaluation_bound": True}
+                    if backend.capabilities().retained_workspace_restore:
+                        ready['workspace']={'host_root':str(compute.host_mount_path(lease)),
+                                            'agent_root':compute.agent_mount_path(lease)}
+                    json.dump(ready, stream, sort_keys=True)
                     stream.write("\n")
                 os.replace(temporary, marker)
-            report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
+            if resume is None:
+                report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
+            else:
+                host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
+                report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
+                    continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
         # A selected trusted plugin may apply a fixed post-selection protocol.
         # Cleanup runs separately, including when Agent startup/execution fails.
         finalize = getattr(setup, "finalize", None)
@@ -301,6 +331,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
             report = {**report, "task_finalization": dict(finalization)}
             if finalization["ok"] is False:
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+        if resume is not None:
+            (episode/'report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         return report
     finally:
         try:
@@ -317,16 +349,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
     parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")
+    parser.add_argument('--resume',type=Path,help='explicit native checkpoint continuation manifest; recreates a worker')
     args = parser.parse_args(argv)
     try:
         config = RunConfig.load(args.config)
+        from rsiplat.run_resume import RunResume
+        resume=RunResume.load(args.resume) if args.resume is not None else None
         if args.check:
             package = config.check()
+            if resume is not None:resume.validate(config)
             report = {"ok": True, "mode": "configuration_check", "task_id": package.task_spec.task_id,
                       "transport": config.transport, "backend": config.backend,
                       "driver": AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.to_dict()}
         else:
-            report = run_from_config(config)
+            report = run_from_config(config,resume=resume)
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:

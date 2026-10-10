@@ -227,13 +227,60 @@ class Ai4aiDpoTaskSetup:
             expected_model_sha256=self.expected_model_sha256, runtime=self.runtime,
             forbidden_agent_root=mount, **self.timeouts)
         self.runner._verify_assets()
+        self._bind_broker(host,package,mount,resume=False)
+        (host.run_dir/'control/dpo_execution_binding.json').write_text(json.dumps({
+            'agent_root':str(mount),'agent_path':public,'formal_assets':str(assets)},indent=2)+'\n')
+        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"host_root": str(mount)}, indent=2) + "\n", encoding="utf-8")
+
+    def restore_package(self,package,run_dir):
+        prepared=self.prepare_package(package)
+        saved=json.loads((Path(run_dir)/'control/dpo_protocol.json').read_text())
+        if saved!=self.protocol:raise ValueError('DPO fixed protocol differs from retained run')
+        authority=json.loads((Path(run_dir)/'control/authority.json').read_text())
+        original=authority['configuration']['run_intent']['evaluation']['evaluator_runtime']['fingerprint']
+        if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=original:
+            raise ValueError('DPO evaluator version differs; original plugin snapshot is required')
+        return prepared
+
+    def restore_agent(self,host,package):
+        if not host.resumed:raise ValueError('DPO restoration requires resumed Host')
+        self.frozen_upstream=host.run_dir/'control/replay_source'
+        if _source_manifest(self.frozen_upstream)!=self.source_manifest:
+            raise ValueError('DPO frozen replay source changed')
+        stage=host.run_dir/'agent_stage'
+        for name in ('opening_brief.md','run_intent.json','inventory.json','submission_workspace.json'):
+            if not (stage/'.rsi'/name).is_file() or (stage/'.rsi'/name).is_symlink():
+                raise ValueError('DPO retained Agent context is missing')
+        return stage
+
+    def restore_worker(self,host,package,compute,lease):
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace
+        self.restore_agent(host,package)
+        mount,public=resolve_submission_workspace(host,compute,lease)
+        binding=json.loads((host.run_dir/'control/dpo_execution_binding.json').read_text())
+        if binding['agent_root']!=str(mount) or binding['agent_path']!=public:
+            raise ValueError('DPO retained workspace binding differs')
+        self.formal_host,assets=create_formal_host(package,host.run_dir/'formal_host',backend=self._formal_backend(),
+            proxy_attempts=self.proxy_attempts,formal_replays=2,
+            proxy_train_timeout_s=self.timeouts['proxy_train_timeout_s'],score_timeout_s=self.timeouts['score_timeout_s'],
+            replay_budget=self.replay_budget,resume=True)
+        if str(assets)!=binding['formal_assets']:
+            raise ValueError('DPO retained Formal assets layout differs')
+        self.runner=Ai4aiDpoLeaseRunner(self.formal_host,upstream=self.frozen_upstream,asset_dir=assets,
+            proxy_file=self.proxy_file,final_file=self.final_file,image=self.image,
+            expected_model_sha256=self.expected_model_sha256,runtime=self.runtime,forbidden_agent_root=mount,**self.timeouts)
+        self.runner._verify_assets()
+        self._bind_broker(host,package,mount,resume=True)
+
+    def _bind_broker(self,host,package,mount,*,resume):
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.evaluation_runtime import default_evaluation_registry
         registry = default_evaluation_registry()
         register_dpo_evaluation(registry, runner=self.runner, profile=package.primary_profile,
                                 image=self.image, protocol=self.protocol)
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
-            adapter_registry=registry, journal=host.trajectory_journal())
+            adapter_registry=registry, journal=host.trajectory_journal(),resume=resume)
         host.bind_eval_session(broker=self.broker)
-        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"host_root": str(mount)}, indent=2) + "\n", encoding="utf-8")
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config

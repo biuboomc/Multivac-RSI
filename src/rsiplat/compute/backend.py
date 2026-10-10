@@ -169,6 +169,7 @@ class Capabilities:
     scoped_filesystem: bool = False  # readonly root plus explicitly writable directories
     protected_runtime: bool = False  # Host-only immutable program installation
     offline_loopback: bool = False   # local TCP IPC inside an offline namespace
+    retained_workspace_restore: bool = False  # recreate a runtime on an existing workspace; not live reattachment
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""

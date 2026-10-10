@@ -384,6 +384,7 @@ class RjobRlaunchBackend:
         # a new child. WORKER still creates a new child.
         self._platform_rsi_name: str | None = None
         self._remount_roles = frozenset({Role.DEPLOY, Role.TRAIN, Role.INFER})
+        self._workspace_restore_binding = None
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
 
@@ -412,6 +413,7 @@ class RjobRlaunchBackend:
             network_modes=frozenset({NetworkMode.OPEN, NetworkMode.NONE}) if self._enforce_network_policy else frozenset({NetworkMode.OPEN}),
             read_only_mounts=False,
             read_write_mounts=False,
+            retained_workspace_restore=True,
             env_injection=True,
             sessions=self._enable_sshd,
             exclusive=True,
@@ -533,6 +535,24 @@ class RjobRlaunchBackend:
         self._platform_rsi_name = name
         return name
 
+    def prepare_workspace_restore(self,workspace: Path,role: Role) -> None:
+        """Bind one recreated runtime to an existing directory without chmod/copy.
+
+        This does not reattach a stopped scheduler job. Its caller must verify
+        predecessor termination and frozen run/session identities first.
+        """
+        workspace=Path(workspace)
+        role=Role(role)
+        if role not in {Role.AGENT,Role.WORKER} or workspace.is_symlink() or not workspace.is_dir():
+            raise BackendError('invalid retained runtime workspace')
+        workspace=workspace.resolve()
+        if workspace.parent!=self._rsi_host_root or not self._rsi_dir_name_ok(workspace.name):
+            raise BackendError('retained workspace is outside backend run root')
+        with self._lock:
+            if self._workspace_restore_binding is not None:
+                raise BackendError('a workspace restoration is already prepared')
+            self._workspace_restore_binding=(role,workspace.name)
+
     def _resolve_platform_rsi_dir(self, role: Role) -> str:
         """Return the RSI directory name to mount.
 
@@ -540,6 +560,13 @@ class RjobRlaunchBackend:
           → remount (no mkdir).
         * Otherwise (first lease, or ``Role.WORKER``) → create a new child.
         """
+        if self._workspace_restore_binding is not None and role==self._workspace_restore_binding[0]:
+            name=self._workspace_restore_binding[1]
+            path=self._rsi_host_root/name
+            if path.is_symlink() or not path.is_dir():raise BackendError('retained workspace disappeared')
+            self._workspace_restore_binding=None
+            self._platform_rsi_name=name
+            return name
         if role in self._remount_roles and self._platform_rsi_name:
             name = self._platform_rsi_name
             path = self._rsi_host_root / name
