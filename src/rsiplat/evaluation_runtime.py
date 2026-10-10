@@ -57,10 +57,12 @@ def _create_evaluation(registry, kind, name, target, runtime_context):
 def default_evaluation_registry() -> AdapterRegistry:
     """Built-in evaluators and user plugins use the same factory contract."""
     from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
+    from rsiplat.evaluators.inspect_ai import InspectAiAdapter
 
     registry = AdapterRegistry()
     registry.register("evaluation", "command", lambda target: CommandEvaluationAdapter.from_target(target))
     registry.register("evaluation", "lm_eval_harness", lambda target: LmEvalHarnessAdapter.from_target(target))
+    registry.register("evaluation", "inspect_ai", lambda target: InspectAiAdapter.from_target(target))
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     registry.register("evaluation_backend", "command", lambda target: ThreadedEvaluationBackend(
         CommandEvaluationAdapter.from_target,
@@ -69,6 +71,10 @@ def default_evaluation_registry() -> AdapterRegistry:
     registry.register("evaluation_backend", "lm_eval_harness", lambda target: ThreadedEvaluationBackend(
         LmEvalHarnessAdapter.from_target,
         EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}), candidate_kinds=frozenset({"weights", "final_model"})),
+    ))
+    registry.register("evaluation_backend", "inspect_ai", lambda target: ThreadedEvaluationBackend(
+        InspectAiAdapter.from_target,
+        EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "agent"}), candidate_kinds=frozenset({"code"})),
     ))
     return registry
 

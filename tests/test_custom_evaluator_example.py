@@ -29,6 +29,7 @@ def test_external_evaluator_entry_point_and_bound_receipt(tmp_path, monkeypatch)
     entry = EntryPoint(name='evaluation_backend.json_accuracy',
         value='json_accuracy:backend_factory', group='rsiplat.adapters')
     registry.load_entry_points(entries=[entry])
+    from json_accuracy import JsonAccuracyEvaluator
     backend = evaluation_backend_from_config(target, registry=registry)
     try:
         handle = backend.evaluate(candidate, target, run_dir=tmp_path / 'evaluation')
@@ -37,6 +38,9 @@ def test_external_evaluator_entry_point_and_bound_receipt(tmp_path, monkeypatch)
         assert receipt.model_fingerprint == digest
         assert receipt.metrics == {'accuracy': .5}
         assert str(key) not in repr(receipt)
+        evaluator=JsonAccuracyEvaluator(target)
+        assert evaluator.project_feedback(receipt,policy={'metrics':[]})=={'metrics':{}}
+        assert evaluator.project_feedback(receipt,policy={'metrics':['accuracy']})=={'metrics':{'accuracy':.5}}
         candidate.write_text('{}')
         bad = backend.evaluate(candidate, target, run_dir=tmp_path / 'tampered')
         assert backend.wait(bad, timeout_s=5).state == 'failed'

@@ -1,0 +1,50 @@
+# Inspect AI 原生评测接入
+
+`inspect_tool_math.py` 是 Host 固定的原生 Inspect task，候选是 Agent 写的
+策略提示词文件。task 读取该文件，将其作为被评测 Agent 的 system message，
+调用目标模型、执行 add 工具并由 Inspect 的 match scorer 评分。
+这是一个自定义工具任务示例，不是五项论文任务之一，也不冒充官方 benchmark。
+
+平台 target 使用 `adapter: inspect_ai`、`modality: agent`、
+`candidate_kind: code`、`suite: tool_math`、`split: test`，主指标为
+`match.accuracy`。Host 的 evaluator_runtime 至少包含：
+
+```json
+{
+  "task": "/host/trusted/inspect_tool_math.py@tool_math",
+  "version": "0.3.278",
+  "python": "/host/evaluator-env/bin/python",
+  "model": "openai/your-target-model",
+  "base_url": "https://your-model-server/v1",
+  "api_key_env": "EVALUATED_AGENT_KEY",
+  "generation": {"max_tokens": 4096, "timeout": 7200},
+  "timeout_s": 7200,
+  "fingerprint": "inspect-ai@sha256:<computed protocol digest>"
+}
+```
+
+凭据只在进程环境中提供。目标模型与研究 Agent driver 分别配置，可使用
+不同服务商或本地 serve。研究 Agent 改候选策略，Host 执行固定的评测任务。
+使用 `protocol_fingerprint(target)` 在启动前计算协议摘要，绑定 task 源码、
+桥接源码、库版本、模型及解码配置、suite/split 和 protected_assets 的内容。
+私有数据文件应在 `protected_assets` 显式声明，不能只给路径而不绑定内容。
+task_args 不允许覆盖 candidate；Broker 提供冻结候选摘要。
+
+评测返回库原生指标名（如 match.accuracy），保留 private_native_logs 原生日志；
+同时核对实际执行的 task、split、candidate 参数、完整样本数和前后摘要。
+第三方 task 必须接受 candidate 参数，并按其既定语义使用候选。
+固定 scorer、gold、数据和 task 不提供给研究 Agent。
+
+目前后端在 Host 指定的 Python 环境以子进程执行，不导入候选代码。
+需要执行候选源码的任务必须另外实现 Compute/Environment 隔离后端。
+当前 Threaded bridge 不声明正在运行的取消或跨进程重接能力。
+
+验证命令：
+
+```sh
+uv run --with pytest --with inspect-ai==0.3.278 python -m pytest tests/test_inspect_ai_adapter.py
+```
+
+现有 native 验证使用明确标注的 mockllm：真实库完成一次工具调用与评分，
+并通过平台子进程解析回执。它证明库接口可运行，不证明服务商调用、
+真实研究 Agent 自主迭代、官方 benchmark 或隔离已经验收。

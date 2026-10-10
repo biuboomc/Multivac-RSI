@@ -1,0 +1,68 @@
+"""Bridge invariants and real Inspect library with explicitly mocked model."""
+import json
+from pathlib import Path
+import sys
+
+import pytest
+from rsiplat.evaluators.inspect_ai import InspectAiAdapter, native_receipt, protocol_fingerprint
+from rsiplat.monitor import payload_digest
+from rsiplat.evaluation_runtime import default_evaluation_registry
+
+
+def target_for(tmp_path,version='0.3.278'):
+    candidate=tmp_path/'policy.txt'
+    candidate.write_text('Use the provided tools and answer accurately.',encoding='utf-8')
+    task=Path(__file__).parents[1]/'examples/evaluators/inspect_tool_math.py'
+    target={'adapter':'inspect_ai','suite':'tool_math','split':'test','modality':'agent',
+        'candidate_kind':'code','feedback':'aggregate',
+        'metrics':[{'id':'match.accuracy','direction':'maximize'}],
+        'execution_context':{'candidate_sha256':payload_digest(kind='code',answers={},path=candidate)},
+        'evaluator_runtime':{'task':str(task)+'@tool_math','version':version,
+            'model':'mockllm/diagnostic','python':sys.executable,'generation':{'max_tokens':1024}}}
+    target['evaluator_runtime']['fingerprint']=protocol_fingerprint(target)
+    return candidate,target
+
+
+def test_inspect_protocol_binds_task_and_rejects_candidate_override(tmp_path):
+    candidate,target=target_for(tmp_path)
+    adapter=InspectAiAdapter.from_target(target)
+    candidate.write_text('changed')
+    with pytest.raises(ValueError,match='frozen submission'):
+        adapter.score(candidate,target,run_dir=tmp_path/'run')
+    target['evaluator_runtime']['task_args']={'candidate':'alternate'}
+    with pytest.raises(ValueError,match='bound by the platform'):
+        protocol_fingerprint(target)
+    assert 'inspect_ai' in default_evaluation_registry().names('evaluation_backend')
+
+
+def test_inspect_native_library_executes_tool_and_scores_bound_candidate(tmp_path):
+    inspect_ai=pytest.importorskip('inspect_ai')
+    from inspect_ai.model import get_model, ModelOutput, ChatCompletionChoice, ChatMessageAssistant
+    from inspect_ai.tool import ToolCall
+    candidate,target=target_for(tmp_path,inspect_ai.__version__)
+    outputs=[ModelOutput(model='diagnostic',choices=[ChatCompletionChoice(
+        message=ChatMessageAssistant(content='',tool_calls=[ToolCall('one','add',{'a':17,'b':19})]),
+        stop_reason='tool_calls')]),ModelOutput.from_content(model='diagnostic',content='36')]
+    model=get_model('mockllm/diagnostic',custom_outputs=outputs,memoize=False)
+    receipt=native_receipt(candidate,target,run_dir=tmp_path/'run',model_override=model)
+    assert receipt['metrics']['match.accuracy']==1.0
+    assert receipt['model_fingerprint']==target['execution_context']['candidate_sha256']
+    assert receipt['metadata']['completed_samples']==1
+    assert receipt['metadata']['native_tool_messages']==1
+    assert receipt['metadata']['test_model_override'] is True
+    assert list((tmp_path/'run/private_native_logs').glob('*.json'))
+
+
+def test_inspect_native_command_receipt_through_platform_adapter(tmp_path,monkeypatch):
+    inspect_ai=pytest.importorskip('inspect_ai')
+    # This model is explicitly mockllm; verifies the real library/command
+    # transport, not a provider call or successful autonomous research.
+    monkeypatch.setenv('PYTHONPATH',str(Path(__file__).parents[1]/'src'))
+    candidate,target=target_for(tmp_path,inspect_ai.__version__)
+    adapter=InspectAiAdapter.from_target(target)
+    receipt=adapter.score(candidate,target,run_dir=tmp_path/'run')
+    assert receipt.model_fingerprint==target['execution_context']['candidate_sha256']
+    assert set(receipt.metrics)=={'match.accuracy','match.stderr'}
+    assert receipt.metrics['match.accuracy']==0.0
+    raw=json.loads((tmp_path/'run/receipt.json').read_text())
+    assert raw['metadata']['library_version']==inspect_ai.__version__

@@ -330,7 +330,7 @@ OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = (
     AdapterDescriptor("lm_eval_harness", "EleutherAI/lm-evaluation-harness", ("llm",), ("weights", "final_model"), status="native_runtime_smoke_verified", host_entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter", notes="pinned ROLL image ran native ARC Easy test/2 with frozen model digest; full task lifecycle and other suites remain unverified"),
     AdapterDescriptor("opencompass", "open-compass/OpenCompass", ("llm", "vlm"), ("weights", "final_model"), notes="text/multimodal benchmark runner"),
     AdapterDescriptor("evalscope", "modelscope/evalscope", ("llm", "vlm", "agent"), ("weights", "final_model"), notes="ModelScope evaluation orchestration"),
-    AdapterDescriptor("inspect_ai", "UKGovernmentBEIS/inspect_ai", ("llm", "agent"), ("weights", "final_model", "code"), notes="solver/task and agent evaluations"),
+    AdapterDescriptor("inspect_ai", "UKGovernmentBEIS/inspect_ai", ("llm", "agent"), ("code",), status="native_library_mock_model_verified", host_entrypoint="rsiplat.evaluators.inspect_ai:InspectAiAdapter", notes="trusted native task accepts frozen policy file; native tools/scoring and subprocess receipt verified with mockllm; real model, official benchmark and Compute-backed isolation remain unverified"),
     AdapterDescriptor("vlmevalkit", "open-compass/VLMEvalKit", ("vlm",), ("weights", "final_model"), notes="VLM datasets and judge protocols"),
     AdapterDescriptor("agentbench", "THUDM/AgentBench", ("agent",), ("code", "weights", "final_model"), notes="tool-use/agent task suites"),
     AdapterDescriptor("browsergym", "ServiceNow/browsergym", ("agent",), ("code", "final_model"), notes="browser environments; environment-owned scoring"),

@@ -53,7 +53,7 @@ Host 注入的 `EvaluationRuntimeContext` 使用 Compute 接口，不持有调�
 | LLM | EleutherAI `lm-evaluation-harness` | `LmEvalHarnessAdapter` 已在固定 ROLL 镜像中运行原生 ARC Easy test/2；回执绑定完整候选摘要，详见 `docs/progress/2026-10-10-lm-eval-native-runtime.md`。其他 suite、完整 Agent 任务和恢复能力仍待验证 |
 | LLM/VLM | OpenCompass | catalog descriptor |
 | LLM/VLM/Agent | ModelScope EvalScope | catalog descriptor |
-| LLM/Agent | Inspect AI | catalog descriptor；AIME 任务已有独立 adapted backend |
+| LLM/Agent | Inspect AI | 原生 task/tools/scorer 及统一子进程回执已用 mockllm 验证；当前接收策略文件 code 候选。真实模型、官方任务及隔离仍未验收，见 `examples/evaluators/README.md` |
 | VLM | VLMEvalKit | catalog descriptor |
 | Agent | AgentBench | catalog descriptor |
 | Agent | BrowserGym | catalog descriptor，环境和分数仍由 Host 拥有 |

@@ -50,11 +50,11 @@ class JsonAccuracyEvaluator:
         return self.last
 
     def project_feedback(self, receipt, *, policy):
-        if policy == 'none':
-            return {}
-        if policy != 'aggregate':
-            raise ValueError('json_accuracy supports aggregate or none feedback only')
-        return {'metrics': dict(receipt.metrics)}
+        allowed = policy.get('metrics')
+        selected = dict(receipt.metrics)
+        if isinstance(allowed, (list, tuple, set)):
+            selected = {key: value for key, value in selected.items() if key in allowed}
+        return {'metrics': selected}
 
 
 def backend_factory(target):
