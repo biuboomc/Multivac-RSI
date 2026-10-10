@@ -26,6 +26,12 @@ Broker 现在持久化尚未进入完成历史的候选 SubmitRecord 和 evaluat
 
 新测试覆盖：后端完成而 Broker 未收取反馈的恢复、候选摘要篡改、缺失身份、运行中不支持恢复；证明只调用一次 scorer、attempt cap 不重置、反复收取不重复历史、最终选择与起始时间跨恢复保留。
 
+Windows Broker、候选恢复、GPQA/AAR/Gödel/AIME 生命周期、评测错误/后端、预算和权威配置选集：143 passed、1 POSIX skipped。五任务分支均同步了公共恢复实现，各自 Broker/候选恢复/GPQA 生命周期选集44 passed、1 POSIX skipped，保留已有未跟踪 uv.lock。未按重复测试集合累加覆盖数量。
+
+发布实现 `0537447c484fddba50b8d60df0fe732db1bcad27` 的独立运行时 `source/runtime/platform/platform-0537447-archive1-installed`，wheel SHA256 `19450ee29cb114b3dd0faefe3550e46d9e5f60e708692c90876ccfa5437a39f1`。部署校验 Git LF source/wheel/installed bytes；旧运行仍使用原冻结版本。
+
+Linux 实际执行上述实现的 Broker/candidate/reference 与任务/运行时契约选集，`platform-linux-contracts-20261010-8b0f85ec68`：467 passed，零 skip/failure；无真实 provider 请求或 GPU 申请。测试源和安装包均为0537447快照，非全仓通过声明。测试临时目录使用唯一短路径，日志和报告保留在独立 runs 目录。
+
 ## 当前运行与剩余路径
 
 AI4AI `ai4ai-20261010-1ce2c09a27` 的三次候选评测均 completed，controller 经 `/proc` 确认已结束。Agent 报告仍是 HTTP502 导致的 turn_error，未选最终候选。不能由 Host 代选或把 public128 当成 Formal413 完成。
