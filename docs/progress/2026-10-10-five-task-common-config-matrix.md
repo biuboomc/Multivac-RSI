@@ -36,9 +36,11 @@ checkout. Shared evaluator changes were propagated into the other task branches;
 AAR-specific files were intentionally excluded from branches that do not own
 that plugin, rather than importing an incomplete AAR dependency tree.
 
-Latest installed snapshot is `platform-6f2d372-archive1-installed`; its 303 selected Linux checks passed with no skips. It includes private reviewed-training diagnostics, nonretryable execution-failure projection, and Compute transport for AI4AI inputs without requiring backend-private staging fields on the configured startup path. Actual existing research runs remain pinned to earlier snapshots. Named historical AI4AI mount scripts retain an explicit compatibility path; independent physical-backend real-run acceptance remains open.
+Latest installed snapshot is `platform-a73feb9-archive1-installed`; its 330 selected Linux checks passed with no skips. It includes private reviewed-training diagnostics, nonretryable execution-failure projection, Compute transport for AI4AI inputs, strict persisted accounting and stable receipt-charge deduplication. Actual existing research runs remain pinned to earlier snapshots. Named historical AI4AI mount scripts retain an explicit compatibility path; independent physical-backend real-run acceptance remains open.
 
 Fixed Gödel replay `godel-fixed-replay-20261010-3d591645f0` also failed on a provider disconnect after five worker completions. Scheduler confirms the old worker is Stopped. Six private RPC responses exist but no retained solver prediction artifact; they cannot be treated as final predictions or formal scores.
+
+Subsequently `godel-prefix-recovery-20261010-18c57d49f1` recreated the five completed reference predictions by running only the exact known baseline against exact historical transcripts, without new provider requests. It did not reattach the old worker, reissue the sixth uncertain request, score the full test, or reconstruct arbitrary Agent code. See `2026-10-10-durable-budget-and-reference-prefix-recovery.md`. AAR's latest judge snapshot advanced to 721 completed / 721 requests while the reference lifecycle remained running.
 
 Remaining platform-wide gates include broader native-library task acceptance,
 real local-serve autonomous closure, durable cumulative budgets and running-handle recovery, enforced
