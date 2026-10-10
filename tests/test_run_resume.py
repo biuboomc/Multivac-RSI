@@ -139,3 +139,22 @@ def test_configured_continuation_restores_budget_feedback_and_selects_without_re
     assert state['launches']==2 and state['evaluations']==1
     with pytest.raises(FileExistsError):run_from_config(config,resume=resume)
     assert state['launches']==2
+
+
+def test_explicit_retry_requires_terminal_preexecution_proof(tmp_path,monkeypatch):
+    from dataclasses import replace
+    config,resume=frozen(tmp_path,monkeypatch)
+    verified=resume.validate(config);first=resume.claim(config,verified)
+    retry=replace(resume,retry_preexecution=True)
+    with pytest.raises(ValueError,match='terminal retry evidence'):retry.claim(config,verified)
+    outcome={'terminal':True,'phase':'runtime_entered','controller_pid':2147483647}
+    (first/'outcome.json').write_text(json.dumps(outcome))
+    with pytest.raises(ValueError,match='not safe'):retry.claim(config,verified)
+    outcome['phase']='failed_before_worker_ready'
+    (first/'outcome.json').write_text(json.dumps(outcome))
+    (first/'agent_lease_ready.json').write_text('{}')
+    with pytest.raises(ValueError,match='not safe'):retry.claim(config,verified)
+    (first/'agent_lease_ready.json').unlink()
+    second=retry.claim(config,verified)
+    assert second.name=='retry-0001' and (first/'request.json').exists()
+    with pytest.raises(ValueError,match='terminal retry evidence'):retry.claim(config,verified)

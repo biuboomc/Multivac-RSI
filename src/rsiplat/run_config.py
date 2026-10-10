@@ -245,6 +245,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise TypeError("task setup plugin must provide a factory")
         setup = validate_setup(factory(**thaw_json(config.task_setup_options)))
     host = None
+    episode = None
+    failed = False
+    failure_type = None
     try:
         configure_compute = getattr(setup, "configure_compute", None)
         if configure_compute is not None:
@@ -334,6 +337,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if resume is not None:
             (episode/'report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         return report
+    except BaseException as error:
+        failed=True;failure_type=type(error).__name__
+        raise
     finally:
         try:
             # Evaluators can own task-plugin leases. Drain already-authorized
@@ -343,6 +349,12 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 host.close()
         finally:
             setup.close(host)
+            if episode is not None:
+                ready=(episode/'agent_lease_ready.json').is_file()
+                outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
+                    'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready}
+                with (episode/'outcome.json').open('x',encoding='utf-8') as output:
+                    json.dump(outcome,output,indent=2);output.write('\n')
 
 
 def main(argv=None):

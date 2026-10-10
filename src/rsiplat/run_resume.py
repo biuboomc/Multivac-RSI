@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import tarfile
 
@@ -17,11 +18,13 @@ class RunResume:
     checkpoint: Path
     workspace: Path
     runtime_source_root: Path
+    retry_preexecution: bool = False
 
     @classmethod
     def load(cls,path):
         path=Path(path).resolve();raw=json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(raw,dict) or set(raw)!={'schema_version','mode','checkpoint','workspace','runtime_source_root'}:
+        required={'schema_version','mode','checkpoint','workspace','runtime_source_root'}
+        if not isinstance(raw,dict) or not required<=set(raw) or set(raw)-required-{'retry_preexecution'}:
             raise ValueError('invalid run resume manifest')
         if raw['schema_version']!=SCHEMA or raw['mode']!='native_checkpoint_new_worker':
             raise ValueError('resume must explicitly select native checkpoint with a recreated worker')
@@ -31,7 +34,9 @@ class RunResume:
             candidate=path.parent/value
             if candidate.is_symlink():raise ValueError('resume input cannot be a symlink')
             return candidate.resolve(strict=True)
-        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'))
+        retry=raw.get('retry_preexecution',False)
+        if type(retry) is not bool:raise ValueError('retry_preexecution must be boolean')
+        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'),retry)
 
     def validate(self,config):
         if self.checkpoint.is_symlink() or self.runtime_source_root.is_symlink():raise ValueError('resume input cannot be a symlink')
@@ -88,12 +93,29 @@ class RunResume:
     def claim(self,config,verified):
         folder=config.run_dir/'control/resumes'/verified['checkpoint_sha256']
         folder.parent.mkdir(parents=True,exist_ok=True)
-        folder.mkdir(mode=0o700)  # One explicit continuation per exact checkpoint.
+        try:
+            folder.mkdir(mode=0o700)  # One continuation without an explicit safe retry.
+        except FileExistsError:
+            if not self.retry_preexecution:raise
+            retries=sorted(path for path in folder.glob('retry-[0-9][0-9][0-9][0-9]') if path.is_dir())
+            previous=retries[-1] if retries else folder
+            outcome=previous/'outcome.json'
+            if not outcome.is_file() or outcome.is_symlink():raise ValueError('previous continuation has no terminal retry evidence')
+            state=json.loads(outcome.read_text())
+            if state.get('terminal') is not True or state.get('phase')!='failed_before_worker_ready' or (previous/'agent_lease_ready.json').exists():
+                raise ValueError('previous continuation is not safe for preexecution retry')
+            pid=state.get('controller_pid')
+            if type(pid) is not int or pid<=0:raise ValueError('retry predecessor identity is invalid')
+            proc=Path('/proc')/str(pid)/'cmdline'
+            if proc.is_file() and str(config.run_dir).encode() in proc.read_bytes():raise ValueError('retry predecessor controller is still active')
+            folder=folder/('retry-'+str(len(retries)+1).zfill(4))
+            folder.mkdir(mode=0o700)
         document={'schema_version':SCHEMA,'mode':'native_checkpoint_new_worker',
             'checkpoint':str(self.checkpoint),'workspace':str(self.workspace),
             'runtime_source_root':str(self.runtime_source_root),'checkpoint_sha256':verified['checkpoint_sha256'],
             'input_source':'repeat_last_submitted_native_input','input_seq':verified['input_seq'],
             'prompt_sha256':verified['prompt_sha256'],'session_id':verified['binding']['session_id']}
         document['successor_native_checkpoint']='required'
+        document['retry_preexecution']=self.retry_preexecution
         (folder/'request.json').write_text(json.dumps(document,indent=2)+'\n',encoding='utf-8')
         return folder
