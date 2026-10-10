@@ -55,3 +55,7 @@ The controller was observed alive and created `retry-0001`. Scheduler job
 there was no worker READY marker or Agent report yet. This is infrastructure
 progress, not evidence of resumed research or completed Formal selection.
 Credentials passed through non-echoing stdin into process environment only.
+The next controller inspection observed the retry worker READY with lease
+`lease-3ca78d94de9a`, controller still alive, no terminal exception, and no
+Agent report yet. Native restoration and research continuation still require
+their own evidence; READY alone proves neither.
