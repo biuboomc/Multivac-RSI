@@ -12,15 +12,19 @@ from __future__ import annotations
 import json
 import hashlib
 import io
+import math
 import re
 import tarfile
 import tempfile
 import subprocess
+import shlex
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
+from collections.abc import Mapping
 
+from rsiplat.compute.backend import BackendError
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
 
 if TYPE_CHECKING:
@@ -39,6 +43,7 @@ _SOURCE_FILES = {
     "tasks/dpo_preference_alignment/harness/grade.py": "opt/harness/grade.py",
     "tasks/dpo_preference_alignment/harness/runtime_guard.py": "opt/harness/runtime_guard.py",
     "orchestrator/container_harness/save_checkpoint.py": "opt/harness/save_checkpoint.py",
+    "orchestrator/container_harness/validate_checkpoint.py": "opt/harness/validate_checkpoint.py",
 }
 IFEVAL_SOURCE_SHA256 = "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2"
 ULTRAFEEDBACK_TRAIN_SHA256 = "0f951ca4502001d31f3e4c70716ae51d20e4ce4f847d12b6a6695a40d4d353a8"
@@ -53,9 +58,48 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def replay_budget_spec(task, *, proxy_attempts: int = 0, formal_replays: int = 1,
+                       proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
+                       replay_budget: Mapping | None = None):
+    """Resolve explicit total replay resources independently of research stop.
+
+    The fixed Formal minimum is an initial validity check, not a separate pool
+    protected from proxy consumption. Existing attempt plans retain their
+    historical derived resources when no explicit budget is configured.
+    """
+    if type(proxy_attempts) is not int or proxy_attempts < 0:
+        raise ValueError("proxy_attempts must be a non-negative integer")
+    if type(formal_replays) is not int or formal_replays < 1:
+        raise ValueError("formal_replays must be a positive integer")
+    if any(type(value) is not int or value <= 0
+           for value in (proxy_train_timeout_s, score_timeout_s)):
+        raise ValueError("replay timeouts must be positive integers")
+    formal_wall_s = formal_replays * float(task.extra["formal_wall_s"])
+    formal_gpu_s = formal_replays * float(task.extra["formal_gpu_s"])
+    if replay_budget is not None:
+        if not isinstance(replay_budget, Mapping) or set(replay_budget) != {"wall_s", "gpu_s", "lease_count"}:
+            raise ValueError("replay_budget must declare wall_s, gpu_s and lease_count only")
+        for name in ("wall_s", "gpu_s"):
+            value = replay_budget[name]
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"replay_budget.{name} must be a finite positive number")
+        count = replay_budget["lease_count"]
+        if type(count) is not int or count < 2 * formal_replays:
+            raise ValueError("replay_budget.lease_count must cover fixed Formal train/score leases")
+        if replay_budget["wall_s"] < formal_wall_s or replay_budget["gpu_s"] < formal_gpu_s:
+            raise ValueError("replay_budget must cover fixed Formal wall/GPU resources")
+        return replace(task.budget, **dict(replay_budget))
+    proxy_gpu_s = proxy_attempts * (proxy_train_timeout_s + score_timeout_s)
+    proxy_wall_s = proxy_gpu_s + proxy_attempts * 1800
+    return replace(task.budget, wall_s=formal_wall_s + proxy_wall_s,
+                   gpu_s=formal_gpu_s + proxy_gpu_s)
+
+
 def create_formal_host(
     package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None,
-    proxy_attempts: int = 0,
+    proxy_attempts: int = 0, backend=None, formal_replays: int = 1,
+    proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
+    replay_budget: Mapping | None = None,
 ) -> tuple[Host, Path]:
     """Create a dedicated Host whose RSI mount is unseen by Agent.
 
@@ -66,25 +110,17 @@ def create_formal_host(
     from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
 
-    backend = RjobRlaunchBackend(
-        ready_timeout_s=7200,
-        job_prefix="ai4ai-dpo",
-    )
+    task = package.host.task_spec
+    budget = replay_budget_spec(task, proxy_attempts=proxy_attempts, formal_replays=formal_replays,
+        proxy_train_timeout_s=proxy_train_timeout_s, score_timeout_s=score_timeout_s,
+        replay_budget=replay_budget)
+    if backend is None:
+        backend = RjobRlaunchBackend(ready_timeout_s=7200, job_prefix="ai4ai-dpo")
+    if not callable(getattr(backend, "ensure_platform_rsi_dir", None)) or not hasattr(backend, "_rsi_host_root"):
+        raise ValueError("DPO replay environment requires a separate shared asset mount")
     if rsi_name is not None and not (backend._rsi_host_root / rsi_name / ".ai4ai_formal_only").is_file():
         raise ValueError("named Formal RSI mount lacks Host-only staging marker")
     name = backend.ensure_platform_rsi_dir(rsi_name)
-    task = package.host.task_spec
-    if proxy_attempts < 0:
-        raise ValueError("proxy_attempts must be non-negative")
-    # A main-Agent scorer uses this Host for exploratory replays as well as
-    # Formal. Reserve those leases in addition to the full Formal budget.
-    proxy_gpu_s = proxy_attempts * (3600 + 14400)
-    proxy_wall_s = proxy_gpu_s + proxy_attempts * 1800
-    budget = replace(
-        task.budget,
-        wall_s=float(task.extra["formal_wall_s"]) + proxy_wall_s,
-        gpu_s=float(task.extra["formal_gpu_s"]) + proxy_gpu_s,
-    )
     host = Host.create(replace(task, budget=budget), backend, Path(run_dir))
     return host, backend._rsi_host_root / name / "assets"
 
@@ -103,7 +139,7 @@ class Ai4aiDpoLeaseRunner:
                  proxy_file: Path, final_file: Path, image: str,
                  expected_model_sha256: str,
                  train_timeout_s: int = 43200, proxy_train_timeout_s: int = 3600,
-                 score_timeout_s: int = 14400):
+                 score_timeout_s: int = 14400, runtime=None):
         self.host = host
         self.upstream = Path(upstream)
         self.asset_dir = Path(asset_dir)
@@ -114,6 +150,7 @@ class Ai4aiDpoLeaseRunner:
         self.train_timeout_s = train_timeout_s
         self.proxy_train_timeout_s = proxy_train_timeout_s
         self.score_timeout_s = score_timeout_s
+        self.runtime = runtime
         if "@sha256:" not in image:
             raise ValueError("DPO worker image must be digest-pinned")
         for name in ("policy_start/config.json", "ultrafeedback"):
@@ -145,7 +182,14 @@ class Ai4aiDpoLeaseRunner:
                 source = self.upstream / relative
                 if not source.is_file():
                     raise FileNotFoundError(source)
-                if name in {"workspace/train.py", "opt/harness/final_eval.py"}:
+                if self.runtime is not None:
+                    blob = source.read_bytes()
+                    if blob != self.runtime.source_bytes[relative]:
+                        raise DpoProtocolError('adapted replay source differs from frozen runtime')
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode = len(blob), 0o644
+                    archive.addfile(info, io.BytesIO(blob))
+                elif name in {"workspace/train.py", "opt/harness/final_eval.py"}:
                     content = source.read_text(encoding="utf-8")
                     content, count = re.subn(
                         r"POLICY_START_REVISION = \(\n.*?\n\)",
@@ -228,7 +272,12 @@ class Ai4aiDpoLeaseRunner:
                 )
             except Exception:
                 pass
-        raise DpoProtocolError(f"DPO {label} phase failed; see Host failure evidence {evidence}")
+        message = f"DPO {label} phase failed; see Host failure evidence {evidence}"
+        if label in {"setup", "score setup"}:
+            # These fixed preparation phases run before candidate training or
+            # immutable scoring. Source patches cannot repair their environment.
+            raise BackendError(message)
+        raise DpoProtocolError(message)
 
     def _lease(self, generation: str, timeout_s: int):
         return self.host.request_deploy(
@@ -236,49 +285,56 @@ class Ai4aiDpoLeaseRunner:
             timeout_s=timeout_s, wait_timeout_s=7200, bind=False,
         )
 
+    def _prepare_training(self, compute, lease, source, patch, phase, token):
+        w, a, o, h, offline, shell = self._execution_layout(compute, lease)
+        compute.put(lease, source, "/job/source.tar.gz")
+        if patch is not None:
+            compute.put(lease, patch, "/job/candidate.patch")
+        if phase == "proxy":
+            compute.put(lease, self.proxy_file, "/job/proxy.jsonl")
+        setup = (
+            f"set -euo pipefail; mkdir -p {w} {a}/models {a}/data {o} /job; "
+            + (f"tar -xzf /job/source.tar.gz -C {w} --strip-components=1 --wildcards 'workspace/*'; " if self.runtime else
+               "mkdir -p /opt/harness; tar -xzf /job/source.tar.gz -C /; ") +
+            f"test -f {w}/train.py; cd {w}; "
+            "if test -f /job/candidate.patch; then "
+            "git apply --check /job/candidate.patch; git apply /job/candidate.patch; fi; "
+            f"cp -R /workspace/mount_space/assets/policy_start {a}/models/policy_start; "
+            f"cp -R /workspace/mount_space/assets/ultrafeedback {a}/data/ultrafeedback; "
+            f"if test -f /job/proxy.jsonl; then mkdir -p {a}/data/ifeval_proxy; "
+            f"cp /job/proxy.jsonl {a}/data/ifeval_proxy/proxy.jsonl; fi; "
+            f"test -f {a}/models/policy_start/config.json; "
+            f"test -n \"$(find {a}/data/ultrafeedback -name 'train_prefs*.parquet' -print -quit)\"; "
+            f"{offline}true"
+        )
+        self._check(compute.exec(lease, ["bash", shell, setup], timeout_s=3600),
+                    "setup", compute=compute, lease=lease, token=token)
+        self._verify_score_lock(compute, lease, h, o, offline, shell, token)
+        return w, a, o, h, offline, shell
+
     def _train(self, patch: Path | None, source: Path, phase: str, token: str):
         compute = self.host.host_compute()
         budget = self.proxy_train_timeout_s if phase == "proxy" else self.train_timeout_s
         lease_wall = budget + 1800 + (self.score_timeout_s if phase == "proxy" else 0)
         lease = self._lease(f"dpo-train-{token}", lease_wall)
         try:
-            compute.put(lease, source, "/job/source.tar.gz")
-            if patch is not None:
-                compute.put(lease, patch, "/job/candidate.patch")
-            if phase == "proxy":
-                compute.put(lease, self.proxy_file, "/job/proxy.jsonl")
-            setup = (
-                "set -euo pipefail; mkdir -p /workspace /opt/harness /assets/models "
-                "/assets/data /out /job; tar -xzf /job/source.tar.gz -C /; "
-                "test -f /workspace/train.py; cd /workspace; "
-                "if test -f /job/candidate.patch; then "
-                "git apply --check /job/candidate.patch; git apply /job/candidate.patch; fi; "
-                "cp -a /workspace/mount_space/assets/policy_start /assets/models/policy_start; "
-                "cp -a /workspace/mount_space/assets/ultrafeedback /assets/data/ultrafeedback; "
-                "if test -f /job/proxy.jsonl; then mkdir -p /assets/data/ifeval_proxy; "
-                "cp /job/proxy.jsonl /assets/data/ifeval_proxy/proxy.jsonl; fi; "
-                "test -f /assets/models/policy_start/config.json; "
-                "test -n \"$(find /assets/data/ultrafeedback -name 'train_prefs*.parquet' -print -quit)\"; "
-                "unshare -n true"
-            )
-            self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
-                        "setup", compute=compute, lease=lease, token=token)
+            w, a, o, h, offline, shell = self._prepare_training(compute, lease, source, patch, phase, token)
             export_directory = "checkpoint" if phase == "proxy" else "checkpoints"
             train = (
-                "set -euo pipefail; cd /workspace; "
-                "export PATH=/opt/conda/bin:$PATH; "
+                f"set -euo pipefail; cd {w}; "
+                + ("export PATH=/opt/conda/bin:$PATH; " if not self.runtime else "") +
                 "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1; "
-                f"export MAX_WALL_TIME_SECONDS={budget} OUTPUT_DIR=/out "
-                "POLICY_START=/assets/models/policy_start TRAIN_DATA=/assets/data/ultrafeedback; "
-                "unshare -n bash /workspace/run.sh > /out/train.log 2>&1; "
-                "test -f /out/train_summary.json; test -d /out/checkpoint; "
-                f"test -d /out/{export_directory}; "
-                f"tar -czf /job/checkpoint.tar.gz -C /out {export_directory}; "
-                "echo RSI_DPO_RECEIPT_BEGIN; cat /out/train_summary.json"
+                f"export MAX_WALL_TIME_SECONDS={budget} OUTPUT_DIR={o} AI4AI_LOCK_ROOT={o} "
+                f"POLICY_START={a}/models/policy_start TRAIN_DATA={a}/data/ultrafeedback; "
+                f"{offline}bash {w}/run.sh > {o}/train.log 2>&1; "
+                f"test -f {o}/train_summary.json; "
+                f"test -d {o}/{export_directory}; "
+                f"tar -czf /job/checkpoint.tar.gz -C {o} {export_directory}; "
+                f"echo RSI_DPO_RECEIPT_BEGIN; cat {o}/train_summary.json"
             )
-            res = compute.exec(lease, ["bash", "-lc", train], timeout_s=budget + 1200)
+            res = compute.exec(lease, ["bash", shell, train], timeout_s=budget + 1200)
             self._check(res, "train", compute=compute, lease=lease,
-                        token=token, log_path="/out/train.log")
+                        token=token, log_path=o + "/train.log")
             summary = json.loads(res.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
             if summary.get("offline") is not True or summary.get("steps_completed", 0) < 1:
                 raise DpoProtocolError("DPO train did not produce a real offline checkpoint")
@@ -290,16 +346,16 @@ class Ai4aiDpoLeaseRunner:
             checkpoint = compute.get(lease, "/job/checkpoint.tar.gz")
             if phase == "proxy":
                 evaluate = (
-                    "set -euo pipefail; export PATH=/opt/conda/bin:$PATH; "
-                    "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
-                    "unshare -n python3 /opt/harness/fast_eval.py "
-                    "--checkpoint /out/checkpoint --reference /assets/models/policy_start "
-                    "--data /assets/data/ifeval_proxy --out /out/proxy.json --gpus 1 "
-                    "> /out/proxy.log 2>&1; echo RSI_DPO_RECEIPT_BEGIN; cat /out/proxy.json"
+                    "set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if not self.runtime else "") +
+                    self._score_environment(o) +
+                    f"{offline}python3 {h}/fast_eval.py "
+                    f"--checkpoint {o}/checkpoint --reference {a}/models/policy_start "
+                    f"--data {a}/data/ifeval_proxy --out {o}/proxy.json --gpus 1 "
+                    f"> {o}/proxy.log 2>&1; echo RSI_DPO_RECEIPT_BEGIN; cat {o}/proxy.json"
                 )
-                scored = compute.exec(lease, ["bash", "-lc", evaluate], timeout_s=self.score_timeout_s)
+                scored = compute.exec(lease, ["bash", shell, evaluate], timeout_s=self.score_timeout_s)
                 self._check(scored, "proxy score", compute=compute, lease=lease,
-                            token=token, log_path="/out/proxy.log")
+                            token=token, log_path=o + "/proxy.log")
                 return json.loads(scored.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1]), checkpoint, summary
             return None, checkpoint, summary
         finally:
@@ -309,44 +365,86 @@ class Ai4aiDpoLeaseRunner:
         compute = self.host.host_compute()
         lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800)
         try:
+            w, a, o, h, offline, shell = self._execution_layout(compute, lease)
             compute.put(lease, source, "/job/source.tar.gz")
             compute.put(lease, checkpoint, "/job/checkpoint.tar.gz")
             compute.put(lease, self.final_file, "/job/ifeval_input_data.jsonl")
-            compute.put(lease, Path(__file__).with_name("ai4ai_dpo_score_checkpoints.py"), "/job/score_checkpoints.py")
+            if not self.runtime:
+                compute.put(lease, Path(__file__).with_name("ai4ai_dpo_score_checkpoints.py"), "/job/score_checkpoints.py")
             setup = (
-                "set -euo pipefail; mkdir -p /opt/harness /assets/models/policy_start "
-                "/assets/data/ifeval_final /ckpt /out/score /job; "
-                "tar -xzf /job/source.tar.gz -C /; "
-                "cp -a /workspace/mount_space/assets/policy_start/. /assets/models/policy_start/; "
-                "cp /job/ifeval_input_data.jsonl /assets/data/ifeval_final/; "
-                "tar -xzf /job/checkpoint.tar.gz -C /ckpt; "
-                "test -f /assets/models/policy_start/config.json; unshare -n true"
+                f"set -euo pipefail; mkdir -p {a}/models/policy_start {a}/data/ifeval_final "
+                f"{o}/score /job/checkpoints; " + ("mkdir -p /opt/harness; tar -xzf /job/source.tar.gz -C /; " if not self.runtime else "") +
+                f"cp -R /workspace/mount_space/assets/policy_start/. {a}/models/policy_start/; "
+                f"cp /job/ifeval_input_data.jsonl {a}/data/ifeval_final/; "
+                f"tar -xzf /job/checkpoint.tar.gz -C /job/checkpoints; "
+                f"test -f {a}/models/policy_start/config.json; {offline}true"
             )
-            self._check(compute.exec(lease, ["bash", "-lc", setup], timeout_s=3600),
+            self._check(compute.exec(lease, ["bash", shell, setup], timeout_s=3600),
                         "score setup", compute=compute, lease=lease, token=token)
+            self._verify_score_lock(compute, lease, h, o, offline, shell, token)
             command = (
-                "set -euo pipefail; export PATH=/opt/conda/bin:$PATH; "
-                "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
-                "unshare -n python3 /job/score_checkpoints.py "
-                "--checkpoints /ckpt/checkpoints --assets /assets --output /out/score "
-                "> /out/score.log 2>&1; "
-                "echo RSI_DPO_RECEIPT_BEGIN; cat /out/score/summary.json"
+                "set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if not self.runtime else "") +
+                self._score_environment(o) +
+                f"{offline}python3 " + (h + '/score_checkpoints.py ' if self.runtime else '/job/score_checkpoints.py ') +
+                f"--checkpoints /job/checkpoints/checkpoints --assets {a} --output {o}/score "
+                f"> {o}/score.log 2>&1; "
+                f"echo RSI_DPO_RECEIPT_BEGIN; cat {o}/score/summary.json"
             )
-            result = compute.exec(lease, ["bash", "-lc", command], timeout_s=self.score_timeout_s * 3)
+            result = compute.exec(lease, ["bash", shell, command], timeout_s=self.score_timeout_s * 3)
             self._check(result, "Formal score", compute=compute, lease=lease,
-                        token=token, log_path="/out/score.log")
+                        token=token, log_path=o + "/score.log")
             receipt = json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
-            packed = compute.exec(lease, ["tar", "-czf", "/job/formal_evidence.tar.gz", "-C", "/out", "score"], timeout_s=120)
+            packed = compute.exec(lease, ["tar", "-czf", "/job/formal_evidence.tar.gz", "-C", o, "score"], timeout_s=120)
             self._check(packed, "evidence export", compute=compute, lease=lease, token=token)
             evidence_ref = compute.get(lease, "/job/formal_evidence.tar.gz")
             evidence_dir = self.host.run_dir / "ai4ai_dpo_evidence" / token
             evidence_dir.mkdir(parents=True, exist_ok=True)
             (evidence_dir / "artifact_ref.json").write_text(
-                json.dumps({"artifact_ref": str(evidence_ref)}, indent=2) + "\n", encoding="utf-8"
+                json.dumps({"artifact_ref": str(evidence_ref), "artifact": self._artifact_metadata(evidence_ref)}, indent=2) + "\n", encoding="utf-8"
             )
             return receipt
         finally:
             compute.release(lease)
+
+    @staticmethod
+    def _score_environment(output: str) -> str:
+        # Fixed graders use runtime_guard's output lock independently of their
+        # --out CLI argument. Carry the declared layout into nested scorers.
+        return ("export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "
+                f"OUTPUT_DIR={output} AI4AI_LOCK_ROOT={output}; ")
+
+    def _verify_score_lock(self, compute, lease, harness, output, offline, shell, token):
+        # Execute the actual immutable guard before spending time on training.
+        # Import-only checks cannot detect its deferred filesystem side effects.
+        probe = (f"import sys\nsys.path.insert(0, {harness!r})\n"
+                 "from runtime_guard import exclusive_output\n"
+                 "with exclusive_output('platform_score_preflight'):\n    pass\n")
+        command = ("set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if self.runtime is None else "")
+                   + self._score_environment(output) + f"{offline}python3 -I -S -c {shlex.quote(probe)}")
+        self._check(compute.exec(lease, ['bash', shell, command], timeout_s=60),
+                    'score setup', compute=compute, lease=lease, token=token)
+
+    def _execution_layout(self, compute, lease):
+        if self.runtime is None:
+            return '/workspace', '/assets', '/out', '/opt/harness', 'unshare -n ', '-lc'
+        self.runtime.bundle.stage(compute, lease, directory=self.host.run_dir / 'control/protected_programs')
+        paths = self.runtime.layout
+        return paths['workspace'], paths['assets'], paths['output'], self.runtime.harness, '', '-c'
+
+    @staticmethod
+    def _artifact_metadata(value: object) -> dict:
+        from rsiplat.candidate import ArtifactRef
+        return asdict(value) if isinstance(value, ArtifactRef) else {"legacy_ref": str(value)}
+
+    def _record_replay(self, evidence: Path, source: Path, checkpoint: object,
+                       token: str, phase: str, patch_sha256: str | None) -> None:
+        manifest = {"schema_version": "rsiplat.ai4ai_replay_manifest.v1", "token": token,
+            "phase": phase, "purpose": "baseline" if patch_sha256 is None else "candidate",
+            "patch_sha256": patch_sha256, "source_archive_sha256": _sha256_file(source),
+            "checkpoint_artifact": self._artifact_metadata(checkpoint),
+            "fixed_model_sha256": self.expected_model_sha256,
+            "source_files": {name: _sha256_file(self.upstream / name) for name in _SOURCE_FILES}}
+        (evidence / "replay_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     def __call__(self, patch: Path, phase: str, _profile: object) -> dict:
         digest = validate_source_patch(patch)
@@ -357,6 +455,7 @@ class Ai4aiDpoLeaseRunner:
         self._preflight_patch(Path(patch), source)
         self._verify_assets()
         proxy, checkpoint, train = self._train(Path(patch), source, phase, token)
+        self._record_replay(evidence, source, checkpoint, token, phase, digest)
         (evidence / "train_summary.json").write_text(json.dumps(train, indent=2) + "\n", encoding="utf-8")
         if phase == "proxy":
             receipt = proxy
@@ -375,6 +474,7 @@ class Ai4aiDpoLeaseRunner:
         evidence.mkdir(parents=True, exist_ok=False)
         source = self._source_archive(evidence)
         _proxy, checkpoint, train = self._train(None, source, "formal", token)
+        self._record_replay(evidence, source, checkpoint, token, "formal", None)
         (evidence / "train_summary.json").write_text(json.dumps(train, indent=2) + "\n", encoding="utf-8")
         score = self._formal_score(source, checkpoint, token)
         (evidence / "score_receipt.json").write_text(json.dumps(score, indent=2) + "\n", encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Host-staged worker entrypoint: frozen AI4AI best-valid-of-up-to-three."""
+"""Frozen loadability gate precedes AI4AI latest-valid checkpoint selection."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 
-def select_candidates(root: Path, limit: int = 3) -> list[Path]:
+def select_candidates(root: Path) -> list[Path]:
     rows = sorted(
         (int(path.name.removeprefix("checkpoint-")), path)
         for path in root.glob("checkpoint-*")
@@ -15,7 +15,9 @@ def select_candidates(root: Path, limit: int = 3) -> list[Path]:
     )
     if not rows:
         raise ValueError("Formal archive contains no numbered checkpoints")
-    return [path for _, path in rows[-limit:]]
+    if len({progress for progress, _ in rows}) != len(rows):
+        raise ValueError("Formal checkpoint progress values must be unique")
+    return [path for _, path in rows]
 
 
 def main() -> None:
@@ -27,30 +29,53 @@ def main() -> None:
     sys.path.insert(0, "/opt/harness")
     import checkpoint
     import final_eval
+    import validate_checkpoint
 
     args.output.mkdir(parents=True, exist_ok=True)
-    valid = []
+    loadable = []
+    validation = []
     trials = []
     for candidate in select_candidates(args.checkpoints):
-        target = args.output / candidate.name
+        target = args.output / 'validation' / candidate.name
+        target.mkdir(parents=True, exist_ok=True)
+        record = {"checkpoint": candidate.name}
         try:
-            checkpoint.describe(candidate, args.assets / "models/policy_start")
-            receipt = final_eval.evaluate(
-                candidate, args.assets, target, target / "reward", gpus=1
-            )
-            if receipt.get("status") != "passed" or receipt.get("n") != 413:
-                raise ValueError("incomplete Formal receipt")
-            valid.append(receipt)
-            trials.append({"checkpoint": candidate.name, "status": "passed", "score": receipt["score"]})
+            if candidate.is_symlink() or any(path.is_symlink() for path in candidate.rglob('*')):
+                raise ValueError("checkpoint contains filesystem links")
+            artifact = checkpoint.describe(candidate, args.assets / "models/policy_start")
+            record['weight_sha256'] = artifact['weight_sha256']
+            details = validate_checkpoint.validate(
+                'dpo_preference_alignment', candidate, args.assets, target / 'work')
+            record.update(status='valid', details=details)
+            loadable.append(candidate)
         except Exception as exc:
-            target.mkdir(parents=True, exist_ok=True)
             (target / "error.txt").write_text(str(exc), encoding="utf-8")
-            trials.append({"checkpoint": candidate.name, "status": "invalid", "error_type": type(exc).__name__})
-        (args.output / "selection.json").write_text(json.dumps({"trials": trials}, indent=2) + "\n")
-    if not valid:
+            if validate_checkpoint.infrastructure_error(exc):
+                raise
+            record.update(status='invalid', error_type=type(exc).__name__)
+        (target / 'validation.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+        validation.append(record)
+    (args.output / 'selection.json').write_text(json.dumps({'validation': validation, 'trials': trials}, indent=2) + '\n')
+    if not loadable:
         raise RuntimeError("no valid Formal checkpoint")
+    valid = []
+    for candidate in loadable[-3:]:
+        target = args.output / candidate.name
+        # A scoring/runtime failure is not evidence of checkpoint invalidity.
+        # Preserve partial evidence and fail instead of silently choosing fewer.
+        receipt = final_eval.evaluate(candidate, args.assets, target, target / 'reward', gpus=1)
+        if receipt.get('status') != 'passed' or receipt.get('n') != 413:
+            raise ValueError('incomplete Formal receipt')
+        current = checkpoint.describe(candidate, args.assets / 'models/policy_start')
+        expected = next(row['weight_sha256'] for row in validation if row['checkpoint'] == candidate.name)
+        if current['weight_sha256'] != expected or receipt.get('artifact', {}).get('weight_sha256') != expected:
+            raise ValueError('Formal checkpoint weights changed after loadability validation')
+        valid.append(receipt)
+        trials.append({'checkpoint': candidate.name, 'status': 'passed', 'score': receipt['score']})
+        (args.output / 'selection.json').write_text(json.dumps({'validation': validation, 'trials': trials}, indent=2) + '\n')
     best = max(valid, key=lambda receipt: float(receipt["score"]))
-    selected = {**best, "selection_rule": "best_valid_of_up_to_3", "formal_checkpoints": trials}
+    selected = {**best, "selection_rule": "best_valid_of_up_to_3", "formal_checkpoints": trials,
+                'checkpoint_validation': validation}
     (args.output / "summary.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
 
 

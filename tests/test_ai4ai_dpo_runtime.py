@@ -1,0 +1,153 @@
+import hashlib
+from pathlib import Path
+import tarfile
+
+import pytest
+
+from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
+from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from rsiplat.task_package import load_task_package
+from test_ai4ai_dpo_task_setup import setup
+from test_ai4ai_dpo_evaluation import PACKAGE
+
+
+def test_adapted_agent_source_is_the_exact_patch_and_replay_baseline(tmp_path):
+    plugin = setup(tmp_path)
+    shell = plugin.upstream / 'tasks/dpo_preference_alignment/solution/run.sh'
+    shell.write_text('OUTPUT_DIR=${OUTPUT_DIR:-/out}\ncase "$X" in /assets/*) ;; esac\npython3 /workspace/train.py\npython3 /opt/harness/save_checkpoint.py\n')
+    package = plugin.prepare_package(load_task_package(PACKAGE))
+    from types import SimpleNamespace
+    host = SimpleNamespace(run_dir=tmp_path / 'host')
+    stage = plugin.prepare_agent(host, package)
+    runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.runtime, runner.upstream = plugin.runtime, plugin.frozen_upstream
+    archive_dir = tmp_path / 'archive'
+    archive_dir.mkdir()
+    archive = runner._source_archive(archive_dir)
+    with tarfile.open(archive) as packed:
+        for name in ('run.sh', 'train.py', 'runtime_guard.py'):
+            assert packed.extractfile('workspace/' + name).read() == (stage / 'source' / name).read_bytes()
+    text = (stage / 'source/run.sh').read_text()
+    assert '/job/assets/*' in text and 'OUTPUT_DIR=${OUTPUT_DIR:-/job/out}' in text
+    assert '/job/workspace/train.py' in text and plugin.runtime.harness + '/save_checkpoint.py' in text
+    assert plugin.source_manifest == plugin.runtime.protocol()['adapted_source_files']
+    assert plugin.protocol['original_source_files'] != plugin.protocol['source_files']
+    assert plugin.protocol['protected_runtime']['bundle_sha256'] == plugin.runtime.bundle.sha256
+    import difflib
+    original = (stage / 'source/train.py').read_text()
+    changed = original + '# candidate-only change\n'
+    candidate = tmp_path / 'candidate.patch'
+    candidate.write_text('diff --git a/train.py b/train.py\n' + ''.join(difflib.unified_diff(
+        original.splitlines(keepends=True), changed.splitlines(keepends=True), fromfile='a/train.py', tofile='b/train.py')))
+    runner._preflight_patch(candidate, archive)
+
+
+def test_runtime_and_source_digest_change_with_configuration(tmp_path):
+    plugin = setup(tmp_path)
+    first = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64)
+    assert build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64).bundle.sha256 == first.bundle.sha256
+    changed_model = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'b' * 64)
+    assert changed_model.bundle.sha256 != first.bundle.sha256
+    shell = plugin.upstream / 'tasks/dpo_preference_alignment/solution/run.sh'
+    shell.write_text('echo /workspace /assets /out\n')
+    alternate = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64,
+        layout={'workspace': '/job/research', 'assets': '/job/inputs', 'output': '/job/results'})
+    assert b'/job/research /job/inputs /job/results' in alternate.source_bytes['tasks/dpo_preference_alignment/solution/run.sh']
+
+
+def test_frozen_upstream_loadability_validator_is_in_protected_bundle(tmp_path):
+    import io
+    plugin = setup(tmp_path)
+    name = 'orchestrator/container_harness/validate_checkpoint.py'
+    source = plugin.upstream / name
+    source.write_bytes(b'# pinned loader implementation\n')
+    first = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64)
+    with tarfile.open(fileobj=io.BytesIO(first.bundle.payload)) as archive:
+        blob = archive.extractfile('src/rsiplat/task_protocol/validate_checkpoint.py').read()
+    assert blob == source.read_bytes() == first.source_bytes[name]
+    source.write_bytes(b'# different loader implementation\n')
+    changed = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64)
+    assert changed.bundle.sha256 != first.bundle.sha256
+    assert changed.protocol()['adapted_source_files'][name] != first.protocol()['adapted_source_files'][name]
+
+
+@pytest.mark.parametrize('layout', [{}, {'workspace': '/job/w', 'assets': '/job/a', 'output': '/out'},
+    {'workspace': '/job/w', 'assets': '/job/w/assets', 'output': '/job/out'},
+    {'workspace': '/job/w;cmd', 'assets': '/job/a', 'output': '/job/out'}])
+def test_bad_runtime_layout_rejected(layout):
+    with pytest.raises(ValueError, match='runtime_layout'):
+        resolve_layout(layout)
+
+
+def test_configured_replay_requires_offline_and_protected_capabilities_before_staging(tmp_path):
+    plugin = setup(tmp_path)
+    plugin.formal_compute['options'] = {}
+    with pytest.raises(ValueError, match='protected runtime installation and offline'):
+        plugin.prepare_package(load_task_package(PACKAGE))
+    assert not (tmp_path / 'host').exists()
+
+
+@pytest.mark.parametrize('phase', ['proxy', 'formal'])
+def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeypatch, phase):
+    import json
+    from types import SimpleNamespace
+    scripts = []
+    class Compute:
+        def put(self, *args): pass
+        def get(self, *args): return 'fixture-artifact'
+        def release(self, *args): pass
+        def exec(self, lease, argv, timeout_s):
+            command = argv[-1]
+            scripts.append(command)
+            if 'train_summary.json' in command:
+                payload = {'offline': True, 'steps_completed': 1}
+            else:
+                payload = {'score': .5}
+            return SimpleNamespace(ok=True, stdout='RSI_DPO_RECEIPT_BEGIN\n' + json.dumps(payload))
+    compute = Compute()
+    runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: compute)
+    runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
+    runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
+    runner.final_file = tmp_path / 'private.jsonl'
+    layout = ('/job/research', '/job/inputs', '/job/results', '/opt/fixed-grader', '', '-c')
+    monkeypatch.setattr(runner, '_lease', lambda *args: 'fixed-lease')
+    monkeypatch.setattr(runner, '_execution_layout', lambda *args: layout)
+    monkeypatch.setattr(runner, '_prepare_training', lambda *args: layout)
+    if phase == 'proxy':
+        runner._train(None, tmp_path / 'source.tar.gz', 'proxy', 'fixture')
+        command = next(text for text in scripts if '/fast_eval.py ' in text)
+    else:
+        runner._formal_score(tmp_path / 'source.tar.gz', 'checkpoint-artifact', 'fixture')
+        command = next(text for text in scripts if '/score_checkpoints.py ' in text)
+    # Grader CLI paths alone do not override runtime_guard's legacy /out root.
+    # Both phases must carry the declared layout to every grader subprocess.
+    assert 'OUTPUT_DIR=/job/results' in command
+    assert 'AI4AI_LOCK_ROOT=/job/results' in command
+    assert '/out/.ai4ai-operation.lock' not in command
+
+
+def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from rsiplat.compute.backend import BackendError
+    from rsiplat.compute.lease import ExecResult
+    calls = []
+    class Compute:
+        def put(self, *args): pass
+        def exec(self, lease, argv, timeout_s):
+            calls.append(argv[-1])
+            if 'platform_score_preflight' in argv[-1]:
+                return ExecResult(1, '', 'PRIVATE_GUARD_PATH permission denied', 0)
+            return SimpleNamespace(ok=True)
+        def release(self, *args): pass
+    runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
+    runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: Compute())
+    runner.proxy_file = tmp_path / 'proxy.jsonl'
+    monkeypatch.setattr(runner, '_execution_layout', lambda *args:
+        ('/job/workspace','/job/assets','/job/out','/opt/fixed-grader','','-c'))
+    with pytest.raises(BackendError, match='score setup phase failed'):
+        runner._prepare_training(Compute(), 'fixed-lease', tmp_path/'source.tar.gz', None, 'proxy', 'guard')
+    assert len(calls) == 2
+    assert all('/run.sh > ' not in command for command in calls)
+    assert 'AI4AI_LOCK_ROOT=/job/out' in calls[-1]

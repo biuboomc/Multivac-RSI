@@ -278,7 +278,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     assert len(compute.releases) == 2  # Failed input check must not allocate a new lease.
 
 
-def test_formal_selects_best_valid_of_latest_three(tmp_path: Path, monkeypatch):
+def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path, monkeypatch):
     import sys
     from rsiplat.score_backends import ai4ai_dpo_score_checkpoints as worker
     root = tmp_path / "checkpoints"
@@ -290,16 +290,22 @@ def test_formal_selects_best_valid_of_latest_three(tmp_path: Path, monkeypatch):
     def describe(path, reference):
         if path.name == "checkpoint-10":
             raise ValueError("invalid checkpoint")
+        return {'weight_sha256': path.name}
     def evaluate(path, assets, out, reward, gpus):
         calls.append(path.name)
-        return {"status": "passed", "n": 413, "score": .6 if path.name == "checkpoint-2" else .5}
+        return {"status": "passed", "n": 413, "score": .6 if path.name == "checkpoint-2" else .5,
+                'artifact': {'weight_sha256': path.name}}
     monkeypatch.setitem(sys.modules, "checkpoint", SimpleNamespace(describe=describe))
     monkeypatch.setitem(sys.modules, "final_eval", SimpleNamespace(evaluate=evaluate))
+    monkeypatch.setitem(sys.modules, 'validate_checkpoint', SimpleNamespace(
+        validate=lambda *args: {'loader': 'DPO checkpoint.load_model', 'parameters': 100},
+        infrastructure_error=lambda error: False))
     output = tmp_path / "score"
     monkeypatch.setattr(sys, "argv", ["score", "--checkpoints", str(root), "--assets", str(tmp_path / "assets"), "--output", str(output)])
     worker.main()
     receipt = json.loads((output / "summary.json").read_text())
-    assert calls == ["checkpoint-2", "checkpoint-20"]
+    assert calls == ["checkpoint-1", "checkpoint-2", "checkpoint-20"]
     assert receipt["score"] == .6
     assert len(receipt["formal_checkpoints"]) == 3
-    assert receipt["formal_checkpoints"][1]["status"] == "invalid"
+    assert receipt['checkpoint_validation'][2]['status'] == 'invalid'
+    assert all(row['status'] == 'passed' for row in receipt['formal_checkpoints'])
