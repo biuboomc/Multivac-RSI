@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from rsiplat.iteration_stop import IterationStop
 from rsiplat.run_authority import RunAuthority, SCHEMA_VERSION
 from rsiplat.runner.trace_evidence import validate_native_trace
+from rsiplat.runner.trace_evidence import _decode
+from rsiplat.runner.native_checkpoint import validate_native_checkpoint
 from rsiplat.score_backends.ai4ai_dpo import validate_receipt, validate_source_patch
 from rsiplat.score_backends.ai4ai_dpo_provenance import audit_final_replays
 
@@ -23,6 +25,116 @@ def read(path):
 
 def rows(path):
     return [json.loads(line) for line in path.read_bytes().split(b"\n") if line.strip()]
+
+
+def checkpoint_rows(path, verified, max_bytes):
+    with tarfile.open(path) as archive:
+        raw = archive.extractfile(verified['session_relative_path']).read()
+    return [json.loads(line) for line in _decode(raw, 'zstd_jsonl', max_bytes).split(b'\n') if line.strip()]
+
+
+def recovered_agent_root(run, episode, config):
+    """Explicit, retained continuation evidence; never auto-pick a successful run.
+
+    This proves consistency of retained Host records, not their authenticity
+    against a hostile Host or a writer able to replace all control-plane files.
+    """
+    run = run.resolve()
+    requested = run / episode
+    if requested.is_symlink():
+        raise ValueError('recovery episode cannot be a symlink')
+    episode = requested.resolve(strict=True)
+    relative = episode.relative_to(run / 'control/resumes')
+    if len(relative.parts) not in {1, 2}:
+        raise ValueError('unexpected continuation episode layout')
+    if any((run / 'control/resumes' / Path(*relative.parts[:n])).is_symlink()
+           for n in range(1, len(relative.parts) + 1)):
+        raise ValueError('recovery episode traverses a symlink')
+    request = read(episode / 'request.json')
+    agent = config['agent']
+    if (request.get('schema_version') != 'rsiplat.run_resume.v1'
+            or request.get('mode') != 'native_checkpoint_new_worker'
+            or request.get('input_source') != 'repeat_last_submitted_native_input'
+            or request.get('session_id') != agent['session_id']
+            or request.get('successor_native_checkpoint') != 'required'
+            or relative.parts[0] != request.get('checkpoint_sha256')):
+        raise ValueError('recovery request identity differs')
+    original = read(run / 'agent_process/report.json')
+    if original.get('ok') is not False or original.get('stop') in {'agent', 'attempts', 'wall_time'}:
+        raise ValueError('recovery predecessor is not failed')
+    if len(relative.parts) == 2:
+        retry = relative.parts[1]
+        if not retry.startswith('retry-') or len(retry) != 10 or not retry[6:].isdigit() or int(retry[6:]) < 1:
+            raise ValueError('invalid retry identity')
+        if request.get('retry_preexecution') is not True:
+            raise ValueError('retry was not explicitly requested')
+        parent = episode.parent
+        first = read(parent / 'request.json')
+        if any(first.get(key) != request.get(key) for key in
+               ('checkpoint', 'checkpoint_sha256', 'workspace', 'session_id', 'input_seq', 'prompt_sha256')):
+            raise ValueError('retry binding differs from original request')
+        number = int(retry[6:])
+        previous = parent if number == 1 else parent / f'retry-{number-1:04d}'
+        outcome = read(previous / 'outcome.json')
+        if outcome.get('terminal') is not True or outcome.get('phase') != 'failed_before_worker_ready' or (previous / 'agent_lease_ready.json').exists():
+            raise ValueError('retry predecessor entered execution')
+    checkpoint = Path(request['checkpoint'])
+    if checkpoint.is_symlink() or not checkpoint.resolve().is_relative_to(run):
+        raise ValueError('checkpoint is outside this run')
+    limit = agent.get('evidence', {}).get('max_bytes', 67108864)
+    verified = validate_native_checkpoint(checkpoint, session_id=agent['session_id'], max_bytes=limit)
+    # RunConfig.to_dict() serializes worker settings inside agent, not at root.
+    if verified['archive_sha256'] != request['checkpoint_sha256'] or verified['cwd'] != agent['worker']['workdir']:
+        raise ValueError('checkpoint binding differs')
+    predecessor = checkpoint_rows(checkpoint, verified, limit)
+    inputs = [row for row in predecessor if row.get('type') == 'user/message'
+              and row.get('data', {}).get('source', {}).get('kind') == 'user']
+    last = inputs[-1]
+    content = last['data']['content']
+    if (len(content) != 1 or content[0].get('type') != 'text'
+            or last['seq'] != request['input_seq']
+            or hashlib.sha256(content[0]['text'].encode()).hexdigest() != request['prompt_sha256']):
+        raise ValueError('resumed input differs from checkpoint')
+    workspace = Path(request['workspace'])
+    if workspace.is_symlink() or workspace.resolve().parent != run:
+        raise ValueError('retained workspace differs')
+    marker = run / 'rsi_mount.json'
+    binding = read(marker) if marker.is_file() else read(run / 'control/agent_lease_ready.json')['workspace']
+    if Path(binding['host_root']).resolve() != workspace.resolve():
+        raise ValueError('original workspace binding differs')
+    ready = read(episode / 'agent_lease_ready.json')
+    outcome = read(episode / 'outcome.json')
+    if (ready.get('session_id') != agent['session_id'] or ready.get('evaluation_bound') is not True
+            or Path(ready['workspace']['host_root']).resolve() != workspace.resolve()
+            or outcome.get('terminal') is not True or outcome.get('phase') != 'runtime_entered'
+            or outcome.get('worker_ready') is not True):
+        raise ValueError('recovery worker binding differs')
+    if not any(row.get('event') == 'run_continuation_requested'
+               and all(row.get(key) == request[key] for key in
+                       ('session_id', 'mode', 'checkpoint_sha256', 'input_seq', 'prompt_sha256'))
+               for row in rows(run / 'monitor_trajectory.jsonl')):
+        raise ValueError('recovery lacks Monitor request binding')
+    root = episode / 'agent_process'
+    report = read(root / 'report.json')
+    # The outer Host report adds fixed task finalization after the Agent exits.
+    # Its provenance is checked separately below by the Formal audit.
+    outer = read(episode / 'report.json')
+    agent_fields = lambda value: {key: item for key, item in value.items() if key != 'task_finalization'}
+    if report.get('ok') is not True or report.get('session_id') != agent['session_id'] or agent_fields(outer) != agent_fields(report):
+        raise ValueError('recovery successful report differs')
+    successor_path = root / 'native_checkpoint/native_checkpoint.tar.gz'
+    successor = validate_native_checkpoint(successor_path, session_id=agent['session_id'], max_bytes=limit)
+    retention = read(root / 'native_checkpoint/retention_receipt.json')
+    if retention.get('retained') is not True or any(retention.get(key) != successor[key] for key in
+            ('archive_sha256', 'session_sha256', 'minimum_seq')):
+        raise ValueError('successor checkpoint retention differs')
+    if any(report.get('native_checkpoint', {}).get(key) != successor[key] for key in
+            ('archive_sha256', 'session_sha256', 'minimum_seq')):
+        raise ValueError('successor report checkpoint differs')
+    next_rows = checkpoint_rows(successor_path, successor, limit)
+    if len(next_rows) <= len(predecessor) or next_rows[:len(predecessor)] != predecessor:
+        raise ValueError('successor does not extend the exact predecessor')
+    return root
 
 
 def native_calls(archive_path, *, engine, session_id, max_bytes):
@@ -56,7 +168,7 @@ def native_calls(archive_path, *, engine, session_id, max_bytes):
     return verified, calls
 
 
-def audit(run: Path):
+def audit(run: Path, *, episode: Path | None = None):
     run = run.resolve()
     checks, diagnostics = {}, {}
     def check(name, action):
@@ -85,7 +197,13 @@ def audit(run: Path):
                 and hashlib.sha256(control).hexdigest() == expected and control == staged
                 and inventory["upstream_instruction_sha256"] == expected)
     check("frozen_upstream_task_requirements", requirements)
-    check("successful_agent_session", lambda: read(run / "agent_process/report.json").get("ok") is True)
+    context['agent_root'] = run / 'agent_process'
+    if episode is not None:
+        def recovery():
+            context['agent_root'] = recovered_agent_root(run, episode, context['config'])
+            return True
+        check('explicit_recovery_binding', recovery)
+    check("successful_agent_session", lambda: read(context['agent_root'] / "report.json").get("ok") is True)
     gate = []
     try:
         gate = rows(run / "gate_audit.jsonl")
@@ -157,7 +275,7 @@ def audit(run: Path):
     check("explicit_agent_selection", selection)
     def native():
         agent = context["config"]["agent"]
-        root = run / "agent_process/native_trace"
+        root = context['agent_root'] / "native_trace"
         verified, calls = native_calls(root / "session_evidence.tar.gz", engine=agent["harness"],
             session_id=agent["session_id"], max_bytes=agent.get("evidence", {}).get("max_bytes", 67108864))
         retention = read(root / "retention_receipt.json")
@@ -198,4 +316,6 @@ def audit(run: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
-    print(json.dumps(audit(parser.parse_args().run_dir), indent=2))
+    parser.add_argument("--episode", type=Path, help="Explicit continuation path under this run's control/resumes")
+    args = parser.parse_args()
+    print(json.dumps(audit(args.run_dir, episode=args.episode), indent=2))

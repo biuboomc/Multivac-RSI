@@ -197,3 +197,85 @@ def test_task_requirement_tampering_cannot_rebind_frozen_authority(tmp_path, tar
     assert result['checks']['frozen_upstream_task_requirements'] is False
     assert result['runtime_consistency_passed'] is False
     assert result['research_acceptance'] is False
+
+
+def recovery_fixture(root, monkeypatch, *, alter_prefix=False):
+    """Real archive/digest validation, with identity decoder (not a zstd test)."""
+    from rsiplat.runner.native_checkpoint import export_native_checkpoint
+    monkeypatch.setattr('rsiplat.runner.native_checkpoint._decode', lambda raw, fmt, limit: raw)
+    monkeypatch.setattr(module, '_decode', lambda raw, fmt, limit: raw)
+    config = {'agent': {'harness': 'dsh', 'session_id': 'test-session', 'worker': {'workdir': '/workspace'}}}
+    write(root/'agent_process/report.json', {'ok': False, 'stop': 'execution_error'})
+    workspace = root/'workspace'; workspace.mkdir()
+    write(root/'rsi_mount.json', {'host_root': str(workspace)})
+    records = [{'type': 'session', 'version': 3, 'id': 'test-session', 'cwd': '/workspace'},
+               {'seq': 0, 'type': 'turn/start'},
+               {'seq': 1, 'type': 'user/message', 'data': {'source': {'kind': 'user'},
+                'content': [{'type': 'text', 'text': 'continue original task'}]}},
+               {'seq': 2, 'type': 'turn/end'}]
+    source = root/'checkpoint-source'
+    path = source/'sessions/day/test-session/session.v3.jsonl.zstd'
+    path.parent.mkdir(parents=True)
+    def export(destination):
+        path.write_bytes(b'\n'.join(json.dumps(row).encode() for row in records))
+        harness = SimpleNamespace(capabilities=lambda: SimpleNamespace(name='dsh'),
+            trace_sources=lambda sid: (TraceSource(source, path.relative_to(source).as_posix(),
+                'native/session.jsonl', format='zstd_jsonl'),))
+        return export_native_checkpoint(harness, session_id='test-session', destination=destination, max_bytes=67108864)
+    checkpoint = root/'original-checkpoint.tar.gz'
+    original = export(checkpoint)
+    parent = root/'control/resumes'/original['archive_sha256']
+    episode = parent/'retry-0001'
+    request = {'schema_version': 'rsiplat.run_resume.v1', 'mode': 'native_checkpoint_new_worker',
+        'input_source': 'repeat_last_submitted_native_input', 'session_id': 'test-session',
+        'successor_native_checkpoint': 'required', 'checkpoint': str(checkpoint),
+        'checkpoint_sha256': original['archive_sha256'], 'workspace': str(workspace),
+        'input_seq': 1, 'prompt_sha256': hashlib.sha256(b'continue original task').hexdigest()}
+    write(parent/'request.json', request)
+    write(parent/'outcome.json', {'terminal': True, 'phase': 'failed_before_worker_ready'})
+    write(episode/'request.json', {**request, 'retry_preexecution': True})
+    write(episode/'outcome.json', {'terminal': True, 'phase': 'runtime_entered', 'worker_ready': True})
+    write(episode/'agent_lease_ready.json', {'session_id': 'test-session', 'evaluation_bound': True,
+                                          'workspace': {'host_root': str(workspace)}})
+    (root/'monitor_trajectory.jsonl').write_text(json.dumps({**request, 'event': 'run_continuation_requested'}))
+    records.extend([{'seq': 3, 'type': 'turn/start'}, {'seq': 4, 'type': 'turn/end'}])
+    if alter_prefix:
+        records[2]['data']['content'][0]['text'] = 'different original task'
+    agent_root = episode/'agent_process'
+    successor = export(agent_root/'native_checkpoint/native_checkpoint.tar.gz')
+    write(agent_root/'native_checkpoint/retention_receipt.json', {**successor, 'retained': True})
+    report = {'ok': True, 'session_id': 'test-session', 'native_checkpoint': successor}
+    write(agent_root/'report.json', report); write(episode/'report.json', report)
+    return config, episode, agent_root
+
+
+def test_recovery_selects_explicit_bound_successor_and_preserves_failure(tmp_path, monkeypatch):
+    config, episode, agent_root = recovery_fixture(tmp_path, monkeypatch)
+    outer = module.read(episode/'report.json')
+    write(episode/'report.json', {**outer, 'task_finalization': {'ok': True}})
+    assert module.recovered_agent_root(tmp_path, episode, config) == agent_root
+    assert module.read(tmp_path/'agent_process/report.json')['ok'] is False
+
+
+@pytest.mark.parametrize('tamper', ['session', 'checkpoint', 'prompt', 'monitor', 'workspace',
+                                  'retry', 'entered', 'retention', 'report', 'outside', 'prefix'])
+def test_recovery_rejects_unrelated_or_tampered_episode(tmp_path, monkeypatch, tamper):
+    config, episode, agent_root = recovery_fixture(tmp_path, monkeypatch, alter_prefix=tamper == 'prefix')
+    if tamper in {'session', 'checkpoint', 'prompt', 'workspace', 'retry'}:
+        request = module.read(episode/'request.json')
+        key, value = {'session': ('session_id', 'other'), 'checkpoint': ('checkpoint_sha256', 'wrong'),
+            'prompt': ('prompt_sha256', 'wrong'), 'workspace': ('workspace', str(tmp_path.parent)),
+            'retry': ('retry_preexecution', False)}[tamper]
+        request[key] = value; write(episode/'request.json', request)
+    elif tamper == 'monitor':
+        (tmp_path/'monitor_trajectory.jsonl').write_text('{}')
+    elif tamper == 'entered':
+        write(episode.parent/'outcome.json', {'terminal': True, 'phase': 'runtime_entered'})
+    elif tamper == 'retention':
+        write(agent_root/'native_checkpoint/retention_receipt.json', {'retained': False})
+    elif tamper == 'report':
+        write(episode/'report.json', {'ok': True})
+    elif tamper == 'outside':
+        episode = tmp_path.parent
+    with pytest.raises((ValueError, OSError)):
+        module.recovered_agent_root(tmp_path, episode, config)
