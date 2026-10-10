@@ -104,6 +104,26 @@ def test_retryable_failure_restores_without_resetting_attempt_count(tmp_path):
     finally:restored.close()
 
 
+@pytest.mark.parametrize('change',['count','phase','checks'])
+def test_inconsistent_persisted_retry_cannot_execute(tmp_path,change):
+    from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+    def blocked(*args):raise TaskActionPreExecutionError(TaskActionFailure('resource','resource_unavailable',True))
+    first,_live,_calls,_store=action(tmp_path,executor=blocked)
+    ack=first.submit('proposal');wait(first,ack['method_id'])
+    first.execute(ack['method_id']);wait(first,ack['method_id']);first.close()
+    path=tmp_path/'methods'/ack['method_id']/'state.json'
+    raw=json.loads(path.read_text())
+    if change=='count':raw['execution_attempts']=0
+    elif change=='phase':raw['failure_phase']='review'
+    else:raw['checks']['integrity']=False
+    path.write_text(json.dumps(raw))
+    restored,_live,calls,_store=action(tmp_path)
+    try:
+        with pytest.raises(TaskActionError):restored.execute(ack['method_id'])
+        assert calls==[]
+    finally:restored.close()
+
+
 def test_review_and_execution_use_same_frozen_bytes_despite_live_edits(tmp_path):
     entered=threading.Event();released=threading.Event();reviewed=[]
     def review(path,binding,protocol):

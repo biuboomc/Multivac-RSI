@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import threading
@@ -38,7 +39,7 @@ def provider_model_call(config, key, prompt):
         message = redact_provider_text(error.read(8192).decode("utf-8", "replace")).replace(key, "[REDACTED]")
         raise EvaluationExecutionError("provider HTTP " + str(error.code) + ": " + message,
                                        kind="provider", retryable=False) from error
-    except (urllib.error.URLError, TimeoutError) as error:
+    except (urllib.error.URLError, TimeoutError, http.client.RemoteDisconnected, ConnectionError) as error:
         raise EvaluationExecutionError("provider transport failure", kind="provider", retryable=False) from error
     if result.get("error"):
         raise EvaluationExecutionError("provider error: " + redact_provider_text(result["error"]).replace(key, "[REDACTED]"),
@@ -185,6 +186,20 @@ class GodelLeaseRunner:
             result = compute.exec(lease, argv, timeout_s=execution["timeout_s"])
             (run_dir / "stdout.log").write_text(result.stdout, encoding="utf-8")
             (run_dir / "stderr.log").write_text(result.stderr, encoding="utf-8")
+            # Preserve actual worker predictions before resource teardown,
+            # including a prefix produced before a provider/worker failure.
+            artifact=None
+            try:
+                artifact=compute.get(lease,'/job/predictions.jsonl')
+                partial=self.host.artifacts.resolve(artifact).read_bytes()
+                partial_path=run_dir/'private_partial_predictions.jsonl'
+                with partial_path.open('xb') as output:
+                    import os
+                    os.chmod(partial_path,0o600)
+                    output.write(partial)
+            except (BackendError,OSError):
+                if result.ok and not failures:
+                    raise
             if failures:
                 raise EvaluationExecutionError("solver inference failed; private provider diagnostics retained", kind="provider")
             if not result.ok:
@@ -193,7 +208,8 @@ class GodelLeaseRunner:
                 for line in result.stdout.splitlines() if line.startswith("RSI_SOLVER_BOUNDARY ")]
             if not boundaries:
                 raise BackendError("solver execution did not retain its protected/offline boundary")
-            artifact = compute.get(lease, "/job/predictions.jsonl")
+            if artifact is None:
+                raise BackendError('solver produced no retained prediction artifact')
             predictions = [json.loads(line) for line in self.host.artifacts.resolve(artifact).read_text(encoding="utf-8").splitlines()]
             if [row.get("index") for row in predictions] != list(range(len(rows))):
                 raise GodelProtocolError("Gödel prediction inventory differs from evaluated rows")

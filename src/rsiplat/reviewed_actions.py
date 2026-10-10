@@ -175,8 +175,15 @@ class ReviewedMethodAction:
             entry.execution_attempts=body.get('execution_attempts',0)
             if type(entry.execution_attempts) is not int or entry.execution_attempts<0:
                 raise TaskActionError('invalid method execution attempt count')
+            if entry.failure and entry.failure.retryable and (
+                entry.state!='execution_failed' or entry.failure_phase!='execution'
+                or entry.execution_attempts<1 or entry.output is not None):
+                raise TaskActionError('retryable failure differs from pre-execution terminal state')
             if (entry.state in {"approved", "completed"} or entry.failure and entry.failure.retryable) and entry.approval_sha256 != bound.sha256:
                 raise TaskActionError("method approval does not bind its frozen closure")
+            if (entry.state in {'approved','completed'} or entry.failure and entry.failure.retryable) and any(
+                entry.checks.get(check) is not True for check in self.required_checks):
+                raise TaskActionError('restored method approval lacks required successful checks')
             if entry.output:
                 self.artifacts.resolve(entry.output)
             self._methods[identifier] = entry

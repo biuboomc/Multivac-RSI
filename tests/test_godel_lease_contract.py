@@ -63,3 +63,19 @@ def test_provider_refusal_causes_one_request_without_retry_or_model_switch(monke
         provider_model_call({"model": "gemini-3.8-flash", "base_url": "http://localhost/v1",
             "temperature": 0.0, "max_tokens": 512, "timeout_s": 7200}, "test-secret", "prompt")
     assert len(calls) == 1 and calls[0]["model"] == "gemini-3.8-flash"
+
+
+def test_remote_disconnect_is_transport_failure_without_repeating_uncertain_call(monkeypatch):
+    import http.client
+    import urllib.request
+    calls=[]
+    def disconnected(*args,**kwargs):
+        calls.append(True)
+        raise http.client.RemoteDisconnected('private provider diagnostic')
+    monkeypatch.setattr(urllib.request,'urlopen',disconnected)
+    with pytest.raises(EvaluationExecutionError,match='transport failure') as caught:
+        provider_model_call({'model':'configured-model','base_url':'http://localhost/v1',
+            'temperature':1,'max_tokens':65536,'timeout_s':7200},'test-key','synthetic prompt')
+    assert len(calls)==1 and caught.value.failure.kind=='provider'
+    assert caught.value.failure.retryable is False
+    assert 'private provider diagnostic' not in str(caught.value)

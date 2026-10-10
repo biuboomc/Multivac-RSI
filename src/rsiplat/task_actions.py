@@ -20,11 +20,16 @@ class TaskActionFailure:
     retryable: bool = False
 
     def __post_init__(self):
-        if self.kind not in {'resource','permission','budget','infrastructure','execution','output','unknown'}:
+        codes={'resource':'resource_unavailable','permission':'permission_denied','budget':'budget_exhausted',
+            'infrastructure':'capability_unsupported','execution':'execution_failed','output':'invalid_output',
+            'unknown':'unknown_failure'}
+        if self.kind not in codes:
             raise ValueError('unsupported task action failure kind')
         if self.code not in {'resource_unavailable','permission_denied','budget_exhausted',
             'capability_unsupported','execution_failed','invalid_output','unknown_failure'}:
             raise ValueError('unsupported task action failure code')
+        if codes[self.kind]!=self.code:
+            raise ValueError('task action failure kind and code differ')
         if type(self.retryable) is not bool or self.retryable and self.code!='resource_unavailable':
             raise ValueError('only pre-execution resource unavailability can be retried')
 
@@ -56,6 +61,9 @@ class TaskActionCapabilities:
             raise ValueError("task action name must be a safe identifier")
         if self.api_version != API_VERSION or not self.operations or not self.operations <= OPERATIONS:
             raise ValueError("task action capabilities are unsupported")
+        if any(type(getattr(self,name)) is not bool for name in
+            ('resume_terminal','resume_running','cancel_running','retry_preexecution')):
+            raise ValueError('task action capability flags must be boolean')
 
     def agent_projection(self):
         return {"name": self.name, "api_version": self.api_version,
