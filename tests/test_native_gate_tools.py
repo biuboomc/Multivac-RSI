@@ -11,7 +11,7 @@ def test_bridge_has_no_embedded_identity_and_rejects_direct_transport(tmp_path):
     assert native_gate_patch(tmp_path, 'none', None) is None
     for mode, endpoint in [('other','unix:///tmp/gate.sock'),('evaluation','tcp://127.0.0.1:9000')]:
         with pytest.raises(ValueError): native_gate_patch(tmp_path, mode, endpoint)
-    path = native_gate_patch(tmp_path, 'evaluation', 'unix:///tmp/scoped-gate.sock')
+    path = native_gate_patch(tmp_path, 'evaluation', '/tmp/scoped-gate.sock')
     contents = path.read_text()
     assert 'scoped-gate.sock' not in contents
     operations = json.loads(contents)[0]['insert'][0]['config']['operations']
@@ -20,7 +20,7 @@ def test_bridge_has_no_embedded_identity_and_rejects_direct_transport(tmp_path):
     assert all('gate_token' not in x['parameters']['properties'] for x in operations)
     path.write_text('[]')
     with pytest.raises(ValueError, match='changed'):
-        native_gate_patch(tmp_path, 'evaluation', 'unix:///tmp/scoped-gate.sock')
+        native_gate_patch(tmp_path, 'evaluation', '/tmp/scoped-gate.sock')
 
 
 def test_actual_node_registration_rejects_identity_and_operation_overrides():
@@ -30,7 +30,7 @@ def test_actual_node_registration_rejects_identity_and_operation_overrides():
     config={'operations':evaluation_operations(), 'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest()}
     script = '''
 import {apply, gateRequest} from MODULE;
-process.env.RSI_AGENT_GATE='unix:///scoped-placeholder';
+process.env.RSI_AGENT_GATE='/scoped-placeholder';
 const tools=[];const ctx={tools:{register:t=>tools.push(t)}};
 apply(ctx, CONFIG);
 for(const bad of [{op:'describe'},{gate_token:'forged'}]) {

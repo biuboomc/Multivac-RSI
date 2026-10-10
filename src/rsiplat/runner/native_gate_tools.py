@@ -1,7 +1,7 @@
 """Optional native Harness advertisement of existing Agent Gate operations."""
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def evaluation_operations():
@@ -33,7 +33,10 @@ def native_gate_patch(profile, mode, endpoint):
         return None
     if mode != 'evaluation':
         raise ValueError('native Gate tools must select none or evaluation')
-    if not isinstance(endpoint, str) or not endpoint.startswith('unix:///'):
+    unix_path = endpoint[7:] if isinstance(endpoint, str) and endpoint.startswith('unix://') else endpoint
+    if (not isinstance(unix_path, str) or not unix_path.startswith('/') or unix_path.startswith('//')
+        or unix_path == '/' or '..' in PurePosixPath(unix_path).parts
+        or any(char in unix_path for char in ('\\', '\0', '\n', '\r'))):
         raise ValueError('native Gate tools require the worker Unix relay')
     module = Path(__file__).with_name('native_gate_tools.mjs').resolve(strict=True)
     identity = hashlib.sha256(module.read_bytes()).hexdigest()

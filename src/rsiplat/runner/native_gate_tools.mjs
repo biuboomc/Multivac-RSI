@@ -6,14 +6,22 @@ const LIMIT = 16 << 20;
 export const name = 'rsiplat-gate-tools';
 export const inject = ['tools'];
 
+function unixPath(endpoint) {
+  const path = typeof endpoint === 'string' && endpoint.startsWith('unix://') ? endpoint.slice(7) : endpoint;
+  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path === '/'
+      || path.split('/').includes('..') || /[\\\0\n\r]/.test(path))
+    throw new Error('Native platform tools require the worker Unix relay');
+  return path;
+}
+
 export function gateRequest(endpoint, request, signal, timeoutMs = 7200000) {
-  if (typeof endpoint !== 'string' || !endpoint.startsWith('unix://') || !endpoint.slice(7).startsWith('/'))
-    return Promise.reject(new Error('Native platform tools require the worker Unix relay'));
+  let path;
+  try { path = unixPath(endpoint); } catch (error) { return Promise.reject(error); }
   const payload = JSON.stringify(request) + '\n';
   if (Buffer.byteLength(payload) > LIMIT) return Promise.reject(new Error('Platform request exceeds size limit'));
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new Error('Platform tool cancelled')); return; }
-    const socket = net.createConnection({path: endpoint.slice(7)});
+    const socket = net.createConnection({path});
     let chunks = [], bytes = 0, settled = false;
     function finish(error, value) {
       if (settled) return;
@@ -50,8 +58,7 @@ export function apply(ctx, config) {
   if (createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex') !== config.module_sha256)
     throw new Error('Native platform tool module differs from its configuration');
   const endpoint = process.env.RSI_AGENT_GATE;
-  if (typeof endpoint !== 'string' || !endpoint.startsWith('unix://'))
-    throw new Error('Native platform tools require the worker Unix relay');
+  unixPath(endpoint);
   for (const operation of config.operations) {
     ctx.tools.register({
       name: operation.name,
