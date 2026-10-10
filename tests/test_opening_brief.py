@@ -84,6 +84,18 @@ def test_prepare_turn_prompt_once(tmp_path: Path):
     assert second == "next"
 
 
+def test_dsh_tool_protocol_does_not_rewrite_agent_continuation_or_task(tmp_path):
+    workspace=tmp_path/'dsh';(workspace/'.rsi').mkdir(parents=True)
+    task='Task-specific frozen research objective.'
+    (workspace/OPENING_BRIEF_REL).write_text(task,encoding='utf-8')
+    first=prepare_turn_prompt(workspace,None,engine_id='dsh')
+    assert first.startswith(task)
+    assert 'omit the optional sandbox_permissions' in first
+    assert (workspace/OPENING_BRIEF_REL).read_text(encoding='utf-8')==task
+    continuation='Agent decision: inspect my pending evaluation and adapt my method.'
+    assert prepare_turn_prompt(workspace,continuation,engine_id='dsh')==continuation
+
+
 def test_runner_main_injects_brief(tmp_path: Path, capsys):
     from rsiplat.runner.main import main
 

@@ -476,6 +476,24 @@ def prepare_turn_prompt(
     else:
         brief = existing
 
+    # Engine argument semantics are infrastructure documentation, not a
+    # research continuation or a change to the effective permission policy.
+    # DSH treats sandbox_permissions as an escalation request; passing the
+    # standing mode is rejected before the requested operation is attempted.
+    tool_protocol = ""
+    if engine_id == "dsh":
+        tool_protocol = (
+            "\n\nDSH tool-call protocol: for ordinary bash/exec/write/edit calls, "
+            "omit the optional sandbox_permissions and justification fields. "
+            "Omitting them uses the configured standing policy; it does not bypass permissions. "
+            "sandbox_permissions requests a strictly wider per-call grant, not the current mode. "
+            "If a tool reports that an escalation is not strictly wider than the current mode, "
+            "remove those optional fields before retrying the intended operation. "
+            "Follow actual permission denials; do not alter policy or request Host credentials. "
+            "At the end of your turn, record your own continuation or stop decision in "
+            "`.rsi/agent_next.json`; a native harness goal does not replace that protocol."
+        )
+
     marker = ws / OPENING_BRIEF_INJECTED_REL
     raw = (prompt or "").strip()
     placeholder = raw in {"", "health-check"}
@@ -485,8 +503,8 @@ def prepare_turn_prompt(
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("1\n", encoding="utf-8")
     if placeholder:
-        return brief.strip()
-    return brief.strip() + "\n\n---\n\n" + raw
+        return brief.strip() + tool_protocol
+    return brief.strip() + tool_protocol + "\n\n---\n\n" + raw
 
 
 class WorkplaceInitializer:
