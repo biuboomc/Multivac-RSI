@@ -228,6 +228,8 @@ def test_eval_broker_resume_restores_feedback_history_and_attempt_cap(tmp_path: 
     b2.submit_attempt({"kind": "weights", "path": "w2.json", "rationale": "revise", "changed_surface": "weights"})
     b2.last_result({})
     b2.request_final({})
+    persisted_start = b2._started_at_wall
+    persisted_selection = b2._selected_attempt_id
 
     b3 = EvalBroker.open(
         profile,
@@ -239,6 +241,50 @@ def test_eval_broker_resume_restores_feedback_history_and_attempt_cap(tmp_path: 
     with pytest.raises(EvalBrokerError, match="attempt limit"):
         b3.submit_attempt({"kind": "weights", "path": "w2.json", "rationale": "duplicate", "changed_surface": "weights"})
     assert first["attempt_id"] == ack["attempt_id"]
+    assert b3._started_at_wall == persisted_start == b1._started_at_wall
+    assert b3._selected_attempt_id == persisted_selection
+
+
+@pytest.mark.parametrize("damage", [
+    "missing", "truncated", "root_list", "schema", "missing_history",
+    "history_type", "duplicate", "digest", "feedback_flag", "answers",
+    "start_zero", "start_negative", "start_nan", "start_infinity", "start_bool",
+    "selected_unknown", "feedback_missing", "feedback_type", "references_type", "reference_descriptor",
+])
+def test_broker_resume_refuses_damaged_state_without_reset(tmp_path: Path, damage: str):
+    profile = load_eval_profile(_multi_profile(tmp_path))
+    work, run = tmp_path / "work", tmp_path / "run"
+    broker = EvalBroker.open(profile, workroot=work, run_dir=run)
+    (work / "weights.json").write_text('{"policy":"truthful"}')
+    broker.submit_attempt({"kind":"weights", "path":"weights.json", "rationale":"seed", "changed_surface":"weights"})
+    broker.last_result({})
+    state = run / "broker_state.json"
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    if damage == "missing":
+        state.unlink()
+    elif damage == "truncated":
+        state.write_text('{"history":')
+    else:
+        if damage == "root_list": raw = []
+        elif damage == "schema": raw["schema"] = "other"
+        elif damage == "missing_history": raw.pop("history")
+        elif damage == "history_type": raw["history"] = {}
+        elif damage == "duplicate": raw["history"].append(raw["history"][0])
+        elif damage == "digest": raw["history"][0]["payload_sha256"] = "broken"
+        elif damage == "feedback_flag": raw["history"][0]["saw_last_result"] = "false"
+        elif damage == "answers": raw["history"][0]["answers"] = []
+        elif damage.startswith("start_"):
+            raw["started_at_wall"] = {"start_zero":0, "start_negative":-1, "start_nan":float("nan"), "start_infinity":float("inf"), "start_bool":True}[damage]
+        elif damage == "selected_unknown": raw["selected_attempt_id"] = "att-missing"
+        elif damage == "feedback_missing": raw["last_result"] = None
+        elif damage == "feedback_type": raw["last_result"] = []
+        elif damage == "references_type": raw["references"] = []
+        elif damage == "reference_descriptor": raw["references"] = {"base": []}
+        state.write_text(json.dumps(raw), encoding="utf-8")
+    before = state.read_bytes() if state.exists() else None
+    with pytest.raises(EvalBrokerError, match="saved broker state"):
+        EvalBroker.open(profile, workroot=work, run_dir=run, resume=True)
+    assert (state.read_bytes() if state.exists() else None) == before
 
 
 def test_host_resume_propagates_to_new_eval_binding(fake_backend, tmp_path: Path):
@@ -247,6 +293,8 @@ def test_host_resume_propagates_to_new_eval_binding(fake_backend, tmp_path: Path
 
     task = make_task(strict=False)
     first = Host.create(task, fake_backend, tmp_path / "run")
+    original = first.bind_eval_session(_multi_profile(tmp_path), workroot=first.workspace)
+    original._persist_state()
     first.close()
     host = Host.create(task, fake_backend, tmp_path / "run", resume=True)
     try:

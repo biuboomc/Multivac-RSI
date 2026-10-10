@@ -363,15 +363,38 @@ class EvalBroker:
 
     def _restore_state(self) -> None:
         if self._state_path is None or not self._state_path.is_file():
-            return
+            raise EvalBrokerError("saved broker state is missing; cannot resume", "runtime")
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-            if raw.get("schema") != "rsiplat.eval_broker_state.v1":
-                return
-            self._started_at_wall = float(raw.get("started_at_wall") or self._started_at_wall)
-            self._saw_last_result = bool(raw.get("saw_last_result"))
+            if not isinstance(raw, dict) or raw.get("schema") != "rsiplat.eval_broker_state.v1":
+                raise ValueError("unsupported broker state schema")
+            started = raw["started_at_wall"]
+            if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started) or started <= 0:
+                raise ValueError("invalid persisted start time")
+            if not isinstance(raw["saw_last_result"], bool) or not isinstance(raw["history"], list):
+                raise ValueError("invalid persisted history")
             history: list[SubmitRecord] = []
-            for item in raw.get("history") or []:
+            seen: set[str] = set()
+            for item in raw["history"]:
+                if not isinstance(item, dict):
+                    raise ValueError("invalid attempt record")
+                for key in ("attempt_id", "kind", "payload_sha256"):
+                    if not isinstance(item[key], str) or not item[key]:
+                        raise ValueError("invalid attempt identity")
+                if item["attempt_id"] in seen or not re.fullmatch(r"[0-9a-f]{64}", item["payload_sha256"]):
+                    raise ValueError("duplicate attempt or invalid digest")
+                seen.add(item["attempt_id"])
+                if not isinstance(item["saw_last_result"], bool):
+                    raise ValueError("invalid feedback observation flag")
+                if not isinstance(item["answers"], dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in item["answers"].items()):
+                    raise ValueError("invalid saved answers")
+                for key in ("rationale", "changed_surface"):
+                    if not isinstance(item[key], str):
+                        raise ValueError("invalid attempt metadata")
+                if item["candidate_ref"] is not None and not isinstance(item["candidate_ref"], dict):
+                    raise ValueError("invalid candidate reference")
+                if item["payload_path"] is not None and not isinstance(item["payload_path"], str):
+                    raise ValueError("invalid payload path")
                 history.append(
                     SubmitRecord(
                         attempt_id=str(item["attempt_id"]),
@@ -385,33 +408,69 @@ class EvalBroker:
                         payload_path=(None if item.get("payload_path") is None else str(item["payload_path"])),
                     )
                 )
-            self._history = history
-            self._last_result = raw.get("last_result") if isinstance(raw.get("last_result"), dict) else None
-            self._selected_attempt_id = (None if raw.get("selected_attempt_id") is None else str(raw["selected_attempt_id"]))
+            last_result = raw["last_result"]
+            selected = raw["selected_attempt_id"]
+            if last_result is not None and not isinstance(last_result, dict):
+                raise ValueError("invalid saved feedback")
+            if selected is not None and (not isinstance(selected, str) or selected not in seen):
+                raise ValueError("selected attempt is not in saved history")
+            if raw["saw_last_result"] and last_result is None:
+                raise ValueError("observed feedback is missing")
+            for key in ("references", "reference_evaluations"):
+                if not isinstance(raw.get(key, {}), dict):
+                    raise ValueError("invalid reference state")
+            references: dict[str, tuple[Path, str]] = {}
+            reference_attempts: dict[str, str] = {}
+            handles: dict[str, tuple[Any, str, str]] = {}
             for rid, reference in raw.get("references", {}).items():
+                if not isinstance(reference, dict) or not isinstance(reference.get("path"), str):
+                    raise ValueError("invalid reference descriptor")
                 path = Path(reference["path"])
-                digest = str(reference["candidate_sha256"])
+                digest = reference["candidate_sha256"]
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise ValueError("invalid reference digest")
                 root = (self._state_path.parent / "frozen_candidates").resolve()
                 if not path.resolve().is_relative_to(root) or payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path) != digest:
                     raise EvalBrokerError("saved reference candidate integrity mismatch", "runtime")
-                self._reference_candidates[rid] = (path, digest)
-                if reference.get("attempt_id"):
-                    self._reference_attempts[rid] = str(reference["attempt_id"])
+                references[rid] = (path, digest)
+                aid = reference.get("attempt_id")
+                if aid is not None:
+                    if not isinstance(aid, str) or not aid or aid in seen or aid in reference_attempts.values():
+                        raise ValueError("invalid reference attempt identity")
+                    reference_attempts[rid] = aid
             for aid, saved in raw.get("reference_evaluations", {}).items():
                 from rsiplat.evaluation_backend import EvaluationHandle
+                if not isinstance(saved, dict) or not isinstance(saved.get("handle"), dict):
+                    raise ValueError("invalid saved reference handle")
+                rid = saved["reference_id"]
+                if not isinstance(rid, str) or reference_attempts.get(rid) != aid or saved["candidate_sha256"] != references[rid][1]:
+                    raise ValueError("reference handle identity mismatch")
                 descriptor = saved["handle"]
+                if any(not isinstance(descriptor[key], str) or not descriptor[key] for key in ("id", "backend", "run_dir")):
+                    raise ValueError("invalid handle identity")
                 handle = EvaluationHandle(descriptor["id"], descriptor["backend"], Path(descriptor["run_dir"]))
                 if not handle.run_dir.resolve().is_relative_to((self._state_path.parent / "evaluation_runs").resolve()):
                     raise EvalBrokerError("saved reference handle is outside this run", "runtime")
+                handles[aid] = (handle, rid, saved["candidate_sha256"])
+            if set(reference_attempts.values()) != set(handles):
+                raise ValueError("saved reference evaluation handle is missing")
+            # Validate primitive state before changing counters or reattaching a
+            # backend. Corruption must never silently become a fresh session.
+            self._started_at_wall = float(started)
+            self._saw_last_result = raw["saw_last_result"]
+            self._history = history
+            self._last_result = last_result
+            self._selected_attempt_id = selected
+            self._reference_candidates = references
+            self._reference_attempts = reference_attempts
+            for aid, (handle, rid, digest) in handles.items():
                 # The bridge explicitly refuses a running resume. Never start
                 # another evaluation just because the observer restarted.
                 self.evaluation_backend.resume(handle)
-                self._pending_evaluations[aid] = {"handle":handle, "reference_id":saved["reference_id"],
-                    "candidate_sha256":saved["candidate_sha256"], "finalized":False, "error":None}
+                self._pending_evaluations[aid] = {"handle":handle, "reference_id":rid,
+                    "candidate_sha256":digest, "finalized":False, "error":None}
         except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
-            if isinstance(locals().get("raw"), Mapping) and raw.get("references"):
-                raise EvalBrokerError("saved reference state cannot be restored", "runtime") from exc
-            return
+            raise EvalBrokerError("saved broker state cannot be restored", "runtime") from exc
 
     def task_view(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reject_profile_path(req)
