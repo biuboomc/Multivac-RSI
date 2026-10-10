@@ -107,6 +107,44 @@ def test_lease_receipt_identity_prevents_double_accounting_after_restart(tmp_pat
     assert resumed.remaining().gpu_s==92 and resumed.remaining().leases==4
 
 
+def test_failed_lease_diagnostic_does_not_conflict_or_count_as_second_lease(tmp_path):
+    from rsiplat.compute.lease import LeaseId, LeaseReceipt, Role, LeaseState, Usage
+    spec = BudgetSpec(wall_s=600, gpu_s=100, lease_count=5)
+    path = tmp_path / 'ledger.jsonl'
+    receipt = LeaseReceipt(LeaseId('failed-lease'), Role.AGENT, LeaseState.FAILED,
+        queued_s=3, provisioning_s=2, held_s=0, gpu_count=0,
+        usage=Usage(), infra_failure=True)
+    original = Budget(spec, Ledger(path))
+    original.charge_tokens(13, charge_id='prior-request')
+    original.charge_lease(receipt)
+    original.ledger.record(LedgerKind.INFRA_FAILURE, ref='failed-lease',
+        charged=False, note='scheduler failed before worker ready')
+    before = path.read_bytes()
+    resumed = Budget.resume(spec, Ledger(path, load_existing=True))
+    assert path.read_bytes() == before
+    assert resumed.remaining().leases == 4
+    assert resumed.remaining().gpu_s == 100
+    assert resumed.remaining().llm_tokens == spec.llm_tokens - 13
+    resumed.charge_lease(receipt)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('change', [
+    {'data': {'usage': {}}}, {'wall_s': 1}, {'gpu_s': 1},
+    {'tokens': 1}, {'charged': True},
+])
+def test_non_diagnostic_failure_cannot_bypass_receipt_conflict(tmp_path, change):
+    ledger = Ledger(tmp_path / 'ledger.jsonl')
+    spec = BudgetSpec(wall_s=600, lease_count=5)
+    Budget(spec, ledger)
+    ledger.record(LedgerKind.INFRA_FAILURE, ref='failed-lease', charged=False,
+        data={'queued_s': 3, 'provisioning_s': 2, 'usage': {}})
+    row = {'charged': False, 'note': 'diagnostic', **change}
+    ledger.record(LedgerKind.INFRA_FAILURE, ref='failed-lease', **row)
+    with pytest.raises(LedgerIntegrityError, match='conflicts'):
+        Budget.resume(spec, Ledger(ledger._path, load_existing=True))
+
+
 @pytest.mark.parametrize('change',[
     {'tokens':-1},{'tokens':True},{'tokens':1.5},{'charged':'false'},
     {'wall_s':float('nan')},{'gpu_s':float('inf')},

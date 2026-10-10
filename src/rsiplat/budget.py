@@ -236,6 +236,8 @@ class Budget:
         )
         with budget._lock:
             for entry in ledger:
+                if budget._is_infra_diagnostic(entry):
+                    continue
                 if budget._already_charged(entry):
                     continue
                 if entry.kind in {LedgerKind.LEASE, LedgerKind.INFRA_FAILURE}:
@@ -249,7 +251,25 @@ class Budget:
         return budget
 
     @staticmethod
+    def _is_infra_diagnostic(entry: LedgerEntry) -> bool:
+        """Legacy gateways append a zero-cost diagnostic after the receipt.
+
+        Only the exact uncharged, metadata-free shape is diagnostic; a receipt
+        with usage metadata or any cost must retain normal identity checking.
+        """
+        return (
+            entry.kind == LedgerKind.INFRA_FAILURE
+            and not entry.charged
+            and not entry.data
+            and entry.wall_s == 0
+            and entry.gpu_s == 0
+            and entry.tokens == 0
+        )
+
+    @staticmethod
     def _charge_key(entry):
+        if Budget._is_infra_diagnostic(entry):
+            return None
         if entry.kind in {LedgerKind.LEASE,LedgerKind.INFRA_FAILURE} and entry.ref:
             return ('lease',entry.ref)
         if entry.kind==LedgerKind.LLM and entry.data.get('charge_id'):
