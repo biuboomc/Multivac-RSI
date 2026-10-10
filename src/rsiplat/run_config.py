@@ -268,6 +268,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise ValueError("prepared local_process task must remain dev-open")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None)
+        if resume is not None:
+            host._legacy_workspace_binding = restored.get('legacy_workspace_binding')
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.

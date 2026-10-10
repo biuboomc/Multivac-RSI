@@ -120,9 +120,17 @@ class AarSycophancyTaskSetup:
         if not host.resumed:
             raise ValueError('AAR restore requires a resumed Host')
         stage=host.run_dir/'agent_stage'
-        for name in ('opening_brief.md','run_intent.json','inventory.json','submission_workspace.json'):
+        for name in ('opening_brief.md','run_intent.json','inventory.json'):
             path=stage/'.rsi'/name
             if path.is_symlink() or not path.is_file():
+                raise ValueError('AAR retained staging context is missing')
+        mapping=stage/'.rsi/submission_workspace.json'
+        if mapping.is_symlink():
+            raise ValueError('AAR retained staging context is missing')
+        if not mapping.is_file():
+            binding=getattr(host,'_legacy_workspace_binding',None)
+            inventory=json.loads((stage/'.rsi/inventory.json').read_text())
+            if not binding or binding.get('source')!='explicit_legacy_collector' or inventory.get('package_id')!=package.agent.package_id:
                 raise ValueError('AAR retained staging context is missing')
         return stage
 
@@ -137,7 +145,14 @@ class AarSycophancyTaskSetup:
             raise ValueError('AAR restore requires a resumed Host')
         stage=self.restore_agent(host,package)
         root,public=resolve_submission_workspace(host,compute,lease)
-        mapping=json.loads((stage/'.rsi/submission_workspace.json').read_text())
+        mapping_path=stage/'.rsi/submission_workspace.json'
+        if mapping_path.is_file():
+            mapping=json.loads(mapping_path.read_text())
+        else:
+            binding=host._legacy_workspace_binding
+            if Path(binding['host_root']).resolve()!=root.resolve():
+                raise ValueError('AAR legacy workspace differs from collector evidence')
+            mapping={'workspace':binding['agent_root'],'path_mode':'workspace_relative'}
         if mapping.get('workspace')!=public or mapping.get('path_mode')!='workspace_relative':
             raise ValueError('AAR retained submission workspace mapping differs')
         for name in ('self','methods'):

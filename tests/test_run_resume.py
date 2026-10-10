@@ -66,6 +66,38 @@ def test_resume_validates_frozen_identity_and_replays_original_input(tmp_path,mo
         assert (config.run_dir/'control/run_config.json').read_bytes()==before
 
 
+@pytest.mark.parametrize('case',['ok','missing','wrong_workspace','wrong_session','retention','conflicting_marker'])
+def test_legacy_workspace_requires_corroborated_explicit_evidence(tmp_path,monkeypatch,case):
+    from dataclasses import replace
+    config,resume=frozen(tmp_path,monkeypatch)
+    verified=resume.validate(config)
+    (config.run_dir/'rsi_mount.json').unlink()
+    ready=config.run_dir/'control/agent_lease_ready.json'
+    ready.write_text(json.dumps({'session_id':'retained-session','lease_id':'original-lease'}))
+    collector=config.run_dir.parent/'collector';collector.mkdir()
+    evidence=collector/'report.json'
+    row={'run':'collector','original_run':config.run_dir.name,'workspace_remount':resume.workspace.name,
+        'ok':True,'gpu':0,'new_model_calls':0,'new_evaluations':0,'exit_code':0,
+        'session_sha256':verified['binding']['session_sha256'],'minimum_seq':3}
+    if case=='wrong_workspace':row['workspace_remount']='other'
+    if case=='wrong_session':row['session_sha256']='0'*64
+    evidence.write_text(json.dumps(row))
+    retained={'source':'legacy_native_file','retained':True,'collector_run':'collector',
+        'archive_sha256':verified['checkpoint_sha256'],'session_sha256':verified['binding']['session_sha256'],
+        'session_id':'retained-session','minimum_seq':3}
+    if case=='retention':retained['collector_run']='other'
+    (resume.checkpoint.parent/'retention_receipt.json').write_text(json.dumps(retained))
+    if case=='conflicting_marker':(config.run_dir/'rsi_mount.json').write_text(json.dumps({'host_root':str(tmp_path)}))
+    resumed=replace(resume,legacy_workspace_evidence=None if case=='missing' else evidence)
+    before=ready.read_bytes()
+    if case!='ok':
+        with pytest.raises(ValueError):resumed.validate(config)
+    else:
+        binding=resumed.validate(config)['legacy_workspace_binding']
+        assert binding['source']=='explicit_legacy_collector' and binding['host_root']==str(resume.workspace)
+    assert ready.read_bytes()==before
+
+
 def test_configured_continuation_restores_budget_feedback_and_selects_without_rescore(tmp_path,monkeypatch):
     from dataclasses import replace
     import shutil

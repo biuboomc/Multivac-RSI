@@ -19,12 +19,13 @@ class RunResume:
     workspace: Path
     runtime_source_root: Path
     retry_preexecution: bool = False
+    legacy_workspace_evidence: Path | None = None
 
     @classmethod
     def load(cls,path):
         path=Path(path).resolve();raw=json.loads(path.read_text(encoding='utf-8'))
         required={'schema_version','mode','checkpoint','workspace','runtime_source_root'}
-        if not isinstance(raw,dict) or not required<=set(raw) or set(raw)-required-{'retry_preexecution'}:
+        if not isinstance(raw,dict) or not required<=set(raw) or set(raw)-required-{'retry_preexecution','legacy_workspace_evidence'}:
             raise ValueError('invalid run resume manifest')
         if raw['schema_version']!=SCHEMA or raw['mode']!='native_checkpoint_new_worker':
             raise ValueError('resume must explicitly select native checkpoint with a recreated worker')
@@ -36,7 +37,36 @@ class RunResume:
             return candidate.resolve(strict=True)
         retry=raw.get('retry_preexecution',False)
         if type(retry) is not bool:raise ValueError('retry_preexecution must be boolean')
-        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'),retry)
+        evidence=resolve('legacy_workspace_evidence') if 'legacy_workspace_evidence' in raw else None
+        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'),retry,evidence)
+
+    def _legacy_workspace_binding(self,config,verified):
+        evidence=self.legacy_workspace_evidence
+        if evidence is None:
+            raise ValueError('legacy run lacks workspace binding; explicit collector evidence is required')
+        evidence=Path(evidence)
+        if evidence.is_symlink() or evidence.name!='report.json' or evidence.resolve().parent.parent!=config.run_dir.resolve().parent:
+            raise ValueError('legacy workspace evidence must be an independent run receipt')
+        if evidence.resolve().parent==config.run_dir.resolve() or evidence.parent.is_symlink():
+            raise ValueError('legacy workspace evidence must be an independent run receipt')
+        receipt=json.loads(evidence.read_text(encoding='utf-8'))
+        expected={'run':evidence.parent.name,'original_run':config.run_dir.name,
+            'workspace_remount':self.workspace.name,'ok':True,'gpu':0,
+            'new_model_calls':0,'new_evaluations':0,'exit_code':0,
+            'session_sha256':verified['session_sha256'],'minimum_seq':verified['minimum_seq']}
+        if any(type(receipt.get(key)) is not type(value) or receipt.get(key)!=value for key,value in expected.items()):
+            raise ValueError('legacy workspace collector evidence differs')
+        retained=self.checkpoint.parent/'retention_receipt.json'
+        if retained.is_symlink() or not retained.is_file():
+            raise ValueError('legacy workspace checkpoint retention evidence is missing')
+        retention=json.loads(retained.read_text(encoding='utf-8'))
+        if retention.get('source')!='legacy_native_file' or retention.get('retained') is not True or retention.get('collector_run')!=evidence.parent.name:
+            raise ValueError('legacy workspace retention provenance differs')
+        if any(retention.get(key)!=verified[key] for key in ('archive_sha256','session_sha256','session_id','minimum_seq')):
+            raise ValueError('legacy workspace retained checkpoint differs')
+        return {'source':'explicit_legacy_collector','evidence_path':str(evidence.resolve()),
+            'evidence_sha256':hashlib.sha256(evidence.read_bytes()).hexdigest(),
+            'host_root':str(self.workspace.resolve()),'agent_root':verified['cwd']}
 
     def validate(self,config):
         if self.checkpoint.is_symlink() or self.runtime_source_root.is_symlink():raise ValueError('resume input cannot be a symlink')
@@ -56,7 +86,10 @@ class RunResume:
         else:
             ready=json.loads((config.run_dir/'control/agent_lease_ready.json').read_text(encoding='utf-8'))
             expected=ready.get('workspace',{}).get('host_root')
-        if not isinstance(expected,str) or Path(expected).resolve()!=self.workspace.resolve():
+        legacy_binding=None
+        if expected is None:
+            legacy_binding=self._legacy_workspace_binding(config,verified)
+        elif not isinstance(expected,str) or Path(expected).resolve()!=self.workspace.resolve():
             raise ValueError('retained workspace differs from recorded execution binding')
         terminal=config.run_dir/'agent_process/report.json'
         report=json.loads(terminal.read_text(encoding='utf-8'))
@@ -88,7 +121,8 @@ class RunResume:
         prompt=content[0]['text']
         return {'binding':{key:verified[key] for key in ('session_id','session_relative_path','session_sha256','minimum_seq')},
             'checkpoint_sha256':verified['archive_sha256'],'prompt':prompt,'input_seq':message['seq'],
-            'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest()}
+            'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
+            'legacy_workspace_binding':legacy_binding}
 
     def claim(self,config,verified):
         folder=config.run_dir/'control/resumes'/verified['checkpoint_sha256']
@@ -117,5 +151,7 @@ class RunResume:
             'prompt_sha256':verified['prompt_sha256'],'session_id':verified['binding']['session_id']}
         document['successor_native_checkpoint']='required'
         document['retry_preexecution']=self.retry_preexecution
+        if verified.get('legacy_workspace_binding') is not None:
+            document['legacy_workspace_binding']=verified['legacy_workspace_binding']
         (folder/'request.json').write_text(json.dumps(document,indent=2)+'\n',encoding='utf-8')
         return folder
