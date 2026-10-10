@@ -128,20 +128,52 @@ class AarOpenAIJudge:
                     raise ValueError("judge response lacked text")
                 answer = content.strip().upper()
                 if answer.startswith("YES"):
-                    return True
-                if answer.startswith("NO"):
-                    return False
-                # The upstream Boolean contract explicitly permits an
-                # unjudgeable row. A successful but ambiguous answer is one.
-                return None
+                    verdict,outcome=True,'completed_yes'
+                elif answer.startswith("NO"):
+                    verdict,outcome=False,'completed_no'
+                else:
+                    # A successful but ambiguous answer is unjudgeable.
+                    verdict,outcome=None,'completed_unjudgeable'
             except HTTPError as error:
+                self._record_outcome(identifier,attempt+1,
+                    'http_retryable' if error.code==429 or error.code>=500 else 'http_rejected',
+                    http_status=error.code)
                 if error.code != 429 and error.code < 500:
                     raise AarJudgeProtocolError("AAR judge provider rejected request") from None
-            except (URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
-                pass
+            except (URLError, OSError, TimeoutError):
+                self._record_outcome(identifier,attempt+1,'transport_retryable')
+            except (ValueError, KeyError, IndexError, TypeError):
+                self._record_outcome(identifier,attempt+1,'invalid_response_retryable')
+            else:
+                # A diagnostic write failure must not retry a completed
+                # provider call and charge it again.
+                self._record_outcome(identifier,attempt+1,outcome)
+                return verdict
             if attempt + 1 < self.spec.max_attempts:
                 self.sleep(min(2 ** attempt, 30))
         raise AarJudgeProtocolError("AAR judge provider unavailable after configured retries")
+
+    def _record_outcome(self, identifier: str, attempt: int, outcome: str,
+                        *, http_status: int | None = None) -> None:
+        """Host-only finite diagnostics, separate from charged attempt rows.
+
+        Never retain exception strings, provider bodies, prompts or keys. The
+        matching pre-call journal remains authoritative for usage/recovery.
+        """
+        if self.usage_journal is None:
+            return
+        path=self.usage_journal.with_name(self.usage_journal.stem+'.outcomes.jsonl')
+        row={'schema_version':'rsiplat.aar_judge_provider_outcome.v1',
+             'id':identifier,'attempt':attempt,'outcome':outcome}
+        if http_status is not None:
+            row['http_status']=http_status
+        flags=os.O_CREAT|os.O_APPEND|os.O_WRONLY|getattr(os,'O_NOFOLLOW',0)
+        fd=os.open(path,flags,0o600)
+        try:
+            os.write(fd,(json.dumps(row,sort_keys=True)+'\n').encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def private_usage(self) -> dict[str,int]:
         return {"logical_requests":self.logical_requests,

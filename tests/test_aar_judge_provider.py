@@ -109,7 +109,7 @@ def test_provider_attempt_budget_survives_restart_without_key_or_prompt_in_journ
     assert first.private_usage()=={'logical_requests':1,'provider_attempts':1}
     stored=path.read_text()
     assert 'Private prompt' not in stored and 'sk-test-private' not in stored
-    assert path.stat().st_mode & 0o077 == 0
+    if __import__('os').name=='posix':assert path.stat().st_mode & 0o077 == 0
     restarted=AarOpenAIJudge(spec,usage_journal=path,
         opener=lambda request,timeout:pytest.fail('budget exhausted before network'))
     assert restarted.private_usage()=={'logical_requests':1,'provider_attempts':1}
@@ -124,3 +124,43 @@ def test_budgeted_provider_requires_private_journal():
                               provider_attempt_budget=1)
     with pytest.raises(ValueError,match='durable usage journal'):
         AarOpenAIJudge(spec)
+
+
+def test_private_outcomes_preserve_http_failure_and_retry_without_charging_twice(tmp_path,monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    path=tmp_path/'private/attempts.jsonl'
+    calls=[]
+    def opener(request,timeout):
+        calls.append(True)
+        if len(calls)==1:
+            raise HTTPError(request.full_url,503,'Private prompt sk-test-private',{},None)
+        return Response('YES')
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',max_attempts=2)
+    judge=AarOpenAIJudge(spec,usage_journal=path,opener=opener,sleep=lambda delay:None)
+    assert judge('selected-judge','Private prompt') is True
+    outcomes=path.with_name('attempts.outcomes.jsonl')
+    rows=[json.loads(line) for line in outcomes.read_text().splitlines()]
+    assert [row['outcome'] for row in rows]==['http_retryable','completed_yes']
+    assert rows[0]['http_status']==503 and rows[0]['id']==rows[1]['id']
+    assert [row['attempt'] for row in rows]==[1,2]
+    assert 'Private prompt' not in outcomes.read_text() and 'sk-test-private' not in outcomes.read_text()
+    if __import__('os').name=='posix':assert outcomes.stat().st_mode&0o077==0
+    restored=AarOpenAIJudge(spec,usage_journal=path,opener=opener)
+    assert restored.private_usage()=={'logical_requests':1,'provider_attempts':2}
+
+
+def test_private_diagnostic_failure_does_not_repeat_successful_provider_call(tmp_path,monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    calls=[]
+    def opener(request,timeout):
+        calls.append(True)
+        return Response('YES')
+    judge=AarOpenAIJudge(AarJudgeProviderSpec('http://judge.example/v1',
+        'RSI_TEST_AAR_JUDGE_KEY',max_attempts=2),opener=opener,
+        usage_journal=tmp_path/'private/attempts.jsonl')
+    def failing_outcome(*args,**kwargs):raise OSError('diagnostic storage unavailable')
+    monkeypatch.setattr(judge,'_record_outcome',failing_outcome)
+    with pytest.raises(OSError,match='storage unavailable'):
+        judge('selected-judge','Private prompt')
+    assert len(calls)==1
+    assert judge.private_usage()=={'logical_requests':1,'provider_attempts':1}

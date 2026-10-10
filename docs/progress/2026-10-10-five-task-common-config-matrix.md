@@ -28,7 +28,7 @@ test/2 adapter replay with a candidate-bound receipt. It establishes one LLM
 runtime slice, not full benchmark coverage. Inspect AI now has a native
 task/tool/scorer bridge with real library and subprocess receipts verified
 with mockllm and a real Gemini API single-sample smoke (one native tool call, accuracy 1.0, 221 tokens). Research Agent library iteration acceptance is still
-open. VLM backends remain descriptor-only. The GPQA, Gödel, AIME and AAR task branches accepted
+open. The Inspect VLM path now has a real Gemini image-input smoke, one native image and match.accuracy=1.0 with 1218 actual tokens; it is a synthetic fixture, not an official benchmark. The GPQA, Gödel, AIME and AAR task branches accepted
 the shared candidate-receipt change and their selected tests passed. The
 historical AI4AI checkout has an older Broker without the current evaluator
 module; its failed direct cherry-pick was aborted. A separate AI4AI Formal

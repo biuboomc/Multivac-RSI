@@ -59,7 +59,9 @@ uv run --with pytest --with inspect-ai==0.3.278 python -m pytest tests/test_insp
 配置使用 `modality: vlm`、`suite: visual_shapes`，并将图像文件列入
 `evaluator_runtime.protected_assets`；改变图像内容会改变协议摘要。
 回执记录 `native_image_inputs`；声明 VLM 却没有原生图像输入时拒绝回执。
-图像 fixtures 是合成形状，不是正式多模态 benchmark。真实 VLM 调用仍待验证。
+图像 fixtures 是合成形状，不是正式多模态 benchmark。真实 VLM smoke
+`inspect-vlm-20261010-bf8e243d05` 已通过：原生图像输入 1 个、accuracy=1.0、
+真实 Gemini API 用量 1218 tokens；冻结候选和协议摘要均匹配。
 
 远端共享目录运行使用 `task_setup.plugin: workspace-evaluation`。
 Compute 的 `host_mount_path` / `agent_mount_path` 提供相同目录的两侧映射；
