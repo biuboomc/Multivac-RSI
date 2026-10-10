@@ -40,6 +40,8 @@ my-cluster = "my_package.compute:backend_factory"
 
 密钥只通过 `driver.api_key_env` 引用运行进程环境，不写进 `agent.env` 或配置快照。Host 在 `control/run_config.json` 保存启动选择，RunIntent 继续承载任务权威配置；此快照不等同于硬权限控制。
 
+DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默认 `native` 使用 SDK 原生文件工具；`shell` 通过 SDK loader 关闭 `tool-fs`，由 Agent 自行使用 shell 读写文件。这个选择适用于不支持跨目录链接/重命名发布的环境，例如 Landlock ABI 1。它不改变运行时文件权限、任务目标、候选验证、评测协议或续跑要求。原生 search 工具与平台 Gate 仍可用；不要将这个配置视为修复所有原生文件工具。未知值或运行中被修改的配置补丁会拒绝执行。工具组合适配针对已核验的 `deepseek-harness-sdk==0.1.5rc1`，实际部署还应验证模型收到的工具列表及保护边界内的文件操作。
+
 ## Compute worker 与任务准备插件
 
 `examples/run_configs/rsibench_gpqa_worker.json` 展示相同入口如何启动远端 GPQA。先安装当前版本平台以注册 `rsiplat.task_setups` entry point，再在控制端填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host`、后端路径及公开模型资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。

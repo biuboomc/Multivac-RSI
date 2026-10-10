@@ -53,6 +53,30 @@ def _dsh_provider_timeout_patch(profile: Path, timeout_s: float) -> Path:
     return path
 
 
+def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
+    """Select a supported tool composition without changing OS permissions.
+
+    DSH's native file publication requires cross-directory links/renames.
+    A shell composition omits those tools on environments such as ABI1
+    Landlock; the Agent retains its shell and platform Gate interfaces.
+    """
+    if mode == 'native':
+        return None
+    if mode != 'shell':
+        raise ValueError('DSH file tools must select native or shell')
+    data = (json.dumps([{'id': 'tool-fs', 'disabled': True}], sort_keys=True) + '\n').encode()
+    directory = Path(profile)/'runtime_patches'
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory/('file-tools-'+hashlib.sha256(data).hexdigest()[:16]+'.json')
+    try:
+        with path.open('xb') as stream:
+            stream.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError('DSH file tool configuration changed during the session')
+    return path
+
+
 def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
                                    max_tokens: int, timeout_s: float,
                                    output_limit_parameter: str,
@@ -310,6 +334,13 @@ class DshHarness(CliHarnessGlue):
             kwargs["patches"] = (str(patch),)
         elif parameter != "max_tokens":
             return HarnessTurnResult(messages=(), status="error", error="unsupported driver output limit parameter")
+        try:
+            file_tools = _dsh_file_tools_patch(self._surface.paths.profile,
+                engine_env.get('RSI_DSH_FILE_TOOLS', 'native'))
+            if file_tools is not None:
+                kwargs['patches'] = (*kwargs.get('patches', ()), str(file_tools))
+        except (OSError, ValueError):
+            return HarnessTurnResult(messages=(), status='error', error='DSH file tool configuration is invalid or changed')
         if self._native_restore is not None:
             if session_id != self._native_restore.get('session_id'):
                 return HarnessTurnResult(messages=(),status='error',error='native restored session identity differs')
