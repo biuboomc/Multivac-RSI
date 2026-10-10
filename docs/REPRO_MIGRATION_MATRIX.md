@@ -1,5 +1,10 @@
 # 复现任务向统一入口迁移的代码核对
 
+> 下文保留 2026-10-09 核对历史。当前状态以
+> [2026-10-10 公共运行矩阵](progress/2026-10-10-five-task-common-config-matrix.md)
+> 为准：AI4AI 与 AAR TaskSetup 已进入整合运行时，AI4AI 新分支为
+> `repro/ai4ai-formal-shared`；真实任务验收仍未全部完成。
+
 核对日期：2026-10-09。依据当前工作树、pyproject entry points、任务manifest/evaluation配置、scorer实现及历史分支树。用户已明确允许并行推进：AI4AI正式运行期间已实现Gödel入口并完成实际CPU基础设施检查，同时推进AIME评测接口。各任务研究验收仍独立完成，不以并行准备代替完成证据。
 
 | 任务 | 当前实际入口/代码 | 当前统一迁移缺口 |

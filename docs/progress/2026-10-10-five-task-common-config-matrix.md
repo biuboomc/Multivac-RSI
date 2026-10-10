@@ -10,8 +10,8 @@ verified before a new task snapshot is used.
 | RSIBench GPQA Diamond | RunConfig → Agent worker → Gate TRAIN → frozen weights → async EvaluationBackend → Monitor → Agent feedback/final choice | MiniCPM, synthetic JSONL, fixed one-step SFT trainer, `seed23_random_100`, five attempts, aggregate/invalid-answer feedback | Five Agent-owned rounds completed; 100-item base 0.37, selected round 3 0.39; required native trace retained. Each round's data and selected tensors differ. Training-content exclusion and full recipe are not independently established by hashes alone. |
 | PostTrainBench AIME 2025 | Same worker/Gate/candidate lifecycle with `final_model` and official evaluator | MiniCPM post-train, full-model submission, 30 official AIME items, no AIME2025 training data | Agent evaluated two candidates, selected first at 11/30 versus 10/30 base; second scored 0/30. A Host-only exact-overlap audit found zero verbatim or embedded AIME2025 problems in both receipt-bound training files; paraphrase/indirect leakage remains unproven. |
 | Gödel GPQA+DROP | Same Agent/evaluation/Monitor lifecycle with source-solver candidate | Solver code is the object; GPQA and DROP retain separate metrics and repeat rules | Gemini run `godel-20261010-bb68a8a4a1`: Agent selected candidate 3 at GPQA 0.96875 / DROP F1 0.886071 versus 1.0 / 0.88458 reference; 1,226 native records and frozen source identity audited. Separate Luna/temperature-1 run `godel-20261010-3d82488e30`: Agent selected candidate 2 at 0.90625 / 0.90264 versus 0.78125 / 0.51737 reference; 1,374 native records and feedback order audited. Both fixed full-test replays are running; protocols and results remain separate. |
-| AI4AI Formal | Configured DPO/Formal task uses the common runtime and source candidates | Agent-authored method/source change, proxy feedback, fresh retrain and Formal/IFEval gate | Historical task-specific Formal closure exists on the independent branch. Current canonical attempts still have no DPO candidate: Gemini content filtering, incompatible Luna Chat tool parameters, and a Luna Responses service-side quota error each stopped the first turn. No current Formal score. |
-| Anthropic AAR sycophancy | Common reviewed-method action, Host-only TRAIN/HEVAL leases, candidate freeze, async evaluation and Monitor | Three pinned integrity checks, seven-input native suite, private judge mailbox, matched full-model baseline and capability gate; original `gpt-4`/`gpt-4o` identities map to configured judge models | Fixed ROLL image and GPFS cross-UID mailbox probe passed. Fresh Agent-owned run `aar-20261010-09c07e3d77` submitted its own baseline HEVAL; real Host judge request/reply traffic is running. No completed matched baseline, reviewed method, candidate or final score yet. |
+| AI4AI Formal | TaskSetup registered on consolidated runtime; source candidates, proxy and fixed Formal replay | Agent-authored method/source change, proxy feedback, fresh retrain and Formal/IFEval gate | Two Luna/Responses runs ended without a candidate because the model repeatedly supplied invalid optional escalation arguments, despite verified startup guidance. New Gemini run `ai4ai-20261010-bbe3951fcf` has successfully called task-view; no completed candidate or current Formal score. Current task worktree is `repro/ai4ai-formal-shared`; historical checkouts remain retained. |
+| Anthropic AAR sycophancy | Common reviewed-method action, Host-only TRAIN/HEVAL leases, candidate freeze, async evaluation and Monitor | Three pinned integrity checks, seven-input native suite, private judge mailbox, matched full-model baseline and capability gate; original `gpt-4`/`gpt-4o` identities map to configured judge models | First baseline failed because five genuine prompts exceeded the 20k Host limit. Limit is now explicit and protocol-bound. New run `aar-20261010-98f1bd425f` uses 65536 chars and Agent-submitted baseline; latest observed 129 completed judge replies. No completed baseline, reviewed method, candidate or final score yet. |
 
 The common loop, candidate/evaluation lifecycle, Host resource mediation and
 Monitor belong in the platform. Dataset selection, model/trainer, solver
@@ -25,12 +25,17 @@ runs without retroactively changing the failed report.
 
 The LLM library path now has a real, pinned `lm-evaluation-harness` ARC Easy
 test/2 adapter replay with a candidate-bound receipt. It establishes one LLM
-runtime slice, not full benchmark coverage. VLM and Agent library backends
-remain descriptor-only. The GPQA, Gödel, AIME and AAR task branches accepted
+runtime slice, not full benchmark coverage. Inspect AI now has a native
+task/tool/scorer bridge with real library and subprocess receipts verified
+using explicitly marked mockllm; real-model Agent library acceptance is still
+open. VLM backends remain descriptor-only. The GPQA, Gödel, AIME and AAR task branches accepted
 the shared candidate-receipt change and their selected tests passed. The
 historical AI4AI checkout has an older Broker without the current evaluator
-module, so it requires migration onto the consolidated runtime; a direct
-cherry-pick was aborted without changing that branch.
+module; its failed direct cherry-pick was aborted. A separate AI4AI Formal
+worktree now starts from the consolidated runtime and retains the historical
+checkout. Shared evaluator changes were propagated into the other task branches;
+AAR-specific files were intentionally excluded from branches that do not own
+that plugin, rather than importing an incomplete AAR dependency tree.
 
 Remaining platform-wide gates include real VLM/Agent open-source library
 coverage, durable cumulative budgets and running-handle recovery, enforced
