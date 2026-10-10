@@ -1,0 +1,23 @@
+"""Optional SDK tool schema projection; never changes execution permissions."""
+import hashlib
+import json
+from pathlib import Path
+
+
+def standing_tool_patch(profile, mode):
+    if mode == 'native':
+        return None
+    if mode != 'disabled':
+        raise ValueError('DSH escalation fields must select native or disabled')
+    module = Path(__file__).with_suffix('.mjs').resolve(strict=True)
+    identity = hashlib.sha256(module.read_bytes()).hexdigest()
+    data = (json.dumps([{'insert': [{'id': 'rsiplat-standing-tool-policy', 'name': str(module),
+        'config': {'mode': mode, 'module_sha256': identity}}]}], sort_keys=True)+'\n').encode()
+    directory = Path(profile)/'runtime_patches'; directory.mkdir(parents=True, exist_ok=True)
+    path = directory/('standing-tools-'+hashlib.sha256(data).hexdigest()[:16]+'.json')
+    try:
+        with path.open('xb') as stream: stream.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError('DSH standing tool configuration changed during the session')
+    return path

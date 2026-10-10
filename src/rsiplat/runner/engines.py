@@ -342,6 +342,14 @@ class DshHarness(CliHarnessGlue):
         except (OSError, ValueError):
             return HarnessTurnResult(messages=(), status='error', error='DSH file tool configuration is invalid or changed')
         try:
+            from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
+            standing_tools = standing_tool_patch(self._surface.paths.profile,
+                engine_env.get('RSI_DSH_ESCALATION_FIELDS', 'native'))
+            if standing_tools is not None:
+                kwargs['patches'] = (*kwargs.get('patches', ()), str(standing_tools))
+        except (OSError, ValueError):
+            return HarnessTurnResult(messages=(), status='error', error='DSH standing tool configuration is invalid or changed')
+        try:
             from rsiplat.runner.native_gate_tools import native_gate_patch
             native_tools = native_gate_patch(self._surface.paths.profile,
                 engine_env.get('RSI_DSH_GATE_TOOLS', 'none'), engine_env.get('RSI_AGENT_GATE'))
