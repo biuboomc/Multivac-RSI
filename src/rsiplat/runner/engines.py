@@ -140,6 +140,19 @@ class DshHarness(CliHarnessGlue):
         self._sdk_context = None
         self._sdk = None
         self._sdk_options = None
+        self._native_restore = None
+        self._native_restore_patch = None
+
+    def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        raw = config.get('native_session_restore')
+        if raw is not None:
+            if not isinstance(raw, Mapping):
+                raise ValueError('native session restoration must be a checkpoint binding')
+            self._native_restore = dict(raw)
+        else:
+            self._native_restore = None
+        self._native_restore_patch = None
+        super().start(workdir=workdir, config=config)
 
     def stop(self):
         context = self._sdk_context
@@ -297,6 +310,16 @@ class DshHarness(CliHarnessGlue):
             kwargs["patches"] = (str(patch),)
         elif parameter != "max_tokens":
             return HarnessTurnResult(messages=(), status="error", error="unsupported driver output limit parameter")
+        if self._native_restore is not None:
+            if session_id != self._native_restore.get('session_id'):
+                return HarnessTurnResult(messages=(),status='error',error='native restored session identity differs')
+            try:
+                if self._native_restore_patch is None:
+                    from rsiplat.runner.dsh_restore import native_restore_patch
+                    self._native_restore_patch=native_restore_patch(self._surface.paths.profile,self._workdir,self._native_restore)
+                kwargs['patches']=(*kwargs.get('patches',()),str(self._native_restore_patch))
+            except (OSError,ValueError):
+                return HarnessTurnResult(messages=(),status='error',error='native restoration checkpoint is invalid or changed')
         try:
             if self._sdk_context is None:
                 self._sdk_options = kwargs
