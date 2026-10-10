@@ -257,6 +257,9 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     if evidence.native_trace == "required" and not getattr(caps, "native_trace_export", False):
         print(json.dumps({"ok": False, "stop": "evidence_capability_error", "harness": caps.name}))
         return 2
+    if evidence.native_checkpoint == 'required' and caps.name != 'dsh':
+        print(json.dumps({'ok':False,'stop':'checkpoint_capability_error','harness':caps.name}))
+        return 2
     if not caps.open_source:
         print(json.dumps({"ok": False, "error": "harness not open source", "name": caps.name}), file=sys.stderr)
         return 2
@@ -360,6 +363,19 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     finally:
         pending_exception = sys.exc_info()[0] is not None
         harness.stop()
+        checkpoint_failed = False
+        if evidence.native_checkpoint != 'disabled':
+            from rsiplat.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, export_native_checkpoint
+            try:
+                checkpoint = export_native_checkpoint(harness, session_id=args.session_id,
+                    destination=workdir/CHECKPOINT_ARCHIVE,max_bytes=evidence.max_bytes,secrets=sensitive)
+            except Exception as error:
+                checkpoint = {'ok':False,'engine':caps.name,'session_id':args.session_id,
+                    'error_type':type(error).__name__,'reason':'native checkpoint export failed'}
+            path=workdir/CHECKPOINT_RECEIPT;path.parent.mkdir(parents=True,exist_ok=True)
+            with path.open('w',encoding='utf-8') as output:
+                os.chmod(path,0o600);json.dump(checkpoint,output);output.write('\n')
+            checkpoint_failed = not checkpoint['ok'] and evidence.native_checkpoint == 'required'
         if evidence.native_trace != "disabled":
             from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, export_native_trace
             try:
@@ -379,6 +395,10 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                                   "error_kind": "evidence", "error": "required native trace was not exported"}))
                 if not pending_exception:
                     return 2
+        if checkpoint_failed:
+            print(json.dumps({'ok':False,'stop':'checkpoint_capture_error','harness':caps.name,
+                             'error_kind':'evidence','error':'required native checkpoint was not exported'}))
+            if not pending_exception:return 2
 
 
 if __name__ == "__main__":

@@ -23,16 +23,19 @@ CONFIG_ENV = "RSI_AGENT_EVIDENCE_CONFIG"
 class AgentEvidenceSpec:
     native_trace: str = "optional"
     max_bytes: int = 64 * 1024 * 1024
+    native_checkpoint: str = "disabled"
 
     def __post_init__(self):
         if self.native_trace not in {"disabled", "optional", "required"}:
             raise ValueError("native_trace must select disabled, optional or required")
         if type(self.max_bytes) is not int or self.max_bytes < 1:
             raise ValueError("evidence max_bytes must be a positive integer")
+        if self.native_checkpoint not in {"disabled", "optional", "required"}:
+            raise ValueError("native_checkpoint must select disabled, optional or required")
 
     @classmethod
     def from_mapping(cls, value):
-        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes"}:
+        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes", "native_checkpoint"}:
             raise ValueError("invalid Agent evidence configuration")
         return cls(**dict(value))
 

@@ -171,6 +171,21 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
             ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
             native_records=native.get("native_records"))
+    if spec.evidence.native_checkpoint != 'disabled':
+        from rsiplat.trace_retention import retain_worker_native_checkpoint
+        from rsiplat.runner.trace_evidence import credential_values,TraceEvidenceError
+        class LocalFiles:
+            def get(self,lease,path):return Path(path)
+        try:
+            checkpoint=retain_worker_native_checkpoint(LocalFiles(),None,workdir=str(host.workspace),
+                destination=evidence/'native_checkpoint',engine=spec.harness,session_id=spec.session_id,
+                spec=spec.evidence,secrets=credential_values(env),resolver=lambda path:path)
+        except TraceEvidenceError:
+            checkpoint={'ok':False,'retained':False}
+            report={**report,'ok':False,'stop':'checkpoint_capture_error','agent_report':dict(report)}
+        report['native_checkpoint']={key:checkpoint[key] for key in ('ok','retained','archive_sha256','session_sha256','minimum_seq') if key in checkpoint}
+        journal.append('native_checkpoint_retained',session_id=spec.session_id,engine=spec.harness,
+            ok=checkpoint.get('retained') is True,archive_sha256=checkpoint.get('archive_sha256'),minimum_seq=checkpoint.get('minimum_seq'))
     journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report

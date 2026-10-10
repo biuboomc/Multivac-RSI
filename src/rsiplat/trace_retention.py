@@ -78,3 +78,38 @@ def retain_local_native_trace(workdir: Path, *, destination: Path, engine: str, 
             return Path(path)
     return retain_worker_native_trace(LocalFiles(), None, workdir=str(workdir), destination=destination,
         engine=engine, session_id=session_id, spec=spec, secrets=secrets, resolver=lambda path: path)
+
+
+def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,session_id,spec,secrets=(),resolver=None):
+    from rsiplat.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, validate_native_checkpoint
+    if spec.native_checkpoint=='disabled':return {'retained':False,'mode':'disabled'}
+    destination=Path(destination);destination.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(destination,0o700)
+    try:
+        receipt_ref=compute.get(lease,str(PurePosixPath(workdir)/CHECKPOINT_RECEIPT))
+        receipt_path=_resolve(compute,receipt_ref,resolver)
+        if receipt_path.stat().st_size>512*1024:raise TraceEvidenceError('checkpoint receipt exceeds limit')
+        receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
+        if engine!='dsh' or receipt.get('ok') is not True or receipt.get('engine')!=engine or receipt.get('session_id')!=session_id:
+            raise TraceEvidenceError('worker did not export selected native checkpoint')
+        ref=compute.get(lease,str(PurePosixPath(workdir)/CHECKPOINT_ARCHIVE))
+        source=_resolve(compute,ref,resolver)
+        verified=validate_native_checkpoint(source,session_id=session_id,max_bytes=spec.max_bytes,secrets=secrets)
+        if any(receipt.get(key)!=value for key,value in verified.items()):
+            raise TraceEvidenceError('checkpoint receipt differs from retained bytes')
+        target=destination/'native_checkpoint.tar.gz'
+        with target.open('xb') as output,source.open('rb') as stream:
+            os.chmod(target,0o600);shutil.copyfileobj(stream,output)
+        store=getattr(getattr(compute,'_gw',None),'artifacts',None)
+        if store is not None:
+            for path in (source,receipt_path):
+                if path.resolve().is_relative_to(Path(store.root).resolve()):
+                    os.chmod(path.parent,0o700);os.chmod(path,0o600)
+        result={**verified,'retained':True,'mode':spec.native_checkpoint,'artifact_id':getattr(ref,'id',None)}
+    except Exception as error:
+        result={'ok':False,'retained':False,'mode':spec.native_checkpoint,'engine':engine,'session_id':session_id,
+            'error_type':type(error).__name__,'reason':'native checkpoint retention failed'}
+    path=destination/'retention_receipt.json'
+    with path.open('w',encoding='utf-8') as output:
+        os.chmod(path,0o600);json.dump(result,output,indent=2);output.write('\n')
+    if not result['retained'] and spec.native_checkpoint=='required':raise TraceEvidenceError('required native checkpoint was not retained')
+    return result

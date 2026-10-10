@@ -730,6 +730,18 @@ def run_agent_cpu_worker(
                         "error_kind": "evidence", "error": "required native trace was not retained"})
                     result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
                         result.stderr, result.duration_s, timed_out=result.timed_out)
+            if native_evidence is not None and native_evidence.native_checkpoint != 'disabled':
+                from rsiplat.trace_retention import retain_worker_native_checkpoint
+                from rsiplat.runner.trace_evidence import credential_values,TraceEvidenceError
+                if evid is None:raise TraceEvidenceError('native checkpoint requires a Host evidence directory')
+                try:
+                    retain_worker_native_checkpoint(compute,lid,workdir=work,destination=evid/'native_checkpoint',
+                        engine=harness,session_id=session_id,spec=native_evidence,
+                        secrets=credential_values(merged),resolver=artifacts_resolve)
+                except TraceEvidenceError:
+                    marker=json.dumps({'ok':False,'stop':'checkpoint_capture_error','harness':harness,
+                        'error_kind':'evidence','error':'required native checkpoint was not retained'})
+                    result=ExecResult(result.exit_code or 1,result.stdout+'\n'+marker+'\n',result.stderr,result.duration_s,timed_out=result.timed_out)
             try:
                 _pull_worker_live_env(
                     compute,
