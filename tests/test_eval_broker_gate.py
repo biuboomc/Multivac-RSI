@@ -85,6 +85,20 @@ def test_task_view_omits_heldout_and_gold(tmp_path: Path):
     assert "answer" not in blob.lower() or "exact-answer" in blob.lower()
 
 
+def test_progress_projection_failure_cannot_invalidate_or_duplicate_completed_score(tmp_path, monkeypatch):
+    def denied(*args): raise PermissionError('projection unavailable')
+    monkeypatch.setattr('rsiplat.progress_projection._atomic_json', denied)
+    ws = tmp_path/'ws'
+    ws.mkdir()
+    broker = EvalBroker.open(load_eval_profile(_multi_profile(tmp_path)), workroot=ws, run_dir=tmp_path/'heval')
+    (ws/'candidate.json').write_text(json.dumps({'policy':'agree'}))
+    ack = broker.submit_attempt({'kind':'weights','path':'candidate.json'})
+    for _ in range(2):
+        assert broker.iteration_status()['completed_attempts'] == 1
+        assert broker.last_result({})['attempt_id'] == ack['attempt_id']
+    assert len(broker._history) == 1
+
+
 def test_profile_path_rejected(tmp_path: Path):
     profile = load_eval_profile(_multi_profile(tmp_path))
     broker = EvalBroker.open(profile, workroot=tmp_path / "ws", run_dir=tmp_path / "heval")

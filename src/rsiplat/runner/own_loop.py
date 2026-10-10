@@ -99,6 +99,8 @@ def run_owned_session(
         if progress_reader is not None:
             return dict(progress_reader())
         for candidate in (
+            Path(workdir) / "mount_space" / ".rsi_iteration_status.json",
+            Path(workdir) / ".rsi_iteration_status.json",
             Path(workdir) / "mount_space" / ".rsi" / "iteration_status.json",
             Path(workdir) / ".rsi" / "iteration_status.json",
         ):

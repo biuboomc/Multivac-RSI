@@ -973,17 +973,17 @@ class EvalBroker:
         # Worker-visible progress contains only safe aggregate metadata. This
         # contract is generic so any task can use the worker-resident
         # iteration session; benchmark-specific diagnostics stay elsewhere.
-        progress_dir = self.workroot / ".rsi"
-        progress_dir.mkdir(parents=True, exist_ok=True)
-        (progress_dir / "iteration_status.json").write_text(
-            json.dumps({
+        from rsiplat.progress_projection import publish_progress
+        availability = publish_progress(self.workroot, {
                 "completed_attempts": len(self._history),
                 "latest_aggregate": self._last_result.get("aggregate") if self._last_result else None,
                 "feedback_read": feedback_read,
                 "iteration_stop": self.iteration_stop.to_dict(),
-            }, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+            })
+        if not availability['canonical'] or not availability['legacy']:
+            self.monitor.note_gate('progress_projection', ok=availability['canonical'],
+                canonical_available=availability['canonical'], legacy_available=availability['legacy'],
+                error_types=availability['error_types'])
 
     def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._refresh_evaluations()

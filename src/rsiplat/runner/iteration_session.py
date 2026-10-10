@@ -16,6 +16,8 @@ from rsiplat.iteration_stop import IterationStop
 
 def _progress(workdir: Path) -> dict[str, Any]:
     for path in (
+        workdir / "mount_space" / ".rsi_iteration_status.json",
+        workdir / ".rsi_iteration_status.json",
         workdir / "mount_space" / ".rsi" / "iteration_status.json",
         workdir / ".rsi" / "iteration_status.json",
     ):

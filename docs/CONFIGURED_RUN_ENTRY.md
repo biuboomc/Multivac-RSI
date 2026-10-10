@@ -44,6 +44,8 @@ DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默�
 
 `agent.env.RSI_DSH_GATE_TOOLS=evaluation` 可选启用 DSH 原生 `rsi_eval_*` 工具，覆盖任务视图、提交、状态、等待、反馈和最终选择；默认 `none` 保留 CLI 路径。这些工具转发已有 `eval.*` 请求，不代选研究方案或直接执行评分。必须配合 worker 的 `unix_relay`；适配器只读取本地 Unix 地址，上游身份由 relay 绑定，调用者不能覆盖 `op` 或 `gate_token`。模型收到的参数仍由 Gate、Broker 和所选后端按任务权威配置验证。观察超时或取消本地连接不等于取消已经接受的评测；使用明确的评测取消操作并读取后端状态。原生插件及配置摘要随冻结平台快照保存。
 
+公开进度投影的标准路径为候选工作区根目录的 `.rsi_iteration_status.json`，通过同目录原子替换发布。兼容路径 `.rsi/iteration_status.json` 在目录可写时同步；worker 与 Host 用户不同导致兼容目录不可写时，不影响已经完成的评分和 Gate 反馈。进度文件是观察投影，次数、预算和最终选择仍以控制面及 Gate 为准；配置运行不会用 Agent 可修改的文件替代权威状态。投影不可用时 Monitor 记录可用性和错误类型，避免将一次已完成评分反复计入历史。
+
 ## Compute worker 与任务准备插件
 
 `examples/run_configs/rsibench_gpqa_worker.json` 展示相同入口如何启动远端 GPQA。先安装当前版本平台以注册 `rsiplat.task_setups` entry point，再在控制端填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host`、后端路径及公开模型资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。
