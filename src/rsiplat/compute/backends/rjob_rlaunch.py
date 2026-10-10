@@ -896,6 +896,11 @@ class RjobRlaunchBackend:
             raise BackendError("lease platform mount is missing or unsafe")
         return path
 
+    def agent_mount_path(self, h: Handle) -> str:
+        """Public container side of this exact lease's shared workspace."""
+        self.host_mount_path(h)  # Validate the handle and its retained mount.
+        return RSI_MOUNT_DST
+
     def status(self, h: Handle) -> BackendState:
         key = str(h)
         with self._lock:

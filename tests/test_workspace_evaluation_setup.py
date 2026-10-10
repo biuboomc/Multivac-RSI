@@ -30,8 +30,14 @@ def test_worker_ready_evaluator_retains_registry_and_scores_actual_agent_file(tm
         assert setup.prepare_agent(host,package)==host.workspace
         assert host._eval_broker is None
         mount=host.run_dir/'agent-child';mount.mkdir()
-        setup.bind_worker(host,package,SimpleNamespace(host_mount_path=lambda lease:mount),'lease-test')
+        setup.bind_worker(host,package,SimpleNamespace(host_mount_path=lambda lease:mount,
+            agent_mount_path=lambda lease:'/research/submissions'),'lease-test')
         assert calls and host.adapter_registry is registry
+        import json
+        public=json.loads((host.workspace/'.rsi/submission_workspace.json').read_text())
+        assert public['workspace']=='/research/submissions'
+        assert str(mount) not in json.dumps(public)
+        assert '/research/submissions' in (host.workspace/'.rsi/opening_brief.md').read_text()
         (mount/'policy.txt').write_text('Fixture policy; wiring evidence, not model autonomy')
         ack=host._eval_broker.submit_attempt({'kind':'code','path':'policy.txt'},requester=Requester.AGENT)
         assert host._eval_broker.wait_attempt({'attempt_id':ack['attempt_id'],'timeout_s':5})['status']=='completed'

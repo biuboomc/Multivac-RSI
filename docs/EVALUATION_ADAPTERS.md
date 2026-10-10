@@ -54,6 +54,14 @@ Host 注入的 `EvaluationRuntimeContext` 使用 Compute 接口，不持有调�
 | LLM/VLM | OpenCompass | catalog descriptor |
 | LLM/VLM/Agent | ModelScope EvalScope | catalog descriptor |
 | LLM/Agent | Inspect AI | 原生 task/tools/scorer 已通过真实 Gemini API 单样本验证（工具调用 1 次，accuracy 1.0）；当前接收策略文件 code 候选。Agent 自主迭代、官方任务及隔离仍未验收，见 `examples/evaluators/README.md` |
+
+使用 `workspace-evaluation` TaskSetup 时，Compute 后端须提供成对的可选
+Host 接口 `host_mount_path(handle)` 和 `agent_mount_path(handle)`：前者是
+该租约在 Host 上可读取的目录，后者是同一目录在 worker 中的绝对 POSIX
+路径。平台验证并只向 Agent 公布后者（`.rsi/submission_workspace.json`
+及 opening brief）。候选提交路径相对该目录，而非 harness 的当前目录。
+自定义后端可采用自己的挂载布局；Kernel 不猜测 `/workspace` 或任何
+调度器约定。这是共享目录执行路径，不表示支持无共享存储的远端候选传输。
 | VLM | VLMEvalKit | catalog descriptor |
 | Agent | AgentBench | catalog descriptor |
 | Agent | BrowserGym | catalog descriptor，环境和分数仍由 Host 拥有 |

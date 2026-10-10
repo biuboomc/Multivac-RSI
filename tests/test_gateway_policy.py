@@ -46,6 +46,26 @@ def test_shared_host_mount_is_host_only_and_requires_backend_support(gpu_host: H
         gpu_host.agent_context().compute.host_mount_path(lid)
     with pytest.raises(BackendError, match="no Host shared mount"):
         gpu_host.host_compute().host_mount_path(lid)
+    with pytest.raises(LeaseRejected, match="agent cannot inspect"):
+        gpu_host.agent_context().compute.agent_mount_path(lid)
+    with pytest.raises(BackendError, match="no Agent shared mount"):
+        gpu_host.host_compute().agent_mount_path(lid)
+    gpu_host.host_compute().release(lid)
+
+
+@pytest.mark.parametrize('path',['relative','/','/workspace/../private','//workspace','/workspace\nprivate'])
+def test_agent_workspace_mapping_rejects_invalid_backend_paths(gpu_host,monkeypatch,path):
+    lid=gpu_host.host_compute().request(_spec(Role.HEVAL,gpu=1))
+    monkeypatch.setattr(gpu_host.backend,'agent_mount_path',lambda handle:path,raising=False)
+    with pytest.raises(BackendError,match='mapping is invalid'):
+        gpu_host.host_compute().agent_mount_path(lid)
+    gpu_host.host_compute().release(lid)
+
+
+def test_agent_workspace_mapping_uses_backend_value(gpu_host,monkeypatch):
+    lid=gpu_host.host_compute().request(_spec(Role.HEVAL,gpu=1))
+    monkeypatch.setattr(gpu_host.backend,'agent_mount_path',lambda handle:'/custom/research',raising=False)
+    assert gpu_host.host_compute().agent_mount_path(lid)=='/custom/research'
     gpu_host.host_compute().release(lid)
 
 

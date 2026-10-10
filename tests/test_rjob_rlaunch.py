@@ -86,6 +86,7 @@ def test_heval_mount_does_not_replace_research_remount_target(backend):
                             spec=replace(request.spec, role=Role.HEVAL))
     handle = adapter.provision(heval_request)
     sealed = adapter.host_mount_path(handle)
+    assert adapter.agent_mount_path(handle) == RSI_MOUNT_DST
     assert sealed.is_dir() and sealed.parent == adapter._rsi_host_root
     assert sealed.name != research_name
     assert adapter._platform_rsi_name == research_name

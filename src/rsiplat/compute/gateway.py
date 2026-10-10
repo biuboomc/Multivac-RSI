@@ -774,6 +774,31 @@ class PolicyGateway:
                 raise BackendError("compute backend has no Host shared mount capability")
             return Path(getter(handle))
 
+    def agent_mount_path(self, lid: LeaseId, requester: Requester = Requester.HOST) -> str:
+        """Resolve an Agent-visible submission root without revealing Host paths.
+
+        This optional backend extension pairs with host_mount_path. Neither
+        scheduler state nor a guessed container convention defines the mapping.
+        """
+        if requester is not Requester.HOST:
+            raise LeaseRejected("agent cannot inspect Host workspace bindings", "authz")
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="agent_mount_path")
+        with live.lock:
+            handle = self._require_ready(live)
+            getter = getattr(self.backend, "agent_mount_path", None)
+            if not callable(getter):
+                raise BackendError("compute backend has no Agent shared mount mapping")
+            path = getter(handle)
+            from pathlib import PurePosixPath
+            if (not isinstance(path, str) or not path or path == "/" or path.startswith("//")
+                or not PurePosixPath(path).is_absolute()
+                or path != PurePosixPath(path).as_posix()
+                or ".." in PurePosixPath(path).parts
+                or any(char in path for char in ("\\", "\x00", "\n", "\r"))):
+                raise BackendError("backend Agent shared mount mapping is invalid")
+            return path
+
     def connect_exec(
         self,
         lid: LeaseId,

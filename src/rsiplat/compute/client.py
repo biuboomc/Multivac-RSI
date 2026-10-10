@@ -85,6 +85,10 @@ class ComputeClient:
         """Trusted evaluator IPC mount; never available to an Agent client."""
         return self._gw.host_mount_path(lease, requester=self._requester)
 
+    def agent_mount_path(self, lease: LeaseId) -> str:
+        """Host setup's public side of the backend-owned workspace mapping."""
+        return self._gw.agent_mount_path(lease, requester=self._requester)
+
     def connect_exec(self, lease: LeaseId, argv: list[str], timeout_s: int = 60) -> ExecResult:
         """One-shot command through the Host connect proxy (no SSH keys)."""
         return self._gw.connect_exec(lease, argv, timeout_s, requester=self._requester)
