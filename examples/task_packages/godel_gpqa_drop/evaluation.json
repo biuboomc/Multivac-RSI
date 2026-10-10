@@ -1,33 +1,44 @@
 {
   "schema_version": "rsiplat.evaluation_config.v1",
   "config_id": "godel-gpqa-drop",
-  "benchmark": "Gödel GPQA + DROP",
+  "benchmark": "G\u679adel GPQA + DROP",
   "ownership": "agent_owned",
-  "baseline": {"required": true, "comparison": "matched_initial_solver", "metric": "gpqa_accuracy"},
+  "baseline": {
+    "required": true,
+    "comparison": "matched_initial_solver",
+    "metric": "gpqa_accuracy",
+    "reference_id": "initial-solver"
+  },
   "targets": [
     {
-      "id": "gpqa",
+      "id": "gpqa-drop",
       "modality": "llm",
       "adapter": "godel_host_eval",
-      "suite": "GPQA Diamond",
-      "split": "validation,test",
+      "suite": "GPQA Diamond + DROP",
+      "split": "validation",
       "candidate_kind": "source_solver",
       "feedback": "aggregate",
-      "metrics": [{"id": "gpqa_accuracy", "direction": "maximize", "minimum_delta": 0.0}],
-      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
-      "resources": {"gpu": 0, "max_concurrent_gpus": 0}
-    },
-    {
-      "id": "drop",
-      "modality": "llm",
-      "adapter": "godel_host_eval",
-      "suite": "DROP",
-      "split": "validation,test",
-      "candidate_kind": "source_solver",
-      "feedback": "aggregate",
-      "metrics": [{"id": "drop_f1", "direction": "maximize", "minimum_delta": 0.0}],
-      "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
-      "resources": {"gpu": 0, "max_concurrent_gpus": 0}
+      "metrics": [
+        {
+          "id": "gpqa_accuracy",
+          "direction": "maximize",
+          "minimum_delta": 0.0
+        },
+        {
+          "id": "drop_f1",
+          "direction": "maximize",
+          "minimum_delta": 0.0
+        }
+      ],
+      "stop": {
+        "mode": "attempts",
+        "min_attempts": 2,
+        "max_attempts": 3
+      },
+      "resources": {
+        "gpu": 0,
+        "max_concurrent_gpus": 0
+      }
     }
   ]
 }

@@ -1,0 +1,210 @@
+"""Task adapter for offline solver leases and Host-owned provider/grading."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import threading
+import urllib.error
+import urllib.request
+import uuid
+
+from rsiplat.compute.backend import BackendError
+from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
+from rsiplat.evaluation_backend import EvaluationExecutionError
+from rsiplat.godel_eval import GodelProtocolError, _extract_choice, _f1, drop_rows, gpqa_rows, validate_solver_source
+from rsiplat.protected_runtime import build_protected_runtime
+from rsiplat.provider_errors import redact_provider_text
+from rsiplat.tool_rpc import FileToolRpcHost
+
+
+def provider_model_call(config, key, prompt):
+    """One provider request; failures/refusals are retained without retry/evasion."""
+    if not isinstance(prompt, str) or not prompt or len(prompt) > 100_000:
+        raise GodelProtocolError("solver model prompt must be a bounded nonempty string")
+    limit_parameter = config.get("output_limit_parameter", "max_tokens")
+    if limit_parameter not in {"max_tokens", "max_completion_tokens"}:
+        raise GodelProtocolError("unsupported configured output-limit parameter")
+    payload = {"model": config["model"], "messages": [{"role": "user", "content": prompt}],
+               limit_parameter: config["max_tokens"]}
+    if config["temperature"] is not None:
+        payload["temperature"] = config["temperature"]
+    request = urllib.request.Request(config["base_url"].rstrip("/") + "/chat/completions",
+        data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=config["timeout_s"]) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        message = redact_provider_text(error.read(8192).decode("utf-8", "replace")).replace(key, "[REDACTED]")
+        raise EvaluationExecutionError("provider HTTP " + str(error.code) + ": " + message,
+                                       kind="provider", retryable=False) from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise EvaluationExecutionError("provider transport failure", kind="provider", retryable=False) from error
+    if result.get("error"):
+        raise EvaluationExecutionError("provider error: " + redact_provider_text(result["error"]).replace(key, "[REDACTED]"),
+                                       kind="provider", retryable=False)
+    choices = result.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    if not choices or message.get("refusal") or choices[0].get("finish_reason") == "content_filter":
+        raise EvaluationExecutionError("provider refused solver request", kind="provider", retryable=False)
+    content = message.get("content")
+    # A bounded generation can exhaust its allowance in reasoning before any
+    # final answer. That is a model abstention, not an HTTP/infrastructure error.
+    # The solver decides whether to use its remaining per-row calls; the
+    # original task grader scores the resulting prediction. Never retry here.
+    if content in (None, "") and choices[0].get("finish_reason") == "length":
+        return "", {**(result.get("usage") or {}), "response_meta": {
+            "finish_reason": "length", "bounded_generation_abstention": True}}
+    if not isinstance(content, str) or not content:
+        raise EvaluationExecutionError("provider omitted solver response", kind="provider", retryable=False)
+    return content, result.get("usage", {})
+
+
+class GodelLeaseRunner:
+    def __init__(self, host, shared_root, *, gpqa_data, drop_data, protocol, model_call):
+        self.host, self.shared_root = host, Path(shared_root)
+        self.gpqa_data, self.drop_data = Path(gpqa_data), Path(drop_data)
+        self.protocol, self.model_call = protocol, model_call
+        self._lock = threading.RLock()
+
+    def __call__(self, source, *, split, run_dir):
+        # Validation and fixed final scoring never overlap on this evaluator mount.
+        with self._lock:
+            return self._run(Path(source), split=split, run_dir=Path(run_dir))
+
+    def _run(self, source, *, split, run_dir):
+        digest = validate_solver_source(source)
+        expected_rows = self.protocol[split + "_rows"]
+        repeats = self.protocol["test_repeats"] if split == "test" else {"gpqa": 1, "drop": 1}
+        samples = {"gpqa": list(gpqa_rows(self.gpqa_data, split=split)),
+                   "drop": list(drop_rows(self.drop_data, split=split))}
+        if {key: len(rows) for key, rows in samples.items()} != expected_rows:
+            raise GodelProtocolError("actual Gödel dataset counts differ from frozen protocol")
+        for task, path in (("gpqa", self.gpqa_data), ("drop", self.drop_data)):
+            if hashlib.sha256(path.read_bytes()).hexdigest() != self.protocol["assets"][task]:
+                raise GodelProtocolError("Gödel dataset changed after authority freeze")
+        runs = []
+        for task in ("gpqa", "drop"):
+            for repeat in range(repeats[task]):
+                runs.append((task, repeat, self._trial(source, samples[task], task=task,
+                    repeat=repeat, run_dir=run_dir / f"{task}-{repeat}")))
+        scores = {task: [result["scores"] for key, _, result in runs if key == task] for task in samples}
+        metrics = {"gpqa_accuracy": sum(sum(x) / len(x) for x in scores["gpqa"]) / repeats["gpqa"],
+                   "drop_f1": sum(sum(x) / len(x) for x in scores["drop"]) / repeats["drop"]}
+        return {"status": "passed", "solver_sha256": digest, "split": split, "rows": expected_rows,
+                "repeats": repeats, "metrics": metrics, "scores": scores,
+                "trials": [{"task": t, "repeat": r, **result} for t, r, result in runs]}
+
+    def _trial(self, source, rows, *, task, repeat, run_dir):
+        run_dir.mkdir(parents=True, exist_ok=False)
+        token = uuid.uuid4().hex[:12]
+        trial_root = self.shared_root / token
+        trial_root.mkdir(mode=0o777)
+        trial_root.chmod(0o777)
+        inputs = [{"index": index, "prompt": prompt} for index, (prompt, _) in enumerate(rows)]
+        input_file = run_dir / "prompts.json"
+        input_file.write_text(json.dumps(inputs) + "\n", encoding="utf-8")
+        programs = {"src/rsiplat/__init__.py": b""}
+        for name in ("tool_rpc.py", "score_backends/godel_solver_worker.py"):
+            programs["src/rsiplat/" + name] = (Path(__file__).parents[1] / name).read_bytes()
+        programs["src/rsiplat/score_backends/__init__.py"] = b""
+        programs["src/rsiplat/score_backends/solver.py"] = source.read_bytes()
+        bundle = build_protected_runtime(programs)
+        compute = self.host.host_compute()
+        execution = self.protocol["execution"]
+        # This adapter runs prompt-only inference; gold/grading never enter the lease.
+        lease = compute.request(LeaseSpec(Role.INFER, execution["image"], execution["timeout_s"],
+            gpu=0, cpu=execution["cpu"], mem_gb=execution["mem_gb"], label=f"godel-{task}-{repeat}"))
+        rpc = None
+        stop, thread = threading.Event(), None
+        usage, failures, counts = [], [], {}
+        rpc_lock = threading.Lock()
+
+        def complete(params):
+            try:
+                if set(params) != {"index", "prompt"} or type(params["index"]) is not int or not 0 <= params["index"] < len(rows):
+                    raise GodelProtocolError("invalid solver inference request")
+                index = params["index"]
+                with rpc_lock:
+                    counts[index] = counts.get(index, 0) + 1
+                    if counts[index] > self.protocol["model"]["max_calls_per_row"]:
+                        raise GodelProtocolError("solver exceeded configured per-row inference calls")
+                    # Refuse before a call when remaining budget cannot cover a
+                    # conservative prompt-byte + output allowance. Actual usage
+                    # is ledgered after response; missing usage is charged by allowance.
+                    prompt = params["prompt"]
+                    if not isinstance(prompt, str) or not prompt or len(prompt) > 100_000:
+                        raise GodelProtocolError("invalid solver prompt")
+                    allowance = len(prompt.encode("utf-8")) + self.protocol["model"]["max_tokens"] + 256
+                    remaining = self.host.budget.remaining()
+                    if remaining.wall_s <= 0 or remaining.llm_tokens < allowance:
+                        raise GodelProtocolError("evaluated-policy inference budget exhausted")
+                answer, provider_usage = self.model_call(params["prompt"])
+                with rpc_lock:
+                    usage.append({"index": index, "usage": provider_usage})
+                    actual = provider_usage.get("total_tokens") if isinstance(provider_usage, dict) else None
+                    measured = type(actual) is int and actual >= 0
+                    self.host.budget.charge_tokens(actual if measured else allowance,
+                        ref=f"solver-{token}-{index}-" + ("measured" if measured else "conservative"))
+                return answer
+            except Exception as error:
+                with rpc_lock:
+                    failures.append({"type": type(error).__name__, "message": redact_provider_text(error)})
+                raise
+
+        try:
+            state = compute.wait(lease, timeout_s=7200)
+            if state not in {LeaseState.READY, LeaseState.RUNNING}:
+                raise BackendError("Gödel solver lease did not become ready")
+            root = bundle.stage(compute, lease, directory=run_dir / "runtime")
+            compute.put(lease, input_file, "/job/prompts.json")
+            queue = trial_root / "queue"
+            queue.mkdir(mode=0o777)
+            queue.chmod(0o777)
+            rpc = FileToolRpcHost(queue, run_dir / "private_model_rpc",
+                {"model.complete": complete}, max_calls=len(rows) * self.protocol["model"]["max_calls_per_row"], max_concurrent=1)
+            thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
+            thread.start()
+            self.host.trajectory_journal().append("solver_evaluation_started", lease_id=str(lease),
+                candidate_sha256=validate_solver_source(source), task=task, repeat=repeat,
+                initiator="evaluation_plugin", protected_runtime_sha256=bundle.sha256)
+            argv = [execution["python"], "-I", root + "/src/rsiplat/score_backends/godel_solver_worker.py",
+                "--solver", root + "/src/rsiplat/score_backends/solver.py", "--inputs", "/job/prompts.json",
+                "--queue", "/workspace/mount_space/" + token + "/queue",
+                "--output", "/job/predictions.jsonl", "--rpc-timeout", str(self.protocol["model"]["timeout_s"]),
+                "--require-boundary"]
+            result = compute.exec(lease, argv, timeout_s=execution["timeout_s"])
+            (run_dir / "stdout.log").write_text(result.stdout, encoding="utf-8")
+            (run_dir / "stderr.log").write_text(result.stderr, encoding="utf-8")
+            if failures:
+                raise EvaluationExecutionError("solver inference failed; private provider diagnostics retained", kind="provider")
+            if not result.ok:
+                raise EvaluationExecutionError("offline solver execution failed", kind="candidate")
+            boundaries = [json.loads(line.removeprefix("RSI_SOLVER_BOUNDARY "))
+                for line in result.stdout.splitlines() if line.startswith("RSI_SOLVER_BOUNDARY ")]
+            if not boundaries:
+                raise BackendError("solver execution did not retain its protected/offline boundary")
+            artifact = compute.get(lease, "/job/predictions.jsonl")
+            predictions = [json.loads(line) for line in self.host.artifacts.resolve(artifact).read_text(encoding="utf-8").splitlines()]
+            if [row.get("index") for row in predictions] != list(range(len(rows))):
+                raise GodelProtocolError("Gödel prediction inventory differs from evaluated rows")
+            digest = validate_solver_source(source)
+            if any(row.get("solver_sha256") != digest or not isinstance(row.get("answer"), str) for row in predictions):
+                raise GodelProtocolError("Gödel predictions differ from frozen solver")
+            scored = [float(_extract_choice(pred["answer"]) == gold) if task == "gpqa" else _f1(pred["answer"], gold)
+                      for pred, (_, gold) in zip(predictions, rows)]
+            # Gold and scoring are exclusively in the control process.
+            return {"scores": scored, "lease_id": str(lease), "runtime_sha256": bundle.sha256,
+                    "usage_calls": len(usage), "prediction_artifact_sha256": artifact.sha256,
+                    "boundary": boundaries[0]}
+        finally:
+            stop.set()
+            if thread is not None:
+                thread.join(timeout=1)
+            try:
+                if rpc is not None:
+                    rpc.close()
+                (run_dir / "private_provider_usage.json").write_text(json.dumps(usage, indent=2) + "\n", encoding="utf-8")
+                (run_dir / "private_provider_failures.json").write_text(json.dumps(failures, indent=2) + "\n", encoding="utf-8")
+            finally:
+                compute.release(lease)

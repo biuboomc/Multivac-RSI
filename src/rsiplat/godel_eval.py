@@ -67,6 +67,8 @@ def _load_solver(path: Path):
 
 
 def gpqa_rows(dataset: Path, *, split: str, limit: int | None = None, seed: int = 0):
+    if split not in {"validation", "test"}:
+        raise ValueError("GPQA requires validation or test split")
     import pandas as pd
     frame = pd.read_csv(dataset)
     rows = []
@@ -90,20 +92,17 @@ def gpqa_rows(dataset: Path, *, split: str, limit: int | None = None, seed: int 
 
 
 def drop_rows(dataset: Path, *, split: str, limit: int | None = None, seed: int = 0):
-    import gzip
-    with gzip.open(dataset, "rt", encoding="utf-8") as stream:
-        rows = [json.loads(line) for line in stream]
+    if split not in {"validation", "test"}:
+        raise ValueError("DROP requires validation or test split")
+    from rsiplat.score_backends.godel_drop_grader import load_drop
+    rows = load_drop(dataset)
     rows = rows[1:-1]
     random.Random(seed).shuffle(rows)
     selected = rows[:128] if split == "validation" else rows[128:928]
     if limit is not None:
         selected = selected[:limit]
-    one_shot = ("You will be asked to read a passage and answer a question.\n\n"
-                "# Examples:\nPassage: As of the census of 2000, there were 952 people, "
-                "392 households, and 241 families residing in the village.\nQuestion: "
-                "How many people lived there?\nAnswer: 952\n\n# Your Task\n---\n")
     for row in selected:
-        yield one_shot + str(row["context"]), str(row["ref_text"]).split("|")
+        yield row["inputs"], row["targets"]
 
 
 def _extract_choice(text: str) -> str:
@@ -119,16 +118,10 @@ def _normalize(text: str) -> str:
 
 
 def _f1(pred: str, gold: list[str]) -> float:
-    p = set(_normalize(pred).split())
-    best = 0.0
-    for answer in gold:
-        g = set(_normalize(answer).split())
-        if not p and not g:
-            best = max(best, 1.0); continue
-        inter = len(p & g)
-        if inter:
-            best = max(best, 2 * inter / (len(p) + len(g)))
-    return best
+    from rsiplat.score_backends.godel_drop_grader import drop_metric
+    # Explicit scale adaptation: upstream returns percentages, public metrics
+    # use fractions. Preserve number gating, normalization and span alignment.
+    return drop_metric(str(pred), gold)[1] / 100.0
 
 
 def evaluate_solver(path: Path, *, gpqa_data: Path, drop_data: Path,
