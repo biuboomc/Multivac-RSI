@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+from types import SimpleNamespace
 
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
@@ -17,6 +19,22 @@ from rsiplat.runner.loop_exec import HarnessExecutor
 from rsiplat.targets import TargetDescriptor
 
 from conftest import make_task
+
+
+def test_custom_dsh_brief_carries_continuation_examples_accepted_by_runtime(tmp_path):
+    from rsiplat.runner.own_loop import continuation_from_turn
+    workspace = tmp_path/'custom'
+    (workspace/'.rsi').mkdir(parents=True)
+    (workspace/OPENING_BRIEF_REL).write_text('User-defined task without runtime boilerplate.')
+    prompt = prepare_turn_prompt(workspace, None, engine_id='dsh')
+    for example, state in [(' {"prompt": "your own next input"}', 'continue'),
+                           (' {"stop": true}', 'stop')]:
+        value = json.loads(example)
+        assert example.strip() in prompt
+        (workspace/'.rsi/agent_next.json').write_text(json.dumps(value))
+        decision = continuation_from_turn(SimpleNamespace(messages=()), workspace)
+        assert decision.state == state
+    assert prepare_turn_prompt(workspace, 'Agent-authored next input', engine_id='dsh') == 'Agent-authored next input'
 
 
 def _host(tmp_path: Path) -> Host:

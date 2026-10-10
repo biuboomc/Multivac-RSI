@@ -22,6 +22,18 @@ candidate data. Use the platform CPU lease interface at least once to execute
 your solver; request role env, gpu=0, then put/exec/get/release. Do not invoke
 schedulers directly. Image names are labels for this local process backend.
 
+Start by reading .rsi/inventory.json and running rsiplat --help and
+rsiplat lease --help in the bash tool. These are real installed platform commands;
+do not simulate them or replace them with a local mock. The lease interface is:
+rsiplat lease request --role env --gpu 0 --cpu 1 --mem 1 --timeout 300
+rsiplat lease wait <returned-id>
+rsiplat lease put <returned-id> <your-workspace-file> /job/solver.py
+rsiplat lease exec <returned-id> -- python /job/solver.py
+rsiplat lease get <returned-id> <actual-output-path> --out <your-workspace-file>
+rsiplat lease release <returned-id>
+Choose the solver, arguments and output paths yourself; the commands above
+document the interface and do not supply an algorithm or research candidate.
+
 Submit a workspace-relative JSON candidate with rsiplat eval submit-attempt
 --kind answers --path <file> --rationale <your reason> --changed-surface <your change>.
 Wait for its actual result and read rsiplat eval last-result. Based on that
@@ -30,6 +42,10 @@ method, execute it, and submit the next candidate. Do not invent feedback.
 After two completed evaluations, read feedback and explicitly select a completed
 candidate with rsiplat eval request-final --attempt-id <id>. Write your own
 continuation state using the runtime protocol if another Agent turn is needed.
+The exact continuation file is .rsi/agent_next.json, containing valid JSON
+{"prompt": "your own next input"} to continue or {"stop": true} to stop.
+An object containing only decision/reason is invalid. Local script execution
+alone does not submit an evaluation; only a real accepted eval request counts.
 
 This is a CPU plugin integration example, not a paper benchmark. The execution
 environment is dev-open and shares the Host filesystem. The configured answer

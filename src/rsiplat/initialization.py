@@ -491,7 +491,9 @@ def prepare_turn_prompt(
             "remove those optional fields before retrying the intended operation. "
             "Follow actual permission denials; do not alter policy or request Host credentials. "
             "At the end of your turn, record your own continuation or stop decision in "
-            "`.rsi/agent_next.json`; a native harness goal does not replace that protocol."
+            '`.rsi/agent_next.json` as valid JSON: {"prompt": "your own next input"} '
+            'to continue, or {"stop": true} to stop. A decision/reason object alone is invalid. '
+            "A native harness goal does not replace that protocol."
         )
 
     marker = ws / OPENING_BRIEF_INJECTED_REL
