@@ -53,7 +53,7 @@ Host 注入的 `EvaluationRuntimeContext` 使用 Compute 接口，不持有调�
 | LLM | EleutherAI `lm-evaluation-harness` | `LmEvalHarnessAdapter` 已在固定 ROLL 镜像中运行原生 ARC Easy test/2；回执绑定完整候选摘要，详见 `docs/progress/2026-10-10-lm-eval-native-runtime.md`。其他 suite、完整 Agent 任务和恢复能力仍待验证 |
 | LLM/VLM | OpenCompass | catalog descriptor |
 | LLM/VLM/Agent | ModelScope EvalScope | catalog descriptor |
-| LLM/Agent | Inspect AI | 原生 task/tools/scorer 已通过真实 Gemini API 单样本验证（工具调用 1 次，accuracy 1.0）；当前接收策略文件 code 候选。Agent 自主迭代、官方任务及隔离仍未验收，见 `examples/evaluators/README.md` |
+| LLM/VLM/Agent | Inspect AI | 真实 Gemini 工具/图像输入及原生评分已验证；策略文件 code 候选的 Agent 自主两轮闭环已审计。官方任务及隔离仍未验收，见 `examples/evaluators/README.md` |
 
 使用 `workspace-evaluation` TaskSetup 时，Compute 后端须提供成对的可选
 Host 接口 `host_mount_path(handle)` 和 `agent_mount_path(handle)`：前者是

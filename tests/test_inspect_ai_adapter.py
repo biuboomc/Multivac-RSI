@@ -1,5 +1,6 @@
 """Bridge invariants and real Inspect library with explicitly mocked model."""
 import json
+import os
 from pathlib import Path
 import sys
 from types import MappingProxyType
@@ -113,7 +114,8 @@ def test_inspect_native_command_receipt_through_platform_adapter(tmp_path,monkey
     inspect_ai=pytest.importorskip('inspect_ai')
     # This model is explicitly mockllm; verifies the real library/command
     # transport, not a provider call or successful autonomous research.
-    monkeypatch.setenv('PYTHONPATH',str(Path(__file__).parents[1]/'src'))
+    monkeypatch.setenv('PYTHONPATH',str(Path(__file__).parents[1]/'src')+
+        os.pathsep+os.environ.get('PYTHONPATH',''))
     candidate,target=target_for(tmp_path,inspect_ai.__version__)
     adapter=InspectAiAdapter.from_target(target)
     receipt=adapter.score(candidate,target,run_dir=tmp_path/'run')

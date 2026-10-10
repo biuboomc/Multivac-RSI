@@ -4,7 +4,7 @@
 > shared-runtime acceptance. For active runs and remaining gates see
 > [2026-10-10 runtime matrix](progress/2026-10-10-five-task-common-config-matrix.md).
 > AI4AI Formal and AAR have no current completed shared-runtime result; Gödel
-> formal replays are pending. Historical closure must not be used to close them.
+> formal replays terminated with provider failures. Historical closure must not be used to close them.
 
 The benchmark branches are intentionally independent. The entries below point
 to the authoritative closure material; a technical closure is not a claim of

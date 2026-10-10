@@ -52,7 +52,11 @@ uv run --with pytest --with inspect-ai==0.3.278 python -m pytest tests/test_insp
 
 除明确标注的 mockllm 验证外，真实 Gemini API 工具 smoke 已完成：
 1 个样本、1 次工具调用、match.accuracy=1.0、实际 221 tokens。
-这不证明研究 Agent 自主迭代、官方 benchmark 或隔离已经验收。
+另外，`inspect-mapping-20261010-e08a340634` 完成真实研究 Agent 两轮：
+分别写入不同策略、读取反馈、再修改、自行选第二个候选，最终报告 ok=true。
+两轮 match.accuracy 都为 1.0，每轮有真实工具调用；原生写入/反馈/提交顺序
+与冻结候选和回执已关联。这是小型库接入证明，不证明官方 benchmark、
+通用研究改进效果或运行隔离已经验收。
 
 `inspect_visual_shapes.py` 是 VLM 输入示例，读取受保护的 `visual_shapes.png`，
 以原生 ContentImage 送给目标模型，由固定 match scorer 评分。
