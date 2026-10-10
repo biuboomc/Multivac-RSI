@@ -62,6 +62,15 @@ Host 接口 `host_mount_path(handle)` 和 `agent_mount_path(handle)`：前者是
 及 opening brief）。候选提交路径相对该目录，而非 harness 的当前目录。
 自定义后端可采用自己的挂载布局；Kernel 不猜测 `/workspace` 或任何
 调度器约定。这是共享目录执行路径，不表示支持无共享存储的远端候选传输。
+
+旧 profile/scorer 接口的兼容约束由 `LegacyEvaluationPolicy` 表达：
+任务可见投影、结果诊断投影、源码/权重是否必须绑定评分器。
+Host 插件通过 `register_legacy_evaluation_policy(name, factory)` 注册，
+profile 的 `legacy_evaluation_policy` 显式选择；缺省沿用已配置
+`score_backend` 的兼容策略。未知的显式名称会被拒绝。GPQA 的不泄漏
+题目/选项/答案投影及 checkpoint 强制推理由其后端策略保留。
+Broker 不依据 benchmark 名分支；现代 EvaluationBackend 的候选验证及
+反馈仍由其版本化后端处理。该兼容接口不是新插件接入的首选路径。
 | VLM | VLMEvalKit | catalog descriptor |
 | Agent | AgentBench | catalog descriptor |
 | Agent | BrowserGym | catalog descriptor，环境和分数仍由 Host 拥有 |

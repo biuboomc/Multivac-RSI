@@ -29,15 +29,9 @@ from rsiplat.heval import (
     AGENT_VISIBLE_RESULT_FIELDS,
     HevalService,
     require_host,
-    sanitize_task_view,
 )
 from rsiplat.iteration_stop import IterationStop
-from rsiplat.score_backends.rsibench_gpqa_projection import (
-    diagnostics_from_host_meta,
-    is_rsibench_gpqa_profile,
-    project_rsibench_last_result,
-    project_rsibench_task_view,
-)
+from rsiplat.eval_backends import resolve_legacy_evaluation_policy
 from rsiplat.monitor import (
     MethodSubmission,
     Monitor,
@@ -172,6 +166,7 @@ class EvalBroker:
     _started_at_wall: float = field(default_factory=time.time, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
     _claimed_attempt_ids: set[str] = field(default_factory=set, repr=False)
+    _legacy_policy: Any = field(default=None, init=False, repr=False)
     _attempt_claim_lock: Any = field(default_factory=threading.Lock, repr=False)
     _pending_evaluations: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     _evaluation_result_lock: Any = field(default_factory=threading.RLock, repr=False)
@@ -185,6 +180,7 @@ class EvalBroker:
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
+        self._legacy_policy=resolve_legacy_evaluation_policy(self.profile)
         self.workroot = Path(self.workroot)
         self.workroot.mkdir(parents=True, exist_ok=True)
         if self._resume:
@@ -280,12 +276,12 @@ class EvalBroker:
         ):
             from rsiplat.evaluation_runtime import evaluation_backend_from_config
             evaluation_backend = evaluation_backend_from_config(target, registry=adapter_registry, runtime_context=runtime_context)
-        if evaluation_adapter is None and evaluation_backend is None and (
-            adapter_registry is not None or configured_name in {"command", "lm_eval_harness"}
-            or isinstance(runtime, Mapping) and runtime.get("command")
-        ):
-            from rsiplat.evaluation_runtime import evaluation_adapter_from_config
-            evaluation_adapter = evaluation_adapter_from_config(target, registry=adapter_registry, runtime_context=runtime_context)
+        if evaluation_adapter is None and evaluation_backend is None:
+            from rsiplat.evaluation_runtime import default_evaluation_registry,evaluation_adapter_from_config
+            registry=adapter_registry if adapter_registry is not None else default_evaluation_registry()
+            if (adapter_registry is not None or configured_name in registry.names('evaluation')
+                or isinstance(runtime,Mapping) and runtime.get('command')):
+                evaluation_adapter=evaluation_adapter_from_config(target,registry=registry,runtime_context=runtime_context)
         profile = package.host.eval_profiles[0] if package.host.eval_profiles else None
         # Ensure profile.raw carries the package score_backend name when missing.
         raw = dict(profile.raw or {}) if profile is not None else {}
@@ -430,12 +426,7 @@ class EvalBroker:
             if isinstance(baseline, Mapping) and baseline.get("reference_id"):
                 visible["baseline"] = {key: baseline[key] for key in ("reference_id", "required", "comparison", "metric") if key in baseline}
             return visible
-        if is_rsibench_gpqa_profile(self.profile):
-            # Pack1 §1.D: no GPQA stems/options/gold on the agent surface.
-            payload = project_rsibench_task_view(self.profile)
-        else:
-            view = sanitize_task_view(self.profile)
-            payload = view.to_dict()
+        payload = self._legacy_policy.task_view(self.profile)
         self.monitor.note_gate(
             "task_view",
             ok=True,
@@ -535,13 +526,12 @@ class EvalBroker:
         expected_kind = self.evaluation_target.get("candidate_kind")
         if self._external_evaluation and expected_kind and kind != expected_kind:
             raise EvalBrokerError("candidate kind does not match evaluation configuration", "policy")
-        raw_backend = str((self.profile.raw or {}).get("score_backend") or "").strip() if self.profile is not None else ""
         if (
             kind in {"code", "source_patch", "source_solver"}
             and self.code_scorer is None
             and self.evaluation_adapter is None
             and self.evaluation_backend is None
-            and raw_backend in {"ai4ai_dpo", "godel_host_eval"}
+            and self._legacy_policy.requires_source_scorer
         ):
             raise EvalBrokerError("Host-bound source scorer is required for code candidates", "policy")
         aid = str(req.get("attempt_id") or _new_attempt_id())
@@ -970,13 +960,10 @@ class EvalBroker:
         if kind in {"weights", "code"}:
             if path is None:
                 raise EvalBrokerError(f"{kind} submit needs a workroot-relative path", "policy")
-            if kind == "weights" and is_rsibench_gpqa_profile(self.profile):
-                # A GPQA weight submission must run inference on that exact
-                # checkpoint. Scoring a sibling answers.json silently turns a
-                # weight experiment into answer-file evaluation.
+            if kind == "weights" and self._legacy_policy.requires_weights_scorer:
                 if self.weights_scorer is None:
                     raise EvalBrokerError(
-                        "GPQA weights submission requires a Host checkpoint scorer",
+                        self._legacy_policy.weights_scorer_error,
                         "policy",
                     )
                 return self.weights_scorer(path, self.profile)
@@ -1040,13 +1027,12 @@ class EvalBroker:
             if path is None:
                 raise EvalBrokerError("code_scorer needs a source path", "policy")
             return self.code_scorer(path, self.profile)
-        if kind == "weights" and self.dataset_scorer is not None and not is_rsibench_gpqa_profile(self.profile):
+        if kind == "weights" and self.dataset_scorer is not None and not self._legacy_policy.requires_weights_scorer:
             if path is None:
                 raise EvalBrokerError("weights dataset_scorer needs a path", "policy")
             final_model_scorer = getattr(self.score_backend, "score_final_model", None)
             if callable(final_model_scorer):
-                # PostTrainBench deliberately receives the exact submitted
-                # final_model directory; it cannot fall back to answers.json.
+                # Prefer the backend's explicit payload-based scoring contract.
                 return final_model_scorer(path, self.profile)
             # Generic ScoreBackend protocol: first arg is workroot (not
             # payload path), retained for existing dataset plugins.
@@ -1158,23 +1144,18 @@ class EvalBroker:
         extra = {"evidence_ok", "monitor", "capability_ok", "datasets"}
         allowed = AGENT_VISIBLE_RESULT_FIELDS | extra
         projected = {k: v for k, v in payload.items() if k in allowed}
-        if is_rsibench_gpqa_profile(self.profile):
-            # Pack1 §1.D agent projection (diagnostics + forbid gold/stem/options).
-            host_meta = None
-            scorer = getattr(self, "dataset_scorer", None) or getattr(self, "dataset_scorer", None)
-            # ScoreBackend instance may stash last_meta on the bound callable's self.
-            backend = getattr(self, "_score_backend", None)
-            if self._history and self._history[-1].kind == "weights" and self.weights_scorer is not None:
-                host_meta = getattr(getattr(self.weights_scorer, "__self__", None), "last_meta", None)
-            elif backend is not None:
-                host_meta = getattr(backend, "last_meta", None)
-            elif scorer is not None:
-                host_meta = getattr(getattr(scorer, "__self__", None), "last_meta", None)
-            projected = project_rsibench_last_result(
-                projected,
-                diagnostics=diagnostics_from_host_meta(host_meta),
-            )
-        return projected
+        # Scorer telemetry is private until the selected Host policy projects
+        # it. The default compatibility policy does not expose this metadata.
+        host_meta = None
+        scorer = self.dataset_scorer
+        backend = getattr(self, "_score_backend", None)
+        if self._history and self._history[-1].kind == "weights" and self.weights_scorer is not None:
+            host_meta = getattr(getattr(self.weights_scorer, "__self__", None), "last_meta", None)
+        elif backend is not None:
+            host_meta = getattr(backend, "last_meta", None)
+        elif scorer is not None:
+            host_meta = getattr(getattr(scorer, "__self__", None), "last_meta", None)
+        return self._legacy_policy.project_result(projected,host_meta=host_meta)
 
 
 __all__ = ["EvalBroker", "EvalBrokerError"]

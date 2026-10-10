@@ -31,6 +31,42 @@ class ScoreBackend(Protocol):
 # Optional plugin hooks may be registered at runtime by Host/task code.
 _PLUGIN_SCORERS: dict[str, Callable[..., DatasetScorer]] = {}
 _PLUGIN_BACKENDS: dict[str, Callable[..., ScoreBackend]] = {}
+_PLUGIN_POLICIES: dict[str, Callable[..., object]] = {}
+
+
+def register_legacy_evaluation_policy(name: str, factory: Callable[..., object]) -> None:
+    """Host plugin hook for older frozen profile/scorer integrations."""
+    if not isinstance(name,str) or not name.strip() or not callable(factory):
+        raise ValueError('legacy evaluation policy requires a name and factory')
+    _PLUGIN_POLICIES[name.strip()]=factory
+
+
+def resolve_legacy_evaluation_policy(profile):
+    from rsiplat.legacy_eval_policy import LegacyEvaluationPolicy,SourceEvaluationPolicy
+    raw=getattr(profile,'raw',None) or {}
+    explicit=raw.get('legacy_evaluation_policy')
+    name=str(explicit or raw.get('score_backend') or getattr(profile,'score_backend','') or '').strip()
+    factory=_PLUGIN_POLICIES.get(name)
+    if factory is not None:
+        policy=factory(profile=profile)
+    elif name=='rsibench_gpqa_heval':
+        from rsiplat.score_backends.rsibench_gpqa_projection import GpqaLegacyEvaluationPolicy
+        policy=GpqaLegacyEvaluationPolicy()
+    elif name in {'ai4ai_dpo','godel_host_eval','godel_solver'}:
+        policy=SourceEvaluationPolicy()
+    elif explicit:
+        raise ValueError('configured legacy evaluation policy is not registered')
+    else:
+        policy=LegacyEvaluationPolicy()
+    for method in ('task_view','project_result'):
+        if not callable(getattr(policy,method,None)):
+            raise TypeError('legacy evaluation policy lacks '+method)
+    for field in ('requires_weights_scorer','requires_source_scorer'):
+        if type(getattr(policy,field,None)) is not bool:
+            raise TypeError('legacy evaluation policy requires boolean '+field)
+    if not isinstance(getattr(policy,'weights_scorer_error',None),str):
+        raise TypeError('legacy evaluation policy requires a public weights error')
+    return policy
 
 # Reserved plugin slot names (register factories or use built-in stubs).
 PLUGIN_SLOT_NAMES: tuple[str, ...] = (
