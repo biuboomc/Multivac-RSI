@@ -535,7 +535,7 @@ def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[
         archive = Path(temporary) / "runtime.tar.gz"
         with tarfile.open(archive, "w:gz") as packed:
             for path in sorted(source.rglob("*")):
-                if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and path.suffix in {".py", ".json", ".md"}:
+                if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and path.suffix in {".py", ".json", ".md", ".mjs"}:
                     packed.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         destination = "/opt/rsiplat-runtime-" + digest[:16]
