@@ -50,6 +50,18 @@ task_args 不允许覆盖 candidate；Broker 提供冻结候选摘要。
 uv run --with pytest --with inspect-ai==0.3.278 python -m pytest tests/test_inspect_ai_adapter.py
 ```
 
-现有 native 验证使用明确标注的 mockllm：真实库完成一次工具调用与评分，
-并通过平台子进程解析回执。它证明库接口可运行，不证明服务商调用、
-真实研究 Agent 自主迭代、官方 benchmark 或隔离已经验收。
+除明确标注的 mockllm 验证外，真实 Gemini API 工具 smoke 已完成：
+1 个样本、1 次工具调用、match.accuracy=1.0、实际 221 tokens。
+这不证明研究 Agent 自主迭代、官方 benchmark 或隔离已经验收。
+
+`inspect_visual_shapes.py` 是 VLM 输入示例，读取受保护的 `visual_shapes.png`，
+以原生 ContentImage 送给目标模型，由固定 match scorer 评分。
+配置使用 `modality: vlm`、`suite: visual_shapes`，并将图像文件列入
+`evaluator_runtime.protected_assets`；改变图像内容会改变协议摘要。
+回执记录 `native_image_inputs`；声明 VLM 却没有原生图像输入时拒绝回执。
+图像 fixtures 是合成形状，不是正式多模态 benchmark。真实 VLM 调用仍待验证。
+
+远端共享目录运行使用 `task_setup.plugin: workspace-evaluation`。
+Compute 的 `host_mount_path` / `agent_mount_path` 提供相同目录的两侧映射；
+Agent 读取 `.rsi/submission_workspace.json`，在其 `workspace` 下写候选，
+提交相对路径。无需把宿主机路径或调度器信息交给 Agent。

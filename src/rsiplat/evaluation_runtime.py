@@ -77,7 +77,7 @@ def default_evaluation_registry() -> AdapterRegistry:
         # executor or accepting an asynchronous evaluation handle.
         InspectAiAdapter.from_target(target)
         return ThreadedEvaluationBackend(InspectAiAdapter.from_target,
-            EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "agent"}),
+            EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "vlm", "agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "inspect_ai", inspect_backend)
     return registry

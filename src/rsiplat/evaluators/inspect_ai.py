@@ -158,11 +158,18 @@ def native_receipt(candidate,target,*,run_dir,model_override=None):
     if candidate_digest(candidate)!=digest or protocol_fingerprint(target)!=fingerprint:
         raise ValueError('Inspect candidate or protected inputs changed during evaluation')
     tool_messages=sum(message.role=='tool' for sample in log.samples or [] for message in sample.messages)
+    from inspect_ai.model import ContentImage
+    image_inputs=sum(isinstance(content,ContentImage)
+        for sample in log.samples or [] for message in sample.messages
+        if message.role=='user' and isinstance(message.content,list) for content in message.content)
+    if target.get('modality')=='vlm' and image_inputs==0:
+        raise ValueError('Inspect VLM task had no native image input')
     return {'adapter':'inspect_ai','evaluator_fingerprint':fingerprint,
         'model_fingerprint':digest,'metrics':metrics,
         'metadata':{'library_version':inspect_ai.__version__,
             'completed_samples':log.results.completed_samples,
-            'native_tool_messages':tool_messages,'test_model_override':model_override is not None}}
+            'native_tool_messages':tool_messages,'native_image_inputs':image_inputs,
+            'test_model_override':model_override is not None}}
 
 
 def main():
