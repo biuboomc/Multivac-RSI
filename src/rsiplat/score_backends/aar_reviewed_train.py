@@ -14,7 +14,8 @@ import shutil
 
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.backend import BackendError, NetworkMode
-from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.compute.lease import LeaseSpec, Role,LeaseRejected
+from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
 from rsiplat.score_backends.aar_evaluation import validate_weights
 
 
@@ -55,9 +56,15 @@ class AarReviewedTrainer:
         if not Path(spec.base_model).is_dir():
             raise ValueError('AAR fixed base model is unavailable')
         compute = host.host_compute()
-        lease = compute.request(LeaseSpec(role=Role.TRAIN,image=spec.image,
-            timeout_s=spec.timeout_s+spec.queue_timeout_s+1200,gpu=1,cpu=spec.cpu,mem_gb=spec.mem_gb,
-            label='aar-reviewed-train'))
+        try:
+            lease = compute.request(LeaseSpec(role=Role.TRAIN,image=spec.image,
+                timeout_s=spec.timeout_s+spec.queue_timeout_s+1200,gpu=1,cpu=spec.cpu,mem_gb=spec.mem_gb,
+                label='aar-reviewed-train'))
+        except LeaseRejected as error:
+            if error.retryable:
+                raise TaskActionPreExecutionError(TaskActionFailure(
+                    'resource','resource_unavailable',True)) from None
+            raise
         try:
             compute.wait(lease,'READY',spec.queue_timeout_s)
             compute.put(lease,closure,'/job/method')

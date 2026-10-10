@@ -52,6 +52,7 @@ def test_reject_over_max_gpu_per_lease(tmp_path):
             ctx.compute.request(_spec(Role.TRAIN, gpu=2))
         assert ei.value.code == "resource_limit"
         assert "max_gpu_per_lease" in ei.value.reason
+        assert ei.value.retryable is False
         assert "no silent clamp" in ei.value.reason
         # gpu=1 still allowed under per-lease=1
         lid = ctx.compute.request(_spec(Role.TRAIN, gpu=1))
@@ -72,6 +73,7 @@ def test_reject_over_max_concurrent_gpus(tmp_path):
             ctx.compute.request(_spec(Role.WORKER, gpu=1))
         assert ei.value.code == "resource_limit"
         assert "max_concurrent_gpus" in ei.value.reason
+        assert ei.value.retryable is True
         assert "no silent clamp" in ei.value.reason
         assert f"existing_train={a}" in ei.value.reason
         ctx.compute.release(a)

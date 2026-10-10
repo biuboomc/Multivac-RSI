@@ -14,6 +14,34 @@ class TaskActionError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class TaskActionFailure:
+    kind: str
+    code: str
+    retryable: bool = False
+
+    def __post_init__(self):
+        if self.kind not in {'resource','permission','budget','infrastructure','execution','output','unknown'}:
+            raise ValueError('unsupported task action failure kind')
+        if self.code not in {'resource_unavailable','permission_denied','budget_exhausted',
+            'capability_unsupported','execution_failed','invalid_output','unknown_failure'}:
+            raise ValueError('unsupported task action failure code')
+        if type(self.retryable) is not bool or self.retryable and self.code!='resource_unavailable':
+            raise ValueError('only pre-execution resource unavailability can be retried')
+
+    def agent_projection(self):
+        return {'kind':self.kind,'code':self.code,'retryable':self.retryable}
+
+
+class TaskActionPreExecutionError(TaskActionError):
+    """Trusted executor certifies rejection before any execution side effect."""
+    def __init__(self,failure:TaskActionFailure):
+        if not isinstance(failure,TaskActionFailure):
+            raise TypeError('pre-execution error requires a typed failure')
+        self.failure=failure
+        super().__init__(failure.code)
+
+
+@dataclass(frozen=True)
 class TaskActionCapabilities:
     name: str
     operations: frozenset[str] = OPERATIONS
@@ -21,6 +49,7 @@ class TaskActionCapabilities:
     resume_terminal: bool = False
     resume_running: bool = False
     cancel_running: bool = False
+    retry_preexecution: bool = False
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", self.name):
@@ -31,7 +60,8 @@ class TaskActionCapabilities:
     def agent_projection(self):
         return {"name": self.name, "api_version": self.api_version,
                 "operations": sorted(self.operations), "resume_terminal": self.resume_terminal,
-                "resume_running": self.resume_running, "cancel_running": self.cancel_running}
+                "resume_running": self.resume_running, "cancel_running": self.cancel_running,
+                "retry_preexecution":self.retry_preexecution}
 
 
 class TaskAction(Protocol):

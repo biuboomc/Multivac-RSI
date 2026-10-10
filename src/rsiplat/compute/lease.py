@@ -107,9 +107,14 @@ class IllegalTransition(RuntimeError):
 class LeaseRejected(PermissionError):
     """Raised to the agent when a request is refused by policy or capabilities."""
 
-    def __init__(self, reason: str, code: str = "policy"):
+    def __init__(self, reason: str, code: str = "policy", *, retryable: bool = False):
+        if type(retryable) is not bool:
+            raise TypeError('lease rejection retryable must be boolean')
+        if retryable and code not in {'quota','resource_limit'}:
+            raise ValueError('only temporary capacity rejection can be retryable')
         super().__init__(reason)
         self.reason = reason
+        self.retryable = retryable
         self.code = code  # "policy" | "capability" | "budget" | "quota" | "resource_limit" | "authz"
 
 

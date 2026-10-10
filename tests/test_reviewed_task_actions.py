@@ -34,6 +34,76 @@ def wait(controller,identifier):
     return controller.call('wait',{'method_id':identifier,'timeout_s':5})
 
 
+def test_temporary_resource_rejection_requires_explicit_agent_retry_with_frozen_bytes(tmp_path):
+    from rsiplat.compute.lease import LeaseRejected
+    seen=[]
+    controller=None
+    def executor(path,binding,protocol):
+        seen.append((path/'run.py').read_text())
+        if len(seen)==1:
+            from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+            raise TaskActionPreExecutionError(TaskActionFailure('resource','resource_unavailable',True))
+        return store.add_text(seen[-1],name='output.txt')
+    controller,live,_calls,store=action(tmp_path,executor=executor)
+    try:
+        assert controller.capabilities().agent_projection()['retry_preexecution'] is True
+        ack=controller.submit('proposal');assert wait(controller,ack['method_id'])['state']=='approved'
+        controller.execute(ack['method_id']);failure=wait(controller,ack['method_id'])
+        assert failure['failure']=={'phase':'execution','kind':'resource','code':'resource_unavailable','retryable':True}
+        assert failure['execution_attempts']==1 and 'test-secret' not in json.dumps(failure)
+        assert seen==['ORIGINAL']  # Host does not start another execution.
+        (live/'run.py').write_text('UNREVIEWED')
+        controller.execute(ack['method_id']);done=wait(controller,ack['method_id'])
+        assert done['state']=='completed' and done['execution_attempts']==2
+        assert seen==['ORIGINAL','ORIGINAL'] and 'failure' not in done
+    finally:controller.close()
+
+
+def test_permanent_policy_rejection_is_not_reexecuted(tmp_path):
+    from rsiplat.compute.lease import LeaseRejected
+    calls=[]
+    def execute(*args):calls.append(True);raise LeaseRejected('private rule','policy')
+    controller,_live,_calls,_store=action(tmp_path,executor=execute)
+    try:
+        ack=controller.submit('proposal');wait(controller,ack['method_id'])
+        controller.execute(ack['method_id']);failure=wait(controller,ack['method_id'])
+        assert failure['failure']['code']=='permission_denied' and not failure['failure']['retryable']
+        controller.execute(ack['method_id']);assert len(calls)==1
+    finally:controller.close()
+
+
+def test_late_resource_rejection_does_not_repeat_partial_execution(tmp_path):
+    from rsiplat.compute.lease import LeaseRejected
+    side_effects=[]
+    def execute(*args):
+        side_effects.append('work already started')
+        raise LeaseRejected('private next worker resource conflict','resource_limit',retryable=True)
+    controller,_live,_calls,_store=action(tmp_path,executor=execute)
+    try:
+        ack=controller.submit('proposal');wait(controller,ack['method_id'])
+        controller.execute(ack['method_id']);failure=wait(controller,ack['method_id'])
+        assert failure['failure']['code']=='resource_unavailable' and not failure['failure']['retryable']
+        controller.execute(ack['method_id']);assert len(side_effects)==1
+    finally:controller.close()
+
+
+def test_retryable_failure_restores_without_resetting_attempt_count(tmp_path):
+    from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+    def blocked(*args):raise TaskActionPreExecutionError(TaskActionFailure('resource','resource_unavailable',True))
+    first,_live,_calls,_store=action(tmp_path,executor=blocked)
+    ack=first.submit('proposal');wait(first,ack['method_id'])
+    first.execute(ack['method_id']);assert wait(first,ack['method_id'])['execution_attempts']==1
+    first.close()
+    restored,_live,calls,_store=action(tmp_path)
+    try:
+        state=restored.call('status',{'method_id':ack['method_id']})
+        assert state['failure']['retryable'] is True and state['execution_attempts']==1
+        assert calls==[]
+        restored.execute(ack['method_id']);done=wait(restored,ack['method_id'])
+        assert done['state']=='completed' and done['execution_attempts']==2 and calls==['ORIGINAL']
+    finally:restored.close()
+
+
 def test_review_and_execution_use_same_frozen_bytes_despite_live_edits(tmp_path):
     entered=threading.Event();released=threading.Event();reviewed=[]
     def review(path,binding,protocol):

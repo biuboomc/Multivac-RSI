@@ -20,7 +20,7 @@ from typing import Mapping
 from rsiplat.artifacts import ArtifactStore, _hash_path
 from rsiplat.candidate import ArtifactRef
 from rsiplat.config_snapshot import freeze_json, thaw_json
-from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
+from rsiplat.task_actions import TaskActionCapabilities, TaskActionError,TaskActionFailure,TaskActionPreExecutionError
 
 TERMINAL = frozenset({"approved", "rejected", "review_failed", "completed", "execution_failed"})
 
@@ -65,6 +65,8 @@ class _Method:
     approval_sha256: str | None = None
     output: ArtifactRef | None = None
     failure_phase: str | None = None
+    failure: TaskActionFailure | None = None
+    execution_attempts: int = 0
     future: object | None = None
     lock: object = field(default_factory=threading.RLock)
 
@@ -76,7 +78,7 @@ class ReviewedMethodAction:
                  required_files=("run.py", "method.md"), public_checks=(), max_bytes=16 << 20,
                  required_checks=(), sensitive_values=(), journal=None,
                  snapshot_source=None, source_fingerprint="host-workroot.v1"):
-        self._caps = TaskActionCapabilities(name=name, resume_terminal=True)
+        self._caps = TaskActionCapabilities(name=name, resume_terminal=True,retry_preexecution=True)
         if not callable(reviewer) or not callable(executor):
             raise TypeError("reviewed actions require a reviewer and executor")
         if not reviewer_fingerprint or not executor_fingerprint:
@@ -116,7 +118,9 @@ class ReviewedMethodAction:
         body = {"schema_version": "rsiplat.reviewed_method.v1", "binding": asdict(entry.binding),
                 "submitted_path": entry.submitted_path, "state": entry.state,
                 "checks": thaw_json(entry.checks), "approval_sha256": entry.approval_sha256,
-                "output": asdict(entry.output) if entry.output else None, "failure_phase": entry.failure_phase}
+                "output": asdict(entry.output) if entry.output else None, "failure_phase": entry.failure_phase,
+                "failure":entry.failure.agent_projection() if entry.failure else None,
+                "execution_attempts":entry.execution_attempts}
         folder = self.root / entry.binding.method_id
         folder.mkdir(exist_ok=True)
         temporary = folder / "state.tmp"
@@ -135,7 +139,9 @@ class ReviewedMethodAction:
                   "binding_sha256": entry.binding.sha256,
                   "checks": {key:value for key,value in entry.checks.items() if key in self.public_checks}}
         if entry.failure_phase:
-            result["failure"] = {"phase": entry.failure_phase, "retryable": False}
+            result["failure"] = {"phase": entry.failure_phase,**(entry.failure.agent_projection()
+                if entry.failure else {'retryable':False})}
+        result['execution_attempts']=entry.execution_attempts
         if entry.state == "completed" and entry.output:
             result["output_artifact"] = asdict(entry.output)
         if timed_out:
@@ -165,7 +171,11 @@ class ReviewedMethodAction:
             entry = _Method(bound, body["submitted_path"], state=body["state"], checks=body["checks"],
                 approval_sha256=body["approval_sha256"], failure_phase=body["failure_phase"],
                 output=ArtifactRef(**body["output"]) if body["output"] else None)
-            if entry.state in {"approved", "completed"} and entry.approval_sha256 != bound.sha256:
+            entry.failure=TaskActionFailure(**body['failure']) if body.get('failure') else None
+            entry.execution_attempts=body.get('execution_attempts',0)
+            if type(entry.execution_attempts) is not int or entry.execution_attempts<0:
+                raise TaskActionError('invalid method execution attempt count')
+            if (entry.state in {"approved", "completed"} or entry.failure and entry.failure.retryable) and entry.approval_sha256 != bound.sha256:
                 raise TaskActionError("method approval does not bind its frozen closure")
             if entry.output:
                 self.artifacts.resolve(entry.output)
@@ -239,9 +249,22 @@ class ReviewedMethodAction:
             self._fail(entry, "review", error)
 
     def _fail(self, entry, phase, error):
+        from rsiplat.compute.lease import LeaseRejected
+        failure=TaskActionFailure('unknown','unknown_failure')
+        if isinstance(error,LeaseRejected):
+            kind,code={'policy':('permission','permission_denied'),'authz':('permission','permission_denied'),
+                'budget':('budget','budget_exhausted'),'capability':('infrastructure','capability_unsupported'),
+                'quota':('resource','resource_unavailable'),'resource_limit':('resource','resource_unavailable')}.get(
+                    error.code,('unknown','unknown_failure'))
+            # A later lease request can fail after earlier work has executed.
+            # Raw rejection alone is insufficient proof of safe replay.
+            failure=TaskActionFailure(kind,code)
+        if phase=='execution' and isinstance(error,TaskActionPreExecutionError):
+            failure=error.failure
         with entry.lock:
             entry.state = "review_failed" if phase == "review" else "execution_failed"
             entry.failure_phase = phase
+            entry.failure=failure
             entry.approval_sha256 = None if phase == "review" else entry.approval_sha256
             (self.root / entry.binding.method_id / ("private_"+phase+"_failure.json")).write_text(
                 self._private_json({"error_type": type(error).__name__, "error": str(error)}), encoding="utf-8")
@@ -252,9 +275,10 @@ class ReviewedMethodAction:
         with entry.lock:
             if self._closed:
                 raise TaskActionError("reviewed method action is closed")
-            if entry.state in {"running", "completed", "execution_failed"}:
+            retry=entry.state=='execution_failed' and entry.failure is not None and entry.failure.retryable
+            if entry.state in {"running", "completed"} or entry.state=='execution_failed' and not retry:
                 return self._project(entry)
-            if entry.state != "approved" or entry.approval_sha256 != entry.binding.sha256:
+            if (entry.state != "approved" and not retry) or entry.approval_sha256 != entry.binding.sha256:
                 raise TaskActionError("method is not approved for execution")
             try:
                 self.artifacts.resolve(entry.binding.closure)
@@ -262,6 +286,8 @@ class ReviewedMethodAction:
                 self._fail(entry, "execution", error)
                 raise TaskActionError("approved closure integrity check failed") from error
             entry.state = "running"
+            entry.failure=entry.failure_phase=None
+            entry.execution_attempts+=1
             self._persist(entry)
             entry.future = self._pool.submit(self._execute, entry)
             return self._project(entry)

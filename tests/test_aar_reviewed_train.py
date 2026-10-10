@@ -59,6 +59,16 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
     assert (agent_root/'self/method-1/final_model/model.safetensors').read_bytes()==b'trained'
     assert (run/'reviewed_training/method-1/private_execution_receipt.json').is_file()
 
+    from rsiplat.compute.lease import LeaseRejected
+    from rsiplat.task_actions import TaskActionPreExecutionError
+    def unavailable(spec):raise LeaseRejected('private held GPU identifier','resource_limit',retryable=True)
+    compute.request=unavailable
+    with pytest.raises(TaskActionPreExecutionError) as rejected:
+        module.AarReviewedTrainer(host,spec,agent_mount_root=agent_root)(frozen,binding,{})
+    assert rejected.value.failure.agent_projection()=={
+        'kind':'resource','code':'resource_unavailable','retryable':True}
+    assert 'private' not in str(rejected.value)
+
     host.task.roles[Role.TRAIN].network=NetworkMode.OPEN
     with pytest.raises(ValueError,match='no external network'):
         module.AarReviewedTrainer(host,spec,agent_mount_root=agent_root)(frozen,binding,{})

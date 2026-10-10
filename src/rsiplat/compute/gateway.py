@@ -150,11 +150,11 @@ class PolicyGateway:
         return ResolvedLease(id=lid, spec=spec, policy=policy, requester=requester,
                              task_id=self.task.task_id, run_id=self.task.run_id)
 
-    def _reject(self, rec: LeaseRecord, reason: str, code: str) -> None:
+    def _reject(self, rec: LeaseRecord, reason: str, code: str, *, retryable: bool = False) -> None:
         rec.reject_reason = reason
         rec.transition(LeaseState.REJECTED)
         self.budget.note_rejected(str(rec.id), reason, code)
-        raise LeaseRejected(reason, code)
+        raise LeaseRejected(reason, code, retryable=retryable)
 
     # --------------------------------------------------------- resource limits
     def _occupying_gpu_states(self) -> frozenset:
@@ -300,6 +300,7 @@ class PolicyGateway:
                     f"(held={held} + asked={asked}); refuse — no silent clamp"
                 ),
                 "resource_limit",
+                retryable=held>0 and asked<=ceiling,
             )
 
     # ---------------------------------------------------------------- request
@@ -329,6 +330,7 @@ class PolicyGateway:
                         f"max concurrent leases ({self.task.budget.max_concurrent_leases}) reached"
                     ),
                     "quota",
+                    retryable=True,
                 )
             # 3. resolve + capability check
             try:
