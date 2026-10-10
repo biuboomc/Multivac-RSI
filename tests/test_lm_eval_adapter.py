@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
+from rsiplat.monitor import payload_digest
 
 
 def test_lm_eval_adapter_parses_results_and_projects_metrics(tmp_path: Path):
@@ -79,11 +80,14 @@ def test_native_library_receipt_verifies_split_and_keeps_actual_sample_counts(tm
     )
     adapter = LmEvalHarnessAdapter("lm-eval@sha256:" + "e" * 64,
                                   (sys.executable, "-c", script, "{results}"), native_cli=True)
-    receipt = adapter.score("model", {"suite": "arc_easy", "split": "test"}, run_dir=tmp_path / "test")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.safetensors").write_bytes(b"weights")
+    receipt = adapter.score(model, {"suite": "arc_easy", "split": "test"}, run_dir=tmp_path / "test")
     assert receipt.metadata["samples"]["arc_easy"]["effective"] == 2
     assert receipt.metadata["actual_splits"] == {"arc_easy": "test"}
     with pytest.raises(LmEvalRuntimeError, match="expected 'validation'"):
-        adapter.score("model", {"suite": "arc_easy", "split": "validation"}, run_dir=tmp_path / "validation")
+        adapter.score(model, {"suite": "arc_easy", "split": "validation"}, run_dir=tmp_path / "validation")
 
 
 def test_failed_library_run_preserves_host_diagnostics(tmp_path):
@@ -93,3 +97,30 @@ def test_failed_library_run_preserves_host_diagnostics(tmp_path):
     with pytest.raises(RuntimeError, match="exited 7"):
         adapter.score("model", {"suite": "arc_easy"}, run_dir=tmp_path / "run")
     assert "dependency failed" in (tmp_path / "run/stderr.log").read_text()
+
+
+def test_native_lm_eval_receipt_binds_complete_candidate_and_rejects_mutation(tmp_path):
+    import pytest
+    from rsiplat.evaluators.lm_eval_harness import LmEvalRuntimeError
+
+    candidate = tmp_path / "final_model"
+    candidate.mkdir()
+    weights = candidate / "model.safetensors"
+    weights.write_bytes(b"frozen-weights")
+    digest = payload_digest(kind="final_model", answers={}, path=candidate)
+    results = "{'results': {'arc_easy': {'acc,none': .5}}, 'configs': {'arc_easy': {'test_split': 'test'}}}"
+    script = f"import json,sys; json.dump({results},open(sys.argv[1],'w'))"
+    adapter = LmEvalHarnessAdapter("lm-eval@sha256:" + "a" * 64,
+                                   (sys.executable, "-c", script, "{results}"), native_cli=True)
+    target = {"suite": "arc_easy", "split": "test",
+              "execution_context": {"candidate_sha256": digest}}
+    receipt = adapter.score(candidate, target, run_dir=tmp_path / "valid")
+    assert receipt.model_fingerprint == digest
+    assert json.loads((tmp_path / "valid/receipt.json").read_text())["model_fingerprint"] == digest
+
+    mutate = f"import json,sys,pathlib; pathlib.Path(sys.argv[2]).write_bytes(b'changed'); json.dump({results},open(sys.argv[1],'w'))"
+    mutated = LmEvalHarnessAdapter("lm-eval@sha256:" + "a" * 64,
+                                   (sys.executable, "-c", mutate, "{results}", str(weights)), native_cli=True)
+    with pytest.raises(LmEvalRuntimeError, match="changed during evaluation"):
+        mutated.score(candidate, target, run_dir=tmp_path / "mutated")
+    assert not (tmp_path / "mutated/receipt.json").exists()

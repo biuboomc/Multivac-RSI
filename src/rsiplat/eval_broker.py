@@ -689,9 +689,11 @@ class EvalBroker:
                     try:
                         if receipt is None:
                             raise EvalBrokerError("completed evaluation has no receipt", "runtime")
+                        expected_digest = (entry["candidate_sha256"] if entry.get("reference_id")
+                                           else entry["record"].payload_sha256)
+                        if receipt.model_fingerprint != expected_digest:
+                            raise EvalBrokerError("evaluation receipt candidate digest differs", "runtime")
                         if entry.get("reference_id"):
-                            if receipt.model_fingerprint != entry["candidate_sha256"]:
-                                raise EvalBrokerError("reference receipt candidate digest differs", "runtime")
                             entry["metrics"] = self._adapter_metrics(receipt)["_adapter"]
                             self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])

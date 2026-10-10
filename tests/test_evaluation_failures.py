@@ -17,7 +17,7 @@ TARGET = {'adapter': 'failure-contract', 'backend_api_version': 'rsiplat.evaluat
           'candidate_kind': 'code', 'feedback': 'aggregate', 'metrics': [{'id': 'score'}]}
 
 
-def broker(tmp_path, *, failure=None, bad_receipt=False, legacy=False):
+def broker(tmp_path, *, failure=None, bad_receipt=False, wrong_fingerprint=False, legacy=False):
     calls = []
     class Adapter:
         def score(self, candidate, target, *, run_dir):
@@ -25,6 +25,9 @@ def broker(tmp_path, *, failure=None, bad_receipt=False, legacy=False):
             if bad_receipt:
                 return EvaluationReceipt('failure-contract', None, target['execution_context']['candidate_sha256'],
                                          {'wrong_metric': .5}, metadata={'private': PRIVATE})
+            if wrong_fingerprint:
+                return EvaluationReceipt('failure-contract', 'eval@sha256:test', 'different-candidate',
+                                         {'score': .5}, metadata={'private': PRIVATE})
             if failure is None:
                 raise RuntimeError(PRIVATE)
             raise EvaluationExecutionError(PRIVATE, kind=failure.kind, retryable=failure.retryable)
@@ -89,6 +92,19 @@ def test_invalid_receipt_is_evaluator_failure_even_when_native_status_completed(
         status = value.wait_attempt({'attempt_id': ack['attempt_id'], 'timeout_s': 5})
         assert status['status'] == 'failed' and status['failure'] == {'kind': 'evaluator', 'retryable': False}
         assert PRIVATE not in json.dumps(status) and value._history == [] and len(calls) == 1
+    finally:
+        value.close()
+
+
+def test_scored_candidate_receipt_must_match_frozen_submission(tmp_path):
+    value, calls = broker(tmp_path, wrong_fingerprint=True)
+    try:
+        ack = value.submit_attempt({'kind': 'code', 'path': 'solver.py', 'async': True})
+        status = value.wait_attempt({'attempt_id': ack['attempt_id'], 'timeout_s': 5})
+        assert status['status'] == 'failed'
+        assert status['failure'] == {'kind': 'evaluator', 'retryable': False}
+        assert value._history == [] and len(calls) == 1
+        assert PRIVATE not in json.dumps(status)
     finally:
         value.close()
 
