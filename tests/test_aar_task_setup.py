@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
@@ -118,3 +119,16 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     assert setup._snapshot_binding['evaluator_fingerprint']==original
     assert setup._symbol('aar_native_compute','AarNativeComputeRunner',None).__module__.startswith('_rsiplat_plugin_')
     assert public_evaluation.evaluator_fingerprint is public_function
+    # The old harness cwd differs from its submission mount. Infrastructure
+    # restore must preserve that distinction rather than infer one from the other.
+    (stage/'.rsi/submission_workspace.json').unlink()
+    legacy_host=SimpleNamespace(resumed=True,run_dir=run,
+        _legacy_workspace_binding={'source':'explicit_legacy_collector',
+            'host_root':str(mount),'native_workdir':'/workspace'})
+    class LegacyCompute:
+        def host_mount_path(self,_):return mount
+        def agent_mount_path(self,_):return '/workspace/mount_space'
+    calls=[]
+    monkeypatch.setattr(setup,'_bind_services',lambda *args,**kwargs:calls.append(kwargs['resume']))
+    setup.restore_worker(legacy_host,package,LegacyCompute(),'legacy')
+    assert calls==[True] and not (stage/'.rsi/submission_workspace.json').exists()

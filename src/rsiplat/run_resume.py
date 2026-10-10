@@ -66,7 +66,7 @@ class RunResume:
             raise ValueError('legacy workspace retained checkpoint differs')
         return {'source':'explicit_legacy_collector','evidence_path':str(evidence.resolve()),
             'evidence_sha256':hashlib.sha256(evidence.read_bytes()).hexdigest(),
-            'host_root':str(self.workspace.resolve()),'agent_root':verified['cwd']}
+            'host_root':str(self.workspace.resolve()),'native_workdir':verified['cwd']}
 
     def validate(self,config):
         if self.checkpoint.is_symlink() or self.runtime_source_root.is_symlink():raise ValueError('resume input cannot be a symlink')

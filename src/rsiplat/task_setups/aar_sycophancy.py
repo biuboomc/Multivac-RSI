@@ -188,7 +188,11 @@ class AarSycophancyTaskSetup:
             binding=host._legacy_workspace_binding
             if Path(binding['host_root']).resolve()!=root.resolve():
                 raise ValueError('AAR legacy workspace differs from collector evidence')
-            mapping={'workspace':binding['agent_root'],'path_mode':'workspace_relative'}
+            # Original AAR has a /workspace harness cwd and a distinct public
+            # submission mount. A native cwd is not a mount-root attestation.
+            if public!='/workspace/mount_space':
+                raise ValueError('AAR legacy public namespace migration is unsupported')
+            mapping={'workspace':public,'path_mode':'workspace_relative'}
         if mapping.get('workspace')!=public or mapping.get('path_mode')!='workspace_relative':
             raise ValueError('AAR retained submission workspace mapping differs')
         for name in ('self','methods'):
