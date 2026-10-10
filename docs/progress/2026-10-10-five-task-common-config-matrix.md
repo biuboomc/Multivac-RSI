@@ -23,7 +23,16 @@ reviewed-method artifact. Both are implemented and contract-tested. The Gödel
 failure exposed a common native JSONL parser defect, now fixed for future
 runs without retroactively changing the failed report.
 
-Remaining platform-wide gates include real LLM/VLM/Agent open-source library
+The LLM library path now has a real, pinned `lm-evaluation-harness` ARC Easy
+test/2 adapter replay with a candidate-bound receipt. It establishes one LLM
+runtime slice, not full benchmark coverage. VLM and Agent library backends
+remain descriptor-only. The GPQA, Gödel, AIME and AAR task branches accepted
+the shared candidate-receipt change and their selected tests passed. The
+historical AI4AI checkout has an older Broker without the current evaluator
+module, so it requires migration onto the consolidated runtime; a direct
+cherry-pick was aborted without changing that branch.
+
+Remaining platform-wide gates include real VLM/Agent open-source library
 coverage, durable cumulative budgets and running-handle recovery, enforced
 runtime isolation negative tests, recursive RSI with safe Monitor replay, and
 an external user's first run with their own Compute and Evaluation adapters.
