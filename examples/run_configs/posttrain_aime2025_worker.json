@@ -1,0 +1,98 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/posttrainbench_aime2025",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/posttrain-aime-NEW_RUN_ID",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "worker_python_by_image": {
+        "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820": "/opt/conda/bin/python3"
+      },
+      "job_prefix": "aime-agent"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 72000,
+    "session_id": "aime-agent",
+    "evidence": {
+      "native_trace": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "http://203.0.113.10:3888/v1",
+      "model": "gpt-6-luna",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
+    },
+    "env": {
+      "HTTP_PROXY": "http://198.51.100.11:17890",
+      "HTTPS_PROXY": "http://198.51.100.11:17890",
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_MAX_TOKENS": "128000"
+    },
+    "worker": {
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    }
+  },
+  "task_setup": {
+    "plugin": "posttrain-aime",
+    "options": {
+      "upstream": "/mnt/shared-storage-user/account/rsi/source/sources/posttrainbench",
+      "model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
+      "cache_source": "/mnt/shared-storage-user/account/rsi/source/assets/aime2025/inspect_ai",
+      "cache_receipt": "/mnt/shared-storage-user/account/rsi/source/assets/aime2025/asset_manifest.json",
+      "evaluator_compute": {
+        "backend": "rjob",
+        "options": {
+          "automount_service_account_token": false,
+          "control_python": "/usr/bin/python3",
+          "workspace_mode": 511,
+          "proc_runtime_writes": true,
+          "rsi_host_root": "{run_dir}",
+          "transfer_temp_root": "{run_dir}/transfer_temp",
+          "ready_timeout_s": 7200,
+          "enforce_network_policy": true,
+          "job_prefix": "official-aime",
+          "offline_loopback": true,
+          "worker_python": "/usr/bin/python3.12"
+        }
+      },
+      "image": "registry.example/project-gpu/account_images:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+      "train_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+      "python": "/usr/bin/python3.12",
+      "train_python": "/opt/conda/bin/python3",
+      "execution_timeout_s": 7200,
+      "max_tokens": 16000,
+      "max_connections": 6,
+      "gpu_memory_utilization": 0.8,
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}
