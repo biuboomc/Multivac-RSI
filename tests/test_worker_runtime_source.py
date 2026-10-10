@@ -10,6 +10,7 @@ def test_worker_source_archive_is_verified_before_old_image_wheel_can_run(tmp_pa
     source = tmp_path / "platform/src/rsiplat"
     source.mkdir(parents=True)
     (source / "__init__.py").write_text("__version__='configured-source'\n")
+    (source / "restore.mjs").write_text("export const name='restore';\n")
     (source / "__pycache__").mkdir()
     (source / "__pycache__/old.pyc").write_bytes(b"stale")
     seen = {}
@@ -18,7 +19,7 @@ def test_worker_source_archive_is_verified_before_old_image_wheel_can_run(tmp_pa
             seen['blob'] = path.read_bytes()
             seen['destination'] = destination
             with tarfile.open(path) as archive:
-                assert archive.getnames() == ["src/rsiplat/__init__.py"]
+                assert archive.getnames() == ["src/rsiplat/__init__.py", "src/rsiplat/restore.mjs"]
         def exec(self, lease, argv, timeout_s):
             seen['code'] = argv[-1]
             return SimpleNamespace(exit_code=0)
