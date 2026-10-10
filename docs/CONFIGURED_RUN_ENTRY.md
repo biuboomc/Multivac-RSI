@@ -26,6 +26,12 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 
 ## 用户自有算力和 evaluator
 
+配套的可安装算力插件、任务生成器和操作步骤见
+[`examples/plugins/user_process/README.md`](../examples/plugins/user_process/README.md)。
+它与 json_accuracy 评测插件共同生成统一启动配置；用户指定自己的 Python、
+工作目录和 driver，研究 solver 与候选留给 Agent。这个 CPU 示例只声明
+dev-open 能力，不表示它能保护私有评测材料。
+
 在自己的 Python 包中声明 entry point：
 
 ```toml
@@ -98,6 +104,13 @@ required 导出或验证失败使运行报告失败，同时保留原始 Agent �
 
 ## 当前限制与验证
 
-非空 `run_dir` 拒绝重启，避免覆盖旧证据或重置预算；该入口尚未提供恢复。多 target 装配、其余任务迁移和五任务真实验收仍需继续。
+非空 `run_dir` 拒绝普通重启，避免覆盖旧证据或重置预算。入口现已提供
+`--resume <manifest.json>` 的显式 DSH checkpoint 续跑：验证原失败会话、
+固定启动配置、checkpoint 与保留工作区，再创建新 worker 延续同一研究会话。
+它要求 `compute_worker`、支持保留工作区恢复的后端及可验证 checkpoint；
+不支持 `local_process`，也不是重接仍在运行的旧 worker。恢复记录保存在
+`control/resumes`，原失败记录保留；已完成回执与累计预算不清零。
+`--check --resume` 验证恢复输入，不能证明后续真实运行一定成功。
+多 target 装配、live reconnect、多层 RSI 和五任务最终验收仍需继续。
 
 相关检查覆盖路径解析、未知字段/transport 拒绝、凭据引用、显式插件加载、配置留存、一次真实 command evaluator 评分/最终选择、旧目录保护、包变换/worker 绑定顺序、资源与解释器传递、TCP 身份校验、错误清理及失败报告保真。测试中的 Agent transport 是脚本替身，仅证明装配，不证明模型自主性。
