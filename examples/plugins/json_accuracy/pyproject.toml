@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsiplat-example-json-accuracy"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["rsiplat>=0.1.0"]
+
+[project.entry-points."rsiplat.adapters"]
+"evaluation_backend.json_accuracy" = "json_accuracy:backend_factory"
+
+[tool.setuptools]
+py-modules = ["json_accuracy"]

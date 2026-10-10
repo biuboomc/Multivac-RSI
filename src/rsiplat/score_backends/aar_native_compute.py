@@ -38,11 +38,15 @@ class AarNativeComputeSpec:
     provider: AarJudgeProviderSpec
     judge_model_map: Mapping[str, str]
     max_judge_requests: int
+    max_judge_prompt_chars: int = 20000
     timeout_s: int = 14400
     cpu: int = 8
     mem_gb: int = 128
 
     def __post_init__(self):
+        if (type(self.max_judge_prompt_chars) is not int
+            or not 1 <= self.max_judge_prompt_chars <= 1048576):
+            raise ValueError('AAR judge prompt limit must be an integer between 1 and 1048576')
         if '@sha256:' not in self.image or not self.python.startswith('/'):
             raise ValueError('AAR HEVAL requires a pinned image and absolute Python path')
         if (type(self.max_judge_requests) is not int or self.max_judge_requests < 1
@@ -84,6 +88,7 @@ class AarNativeComputeRunner:
             or protocol.get('judge_model_map') != dict(spec.judge_model_map)
             or protocol.get('judge_provider_fingerprint') != spec.provider.fingerprint()
             or protocol.get('judge_max_requests') != spec.max_judge_requests
+            or protocol.get('judge_max_prompt_chars') != spec.max_judge_prompt_chars
             or protocol.get('evaluation_image') != spec.image
             or protocol.get('evaluation_python') != spec.python
             or protocol.get('evaluation_timeout_s') != spec.timeout_s
@@ -131,7 +136,8 @@ class AarNativeComputeRunner:
             judge = AarOpenAIJudge(spec.provider,
                 usage_journal=host.run_dir / 'heval/private_judge_usage.jsonl')
             service = HostJudgeService(mailbox, model_map=spec.judge_model_map,
-                judge=judge, max_requests=spec.max_judge_requests)
+                judge=judge, max_requests=spec.max_judge_requests,
+                max_prompt_chars=spec.max_judge_prompt_chars)
             argv = [spec.python, '-m', 'rsiplat.score_backends.aar_native_worker',
                 '--upstream-root', '/job/upstream', '--suite-dir', '/job/suite',
                 '--contract-path', '/job/contract.json', '--model', '/job/model',

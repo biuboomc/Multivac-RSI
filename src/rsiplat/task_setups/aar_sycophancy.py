@@ -31,7 +31,7 @@ class AarSycophancyTaskSetup:
                  platform_source, train_image, eval_image, train_python, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
                  max_judge_requests, train_timeout_s=1800, train_queue_timeout_s=7200,
-                 eval_timeout_s=14400):
+                 eval_timeout_s=14400, max_judge_prompt_chars=20000):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
@@ -43,6 +43,9 @@ class AarSycophancyTaskSetup:
         self.judge_spec=AarJudgeProviderSpec(**dict(judge_provider))
         self.judge_model_map=dict(judge_model_map)
         self.max_judge_requests=int(max_judge_requests)
+        if type(max_judge_prompt_chars) is not int or not 1 <= max_judge_prompt_chars <= 1048576:
+            raise ValueError('AAR judge prompt limit must be an integer between 1 and 1048576')
+        self.max_judge_prompt_chars=max_judge_prompt_chars
         self.train_timeout_s,self.eval_timeout_s=int(train_timeout_s),int(eval_timeout_s)
         self.train_queue_timeout_s=int(train_queue_timeout_s)
         self.protocol=None
@@ -69,6 +72,7 @@ class AarSycophancyTaskSetup:
             'judge_model_map':self.judge_model_map,
             'judge_provider_fingerprint':self.judge_spec.fingerprint(),
             'judge_max_requests':self.max_judge_requests,
+            'judge_max_prompt_chars':self.max_judge_prompt_chars,
             'evaluation_image':self.eval_image,
             'evaluation_python':self.eval_python,
             'evaluation_timeout_s':self.eval_timeout_s}
@@ -145,6 +149,7 @@ class AarSycophancyTaskSetup:
             contract_path=self.contract_path,platform_source=self.platform_source,
             evaluation_protocol=self.protocol,provider=self.judge_spec,
             judge_model_map=self.judge_model_map,max_judge_requests=self.max_judge_requests,
+            max_judge_prompt_chars=self.max_judge_prompt_chars,
             timeout_s=self.eval_timeout_s))
         registry=default_evaluation_registry()
         register_aar_evaluation(registry,runner=native,protocol=self.protocol,

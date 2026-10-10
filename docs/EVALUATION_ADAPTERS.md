@@ -1,5 +1,11 @@
 # 统一评测配置与开源评测适配器
 
+用户自定义 evaluator 与开源库采用相同 `evaluation_backend` 插件接口，
+由运行配置的 `plugins.adapters` 显式加载，再由 target 的 `adapter` 选择。
+可安装示例见 [json_accuracy](../examples/plugins/json_accuracy/README.md)。
+其真实评分、候选摘要和能力拒绝测试已通过；需要资源的后端通过
+Host 注入的 `EvaluationRuntimeContext` 使用 Compute 接口，不持有调度器凭据。
+
 平台的统一入口是 `rsiplat.evaluation_config.v1`。任务启动时，Task Package 可以在 manifest 中声明 `evaluation_config`；Host 读取完整配置，Agent 只收到 `agent_projection()` 生成的初始目标。
 
 ```json

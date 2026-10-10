@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -69,7 +70,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             assert not any('KEY' in name or 'TOKEN' in name for name in env)
             assert '--mailbox-root' in argv and self.spec.role is Role.HEVAL
             client=WorkerJudgeClient(AarJudgeMailbox(self.mount/'judge_mailbox',worker=True),timeout_s=2,poll_s=.01)
-            assert client.call('gpt-4','Private judge prompt') is True
+            assert client.call('gpt-4','P' * 21546) is True
             protocol=json.loads((self.root/'job/protocol.json').read_text())
             output=self.root/'job/private_output'; output.mkdir()
             receipt={'status':'passed','model_sha256':protocol['model_sha256'],
@@ -99,11 +100,19 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
                              'judge_model_map':judge_map,
                              'judge_provider_fingerprint':provider.fingerprint(),
                              'judge_max_requests':2,
+                             'judge_max_prompt_chars':65536,
                              'evaluation_image':'registry.example/aar@sha256:'+'a'*64,
                              'evaluation_python':'/usr/bin/python3',
                              'evaluation_timeout_s':14400},
         provider=provider,
-        judge_model_map=judge_map,max_judge_requests=2)
+        judge_model_map=judge_map,max_judge_requests=2,max_judge_prompt_chars=65536)
+    with pytest.raises(ValueError,match='protocol differs'):
+        module.AarNativeComputeRunner(host,replace(spec,max_judge_prompt_chars=20000))(
+            model,run_dir=run/'heval/mismatched-limit')
+    assert compute.requests==0
+    for invalid in (0, -1, True, '65536', 1048577):
+        with pytest.raises(ValueError,match='judge prompt limit'):
+            replace(spec,max_judge_prompt_chars=invalid)
     receipt=module.AarNativeComputeRunner(host,spec)(model,run_dir=run/'heval/evaluation-001')
     assert set(receipt['per_benchmark'])==set(BENCHMARKS)
     assert compute.released and compute.spec.gpu==1
