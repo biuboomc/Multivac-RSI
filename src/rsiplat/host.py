@@ -92,6 +92,9 @@ class Host:
     # Explicit name for the controller model. ``llm`` remains as a backward
     # compatible alias for task packages that construct Host directly.
     agent_driver: AgentDriver | None = None
+    # Host-only installed adapters; worker-ready bindings must retain the run's
+    # explicit plugin choices instead of reconstructing a built-in registry.
+    adapter_registry: object | None = field(default=None,repr=False)
     _ctx: AgentContext | None = field(default=None, repr=False)
     _compatibility: CompatibilityView | None = field(default=None, repr=False)
     _agent_work: WorkContainer | None = field(default=None, repr=False)
@@ -171,6 +174,7 @@ class Host:
             package = load_task_package(package)
         host = cls.create(package.task_spec, backend, run_dir, secrets=secrets,
                           agent_driver=agent_driver, resume=resume, run_intent=package.host.run_intent)
+        host.adapter_registry=adapter_registry
         try:
             from rsiplat.adapters import ArtifactStoreAdapter, ComputeClientAdapter, EnvironmentAdapterBridge
             from rsiplat.evaluation_runtime import EvaluationRuntimeContext

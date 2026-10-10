@@ -33,6 +33,57 @@ def setup_config(tmp_path):
     return path, raw
 
 
+def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_close(tmp_path,monkeypatch):
+    import threading
+    from rsiplat.adapters import AdapterRegistry,EvaluationReceipt
+    from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
+    from rsiplat.host import Host
+    from rsiplat.task_setup import DefaultTaskSetup
+    path,raw=setup_config(tmp_path)
+    raw['task_setup']={'plugin':'owned-resources','options':{}}
+    path.write_text(json.dumps(raw))
+    started,release=threading.Event(),threading.Event()
+    state={'resource_alive':True,'events':[]}
+    class Setup(DefaultTaskSetup):
+        def close(self,host):
+            state['resource_alive']=False
+            state['events'].append('task_resources_closed')
+    class Entry:
+        name='owned-resources'
+        def load(self):return Setup
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',
+        lambda:{'rsiplat.task_setups':[Entry()]})
+    class Evaluator:
+        def score(self,candidate,target,*,run_dir):
+            started.set()
+            assert release.wait(5)
+            if not state['resource_alive']:
+                raise RuntimeError('evaluator lease killed by plugin cleanup')
+            state['events'].append('scored')
+            return EvaluationReceipt('command','test@sha256:command',
+                target['execution_context']['candidate_sha256'],{'score':.75})
+    registry=AdapterRegistry()
+    registry.register('evaluation_backend','command',lambda target:ThreadedEvaluationBackend(
+        lambda t:Evaluator(),EvaluationCapabilities(name='command',modalities=frozenset({'agent'}),
+            candidate_kinds=frozenset({'code'}))))
+    def launch(host,spec):
+        (host.workspace/'policy.txt').write_text('fixture policy')
+        host._eval_broker.submit_attempt({'kind':'code','path':'policy.txt','async':True},requester=Requester.AGENT)
+        assert started.wait(5)
+        return {'ok':False,'stop':'turn_error','completed_attempts':0}
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process',launch)
+    original_close=Host.close
+    def finish_external_execution(host):
+        release.set()
+        original_close(host)
+    monkeypatch.setattr(Host,'close',finish_external_execution)
+    report=run_from_config(RunConfig.load(path),adapter_registry=registry)
+    assert report['ok'] is False
+    assert state['events']==['scored','task_resources_closed']
+    backend_state,=list((tmp_path/'run/heval/evaluation_runs').glob('*/backend_state.json'))
+    assert json.loads(backend_state.read_text())['state']=='completed'
+
+
 def test_paths_are_relative_to_config_and_unknown_fields_fail(tmp_path,monkeypatch):
     path, raw = setup_config(tmp_path)
     elsewhere = tmp_path / 'other'

@@ -55,3 +55,16 @@ AI4AI 完成 att-000b1ea869 的 proxy fresh retrain 与 128 项评分，
 IFEval strict accuracy 为 0.4296875；第二个候选的 lease 被 KILLED，
 不能把它计作模型方法失败。尚无 Agent 最终选择或当前 Formal 成绩。
 用户已明确回复余额已更新，后续继续使用原凭据和原生成上限。
+
+真实 Inspect smoke `inspect-tools-20261010-0e392b22e6` 已完成：
+原始 handle `eval-9558028753984e4ea20b7dbb6a305881`，1 个样本、
+1 次 native tool message、match.accuracy=1.0、实际 221 tokens。
+首次观察等待超时后，读取同一个完成 handle；没有重交或追加模型请求。
+这不是研究 Agent 自主迭代或官方 benchmark 完成的证据。
+
+AI4AI 第二候选故障已定位为退出清理顺序：TaskSetup 先关评测所需
+lease，再由 Host 排空正在执行的评测。现改为先 Host.close，再
+TaskSetup.close；失败驱动情况下仍完成已授权评测的回归测试通过。
+新增通用 workspace-evaluation TaskSetup，保留用户配置的 adapter registry，
+将评测绑定到 Compute 提供的 Agent workspace。相关选定测试共 43 项通过。
+旧运行已终止；充值后新实验须使用独立目录，不冒充原会话续跑。

@@ -304,10 +304,13 @@ def run_from_config(config: RunConfig, *, adapter_registry=None):
         return report
     finally:
         try:
-            setup.close(host)
-        finally:
+            # Evaluators can own task-plugin leases. Drain already-authorized
+            # asynchronous requests before destroying those dependencies,
+            # including when the research driver fails mid-turn.
             if host is not None:
                 host.close()
+        finally:
+            setup.close(host)
 
 
 def main(argv=None):
