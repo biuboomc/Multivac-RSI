@@ -10,6 +10,10 @@ AAR setup 提供独立 `restore_agent` 和 `restore_worker` hooks。恢复使用
 
 Windows 相关 Host/authority/run-config/action/AAR/Broker/reference/budget/DSH 生命周期选集156 passed、1 POSIX skipped，非全仓测试。研究工作区字节不变、缺失上下文拒绝、映射不一致拒绝以及重新绑定不评分均有针对性检查。
 
+实现提交 `6f248e3062d32b7e25ca2268df70d87e5d57c987` 已发布为 `source/runtime/platform/platform-6f248e3-archive1-installed`，wheel SHA256 `9b769e916fb2330a9ebef4aa81179f3b7d7d86c71bc4de7ac820bce450cf7ac5`。对应 Linux 选集 `platform-linux-contracts-20261010-e61f1e3b92`：471 passed、零 skip/failure，零 provider 调用/GPU 申请；覆盖 workspace restore 与 AAR restore hook 以及相邻契约，非全仓声明。
+
+公共 Host/setup 验证同步到五任务分支；AAR hook 仅保留在包含该任务的分支。AIME/Gödel/GPQA 分支原本不包含 AAR setup，解决 modify/delete 冲突时保留该分支范围。随后将公共恢复测试改为自建中立任务包（`c97067a`），不依赖 AAR fixture；五分支各 Host/context/authority 选集24 passed。部署的6f248e3与后续修改生产源码相同，后者仅更换测试fixture。
+
 ## SDK 调研证据
 
 重新下载公开 `deepseek-harness-sdk==0.1.5rc1` wheel 只阅读源码：`DeepSeekHarness.run` 使用 start_session → Session.run → client.session_prompt。原保存的镜像嵌入源码 `dsh-shell-embedded-source.txt` 的 createSession 路径调用 `ctx.agents.create`，没有调用持久会话恢复接口。因此当前平台 facade 的 resume→run_turn 只表示 live harness 内续接，不能证明 worker 重启后恢复了旧历史。
