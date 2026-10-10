@@ -39,6 +39,12 @@ for(const bad of [{op:'describe'},{gate_token:'forged'}]) {
 }
 let directRejected=false;try{await gateRequest('tcp://localhost:1',{},new AbortController().signal)}catch{directRejected=true}
 if(!directRejected) throw new Error('direct transport accepted');
+const submit=tools.find(t=>t.name==='rsi_eval_submit_attempt');
+for (const args of [{kind:'code'}, {kind:'code', rationale:' ', changed_surface:'prompt'},
+                   {kind:'code', rationale:'change', changed_surface:'prompt', async:'true'}]) {
+  let rejected=false;try{await submit.execute(args,{signal:new AbortController().signal})}catch{rejected=true}
+  if(!rejected) throw new Error('invalid submission metadata accepted');
+}
 let digestRejected=false;try{apply(ctx,{...CONFIG,module_sha256:'wrong'})}catch{digestRejected=true}
 if(!digestRejected) throw new Error('module mismatch accepted');
 console.log(JSON.stringify({names:tools.map(t=>t.name)}));

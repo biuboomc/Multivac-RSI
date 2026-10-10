@@ -69,6 +69,22 @@ export function apply(ctx, config) {
       async execute(args, exec) {
         if (!args || typeof args !== 'object' || Array.isArray(args) || 'op' in args || 'gate_token' in args)
           throw new Error('Invalid platform tool arguments');
+        for (const key of operation.parameters.required ?? []) {
+          if (!(key in args)) throw new Error('Missing required platform tool argument: '+key);
+        }
+        for (const [key, schema] of Object.entries(operation.parameters.properties ?? {})) {
+          if (!(key in args)) continue;
+          const value = args[key];
+          if (schema.type === 'string' && (typeof value !== 'string' || !value.trim()))
+            throw new Error('Invalid platform string argument: '+key);
+          if (schema.type === 'boolean' && typeof value !== 'boolean')
+            throw new Error('Invalid platform boolean argument: '+key);
+          if (schema.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value)
+              || value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity)))
+            throw new Error('Invalid platform numeric argument: '+key);
+          if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value)))
+            throw new Error('Invalid platform object argument: '+key);
+        }
         return gateRequest(endpoint, {...args, op: operation.op}, exec.signal);
       },
     });
