@@ -353,6 +353,24 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         raise
     finally:
         try:
+            if failed and host is not None and episode is None:
+                # Initial runs need the same value-free diagnostics as recovery
+                # episodes. Exception messages can contain credentials or data.
+                diagnostic = {
+                    'schema_version': 'rsiplat.run_failure.v1',
+                    'controller_pid': os.getpid(),
+                    'error_type': failure_type,
+                    'worker_ready': (config.run_dir/'control/agent_lease_ready.json').is_file(),
+                    'failure_frames': failure_frames,
+                }
+                try:
+                    with (config.run_dir/'control/runtime_failure.json').open('x', encoding='utf-8') as output:
+                        json.dump(diagnostic, output, indent=2)
+                        output.write('\n')
+                except OSError:
+                    # Evidence I/O must not mask the original error or bypass
+                    # draining authorized evaluation and releasing resources.
+                    pass
             # Evaluators can own task-plugin leases. Drain already-authorized
             # asynchronous requests before destroying those dependencies,
             # including when the research driver fails mid-turn.

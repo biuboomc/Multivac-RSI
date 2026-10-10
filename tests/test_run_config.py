@@ -84,6 +84,47 @@ def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_clos
     assert json.loads(backend_state.read_text())['state']=='completed'
 
 
+def test_initial_runtime_failure_retains_value_free_diagnostics(tmp_path, monkeypatch):
+    path, _ = setup_config(tmp_path)
+    secret = 'credential-value-that-must-never-be-exported'
+    def failed_launch(host, spec):
+        raise ValueError(secret)
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    config = RunConfig.load(path)
+    with pytest.raises(ValueError, match=secret):
+        run_from_config(config)
+    diagnostic_path = tmp_path / 'run/control/runtime_failure.json'
+    text = diagnostic_path.read_text()
+    diagnostic = json.loads(text)
+    assert diagnostic['schema_version'] == 'rsiplat.run_failure.v1'
+    assert diagnostic['error_type'] == 'ValueError'
+    assert diagnostic['worker_ready'] is False
+    assert all(set(frame) == {'module', 'function', 'line'} for frame in diagnostic['failure_frames'])
+    assert secret not in text
+    with pytest.raises(ValueError, match='prior state'):
+        run_from_config(config)
+    assert diagnostic_path.read_text() == text
+
+
+def test_diagnostic_write_failure_preserves_primary_error_and_cleanup(tmp_path, monkeypatch):
+    from rsiplat.host import Host
+    path, _ = setup_config(tmp_path)
+    closed = []
+    close = Host.close
+    def observed_close(host):
+        closed.append(host.run_dir)
+        close(host)
+    def failed_launch(host, spec):
+        (host.run_dir/'control/runtime_failure.json').mkdir()
+        raise ValueError('primary runtime failure')
+    monkeypatch.setattr(Host, 'close', observed_close)
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    with pytest.raises(ValueError, match='primary runtime failure'):
+        run_from_config(RunConfig.load(path))
+    assert closed == [tmp_path/'run']
+    assert (tmp_path/'run/control/runtime_failure.json').is_dir()
+
+
 def test_paths_are_relative_to_config_and_unknown_fields_fail(tmp_path,monkeypatch):
     path, raw = setup_config(tmp_path)
     elsewhere = tmp_path / 'other'
