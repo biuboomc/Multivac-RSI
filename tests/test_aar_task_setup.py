@@ -73,3 +73,22 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         assert not (run/'heval/private_matched_baseline.json').exists()
     finally:
         host.close()
+    # Rebinding retained services is distinct from launching another worker or
+    # native Agent. It must not regenerate the Agent's research state.
+    (mount/'methods/method.md').write_text('retained Agent method')
+    (stage/'.rsi/opening_brief.md').write_text('retained Agent context')
+    retained={path:path.read_bytes() for path in (mount/'methods/method.md',stage/'.rsi/opening_brief.md',stage/'.rsi/submission_workspace.json')}
+    resumed=Host.from_task_package(prepared,LocalProcessBackend(tmp_path/'units'),run,
+                                   defer_evaluation=True,resume=True)
+    try:
+        setup.restore_worker(resumed,prepared,Compute(),'restored-lease')
+        assert resumed._eval_broker._resume
+        assert set(resumed._eval_broker._reference_candidates)=={'base-minicpm'}
+        assert not (run/'heval/private_matched_baseline.json').exists()
+        assert all(path.read_bytes()==body for path,body in retained.items())
+        (stage/'.rsi/submission_workspace.json').write_text('{"workspace":"/different"}')
+        import pytest
+        with pytest.raises(ValueError,match='mapping differs'):
+            setup.restore_worker(resumed,prepared,Compute(),'wrong-lease')
+    finally:
+        resumed.close()

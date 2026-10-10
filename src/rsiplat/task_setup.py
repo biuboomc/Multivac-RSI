@@ -51,4 +51,7 @@ def validate_setup(setup):
         raise TypeError("task setup finalize must be callable")
     if hasattr(setup, "configure_compute") and not callable(setup.configure_compute):
         raise TypeError("task setup configure_compute must be callable")
+    for method in ("restore_agent", "restore_worker"):
+        if hasattr(setup, method) and not callable(getattr(setup, method)):
+            raise TypeError("task setup " + method + " must be callable")
     return setup

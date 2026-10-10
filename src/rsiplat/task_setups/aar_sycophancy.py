@@ -114,6 +114,39 @@ class AarSycophancyTaskSetup:
         (root/'methods').mkdir(mode=0o777,exist_ok=True)
         (root/'self').chmod(0o755)
         (root/'methods').chmod(0o777)
+        self._bind_services(host,package,root,resume=False)
+
+    def restore_agent(self,host,package):
+        if not host.resumed:
+            raise ValueError('AAR restore requires a resumed Host')
+        stage=host.run_dir/'agent_stage'
+        for name in ('opening_brief.md','run_intent.json','inventory.json','submission_workspace.json'):
+            path=stage/'.rsi'/name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('AAR retained staging context is missing')
+        return stage
+
+    def restore_worker(self,host,package,compute,lease):
+        """Bind retained workspace/services; never stage initial research assets.
+
+        The caller must supply a backend-restored workspace lease. This hook
+        does not allocate a worker or claim that the Agent process survived.
+        """
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace
+        if not host.resumed:
+            raise ValueError('AAR restore requires a resumed Host')
+        stage=self.restore_agent(host,package)
+        root,public=resolve_submission_workspace(host,compute,lease)
+        mapping=json.loads((stage/'.rsi/submission_workspace.json').read_text())
+        if mapping.get('workspace')!=public or mapping.get('path_mode')!='workspace_relative':
+            raise ValueError('AAR retained submission workspace mapping differs')
+        for name in ('self','methods'):
+            path=root/name
+            if path.is_symlink() or not path.is_dir():
+                raise ValueError('AAR retained research workspace is missing')
+        self._bind_services(host,package,root,resume=True)
+
+    def _bind_services(self,host,package,root,*,resume):
         key=os.environ.get(self.monitor_spec.api_key_env)
         if not key:
             raise ValueError('AAR Host monitor credential is unavailable')
@@ -157,7 +190,7 @@ class AarSycophancyTaskSetup:
             authorizer=action.require_any_output)
         broker=EvalBroker.open_from_package(package,workroot=root,
             run_dir=host.run_dir/'heval',adapter_registry=registry,
-            journal=host.trajectory_journal())
+            journal=host.trajectory_journal(),resume=resume)
         broker.bind_reference('base-minicpm',self.model_source)
         host.bind_eval_session(broker=broker)
 

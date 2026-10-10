@@ -191,10 +191,20 @@ class Host:
                 )
                 host.bind_eval_session(broker=broker)
             projection = package.host.run_intent.agent_projection()
-            write_run_intent(host.workspace, projection)
             rsi = host.workspace / ".rsi"
-            (rsi / "inventory.json").write_text(json.dumps(build_inventory(host.agent_context()), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            (rsi / "opening_brief.md").write_text(package.agent.opening_brief, encoding="utf-8")
+            if resume:
+                # Restore execution bindings without regenerating an Agent's
+                # research context. A missing context requires an explicit
+                # migration, not a silent replay of initial staging.
+                for name in ("run_intent.json", "inventory.json", "opening_brief.md"):
+                    path = rsi / name
+                    if path.is_symlink() or not path.is_file():
+                        raise RunAuthorityError("cannot resume without retained Agent context")
+                write_run_intent(host.workspace, projection)  # Read/compare only.
+            else:
+                write_run_intent(host.workspace, projection)
+                (rsi / "inventory.json").write_text(json.dumps(build_inventory(host.agent_context()), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                (rsi / "opening_brief.md").write_text(package.agent.opening_brief, encoding="utf-8")
             return host
         except Exception:
             host.close()
