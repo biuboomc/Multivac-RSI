@@ -1,0 +1,56 @@
+"""Configured command collection shared by training and target inference."""
+from collections.abc import Mapping
+from dataclasses import dataclass
+import math
+import time
+from rsiplat.compute.backend import BackendError,BackendObservationError
+from rsiplat.config_snapshot import thaw_json,freeze_json
+
+
+class ServiceExecutionCancelled(BackendError):
+    """The backend observed cancellation; no command result was published."""
+
+
+@dataclass(frozen=True)
+class ServiceExecutionPolicy:
+    mode: str = 'sync'
+    poll_interval_s: float = 1.0
+
+    def __post_init__(self):
+        if not isinstance(self.mode,str) or self.mode not in {'sync','tracked'}:
+            raise ValueError('service execution mode must be sync or tracked')
+        if type(self.poll_interval_s) not in (int,float) or not math.isfinite(self.poll_interval_s) or self.poll_interval_s<=0:
+            raise ValueError('service execution poll interval must be finite and positive')
+
+    @classmethod
+    def from_task(cls,task,role):
+        if role not in {'train','infer'}:raise ValueError('service execution role must be train or infer')
+        configured=task.extra.get('service_execution',{})
+        if not isinstance(configured,Mapping) or set(configured)-{'train','infer'}:
+            raise ValueError('service_execution contains only train and infer policies')
+        policies={}
+        for key,body in configured.items():
+            if not isinstance(body,Mapping) or set(body)-{'mode','poll_interval_s'}:
+                raise ValueError('unknown service execution policy fields')
+            policies[key]=cls(**thaw_json(freeze_json(body)))
+        return policies.get(role,cls())
+
+    def preflight(self,compute):
+        if self.mode=='tracked':compute.require_tracked_execution()
+
+    def execute(self,compute,lease,argv,timeout_s,env=None,*,request_id='service-command'):
+        if self.mode=='sync':return compute.exec(lease,argv,timeout_s=timeout_s,env=env)
+        self.preflight(compute)
+        try:compute.begin_execution(lease,request_id,argv,timeout_s,env=env)
+        except BackendObservationError:
+            # Acceptance is uncertain. Query the original identity only.
+            pass
+        while True:
+            try:observation=compute.observe_execution(lease,request_id)
+            except BackendObservationError:
+                time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))
+                continue
+            if observation.state=='completed':return observation.result
+            if observation.state=='failed':raise BackendError('tracked command infrastructure failed')
+            if observation.state=='cancelled':raise ServiceExecutionCancelled('tracked command was cancelled')
+            time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))

@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import hashlib
 import re
+import math
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping
 
@@ -644,6 +645,21 @@ class PolicyGateway:
             live.untracked_active=False
             self._persist_retained(live)
             return res
+
+    def require_tracked_execution(self):
+        if self._caps.tracked_executions is not True or any(not callable(getattr(self.backend,name,None))
+                for name in ('begin_execution','lookup_execution','observe_execution','cancel_execution')):
+            raise LeaseRejected('configured service requires tracked execution support','capability')
+
+    def execution_poll_delay(self,lid,requested,requester=Requester.HOST):
+        if type(requested) not in (int,float) or not math.isfinite(requested) or requested<=0:
+            raise ValueError('execution poll delay must be finite and positive')
+        live=self._live_of(lid);self._authorize(live,requester,op='exec')
+        with live.lock:
+            self._enforce_timeout(live)
+            if live.rec.state.terminal:raise LeaseRejected('execution lease is terminal','state')
+            if live.ready_deadline is None:raise LeaseRejected('execution lease is not ready','state')
+            return max(0,min(requested,live.ready_deadline-time.monotonic()))
 
     def begin_execution(self,lid,request_id,argv,timeout_s,env=None,requester=Requester.HOST):
         live=self._live_of(lid);self._authorize(live,requester,op='exec')

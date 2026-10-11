@@ -1,7 +1,7 @@
 # 通用算力命令执行身份
 
 状态：可选Backend契约、Gateway/ComputeClient接口和CPU conformance初版。
-训练/推理尚未切换到该路径，正式resume仍拒绝执行中作业。没有真实GPU、
+训练/推理可通过显式配置使用该执行路径，正式resume仍拒绝执行中作业。没有真实GPU、
 模型、远端调度器或跨控制进程租约接回验收。
 
 ## 契约与配置边界
@@ -82,6 +82,35 @@ provision 确认丢失保留 PROVISIONING 和 admission，缺少后端原申请 
 该路径已用同一后端服务保留的真实 CPU 子进程验证，不是生产算力插件的
 跨进程/fencing 证明。正式研究 resume 仍拒绝运行中的训练/推理；后续要实现
 后端持久服务、申请幂等查询、释放确认和训练/推理收集装配。
+
+## 训练与推理服务执行配置
+
+`TaskSpec.extra.service_execution` 分别设置 train/infer 执行方式：
+
+```json
+{
+  "service_execution": {
+    "train": {"mode": "tracked", "poll_interval_s": 1},
+    "infer": {"mode": "tracked", "poll_interval_s": 1}
+  }
+}
+```
+
+mode 只能为 sync 或 tracked，默认 sync；poll_interval_s 必须有限且大于0。
+Host在启动时检查配置与所需Backend方法，服务在申请资源前再次检查能力。
+tracked不支持时直接拒绝，不回退到同步exec。实际rjob等现有生产后端仍未
+声明该能力，所以该配置目前只能用于实现契约的用户插件或协议测试后端。
+
+TrainService的库计划/脚本执行与InferService共用ServiceExecutionPolicy。
+同租约固定service-command身份，确认丢失和观察失败只查询原命令；只有
+completed中的真实ExecResult可进入产物收集。failed/cancelled没有伪造结果。
+轮询间隔受原租约剩余期限限制，不延长租约；每次操作的收据捕获复用已冻结
+的执行策略，不重新读取可能被修改的配置。Driver的serving选择没有随之改变。
+
+SFT/DPO训练计划及推理服务CPU fixture验证了单次执行、结果/权重协议产物、
+收据收集和暂时观察失败；使用的是明确的ML库替身。没有真实ML库/模型实跑。
+这是同一服务运行中的结果收集路径，不是正式冷恢复；操作与租约的持久绑定、
+后台作业接回装配和生产Backend实现仍须完成，resume_running保持不支持。
 
 ## 已验证与下一步
 

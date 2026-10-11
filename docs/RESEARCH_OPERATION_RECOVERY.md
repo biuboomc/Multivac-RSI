@@ -117,7 +117,8 @@ Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协�
 另有 Host-only 原租约 checkpoint/attach 与 Ledger 锚定的私有持久化，核对
 原申请、终态账本、资源权限与原期限。申请确认丢失和无执行身份的同步命令
 保留 unresolved，不重复执行。没有生产后端支持，正式运行入口仍拒绝执行中
-研究操作；这条算力原语尚未接入训练/推理服务。
+研究操作。训练/推理服务可按显式 service_execution 配置启动和观察原命令，
+但尚未把运行中操作和原租约联合接回，正式冷恢复仍不支持它们。
 
 ## 后续验收
 

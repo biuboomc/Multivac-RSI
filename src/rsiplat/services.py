@@ -84,6 +84,8 @@ class TrainService:
         self._compute = compute
         self._artifacts = artifacts
         self._task = task
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        self._execution=ServiceExecutionPolicy.from_task(task,'train')
 
     @property
     def mode(self) -> ComputeMode:
@@ -92,8 +94,10 @@ class TrainService:
     def with_receipt_capture(self):
         """Create an isolated recorder for one training request."""
         from rsiplat.service_receipts import ReceiptCapture
+        from copy import copy
         capture=ReceiptCapture(self._compute)
-        return TrainService(capture.compute,self._artifacts,self._task),capture
+        service=copy(self);service._compute=capture.compute
+        return service,capture
 
     def run_plan(self, plan, *, parent: Candidate | None = None) -> TrainResult:
         """Execute a frozen library plan; this method never chooses a recipe."""
@@ -107,6 +111,7 @@ class TrainService:
         # Resolve all inputs before allocation; identities are checked by the
         # artifact store again on transfer and by the worker around execution.
         for ref in plan.input_refs().values():self._artifacts.resolve(ref)
+        self._execution.preflight(self._compute)
         request=self._artifacts.add_text(json.dumps(plan.to_dict(),ensure_ascii=False,allow_nan=False),'training_request.json')
         lease=self._compute.request(plan.lease)
         candidate=None
@@ -116,7 +121,7 @@ class TrainService:
             root='/job/training'
             for name,ref in plan.input_refs().items():self._compute.put(lease,ref,root+'/inputs/'+name)
             self._compute.put(lease,request,root+'/request.json')
-            result=self._compute.exec(lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
+            result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
             if result.ok:
                 try:
@@ -166,6 +171,7 @@ class TrainService:
         cand: Candidate | None = None
         res = ExecResult(exit_code=-1, stdout="", stderr="lease never became READY", duration_s=0.0)
         tail = ""
+        self._execution.preflight(self._compute)
         lid = self._compute.request(spec)
         try:
             st = self._compute.wait(lid, "READY", timeout_s)
@@ -178,7 +184,7 @@ class TrainService:
             if config is not None:
                 self._compute.put(lid, self._artifacts.add_text(json.dumps(dict(config)), "config.json"), subst["config"])
             argv = subst_argv(argv_t, subst)
-            res = self._compute.exec(lid, argv, timeout_s=timeout_s)
+            res = self._execution.execute(self._compute,lid,argv,timeout_s=timeout_s)
             if res.ok:
                 try:
                     out = self._compute.get(lid, subst["out"])
@@ -212,12 +218,16 @@ class InferService:
     def __init__(self, compute: ComputeClient, task: TaskSpec):
         self._compute = compute
         self._task = task
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        self._execution=ServiceExecutionPolicy.from_task(task,'infer')
 
     def with_receipt_capture(self):
         """Create an isolated recorder for one operation, including failed runs."""
         from rsiplat.service_receipts import ReceiptCapture
+        from copy import copy
         capture=ReceiptCapture(self._compute)
-        return InferService(capture.compute,self._task),capture
+        service=copy(self);service._compute=capture.compute
+        return service,capture
 
     def run(self, candidate: Candidate, items: ArtifactRef, *, runner: ArtifactRef | None = None,
             gpu: int = 0, timeout_s: int = 1800, image: str | None = None,
@@ -233,6 +243,7 @@ class InferService:
                  "candidate": "/job/candidate" if len(candidate.artifacts) > 1 else f"/job/candidate/{candidate.artifacts[0].name}"}
         out: ArtifactRef | None = None
         res = ExecResult(exit_code=-1, stdout="", stderr="lease never became READY", duration_s=0.0)
+        self._execution.preflight(self._compute)
         lid = self._compute.request(spec)
         try:
             from rsiplat.compute.readiness import wait_compute_ready
@@ -245,7 +256,7 @@ class InferService:
                 argv_t = [python, "{runner}", "--candidate", "{candidate}", "--items", "{items}", "--out", "{out}"]
             else:
                 argv_t = list(tmpl)
-            res = self._compute.exec(lid, subst_argv(argv_t, subst), timeout_s=timeout_s,env=env)
+            res = self._execution.execute(self._compute,lid,subst_argv(argv_t,subst),timeout_s=timeout_s,env=env)
             if res.ok:
                 try:
                     out = self._compute.get(lid, subst["out"])

@@ -123,6 +123,14 @@ class Host:
         accounting_root = bind_execution_accounting(run_dir, accounting_host, resume=resume, persist=False)
         # Detach role policies and nested extras from caller-owned dictionaries.
         task = TaskSpec.from_dict(task.to_dict())
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        for role in ('train','infer'):
+            policy=ServiceExecutionPolicy.from_task(task,role)
+            if policy.mode=='tracked':
+                caps=backend.capabilities()
+                if caps.tracked_executions is not True or any(not callable(getattr(backend,name,None))
+                    for name in ('begin_execution','lookup_execution','observe_execution','cancel_execution')):
+                    raise ValueError('configured service requires a tracked execution backend')
         if run_intent is not None:
             from dataclasses import replace
             task = replace(task, extra={**task.extra, "run_intent": run_intent.agent_projection()})

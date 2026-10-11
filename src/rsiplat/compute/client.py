@@ -73,6 +73,12 @@ class ComputeClient:
         """Run one command. Agent-supplied ``env`` cannot override policy-injected keys."""
         return self._gw.exec(lease, list(argv), timeout_s, env, requester=self._requester)
 
+    def require_tracked_execution(self):
+        return self._gw.require_tracked_execution()
+
+    def execution_poll_delay(self,lease,requested):
+        return self._gw.execution_poll_delay(lease,requested,requester=self._requester)
+
     def begin_execution(self,lease,request_id,argv,timeout_s,env=None):
         return self._gw.begin_execution(lease,request_id,list(argv),timeout_s,env,requester=self._requester)
 

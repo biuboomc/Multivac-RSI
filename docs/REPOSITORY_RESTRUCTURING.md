@@ -624,6 +624,21 @@ Host私有control/compute_leases保存不可覆盖的申请/资源/执行身份�
 最终冻结源码重建wheel，完整回归1716 passed、71 skipped、1条既有tar警告。
 本轮没有启动模型/API/GPU实验、安装库或远端部署。
 
+## 第二十七批：训练/推理共用命令收集路径（2026-10-12）
+
+TaskSpec.extra.service_execution显式配置train/infer的sync或tracked模式，默认
+sync；未支持tracked的算力后端在Host启动/资源申请前拒绝，不静默回退。
+训练计划、脚本与推理服务共用执行策略，确认丢失/观察失败仅查原命令。
+只有真实completed结果可进入产物收集，原租约期限限制轮询等待；收据上下文
+复用冻结策略，配置对象的后续修改不会改变执行方式。
+
+没有任务名分支、Host研究循环或Driver/Target混用。CPU协议替身覆盖SFT/DPO
+训练产物和推理结果/收据；未做真实ML库/模型验证。生产Backend执行身份、
+运行中操作与租约的联合冷恢复、申请幂等确认和释放确认仍待实现。
+服务/库协议组47项通过，Agent入口与既有恢复组51项通过、1项跳过；
+执行策略配置与实际CPU收集组11项通过。冻结源码后重建wheel，完整回归
+1727 passed、71 skipped、1条既有tar弃用警告。没有模型/API/GPU实跑或远端部署。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`
