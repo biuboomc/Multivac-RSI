@@ -824,7 +824,15 @@ class EvalBroker:
                 declared = getattr(state, "failure", None)
                 failure = (EvaluationFailure("evaluator") if entry["error"] else
                            declared if isinstance(declared, EvaluationFailure) else EvaluationFailure("unknown"))
-            return {"attempt_id": aid, "status": public_state, "evaluation_handle": entry["handle"].agent_projection(),
+            observed_at=time.time()
+            started=state.started_at if state.started_at is not None else state.created_at
+            elapsed=max(0.0,(state.ended_at if state.ended_at is not None else observed_at)-started)
+            configured_timeout=self.evaluation_target.get('evaluator_runtime',{}).get('timeout_s')
+            timing={'elapsed_s':elapsed,'observation_scope':'evaluation_backend'}
+            if type(configured_timeout) in (int,float) and math.isfinite(configured_timeout) and configured_timeout>0:
+                timing['configured_timeout_s']=configured_timeout
+            return {"attempt_id": aid, "status": public_state, "terminal":public_state in {'completed','failed','cancelled'},
+                    **timing, "evaluation_handle": entry["handle"].agent_projection(),
                     **({"reference_id": entry["reference_id"], "metrics": dict(entry.get("metrics", {}))} if entry.get("reference_id") and public_state == "completed" else {}),
                     **({"error": "evaluation failed; evaluator diagnostics retained by Host",
                         "failure": failure.agent_projection()} if failure is not None else {})}
@@ -981,7 +989,8 @@ class EvalBroker:
         """Read Host progress without marking feedback as consumed by Agent."""
         self._refresh_evaluations()
         return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
-                "iteration_stop": self.iteration_stop.to_dict()}
+                "iteration_stop": self.iteration_stop.to_dict(),
+                'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
         # Worker-visible progress contains only safe aggregate metadata. This
