@@ -35,6 +35,18 @@ def test_conservative_total_preserves_generation_and_counts_input(tmp_path):
     assert adapter.bound_request('/chat/completions',request(store=False))==390144
 
 
+def test_textual_assistant_reasoning_replay_uses_same_context_bound(tmp_path):
+    payload=request(messages=[{'role':'assistant','content':None,'reasoning_content':'think before invoking tools',
+                               'tool_calls':[{'id':'call-1','type':'function','function':{'name':'status','arguments':'{}'}}]},
+                              {'role':'tool','tool_call_id':'call-1','content':'running'}])
+    assert bound(tmp_path,reasoning_text_replay_verified=True).bound_request('/chat/completions',payload)==390144
+    with pytest.raises(ValueError,match='deployment evidence'):
+        bound(tmp_path).bound_request('/chat/completions',payload)
+    for role,value in [('user','text'),('assistant',{}),('assistant',[{'type':'text','text':'opaque'}]),('assistant',None)]:
+        with pytest.raises(ValueError):
+            bound(tmp_path).bound_request('/chat/completions',request(messages=[{'role':role,'content':None,'reasoning_content':value}]))
+
+
 @pytest.mark.parametrize('extra',[{'n':2},{'best_of':2},{'truncate_prompt_tokens':1},
     {'model':'other'},{'max_completion_tokens':128000},{'max_tokens':None},
     {'max_tokens':True},{'store':True},{'store':0},{'tools':[{'type':'web_search'}]},

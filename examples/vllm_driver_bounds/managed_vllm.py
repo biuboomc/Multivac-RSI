@@ -108,10 +108,22 @@ class ManagedVllmService:
         short_usage['total_tokens']=sum(short_usage.values())
         if not 0 < short_usage['completion_tokens'] <= 1:
             raise ValueError('service did not enforce completion allowance')
+        measured.request_json('/chat/completions',{'model':driver.model,'messages':[
+            {'role':'user','content':'Inspect a tool status, then reply OK.'},
+            {'role':'assistant','content':None,'reasoning_content':'Inspect the status before replying.',
+             'tool_calls':[{'id':'fixed-status','type':'function','function':{'name':'status','arguments':'{}'}}]},
+            {'role':'tool','tool_call_id':'fixed-status','content':'running'}],
+            'tools':[{'type':'function','function':{'name':'status','description':'Return a fixed status',
+                      'parameters':{'type':'object','properties':{}}}}],'max_tokens':1})
+        replay_usage={key:measured.usage()[key]-usage[key] for key in ('prompt_tokens','completion_tokens')}
+        replay_usage['total_tokens']=sum(replay_usage.values())
+        if not 0 < replay_usage['completion_tokens'] <= 1:
+            raise ValueError('service did not enforce replay completion allowance')
         evidence=host.run_dir/'control/driver_service'
         evidence.mkdir()
         manifest={'schema_version':'rsiplat.vllm_context_bound.v1','base_url':endpoint,'model':driver.model,
-            'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True}
+            'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
+            'reasoning_text_replay_verified':True}
         for name in ('implementation','negative_test'):
             artifact=self.compute.get(self.lease,'/job/service_bounds/'+name+'.json')
             path=evidence/(name+'.json')
@@ -119,12 +131,14 @@ class ManagedVllmService:
             if name=='negative_test':
                 negative=json.loads(path.read_text())
                 negative['short_usage']=short_usage
+                negative['reasoning_replay_usage']=replay_usage
                 path.write_text(json.dumps(negative,indent=2)+'\n')
             manifest[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
         receipt=evidence/'reviewed_receipt.json'
         receipt.write_text(json.dumps(manifest,indent=2)+'\n')
         host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
-            infrastructure_tokens=short_usage['total_tokens'],gpu=1,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
+            infrastructure_tokens=short_usage['total_tokens']+replay_usage['total_tokens'],
+            gpu=1,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
         return {'base_url':endpoint,'service_binding':'configured-driver','bounds_options':
             {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
 
