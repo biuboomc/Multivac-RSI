@@ -49,8 +49,9 @@
 - AAR：`agent_requestable=[]`保持不变；训练通过reviewed action及插件中的
   `train_image/train_python`配置，不制造一个原始TRAIN租约入口。
 
-既有`extra.train_image`暂保留给任务适配器，必须与`lease_images.train`相等，
-冲突启动即拒绝。下一步规范化后，适配器将读取统一角色配置，退出双重字段。
+任务适配器统一读取`extra.lease_images.train`。`extra.train_image`已删除，
+提供旧字段将直接拒绝。插件options中的训练镜像是部署绑定参数，必须与
+任务角色配置一致，不会覆盖它。
 
 AI4AI/AAR目前没有与其余三任务同样完整的仓库启动JSON示例；其历史operator
 启动材料不能冒充新的标准示例。这是待收敛的配置装配工作，不通过新增隐式

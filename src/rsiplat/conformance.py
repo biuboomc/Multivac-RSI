@@ -6,8 +6,7 @@ that a Host wiring supports:
 * ``WorkContainer`` lifecycle (start / exec / close)
 * ``WorkplaceInitializer`` bootstrap layout
 * ``TargetCatalog`` / ``TargetDescriptor`` capability filtering
-* ``ThreeBlockKernel`` / ``KernelCycleImprover`` one-cycle path
-* classic ``Improver.step`` without ``KernelCycleImprover`` (toy / legacy API)
+* supplied ThreeBlockKernel callbacks (no default research planner)
 
 Backend-level adapter checks remain in ``tests/conformance/test_backend_conformance.py``.
 """
@@ -22,14 +21,12 @@ from typing import Callable
 from rsiplat.host import Host
 from rsiplat.initialization import CHECKS_REL, INVENTORY_REL
 from rsiplat.kernel import ThreeBlockKernel
-from rsiplat.loop import InnerLoop
 from rsiplat.runner import (
     HarnessExecutor,
     ImprovementPlan,
-    KernelCycleImprover,
     Observation,
 )
-from rsiplat.runner.loop_exec import NextPlanImprover, PassThroughObserver
+from rsiplat.runner.loop_exec import PassThroughObserver
 from rsiplat.targets import (
     TargetCatalog,
     TargetDescriptor,
@@ -40,6 +37,11 @@ from rsiplat.targets import (
 from rsiplat.workcontainer import WorkContainer, WorkContainerSpec
 
 HostFactory = Callable[[Path], Host]
+
+
+class Reflector:
+    def reflect_improve(self, ctx, observation):
+        return observation
 
 
 def assert_work_container(host: Host) -> None:
@@ -96,38 +98,14 @@ def assert_target_capabilities() -> None:
 
 
 def assert_three_block_kernel_cycle(host: Host) -> None:
-    """ThreeBlockKernel + KernelCycleImprover complete one typed cycle."""
+    """Supplied kernel callbacks complete one typed cycle."""
     ctx = host.agent_context()
-    kernel = ThreeBlockKernel(HarnessExecutor("stub"), PassThroughObserver(), NextPlanImprover())
+    kernel = ThreeBlockKernel(HarnessExecutor("stub"), PassThroughObserver(), Reflector())
     cycle = kernel.run_once(ctx, "conformance-ping")
     assert cycle.execution.status == "ok"
 
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
-    try:
-        cont = improver.step(ctx, 0)
-        assert cont is True or cont is False
-        assert improver.last is not None
-        assert improver.last.execution.status == "ok"
-        assert isinstance(improver.last.observation, Observation)
-        assert isinstance(improver.last.improvement, ImprovementPlan)
-    finally:
-        improver.stop()
 
 
-def assert_classic_improver_api(host: Host) -> None:
-    """Legacy Improver.step callback still drives InnerLoop (no KernelCycleImprover)."""
-    events: list[str] = []
-
-    class ClassicImprover:
-        def step(self, ctx, i: int) -> bool:
-            events.append(f"step-{i}")
-            _ = ctx.workspace  # agent context remains usable
-            return False  # stop after one step
-
-    report = InnerLoop(host, ClassicImprover(), max_steps=3).run()
-    assert report.stop_reason == "improver"
-    assert report.steps == 1 and report.errors == 0
-    assert events == ["step-0"]
 
 
 def assert_platform_conformance(host_factory: HostFactory) -> None:
@@ -160,9 +138,3 @@ def assert_platform_conformance(host_factory: HostFactory) -> None:
             assert_three_block_kernel_cycle(host_k)
         finally:
             host_k.close()
-
-        host_classic = host_factory(root / "classic")
-        try:
-            assert_classic_improver_api(host_classic)
-        finally:
-            host_classic.close()

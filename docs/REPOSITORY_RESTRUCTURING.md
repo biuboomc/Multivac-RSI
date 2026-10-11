@@ -1,5 +1,8 @@
 # 平台整理：职责、迁移清单与验收顺序
 
+> 用户最新决定：不保留旧Host研究循环，不兼容旧实验格式，也不提供legacy入口。
+> 下表中的第一批迁移是历史过程；最新删除结果以本文末节为准。
+
 本次工作只做仓库整理和本地验证，真实实验保持暂停。审计基线见
 [2026-10-11仓库审计](REPOSITORY_AUDIT_20261011.md)。不删除旧实验或冻结快照。
 
@@ -104,3 +107,34 @@ Unix socket支持；主动排除的两个用例分别需要Windows symlink特权
 已经删除的镜像常量和CLI替换helper没有新增兼容alias。第一批将任务policy移到
 adapter目录只是明确边界，不能宣称历史兼容已清零。下一批优先收敛配置权威
 来源和正式会话入口，再消除现代评测对旧policy的依赖。
+
+## 第二批：直接删除，不建立兼容入口
+
+- 删除`InnerLoop`、`KernelCycleImprover`、Host续轮提示实现、旧递归包装、旧
+  `iteration_session`和`legacy_improve`；正式入口仅运行Agent-owned会话。
+- 删除旧policy、ScoreBackend注册表、answer-session评分及历史closing格式。
+  Broker必须绑定显式EvaluationBackend或现代EvaluationAdapter；保留权限过滤、
+  Monitor、候选冻结及由Agent提交的最终选择。
+- 删除旧workspace collector恢复、历史评测Python源码重载与具名旧Formal挂载。
+  当前恢复要求原生checkpoint、完整记录的workspace绑定和相同评测器身份。
+- 当前resume manifest和Broker状态为v2；旧格式直接拒绝，不自动转换。
+- 取消旧进度镜像和旧CLI循环开关。进度只写`.rsi_iteration_status.json`；配置运行
+  的权威进度仍经Gate读取，Agent决定续轮。
+- 删除`extra.train_image`兼容读取；三个训练任务配置与适配器已同步使用
+  `extra.lease_images.train`。旧字段在资源分配前拒绝。
+- 删除只服务旧路径的launcher、smoke脚本及测试用例。抽象ThreeBlockKernel、
+  TargetScope、Monitor、公共Compute和当前多worker递归配置仍保留。
+- 从干净源码离线重建Docker构建用wheel，检查被删除模块不存在且关键源码
+  与仓库一致。Dockerfile不再内置PJLab代理地址。没有构建/部署镜像或实跑。
+
+已有实验目录、原始数据、权重和Git历史不作清理。这些文件不是平台运行兼容
+功能；本次不会让旧运行通过新代码续跑。
+
+下一步是任务插件的公共服务接口与配置装配收敛，不再投入旧格式迁移。
+
+第二批验证：完整本地回归1374 passed、69 skipped（Windows平台能力和未安装
+的Godel可选依赖），1条tar解包的上游弃用警告。随后移除最后的孤立包装代码、
+修正当前说明并重建包，受影响的任务/入口/配置/发布包检查128 passed。
+当前四份启动示例全部RunConfig.check通过。已新增旧resume manifest和旧Broker
+状态拒绝测试，以及wheel不存在退休模块/关键源码一致性测试。不据此宣称真实
+GPU或论文任务验收通过；实跑保持暂停。

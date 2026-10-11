@@ -3,7 +3,6 @@ from __future__ import annotations
 from rsiplat.initialization import InitializationResult
 from rsiplat.image import DockerRuntime, ImageBuildRequest
 from rsiplat.kernel import ThreeBlockKernel
-from rsiplat.loop import InnerLoop
 from rsiplat.targets import TargetDescriptor, TargetMode, TargetScope
 
 
@@ -58,22 +57,6 @@ def test_host_can_bootstrap_agent_work_container(host):
     assert "image.build" in host.agent_context().compatibility.features
 
 
-def test_inner_loop_runs_initializer_before_steps(host):
-    events = []
-
-    class Init:
-        def initialize(self, ctx, work):
-            events.append("init")
-            return InitializationResult(ready=True)
-
-    class Improver:
-        def step(self, ctx, i):
-            events.append("step")
-            return False
-
-    report = InnerLoop(host, Improver(), max_steps=1, initializer=Init()).run()
-    assert report.stop_reason == "improver"
-    assert events == ["init", "step"]
 
 
 def test_docker_runtime_is_optional_and_never_mounts_host_paths():

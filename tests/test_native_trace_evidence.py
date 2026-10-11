@@ -150,7 +150,7 @@ def test_worker_gets_native_archive_before_release_and_preserves_agent_outcome(t
     monkeypatch.setattr("rsiplat.agent_cpu.ensure_workspace_git_for_codex_sandbox", lambda *args, **kw: None)
     monkeypatch.setattr("rsiplat.agent_cpu.ensure_workspace_agents_for_codex_sandbox", lambda *args, **kw: None)
     monkeypatch.setattr("rsiplat.agent_cpu._pull_worker_live_env", lambda *args, **kw: None)
-    result = run_agent_cpu_worker(Compute(), prompt="task", harness="dsh", workdir=str(work), host_home=tmp_path / "different-home",
+    result = run_agent_cpu_worker(Compute(),image="registry.example/agent@sha256:"+"a"*64, prompt="task", harness="dsh", workdir=str(work), host_home=tmp_path / "different-home",
         evidence_dir=tmp_path / "host", native_evidence=spec, session_id="one", artifacts_resolve=lambda path: path)
     assert calls[-1] == "release"
     assert calls.index("get:session_evidence_receipt.json") < calls.index("release")

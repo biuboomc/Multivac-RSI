@@ -67,7 +67,6 @@ class Ai4aiDpoTaskSetup:
         self._evaluation_module=ai4ai_dpo_evaluation
         self._lease_module=ai4ai_dpo_lease
         self._runtime_module=ai4ai_dpo_runtime
-        self._snapshot_binding=None
 
     def configure_compute(self,resolver):
         self.compute_resolver=resolver
@@ -88,7 +87,7 @@ class Ai4aiDpoTaskSetup:
             raise ValueError("DPO public proxy and Host-private Formal inputs are required")
         if self.final_file.is_relative_to(self.model_source) or self.final_file.is_relative_to(self.ultrafeedback_source):
             raise ValueError("Formal input must be separate from public asset directories")
-        self.image = assert_image_digest_pinned(str(package.task_spec.extra["train_image"]))
+        self.image = assert_image_digest_pinned(str(package.task_spec.extra["lease_images"]["train"]))
         self.instruction_bytes = _read_instruction(self.upstream)
         self.instruction_sha256 = hashlib.sha256(self.instruction_bytes).hexdigest()
         original_manifest = _source_manifest(self.upstream)
@@ -201,7 +200,7 @@ class Ai4aiDpoTaskSetup:
         from rsiplat.evaluation_runtime import default_evaluation_registry
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
         mount,public=resolve_submission_workspace(host,compute,lease)
-        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
+        publish_submission_workspace(host.run_dir/'agent_stage',public,staging_prefix='/workspace/mount_space')
         formal_backend = self._formal_backend()
         from rsiplat.compute.backend import NetworkMode
         if not formal_backend.capabilities().protected_runtime or NetworkMode.NONE not in formal_backend.capabilities().network_modes:
@@ -243,27 +242,8 @@ class Ai4aiDpoTaskSetup:
         authority=json.loads((Path(run_dir)/'control/authority.json').read_text())
         original=authority['configuration']['run_intent']['evaluation']['evaluator_runtime']['fingerprint']
         prepared=self.prepare_package(package)
-        if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=original:
-            # A Host-recorded runtime source is only accepted after its entire
-            # scorer module set reproduces the original frozen fingerprint.
-            launcher=json.loads((run_dir/'launcher_receipt.json').read_text())
-            directory=Path(launcher['runtime'])/'rsiplat/score_backends'
-            if directory.is_symlink() or directory.resolve().is_relative_to(run_dir.resolve()):
-                raise ValueError('DPO plugin snapshot cannot come from the research run')
-            names=('ai4ai_dpo_evaluation','ai4ai_dpo','ai4ai_dpo_lease','ai4ai_dpo_score_checkpoints','ai4ai_dpo_runtime')
-            digests={name:hashlib.sha256((directory/(name+'.py')).read_bytes()).hexdigest() for name in names}
-            manifest={'plugin_sources':{name+'.py':digest for name,digest in digests.items()},
-                'profile':thaw_json(package.primary_profile.raw),'image':self.image,'protocol':saved}
-            fingerprint='ai4ai-dpo@sha256:'+hashlib.sha256(json.dumps(manifest,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
-            if fingerprint!=original:raise ValueError('DPO original plugin snapshot fingerprint differs')
-            from rsiplat.plugin_snapshot import load_plugin_snapshot
-            modules=load_plugin_snapshot(directory,public_package='rsiplat.score_backends',expected_hashes=digests,
-                entry_modules=('ai4ai_dpo_evaluation','ai4ai_dpo_lease','ai4ai_dpo_runtime'))
-            self._evaluation_module=modules['ai4ai_dpo_evaluation']
-            self._lease_module=modules['ai4ai_dpo_lease']
-            self._runtime_module=modules['ai4ai_dpo_runtime']
-            self._snapshot_binding={'evaluator_fingerprint':fingerprint,'module_sha256':digests,'source_runtime':launcher['runtime']}
-            prepared=self.prepare_package(package)
+        if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint'] != original:
+            raise ValueError('DPO evaluator version differs from retained run')
         if saved!=self.protocol:raise ValueError('DPO fixed protocol differs from retained run')
         if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=original:
             raise ValueError('DPO evaluator version differs after snapshot binding')
@@ -275,8 +255,7 @@ class Ai4aiDpoTaskSetup:
         if _source_manifest(self.frozen_upstream)!=self.source_manifest:
             raise ValueError('DPO frozen replay source changed')
         stage=host.run_dir/'agent_stage'
-        required=('opening_brief.md','run_intent.json','inventory.json')
-        if self._snapshot_binding is None:required=(*required,'submission_workspace.json')
+        required=('opening_brief.md','run_intent.json','inventory.json','submission_workspace.json')
         for name in required:
             if not (stage/'.rsi'/name).is_file() or (stage/'.rsi'/name).is_symlink():
                 raise ValueError('DPO retained Agent context is missing')
@@ -287,45 +266,20 @@ class Ai4aiDpoTaskSetup:
         self.restore_agent(host,package)
         mount,public=resolve_submission_workspace(host,compute,lease)
         binding_path=host.run_dir/'control/dpo_execution_binding.json'
-        if binding_path.is_file():
-            binding=json.loads(binding_path.read_text())
-        elif self._snapshot_binding is not None:
-            root_value=self.formal_compute['options'].get('rsi_host_root')
-            if not isinstance(root_value,str):raise ValueError('legacy DPO snapshot requires its recorded shared asset root')
-            root=Path(root_value).resolve()
-            candidates=[path for path in root.iterdir() if path.is_dir() and not path.is_symlink() and (path/'.ai4ai_formal_only').is_file()]
-            if len(candidates)!=1:raise ValueError('legacy DPO private asset binding is ambiguous')
-            asset_dir=candidates[0]/'assets'
-            old_mount=json.loads((host.run_dir/'rsi_mount.json').read_text())['host_root']
-            inventory=json.loads((host.run_dir/'agent_stage/.rsi/inventory.json').read_text())
-            if any(inventory.get(key)!=public+'/'+suffix for key,suffix in (
-                ('public_assets','assets'),('shared_source','source'),('patch_dir','patches'))):
-                raise ValueError('legacy DPO published Agent paths differ from Compute binding')
-            binding={'agent_root':old_mount,'agent_path':public,'formal_assets':str(asset_dir)}
-        else:raise ValueError('DPO retained execution binding is missing')
+        if not binding_path.is_file() or binding_path.is_symlink():
+            raise ValueError('DPO retained execution binding is missing')
+        binding=json.loads(binding_path.read_text())
         if binding['agent_root']!=str(mount) or binding['agent_path']!=public:
             raise ValueError('DPO retained workspace binding differs')
         backend=self._formal_backend()
-        if self._snapshot_binding is None:
-            private_package=replace(package,host=replace(package.host,task_spec=replay_task_spec(package.task_spec,package.task_spec.budget)))
-            self.formal_host,assets=create_formal_host(private_package,host.run_dir/'formal_host',backend=backend,
-                proxy_attempts=self.proxy_attempts,formal_replays=2,
-                proxy_train_timeout_s=self.timeouts['proxy_train_timeout_s'],score_timeout_s=self.timeouts['score_timeout_s'],
-                replay_budget=self.replay_budget,resume=True,accounting_host=host)
-        else:
-            from rsiplat.host import Host
-            budget=self._lease_module.replay_budget_spec(package.task_spec,proxy_attempts=self.proxy_attempts,formal_replays=2,
-                proxy_train_timeout_s=self.timeouts['proxy_train_timeout_s'],score_timeout_s=self.timeouts['score_timeout_s'],replay_budget=self.replay_budget)
-            assets=Path(binding['formal_assets'])
-            if assets.parent==mount or assets.parent.is_relative_to(mount) or mount.is_relative_to(assets.parent):
-                raise ValueError('DPO retained Formal and Agent roots overlap')
-            backend.ensure_platform_rsi_dir(assets.parent.name)
-            self.formal_host=Host.create(replay_task_spec(package.task_spec,budget),backend,host.run_dir/'formal_host',resume=True,
-                                        accounting_host=host)
-            host.trajectory_journal().append('task_plugin_snapshot_bound',**self._snapshot_binding)
+        private_package=replace(package,host=replace(package.host,task_spec=replay_task_spec(package.task_spec,package.task_spec.budget)))
+        self.formal_host,assets=create_formal_host(private_package,host.run_dir/'formal_host',backend=backend,
+            proxy_attempts=self.proxy_attempts,formal_replays=2,
+            proxy_train_timeout_s=self.timeouts['proxy_train_timeout_s'],score_timeout_s=self.timeouts['score_timeout_s'],
+            replay_budget=self.replay_budget,resume=True,accounting_host=host)
         if str(assets)!=binding['formal_assets']:
             raise ValueError('DPO retained Formal assets layout differs')
-        extras={'forbidden_agent_root':mount} if self._snapshot_binding is None else {}
+        extras={'forbidden_agent_root':mount}
         self.runner=self._lease_module.Ai4aiDpoLeaseRunner(self.formal_host,upstream=self.frozen_upstream,asset_dir=assets,
             proxy_file=self.proxy_file,final_file=self.final_file,image=self.image,
             expected_model_sha256=self.expected_model_sha256,runtime=self.runtime,**extras,**self.timeouts)

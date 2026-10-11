@@ -43,19 +43,12 @@ def _atomic_json(directory, name, payload):
 
 
 def publish_progress(root, payload):
-    """Publish a canonical root file and a compatible legacy mirror if writable.
-
-    Projection failure cannot invalidate an already committed score or charge
-    it again. The caller records availability and continues serving Gate state.
-    """
+    """Publish only the current progress format; Gate remains authoritative."""
     root = Path(root)
-    result = {'canonical': False, 'legacy': False, 'error_types': []}
-    for label, directory, name in [('canonical', root, PROGRESS_NAME),
-                                    ('legacy', root/'.rsi', 'iteration_status.json')]:
-        try:
-            if label == 'legacy': directory.mkdir(exist_ok=True)
-            _atomic_json(directory, name, payload)
-            result[label] = True
-        except OSError as error:
-            result['error_types'].append(type(error).__name__)
+    result = {'canonical': False, 'error_types': []}
+    try:
+        _atomic_json(root, PROGRESS_NAME, payload)
+        result['canonical'] = True
+    except OSError as error:
+        result['error_types'].append(type(error).__name__)
     return result

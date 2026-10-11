@@ -19,7 +19,7 @@ def test_public_mapping_changes_only_adapter_path_hints(tmp_path):
         'relative':'self/base','outside':'/workspace/mount_space-other'}))
     rules=b'Published rule referencing /workspace/mount_space must stay exact.'
     (rsi/'upstream_instruction.md').write_bytes(rules)
-    publish_submission_workspace(stage,public,legacy_prefix='/workspace/mount_space')
+    publish_submission_workspace(stage,public,staging_prefix='/workspace/mount_space')
     inventory=json.loads((rsi/'inventory.json').read_text())
     assert inventory=={'base':'/site/research/self/base','relative':'self/base',
         'outside':'/workspace/mount_space-other'}

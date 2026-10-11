@@ -36,7 +36,6 @@
     "adapted_template_sha256": "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
     "official_evaluator": "src/eval/tasks/aime2025/evaluate.py",
     "final_model_contract": "one HuggingFace-compatible directory named final_model; no AIME2025 training data",
-    "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
-    "train_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820"
+    "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}
   }
 }

@@ -101,7 +101,7 @@ def assert_committed_wheel_tip_semantics(
     *,
     python: str | None = None,
 ) -> Path:
-    """Install committed wheel into a temp target and assert tip nail semantics.
+    """Import the current wheel in an isolated interpreter and verify semantics.
 
     Safe without Docker. Call from launch ``--check`` and unit tests.
     Returns the wheel path that passed.
@@ -111,31 +111,11 @@ def assert_committed_wheel_tip_semantics(
     with tempfile.TemporaryDirectory(prefix="rsi-wheel-gate-") as tmp:
         target = Path(tmp) / "site"
         target.mkdir()
-        install = subprocess.run(
-            [
-                py,
-                "-m",
-                "pip",
-                "install",
-                "--no-deps",
-                "--no-cache-dir",
-                "--target",
-                str(target),
-                str(wheel),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if install.returncode != 0:
-            raise AgentRunnerImageGateError(
-                f"pip install {wheel.name} failed: {install.stderr or install.stdout}"
-            )
         env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTHONHOME"}}
         env["PYTHONPATH"] = str(target)
         env["PYTHONNOUSERSITE"] = "1"
         probe = subprocess.run(
-            [py, "-c", _PROBE_SNIPPET],
+            [py, "-I", "-c", "import sys; sys.path.insert(0, " + repr(str(wheel.resolve())) + ");\n" + _PROBE_SNIPPET],
             capture_output=True,
             text=True,
             env=env,
@@ -153,6 +133,8 @@ def assert_committed_wheel_tip_semantics(
             raise AgentRunnerImageGateError(
                 f"wheel probe non-JSON stdout: {probe.stdout!r}"
             ) from e
+        if not payload.get("rsiplat_file", "").startswith(str(wheel.resolve())):
+            raise AgentRunnerImageGateError("wheel probe imported a different runtime")
         _assert_probe_payload(payload, source=f"committed wheel {wheel.name}")
     return wheel
 

@@ -11,7 +11,7 @@ from rsiplat.iteration_stop import IterationStop
 
 
 def broker():
-    return EvalBroker(profile=None,workroot=Path('.'),heval=None,monitor=Monitor(),
+    return EvalBroker(profile=None,workroot=Path('.'),monitor=Monitor(),evaluation_backend=object(),
                       iteration_stop=IterationStop())
 
 

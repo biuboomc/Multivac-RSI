@@ -17,7 +17,7 @@ TARGET = {'adapter': 'failure-contract', 'backend_api_version': 'rsiplat.evaluat
           'candidate_kind': 'code', 'feedback': 'aggregate', 'metrics': [{'id': 'score'}]}
 
 
-def broker(tmp_path, *, failure=None, bad_receipt=False, wrong_fingerprint=False, legacy=False):
+def broker(tmp_path, *, failure=None, bad_receipt=False, wrong_fingerprint=False):
     calls = []
     class Adapter:
         def score(self, candidate, target, *, run_dir):
@@ -34,15 +34,7 @@ def broker(tmp_path, *, failure=None, bad_receipt=False, wrong_fingerprint=False
     def factory(target):
         inner = ThreadedEvaluationBackend(lambda _: Adapter(), EvaluationCapabilities(name='failure-contract',
             modalities=frozenset({'llm'}), candidate_kinds=frozenset({'code'})))
-        if not legacy:
-            return inner
-        class Legacy:
-            def __getattr__(self, key):
-                return getattr(inner, key)
-            def status(self, handle):
-                state = inner.status(handle)
-                return SimpleNamespace(handle=state.handle, state=state.state, error=state.error)
-        return Legacy()
+        return inner
     registry = AdapterRegistry()
     registry.register('evaluation_backend', 'failure-contract', factory)
     work = tmp_path / 'work'
@@ -73,9 +65,8 @@ def test_category_is_persisted_and_projected_without_private_error_or_retry(tmp_
         value.close()
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_unclassified_or_legacy_failure_is_unknown_without_leaking_text(tmp_path, legacy):
-    value, calls = broker(tmp_path, legacy=legacy)
+def test_unclassified_failure_is_unknown_without_leaking_text(tmp_path):
+    value, calls = broker(tmp_path)
     try:
         ack = value.submit_attempt({'kind': 'code', 'path': 'solver.py', 'async': True})
         status = value.wait_attempt({'attempt_id': ack['attempt_id'], 'timeout_s': 5})

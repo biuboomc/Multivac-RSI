@@ -105,42 +105,10 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     finally:
         resumed.close()
         setup.close(resumed)
-    # A distinct historical adapter version must bind its original bytes in
-    # an isolated namespace, not replace public modules or the frozen target.
-    import shutil
-    import rsiplat.score_backends.aar_evaluation as public_evaluation
-    snapshot=tmp_path/'pinned-runtime/rsiplat/score_backends'
-    snapshot.mkdir(parents=True)
-    for source in Path(public_evaluation.__file__).parent.glob('aar_*'):
-        if source.is_file() and source.suffix in {'.py','.txt'}:
-            shutil.copyfile(source,snapshot/source.name)
-    with (snapshot/'aar_evaluation.py').open('a') as stream:
-        stream.write('\n# historical adapter fixture\n')
-    fixed=('aar_native_composite.py','aar_native_worker.py','aar_native_proxy.py',
-        'aar_native_compute.py','aar_judge_rpc.py','aar_judge_provider.py')
-    payload={'protocol':setup.protocol,'adapter_source':hashlib.sha256((snapshot/'aar_evaluation.py').read_bytes()).hexdigest(),
-        'fixed_sources':{name:hashlib.sha256((snapshot/name).read_bytes()).hexdigest() for name in fixed}}
-    original='aar@sha256:'+hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-    historical=tmp_path/'historical';(historical/'control').mkdir(parents=True)
+    # Changed evaluator code is rejected; no old-source loader is available.
+    historical=tmp_path/'different-version';(historical/'control').mkdir(parents=True)
     (historical/'control/authority.json').write_text(json.dumps({'configuration':{'run_intent':{
-        'evaluation':{'evaluator_runtime':{'fingerprint':original}}}}}))
-    (historical/'launcher_receipt.json').write_text(json.dumps({'runtime':str(snapshot.parents[1])}))
-    public_function=public_evaluation.evaluator_fingerprint
-    restored_package=setup.restore_package(package,historical)
-    assert restored_package.host.run_intent.evaluation['evaluator_runtime']['fingerprint']==original
-    assert setup._snapshot_binding['evaluator_fingerprint']==original
-    assert setup._symbol('aar_native_compute','AarNativeComputeRunner',None).__module__.startswith('_rsiplat_plugin_')
-    assert public_evaluation.evaluator_fingerprint is public_function
-    # The old harness cwd differs from its submission mount. Infrastructure
-    # restore must preserve that distinction rather than infer one from the other.
-    (stage/'.rsi/submission_workspace.json').unlink()
-    legacy_host=SimpleNamespace(resumed=True,run_dir=run,
-        _legacy_workspace_binding={'source':'explicit_legacy_collector',
-            'host_root':str(mount),'native_workdir':'/workspace'})
-    class LegacyCompute:
-        def host_mount_path(self,_):return mount
-        def agent_mount_path(self,_):return '/workspace/mount_space'
-    calls=[]
-    monkeypatch.setattr(setup,'_bind_services',lambda *args,**kwargs:calls.append(kwargs['resume']))
-    setup.restore_worker(legacy_host,package,LegacyCompute(),'legacy')
-    assert calls==[True] and not (stage/'.rsi/submission_workspace.json').exists()
+        'evaluation':{'evaluator_runtime':{'fingerprint':'different-version'}}}}}))
+    import pytest
+    with pytest.raises(ValueError,match='version differs'):
+        setup.restore_package(package,historical)

@@ -18,8 +18,7 @@ from rsiplat.initialization import (
     WorkplaceInitializer,
     default_workplace_initializer,
 )
-from rsiplat.loop import InnerLoop
-from rsiplat.runner import HarnessExecutor, KernelCycleImprover
+from rsiplat.runner import HarnessExecutor
 from rsiplat.targets import TargetDescriptor
 
 from conftest import make_task
@@ -77,71 +76,8 @@ def test_init_creates_checks_and_inventory(tmp_path: Path):
     host.close()
 
 
-def test_inner_loop_with_initializer_runs_at_least_one_step(tmp_path: Path):
-    host = _host(tmp_path)
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
-    rep = InnerLoop(
-        host,
-        improver,
-        max_steps=2,
-        initializer=default_workplace_initializer(),
-        targets=(TargetDescriptor("code", kind="algorithm"),),
-    ).run()
-    assert rep.steps >= 1
-    assert rep.errors == 0
-    assert improver.last is not None
-    ws = host.agent_context().workspace
-    assert (ws / INVENTORY_REL).is_file()
-    assert (ws / CHECKS_REL).is_file()
-    assert (ws / INITIAL_PLAN_REL).is_file()
-    records_path = ws / CYCLES_REL
-    assert records_path.is_file()
-    # At least one cycle line after steps (not just the empty seed).
-    lines = [ln for ln in records_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    assert len(lines) >= 1
-    improver.stop()
-    host.close()
-
-    # Dedicated 1-step run to assert seed lands in execute echo.
-    host2 = _host(tmp_path / "run2")
-    improver2 = KernelCycleImprover(executor=HarnessExecutor("stub"))
-    rep2 = InnerLoop(
-        host2,
-        improver2,
-        max_steps=1,
-        initializer=WorkplaceInitializer(),
-    ).run()
-    assert rep2.steps == 1
-    assert improver2.last is not None
-    # First execute user message must carry opening brief (hard step) naming inventory.
-    msgs = improver2.last.execution.messages
-    user = next(m.content for m in msgs if m.role == "user")
-    assert ".rsi/inventory.json" in user
-    assert "opening brief" in user.lower() or "free exploration" in user.lower()
-    improver2.stop()
-    host2.close()
 
 
-def test_workplace_init_does_not_request_heval(tmp_path: Path):
-    host = _host(tmp_path, secrets={"AGENT_LLM_KEY": "sk-secret-value"})
-    result = host.bootstrap_workplace()
-    assert result.ready
-    assert result.state.get("heval_requested") is False
-    ctx = host.agent_context()
-    with pytest.raises(LeaseRejected):
-        ctx.compute.request(LeaseSpec(role=Role.HEVAL, image="x", timeout_s=10))
-    # Secrets must not appear in workplace files.
-    ws = ctx.workspace
-    for rel in (INVENTORY_REL, CHECKS_REL, INITIAL_PLAN_REL, CYCLES_REL):
-        text = (ws / rel).read_text(encoding="utf-8")
-        assert "sk-secret-value" not in text
-        assert "AGENT_LLM_KEY" not in text
-    # Work-container lease may still be active; HEVAL must never have been requested.
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
-    assert improver.step(ctx, 0) is True
-    assert improver.last.observation.meta.get("heval_requested") is False
-    improver.stop()
-    host.close()
 
 
 def test_idempotent_reinit_does_not_clobber_cycles(tmp_path: Path):

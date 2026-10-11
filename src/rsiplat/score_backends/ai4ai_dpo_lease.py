@@ -109,7 +109,7 @@ def replay_task_spec(task, budget):
 
 
 def create_formal_host(
-    package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None,
+    package: TaskPackage, run_dir: Path, *,
     proxy_attempts: int = 0, backend=None, formal_replays: int = 1,
     proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
     replay_budget: Mapping | None = None,
@@ -121,7 +121,6 @@ def create_formal_host(
     Assets must be copied into the returned ``assets`` path and verified before
     constructing ``Ai4aiDpoLeaseRunner``. This separate Host means Formal
     leases transfer inputs through Compute instead of guessing worker mounts.
-    An explicit legacy rsi_name still resolves pre-staged historical mounts.
     """
     from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
@@ -133,22 +132,13 @@ def create_formal_host(
     if backend is None:
         backend = RjobRlaunchBackend(ready_timeout_s=7200, job_prefix="ai4ai-dpo")
     assets = Path(run_dir)/'staging/assets'
-    if rsi_name is not None:
-        # Compatibility for explicit legacy scripts only. Configured TaskSetup
-        # never needs adapter-private fields or a named shared mount.
-        if not callable(getattr(backend,'ensure_platform_rsi_dir',None)) or not hasattr(backend,'_rsi_host_root'):
-            raise ValueError('legacy named replay assets require their original shared backend')
-        if not (backend._rsi_host_root/rsi_name/'.ai4ai_formal_only').is_file():
-            raise ValueError('named Formal RSI mount lacks Host-only staging marker')
-        name=backend.ensure_platform_rsi_dir(rsi_name)
-        assets=backend._rsi_host_root/name/'assets'
     host = Host.create(replay_task_spec(task, budget), backend, Path(run_dir),resume=resume,
                        accounting_host=accounting_host)
     return host, assets
 
 
 class Ai4aiDpoLeaseRunner:
-    """Callable phase runner for ``Ai4aiDpoSourceScorer``.
+    """Task-plugin phase runner using the shared Compute interface.
 
     ``asset_dir`` is a Host-seeded, per-run RSI mount subtree containing
     ``policy_start`` and ``ultrafeedback``. It must be a *copy* of pinned inputs,

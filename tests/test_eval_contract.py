@@ -7,18 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_contract import (
-    BOUNDARY,
-    BOUNDARY_NOTE,
-    AttemptIncompleteError,
-    EvalSession,
-    default_profile_path,
-    load_eval_profile,
-    profile_to_target,
-    register_eval_profile,
-    score_exact,
-    write_smoke_summary,
-)
+from rsiplat.eval_contract import BOUNDARY, BOUNDARY_NOTE, default_profile_path, load_eval_profile, profile_to_target, register_eval_profile, score_exact
 from rsiplat.targets import TargetCatalog, TargetMode, TargetScope, select_viable_targets
 
 
@@ -86,55 +75,10 @@ def test_register_on_catalog_open_and_fixed_allowlist():
     assert any(t.id == profile.target_benchmark for t in viable_obs)
 
 
-def test_run_observe_scores_and_writes_trajectory(tmp_path: Path):
-    profile = load_eval_profile(default_profile_path())
-    session = EvalSession(profile, tmp_path / "run")
-    # one correct, one wrong
-    obs = session.run_observe(
-        "att-1",
-        answers={"q1": "6", "q2": "guanine"},
-    )
-    assert obs.ok
-    assert obs.per_item == {"q1": 1.0, "q2": 0.0}
-    assert obs.aggregate == pytest.approx(0.5)
-    traj = Path(obs.trajectory_path)
-    assert traj.is_file()
-    body = json.loads(traj.read_text(encoding="utf-8"))
-    assert body["aggregate"] == pytest.approx(0.5)
-    assert body["n_tasks"] == 2
-    assert BOUNDARY_NOTE in body["boundary"]
-    assert (tmp_path / "run" / "attempts" / "att-1" / "result.json").is_file()
 
 
-def test_stub_default_answers_deterministic(tmp_path: Path):
-    profile = load_eval_profile(default_profile_path())
-    session = EvalSession(profile, tmp_path / "run")
-    obs = session.run_observe("att-stub")  # first gold, rest wrong
-    assert obs.aggregate == pytest.approx(0.5)
-    all_ok = session.run_observe("att-all", stub_correct=True)
-    assert all_ok.aggregate == pytest.approx(1.0)
-    all_bad = session.run_observe("att-bad", stub_correct=False)
-    assert all_bad.aggregate == pytest.approx(0.0)
 
 
-def test_final_submit_selects_completed_rejects_incomplete(tmp_path: Path):
-    profile = load_eval_profile(default_profile_path())
-    session = EvalSession(profile, tmp_path / "run")
-    session.run_observe("good", stub_correct=True)
-    session.mark_incomplete("bad")
-
-    with pytest.raises(AttemptIncompleteError):
-        session.final_submit("bad")
-    with pytest.raises(AttemptIncompleteError):
-        session.final_submit("missing")
-
-    sel = session.final_submit("good")
-    assert sel.attempt_id == "good"
-    assert sel.aggregate == pytest.approx(1.0)
-    assert Path(sel.selection_path).is_file()
-    payload = json.loads(Path(sel.selection_path).read_text(encoding="utf-8"))
-    assert payload["attempt_id"] == "good"
-    assert BOUNDARY_NOTE in payload["boundary"]
 
 
 def test_score_exact_normalization():
@@ -142,40 +86,8 @@ def test_score_exact_normalization():
     assert score_exact("Thymine", "adenine") == 0.0
 
 
-def test_smoke_summary_writer(tmp_path: Path):
-    profile = load_eval_profile(default_profile_path())
-    target = profile_to_target(profile)
-    session = EvalSession(profile, tmp_path / "run")
-    obs = session.run_observe("smoke-att", stub_correct=None)
-    sel = session.final_submit("smoke-att")
-    art = tmp_path / "artifacts"
-    summary_path = write_smoke_summary(
-        out_dir=art, profile=profile, observe=obs, selection=sel, target=target
-    )
-    assert summary_path.is_file()
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    assert summary["profile_id"] == profile.profile_id
-    assert summary["n_tasks"] == 2
-    assert summary["per_item"] == dict(obs.per_item)
-    assert summary["aggregate"] == obs.aggregate
-    assert summary["selected_attempt"] == "smoke-att"
-    assert "data-generation agent" in summary["boundary"]
-    assert (art / "trajectory.json").is_file()
 
 
-def test_can_load_rsibench_ref_specs_without_items():
-    """Adapter accepts RSIBench official specs; items supplied separately."""
-    ref = Path("/workspace/rsibench-data-ref/gpqa_diamond-spec.json")
-    if not ref.is_file():
-        pytest.skip("rsibench-data-ref not present")
-    profile = load_eval_profile(ref)
-    assert profile.benchmark_key == "gpqa_diamond"
-    assert profile.official_eval.n_tasks == 100
-    assert profile.primary_metric == "gpqa_diamond_accuracy_gain"
-    assert profile.locked_interfaces.serving_protocol == "openai-compatible"
-    # No embedded items → session needs explicit items=
-    with pytest.raises(ValueError, match="no items"):
-        EvalSession(profile, Path("/tmp/unused-eval-contract"))
 
 
 def test_legacy_items_become_hillclimb_dataset():

@@ -1,6 +1,6 @@
 """Agent-visible cycle persistence under ``<workspace>/.rsi/``.
 
-Each completed InnerLoop cycle (Execute → Observe → Improve) can append a light
+Each recorded Agent cycle (Execute → Observe → Improve) can append a light
 record to ``.rsi/cycles.jsonl`` and optionally refresh ``.rsi/last_cycle.json``.
 This is *workplace* state the agent may inspect across rounds — not the host
 ledger (``ledger.jsonl``), and never a place for host secrets or HEVAL results.
@@ -10,8 +10,7 @@ Principles
 * **Append-only JSONL** keeps history durable and easy to ``tail`` / replay.
 * **Light summaries only**: execution status/error, check name/ok/exit, plan
   prompt/rationale — no env dumps, no credentials, no hidden evaluator output.
-* **Deterministic consumers**: any planner (including deprecated
-  ``legacy_improve.TemplatePlanImprover``) may call ``read_cycles`` /
+* **Deterministic consumers**: readers may call ``read_cycles`` /
   ``format_history_for_prompt`` without an LLM.
 * **No circular imports**: this module depends only on stdlib + harness types;
   ``loop_exec`` imports it, never the reverse for ENGINE_CLASSES.
@@ -146,7 +145,7 @@ def build_cycle_record(
     """Build a light ``CycleRecord`` from kernel cycle payloads.
 
     Accepts typed ``Observation`` / ``ImprovementPlan`` or plain stand-ins so
-    legacy PassThrough / NextPlan paths still produce inspectable lines.
+    supplied observation callbacks still produce inspectable lines.
     """
     exec_obj = execution
     if exec_obj is None:
@@ -314,7 +313,7 @@ def persist_cycle(
     execution: Any = None,
     write_last: bool = True,
 ) -> CycleRecord:
-    """Build + append a cycle record; convenience for ``KernelCycleImprover``."""
+    """Build + append a cycle record; for Agent-owned trace consumers."""
     record = build_cycle_record(
         cycle=cycle,
         observation=observation,

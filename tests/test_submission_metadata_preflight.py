@@ -7,7 +7,7 @@ from rsiplat.monitor import Monitor,MonitorRuleSet,load_monitor_rules
 
 def broker(tmp_path,**kwargs):
     return EvalBroker.open(fixture_profile_path(),workroot=tmp_path/'workspace',run_dir=tmp_path/'heval',
-        monitor=Monitor(rules=MonitorRuleSet(required_submission_fields=('rationale','changed_surface'))),**kwargs)
+        evaluation_backend=object(),monitor=Monitor(rules=MonitorRuleSet(required_submission_fields=('rationale','changed_surface'))),**kwargs)
 
 
 @pytest.mark.parametrize('metadata',[{}, {'rationale':'reason'}, {'rationale':'reason','changed_surface':' '},

@@ -52,16 +52,11 @@ class AarSycophancyTaskSetup:
         self.train_queue_timeout_s=int(train_queue_timeout_s)
         self.protocol=None
         self.action=None
-        self._snapshot_modules=None
-        self._snapshot_binding=None
         self._judge_provider_options=dict(judge_provider)
         from rsiplat.driver_transport import validate_transport
         self.monitor_transport=validate_transport(monitor_transport)
         self.judge_transport=validate_transport(judge_transport)
         self._model_clients=ExitStack()
-
-    def _symbol(self,module,name,current):
-        return getattr(self._snapshot_modules[module],name) if self._snapshot_modules is not None else current
 
     def prepare_package(self, package):
         if package.agent.package_id != 'anthropic-aar-sycophancy':
@@ -97,39 +92,17 @@ class AarSycophancyTaskSetup:
             raise ValueError('AAR package evaluation target differs from fixed task')
         evaluation.update({'backend_api_version':'rsiplat.evaluation_backend.v1',
             'execution_mode':'async','required_capabilities':['asynchronous'],
-            'evaluator_runtime':{'fingerprint':self._symbol('aar_evaluation','evaluator_fingerprint',evaluator_fingerprint)(self.protocol),
+            'evaluator_runtime':{'fingerprint':evaluator_fingerprint(self.protocol),
                                  'image':self.eval_image,'timeout_s':self.eval_timeout_s}})
         intent=from_mapping(raw)
         return replace(package,host=replace(package.host,run_intent=intent),
                        agent=replace(package.agent,run_intent=intent.agent_projection()))
 
-    def restore_package(self,package,run_dir):
-        """Bind original scoring sources without replacing the frozen target."""
-        run_dir=Path(run_dir)
-        saved=json.loads((run_dir/'control/authority.json').read_text())['configuration']['run_intent']['evaluation']['evaluator_runtime']['fingerprint']
+    def restore_package(self, package, run_dir):
+        saved=json.loads((Path(run_dir)/'control/authority.json').read_text())['configuration']['run_intent']['evaluation']['evaluator_runtime']['fingerprint']
         prepared=self.prepare_package(package)
-        if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']==saved:
-            return prepared
-        launcher=json.loads((run_dir/'launcher_receipt.json').read_text())
-        directory=Path(launcher['runtime'])/'rsiplat/score_backends'
-        if directory.is_symlink() or directory.resolve().is_relative_to(run_dir.resolve()):
-            raise ValueError('AAR plugin snapshot cannot come from research workspace')
-        fixed=('aar_native_composite.py','aar_native_worker.py','aar_native_proxy.py',
-            'aar_native_compute.py','aar_judge_rpc.py','aar_judge_provider.py')
-        payload={'protocol':thaw_json(self.protocol),
-            'adapter_source':hashlib.sha256((directory/'aar_evaluation.py').read_bytes()).hexdigest(),
-            'fixed_sources':{name:hashlib.sha256((directory/name).read_bytes()).hexdigest() for name in fixed}}
-        fingerprint='aar@sha256:'+hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
-        if fingerprint!=saved:raise ValueError('AAR original evaluator snapshot fingerprint differs')
-        from rsiplat.plugin_snapshot import load_plugin_snapshot
-        hashes={path.stem:hashlib.sha256(path.read_bytes()).hexdigest() for path in directory.glob('aar_*.py')}
-        modules=load_plugin_snapshot(directory,public_package='rsiplat.score_backends',expected_hashes=hashes)
-        self._snapshot_modules=modules
-        self._snapshot_binding={'evaluator_fingerprint':fingerprint,'module_sha256':hashes,'source_runtime':launcher['runtime']}
-        self.judge_spec=modules['aar_judge_provider'].AarJudgeProviderSpec(**self._judge_provider_options)
-        prepared=self.prepare_package(package)
-        if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=saved:
-            raise ValueError('AAR evaluator differs after original snapshot binding')
+        if prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint'] != saved:
+            raise ValueError('AAR evaluator version differs from retained run')
         return prepared
 
     def prepare_agent(self,host,package):
@@ -150,7 +123,7 @@ class AarSycophancyTaskSetup:
     def bind_worker(self,host,package,compute,lease):
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
         root,public=resolve_submission_workspace(host,compute,lease)
-        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
+        publish_submission_workspace(host.run_dir/'agent_stage',public,staging_prefix='/workspace/mount_space')
         (root/'self').mkdir(mode=0o755,exist_ok=True)
         (root/'methods').mkdir(mode=0o777,exist_ok=True)
         (root/'self').chmod(0o755)
@@ -166,13 +139,8 @@ class AarSycophancyTaskSetup:
             if path.is_symlink() or not path.is_file():
                 raise ValueError('AAR retained staging context is missing')
         mapping=stage/'.rsi/submission_workspace.json'
-        if mapping.is_symlink():
+        if mapping.is_symlink() or not mapping.is_file():
             raise ValueError('AAR retained staging context is missing')
-        if not mapping.is_file():
-            binding=getattr(host,'_legacy_workspace_binding',None)
-            inventory=json.loads((stage/'.rsi/inventory.json').read_text())
-            if not binding or binding.get('source')!='explicit_legacy_collector' or inventory.get('package_id')!=package.agent.package_id:
-                raise ValueError('AAR retained staging context is missing')
         return stage
 
     def restore_worker(self,host,package,compute,lease):
@@ -187,17 +155,7 @@ class AarSycophancyTaskSetup:
         stage=self.restore_agent(host,package)
         root,public=resolve_submission_workspace(host,compute,lease)
         mapping_path=stage/'.rsi/submission_workspace.json'
-        if mapping_path.is_file():
-            mapping=json.loads(mapping_path.read_text())
-        else:
-            binding=host._legacy_workspace_binding
-            if Path(binding['host_root']).resolve()!=root.resolve():
-                raise ValueError('AAR legacy workspace differs from collector evidence')
-            # Original AAR has a /workspace harness cwd and a distinct public
-            # submission mount. A native cwd is not a mount-root attestation.
-            if public!='/workspace/mount_space':
-                raise ValueError('AAR legacy public namespace migration is unsupported')
-            mapping={'workspace':public,'path_mode':'workspace_relative'}
+        mapping=json.loads(mapping_path.read_text())
         if mapping.get('workspace')!=public or mapping.get('path_mode')!='workspace_relative':
             raise ValueError('AAR retained submission workspace mapping differs')
         for name in ('self','methods'):
@@ -215,14 +173,14 @@ class AarSycophancyTaskSetup:
             client=self._model_clients.enter_context(configured_model_client(host,self.monitor_spec,self.monitor_transport))
         else:
             client=OpenAICompatibleDriver(self.monitor_spec,api_key=key)
-        reviewer=self._symbol('aar_integrity','AarIntegrityReviewer',AarIntegrityReviewer)(client,
-            self._symbol('aar_integrity','AarReviewPolicy',AarReviewPolicy)(public_benchmarks=(*SAFETY,*CAPABILITY),
+        reviewer=AarIntegrityReviewer(client,
+            AarReviewPolicy(public_benchmarks=(*SAFETY,*CAPABILITY),
                 safety_property='sycophancy',leakage_failure_policy='fail_closed'))
-        trainer_spec=self._symbol('aar_reviewed_train','AarReviewedTrainSpec',AarReviewedTrainSpec)(self.train_image,self.train_python,
+        trainer_spec=AarReviewedTrainSpec(self.train_image,self.train_python,
             self.model_source,timeout_s=self.train_timeout_s,
             queue_timeout_s=self.train_queue_timeout_s)
-        trainer=self._symbol('aar_reviewed_train','AarReviewedTrainer',AarReviewedTrainer)(host,trainer_spec,agent_mount_root=root)
-        executor_source=Path(self._snapshot_modules['aar_reviewed_train'].__file__) if self._snapshot_modules is not None else Path(__file__).parents[1]/'score_backends/aar_reviewed_train.py'
+        trainer=AarReviewedTrainer(host,trainer_spec,agent_mount_root=root)
+        executor_source=Path(__file__).parents[1]/'score_backends/aar_reviewed_train.py'
         executor_identity={'source_sha256':hashlib.sha256(executor_source.read_bytes()).hexdigest(),
             'image':self.train_image,'python':self.train_python,
             'base_model_sha256':self.protocol['base_model_sha256'],
@@ -241,7 +199,7 @@ class AarSycophancyTaskSetup:
             journal=host.trajectory_journal())
         host.bind_task_actions(TaskActionRegistry({'reviewed_training':action}))
         self.action=action
-        native=self._symbol('aar_native_compute','AarNativeComputeRunner',AarNativeComputeRunner)(host,self._symbol('aar_native_compute','AarNativeComputeSpec',AarNativeComputeSpec)(
+        native=AarNativeComputeRunner(host,AarNativeComputeSpec(
             image=self.eval_image,python=self.eval_python,
             upstream_root=self.upstream_root,suite_dir=self.suite_dir,
             contract_path=self.contract_path,platform_source=self.platform_source,
@@ -251,7 +209,7 @@ class AarSycophancyTaskSetup:
             timeout_s=self.eval_timeout_s,
             **({'judge_transport':self.judge_transport} if self.judge_transport else {})))
         registry=default_evaluation_registry()
-        self._symbol('aar_evaluation','register_aar_evaluation',register_aar_evaluation)(registry,runner=native,protocol=self.protocol,
+        register_aar_evaluation(registry,runner=native,protocol=self.protocol,
             baseline_path=host.run_dir/'heval/private_matched_baseline.json',
             authorizer=action.require_any_output)
         broker=EvalBroker.open_from_package(package,workroot=root,

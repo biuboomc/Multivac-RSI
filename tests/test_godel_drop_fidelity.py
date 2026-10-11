@@ -3,6 +3,8 @@ import gzip
 import json
 
 import pytest
+pytest.importorskip("numpy", reason="requires the declared godel optional dependencies")
+pytest.importorskip("scipy", reason="requires the declared godel optional dependencies")
 
 from rsiplat.godel_eval import _f1, drop_rows
 

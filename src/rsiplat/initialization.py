@@ -5,7 +5,7 @@ The agent receives a work container and may arrange the resources, tools,
 tests, memory, and workflow it wants to use.  The platform only requires a
 small readiness result; the contents of the environment remain agent-owned.
 
-``WorkplaceInitializer`` is the default bootstrap used with ``InnerLoop``:
+``WorkplaceInitializer`` is the default bootstrap used by Agent initialization:
 it records a short compatibility inventory, seeds internal checks when
 missing, ensures ``.rsi/`` workplace layout (without wiping cycle history),
 and returns an initial plan prompt the first execute step can consume.
@@ -240,8 +240,7 @@ def build_initial_plan(
 
     Product path injects ``.rsi/opening_brief.md`` as the harness session's
     first user message (see ``build_opening_brief`` / ``prepare_turn_prompt``).
-    This text seeds transitional ``KernelCycleImprover`` only — it must not
-    teach Host InnerLoop / KeepGoal / TemplatePlan as the product path.
+    This text describes the initial human goal; it never supplies research continuation.
     """
     goal = ""
     task = getattr(ctx, "task", None)
@@ -367,7 +366,7 @@ def build_opening_brief(
         "You are the RSI agent for this harness session.",
         "Product mode is **free exploration** inside the session.",
         "The Host outer shell fixes budget / lease / policy; HEVAL stays Host-hidden.",
-        "Host does **not** rewrite your next prompt or stage KeepGoal / TemplatePlan / InnerLoop turns.",
+        "Research continuation and candidate selection are your decisions.",
         "",
         f"Role: explorer + improver on this workspace (harness={eng}).",
     ]
@@ -629,28 +628,14 @@ class WorkplaceInitializer:
 
 
 def default_workplace_initializer() -> WorkplaceInitializer:
-    """Factory for the default Phase-2 workplace bootstrap.
-
-    Typical use::
-
-        InnerLoop(
-            host,
-            KernelCycleImprover(),  # default: HarnessExecutor (Option A)
-            initializer=default_workplace_initializer(),
-        )
-
-    Or via ``Host.initialize_agent(default_workplace_initializer(), ...)``.
-    ``KernelCycleImprover`` seeds its first execute prompt from
-    ``.rsi/initial_plan.json`` when present (``seed_from_workplace=True``).
-    """
+    """Provide initial inventory and context to the Agent runtime."""
     return WorkplaceInitializer()
 
 
 def load_workplace_initial_plan(workspace: Path | str) -> dict[str, str] | None:
     """Load ``.rsi/initial_plan.json`` if present; else ``None``.
 
-    Used by ``KernelCycleImprover`` to seed the first execute prompt after
-    ``WorkplaceInitializer`` ran.
+    This is initial context supplied to the Agent, not a Host planning loop.
     """
     path = Path(workspace) / INITIAL_PLAN_REL
     if not path.is_file():

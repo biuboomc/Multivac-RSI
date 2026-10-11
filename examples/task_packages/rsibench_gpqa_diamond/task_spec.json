@@ -198,7 +198,6 @@
       "min_attempts": 5
     },
     "target_model": "MiniCPM5-2B",
-    "train_image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
     "eval_image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
     "base_model_source_env": "RSI_BASE_MODEL_SOURCE",
     "compute_backend_options": {"rjob": {"automount_service_account_token": false, "control_python": "/usr/bin/python3", "workspace_mode": 511, "proc_runtime_writes": true}},

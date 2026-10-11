@@ -143,7 +143,7 @@ class GodelTaskSetup:
         from rsiplat.evaluation_runtime import default_evaluation_registry
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
         mount,public=resolve_submission_workspace(host,compute,lease)
-        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
+        publish_submission_workspace(host.run_dir/'agent_stage',public,staging_prefix='/workspace/mount_space')
         eval_task = replace(package.task_spec, budget=replace(package.task_spec.budget,
             llm_tokens=self.policy_model["max_total_tokens"]))
         self.eval_host = Host.create(eval_task, self.eval_backend, host.run_dir / "evaluator_host")

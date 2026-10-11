@@ -327,7 +327,7 @@ class Host:
 
             plan = host.compile_cycle_plan(LogicalCycleIntent(preferred_medium="local"))
             # backend already matches plan.backend_id — run existing kernel path:
-            # InnerLoop(host, KernelCycleImprover(), ...).run()  # HarnessExecutor default
+            # Research execution is delegated to the configured Agent runtime.
 
         Extra backends (e.g. stubs under test) may be passed for multi-backend
         selection; by default only ``self.backend`` is considered.
@@ -438,60 +438,11 @@ class Host:
             return None
         return getattr(gate, "path", None)
 
-    def bind_eval_session(
-        self,
-        profile: object | None = None,
-        *,
-        workroot: object | None = None,
-        run_dir: object | None = None,
-        broker: object | None = None,
-        weights_scorer: object | None = None,
-        resume: bool | None = None,
-    ):
-        """Bind a Host-only EvalBroker to this run and to a running gate.
-
-        Requires an explicit ``profile`` (EvalProfile or path) **or** a
-        pre-built ``broker``. There is no Host default eval profile
-        (``stub_gpqa_mini`` is a test fixture only). ``workroot`` defaults to
-        ``self.workspace``. Agent-supplied profile paths are ignored here —
-        only Host binds the session.
-        """
+    def bind_eval_session(self, *, broker):
+        """Bind a configured Host evaluator; no profile/scorer compatibility."""
         from rsiplat.eval_broker import EvalBroker
-        from rsiplat.eval_contract import load_eval_profile
-
-        if broker is None:
-            from rsiplat.eval_contract import EvalProfile
-
-            if profile is None:
-                raise ValueError(
-                    "bind_eval_session requires an explicit profile= "
-                    "(EvalProfile or path) or an already-constructed broker=; "
-                    "there is no Host default eval profile "
-                    "(stub GPQA mini is a test/fixture only)"
-                )
-            prof = profile
-            if not isinstance(prof, EvalProfile):
-                prof = load_eval_profile(prof)  # type: ignore[arg-type]
-            heval_dir = Path(run_dir) if run_dir is not None else (self.run_dir / "heval")
-            from rsiplat.eval_backends import resolve_dataset_scorer
-
-            dataset_scorer = resolve_dataset_scorer(
-                prof, run_dir=heval_dir, gate_getter=lambda: self._agent_gate
-            )
-            journal = self.trajectory_journal()
-            broker = EvalBroker.open(
-                prof,
-                workroot=Path(workroot) if workroot is not None else self.workspace,
-                run_dir=heval_dir,
-                weights_scorer=weights_scorer,  # type: ignore[arg-type]
-                dataset_scorer=dataset_scorer,
-                journal=journal,
-                resume=self.resumed if resume is None else resume,
-            )
-        else:
-            mon = getattr(broker, "monitor", None)
-            if mon is not None and getattr(mon, "journal", None) is None:
-                mon.journal = self.trajectory_journal()
+        if not isinstance(broker, EvalBroker):
+            raise TypeError('bind_eval_session requires a configured EvalBroker')
         self._eval_broker = broker
         gate = self._agent_gate
         if gate is not None:
@@ -988,34 +939,6 @@ class Host:
     def host_compute(self) -> ComputeClient:
         """Ungated client for outer-loop components (heval, judge)."""
         return ComputeClient(self.gateway, Requester.HOST)
-
-    def heval(
-        self,
-        profile: object | None = None,
-        *,
-        run_dir: object | None = None,
-    ):
-        """Open a Host-only ``HevalService`` (agent / AgentGate cannot).
-
-        Requires an explicit ``profile`` (EvalProfile or path). There is no
-        Host default (``stub_gpqa_mini`` is a test fixture only). Local stub
-        only — no Tinker/E2B/GPU.
-        """
-        from rsiplat.compute.lease import Requester
-        from rsiplat.heval import HevalService, load_eval_profile
-        from rsiplat.eval_contract import EvalProfile
-
-        if profile is None:
-            raise ValueError(
-                "heval requires an explicit profile= (EvalProfile or path); "
-                "there is no Host default eval profile "
-                "(stub GPQA mini is a test/fixture only)"
-            )
-        prof = profile
-        if not isinstance(prof, EvalProfile):
-            prof = load_eval_profile(prof)  # type: ignore[arg-type]
-        out = Path(run_dir) if run_dir is not None else (self.run_dir / "heval")
-        return HevalService.open(prof, out, requester=Requester.HOST)
 
     def close(self) -> None:
         if self._agent_gate is not None:

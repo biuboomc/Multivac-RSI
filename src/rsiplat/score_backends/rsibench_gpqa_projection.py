@@ -20,7 +20,6 @@ Does **not** expand to Gödel-style "valid contains gold".
 from __future__ import annotations
 
 from typing import Any, Mapping
-from rsiplat.legacy_eval_policy import LegacyEvaluationPolicy
 
 from rsiplat.heval import (
     AGENT_VISIBLE_RESULT_FIELDS,
@@ -31,17 +30,6 @@ from rsiplat.heval import (
 
 BACKEND_NAME = "rsibench_gpqa_heval"
 
-
-class GpqaLegacyEvaluationPolicy(LegacyEvaluationPolicy):
-    requires_weights_scorer=True
-    weights_scorer_error='GPQA weights submission requires a Host checkpoint scorer'
-
-    def task_view(self,profile):
-        return project_rsibench_task_view(profile)
-
-    def project_result(self,payload,*,host_meta=None):
-        return project_rsibench_last_result(payload,
-            diagnostics=diagnostics_from_host_meta(host_meta))
 
 _BROKER_EXTRA: frozenset[str] = frozenset(
     {"evidence_ok", "monitor", "capability_ok", "datasets"}

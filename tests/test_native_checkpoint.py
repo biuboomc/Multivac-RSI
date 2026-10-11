@@ -75,7 +75,7 @@ def test_native_checkpoint_retained_before_worker_release(tmp_path,monkeypatch,m
     for name in ('ensure_workspace_git_for_codex_sandbox','ensure_workspace_agents_for_codex_sandbox','_pull_worker_live_env'):
         monkeypatch.setattr('rsiplat.agent_cpu.'+name,lambda *args,**kwargs:None)
     spec=AgentEvidenceSpec(native_trace='disabled',native_checkpoint='required',max_bytes=65536)
-    result=run_agent_cpu_worker(Compute(),prompt='task',harness='dsh',workdir=str(work),host_home=tmp_path/'other',
+    result=run_agent_cpu_worker(Compute(),image="registry.example/agent@sha256:"+"a"*64,prompt='task',harness='dsh',workdir=str(work),host_home=tmp_path/'other',
         session_id='one',evidence_dir=tmp_path/'host',native_evidence=spec,artifacts_resolve=lambda path:path)
     assert calls[-1]=='release' and calls.index('native_checkpoint_receipt.json')<calls.index('release')
     retained=json.loads((tmp_path/'host/native_checkpoint/retention_receipt.json').read_text())

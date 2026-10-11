@@ -8,20 +8,7 @@ from pathlib import Path
 from rsiplat.agent_gate import AGENT_GATE_ENV
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
-from rsiplat.loop import InnerLoop
-from rsiplat.runner import (
-    PLATFORM_COMPUTE_SKILL,
-    PLATFORM_SKILLS,
-    HarnessExecutor,
-    KernelCycleImprover,
-    build_executor,
-    harness_session_env,
-    load_harness,
-    load_platform_compute_skill,
-    seed_platform_skills,
-    seed_workspace_skill_docs,
-    skill_loaded,
-)
+from rsiplat.runner import PLATFORM_COMPUTE_SKILL, PLATFORM_SKILLS, HarnessExecutor, build_executor, harness_session_env, load_harness, load_platform_compute_skill, seed_platform_skills, seed_workspace_skill_docs, skill_loaded
 from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV
 from rsiplat.runner.workspace import HarnessSurface
 
@@ -106,39 +93,6 @@ def test_harness_executor_injects_gate_on_start(tmp_path, monkeypatch):
     ex.stop()
 
 
-def test_harness_side_lease_connect_smoke(tmp_path, monkeypatch):
-    """Prove lease/connect initiated from stub harness (not Host ConnectCli)."""
-    monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    monkeypatch.setenv("RSI_STUB_COMPUTE_SMOKE", "1")
-    monkeypatch.setenv("RSI_CONNECT_IMAGE", "local:harness-side")
-    task = make_task(strict=False, train_gpu=0)
-    host = Host.create(task, LocalProcessBackend(tmp_path / "units"), tmp_path / "run")
-    sock = host.start_agent_gate()
-    monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
-    host.bootstrap_workplace()
-    ws = host.agent_context().workspace
-
-    improver = KernelCycleImprover("stub", checks=())
-    assert isinstance(improver.executor, HarnessExecutor)
-    rep = InnerLoop(host, improver, max_steps=1).run()
-    assert rep.steps == 1
-    assert improver.last is not None
-    assert improver.last.execution.status == "ok", improver.last.execution
-    content = improver.last.execution.messages[-1].content
-    assert "harness-side connect ok" in content
-    meta = improver.last.execution.messages[-1].meta
-    # meta survives work-container JSON round-trip when runner.main includes it
-    if meta:
-        assert meta.get("initiated_from") == "stub-harness"
-    last = json.loads((ws / ".rsi" / "last_connect.json").read_text(encoding="utf-8"))
-    assert last["execute_mode"] == "harness"
-    assert last["initiated_from"] == "stub-harness"
-    assert last["heval_requested"] is False
-    assert (ws / ".rsi" / "connect_marker.txt").read_text(encoding="utf-8").startswith(
-        "harness-side-ok"
-    )
-    improver.stop()
-    host.close()
 
 
 def test_codex_start_loads_skill(tmp_path: Path):

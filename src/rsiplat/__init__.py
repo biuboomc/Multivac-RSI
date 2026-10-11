@@ -105,12 +105,6 @@ from rsiplat.plan_compile import (
     PlanStepKind,
     compile_cycle_plan,
 )
-from rsiplat.recursive import (
-    ChildCycleReport,
-    DepthLimitExceeded,
-    RecursiveSubject,
-    wrap_improver_as_subject,
-)
 from rsiplat.runner import (
     load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES,
     HarnessAdapterBridge, HarnessSession,
@@ -118,7 +112,6 @@ from rsiplat.runner import (
 from rsiplat.conformance import assert_platform_conformance
 from rsiplat.eval_contract import (
     BOUNDARY_NOTE as EVAL_CONTRACT_BOUNDARY,
-    EvalSession,
     load_eval_profile,
     register_eval_profile,
 )
@@ -126,7 +119,6 @@ from rsiplat.heval import (
     AGENT_VISIBLE_RESULT_FIELDS,
     BOUNDARY_NOTE as HEVAL_BOUNDARY,
     HevalAccessDenied,
-    HevalService,
 )
 
 __all__ = [
@@ -215,10 +207,6 @@ __all__ = [
     "select_viable_targets",
     "WorkContainer",
     "WorkContainerSpec",
-    "ChildCycleReport",
-    "DepthLimitExceeded",
-    "RecursiveSubject",
-    "wrap_improver_as_subject",
     "ExecutionMedium",
     "ExecutionPlan",
     "LogicalCycleIntent",
@@ -235,8 +223,6 @@ __all__ = [
     "KNOWN_ENGINES",
     "assert_platform_conformance",
     "EVAL_CONTRACT_BOUNDARY",
-    "EvalSession",
-    "HevalService",
     "HevalAccessDenied",
     "HEVAL_BOUNDARY",
     "AGENT_VISIBLE_RESULT_FIELDS",

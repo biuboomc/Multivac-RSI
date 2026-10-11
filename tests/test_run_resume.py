@@ -66,38 +66,6 @@ def test_resume_validates_frozen_identity_and_replays_original_input(tmp_path,mo
         assert (config.run_dir/'control/run_config.json').read_bytes()==before
 
 
-@pytest.mark.parametrize('case',['ok','missing','wrong_workspace','wrong_session','retention','conflicting_marker'])
-def test_legacy_workspace_requires_corroborated_explicit_evidence(tmp_path,monkeypatch,case):
-    from dataclasses import replace
-    config,resume=frozen(tmp_path,monkeypatch)
-    verified=resume.validate(config)
-    (config.run_dir/'rsi_mount.json').unlink()
-    ready=config.run_dir/'control/agent_lease_ready.json'
-    ready.write_text(json.dumps({'session_id':'retained-session','lease_id':'original-lease'}))
-    collector=config.run_dir.parent/'collector';collector.mkdir()
-    evidence=collector/'report.json'
-    row={'run':'collector','original_run':config.run_dir.name,'workspace_remount':resume.workspace.name,
-        'ok':True,'gpu':0,'new_model_calls':0,'new_evaluations':0,'exit_code':0,
-        'session_sha256':verified['binding']['session_sha256'],'minimum_seq':3}
-    if case=='wrong_workspace':row['workspace_remount']='other'
-    if case=='wrong_session':row['session_sha256']='0'*64
-    evidence.write_text(json.dumps(row))
-    retained={'source':'legacy_native_file','retained':True,'collector_run':'collector',
-        'archive_sha256':verified['checkpoint_sha256'],'session_sha256':verified['binding']['session_sha256'],
-        'session_id':'retained-session','minimum_seq':3}
-    if case=='retention':retained['collector_run']='other'
-    (resume.checkpoint.parent/'retention_receipt.json').write_text(json.dumps(retained))
-    if case=='conflicting_marker':(config.run_dir/'rsi_mount.json').write_text(json.dumps({'host_root':str(tmp_path)}))
-    resumed=replace(resume,legacy_workspace_evidence=None if case=='missing' else evidence)
-    before=ready.read_bytes()
-    if case!='ok':
-        with pytest.raises(ValueError):resumed.validate(config)
-    else:
-        binding=resumed.validate(config)['legacy_workspace_binding']
-        assert binding['source']=='explicit_legacy_collector' and binding['host_root']==str(resume.workspace)
-    assert ready.read_bytes()==before
-
-
 def test_configured_continuation_restores_budget_feedback_and_selects_without_rescore(tmp_path,monkeypatch):
     from dataclasses import replace
     import shutil
@@ -192,7 +160,7 @@ def test_explicit_retry_requires_terminal_preexecution_proof(tmp_path,monkeypatc
     with pytest.raises(ValueError,match='terminal retry evidence'):retry.claim(config,verified)
 
 
-def successor_fixture(tmp_path,monkeypatch,*,legacy=False,changed_prefix=False):
+def successor_fixture(tmp_path,monkeypatch,*,changed_prefix=False):
     from dataclasses import replace
     import shutil
     from rsiplat.runner.native_checkpoint import validate_native_checkpoint
@@ -201,19 +169,6 @@ def successor_fixture(tmp_path,monkeypatch,*,legacy=False,changed_prefix=False):
     prior=config.run_dir/'operator_recovery/input/native_checkpoint.tar.gz'
     prior.parent.mkdir(parents=True);shutil.copyfile(resume.checkpoint,prior)
     resume=replace(resume,checkpoint=prior)
-    if legacy:
-        (config.run_dir/'rsi_mount.json').unlink()
-        (config.run_dir/'control/agent_lease_ready.json').write_text('{}')
-        collector=config.run_dir.parent/'collector';collector.mkdir()
-        evidence=collector/'report.json'
-        evidence.write_text(json.dumps({'run':'collector','original_run':config.run_dir.name,
-            'workspace_remount':resume.workspace.name,'ok':True,'gpu':0,'new_model_calls':0,
-            'new_evaluations':0,'exit_code':0,'session_sha256':original['binding']['session_sha256'],'minimum_seq':3}))
-        retention={'source':'legacy_native_file','retained':True,'collector_run':'collector',
-            'archive_sha256':original['checkpoint_sha256'],'session_sha256':original['binding']['session_sha256'],
-            'session_id':'retained-session','minimum_seq':3}
-        (prior.parent/'retention_receipt.json').write_text(json.dumps(retention))
-        resume=replace(resume,legacy_workspace_evidence=evidence)
     verified=resume.validate(config);episode=resume.claim(config,verified)
     (config.run_dir/'monitor_trajectory.jsonl').write_text(json.dumps({
         'event':'run_continuation_requested',**json.loads((episode/'request.json').read_text())}))
@@ -238,17 +193,16 @@ def successor_fixture(tmp_path,monkeypatch,*,legacy=False,changed_prefix=False):
     (checkpoint.parent/'retention_receipt.json').write_text(json.dumps({**current,'retained':True}))
     (episode/'agent_process/report.json').write_text(json.dumps({'ok':False,'stop':'turn_error',
         'session_id':'retained-session','native_checkpoint':{**current,'retained':True}}))
-    return config,replace(resume,checkpoint=checkpoint,legacy_workspace_evidence=None,predecessor_episode=episode),episode
+    return config,replace(resume,checkpoint=checkpoint,predecessor_episode=episode),episode
 
 
-@pytest.mark.parametrize('legacy',[False,True])
-def test_explicit_successor_preserves_root_records_and_original_binding(tmp_path,monkeypatch,legacy):
-    config,resume,episode=successor_fixture(tmp_path,monkeypatch,legacy=legacy)
+def test_explicit_successor_preserves_root_records_and_original_binding(tmp_path,monkeypatch):
+    config,resume,episode=successor_fixture(tmp_path,monkeypatch)
     before={path:path.read_bytes() for path in (config.run_dir/'control').rglob('*.json')}
     verified=resume.validate(config)
     assert verified['binding']['minimum_seq']==5
-    assert verified['legacy_workspace_binding']['host_root']==str(resume.workspace)
-    assert verified['legacy_workspace_binding']['source']==('explicit_legacy_collector' if legacy else 'recorded_execution_binding')
+    assert verified['workspace_binding']['host_root']==str(resume.workspace)
+    assert verified['workspace_binding']['source']=='recorded_execution_binding'
     claimed=resume.claim(config,verified)
     assert json.loads((claimed/'request.json').read_text())['predecessor_episode']==str(episode)
     assert all(path.read_bytes()==raw for path,raw in before.items())
@@ -257,7 +211,7 @@ def test_explicit_successor_preserves_root_records_and_original_binding(tmp_path
 @pytest.mark.parametrize('case',['session','workspace','report','outcome','retention','input','monitor','prefix','outside','root_conflict'])
 def test_wrong_or_unbound_successor_is_refused(tmp_path,monkeypatch,case):
     from dataclasses import replace
-    config,resume,episode=successor_fixture(tmp_path,monkeypatch,legacy=True,changed_prefix=case=='prefix')
+    config,resume,episode=successor_fixture(tmp_path,monkeypatch,changed_prefix=case=='prefix')
     if case in {'session','input'}:
         path=episode/'request.json';data=json.loads(path.read_text())
         data['session_id' if case=='session' else 'prompt_sha256']='wrong';path.write_text(json.dumps(data))
@@ -275,10 +229,10 @@ def test_wrong_or_unbound_successor_is_refused(tmp_path,monkeypatch,case):
     with pytest.raises(ValueError):resume.validate(config)
 
 
-def test_successor_of_successor_keeps_original_collector_lineage(tmp_path,monkeypatch):
+def test_successor_of_successor_keeps_recorded_execution_lineage(tmp_path,monkeypatch):
     from dataclasses import replace
     from rsiplat.runner.native_checkpoint import validate_native_checkpoint
-    config,first,_=successor_fixture(tmp_path,monkeypatch,legacy=True)
+    config,first,_=successor_fixture(tmp_path,monkeypatch)
     verified=first.validate(config);episode=first.claim(config,verified)
     request=json.loads((episode/'request.json').read_text())
     with (config.run_dir/'monitor_trajectory.jsonl').open('a') as stream:
@@ -305,12 +259,12 @@ def test_successor_of_successor_keeps_original_collector_lineage(tmp_path,monkey
         'session_id':'retained-session','native_checkpoint':{**native,'retained':True}}))
     result=replace(first,checkpoint=checkpoint,predecessor_episode=episode).validate(config)
     assert result['binding']['minimum_seq']==7
-    assert result['legacy_workspace_binding']['source']=='explicit_legacy_collector'
-    assert result['legacy_workspace_binding']['predecessor_episode']==str(episode)
+    assert result['workspace_binding']['source']=='recorded_execution_binding'
+    assert result['workspace_binding']['predecessor_episode']==str(episode)
 
 
 def test_active_predecessor_is_not_recreated(tmp_path,monkeypatch):
-    config,resume,_=successor_fixture(tmp_path,monkeypatch,legacy=True)
+    config,resume,_=successor_fixture(tmp_path,monkeypatch)
     original_is_file=Path.is_file; original_read=Path.read_bytes
     command=Path('/proc/2147483647/cmdline')
     monkeypatch.setattr(Path,'is_file',lambda path:True if path==command else original_is_file(path))
@@ -320,7 +274,7 @@ def test_active_predecessor_is_not_recreated(tmp_path,monkeypatch):
 
 def test_linked_predecessor_path_is_refused(tmp_path,monkeypatch):
     from dataclasses import replace
-    config,resume,episode=successor_fixture(tmp_path,monkeypatch,legacy=True)
+    config,resume,episode=successor_fixture(tmp_path,monkeypatch)
     linked=tmp_path/'linked-episode'
     try:linked.symlink_to(episode,target_is_directory=True)
     except OSError:pytest.skip('symlink creation not supported by this user environment')

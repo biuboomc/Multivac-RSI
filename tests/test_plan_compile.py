@@ -15,7 +15,6 @@ from rsiplat.compute.backends.stubs import (
     RjobRlaunchBackend,
 )
 from rsiplat.host import Host
-from rsiplat.loop import InnerLoop
 from rsiplat.plan_compile import (
     ExecutionMedium,
     LogicalCycleIntent,
@@ -25,7 +24,7 @@ from rsiplat.plan_compile import (
     compile_cycle_plan,
     normalize_medium,
 )
-from rsiplat.runner import HarnessExecutor, KernelCycleImprover
+from rsiplat.runner import HarnessExecutor
 
 from conftest import make_task
 
@@ -162,22 +161,6 @@ def test_human_confirm_step(tmp_path: Path):
     assert plan.steps[0].medium == ExecutionMedium.HUMAN.value
 
 
-def test_host_compile_helper_then_innerloop(tmp_path: Path):
-    """Thin Host helper: compile then run existing InnerLoop (no kernel rewrite)."""
-    host = Host.create(make_task(strict=False, train_gpu=0), _local(tmp_path), tmp_path / "run")
-    plan = host.compile_cycle_plan(LogicalCycleIntent(preferred_medium="local"))
-    assert plan.backend_id == host.backend.capabilities().name
-
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
-    rep = InnerLoop(host, improver, max_steps=1).run()
-    assert rep.steps == 1 and rep.errors == 0
-    assert improver.last is not None
-    assert improver.last.execution.status == "ok"
-    # Compile + existing kernel path must not request HEVAL.
-    assert improver.last.observation.meta.get("heval_requested", False) is False
-    assert improver.last.improvement.meta.get("heval_requested", False) is False
-    improver.stop()
-    host.close()
 
 
 def test_refuse_slurm_and_k8s_stubs(tmp_path: Path):

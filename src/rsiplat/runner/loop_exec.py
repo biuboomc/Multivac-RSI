@@ -1,34 +1,4 @@
-"""Glue the three-block RSI kernel to a pluggable harness *executor*.
-
-The loop owns semantics. A harness (stub/dsh/codex/opencode/pi) is the
-execute-step worker: ``run_turn`` does one unit of work inside the workspace.
-This is not a Host chatting with an agent.
-
-**Product default (free exploration):** outer shell = budget / lease / hidden
-HEVAL. Inner = agent free exploration inside a persistent harness session
-(``HarnessExecutor`` → ``harness/<id>/`` + ``.rsi/``). The agent requests
-machines via ``rsiplat lease|wait|connect|release`` through the Host agent
-gate (``RSI_AGENT_GATE``). Host does **not** stage InnerLoop turns as the
-product story. Host ``ConnectCliExecutor`` is scaffold / smoke only
-(``RSI_EXECUTE_MODE=connect-cli``). ``legacy-prompt`` remains rejected.
-
-**Deprecated / non-product (Host InnerLoop scaffolding):**
-``KeepGoalImprover``, ``KernelCycleImprover`` default KeepGoal wiring, and
-``TemplatePlanImprover`` (in ``rsiplat.runner.legacy_improve``) exist for
-tests and transitional Host loops. They never request hidden HEVAL. Product
-docs/skills/CLI must not teach them as the main path.
-
-When ``AgentContext.work`` is set, agent-visible internal checks may still run
-via ``WorkContainer.exec``.
-
-Completed cycles are appended to agent-visible ``.rsi/cycles.jsonl`` (and
-``.rsi/last_cycle.json``) so multi-round InnerLoop history is durable and
-inspectable without touching the host ledger or HEVAL.
-
-When a ``WorkplaceInitializer`` (or equivalent) has written
-``.rsi/initial_plan.json``, ``KernelCycleImprover`` seeds the first execute
-prompt from that file (``seed_from_workplace=True``, default).
-"""
+"""Harness execution and workspace observation; no Host research planner."""
 
 from __future__ import annotations
 
@@ -40,9 +10,6 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
 from rsiplat.agent import AgentContext
-from rsiplat.initialization import load_workplace_initial_plan
-from rsiplat.targets import pick_selected_target
-from rsiplat.kernel import CycleResult, ThreeBlockKernel
 from rsiplat.runner.engines import ENGINE_CLASSES
 from rsiplat.runner.cycle_history import (
     format_history_for_prompt,
@@ -100,10 +67,6 @@ class ImprovementPlan:
     meta: Mapping[str, object] = field(default_factory=dict)
 
 
-class PlannerStrategy(Protocol):
-    """Optional injectable planner; must not nest ``KernelCycleImprover``."""
-
-    def plan(self, ctx: AgentContext, observation: Observation) -> ImprovementPlan: ...
 
 
 # ---------------------------------------------------------------------------
@@ -235,19 +198,7 @@ def _plan_prompt(plan: Any) -> str:
         return plan
     if isinstance(plan, dict) and plan.get("prompt"):
         return str(plan["prompt"])
-    if isinstance(plan, Observation):
-        return _plan_prompt(
-            ImprovementPlan(
-                prompt=_default_next_prompt(plan),
-                rationale=plan.summary,
-                based_on_ok=plan.ok,
-            )
-        )
-    result = getattr(plan, "execution", None)
-    if isinstance(result, HarnessTurnResult) and result.messages:
-        last = result.messages[-1].content
-        return f"Continue. Last executor output:\n{last[:800]}"
-    return str(plan)
+    raise TypeError('executor requires an Agent-authored prompt or plan')
 
 
 def _parse_check_specs(data: Any) -> tuple[CheckSpec, ...]:
@@ -340,44 +291,6 @@ def run_check(spec: CheckSpec, workspace: Path, work: Any | None = None) -> Chec
         return CheckResult(name=spec.name, ok=False, error=str(e))
 
 
-def _default_next_prompt(
-    observation: Observation,
-    *,
-    history_block: str = "",
-    selected_target: str | None = None,
-) -> str:
-    lines: list[str] = []
-    if observation.ok:
-        lines.append("Previous cycle succeeded.")
-    else:
-        lines.append("Previous cycle needs fixes.")
-    if selected_target:
-        lines.append(f"Selected improvement target: {selected_target}")
-    if observation.summary:
-        lines.append(f"Summary: {observation.summary}")
-    if observation.checks:
-        for c in observation.checks:
-            status = "ok" if c.ok else "FAIL"
-            bit = f"Check {c.name}: {status}"
-            if c.exit_code is not None:
-                bit += f" exit={c.exit_code}"
-            if c.error:
-                bit += f" error={c.error}"
-            lines.append(bit)
-            if not c.ok and c.stderr.strip():
-                lines.append(f"  stderr: {c.stderr.strip()[:400]}")
-    execution = observation.execution
-    if isinstance(execution, HarnessTurnResult):
-        lines.append(f"Executor status: {execution.status}")
-        if execution.error:
-            lines.append(f"Executor error: {execution.error}")
-        if execution.messages:
-            last = execution.messages[-1].content
-            lines.append(f"Last executor output:\n{last[:800]}")
-    if history_block.strip():
-        lines.append(history_block.strip())
-    lines.append("Produce the next concrete improvement and apply it in the workspace.")
-    return "\n".join(lines)
 
 
 _KEEP_GOAL_TAIL = (
@@ -928,297 +841,16 @@ class WorkspaceObserver:
 # ---------------------------------------------------------------------------
 
 
-class NextPlanImprover:
-    """Legacy: next plan is the observation object itself."""
-
-    def reflect_improve(self, ctx: AgentContext, observation: Any) -> Any:
-        return observation
-
-
-class KeepGoalImprover:
-    """DEPRECATED — non-product Host InnerLoop path.
-
-    Keeps the original execute goal instead of Host-rewriting the next prompt.
-    Product default is free exploration in the harness session; do not teach
-    KeepGoal as the main path. Retained for transitional ``KernelCycleImprover``
-    wiring and tests.
-    """
-
-    def __init__(self, goal: str | None = None) -> None:
-        self._goal = (goal or "").strip() or None
-
-    def set_goal(self, goal: str | None) -> None:
-        g = (goal or "").strip()
-        if g:
-            self._goal = g
-
-    def reflect_improve(self, ctx: AgentContext, observation: Any) -> ImprovementPlan:
-        if not isinstance(observation, Observation):
-            observation = Observation(
-                execution=observation,
-                checks=(),
-                summary=_summarize(observation, ()),
-                ok=_execution_ok(observation),
-            )
-        selected_id: str | None = None
-        compat = getattr(ctx, "compatibility", None)
-        if compat is not None:
-            targets = getattr(compat, "targets", ()) or ()
-            resources = getattr(compat, "resources", None)
-            chosen = pick_selected_target(targets, available_resources=resources)
-            if chosen is not None:
-                selected_id = chosen.id
-        base = self._goal or "Continue the current task goal."
-        prompt = base + "\n\n" + _KEEP_GOAL_TAIL
-        meta: dict[str, object] = {
-            "planner": "keep-goal",
-            "heval_requested": False,
-        }
-        if selected_id is not None:
-            meta["selected_target"] = selected_id
-        plan = ImprovementPlan(
-            prompt=prompt,
-            rationale=observation.summary or "keep-goal",
-            based_on_ok=observation.ok,
-            meta=meta,
-        )
-        ctx.log(
-            "improve",
-            planner="keep-goal",
-            based_on_ok=plan.based_on_ok,
-            selected_target=selected_id,
-        )
-        return plan
-
-
-
-class StrategyPlanImprover:
-    """Reflect/improve via an injectable ``PlannerStrategy`` (no nested loop)."""
-
-    def __init__(self, strategy: PlannerStrategy) -> None:
-        self.strategy = strategy
-
-    def reflect_improve(self, ctx: AgentContext, observation: Any) -> ImprovementPlan:
-        if not isinstance(observation, Observation):
-            observation = Observation(
-                execution=observation,
-                checks=(),
-                summary=_summarize(observation, ()),
-                ok=_execution_ok(observation),
-            )
-        return self.strategy.plan(ctx, observation)
-
-
-class ExecutorPlanImprover:
-    """Optional: refine the next prompt with one extra harness turn.
-
-    Reuses the *same* ``HarnessExecutor`` instance (already started by execute)
-    so there is no second ``start`` and no nested ``KernelCycleImprover``.
-    Falls back to the deprecated template plan if the planner turn errors.
-    Non-product Host scaffolding.
-    """
-
-    def __init__(self, executor: HarnessExecutor) -> None:
-        from rsiplat.runner.legacy_improve import TemplatePlanImprover
-
-        self.executor = executor
-        self._template = TemplatePlanImprover()
-
-    def reflect_improve(self, ctx: AgentContext, observation: Any) -> ImprovementPlan:
-        draft = self._template.reflect_improve(ctx, observation)
-        ask = (
-            "Reply with ONLY the next execute prompt for the RSI loop.\n\n"
-            f"{draft.prompt[:2000]}"
-        )
-        result = self.executor.run_turn(ctx, ask)
-        if result.status != "ok" or not result.messages:
-            return draft
-        content = result.messages[-1].content.strip() or draft.prompt
-        return ImprovementPlan(
-            prompt=content,
-            rationale=draft.rationale,
-            based_on_ok=draft.based_on_ok,
-            meta={"planner": "executor-turn", "fallback": "template"},
-        )
-
-
-# ---------------------------------------------------------------------------
-# InnerLoop Improver: one kernel cycle per step
-# ---------------------------------------------------------------------------
-
-
-class KernelCycleImprover:
-    """One ``InnerLoop.step`` = one Execute → Observe → Improve cycle.
-
-    **Not the product default.** Product path is free exploration inside a
-    harness session; Host does not stage this InnerLoop as the main story.
-    This class remains for tests, recursive wrapping, and transitional Host
-    loops.
-
-    Defaults when used (deprecated KeepGoal wrapping):
-    * observe = ``WorkspaceObserver`` (runs only if checks exist; no HEVAL)
-    * improve = ``KeepGoalImprover`` (deprecated; does not replace the goal)
-    * persist = append ``.rsi/cycles.jsonl`` after each completed cycle
-    * first plan = ``initial_plan`` arg, else ``.rsi/initial_plan.json`` from
-      ``WorkplaceInitializer`` when ``seed_from_workplace=True``
-
-    ``agent_owned=False`` no longer auto-selects ``TemplatePlanImprover``;
-    pass ``improver=`` explicitly for that shelved Host-written next-prompt path.
-
-    Set ``planner_via_executor=True`` to refine the next prompt with one
-    extra turn on the same harness (still no nested cycle / double-start).
-    Set ``persist_cycles=False`` to disable workplace JSONL writes.
-
-    Pair with initialization::
-
-        InnerLoop(host, KernelCycleImprover(),
-                  initializer=default_workplace_initializer())
-
-    For recursive Level-n RSI, pass a ``RecursiveSubject`` (or any Executor)
-    via ``executor=`` so the same Improver / three-block shape runs with a
-    different Execute meaning — no second loop language.
-    """
-
-    def __init__(
-        self,
-        engine_id: str | None = None,
-        *,
-        executor=None,
-        tester=None,
-        improver=None,
-        stop_on_executor_error: bool = True,
-        planner_via_executor: bool = False,
-        checks: Sequence[CheckSpec] | None = None,
-        persist_cycles: bool = True,
-        initial_plan: Any = None,
-        seed_from_workplace: bool = True,
-        agent_owned: bool | None = None,
-    ) -> None:
-        if executor is not None:
-            self.executor = executor
-        else:
-            # Product default: HarnessExecutor (engine via RSI_HARNESS / arg).
-            # RSI_EXECUTE_MODE=connect-cli → ConnectCliExecutor scaffold only.
-            self.executor = build_executor(engine_id)
-        if tester is None:
-            tester = WorkspaceObserver(checks=checks)
-        if agent_owned is None:
-            raw = (os.environ.get("RSI_AGENT_OWNED_LOOP") or "").strip().lower()
-            if raw in {"0", "false", "no", "off"}:
-                agent_owned = False
-            elif raw in {"1", "true", "yes", "on"}:
-                agent_owned = True
-            else:
-                agent_owned = True
-        self.agent_owned = bool(agent_owned)
-        if improver is None:
-            if planner_via_executor:
-                if not isinstance(self.executor, HarnessExecutor):
-                    raise TypeError(
-                        "planner_via_executor requires a HarnessExecutor; "
-                        "got custom executor={0!r}".format(type(self.executor).__name__)
-                    )
-                improver = ExecutorPlanImprover(self.executor)
-            elif self.agent_owned:
-                improver = KeepGoalImprover(
-                    goal=_plan_prompt(initial_plan) if initial_plan is not None else None
-                )
-            else:
-                # TemplatePlanImprover (Host-written next prompt) is shelved —
-                # not auto-selected via agent_owned=False / RSI_AGENT_OWNED_LOOP=0.
-                # Legacy tests must pass improver=TemplatePlanImprover() explicitly.
-                raise ValueError(
-                    "agent_owned=False no longer auto-wires TemplatePlanImprover "
-                    "(Host-written next prompt). Pass improver= explicitly for "
-                    "legacy tests, or leave agent_owned default (deprecated KeepGoal)."
-                )
-        elif self.agent_owned and isinstance(improver, KeepGoalImprover) and initial_plan is not None:
-            improver.set_goal(_plan_prompt(initial_plan))
-        self.kernel = ThreeBlockKernel(self.executor, tester, improver)
-        self.stop_on_executor_error = stop_on_executor_error
-        self.persist_cycles = persist_cycles
-        self.seed_from_workplace = seed_from_workplace
-        self.last: CycleResult | None = None
-        self._next_plan: Any = initial_plan
-        self._seeded_from_workplace = False
-
-    def _maybe_seed_plan(self, ctx: AgentContext) -> None:
-        """Load workplace initial plan once if no plan was supplied yet."""
-        if self._next_plan is not None or not self.seed_from_workplace:
-            return
-        if self._seeded_from_workplace:
-            return
-        self._seeded_from_workplace = True
-        loaded = load_workplace_initial_plan(_workspace_of(ctx))
-        if loaded is None:
-            return
-        meta: dict[str, object] = {"planner": "workplace-init", "heval_requested": False}
-        compat = getattr(ctx, "compatibility", None)
-        if compat is not None:
-            chosen = pick_selected_target(
-                getattr(compat, "targets", ()) or (),
-                available_resources=getattr(compat, "resources", None),
-            )
-            if chosen is not None:
-                meta["selected_target"] = chosen.id
-        self._next_plan = ImprovementPlan(
-            prompt=loaded["prompt"],
-            rationale=loaded.get("rationale") or "workplace initial plan",
-            based_on_ok=None,
-            meta=meta,
-        )
-        keep = getattr(self.kernel, "improver", None)
-        if isinstance(keep, KeepGoalImprover):
-            keep.set_goal(loaded["prompt"])
-        ctx.log(
-            "seed_plan",
-            source="workplace",
-            heval=False,
-            selected_target=meta.get("selected_target"),
-        )
-
-    def step(self, ctx: AgentContext, i: int) -> bool:
-        self._maybe_seed_plan(ctx)
-        self.last = self.kernel.run_once(ctx, self._next_plan)
-        self._next_plan = self.last.improvement
-        if self.persist_cycles:
-            workspace = _workspace_of(ctx)
-            persist_cycle(
-                workspace,
-                cycle=i,
-                observation=self.last.observation,
-                improvement=self.last.improvement,
-                execution=self.last.execution,
-            )
-            ctx.log("cycle_persist", cycle=i, path=str(workspace / ".rsi" / "cycles.jsonl"))
-        execution = self.last.execution
-        if self.stop_on_executor_error and isinstance(execution, HarnessTurnResult):
-            if execution.status != "ok":
-                return False
-        return True
-
-    def stop(self) -> None:
-        stop = getattr(self.executor, "stop", None)
-        if callable(stop):
-            stop()
-
-
 __all__ = [
     "CHECKS_REL",
     "CheckResult",
     "CheckSpec",
     "ConnectCliExecutor",
     "EXECUTE_MODE_ENV",
-    "ExecutorPlanImprover",
     "HarnessExecutor",
     "ImprovementPlan",
-    "KeepGoalImprover",
-    "KernelCycleImprover",
-    "NextPlanImprover",
     "Observation",
     "PassThroughObserver",
-    "PlannerStrategy",
-    "StrategyPlanImprover",
     "WorkspaceObserver",
     "build_executor",
     "discover_checks",

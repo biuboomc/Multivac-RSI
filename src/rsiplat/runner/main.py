@@ -20,13 +20,11 @@ def select_loop_mode(inventory: dict | None, *, configured_ownership: str | None
             raise ValueError("configured runtime requires agent_owned loop")
         return configured_ownership
     raw = inventory if isinstance(inventory, dict) else {}
-    intent = raw.get("run_intent")
-    if isinstance(intent, dict) and str(intent.get("ownership") or "").strip() == "agent_owned":
-        return "agent_owned"
-    goals = raw.get("evaluation_goals")
-    if isinstance(goals, dict) and str(goals.get("ownership") or "").strip() == "agent_owned":
-        return "agent_owned"
-    return "host_orchestrated"
+    intent = raw.get("run_intent", {})
+    declared = intent.get("ownership") if isinstance(intent, dict) else None
+    if declared not in (None, "agent_owned"):
+        raise ValueError("runtime supports only agent_owned loop")
+    return "agent_owned"
 
 
 def owned_progress_from_gate() -> dict:
@@ -178,12 +176,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list", action="store_true", help="list known open-source harness ids")
     p.add_argument("--init-surfaces", action="store_true",
                    help="create harness/{stub,dsh,codex,opencode,pi}/ trees and exit")
-    p.add_argument("--own-loop", action="store_true",
-                   help="DEPRECATED / non-product: multi-turn container-owned loop. "
-                        "Product default is a free-exploration harness session "
-                        "(single run_turn / agent_cpu); Host does not stage InnerLoop")
-    p.add_argument("--max-turns", type=int, default=0,
-                   help="own-loop safety cap; 0 means only the agent stops")
     args = p.parse_args(argv)
 
     if args.list:
@@ -284,8 +276,8 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         start_cfg["agent_driver"] = AgentDriverSpec(**start_cfg["agent_driver"]).to_dict()
     elif driver_base:
         from rsiplat.agent_driver import AgentDriverSpec
-        legacy_env = {**os.environ, "RSI_AGENT_TIMEOUT_S": os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")}
-        start_cfg["agent_driver"] = AgentDriverSpec.from_env(legacy_env).to_dict()
+        driver_env = {**os.environ, "RSI_AGENT_TIMEOUT_S": os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")}
+        start_cfg["agent_driver"] = AgentDriverSpec.from_env(driver_env).to_dict()
     harness.start(workdir=workdir, config=start_cfg)
     try:
         from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief
@@ -314,41 +306,19 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
             from rsiplat.iteration_stop import IterationStop
 
             stop = IterationStop.from_mapping(iteration_raw)
-            if select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership")) == "agent_owned":
-                from rsiplat.runner.own_loop import run_owned_session
-
-                report = run_owned_session(
-                    harness, prompt=prompt, workdir=workdir,
-                    session_id=args.session_id, stop=stop,
-                    progress_reader=owned_progress_from_gate,
-                    deadline_at=start_cfg.get('iteration_deadline_at'),
-                    budget_deadline_at=start_cfg.get('run_deadline_at'),
-                )
-            else:
-                from rsiplat.runner.iteration_session import run_iteration_session
-
-                report = run_iteration_session(
-                    harness, prompt=prompt, workdir=workdir,
-                    session_id=args.session_id, stop=stop,
-                )
+            select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership"))
+            from rsiplat.runner.own_loop import run_owned_session
+            report = run_owned_session(
+                harness, prompt=prompt, workdir=workdir,
+                session_id=args.session_id, stop=stop,
+                progress_reader=owned_progress_from_gate,
+                deadline_at=start_cfg.get('iteration_deadline_at'),
+                budget_deadline_at=start_cfg.get('run_deadline_at'),
+            )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts
             )
-            print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
-            return 0 if ok else 1
-        if args.own_loop:
-            from rsiplat.runner.own_loop import run_owned_session
-
-            cap = args.max_turns if args.max_turns > 0 else None
-            report = run_owned_session(
-                harness,
-                prompt=prompt,
-                workdir=workdir,
-                session_id=args.session_id,
-                max_turns=cap,
-            )
-            ok = report.get("stop") not in {"turn_error", "provider_refusal", "driver_usage_unresolved", "driver_service_unavailable"}
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)

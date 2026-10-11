@@ -37,7 +37,7 @@ def test_agent_owned_session_uses_only_agent_authored_next_prompt(tmp_path: Path
 def test_agent_owned_session_enforces_attempt_cap_without_host_continuation(tmp_path: Path):
     rsi = tmp_path / ".rsi"
     rsi.mkdir()
-    status = rsi / "iteration_status.json"
+    status = tmp_path / ".rsi_iteration_status.json"
     prompts: list[str] = []
 
     class Harness:
@@ -61,7 +61,9 @@ def test_agent_owned_session_enforces_attempt_cap_without_host_continuation(tmp_
 
 def test_startup_ownership_selects_agent_loop_without_benchmark_logic():
     assert select_loop_mode({"run_intent": {"ownership": "agent_owned"}}) == "agent_owned"
-    assert select_loop_mode({"evaluation_goals": {"ownership": "host_orchestrated"}}) == "host_orchestrated"
+    assert select_loop_mode({}) == "agent_owned"
+    with pytest.raises(ValueError,match="only agent_owned"):
+        select_loop_mode({"run_intent": {"ownership": "host_orchestrated"}})
 
 
 @pytest.mark.parametrize("continuation,reason", [(None, "continuation_missing"), ("broken JSON", "continuation_invalid"), ('{"prompt":""}', "continuation_invalid")])
@@ -151,7 +153,7 @@ def test_earliest_authoritative_deadline_wins_and_workspace_cannot_reset_it(tmp_
 @pytest.mark.parametrize('deadline',[True,-1,float('nan'),float('inf'),'1600'])
 def test_invalid_deadline_refused_before_driver_call(tmp_path,deadline):
     with pytest.raises(ValueError,match='finite wall-clock'):
-        run_owned_session(None,prompt='goal',workdir=tmp_path,budget_deadline_at=deadline)
+        run_owned_session(None,prompt='goal',workdir=tmp_path,stop=IterationStop(),budget_deadline_at=deadline)
 
 
 def test_expired_deadline_preserves_unknown_progress_when_gate_unreachable(tmp_path):

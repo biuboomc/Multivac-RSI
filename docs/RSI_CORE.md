@@ -1,5 +1,9 @@
 # RSI core (v1)
 
+> Historical design snapshot. InnerLoop and Host planner implementations have
+> been deleted; there is no legacy entry point. See REPOSITORY_RESTRUCTURING.md
+> for the current Agent-owned runtime and removed interfaces.
+
 The v1 core is intentionally small.  It defines a workflow, not a domain
 implementation:
 
@@ -312,4 +316,3 @@ workspace and projected feedback. It never names a benchmark, model, training
 framework or candidate kind. `EvalBroker` publishes the same aggregate-only
 `.rsi/iteration_status.json` contract for every task, so attempts, wall-time
 and `agent_decides` can use one runtime path.
-

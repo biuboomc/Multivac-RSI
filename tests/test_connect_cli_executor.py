@@ -11,15 +11,7 @@ import pytest
 from rsiplat.agent_gate import AGENT_GATE_ENV
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
-from rsiplat.loop import InnerLoop
-from rsiplat.runner.loop_exec import (
-    EXECUTE_MODE_ENV,
-    ConnectCliExecutor,
-    HarnessExecutor,
-    KernelCycleImprover,
-    build_executor,
-    resolve_execute_mode,
-)
+from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV, ConnectCliExecutor, HarnessExecutor, build_executor, resolve_execute_mode
 
 from conftest import make_task
 
@@ -50,85 +42,3 @@ def test_build_executor_default_harness(monkeypatch):
     monkeypatch.setenv(EXECUTE_MODE_ENV, "legacy-prompt")
     with pytest.raises(ValueError, match="removed|harness session"):
         build_executor("stub")
-
-
-def test_connect_cli_executor_one_cycle(tmp_path, monkeypatch):
-    """Scaffold ConnectCliExecutor still works when constructed explicitly."""
-    task = make_task(strict=False, train_gpu=0)
-    backend = LocalProcessBackend(tmp_path / "units")
-    host = Host.create(task, backend, tmp_path / "run")
-    sock = host.start_agent_gate()
-    monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
-    host.bootstrap_workplace()
-    ws = host.agent_context().workspace
-
-    improver = KernelCycleImprover(
-        executor=ConnectCliExecutor(image="local:test-connect", role="env"),
-        checks=(),
-    )
-    rep = InnerLoop(host, improver, max_steps=1).run()
-    assert rep.steps == 1
-    assert improver.last is not None
-    assert improver.last.execution.status == "ok"
-    assert (ws / ".rsi" / "connect_marker.txt").read_text(encoding="utf-8").startswith(
-        "connect-cli-ok"
-    )
-    last = json.loads((ws / ".rsi" / "last_connect.json").read_text(encoding="utf-8"))
-    assert last["execute_mode"] == "connect-cli"
-    assert last["heval_requested"] is False
-    assert "begin" not in json.dumps(last.get("entry") or {}).lower()
-    cycles = (ws / ".rsi" / "cycles.jsonl").read_text(encoding="utf-8")
-    assert any(ln.strip() for ln in cycles.splitlines())
-    assert improver.last.improvement is not None
-    assert improver.last.improvement.prompt
-    improver.stop()
-    host.close()
-
-
-def test_default_improver_is_harness_without_env(tmp_path, monkeypatch):
-    """No RSI_EXECUTE_MODE → HarnessExecutor product path."""
-    monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    monkeypatch.setenv("RSI_HARNESS", "stub")
-    task = make_task(strict=False, train_gpu=0)
-    host = Host.create(task, LocalProcessBackend(tmp_path / "u"), tmp_path / "r")
-    sock = host.start_agent_gate()
-    monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
-    host.bootstrap_workplace()
-    improver = KernelCycleImprover(checks=())
-    assert isinstance(improver.executor, HarnessExecutor)
-    assert not isinstance(improver.executor, ConnectCliExecutor)
-    assert improver.executor.engine_id == "stub"
-    rep = InnerLoop(host, improver, max_steps=1).run()
-    assert rep.steps == 1
-    assert improver.last.execution.status == "ok"
-    improver.stop()
-    host.close()
-
-
-def test_kernel_uses_connect_via_env(tmp_path, monkeypatch):
-    """Scaffold path: RSI_EXECUTE_MODE=connect-cli selects ConnectCliExecutor."""
-    monkeypatch.setenv(EXECUTE_MODE_ENV, "connect-cli")
-    monkeypatch.setenv("RSI_CONNECT_IMAGE", "local:env-mode")
-    task = make_task(strict=False, train_gpu=0)
-    host = Host.create(task, LocalProcessBackend(tmp_path / "u"), tmp_path / "r")
-    sock = host.start_agent_gate()
-    monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
-    host.bootstrap_workplace()
-    improver = KernelCycleImprover(checks=())
-    assert isinstance(improver.executor, ConnectCliExecutor)
-    rep = InnerLoop(host, improver, max_steps=1).run()
-    assert rep.steps == 1
-    assert improver.last.execution.status == "ok"
-    improver.stop()
-    host.close()
-
-
-def test_default_improver_is_harness_not_connect_cli(monkeypatch):
-    """build_executor / default KernelCycleImprover use HarnessExecutor."""
-    monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    ex = build_executor("stub")
-    assert isinstance(ex, HarnessExecutor)
-    improver = KernelCycleImprover("stub", checks=())
-    assert isinstance(improver.executor, HarnessExecutor)
-    assert type(improver.executor).__name__ == "HarnessExecutor"
-    assert not isinstance(improver.executor, ConnectCliExecutor)

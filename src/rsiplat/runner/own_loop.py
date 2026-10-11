@@ -83,22 +83,15 @@ def run_owned_session(
     workdir: Path,
     session_id: str = "agent",
     max_turns: int | None = None,
-    stop: IterationStop | None = None,
+    stop: IterationStop,
     progress_reader: Callable[[], Mapping[str, Any]] | None = None,
     deadline_at: float | None = None,
     budget_deadline_at: float | None = None,
     wall_clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
-    """Run turns until the agent stops.
-
-    With ``stop`` supplied, this is the product Agent-owned path: the Host
-    sends the initial prompt once and never fabricates a continuation prompt.
-    The Agent writes ``.rsi/agent_next.json`` after each turn; the Host only
-    enforces the configured safety policy and reads aggregate progress.
-
-    Without ``stop`` the legacy compatibility behavior and return shape are
-    preserved for existing explicit callers.
-    """
+    """Follow Agent-authored continuation under the configured stop policy."""
+    if not isinstance(stop, IterationStop):
+        raise TypeError('Agent session requires an explicit IterationStop')
 
     def progress() -> dict[str, Any]:
         if progress_reader is not None:
@@ -106,8 +99,6 @@ def run_owned_session(
         for candidate in (
             Path(workdir) / "mount_space" / ".rsi_iteration_status.json",
             Path(workdir) / ".rsi_iteration_status.json",
-            Path(workdir) / "mount_space" / ".rsi" / "iteration_status.json",
-            Path(workdir) / ".rsi" / "iteration_status.json",
         ):
             if not candidate.is_file():
                 continue
@@ -134,7 +125,7 @@ def run_owned_session(
         if deadlines and clock()>=deadlines[0][0]:
             return deadlines[0][1]
         if stop is not None and stop.mode=='wall_time' and deadline_at is None and time.monotonic()-started>=float(stop.wall_s or 0):
-            return 'wall_time'  # Explicit legacy caller without frozen timing.
+            return 'wall_time'
         return None
     current = prompt
     turn = 0

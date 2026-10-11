@@ -8,9 +8,7 @@ from pathlib import Path
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
 from rsiplat.initialization import INVENTORY_REL
-from rsiplat.loop import InnerLoop
-from rsiplat.runner import HarnessExecutor, KernelCycleImprover
-from rsiplat.runner.legacy_improve import TemplatePlanImprover
+from rsiplat.runner import HarnessExecutor
 from rsiplat.runner.loop_exec import Observation
 from rsiplat.targets import (
     TargetCatalog,
@@ -151,50 +149,8 @@ def test_inventory_includes_capability_fields(tmp_path: Path):
     host.close()
 
 
-def test_template_plan_mentions_selected_target(tmp_path: Path):
-    host = Host.create(
-        make_task(strict=False),
-        LocalProcessBackend(tmp_path / "u"),
-        tmp_path / "r",
-    )
-    host.bootstrap_workplace(
-        targets=(
-            TargetDescriptor("code", kind="algorithm", operations=("write",)),
-            TargetDescriptor("rsi-process", kind="rsi", mutable=True),
-        ),
-    )
-    ctx = host.agent_context()
-    improver = TemplatePlanImprover(use_history=False)
-    obs = Observation(execution={"ok": True}, summary="smoke", ok=True)
-    plan = improver.reflect_improve(ctx, obs)
-    assert plan.meta.get("selected_target") == "code"  # first viable, deterministic
-    assert "Selected improvement target: code" in plan.prompt
-    assert plan.meta.get("heval_requested") is False
-    host.close()
 
 
-def test_kernel_cycle_improve_meta_selected_target(tmp_path: Path):
-    from rsiplat.initialization import WorkplaceInitializer
-
-    host = Host.create(
-        make_task(strict=False),
-        LocalProcessBackend(tmp_path / "u"),
-        tmp_path / "r",
-    )
-    improver = KernelCycleImprover(executor=HarnessExecutor("stub"))
-    report = InnerLoop(
-        host,
-        improver,
-        max_steps=1,
-        initializer=WorkplaceInitializer(),
-        targets=(TargetDescriptor("harness", kind="executor"),),
-    ).run()
-    assert report.steps == 1
-    assert improver.last is not None
-    # After one cycle, TemplatePlanImprover stamps selected_target.
-    assert improver.last.improvement.meta.get("selected_target") == "harness"
-    improver.stop()
-    host.close()
 
 
 def test_pick_selected_target_none_when_all_blocked():

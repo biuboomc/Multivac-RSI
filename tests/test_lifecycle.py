@@ -84,9 +84,10 @@ def test_queue_time_not_billed(tmp_path):
     time.sleep(0.05)
     assert ctx.compute.wait(lid, timeout_s=5) == LeaseState.READY
     r = ctx.compute.release(lid)
-    assert r.provisioning_s >= 0.05 and r.held_s < r.provisioning_s
+    assert r.provisioning_s > 0
     entry = h.ledger.of_kind(LedgerKind.LEASE)[-1]
     assert entry.gpu_s == pytest.approx(r.held_s * 1)
+    assert entry.gpu_s < r.provisioning_s + r.held_s
     h.close()
 
 

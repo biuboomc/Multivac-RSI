@@ -21,7 +21,7 @@ def test_cli_leaves_omitted_image_to_host_and_preserves_explicit_override(monkey
     assert seen[1]['image']==OTHER
 
 
-@pytest.mark.parametrize('extra',[{'train_image':PIN},{'lease_images':{'train':PIN}}])
+@pytest.mark.parametrize('extra',[{'lease_images':{'train':PIN}}])
 def test_missing_image_resolves_configured_train_pin_before_remote_allocation(tmp_path,extra):
     task=replace(make_task(strict=False,train_gpu=1),extra=extra)
     backend=FakeGpuBackend();host=Host.create(task,backend,tmp_path/'run')

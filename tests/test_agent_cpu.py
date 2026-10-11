@@ -24,6 +24,7 @@ from rsiplat.compute.backend import BackendState
 from rsiplat.compute.lease import ExecResult, Role
 from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
 from rsiplat.runner.main import main
+from rsiplat.iteration_stop import IterationStop
 from rsiplat.runner.own_loop import next_prompt_from_turn, run_owned_session
 
 
@@ -59,8 +60,8 @@ class _Turns:
 
 def test_owned_session_follows_only_agent_next(tmp_path: Path):
     harness = _Turns(tmp_path)
-    report = run_owned_session(harness, prompt="first", workdir=tmp_path)
-    assert report == {"stop": "agent", "turns": 2}
+    report = run_owned_session(harness, prompt="first", workdir=tmp_path, stop=IterationStop())
+    assert report == {"stop": "agent", "turns": 2, "completed_attempts": 0}
     assert harness.prompts == ["first", "second"]
     assert not (tmp_path / ".rsi" / "agent_next.json").exists()
 
@@ -70,7 +71,7 @@ def test_owned_session_stops_when_turn_fails(tmp_path: Path):
         def run_turn(self, prompt: str, *, session_id: str | None = None) -> HarnessTurnResult:
             return HarnessTurnResult(messages=(), status="error", error="nope")
 
-    report = run_owned_session(_Bad(), prompt="x", workdir=tmp_path, max_turns=5)
+    report = run_owned_session(_Bad(), prompt="x", workdir=tmp_path, max_turns=5, stop=IterationStop())
     assert report["stop"] == "turn_error"
     assert report["turns"] == 1
 
@@ -93,8 +94,8 @@ def test_meta_next_prompt_and_cap(tmp_path: Path):
                 status="ok",
             )
 
-    report = run_owned_session(_Meta(), prompt="start", workdir=tmp_path, max_turns=3)
-    assert report == {"stop": "max_turns", "turns": 3}
+    report = run_owned_session(_Meta(), prompt="start", workdir=tmp_path, max_turns=3, stop=IterationStop())
+    assert report == {"stop": "max_turns", "turns": 3, "completed_attempts": 0}
 
 
 def test_missing_decision_does_not_invent_a_turn(tmp_path: Path):
@@ -105,32 +106,6 @@ def test_missing_decision_does_not_invent_a_turn(tmp_path: Path):
     assert next_prompt_from_turn(result, tmp_path) is None
 
 
-def test_own_loop_cli_one_stub_turn(tmp_path: Path, monkeypatch, capsys):
-    monkeypatch.setattr(
-        "rsiplat.runner.main.PLATFORM_MOUNT_ROOT",
-        tmp_path / "mount-absent",
-    )
-    rc = main(
-        [
-            "--own-loop",
-            "--harness",
-            "stub",
-            "--workdir",
-            str(tmp_path),
-            "--prompt",
-            "ping",
-            "--session-id",
-            "s",
-        ]
-    )
-    assert rc == 0
-    out = capsys.readouterr().out
-    # live_env marker may precede the final report JSON
-    report_line = [ln for ln in out.splitlines() if ln.strip().startswith("{")][-1]
-    body = json.loads(report_line)
-    assert body["ok"] is True
-    assert body["stop"] == "agent"
-    assert body["turns"] == 1
 
 
 def test_agent_cpu_worker_is_one_gpu0_lease(gpu_host, tmp_path: Path):
@@ -308,7 +283,12 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     outside = tmp_path / "weights"
     outside.write_text("weights", encoding="utf-8")
     (stage / "artifacts").mkdir()
-    (stage / "artifacts" / "gen0").symlink_to(outside)
+    try:
+        (stage / "artifacts" / "gen0").symlink_to(outside)
+    except OSError as error:
+        if getattr(error,"winerror",None)==1314:
+            pytest.skip("Windows symlink privilege unavailable")
+        raise
     (stage / ".codex" / "plugins").mkdir(parents=True)
     (stage / ".codex" / "plugins" / "secret.yaml").write_text("do-not-copy\n", encoding="utf-8")
     (stage / ".agents").mkdir()

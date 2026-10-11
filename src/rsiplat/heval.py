@@ -29,15 +29,10 @@ from rsiplat.eval_contract import (
     BOUNDARY_NOTE as EVAL_BOUNDARY_NOTE,
     EvalItem,
     EvalProfile,
-    EvalSession,
-    FinalSelection,
-    ObserveResult,
-    AttemptIncompleteError,
     default_profile_path,
     load_eval_profile,
     profile_to_target,
     register_eval_profile,
-    write_smoke_summary,
 )
 from rsiplat.targets import TargetCatalog, TargetDescriptor
 
@@ -170,38 +165,6 @@ class AgentTaskView:
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_TASK_FIELDS}
 
 
-@dataclass(frozen=True)
-class AgentEvalResult:
-    """Whitelisted observe/submit projection toward the agent."""
-
-    attempt_id: str
-    score: float | None
-    aggregate: float | None
-    status: str
-    primary_metric: str
-    profile_id: str
-    per_item: Mapping[str, float] | None
-    ok: bool
-    n_tasks: int
-    improved: bool | None = None
-    selected: bool = False
-    boundary: str = BOUNDARY_NOTE
-
-    def to_dict(self) -> dict[str, Any]:
-        d: dict[str, Any] = {
-            "attempt_id": self.attempt_id,
-            "score": self.score,
-            "aggregate": self.aggregate,
-            "status": self.status,
-            "primary_metric": self.primary_metric,
-            "profile_id": self.profile_id,
-            "per_item": dict(self.per_item) if self.per_item is not None else None,
-            "ok": self.ok,
-            "n_tasks": self.n_tasks,
-            "improved": self.improved,
-            "selected": self.selected,
-        }
-        return {k: v for k, v in d.items() if k in AGENT_VISIBLE_RESULT_FIELDS}
 
 
 def _dataset_agent_view(ds: Any) -> dict[str, Any] | None:
@@ -267,46 +230,6 @@ def sanitize_task_view(
     )
 
 
-def project_agent_result(
-    observe: ObserveResult | None = None,
-    *,
-    selection: FinalSelection | None = None,
-    improved: bool | None = None,
-    include_per_item: bool = True,
-) -> AgentEvalResult:
-    """Whitelist fields returned toward the agent (no paths / gold / secrets)."""
-    if observe is None and selection is None:
-        raise ValueError("project_agent_result needs observe and/or selection")
-    if observe is not None:
-        per_item = dict(observe.per_item) if include_per_item else None
-        return AgentEvalResult(
-            attempt_id=observe.attempt_id,
-            score=observe.aggregate,
-            aggregate=observe.aggregate,
-            status=observe.status,
-            primary_metric=observe.primary_metric,
-            profile_id=observe.profile_id,
-            per_item=per_item,
-            ok=observe.ok,
-            n_tasks=len(observe.per_item),
-            improved=improved,
-            selected=selection is not None and selection.attempt_id == observe.attempt_id,
-        )
-    assert selection is not None
-    per_item = dict(selection.per_item) if include_per_item else None
-    return AgentEvalResult(
-        attempt_id=selection.attempt_id,
-        score=selection.aggregate,
-        aggregate=selection.aggregate,
-        status="completed",
-        primary_metric="",  # selection alone may omit; Host should pass observe when possible
-        profile_id=selection.profile_id,
-        per_item=per_item,
-        ok=True,
-        n_tasks=len(selection.per_item),
-        improved=improved,
-        selected=True,
-    )
 
 
 def _contains_gold_leak(payload: Mapping[str, Any]) -> bool:
@@ -347,117 +270,6 @@ def _contains_gold_leak(payload: Mapping[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class HevalService:
-    """Host-only eval runner. Agent callers are rejected before scoring.
-
-    Holds the full ``EvalProfile`` (including gold) in process memory on the
-    Host side. Agent-facing methods return sanitized / whitelisted views only.
-    """
-
-    profile: EvalProfile
-    run_dir: Path
-    requester: Requester = Requester.HOST
-    _session: EvalSession = field(init=False, repr=False)
-    _last_observe: ObserveResult | None = field(default=None, init=False, repr=False)
-    _last_selection: FinalSelection | None = field(default=None, init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        require_host(self.requester, op="__init__")
-        self.run_dir = Path(self.run_dir)
-        object.__setattr__(
-            self,
-            "_session",
-            EvalSession(self.profile, self.run_dir),
-        )
-
-    @classmethod
-    def open(
-        cls,
-        profile: EvalProfile | str | Path,
-        run_dir: str | Path,
-        *,
-        requester: Requester = Requester.HOST,
-    ) -> "HevalService":
-        require_host(requester, op="open")
-        if not isinstance(profile, EvalProfile):
-            profile = load_eval_profile(profile)
-        return cls(profile=profile, run_dir=Path(run_dir), requester=requester)
-
-    @property
-    def session(self) -> EvalSession:
-        """Host-internal session (gold-bearing). Do not hand to agent code."""
-        require_host(self.requester, op="session")
-        return self._session
-
-    def agent_task_view(self, *, expose_stems: bool = True) -> AgentTaskView:
-        """Safe description + optional stems; never gold."""
-        # Read-only projection — allowed even to document what agent may see;
-        # does not require re-check beyond construction-time HOST gate.
-        return sanitize_task_view(self.profile, expose_stems=expose_stems)
-
-    def run_observe(
-        self,
-        attempt_id: str | None = None,
-        answers: Mapping[str, str] | None = None,
-        *,
-        stub_correct: bool | None = None,
-        requester: Requester | None = None,
-    ) -> ObserveResult:
-        """Score answers. Host-only; writes full trajectory under run_dir."""
-        req = requester if requester is not None else self.requester
-        require_host(req, op="run_observe")
-        obs = self._session.run_observe(
-            attempt_id, answers, stub_correct=stub_correct
-        )
-        self._last_observe = obs
-        return obs
-
-    def final_submit(
-        self,
-        attempt_id: str,
-        *,
-        requester: Requester | None = None,
-    ) -> FinalSelection:
-        req = requester if requester is not None else self.requester
-        require_host(req, op="final_submit")
-        sel = self._session.final_submit(attempt_id)
-        self._last_selection = sel
-        return sel
-
-    def agent_result(
-        self,
-        *,
-        observe: ObserveResult | None = None,
-        selection: FinalSelection | None = None,
-        improved: bool | None = None,
-        include_per_item: bool = True,
-    ) -> AgentEvalResult:
-        """Whitelisted fields for downward feedback toward the agent."""
-        obs = observe if observe is not None else self._last_observe
-        sel = selection if selection is not None else self._last_selection
-        view = project_agent_result(
-            obs, selection=sel, improved=improved, include_per_item=include_per_item
-        )
-        leaked = _contains_gold_leak(view.to_dict())
-        if leaked:
-            raise RuntimeError("BUG: agent result projection leaked forbidden fields")
-        return view
-
-    def register_target(
-        self,
-        catalog: TargetCatalog,
-        *,
-        kind: str = "eval_task",
-        mutable: bool = False,
-        target_id: str | None = None,
-        requester: Requester | None = None,
-    ) -> TargetDescriptor:
-        req = requester if requester is not None else self.requester
-        require_host(req, op="register_target")
-        return register_eval_profile(
-            catalog, self.profile, kind=kind, mutable=mutable, target_id=target_id
-        )
 
 
 def reject_agent_heval_call(requester: Requester | str, *, op: str = "heval") -> None:
@@ -470,22 +282,17 @@ __all__ = [
     "AGENT_VISIBLE_TASK_FIELDS",
     "BOUNDARY",
     "BOUNDARY_NOTE",
-    "AgentEvalResult",
     "AgentItemStem",
     "AgentTaskView",
-    "AttemptIncompleteError",
     "EVAL_BOUNDARY",
     "EVAL_BOUNDARY_NOTE",
     "HevalAccessDenied",
-    "HevalService",
     "assert_role_heval_not_agent_requestable",
     "default_profile_path",
     "load_eval_profile",
     "profile_to_target",
-    "project_agent_result",
     "register_eval_profile",
     "reject_agent_heval_call",
     "require_host",
     "sanitize_task_view",
-    "write_smoke_summary",
 ]

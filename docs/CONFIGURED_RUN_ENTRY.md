@@ -1,5 +1,8 @@
 # 配置启动入口
 
+> 当前版本不保留旧Host研究循环或旧实验格式兼容。只绑定显式现代评测接口；
+> resume manifest和Broker状态使用v2。旧launcher、旧policy和历史collector已删除。
+
 `rsiplat-run <config.json>` 把已有 Task Package、算力后端、配置评测器、Monitor 和真实 Harness 进程装配起来。Host 初始化一次；样本、源码、执行请求、评测请求与后续研究 prompt 由 Agent 产生。
 
 入口支持显式 `local_process` 和 `compute_worker` transport。本地进程仅支持 `dev-open`，与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。Compute worker 的隔离、网络和挂载由所选后端与 TaskSpec 决定；选择这个 transport 本身不提供隔离保证。不会将未知 transport 降级成本地进程。
@@ -57,7 +60,7 @@ DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默�
 
 `agent.env.RSI_DSH_GATE_TOOLS=evaluation` 可选启用 DSH 原生 `rsi_eval_*` 工具，覆盖任务视图、提交、状态、等待、反馈和最终选择；默认 `none` 保留 CLI 路径。这些工具转发已有 `eval.*` 请求，不代选研究方案或直接执行评分。必须配合 worker 的 `unix_relay`；适配器只读取本地 Unix 地址，上游身份由 relay 绑定，调用者不能覆盖 `op` 或 `gate_token`。模型收到的参数仍由 Gate、Broker 和所选后端按任务权威配置验证。观察超时或取消本地连接不等于取消已经接受的评测；使用明确的评测取消操作并读取后端状态。原生插件及配置摘要随冻结平台快照保存。
 
-公开进度投影的标准路径为候选工作区根目录的 `.rsi_iteration_status.json`，通过同目录原子替换发布。兼容路径 `.rsi/iteration_status.json` 在目录可写时同步；worker 与 Host 用户不同导致兼容目录不可写时，不影响已经完成的评分和 Gate 反馈。进度文件是观察投影，次数、预算和最终选择仍以控制面及 Gate 为准；配置运行不会用 Agent 可修改的文件替代权威状态。投影不可用时 Monitor 记录可用性和错误类型，避免将一次已完成评分反复计入历史。
+公开进度投影的标准路径为候选工作区根目录的 `.rsi_iteration_status.json`，通过同目录原子替换发布。旧进度镜像已删除；只发布这个标准路径。进度文件是观察投影，次数、预算和最终选择仍以控制面及 Gate 为准；配置运行不会用 Agent 可修改的文件替代权威状态。投影不可用时 Monitor 记录可用性和错误类型，避免将一次已完成评分反复计入历史。
 
 ## Compute worker 与任务准备插件
 
@@ -93,13 +96,13 @@ my-task = "my_package.setup:setup_factory"
 
 插件可额外实现 `finalize(host, package, report)`，在 Agent 返回会话报告后执行启动前确定的固定收尾协议，返回含布尔 `ok` 的报告。它不能替 Agent 选择候选或编排下一轮研究。初始化或 transport 抛出异常时不会执行 finalize；`close` 仍负责清理。收尾失败使总报告失败，即使 Agent 本身正常退出。未实现该方法的现有插件保持原行为。
 
-这些是可信控制端插件，不是 Agent 可改脚本。插件只做固定环境准备和协议绑定，不主动评分或编排研究下一轮。GPQA 插件的公开模型复制、trainer、共享挂载和评分器绑定已从旧 launcher 迁出；旧脚本保留兼容导出。该插件当前要求 rjob 分配的共享 RSI 目录，换物理环境需替换/适配任务准备插件。其他远端任务也须确保 evaluator 使用同一冻结候选来源；默认 staging 并不会自动把远端写入同步回 Host workspace。
+这些是可信控制端插件，不是 Agent 可改脚本。插件只做固定环境准备和协议绑定，不主动评分或编排研究下一轮。GPQA 插件的公开模型复制、trainer、共享挂载和评分器绑定已从旧 launcher 迁出；旧脚本已删除。该插件当前要求 rjob 分配的共享 RSI 目录，换物理环境需替换/适配任务准备插件。其他远端任务也须确保 evaluator 使用同一冻结候选来源；默认 staging 并不会自动把远端写入同步回 Host workspace。
 
 本示例沿用 Gemini 3.8 Flash driver，与 MiniCPM target 分开。用户本地 serve 可以通过 `driver.kind/base_url/model` 替换，且无需改 worker 生命周期；可达性和实际工具调用能力仍需实跑验证。代理通过 `agent.env` 显式配置，不从 Host 的环境自动继承。示例没有实际调用模型，配置检查不证明五轮研究闭环。
 
 `driver.api_key_env` 指控制端的凭据来源变量。配置入口读取后，使用内部的 `RSI_AGENT_DRIVER_API_KEY` 传入 worker，再交给所选 Harness。原始自定义变量名不会被复制到 worker；网关继续过滤保留的 `OPENAI_*` 执行变量。快照只保存来源变量名，值不写入配置。该内部变量仍属于 driver，不能替代调度器或 evaluator 凭据。
 
-配置入口同时从 Host 冻结的 RunIntent 注入 `agent_owned` 与停止规则。Runner 使用这份控制配置选择自主循环和次数/时间/自主停止模式；工作区 inventory 是提示投影，改它不能切回旧的 Host 续提示循环或改变生效停止规则。直接使用旧 runner API 时仍保留历史 inventory 分支，不能据此宣称旧入口已经采用配置入口的行为。
+配置入口同时从 Host 冻结的 RunIntent 注入 `agent_owned` 与停止规则。Runner 使用这份控制配置选择自主循环和次数/时间/自主停止模式；工作区 inventory 是提示投影，改它不能切回旧的 Host 续提示循环或改变生效停止规则。旧 Host 循环及其 inventory 回退已删除；直接 runner 调用也不支持 Host 研究控制。
 
 ## 原生会话证据
 

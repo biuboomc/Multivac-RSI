@@ -96,7 +96,7 @@ class AimeTaskSetup:
     def prepare_package(self, package):
         from rsiplat.compute.resolver import ComputeBackendResolver
         self.image, self.train_image = assert_image_digest_pinned(self.image), assert_image_digest_pinned(self.train_image)
-        if self.train_image != package.task_spec.default_image:
+        if self.train_image != package.task_spec.extra["lease_images"]["train"]:
             raise ValueError("AIME training image must agree with the Agent lease default")
         commit = subprocess.run(["git", "-C", str(self.upstream), "rev-parse", "HEAD"],
             check=True, capture_output=True, text=True).stdout.strip()
@@ -173,7 +173,7 @@ class AimeTaskSetup:
         from rsiplat.evaluation_runtime import default_evaluation_registry
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
         mount,public=resolve_submission_workspace(host,compute,lease)
-        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
+        publish_submission_workspace(host.run_dir/'agent_stage',public,staging_prefix='/workspace/mount_space')
         from rsiplat.compute.lease import Role
         roles = dict(package.task_spec.roles)
         roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.NONE)

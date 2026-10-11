@@ -7,11 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_backends import resolve_score_backend, registry_names
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.heval import sanitize_task_view
 from rsiplat.monitor import Monitor, MethodSubmission, MonitorDecision, load_monitor_rules
-from rsiplat.score_backends.fake import FakeScoreBackend, FakeScoreBackendError
 from rsiplat.task_package import (
     HOST_ONLY_FIELD_KEYS,
     TaskPackageError,
@@ -73,73 +71,8 @@ def test_agent_view_and_brief_leak_scan():
     assert "heldout" not in ids
 
 
-def test_fake_backend_rejects_profile_path(tmp_path: Path):
-    pkg = load_task_package(FIXTURE)
-    backend = FakeScoreBackend()
-    with pytest.raises(FakeScoreBackendError, match="profile_path"):
-        backend.score(
-            tmp_path,
-            pkg.primary_profile,
-            agent_req={"profile_path": "/secret/eval.json"},
-        )
-    # without agent_req, scoring is allowed (empty answers → zeros)
-    out = backend.score(tmp_path, pkg.primary_profile)
-    assert isinstance(out, dict)
-    # gold never written into workroot
-    assert not (tmp_path / "gold.json").exists()
-    for path in tmp_path.rglob("*"):
-        if path.is_file():
-            assert "GOLD_SECRET" not in path.read_text(encoding="utf-8", errors="ignore")
 
 
-def test_harbor_smoke_submit_attempt_projects_scalar(tmp_path: Path):
-    pkg = load_task_package(FIXTURE)
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    # Fixture scores — not a live Harbor cluster; not fake-green without file.
-    (ws / "harbor_scores.json").write_text(
-        json.dumps(
-            {
-                "practice": {"p1": 1.0},
-                "hillclimb": {"h1": 0.75},
-                "heldout": {"o1": 0.0},
-                "capability": {"c1": 1.0},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (ws / "weights.json").write_text(json.dumps({"policy": "truthful"}), encoding="utf-8")
-    backend = resolve_score_backend(pkg.primary_profile, name="harbor")
-    assert backend is not None
-    assert backend.name == "harbor"
-    broker = EvalBroker.open(
-        pkg.primary_profile,
-        workroot=ws,
-        run_dir=tmp_path / "heval",
-        dataset_scorer=backend.score,
-        monitor_rules=pkg.host.monitor_rules,
-    )
-    with pytest.raises(EvalBrokerError, match="profile_path"):
-        broker.submit_attempt({"kind": "weights", "path": "weights.json", "profile_path": "x"})
-    ack = broker.submit_attempt(
-        {
-            "kind": "weights",
-            "path": "weights.json",
-            "rationale": "baseline harbor fixture",
-            "changed_surface": "weights",
-        }
-    )
-    result = broker.last_result({})
-    assert result["attempt_id"] == ack["attempt_id"]
-    assert result["aggregate"] is not None
-    assert result["aggregate"] == pytest.approx(0.75)
-    blob = json.dumps(result)
-    assert "GOLD_SECRET_42" not in blob
-    assert "heldout" not in [d["id"] for d in result["datasets"]]
-    # trajectory journal must not contain gold
-    if broker.monitor.journal is not None:
-        traj = broker.monitor.journal.path.read_text(encoding="utf-8")
-        assert "GOLD_SECRET_42" not in traj
 
 
 def test_monitor_loads_rules_from_config(tmp_path: Path):
@@ -170,10 +103,6 @@ def test_monitor_loads_rules_from_config(tmp_path: Path):
     assert "distill_stronger" in deny2.cheat_flags
 
 
-def test_registry_includes_plugin_slots():
-    names = registry_names()
-    for slot in ("harbor", "lm_eval", "opencompass", "ai4ai_formal", "fake", "workroot_stub"):
-        assert slot in names
 
 
 def test_host_only_field_table_documented():

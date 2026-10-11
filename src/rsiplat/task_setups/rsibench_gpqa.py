@@ -180,9 +180,9 @@ class GpqaTaskSetup:
         from rsiplat.agent_cpu import assert_image_digest_pinned
         if not self.model_source.is_dir():
             raise ValueError("GPQA model_source must be an existing model directory")
-        self.train_image = assert_image_digest_pinned(self.train_image or str(package.task_spec.extra["train_image"]))
+        self.train_image = assert_image_digest_pinned(self.train_image or str(package.task_spec.extra["lease_images"]["train"]))
         self.eval_image = assert_image_digest_pinned(self.eval_image or str(package.task_spec.extra["eval_image"]))
-        if self.train_image != str(package.task_spec.extra["train_image"]):
+        if self.train_image != str(package.task_spec.extra["lease_images"]["train"]):
             raise ValueError("TRAIN image must match the task authority image")
         return load_gpqa_lifecycle_package(package.root, eval_image=self.eval_image, loaded_package=package)
 
@@ -193,7 +193,7 @@ class GpqaTaskSetup:
     def bind_worker(self, host, package, compute, lease):
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
         mount,public=resolve_submission_workspace(host,compute,lease)
-        publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
+        publish_submission_workspace(host.run_dir/'agent_stage',public,staging_prefix='/workspace/mount_space')
         bind_gpqa_run(host, package.root, host.run_dir, model_source=self.model_source,
                       eval_image=self.eval_image, mount_root=mount, prepared_package=package)
 

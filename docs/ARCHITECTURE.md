@@ -1,5 +1,8 @@
 # 架构说明
 
+> 历史设计快照。文中InnerLoop、旧兼容API等已删除；当前正式职责见
+> [平台架构](PLATFORM_ARCHITECTURE.md)和[整理清单](REPOSITORY_RESTRUCTURING.md)。
+
 本文只讲这个仓库覆盖的部分：内循环 agent 可见层 + 算力兼容层。整体 27 个组件的划分、外循环设计见前置设计文档。
 
 当前 v1 的 RSI 内核抽象见 `RSI_CORE.md`：初始化由 agent 在供给的工作容器中

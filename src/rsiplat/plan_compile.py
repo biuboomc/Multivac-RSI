@@ -18,8 +18,7 @@ Honesty rules
   on the step; same-medium consecutive steps may be marked fused.
 
 This module does **not** rewrite the kernel.  Use the plan to choose a
-backend / image, then run the existing ``InnerLoop`` +
-``KernelCycleImprover`` / ``WorkContainer`` path.
+backend / image. The Agent runtime chooses and executes operations.
 """
 
 from __future__ import annotations
@@ -484,7 +483,7 @@ def compile_cycle_plan(
             PlanStepKind.REFLECT_IMPROVE,
             medium,
             backend_id,
-            detail="reflect/improve planner on cycle medium (legacy TemplatePlan optional)",
+            detail="Agent reflect/improve operation on the selected medium",
         )
 
     if intent.include_persist:
@@ -499,7 +498,7 @@ def compile_cycle_plan(
     notes = (
         f"compiled for backend={backend_id}; "
         f"fallback={'on' if allow_fallback else 'off'}; "
-        "run via existing InnerLoop/KernelCycleImprover — plan does not replace the kernel"
+        "Agent-owned execution; plan does not replace the kernel"
     )
     return ExecutionPlan(
         steps=tuple(steps),

@@ -15,7 +15,7 @@ class ComputeAccountingGroup:
             self.gateways.append(gateway)
 
     def admit(self, gateway, record, spec):
-        # Single-scope legacy overlap semantics remain in its own gateway.
+        # Single-scope admission is enforced by PolicyGateway.
         # Additional scopes never create another root resource allowance.
         if len(self.gateways) == 1:
             return

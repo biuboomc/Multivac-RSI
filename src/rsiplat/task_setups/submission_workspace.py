@@ -16,18 +16,18 @@ def resolve_submission_workspace(host,compute,lease):
     return root,public
 
 
-def publish_submission_workspace(stage,public,*,legacy_prefix=None):
+def publish_submission_workspace(stage,public,*,staging_prefix=None):
     """Remap adapter-owned path hints; never rewrite published source rules."""
     rsi=Path(stage)/'.rsi';rsi.mkdir(parents=True,exist_ok=True)
     brief=rsi/'opening_brief.md'
     text=brief.read_text(encoding='utf-8') if brief.is_file() else ''
-    if legacy_prefix:
-        text=text.replace(legacy_prefix,public)
+    if staging_prefix:
+        text=text.replace(staging_prefix,public)
         inventory=rsi/'inventory.json'
         if inventory.is_file():
             def remap(value):
-                if isinstance(value,str) and (value==legacy_prefix or value.startswith(legacy_prefix+'/')):
-                    return public+value[len(legacy_prefix):]
+                if isinstance(value,str) and (value==staging_prefix or value.startswith(staging_prefix+'/')):
+                    return public+value[len(staging_prefix):]
                 if isinstance(value,dict):return {key:remap(item) for key,item in value.items()}
                 if isinstance(value,list):return [remap(item) for item in value]
                 return value

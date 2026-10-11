@@ -48,7 +48,7 @@ def test_library_task_needs_no_legacy_qa_profile_or_fake_gold_items(tmp_path):
     try:
         broker = host._eval_broker
         assert broker.profile is None
-        assert broker.heval is None
+        assert not hasattr(broker, "heval")
         view = broker.task_view()
         assert view["suite"] == "public-library-task"
         assert view["metrics"][0]["id"] == "score"
