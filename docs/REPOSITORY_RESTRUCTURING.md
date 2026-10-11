@@ -607,6 +607,23 @@ CPU fixture 使用同一后端服务中的原子进程，核对新Gateway观察�
 源码冻结后从干净目录重建wheel，完整回归1702 passed、71 skipped；
 仅有既有tar解包弃用警告。保留用户已有uv.lock，不将其纳入本批提交。
 
+## 第二十六批：算力原申请与执行意图持久化（2026-10-12）
+
+Host私有control/compute_leases保存不可覆盖的申请/资源/执行身份记录，Ledger
+保存摘要与序号。tracked命令prepare、落盘后才begin；确认丢失按原ID观察。
+恢复核对原RunAuthority、整条链与原申请，缺失/篡改/未提交记录拒绝，不退回旧
+记录重发。同步命令/session中断和provision确认丢失明确保留unresolved。
+
+配置仅增加TaskSpec.extra.compute_retention.max_checkpoint_bytes；没有任务名
+分支、Host研究循环或旧实验格式兼容。相同状态轮询不会反复保存；单记录超限
+或发布失败阻止继续执行。接口仍是Host-only Python API，Agent不能读控制目录。
+同一服务CPU fixture验证自动记录、启动确认丢失、单次执行与账本/目录权限。
+共用根账本时按RunAuthority隔离资源索引，另有多执行域、超限和孤立记录测试。
+生产后端持久化/fencing、释放确认、训练/推理接回与真实五任务验收仍未完成。
+相关算力证据与执行契约39项通过，现有Gateway/Host/预算组55项通过。
+最终冻结源码重建wheel，完整回归1716 passed、71 skipped、1条既有tar警告。
+本轮没有启动模型/API/GPU实验、安装库或远端部署。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

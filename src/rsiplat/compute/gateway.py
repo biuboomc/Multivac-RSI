@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 from itertools import chain
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import json
 import hashlib
 import re
@@ -96,6 +96,9 @@ class _Live:
     execution_tracker: object | None = None
     execution_requests: dict = field(default_factory=dict)
     retention_sha256: str | None = None
+    untracked_active: bool = False
+    retention_failed: bool = False
+    retained_state_sha256: str | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -112,6 +115,7 @@ class PolicyGateway:
         generations: GenerationRegistry | None = None,
         protected_host_paths: list[str | Path] | None = None,
         accounting_group=None,
+        retention_journal=None,
     ):
         self.task = task
         from rsiplat.compute.role_images import configured_role_images
@@ -123,6 +127,7 @@ class PolicyGateway:
         self.generations = generations or GenerationRegistry()
         self.rsi_id: str | None = None
         self._caps = backend.capabilities()
+        self.retention_journal=retention_journal
         self._live: dict[LeaseId, _Live] = {}
         from rsiplat.compute.accounting import ComputeAccountingGroup
         self.accounting_group = accounting_group or ComputeAccountingGroup(budget)
@@ -368,14 +373,23 @@ class PolicyGateway:
         # 4. provision (outside the global lock)
         with live.lock:
             rec.transition(LeaseState.PROVISIONING)
+            if self._caps.retained_resources and self.retention_journal is not None:
+                self._append_retained(live,'admission',{
+                    'backend':self._caps.name,'task_id':self.task.task_id,'run_id':self.task.run_id,
+                    'spec':asdict(spec),'requester':requester.value,'resolved_sha256':resolved_fingerprint(resolved)})
             try:
                 live.handle = self.backend.provision(resolved)
+                self._persist_retained(live)
                 try:
                     self._advance_from_backend(live)
                 except BackendObservationError:
                     # The backend accepted the resource and returned a handle.
                     # Return that same lease ID even if its first query failed.
                     pass
+            except BackendObservationError:
+                # Provision confirmation is uncertain. Retain the original
+                # request evidence; no replacement or invented terminal state.
+                pass
             except BackendError as e:
                 self._fail(live, str(e))
         return lid
@@ -393,7 +407,8 @@ class PolicyGateway:
         rec = live.rec
         if rec.state == LeaseState.PROVISIONING and st == BackendState.RUNNING:
             rec.transition(LeaseState.READY)
-            live.ready_deadline = time.monotonic() + rec.spec.timeout_s
+            live.ready_deadline = rec.state_history[-1][1] + rec.spec.timeout_s
+            self._persist_retained(live)
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
         return st
@@ -490,6 +505,7 @@ class PolicyGateway:
 
     def _require_ready(self, live: _Live) -> Handle:
         self._enforce_timeout(live)
+        if live.retention_failed:raise BackendObservationError('compute recovery publication failed; execution remains blocked')
         if live.rec.state not in (LeaseState.READY, LeaseState.RUNNING):
             raise RuntimeError(f"lease {live.rec.id} is {live.rec.state.value}, not READY")
         assert live.handle is not None
@@ -616,6 +632,8 @@ class PolicyGateway:
             if live.rec.state == LeaseState.READY:
                 live.rec.transition(LeaseState.RUNNING)
             effective = self._exec_timeout_s(live, timeout_s)
+            live.untracked_active=True
+            self._persist_retained(live)
             try:
                 res = self.backend.exec(h, argv, merged, effective)
             except BackendError as e:
@@ -623,6 +641,8 @@ class PolicyGateway:
                 raise
             if live.rec.state == LeaseState.RUNNING:
                 live.rec.transition(LeaseState.READY)
+            live.untracked_active=False
+            self._persist_retained(live)
             return res
 
     def begin_execution(self,lid,request_id,argv,timeout_s,env=None,requester=Requester.HOST):
@@ -648,7 +668,10 @@ class PolicyGateway:
                 self.budget.ledger.record(LedgerKind.NOTE,ref=str(lid),charged=False,note='tracked execution requested',
                     data={'request_id':request_id,'request_sha256':execution.sha256,'semantic_sha256':requested.sha256})
                 if live.rec.state==LeaseState.READY:live.rec.transition(LeaseState.RUNNING)
+                live.execution_tracker.prepare(execution)
+                self._persist_retained(live)
                 live.execution_tracker.begin(execution)
+            self._persist_retained(live)
             return {'lease_id':str(lid),'request_id':request_id,'binding_sha256':requested.sha256}
 
     def observe_execution(self,lid,request_id,requester=Requester.HOST):
@@ -660,6 +683,7 @@ class PolicyGateway:
                 raise LeaseRejected('execution identity is not registered on this lease','state')
             observation=live.execution_tracker.observe(request_id)
             if observation.terminal and live.rec.state==LeaseState.RUNNING:live.rec.transition(LeaseState.READY)
+            self._persist_retained(live)
             return observation
 
     def cancel_execution(self,lid,request_id,requester=Requester.HOST):
@@ -671,7 +695,40 @@ class PolicyGateway:
                 raise LeaseRejected('execution identity is not registered on this lease','state')
             observation=live.execution_tracker.cancel(request_id)
             if observation.terminal and live.rec.state==LeaseState.RUNNING:live.rec.transition(LeaseState.READY)
+            self._persist_retained(live)
             return observation
+
+    def _persist_retained(self,live):
+        if (not self._caps.retained_resources or self.retention_journal is None
+            or live.rec.state.terminal or live.handle is None):return
+        # Manual snapshot attachment without original admission evidence is
+        # not silently upgraded to durable recovery.
+        if str(live.rec.id) not in self.retention_journal.identifiers():return
+        stage='untracked' if live.untracked_active or live.session is not None else 'bound'
+        identity={'stage':stage,'handle':str(live.handle),'history':[(state.value,entered) for state,entered in live.rec.state_history],
+                  'ready_deadline':live.ready_deadline,
+                  'executions':self.execution_checkpoint(live.rec.id) if live.execution_tracker is not None else None}
+        sha=hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+        if live.retained_state_sha256==sha:return
+        self._append_retained(live,stage,self.retained_lease_checkpoint(live.rec.id))
+        live.retained_state_sha256=sha
+
+    def _append_retained(self,live,stage,payload):
+        try:return self.retention_journal.append(str(live.rec.id),stage,payload)
+        except Exception:
+            live.retention_failed=True
+            raise
+
+    def retained_lease_ids(self,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('retained resource inventory is Host-only','authz')
+        return () if self.retention_journal is None else self.retention_journal.identifiers()
+
+    def restore_persisted_lease(self,lid,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('persisted resource reattachment is Host-only','authz')
+        if self.retention_journal is None:raise ValueError('compute retention journal is not configured')
+        evidence=self.retention_journal.load(str(lid))
+        if evidence['stage']!='bound':raise BackendObservationError('original provision or untracked command remains unresolved; do not redispatch')
+        return self.restore_retained_lease(evidence['payload'],requester=requester)
 
     def execution_checkpoint(self,lid,requester=Requester.HOST):
         if requester is not Requester.HOST:raise LeaseRejected('execution checkpoint is Host-only','authz')
@@ -858,6 +915,8 @@ class PolicyGateway:
                 raise LeaseRejected(f"role {live.rec.spec.role.value} does not allow interactive sessions", "policy")
             if live.session and not live.session.closed:
                 return live.session
+            live.untracked_active=True
+            self._persist_retained(live)
             ch = self.backend.open_channel(h)
             if live.rec.state == LeaseState.READY:
                 live.rec.transition(LeaseState.RUNNING)
@@ -975,6 +1034,8 @@ class PolicyGateway:
             h = self._require_ready(live)
             caps = self.backend.capabilities()
             if caps.sessions:
+                live.untracked_active=True
+                self._persist_retained(live)
                 if live.session is None or live.session.closed:
                     ch = self.backend.open_channel(h)
                     live.session = Session(

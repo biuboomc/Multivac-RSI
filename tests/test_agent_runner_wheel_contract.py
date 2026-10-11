@@ -22,5 +22,5 @@ def test_wheel_has_current_runtime_without_retired_modules():
                      'inference.py','inference_runtime.py','inferencers/vllm.py','adapters.py','artifacts.py',
                      'inference_action.py','inference_launch.py','candidate_catalog.py','operation_jobs.py','workspace_inputs.py',
                      'service_receipts.py','operation_evidence.py','compute/gateway.py','operation_startup.py','evaluation_handoff.py','research_recovery.py',
-                     'compute/execution.py','compute/retention.py','compute/backend.py','compute/client.py']:
+                     'compute/execution.py','compute/retention.py','compute/retention_journal.py','compute/backend.py','compute/client.py']:
             assert archive.read('rsiplat/'+name)==(ROOT/'src/rsiplat'/name).read_bytes()

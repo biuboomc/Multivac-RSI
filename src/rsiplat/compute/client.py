@@ -92,6 +92,12 @@ class ComputeClient:
     def restore_retained_lease(self,snapshot):
         return self._gw.restore_retained_lease(snapshot,requester=self._requester)
 
+    def retained_lease_ids(self):
+        return self._gw.retained_lease_ids(requester=self._requester)
+
+    def restore_persisted_lease(self,lease):
+        return self._gw.restore_persisted_lease(lease,requester=self._requester)
+
     def logs(self, lease: LeaseId, since: float | None = None) -> Iterator[str]:
         return self._gw.logs(lease, since, requester=self._requester)
 

@@ -51,9 +51,37 @@ Host-only `retained_lease_checkpoint` 导出原租约、状态历史、剩余期
 恢复不会启动命令；重复 begin 只能观察已有身份。接回本身不新增资源计费，
 最终释放沿用原租约的持有时间。
 
-这是显式 checkpoint 原语，还未自动持久化申请/状态事务或接入研究服务。
+显式 checkpoint 原语尚未接入研究服务。
 CPU conformance 只证明同一后端服务保留进程时，新 Gateway 可观察原命令，
 不证明后端跨进程持久化、控制器 fencing 或实际调度器恢复。
+
+## Host 私有持久化
+
+Host 为可声明资源接回能力的后端保存 `control/compute_leases/<lease-id>/`
+中的不可覆盖记录。申请意图在 provision 前落盘，资源 handle/READY 原期限
+在观察后记录；tracked execution 使用 prepare 先绑定请求，再落盘，之后才
+begin。执行确认丢失仍保留原请求摘要，可以 lookup 原身份。
+
+每条记录先独占写入并 fsync，再提交 Ledger NOTE 摘要。恢复核对整条记录链、
+原 RunAuthority、原申请字段及账本摘要。缺失、篡改、额外未提交文件均拒绝；
+不能退回旧快照后重发。发布失败阻止当前控制器继续执行新命令。
+记录不包含 argv/env；同状态轮询不会持续生成新文件。
+共用根预算账本的多个执行域按各自 RunAuthority 筛选记录，资源发现与恢复
+不会混入其他 worker 的记录。
+
+通过 `TaskSpec.extra.compute_retention.max_checkpoint_bytes` 配置单记录上限，
+默认 4194304 bytes。目录固定为平台 Host 私有控制数据，与 Agent workspace
+分开；Host-only `retained_lease_ids()` / `restore_persisted_lease(id)` 提供发现和
+接回入口。没有原始申请证据的手动 snapshot 接回不会自动升级成持久化恢复。
+
+同步 exec 和 session 缺少持久执行身份：发出前记为 untracked，不能在中断后
+伪装成可恢复的 tracked 命令。同步 exec 正常返回后可重新记录资源边界。
+provision 确认丢失保留 PROVISIONING 和 admission，缺少后端原申请 lookup
+契约时明确 unresolved，不生成第二次 provision。
+
+该路径已用同一后端服务保留的真实 CPU 子进程验证，不是生产算力插件的
+跨进程/fencing 证明。正式研究 resume 仍拒绝运行中的训练/推理；后续要实现
+后端持久服务、申请幂等查询、释放确认和训练/推理收集装配。
 
 ## 已验证与下一步
 

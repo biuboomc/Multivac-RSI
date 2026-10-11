@@ -166,6 +166,7 @@ class Host:
                 "control", "task_spec.json", "ledger.jsonl", "archive.jsonl", "monitor_trajectory.jsonl",
             )],
             accounting_group=accounting_root.gateway.accounting_group if accounting_root else None,
+            retention_journal=cls._compute_retention_journal(run_dir,budget.ledger,authority,task),
         )
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
@@ -178,6 +179,16 @@ class Host:
             accounting_root.trajectory_journal().append('execution_scope_bound',
                 scope_authority_sha256=authority.fingerprint, resumed=resume)
         return host
+
+    @staticmethod
+    def _compute_retention_journal(run_dir,ledger,authority,task):
+        from rsiplat.compute.retention_journal import RetentionJournal
+        config=task.extra.get('compute_retention',{})
+        if not isinstance(config,dict) or set(config)-{'max_checkpoint_bytes'}:
+            raise ValueError('compute_retention accepts only max_checkpoint_bytes')
+        return RetentionJournal(run_dir/'control'/'compute_leases',ledger,
+            {'run_authority_sha256':authority.fingerprint},
+            max_checkpoint_bytes=config.get('max_checkpoint_bytes',4194304))
 
     @classmethod
     def from_task_package(cls, package: object, backend: ComputeBackend, run_dir: str | Path,

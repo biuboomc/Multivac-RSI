@@ -98,14 +98,26 @@ class TrackedExecutions:
         self.backend,self.resource=backend,resource;self._requests={};self._lock=threading.RLock()
 
     @_locked
+    def prepare(self,request):
+        """Bind intent without dispatch, so a caller can durably publish it."""
+        if not isinstance(request,ExecutionRequest):raise TypeError('execution requires a typed request')
+        entry=self._requests.get(request.request_id)
+        if entry is not None and entry['request_sha256']!=request.sha256:
+            raise ValueError('execution identity already binds different inputs')
+        if entry is None:
+            self._requests[request.request_id]={'request':request,'request_sha256':request.sha256,'handle':None,'prepared':True}
+
+    @_locked
     def begin(self,request):
         if not isinstance(request,ExecutionRequest):raise TypeError('execution requires a typed request')
         entry=self._requests.get(request.request_id)
         if entry is not None:
             if entry['request_sha256']!=request.sha256:raise ValueError('execution identity already binds different inputs')
             if entry['handle'] is not None:return entry['handle']
-            handle=self.backend.lookup_execution(self.resource,request.request_id)
-            if handle is None:raise BackendObservationError('execution start remains unresolved; same request retained')
+            if entry.pop('prepared',False):handle=self.backend.begin_execution(self.resource,request)
+            else:
+                handle=self.backend.lookup_execution(self.resource,request.request_id)
+                if handle is None:raise BackendObservationError('execution start remains unresolved; same request retained')
         else:
             entry={'request':request,'request_sha256':request.sha256,'handle':None};self._requests[request.request_id]=entry
             handle=self.backend.begin_execution(self.resource,request)

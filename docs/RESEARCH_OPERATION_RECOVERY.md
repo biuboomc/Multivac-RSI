@@ -114,8 +114,10 @@ Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协�
 
 可选算力命令身份契约及证据边界见[Tracked Compute](TRACKED_COMPUTE_EXECUTIONS.md)。
 它已能按原执行ID查询，尚未实现完整的租约/训练/推理执行中恢复。
-另有 Host-only 原租约 checkpoint/attach 原语，核对终态账本、资源权限与原期限。
-没有生产后端支持或自动事务持久化，正式运行入口仍拒绝执行中研究操作。
+另有 Host-only 原租约 checkpoint/attach 与 Ledger 锚定的私有持久化，核对
+原申请、终态账本、资源权限与原期限。申请确认丢失和无执行身份的同步命令
+保留 unresolved，不重复执行。没有生产后端支持，正式运行入口仍拒绝执行中
+研究操作；这条算力原语尚未接入训练/推理服务。
 
 ## 后续验收
 
