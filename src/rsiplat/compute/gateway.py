@@ -86,6 +86,7 @@ class _Live:
     handle: Handle | None = None
     session: Session | None = None
     ready_deadline: float | None = None
+    accounted: bool = False
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -101,6 +102,7 @@ class PolicyGateway:
         path_sandbox_roots: list[str | Path] | None = None,
         generations: GenerationRegistry | None = None,
         protected_host_paths: list[str | Path] | None = None,
+        accounting_group=None,
     ):
         self.task = task
         self.backend = backend
@@ -111,7 +113,10 @@ class PolicyGateway:
         self.rsi_id: str | None = None
         self._caps = backend.capabilities()
         self._live: dict[LeaseId, _Live] = {}
-        self._lock = threading.RLock()
+        from rsiplat.compute.accounting import ComputeAccountingGroup
+        self.accounting_group = accounting_group or ComputeAccountingGroup(budget)
+        self._lock = self.accounting_group.lock
+        self.accounting_group.add(self)
         self._scratch = Path(scratch_dir) if scratch_dir else Path(tempfile.mkdtemp(prefix="rsiplat-gw-"))
         self._scratch.mkdir(parents=True, exist_ok=True)
         self._extra_policy_env: dict[str, str] = {}
@@ -318,6 +323,7 @@ class PolicyGateway:
                 self._reject(rec, f"role {spec.role.value} allows at most {rp.max_gpu} GPU, asked {spec.gpu}", "policy")
             # 1b. Host/Gateway resource ceilings (BudgetSpec) — reject, never clamp.
             self._enforce_resource_limits(rec, spec)
+            self.accounting_group.admit(self, rec, spec)
             # 2. budget / quota
             rem = self.budget.remaining()
             if rem.leases <= 0 or rem.wall_s <= 0:
@@ -985,7 +991,9 @@ class PolicyGateway:
             gpu_count=rec.spec.gpu, usage=usage or Usage(), infra_failure=infra_failure,
         )
         if record:
-            self.budget.charge_lease(r)
+            with self.accounting_group.lock:
+                self.budget.charge_lease(r)
+                live.accounted = True
         return r
 
     # -------------------------------------------------------------- sweeping

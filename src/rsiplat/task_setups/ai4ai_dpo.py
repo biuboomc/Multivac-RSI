@@ -210,7 +210,7 @@ class Ai4aiDpoTaskSetup:
         self.formal_host, assets = create_formal_host(private_package, host.run_dir / "formal_host",
             backend=formal_backend, proxy_attempts=self.proxy_attempts, formal_replays=2,
             proxy_train_timeout_s=self.timeouts["proxy_train_timeout_s"], score_timeout_s=self.timeouts["score_timeout_s"],
-            replay_budget=self.replay_budget)
+            replay_budget=self.replay_budget, accounting_host=host)
         if assets.parent.resolve().is_relative_to(mount.resolve()) or mount.resolve().is_relative_to(assets.parent.resolve()):
             raise ValueError("DPO Formal and Agent workroots must be separate")
         for destination in (assets, mount / "assets"):
@@ -311,7 +311,7 @@ class Ai4aiDpoTaskSetup:
             self.formal_host,assets=create_formal_host(private_package,host.run_dir/'formal_host',backend=backend,
                 proxy_attempts=self.proxy_attempts,formal_replays=2,
                 proxy_train_timeout_s=self.timeouts['proxy_train_timeout_s'],score_timeout_s=self.timeouts['score_timeout_s'],
-                replay_budget=self.replay_budget,resume=True)
+                replay_budget=self.replay_budget,resume=True,accounting_host=host)
         else:
             from rsiplat.host import Host
             budget=self._lease_module.replay_budget_spec(package.task_spec,proxy_attempts=self.proxy_attempts,formal_replays=2,
@@ -320,7 +320,8 @@ class Ai4aiDpoTaskSetup:
             if assets.parent==mount or assets.parent.is_relative_to(mount) or mount.is_relative_to(assets.parent):
                 raise ValueError('DPO retained Formal and Agent roots overlap')
             backend.ensure_platform_rsi_dir(assets.parent.name)
-            self.formal_host=Host.create(replay_task_spec(package.task_spec,budget),backend,host.run_dir/'formal_host',resume=True)
+            self.formal_host=Host.create(replay_task_spec(package.task_spec,budget),backend,host.run_dir/'formal_host',resume=True,
+                                        accounting_host=host)
             host.trajectory_journal().append('task_plugin_snapshot_bound',**self._snapshot_binding)
         if str(assets)!=binding['formal_assets']:
             raise ValueError('DPO retained Formal assets layout differs')

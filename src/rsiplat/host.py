@@ -88,6 +88,9 @@ class Host:
     workspace: Path
     authority: RunAuthority | None = None
     resumed: bool = False
+    accounting_root: Host | None = field(default=None, repr=False)
+    _accounting_children: list = field(default_factory=list, repr=False)
+    _closed: bool = field(default=False, repr=False)
     llm: LLMClient | None = None
     # Explicit name for the controller model. ``llm`` remains as a backward
     # compatible alias for task packages that construct Host directly.
@@ -109,10 +112,13 @@ class Host:
                secrets: Mapping[str, str] | None = None, llm: LLMClient | None = None,
                *, resume: bool = False,
                agent_driver: AgentDriver | None = None,
-               run_intent: RunIntent | None = None) -> "Host":
+               run_intent: RunIntent | None = None,
+               accounting_host: Host | None = None) -> "Host":
         if llm is not None and agent_driver is not None:
             raise ValueError("pass either llm or agent_driver, not both")
         run_dir = Path(run_dir)
+        from rsiplat.execution_accounting import bind_execution_accounting
+        accounting_root = bind_execution_accounting(run_dir, accounting_host, resume=resume, persist=False)
         # Detach role policies and nested extras from caller-owned dictionaries.
         task = TaskSpec.from_dict(task.to_dict())
         if run_intent is not None:
@@ -120,6 +126,8 @@ class Host:
             task = replace(task, extra={**task.extra, "run_intent": run_intent.agent_projection()})
         authority = RunAuthority.from_configuration(task, run_intent)
         bind_run_authority(run_dir, authority, resume=resume)
+        if accounting_root is not None and not resume:
+            bind_execution_accounting(run_dir, accounting_host, resume=False)
         run_dir.mkdir(parents=True, exist_ok=True)
         if resume and not (run_dir / "ledger.jsonl").is_file():
             raise RunAuthorityError("cannot resume authority without persisted budget ledger")
@@ -127,7 +135,13 @@ class Host:
         if resume and not any(event.ref == "budget.start" for event in ledger.of_kind(LedgerKind.NOTE)):
             raise RunAuthorityError("cannot resume authority without budget.start in ledger")
         task.save(run_dir / "task_spec.json")
-        budget = Budget.resume(task.budget, ledger) if resume else Budget(task.budget, ledger)
+        if accounting_root is None:
+            budget = Budget.resume(task.budget, ledger) if resume else Budget(task.budget, ledger)
+        else:
+            budget = accounting_root.budget
+            if not resume:
+                ledger.record(LedgerKind.NOTE, ref='budget.start', charged=False,
+                              data={'started_at_wall': budget.started_at_wall})
         ledger.record(LedgerKind.NOTE, ref="run.authority", charged=False, data={
             "sha256": authority.fingerprint, "run_id": task.run_id, "task_id": task.task_id, "resumed": resume,
         })
@@ -149,13 +163,19 @@ class Host:
             protected_host_paths=[run_dir / name for name in (
                 "control", "task_spec.json", "ledger.jsonl", "archive.jsonl", "monitor_trajectory.jsonl",
             )],
+            accounting_group=accounting_root.gateway.accounting_group if accounting_root else None,
         )
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
-        return cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
+        host = cls(task=task, backend=backend, run_dir=run_dir, ledger=ledger, budget=budget, artifacts=artifacts,
                    gateway=gateway, archive=archive, feedback=feedback, workspace=workspace,
                    llm=llm, agent_driver=agent_driver,
-                   resumed=resume, authority=authority)
+                   resumed=resume, authority=authority, accounting_root=accounting_root)
+        if accounting_root is not None:
+            accounting_root._accounting_children.append(host)
+            accounting_root.trajectory_journal().append('execution_scope_bound',
+                scope_authority_sha256=authority.fingerprint, resumed=resume)
+        return host
 
     @classmethod
     def from_task_package(cls, package: object, backend: ComputeBackend, run_dir: str | Path,
@@ -1017,7 +1037,21 @@ class Host:
                 if self._task_actions is not None:
                     self._task_actions.close()
             finally:
-                self.gateway.shutdown()
+                try:
+                    if self.accounting_root is None:
+                        failures = []
+                        for child in reversed(self._accounting_children):
+                            try:
+                                child.close()
+                            except Exception as error:
+                                failures.append(error)
+                        if failures:
+                            raise failures[0]
+                finally:
+                    try:
+                        self.gateway.shutdown()
+                    finally:
+                        self._closed = True
 
     def wipe(self) -> None:
         self.close()

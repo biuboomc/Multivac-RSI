@@ -117,6 +117,10 @@ class Ledger:
             if load_existing and self._path.is_file():
                 self._load_existing()
 
+    @property
+    def path(self) -> Path | None:
+        return self._path
+
     def _load_existing(self) -> None:
         """Restore every committed entry; never silently discard spent usage."""
         assert self._path is not None

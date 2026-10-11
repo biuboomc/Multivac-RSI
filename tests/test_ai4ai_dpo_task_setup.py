@@ -184,6 +184,9 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
         from rsiplat.compute.lease import Role
         assert host.task.roles[Role.DEPLOY].network is NetworkMode.OPEN
         assert plugin.formal_host.task.roles[Role.DEPLOY].network is NetworkMode.NONE
+        assert plugin.formal_host.budget is host.budget
+        assert plugin.formal_host.gateway.accounting_group is host.gateway.accounting_group
+        assert (plugin.formal_host.run_dir/'control/execution_accounting.json').is_file()
         assert calls == ["verify_only"]
         inventory=json.loads((host.run_dir/'agent_stage/.rsi/inventory.json').read_text())
         assert inventory['public_assets']=='/custom/agent-workspace/assets'

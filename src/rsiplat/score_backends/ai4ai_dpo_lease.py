@@ -114,6 +114,7 @@ def create_formal_host(
     proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
     replay_budget: Mapping | None = None,
     resume: bool = False,
+    accounting_host: Host | None = None,
 ) -> tuple[Host, Path]:
     """Create a dedicated Host with private, local asset staging.
 
@@ -141,7 +142,8 @@ def create_formal_host(
             raise ValueError('named Formal RSI mount lacks Host-only staging marker')
         name=backend.ensure_platform_rsi_dir(rsi_name)
         assets=backend._rsi_host_root/name/'assets'
-    host = Host.create(replay_task_spec(task, budget), backend, Path(run_dir),resume=resume)
+    host = Host.create(replay_task_spec(task, budget), backend, Path(run_dir),resume=resume,
+                       accounting_host=accounting_host)
     return host, assets
 
 
