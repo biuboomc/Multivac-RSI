@@ -1,0 +1,82 @@
+{
+  "ok": true,
+  "run": "sdk-identity-hook-probe-20261011-dbf99a986e",
+  "paid_model_calls": 0,
+  "research_acceptance": false,
+  "first_finish": "completed",
+  "second_finish": "completed",
+  "events": [
+    {
+      "phase": "installed",
+      "agentLookup": "function",
+      "llmType": "object"
+    },
+    {
+      "phase": "request",
+      "keys": [
+        "turn",
+        "step",
+        "signal",
+        "agent"
+      ],
+      "sessionId": "identity-probe",
+      "turn": 1,
+      "step": 1
+    },
+    {
+      "phase": "stream",
+      "keys": [
+        "provider",
+        "model",
+        "maxTokens",
+        "messages",
+        "tools",
+        "sessionId",
+        "signal"
+      ],
+      "sessionId": "identity-probe",
+      "provider": "rsiplat-compatible",
+      "model": "fixture"
+    },
+    {
+      "phase": "request",
+      "keys": [
+        "turn",
+        "step",
+        "signal",
+        "agent"
+      ],
+      "sessionId": "identity-probe",
+      "turn": 2,
+      "step": 1
+    },
+    {
+      "phase": "stream",
+      "keys": [
+        "provider",
+        "model",
+        "maxTokens",
+        "messages",
+        "tools",
+        "sessionId",
+        "signal"
+      ],
+      "sessionId": "identity-probe",
+      "provider": "rsiplat-compatible",
+      "model": "fixture"
+    }
+  ],
+  "requests": [
+    {
+      "payload_sha256": "88f4278875d69bab3ab3c943cf561d431cbcb70d856a5ec37722ce7dccd3ab9c",
+      "path": "/v1/chat/completions",
+      "identity_header": null
+    },
+    {
+      "payload_sha256": "a091d52381a89b368fa0fe706dd7e47c9e35dfa32effbc985a0f9f2b5b955355",
+      "path": "/v1/chat/completions",
+      "identity_header": null
+    }
+  ],
+  "hook_module_sha256": "ce73989492dfd888883e6358094fbad6ba4b46f7c554857e0e66c0f602b64793"
+}
