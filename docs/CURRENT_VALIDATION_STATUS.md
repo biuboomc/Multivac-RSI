@@ -2,6 +2,11 @@
 
 ## 当前索引（2026-10-11）
 
+较大Driver资产已全部校验完成（61079846238 bytes，固定HF提交144afc2...，qwen3_moe）。
+新运行 `gpqa-local-driver-20261011-d0f4ab340e`（PID1944460）已启动单卡服务准备；
+保持context262144/output128000/timeout7200s及原MiniCPM/full100/五轮协议。
+尚未证明单卡服务READY或新的训练候选，不增加复现完成数。
+
 最新真实证据：`2fd179dfd9` 的省略镜像TRAIN请求已被Host获批，并成功wait READY，
 默认镜像修复已越过原拒绝点。但Agent随后在CPU worker直接调用训练、使用占位样本和
 不支持的dry-run；候选提交被拒，1 turn以`continuation_missing`结束，0候选。

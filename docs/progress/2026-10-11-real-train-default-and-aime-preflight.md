@@ -34,3 +34,16 @@ The larger pinned Driver download PID1941354 is still live, with14/16 safetensor
 shards verified at the last check. It has no GPU or model calls. Deployment waits
 for a complete successful receipt and must preserve context262144/output128000.
 No second Driver GPU is allocated concurrently with the prior episode.
+
+Download completed successfully: all selected files total61079846238 bytes,
+model_type=qwen3_moe, declared context262144, pinned revision
+`144afc2f379b542fdd4e85a1fcd5e1f79112d95d`. Each file size and LFS/Git identity
+was verified. Receipt is archived under `docs/evidence/2026-10-11-moe-driver-assets.json`.
+This remains asset evidence, not inference capacity evidence.
+
+Fresh episode `gpqa-local-driver-20261011-d0f4ab340e`, controller1944460, launched
+through the same configuration-based utility after asset rehashing. One Driver
+GPU/8CPU/128GiB, context262144, output128000 and timeout7200s; MiniCPM, complete
+training input and full100 five-round task unchanged. Startup must prove the
+configured service bounds and tool-history transport before research calls.
+Single-GPU readiness and accepted candidates are pending.
