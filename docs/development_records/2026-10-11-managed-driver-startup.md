@@ -24,7 +24,26 @@ instructions, iteration policy or candidate choice. No benchmark-name branch
 was added. Managed-service checkpoint restoration currently refuses before
 allocation; fresh binding recovery remains future work.
 
-Validation is pending. Local focused tests were started, but command execution
-and tests are slow. No new research episode has been submitted yet, and none of
-these changes increases the five-reproduction completion count. Preserve
-`uv.lock`; do not deploy a mutable working tree as an immutable runtime.
+Local focused startup/binding/bounds tests and five new managed-service tests
+passed. Immutable runtime `0178367` and its independent plugin wheel were
+installed after source/wheel/installed byte checks. Linux expanded regression
+`platform-linux-contracts-20261010-424b0f6bea` yielded 509 passed and 8 failed;
+failures expose AI4AI proxy/Formal stage semantics in earlier grouping changes.
+That issue is being fixed through generic phase configuration, outside the
+running snapshot. GPQA/Driver checks passed in that regression.
+
+New configured episode `gpqa-local-driver-20261011-50597397c6`, controller
+1928838, prepared the service and entered the real Agent session. Agent requested
+the fixed baseline but native DSH write hit EXDEV; its attempted stop decision
+could not reach the continuation file. Pending last-result was also mistakenly
+interpreted as policy failure. Session ended `continuation_missing`, zero
+candidates, with native trace/checkpoint retained. Authorized baseline evaluation
+is still being drained; do not interrupt it or duplicate its request.
+
+The next independent run will explicitly select the existing shell file-tool
+composition and use generic pending feedback semantics. This does not bypass
+filesystem isolation or let Host invent Agent decisions. Phase/group/AI4AI
+checks have passed apart from a test's overly broad no-directory assertion,
+which was corrected to verify no Host authority/ledger was created. Five phase
+checks pass; pending/Gate/GPQA/file-tool/phase regression passes with one Windows
+skip. Expanded fresh Linux regression is next. Preserve `uv.lock` and evidence.

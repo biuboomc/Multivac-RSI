@@ -952,6 +952,13 @@ class EvalBroker:
         self._refresh_evaluations()
         self._reject_profile_path(req)
         if self._last_result is None:
+            pending=[aid for aid,entry in self._pending_evaluations.items() if not entry.get('finalized')]
+            if pending:
+                # An asynchronous evaluation without a receipt is neither a
+                # policy rejection nor feedback. Do not unlock another attempt.
+                self.monitor.note_gate('last_result',ok=True,status='pending')
+                return {'status':'pending','attempt_ids':pending,'feedback_read':False,
+                        'next_operation':'eval.wait'}
             self.monitor.note_gate("last_result", ok=False, error="no eval result in this session")
             raise EvalBrokerError("no eval result in this session", "policy")
         self._saw_last_result = True

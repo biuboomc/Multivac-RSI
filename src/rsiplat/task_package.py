@@ -272,6 +272,7 @@ def _synthesize_run_intent(
         if len(evaluation_config.targets)>1:
             evaluation={**evaluation_config.execution_target(),'config_id':evaluation_config.config_id,
                         'benchmark':evaluation_config.benchmark}
+            evaluation.setdefault('baseline',dict(evaluation_config.baseline))
         ownership = evaluation_config.ownership
         candidate_kind = primary.candidate_kind
         stop = dict(task_spec.extra.get("iteration_stop") or primary.stop or {"mode": "agent_decides"})
@@ -448,11 +449,13 @@ def load_task_package(path: str | Path) -> TaskPackage:
 
     if evaluation_config is not None and len(evaluation_config.targets)>1:
         expected_group=evaluation_config.execution_target()
+        if 'baseline' not in expected_group:
+            expected_group['baseline']=dict(evaluation_config.baseline)
         actual_group=run_intent.to_dict()['evaluation']
         for field in ('adapter','candidate_kind','metrics','baseline'):
             if actual_group.get(field)!=expected_group.get(field):
                 raise TaskPackageError('run_intent differs from configured evaluation group: '+field)
-        if actual_group.get('evaluator_runtime',{}).get('fingerprint')!=expected_group['evaluator_runtime']['fingerprint']:
+        if actual_group.get('evaluator_runtime',{}).get('fingerprint')!=expected_group.get('evaluator_runtime',{}).get('fingerprint'):
             raise TaskPackageError('run_intent differs from configured evaluation group protocol')
 
     declared_fields=run_intent.monitor.get('required_submission_fields')

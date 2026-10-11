@@ -24,6 +24,7 @@ class TaskSetup(Protocol):
 
 class DefaultTaskSetup:
     evaluation_binding = "startup"
+    finalization_phases = ()
 
     def prepare_package(self, package):
         return package

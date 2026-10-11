@@ -34,6 +34,7 @@ def _read_instruction(upstream):
 
 
 class Ai4aiDpoTaskSetup:
+    finalization_phases = ('final',)
     evaluation_binding = "worker_ready"
 
     def __init__(self, *, upstream: str, model_source: str, ultrafeedback_source: str,

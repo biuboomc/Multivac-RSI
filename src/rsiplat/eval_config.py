@@ -75,6 +75,7 @@ class EvaluationTarget:
     backend_api_version: str | None = None
     execution_mode: str = "sync"
     required_capabilities: tuple[str, ...] = ()
+    phase: str = 'iteration'
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.suite.strip():
@@ -87,6 +88,8 @@ class EvaluationTarget:
             raise ValueError(f"evaluation target {self.id!r} needs at least one metric")
         if self.execution_mode not in {"sync", "async"}:
             raise ValueError("evaluation execution_mode must be sync or async")
+        if self.phase not in {'iteration', 'final'}:
+            raise ValueError('evaluation phase must be iteration or final')
         if isinstance(self.required_capabilities, str) or not all(isinstance(name, str) for name in self.required_capabilities):
             raise ValueError("required_capabilities must be a list of names")
 
@@ -108,6 +111,7 @@ class EvaluationTarget:
             "input_contract": allowed_input,
             "execution_mode": self.execution_mode,
             "required_capabilities": list(self.required_capabilities),
+            "phase": self.phase,
             **({"backend_api_version": self.backend_api_version} if self.backend_api_version else {}),
         }
 
@@ -141,6 +145,8 @@ class UnifiedEvaluationConfig:
             raise ValueError("evaluation config_id and benchmark are required")
         if not self.targets:
             raise ValueError("evaluation config needs at least one target")
+        if not any(t.phase=='iteration' for t in self.targets):
+            raise ValueError('evaluation config needs an iteration target')
         if self.ownership not in OWNERSHIPS:
             raise ValueError(f"invalid evaluation ownership: {self.ownership!r}")
         ids = [t.id for t in self.targets]
@@ -149,21 +155,31 @@ class UnifiedEvaluationConfig:
 
     @property
     def primary(self) -> EvaluationTarget:
-        return self.targets[0]
+        return next(t for t in self.targets if t.phase=='iteration')
 
-    def execution_target(self) -> dict[str, object]:
+    @property
+    def final_targets(self) -> tuple[EvaluationTarget, ...]:
+        return tuple(t for t in self.targets if t.phase=='final')
+
+    def execution_target(self, phase='iteration') -> dict[str, object]:
         """Compile all goals into one lifecycle; single-target shape is unchanged."""
-        if len(self.targets)==1:
-            if self.composition:
+        if phase not in {'iteration','final'}:
+            raise ValueError('invalid evaluation phase')
+        targets=tuple(t for t in self.targets if t.phase==phase)
+        if not targets:
+            raise ValueError('no evaluation targets in selected phase')
+        primary=targets[0]
+        if len(targets)==1:
+            if self.composition and phase=='iteration':
                 raise ValueError('composition configuration requires multiple evaluation targets')
-            return self.primary.to_dict()
+            return primary.to_dict()
         from rsiplat.evaluators.group import group_fingerprint
-        if len({t.candidate_kind for t in self.targets})!=1:
+        if len({t.candidate_kind for t in targets})!=1:
             raise ValueError('evaluation group targets must accept the same candidate kind')
-        stops=[dict(t.stop) for t in self.targets if t.stop]
+        stops=[dict(t.stop) for t in targets if t.stop]
         if stops and any(s!=stops[0] for s in stops):
             raise ValueError('evaluation group requires one common iteration stop configuration')
-        children=[t.to_dict() for t in self.targets]
+        children=[t.to_dict() for t in targets]
         adapter=str(self.composition.get('adapter') or 'evaluation_group').strip()
         runtime=dict(self.composition.get('evaluator_runtime') or {})
         if 'targets' in runtime:
@@ -176,22 +192,22 @@ class UnifiedEvaluationConfig:
             raise ValueError('user evaluation compositor requires a protocol fingerprint')
         runtime['targets']=children
         metrics=[{**m.to_dict(),'id':t.id+'/'+m.id,
-                  'public':t.public and m.public and t.feedback!='none'} for t in self.targets for m in t.metrics]
+                  'public':t.public and m.public and t.feedback!='none'} for t in targets for m in t.metrics]
         if len({m['id'] for m in metrics})!=len(metrics):
             raise ValueError('evaluation group metric namespaces collide')
         baseline=dict(self.baseline)
         if baseline.get('metric') and baseline['metric'] not in {m['id'] for m in metrics}:
-            matches=[t.id+'/'+m.id for t in self.targets for m in t.metrics if m.id==baseline['metric']]
+            matches=[t.id+'/'+m.id for t in targets for m in t.metrics if m.id==baseline['metric']]
             if len(matches)!=1:
                 raise ValueError('evaluation group baseline metric must name an unambiguous target/metric')
             baseline['metric']=matches[0]
-        return {'id':self.config_id,'adapter':adapter,'modality':self.primary.modality,
-                'suite':self.benchmark,'split':'','candidate_kind':self.primary.candidate_kind,
+        return {'id':self.config_id,'adapter':adapter,'modality':primary.modality,
+                'suite':self.benchmark,'split':'','candidate_kind':primary.candidate_kind,
                 'feedback':'aggregate' if any(m['public'] for m in metrics) else 'none',
                 'metrics':metrics,'baseline':baseline,'stop':stops[0] if stops else {},
                 'resources':{},'input_contract':{},'execution_mode':'async',
                 'backend_api_version':'rsiplat.evaluation_backend.v1',
-                'required_capabilities':sorted({'asynchronous'} | {c for t in self.targets for c in t.required_capabilities}),
+                'required_capabilities':sorted({'asynchronous'} | {c for t in targets for c in t.required_capabilities}),
                 'evaluator_runtime':runtime}
 
     def agent_projection(self) -> dict[str, object]:
@@ -259,6 +275,7 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
             backend_api_version=None if item.get("backend_api_version") is None else str(item["backend_api_version"]),
             execution_mode=str(item.get("execution_mode") or "sync"),
             required_capabilities=tuple(item.get("required_capabilities") or ()),
+            phase=str(item.get('phase','iteration')),
         ))
     baseline = raw.get("baseline")
     composition=raw.get('composition',{})

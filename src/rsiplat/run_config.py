@@ -287,6 +287,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             package=restore_package(package,config.run_dir) if callable(restore_package) else setup.prepare_package(package)
         else:
             package = setup.prepare_package(package)
+        if package.host.evaluation_config and package.host.evaluation_config.final_targets and (
+                'final' not in getattr(setup,'finalization_phases',()) or not callable(getattr(setup,'finalize',None))):
+            raise ValueError('final evaluation targets require a selected finalization plugin')
         if package.host.run_intent.ownership != "agent_owned":
             raise ValueError("prepared task must retain agent_owned ownership")
         if config.transport == "local_process" and package.task_spec.isolation_label != "dev-open":

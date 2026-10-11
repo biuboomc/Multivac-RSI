@@ -133,7 +133,7 @@ def test_code_submission_without_host_runner_fails_closed(tmp_path: Path):
     _patch(ws / "candidate.patch")
     broker = EvalBroker.open_from_package(package, workroot=ws, run_dir=tmp_path / "heval")
     with pytest.raises(EvalBrokerError, match="Host-bound source scorer"):
-        broker.submit_attempt({"kind": "code", "path": "candidate.patch"})
+        broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "test source scorer binding", "changed_surface": "train.py"})
 
 
 def test_restored_code_receipt_does_not_retrain_and_requires_feedback(tmp_path: Path):
@@ -151,7 +151,7 @@ def test_restored_code_receipt_does_not_retrain_and_requires_feedback(tmp_path: 
     with pytest.raises(EvalBrokerError, match="duplicate"):
         broker.restore_completed_code_attempt("att-prior", patch, {"ifeval": {"_aggregate": .4}}, provenance="prior")
     patch.write_text(patch.read_text().replace("new = 2", "new = 3"))
-    broker.submit_attempt({"kind": "code", "path": "candidate.patch"})
+    broker.submit_attempt({"kind": "code", "path": "candidate.patch", "rationale": "revise after restored feedback", "changed_surface": "train.py"})
     broker.last_result()
     broker.request_final({"attempt_id": "att-prior"})
     assert len(calls) == 1

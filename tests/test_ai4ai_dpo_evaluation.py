@@ -164,7 +164,8 @@ def test_async_broker_freezes_patch_and_feedback_precedes_next_submission(tmp_pa
     source = patch(workspace / "candidate.patch")
     broker = EvalBroker.open_from_package(package, workroot=workspace, run_dir=tmp_path / "heval", adapter_registry=registry)
     try:
-        submitted = broker.submit_attempt({"kind": "source_patch", "path": "candidate.patch", "async": True})
+        submitted = broker.submit_attempt({"kind": "source_patch", "path": "candidate.patch", "async": True,
+                                           "rationale": "test frozen candidate", "changed_surface": "train.py"})
         assert entered.wait(2)
         assert submitted["status"] in {"running", "queued"}
         assert calls[0].is_relative_to(tmp_path / "heval")

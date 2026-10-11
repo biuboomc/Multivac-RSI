@@ -19,6 +19,7 @@
     },
     {
       "id": "formal413",
+      "phase": "final",
       "modality": "llm",
       "adapter": "ai4ai_formal",
       "suite": "IFEval Formal413",

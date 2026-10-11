@@ -3,6 +3,17 @@
 ## 当前索引（2026-10-11）
 
 总体目标仍以 `superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。
+2026-10-11 新增：用户允许临时受管 Qwen3-4B Driver（额外一张 GPU）。
+公共启动入口现有独立 `driver_service` 插件；快照 `0178367` 和独立插件已按字节校验部署。
+新运行 `gpqa-local-driver-20261011-50597397c6` 已完成受管服务启动及真实 Agent 调用。
+Agent 主动请求基线，但 DSH 原生 write 工具触发 EXDEV，无法落盘继续/停止文件；
+同时把 pending 时 last-result 的“暂无结果”错误误解为政策拒绝，会话以 continuation_missing
+结束（0候选）。原生轨迹及checkpoint已保留，控制端仍排空已授权基线评测。
+GPQA 仍为五轮完整输入训练及固定 full100；Driver/目标共享 Host 预算，最多并发两张 GPU。
+该版 Linux 扩展回归为509 passed、8 failed；失败均涉及 AI4AI 旧多目标配置把 proxy 与 Formal
+错误组合为同轮评测。通用评测阶段配置已通过相关 Windows 检查；修复等待状态并选择已有
+shell 文件工具配置，准备新的不可变快照和独立运行；不把旧版称为全平台验收通过。
+部署和服务启动不等于研究闭环完成，也不改变下表的任务完成状态。
 下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
 本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
 

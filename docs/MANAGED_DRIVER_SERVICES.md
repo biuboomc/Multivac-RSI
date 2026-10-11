@@ -62,6 +62,11 @@ Managed-service native continuation currently refuses before allocation. A
 future recovery adapter must provide fresh reviewed identity and bounds; it
 must not reuse receipts from a stopped endpoint.
 
+The startup/binding tests pass. Runtime `0178367` and the independent plugin
+are installed with committed-source byte checks. Expanded Linux checks exposed
+eight AI4AI proxy/Formal grouping failures outside this service implementation;
+they remain recorded and are being corrected through generic phase configuration.
+
 This interface and example remain under validation until a new real Agent
 episode supplies training, full evaluation, continuation and final-selection
 evidence. Startup or scripted diagnostics alone do not close a reproduction.
