@@ -1,6 +1,6 @@
 """Agent-requested training jobs under frozen startup authority."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import asdict, replace
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -114,7 +114,8 @@ class TrainingAction:
     def _project(self,entry):
         result={'job_id':entry['id'],'state':entry['state'],'plan_sha256':entry['plan'].sha256}
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
-        if entry.get('usage') is not None:result['usage']=entry['usage']
+        result['usage']=entry.get('usage')
+        result['resource_receipts']=entry.get('resource_receipts',[])
         if entry['state']=='failed':result['failure']={'code':'training_failed','retryable':False}
         return result
 
@@ -163,24 +164,21 @@ class TrainingAction:
             return self._project(entry)
 
     def _run(self,entry):
+        service,capture=self.service.with_receipt_capture()
+        candidate=None;state='failed'
         try:
             with self._lock:entry['state']='running';self._persist(entry)
-            result=self.adapter.train(entry['plan'],service=self.service,artifacts=self.artifacts,parent=entry['parent'])
-            with self._lock:
-                entry['usage']=asdict(result.receipt.usage) if result.receipt is not None else None
-                entry['candidate']=result.candidate if result.ok else None
-                entry['state']='completed' if result.ok else 'failed'
-                self._persist(entry)
-                self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
-                                    plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
+            result=self.adapter.train(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'])
+            candidate=result.candidate if result.ok else None
+            state='completed' if result.ok else 'failed'
         except Exception as error:
             with self._lock:
-                lookup=getattr(self.service,'receipt_for_plan',None)
-                receipt=lookup(entry['plan'].sha256) if callable(lookup) else None
-                if receipt is not None:entry['usage']=asdict(receipt.usage)
-                entry['state']='failed';entry['candidate']=None;self._persist(entry)
                 (self.root/entry['id']/'diagnostic.json').write_text(json.dumps({'error_type':type(error).__name__}),encoding='utf-8')
-                self.journal.append('training_finished',job_id=entry['id'],state='failed',
+        finally:
+            with self._lock:
+                entry.update(capture.project());entry.update(state=state,candidate=candidate);self._persist(entry)
+                capture.note(self.journal,'training',entry['id'])
+                self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
                                     plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
 
     def call(self,operation,payload):

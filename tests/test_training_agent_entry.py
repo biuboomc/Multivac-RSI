@@ -181,3 +181,50 @@ def test_data_copy_limit_refuses_request_before_any_job_is_created(entry):
     write('request.json')
     response=cli('submit','--path','request.json','--request-id','oversized',ok=False)
     assert not response['ok'] and not action._jobs and not host.gateway._live
+
+
+def test_identical_plans_do_not_inherit_another_requests_receipts(entry):
+    host,action,cli,write=entry
+    original=action.adapter
+    class RepeatedPlanAdapter:
+        plan=None;calls=0
+        def capabilities(self):return original.capabilities()
+        def prepare(self,**kwargs):
+            if self.plan is None:self.plan=original.prepare(**kwargs)
+            return self.plan
+        def train(self,*args,**kwargs):
+            self.calls+=1
+            if self.calls==2:raise RuntimeError('private preexecution refusal')
+            return original.train(*args,**kwargs)
+    action.adapter=RepeatedPlanAdapter()
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','first')
+    first=cli('wait','first')['result']
+    assert first['state']=='completed' and len(first['resource_receipts'])==1
+    cli('submit','--path','request.json','--request-id','second')
+    second=cli('wait','second')['result']
+    assert first['plan_sha256']==second['plan_sha256']
+    assert second['state']=='failed' and second['usage'] is None and second['resource_receipts']==[]
+    cli('submit','--path','request.json','--request-id','third')
+    third=cli('wait','third')['result']
+    assert third['state']=='completed' and len(third['resource_receipts'])==1
+    assert first['resource_receipts'][0]['lease']!=third['resource_receipts'][0]['lease']
+    assert cli('status','first')['result']['resource_receipts']==first['resource_receipts']
+    assert len(host.gateway._live)==2
+    persisted=json.loads((action.root/'second/state.json').read_text())
+    assert persisted['usage'] is None and persisted['resource_receipts']==[]
+
+
+def test_failed_training_preserves_released_resource_event(entry,prepared):
+    host,action,cli,write=entry
+    script=prepared[3]
+    script.write_text(script.read_text().replace("output/'model.safetensors'","output/'adapter_model.safetensors'"))
+    action.fixed_inputs={'fixture':host.artifacts.add_path(script.parent)}
+    write('request.json');cli('submit','--path','request.json','--request-id','failed')
+    result=cli('wait','failed')['result']
+    assert result['state']=='failed' and len(result['resource_receipts'])==1
+    events=[json.loads(line) for line in host.trajectory_journal().path.read_text().splitlines()]
+    resource=next(event for event in events if event['event']=='training_resource_released')
+    assert resource['lease_id']==result['resource_receipts'][0]['lease']
+    assert resource['usage']['wall_s']==result['usage']['wall_s']
+    assert all(live.rec.state.terminal for live in host.gateway._live.values())

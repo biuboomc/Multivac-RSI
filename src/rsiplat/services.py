@@ -11,7 +11,6 @@ unchanged on any backend.
 from __future__ import annotations
 
 import json
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -85,15 +84,16 @@ class TrainService:
         self._compute = compute
         self._artifacts = artifacts
         self._task = task
-        self._plan_receipts={}
-        self._plan_receipt_lock=threading.RLock()
 
     @property
     def mode(self) -> ComputeMode:
         return self._task.compute_mode
 
-    def receipt_for_plan(self,identity):
-        with self._plan_receipt_lock:return self._plan_receipts.get(identity)
+    def with_receipt_capture(self):
+        """Create an isolated recorder for one training request."""
+        from rsiplat.service_receipts import ReceiptCapture
+        capture=ReceiptCapture(self._compute)
+        return TrainService(capture.compute,self._artifacts,self._task),capture
 
     def run_plan(self, plan, *, parent: Candidate | None = None) -> TrainResult:
         """Execute a frozen library plan; this method never chooses a recipe."""
@@ -131,7 +131,6 @@ class TrainService:
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:
             receipt=self._compute.release(lease)
-            with self._plan_receipt_lock:self._plan_receipts[plan.sha256]=receipt
         return TrainResult(candidate,result,receipt,tail)
 
     def train(self, data: ArtifactRef, base_ref: str, config: Mapping | None = None, *,
