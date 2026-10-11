@@ -10,6 +10,15 @@ prompt truncation overrides, multimodal messages, implicit or conflicting output
 limits, duplicate JSON keys and model changes. It does not modify request bytes
 or the configured generation allowance.
 
+Assistant history may contain textual `reasoning_content` or SDK textual
+`reasoning`. Each spelling needs its own fresh receipt flag:
+`reasoning_text_replay_verified` or `reasoning_alias_text_replay_verified`.
+The managed plugin probes both tool-history request forms through the same
+budgeted client, records each usage, and refuses startup if either fails.
+Nontext or non-assistant reasoning remains unsupported. These probes establish
+request acceptance and usage accounting; they do not prove how a model uses
+historical reasoning internally.
+
 The conservative reservation is **verified prompt-context cap + requested output
 allowance**. For the reviewed Qwen deployment: 262144 + 128000 = 390144 tokens.
 Measured terminal usage settles that reservation; unused tokens are available

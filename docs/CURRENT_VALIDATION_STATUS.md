@@ -2,6 +2,21 @@
 
 ## 当前索引（2026-10-11）
 
+最新进展：`c7e52db` 运行包与独立 managed-vllm 插件已按提交字节部署，
+Linux `platform-linux-contracts-20261010-75467796f8` 为576 passed（4项上游警告）。
+真实历史wire诊断确认SDK使用字符串 `reasoning`，此前fixture使用 `reasoning_content`；
+两种拼写现分别要求真实服务启动探测与独立receipt标记，不改写请求或放宽非文本输入。
+上一运行 `0530db0a3b` 在第二次请求时失败、0候选，两个worker已确认Stopped。
+新独立运行 `gpqa-local-driver-20261011-750482fa60`（PID1938643）已启动服务准备；
+Driver额外占一张GPU，单租约1GPU/8CPU/128GiB，保留原任务并发上限4，
+context262144、output128000、timeout7200s。尚无新五轮验收结果。
+该运行随后在rjob提交前因启动shell未加载集群环境而失败（0模型调用、0GPU分配）；
+原始失败证据保留，不属于Agent研究失败。下一次启动显式加载ssh-init环境。
+新运行 `gpqa-local-driver-20261011-687ce51986`（PID1938775）已在正确集群环境下启动；
+当前仍为服务准备阶段，未产生训练候选。
+详见 `progress/2026-10-11-sdk-reasoning-alias.md`。下列逐轮记录保留当时配置，
+其中“最多并发两张GPU”是已撤销的早期配置，不代表最新运行。
+
 总体目标仍以 `superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。
 2026-10-11 新增：用户允许临时受管 Qwen3-4B Driver（额外一张 GPU）。
 公共启动入口现有独立 `driver_service` 插件；快照 `0178367` 和独立插件已按字节校验部署。
