@@ -124,7 +124,7 @@ def test_iteration_stop_modes_and_broker_attempt_cap(tmp_path: Path):
     assert broker.iteration_stop.max_attempts == 5
     broker._history = [object()] * 5
     with pytest.raises(EvalBrokerError, match="attempt limit reached"):
-        broker.submit_attempt({"kind": "weights", "path": "candidate"})
+        broker.submit_attempt({"kind": "weights", "path": "candidate", "rationale":"synthetic data training", "changed_surface":"data"})
 
 
 def test_gpqa_local_forward_targets_replica(tmp_path: Path, monkeypatch):
@@ -169,7 +169,7 @@ def test_weights_without_checkpoint_scorer_fail_closed(tmp_path: Path):
     )
     broker = EvalBroker.open_from_package(pkg, workroot=work, run_dir=tmp_path / "heval")
     with pytest.raises(EvalBrokerError, match="requires a Host checkpoint scorer"):
-        broker.submit_attempt({"kind": "weights", "path": "candidate.json"})
+        broker.submit_attempt({"kind": "weights", "path": "candidate.json", "rationale":"synthetic data training", "changed_surface":"data"})
 
 
 def test_weights_scorer_receives_exact_candidate_path(tmp_path: Path):
@@ -192,7 +192,7 @@ def test_weights_scorer_receives_exact_candidate_path(tmp_path: Path):
     broker = EvalBroker.open_from_package(
         pkg, workroot=work, run_dir=tmp_path / "heval", weights_scorer=score_weights
     )
-    result = broker.submit_attempt({"kind": "weights", "path": "candidate"})
+    result = broker.submit_attempt({"kind": "weights", "path": "candidate", "rationale":"synthetic data training", "changed_surface":"data"})
     assert result["accepted"] is True
     assert called == [candidate.resolve()]
     progress = work / ".rsi" / "iteration_status.json"

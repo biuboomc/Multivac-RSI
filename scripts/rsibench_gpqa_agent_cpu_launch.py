@@ -622,7 +622,7 @@ def assess_gpqa_live_run(run_dir: Path, *, persist: bool = True) -> dict[str, An
             weights = sorted(candidate.glob("*.safetensors"))
             if not (candidate / "config.json").is_file() or not weights:
                 continue
-            if meta.get("mode") != "sft_smoke" or meta.get("device") != "cuda":
+            if meta.get("mode") not in {"sft", "sft_smoke"} or meta.get("device") != "cuda":
                 continue
             data_path = root / "train" / Path(str(meta.get("data") or "")).name
             if not data_path.is_file() or not data_path.stat().st_size:

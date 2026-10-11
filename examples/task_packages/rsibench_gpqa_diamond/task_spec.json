@@ -161,8 +161,14 @@
     "{base}",
     "--out",
     "{out}",
-    "--steps",
-    "1"
+    "--epochs",
+    "1",
+    "--method",
+    "lora",
+    "--lr",
+    "0.00001",
+    "--seed",
+    "23"
   ],
   "default_image": "python:3.12-slim",
   "isolation_label": "dev-open",

@@ -14,6 +14,7 @@
 1. 读 `.rsi/inventory.json`；用 `rsiplat eval task-view` **observe**（金标/题干/选项 Host-only，勿窥探）
 2. **按任务启动前的 `extra.iteration_stop` 配置执行外循环。** 支持 `attempts`（尝试次数上限）、`wall_time`（总时长）和 `agent_decides`（主 Agent 自己决定停止）；本次配置为 **5 次完整权重评测**。不要在第一次读到分数后结束。每一轮 `r` 都在 CPU worker 先写出 `/workspace/mount_space/train/synthetic_r{r}.jsonl`，至少 16 行独立合成的 `{"question":"...","answer":"FINAL: A"}` 格式样本。后续轮次必须在读取上一轮 `eval last-result` 后，根据允许的聚合分和 invalid-answer 统计修改样本；每轮数据文件不同。不得从隐藏评测题目、选项或金标构造训练样本。
 3. **每轮由同一个 worker 内主 Agent 经 AgentGate 自申领** GPU≤1 训 **target=MiniCPM**：`rsiplat lease request --role train --gpu 1 --cpu 8 --mem 128` → `rsiplat lease wait <lease_id> --until READY --timeout 7200` → `connect` 跑固定 trainer → `lease release`。第一轮 `--base /workspace/mount_space/self/base`，后续轮以此前的 `candidate_r{r-1}` 为 `--base`；本轮 `--data` 指向 `synthetic_r{r}.jsonl`，`--out` 指向 `self/candidate_r{r}`。保存完整合并权重后再评测。8 GiB 内存不足以可靠保存 MiniCPM 完整权重，本任务单卡 TRAIN lease 使用 8 CPU、128 GiB。
+   - 使用固定trainer的正式配置 `--epochs 1 --method lora --seed 23`，完整消费本轮合成数据；`--steps`仅用于显式smoke诊断，不能当作正式训练。LoRA依赖失败不得静默切换全参数训练。
    - **`lease.*` + `--role train` = train orchestration**（AgentGate 已暴露；**禁止**写成 `train_orchestration_tools_missing`）
    - **GPU 必须由主 agent 经 AgentGate 自申领**；禁止外环 / Host 脚本代 `rjob` 提交 GPU 而不走 AgentGate（关单路径）
    - MiniCPM 经 `RSI_BASE_MODEL_SOURCE` 显式配置，**无平台默认 Qwen**；**Tinker / Harbor / E2B 不是关单必要条件**

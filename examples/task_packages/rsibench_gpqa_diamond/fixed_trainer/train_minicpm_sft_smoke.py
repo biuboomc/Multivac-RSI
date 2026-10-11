@@ -8,7 +8,7 @@ BOUNDARY: training labels must come from synthetic train JSONL produced by the
 closure loop — never from Host eval-profile gold / seed23 solve.sh answers.
 MiniCPM base path is explicit (--base or RSI_BASE_MODEL_SOURCE); no platform default.
 
-Deps (worker image): torch, transformers; peft optional (LoRA). Use --dry-run to
+Deps (worker image): torch, transformers; peft required for explicit LoRA mode. Use --dry-run to
 validate I/O layout without loading weights (CI / box without GPU).
 """
 from __future__ import annotations
@@ -17,14 +17,29 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
+import math
 import sys
 from pathlib import Path
 
 BOUNDARY = (
-    "BOUNDARY: fixed MiniCPM SFT smoke; train JSONL is synthetic (no eval-gold "
+    "BOUNDARY: fixed MiniCPM SFT; train JSONL is synthetic (no eval-gold "
     "distillation); base via --base / RSI_BASE_MODEL_SOURCE; out = checkpoint dir"
 )
+
+
+def _training_steps(n_rows: int, *, epochs: int | None, steps: int | None) -> tuple[int, str]:
+    if n_rows < 1:
+        raise ValueError("training needs nonempty data")
+    if epochs is not None and steps is not None:
+        raise ValueError("choose epochs or smoke steps")
+    if steps is not None:
+        if steps < 1:
+            raise ValueError("smoke steps must be positive")
+        return steps, "sft_smoke"
+    epochs = 1 if epochs is None else epochs
+    if epochs < 1:
+        raise ValueError("epochs must be positive")
+    return n_rows * epochs, "sft"
 
 
 def _load_jsonl_snapshot(path: Path) -> tuple[list[dict], str]:
@@ -62,7 +77,8 @@ def _resolve_base(explicit: str | None) -> Path:
     )
 
 
-def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict], data_sha256: str) -> None:
+def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict], data_sha256: str,
+             training_mode: str = "sft_smoke") -> None:
     out.mkdir(parents=True, exist_ok=True)
     meta = {
         "BOUNDARY": BOUNDARY,
@@ -74,6 +90,8 @@ def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict], da
         "consumed_row_indices": [],
         "n_train": len(rows),
         "steps": steps,
+        "planned_training_mode": training_mode,
+        "dataset_passes_completed": 0,
         "NOTE": "dry-run only — no optimizer step; not closing evidence",
     }
     (out / "trainer_meta.json").write_text(
@@ -88,7 +106,8 @@ def _dry_run(base: Path, data: Path, out: Path, steps: int, rows: list[dict], da
     print(json.dumps({"ok": True, **meta}, ensure_ascii=False))
 
 
-def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: float, data_sha256: str) -> None:
+def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: float, data_sha256: str,
+           training_mode: str = "sft_smoke", method: str = "lora", seed: int = 23) -> None:
     try:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -101,6 +120,7 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
     if not base.is_dir():
         raise SystemExit(f"base model dir missing: {base}")
 
+    torch.manual_seed(seed)
     tok = AutoTokenizer.from_pretrained(str(base), trust_remote_code=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
@@ -112,7 +132,7 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
     model.train()
 
     use_lora = False
-    try:
+    if method == "lora":
         from peft import LoraConfig, get_peft_model
 
         model = get_peft_model(
@@ -127,14 +147,12 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
             ),
         )
         use_lora = True
-    except Exception as exc:  # noqa: BLE001 — fall back to full SFT smoke
-        print(f"peft unavailable ({exc}); full-param 1-step smoke", file=sys.stderr)
 
     opt = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=lr)
     losses: list[float] = []
     optimizer_inputs = hashlib.sha256()
     consumed_row_indices: list[int] = []
-    for step in range(max(1, steps)):
+    for step in range(steps):
         row = rows[step % len(rows)]
         # Reinforce FINAL: X format used by close-loop infer parser.
         ans = str(row["answer"]).strip()
@@ -154,6 +172,8 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
         labels = batch["input_ids"].clone()
         out_m = model(**batch, labels=labels)
         loss = out_m.loss
+        if not torch.isfinite(loss):
+            raise RuntimeError("nonfinite training loss; no successful checkpoint")
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
@@ -175,7 +195,7 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
 
     meta = {
         "BOUNDARY": BOUNDARY,
-        "mode": "sft_smoke",
+        "mode": training_mode,
         "base": str(base),
         "data": str(data),
         "data_sha256": data_sha256,
@@ -183,8 +203,12 @@ def _train(base: Path, data: Path, out: Path, steps: int, rows: list[dict], lr: 
         "actual_optimizer_steps": len(losses),
         "consumed_row_indices": consumed_row_indices,
         "n_train": len(rows),
+        "dataset_passes_completed": len(losses) // len(rows),
+        "all_rows_consumed": len(set(consumed_row_indices)) == len(rows),
         "steps": steps,
         "lr": lr,
+        "method": method,
+        "seed": seed,
         "lora": use_lora,
         "lora_merged": use_lora,
         "losses": losses,
@@ -202,8 +226,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data", required=True, help="train JSONL (question+answer)")
     p.add_argument("--base", default=None, help="MiniCPM weights dir (or RSI_BASE_MODEL_SOURCE)")
     p.add_argument("--out", required=True, help="checkpoint output directory")
-    p.add_argument("--steps", type=int, default=1)
+    schedule = p.add_mutually_exclusive_group()
+    schedule.add_argument("--steps", type=int, default=None, help="explicit smoke optimizer-step limit")
+    schedule.add_argument("--epochs", type=int, default=None, help="complete dataset passes (default 1)")
     p.add_argument("--lr", type=float, default=1e-5)
+    p.add_argument("--method", choices=("lora", "full"), default="lora", help="no implicit dependency fallback")
+    p.add_argument("--seed", type=int, default=23)
     p.add_argument(
         "--dry-run",
         action="store_true",
@@ -215,19 +243,25 @@ def main(argv: list[str] | None = None) -> int:
     if data.is_dir():
         # TrainService puts artifact directory; find *.jsonl inside.
         cands = sorted(data.rglob("*.jsonl"))
-        if not cands:
-            raise SystemExit(f"no .jsonl under data dir {data}")
+        if len(cands) != 1:
+            raise SystemExit(f"data dir must contain exactly one .jsonl; choose an explicit file: {data}")
         data = cands[0]
     rows, data_sha256 = _load_jsonl_snapshot(data)
+    try:
+        steps, training_mode = _training_steps(len(rows), epochs=args.epochs, steps=args.steps)
+    except ValueError as exc:
+        p.error(str(exc))
+    if not math.isfinite(args.lr) or args.lr <= 0:
+        p.error("learning rate must be positive and finite")
     base = _resolve_base(args.base)
     out = Path(args.out)
     if out.exists() and out.is_file():
         raise SystemExit(f"--out must be a directory path, got file {out}")
 
     if args.dry_run:
-        _dry_run(base, data, out, args.steps, rows, data_sha256)
+        _dry_run(base, data, out, steps, rows, data_sha256, training_mode)
         return 0
-    _train(base, data, out, args.steps, rows, args.lr, data_sha256)
+    _train(base, data, out, steps, rows, args.lr, data_sha256, training_mode, args.method, args.seed)
     return 0
 
 

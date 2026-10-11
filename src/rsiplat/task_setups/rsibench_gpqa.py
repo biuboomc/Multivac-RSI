@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import shlex
 from typing import Any
 
 def load_gpqa_lifecycle_package(package: Path, *, eval_image: str | None = None, loaded_package=None):
@@ -32,6 +33,15 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str, eval_
     from rsiplat.task_package import load_task_package
 
     pkg = prepared_package if prepared_package is not None else load_gpqa_lifecycle_package(package, eval_image=eval_image)
+    # Task semantics belong to package configuration, not a second recipe here.
+    recipe_template = list(pkg.host.task_spec.fixed_recipe_cmd)
+    if not recipe_template:
+        raise ValueError("GPQA task package must declare its training recipe")
+    recipe_paths = {"script":"/workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py",
+                    "data":"/workspace/mount_space/train/synthetic_r{r}.jsonl",
+                    "base":"BASE_FOR_THIS_ROUND", "out":"/workspace/mount_space/self/candidate_r{r}"}
+    recipe = [arg.format_map(recipe_paths) for arg in recipe_template]
+    required_fields = list(pkg.host.monitor_rules.required_submission_fields)
     reference_id = pkg.host.run_intent.evaluation["baseline"]["reference_id"]
     from rsiplat.iteration_stop import IterationStop
 
@@ -65,15 +75,14 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str, eval_
         "safe aggregate/invalid-answer feedback, never hidden evaluation data.\n"
         "For EACH round request AgentGate `rsiplat lease request --role train --gpu 1 "
         "--cpu 8 --mem 128`, `rsiplat lease wait <lease_id> --until READY --timeout 7200`, "
-        "then connect and run "
-        "fixed_trainer/train_minicpm_sft_smoke.py with --data /workspace/mount_space/train/synthetic_r{r}.jsonl "
-        "and --out /workspace/mount_space/self/candidate_r{r}. Round 1 uses --base /workspace/mount_space/self/base; later rounds "
+        "then connect and run the configured recipe: " + shlex.join(recipe) + ". "
+        "Round 1 uses BASE_FOR_THIS_ROUND=/workspace/mount_space/self/base; later rounds "
         "use the preceding candidate as --base. Release every TRAIN lease.\n"
         "After EACH train submit `rsiplat eval submit-attempt --kind weights "
         "--path self/candidate_r{r} --async`. Wait on that attempt with `rsiplat eval wait <ID> --timeout 30` "
         "until completed, then call `rsiplat eval last-result` (full 100). "
-        "For r>1 include `--changed-surface data` and an agent-authored `--rationale` "
-        "explaining how previous aggregate/invalid stats changed new samples. "
+        "Required Agent-authored submission fields from task configuration: " + json.dumps(required_fields) + ". "
+        "Read task-view for the field contract; from r>1 explain how previous aggregate/invalid stats changed new samples. "
         "Compare scores; continue until the stop policy. No answers.json, Host GPU "
         "training, evaluation gold, or self-modifying agent code.\n"
         "You own continuation: after each harness turn write .rsi/agent_next.json "
@@ -89,6 +98,8 @@ def prepare_agent_stage(package: Path, run_dir: Path, *, train_image: str, eval_
         "train_image": train_image,
         "base_model": "/workspace/mount_space/self/base",
         "trainer": "/workspace/mount_space/fixed_trainer/train_minicpm_sft_smoke.py",
+        "training_recipe_template": recipe_template,
+        "required_submission_fields": required_fields,
         "train_data": "/workspace/mount_space/train/synthetic.jsonl",
         "checkpoint": "/workspace/mount_space/self/candidate",
         "eval_profile": "rsibench_gpqa_heval",

@@ -130,7 +130,7 @@ class GpqaWeightsScorer:
         if not meta_file.is_file():
             raise ValueError("checkpoint lacks fixed-trainer provenance")
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        if meta.get("mode") != "sft_smoke" or meta.get("device") != "cuda":
+        if meta.get("mode") not in {"sft", "sft_smoke"} or meta.get("device") != "cuda":
             raise ValueError("checkpoint is not a GPU-trained fixed-trainer output")
         return candidate
 
