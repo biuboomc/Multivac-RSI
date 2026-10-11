@@ -1,6 +1,6 @@
 # AI4AI DPO platform package
 
-The adapted task's real three-iteration Agent loop and fresh Formal replay are technically closed. Candidate 159/413 versus matched baseline 158/413 is a one-answer observed difference, not a stable-improvement claim. See [CLOSURE.md](CLOSURE.md) for evidence, scope and remaining shared-platform gaps.
+The records in [CLOSURE.md](CLOSURE.md) describe a historical adapted run, including candidate159/413 versus matched baseline158/413. That one-answer difference is not a stable-improvement claim or acceptance of the current shared runtime. Current integration, fresh-run evidence and outstanding requirements are tracked in [CURRENT_VALIDATION_STATUS.md](../../../docs/CURRENT_VALIDATION_STATUS.md).
 
 Source: AI4AI-Bench `tasks/dpo_preference_alignment`, revision `5ced1e2eb1882baf52e6d928f9257006aa71968c`. Task version 1.1.0. This is a model adaptation to MiniCPM5-2B, so original Zephyr scores must not be reused.
 
