@@ -34,3 +34,12 @@ cannot be replaced with a token estimate or a caller's unsupported declaration.
 Windows focused transport, Native-tool, configured-runtime and AAR binding
 checks pass. Committed-source wheel deployment and fresh Linux regression are
 next; startup, rejects and baseline receipts do not prove the five-round loop.
+
+Runtime `b895feb` is installed from the committed LF archive; wheel SHA256
+`2031919f48e39a260e6a38b6ff13b8694fc34e1e693d1fb992b551b4f489b5c1`.
+Linux `platform-linux-contracts-20261010-865c8e2ce3`: 568 passed, four upstream
+warnings, no provider calls or GPU allocations. Driver job of episode three
+`rsi-20261011-151354-8c5999-35301298` was independently confirmed Stopped.
+New episode `gpqa-local-driver-20261011-53cd1f3529`, PID1933810, is submitted
+with native evaluation tools and the original ceiling of four concurrent GPUs.
+The effective run configuration and task package are frozen independently.
