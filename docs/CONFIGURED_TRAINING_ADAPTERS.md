@@ -18,8 +18,9 @@ factory，选择已安装entry point时仍需显式加载。公共服务不包�
 插件再验证自己的输出结构。观察超时/暂时观察失败等待同一资源至配置期限，
 不自动申请替代资源。成功或失败均执行释放；释放失败不返回成功结果。
 
-此接口当前是同步调用，尚未提供训练作业异步句柄、运行恢复或Agent CLI配置
-装配。不宣称五项任务已迁移到新接口。fixed_recipe模式明确拒绝任意run_plan，
+库适配器接口仍是同步调用；公共TrainingAction已在其外提供Agent异步提交、
+状态查询和观察等待，并接入统一启动配置。它不支持运行或终态恢复，也不宣称
+五项任务已迁移到新接口。fixed_recipe模式明确拒绝任意run_plan，
 其现有固定命令入口保留；后续须根据任务允许的修改范围绑定插件入口，不能
 靠调用新接口绕过已有模式约束。这不是旧Host循环或旧实验格式兼容。
 
@@ -82,9 +83,9 @@ plan = prepare_training_request(
 )
 ```
 
-字段名来自用户配置，不是Kernel的训练参数白名单。上述接口仍是Host端装配，
-完整Agent入口、模型/数据的可修改范围和发布权限尚未落实，不据此宣称端到端
-授权已经完成。同步training注册装配拒绝声明异步或运行恢复的插件，避免把尚未
+字段名来自用户配置，不是Kernel的训练参数白名单。Host端编译现经配置绑定到
+Agent入口；模型来源和数据读取目录也由启动配置限定。完整后端隔离、制品发布
+与评测衔接仍未落实，不据此宣称端到端授权已经完成。同步training注册装配拒绝声明异步或运行恢复的插件，避免把尚未
 实现的生命周期能力传给调用方。
 
 当前只声明sft/dpo与finetuning_type=full；LoRA导出未实现，不能把adapter权重
@@ -97,6 +98,72 @@ pytorch_model*.bin；这只是结构检查，不替代推理加载验证。
 服务不调用rjob、不产生下一轮研究决策。候选记录模型来源、训练计划摘要、算法
 和父候选，可交给后续推理/评测。Driver始终独立于训练目标。
 
-接下来仍需：统一启动配置和Agent自主操作绑定、任务授权的recipe修改范围、
-训练异步状态/恢复、Monitor完整训练回执、vLLM加载验证，以及三库真实组合和
+接下来仍需：训练状态恢复、安全制品发布及评测提交、远端工作区与隔离验收、
+vLLM加载验证，以及三库真实组合和
 五项固定评测协议验证。本地fixture结果不能替代这些验收。
+
+## 统一启动配置与Agent CLI
+
+正式rsiplat-run配置现可包含training字段。下面是片段，占位符需要替换实际模型
+目录、ArtifactStore摘要、版本和镜像；不会在启动时自行训练。
+
+```json
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "llamafactory",
+      "version": "<实际固定版本>",
+      "python": "python3",
+      "lease": {"image": "<固定镜像>", "timeout_s": 7200, "gpu": 1, "cpu": 8, "mem_gb": 128}
+    },
+    "model": {"path": "assets/model", "sha256": "<ArtifactStore目录摘要>"},
+    "recipe": {"stage": "sft", "dataset": "train", "finetuning_type": "full", "learning_rate": 1e-5},
+    "mutable_fields": ["/learning_rate"],
+    "data_roots": ["data"],
+    "allow_model_evolution": false,
+    "max_parallel": 1,
+    "max_data_bytes": 268435456,
+    "max_request_bytes": 65536
+  }
+}
+```
+
+model和可选assets各包含path/sha256，path相对启动配置目录解析；摘要采用
+ArtifactStore的身份格式，不与evaluation的payload_digest目录算法混用。
+资源角色固定为TRAIN。assets提供固定额外输入，不允许覆盖model/data/recipe。
+自定义训练factory来自明确选择的training entry point；内置使用相同注册契约。
+
+绑定发生在Agent开始前、评测提交工作区确定后；默认任务用Host工作区，worker
+任务用其实际提交工作区。当前只通过本地入口检查，远端worker路径尚未实测。
+模型与固定资产在启动时冻结并核验，数据请求文件和数据目录在提交时冻结。
+大小限制对冻结制品检查，不宣称对并发修改或磁盘容量已有操作系统级配额保证。
+
+Agent写一个提交工作区相对路径的JSON文件，例如request.json：
+
+```json
+{"data_path":"data/round1","changes":{"/learning_rate":0.00002}}
+```
+
+再由Agent执行：
+
+```bash
+rsiplat train describe
+rsiplat train submit --path request.json --request-id trial-001
+rsiplat train status trial-001
+rsiplat train wait trial-001 --timeout 30
+```
+
+request_id必填。同一ID及同一冻结输入复用原任务；变更数据或recipe后必须用
+新ID。submit只接受路径/身份，JSON只接受data_path、changes和可选base_job_id；
+不能传任意执行计划、镜像、资源、命令或Host模型路径。数据路径必须在data_roots
+中，禁止绝对路径、越界或链接。底层文件隔离仍依赖通过验收的后端，LocalProcess
+不是对抗性沙箱。
+
+wait的超时仅结束本次观察，不取消或重提；可再次观察原job_id。Host不自动改数据
+或再训练。allow_model_evolution=true时，Agent可选择当前运行内已完成训练的
+base_job_id作为模型来源，候选记录父版本；默认禁止。这个选择不更改Driver。
+
+状态返回候选ArtifactRef及已知用量，未知为null；失败诊断留在Host，公开响应
+不带任意stderr。Monitor记录Agent提交和任务结束、计划与输入身份、资源用量。
+当前权重没有自动发布到Agent文件系统，也没有代Agent提交评测；安全制品
+提交路径将在后续实现。启动配置若要求训练恢复，入口明确拒绝，不默默重跑。

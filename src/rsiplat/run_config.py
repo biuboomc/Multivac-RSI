@@ -88,6 +88,7 @@ class RunConfig:
     task_setup_options: Mapping = field(default_factory=dict)
     source_path: Path | None = field(default=None, repr=False, compare=False)
     driver_service: Mapping = field(default_factory=dict)
+    training: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -95,12 +96,13 @@ class RunConfig:
         object.__setattr__(self, "worker", freeze_json(self.worker))
         object.__setattr__(self, "task_setup_options", freeze_json(self.task_setup_options))
         object.__setattr__(self, "driver_service", freeze_json(self.driver_service))
+        object.__setattr__(self, "training", freeze_json(self.training))
 
     @classmethod
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -187,10 +189,14 @@ class RunConfig:
             if not isinstance(service.get("plugin"), str) or not service["plugin"].strip():
                 raise ValueError("driver_service.plugin is required")
             service = {"plugin": service["plugin"], "options": expand(_object(service.get("options", {}), "driver_service.options"))}
+        training={}
+        if 'training' in raw:
+            from rsiplat.training_launch import parse_training_launch
+            training=parse_training_launch(expand(raw['training']),source.parent)
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -204,6 +210,7 @@ class RunConfig:
             raw["task_setup"] = {"plugin": self.task_setup, "options": thaw_json(self.task_setup_options)}
         if self.driver_service:
             raw["driver_service"] = thaw_json(self.driver_service)
+        if self.training:raw['training']=thaw_json(self.training)
         return raw
 
     def check(self):
@@ -282,6 +289,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     package = config.check()
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
+    if resume is not None and config.training:
+        raise ValueError('configured training job restoration is not implemented; do not recreate jobs implicitly')
     restored = resume.validate(config) if resume is not None else None
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
@@ -353,6 +362,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
+            if config.training:
+                from rsiplat.training_launch import bind_configured_training
+                bind_configured_training(host,thaw_json(config.training),registry)
             report = run_agent_process(host, spec)
         else:
             from rsiplat.agent_worker import run_configured_worker
@@ -365,6 +377,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     setup.restore_worker(host,package,compute,lease)
                 if host._eval_broker is None:
                     raise ValueError("task setup did not bind configured evaluation before Agent execution")
+                if config.training:
+                    from rsiplat.training_launch import bind_configured_training
+                    bind_configured_training(host,thaw_json(config.training),registry)
                 # Authority is frozen earlier; this distinct marker means the
                 # worker lease and selected evaluator were actually bound.
                 # It does not claim a model turn, candidate or completed run.

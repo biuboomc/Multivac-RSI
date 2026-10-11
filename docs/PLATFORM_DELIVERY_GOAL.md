@@ -12,7 +12,7 @@
 | Agent Runtime / Driver | 工具会话、自主续轮、明确选择与停止 | 远程 API、本地 serve、提示词与工具环境 |
 | Compute / Environment | 能力协商、申请、执行、等待、释放和回执 | 用户物理环境、集群、容器、资源接口 |
 | Evaluation | 候选评测、异步状态、固定协议、反馈投影和回执 | 自定义评测，以及 LLM / VLM / Agent 开源评测库 |
-| Training | 训练请求、能力协商、作业状态、产物与用量回执 | 已有同步TrainingAdapter/不可变计划与LlamaFactory初版；启动配置、Agent操作和异步恢复仍待完成 |
+| Training | 训练请求、能力协商、作业状态、产物与用量回执 | 已有TrainingAdapter/不可变计划、LlamaFactory初版和配置化Agent提交/观察；恢复及安全产物评测衔接仍待完成 |
 | Inference / Serving | 批量推理或服务部署、健康检查、调用和释放 | 推理库、模型加载、解码与镜像；已有Serving桥，统一装配仍待完成 |
 | Artifact / Candidate | 冻结候选、摘要、父版本与来源 | 数据、solver、权重或其他研究产物 |
 | Boundary / Budget | 限制可读可写范围、操作与累计资源用量 | 用户授权范围与后端隔离能力 |
@@ -45,9 +45,11 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
    评测现可显式配置Compute执行：冻结输入/源码传输、worker评分、回执验证、
    释放及用量恢复已通过本地CPU检查。实际镜像和远端隔离仍未验收，训练和
    推理的统一插件装配仍需继续实现。训练现已有公共同步计划执行与LlamaFactory
-   SFT/DPO全参插件的CPU协议检查；尚未接入Agent CLI或运行真实库/模型。
+   SFT/DPO全参插件的CPU协议检查；尚未运行真实库/模型。
    TrainingRecipePolicy已把默认recipe与可修改字段绑定为可执行权限，按字段路径
-   编译改动并记入计划；完整Agent入口和模型/数据修改权限仍待装配。
+   编译改动并记入计划。Agent现可通过train CLI提交、观察训练，启动配置绑定
+   模型来源、数据目录和recipe修改权限；制品发布/评测衔接、恢复和完整后端
+   隔离仍待实现或验收。
 3. 用户恢复实跑后，先验证真实 Agent 根据评测反馈自主完成至少两轮，再验证五项固定协议；各运行保存独立目录与冻结配置。
 4. 补全权限隔离、异步恢复、累计预算及资源释放验收，扩展开源评测库的真实接入覆盖。
 5. 验证配置 N 层 RSI：每层独立 worker，Monitor 向上一层提供授权轨迹重放；不扩大子层权限或预算。

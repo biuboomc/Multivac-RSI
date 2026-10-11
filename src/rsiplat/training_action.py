@@ -1,0 +1,165 @@
+"""Agent-requested training jobs under frozen startup authority."""
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from dataclasses import asdict, replace
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import re
+import threading
+
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
+from rsiplat.training import TrainingRecipePolicy, prepare_training_request
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(thaw_json(value),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def _relative(value):
+    if (not isinstance(value,str) or not value or '\\' in value or ':' in value or '\0' in value
+            or PurePosixPath(value).is_absolute() or '..' in PurePosixPath(value).parts
+            or value!=PurePosixPath(value).as_posix() or value=='.'):
+        raise TaskActionError('training paths must be canonical workspace-relative paths')
+    return PurePosixPath(value)
+
+
+class TrainingAction:
+    def __init__(self,*,adapter,service,artifacts,model,policy,workroot,run_dir,journal,
+                 data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
+                 max_request_bytes=65536,max_parallel=1,allow_model_evolution=False):
+        if not isinstance(policy,TrainingRecipePolicy):raise ValueError('training requires a recipe policy')
+        if type(allow_model_evolution) is not bool:raise ValueError('model evolution flag must be boolean')
+        if any(type(value) is not int or value<1 for value in (max_data_bytes,max_request_bytes,max_parallel)):
+            raise ValueError('training limits must be positive integers')
+        self.adapter,self.service,self.artifacts=adapter,service,artifacts
+        self.model,self.policy=model,policy
+        artifacts.resolve(model)
+        self.workroot=Path(workroot).resolve(strict=True)
+        self.data_roots=tuple(_relative(value) for value in data_roots)
+        if not self.data_roots:raise ValueError('training data roots must be declared')
+        self.fixed_inputs=dict(fixed_inputs or {})
+        if {'model','data','recipe'}&set(self.fixed_inputs):raise ValueError('fixed input names cannot replace bound inputs')
+        for ref in self.fixed_inputs.values():artifacts.resolve(ref)
+        self.limits=(max_data_bytes,max_request_bytes)
+        self.allow_model_evolution=allow_model_evolution
+        self.root=Path(run_dir);self.root.mkdir(parents=True,exist_ok=False)
+        self.journal=journal
+        self._jobs={};self._lock=threading.RLock();self._closed=False
+        self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix='agent-training')
+
+    def describe(self):
+        caps=TaskActionCapabilities('training',operations=frozenset({'submit','status','wait'}))
+        return {**caps.agent_projection(),'adapter':self.adapter.capabilities().name,
+            'algorithms':sorted(self.adapter.capabilities().algorithms),
+            'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
+            'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
+            'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution}
+
+    def _snapshot(self,value,limit):
+        relative=_relative(value)
+        path=self.workroot/str(relative)
+        current=self.workroot
+        for part in relative.parts:
+            current=current/part
+            if current.is_symlink():raise TaskActionError('training input cannot contain links')
+        if not path.exists() or not path.resolve().is_relative_to(self.workroot):
+            raise TaskActionError('training input is outside its workspace or missing')
+        ref=self.artifacts.add_path(path,source_root=self.workroot)
+        if ref.size_bytes>limit:raise TaskActionError('training input exceeds configured size limit')
+        return ref
+
+    def _project(self,entry):
+        result={'job_id':entry['id'],'state':entry['state'],'plan_sha256':entry['plan'].sha256}
+        if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
+        if entry.get('usage') is not None:result['usage']=entry['usage']
+        if entry['state']=='failed':result['failure']={'code':'training_failed','retryable':False}
+        return result
+
+    def _persist(self,entry):
+        folder=self.root/entry['id'];folder.mkdir(exist_ok=True)
+        body={**self._project(entry),'binding_sha256':entry['binding']}
+        temporary=folder/'state.tmp';temporary.write_text(json.dumps(body,indent=2,allow_nan=False),encoding='utf-8')
+        temporary.replace(folder/'state.json')
+
+    def submit(self,payload):
+        if set(payload)!={'path','request_id'}:raise TaskActionError('training submit requires only path and a stable request_id')
+        identifier=payload['request_id']
+        if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):
+            raise TaskActionError('invalid training request identity')
+        request=self._snapshot(payload.get('path'),self.limits[1])
+        if request.is_dir:raise TaskActionError('training request must be a JSON file')
+        body=json.loads(self.artifacts.read_text(request))
+        if not isinstance(body,dict) or set(body)-{'data_path','changes','base_job_id'}:
+            raise TaskActionError('training request may only select data, recipe changes and an authorized base job')
+        data_path=_relative(body.get('data_path'))
+        if not any(data_path==root or root in data_path.parents for root in self.data_roots):
+            raise TaskActionError('training data is outside configured modification roots')
+        data=self._snapshot(str(data_path),self.limits[0])
+        with self._lock:
+            if self._closed:raise TaskActionError('training service is closed')
+            model=self.model;parent=None
+            if body.get('base_job_id') is not None:
+                if not self.allow_model_evolution:raise TaskActionError('model evolution is not configured')
+                previous=self._jobs.get(body['base_job_id'])
+                if previous is None or previous['state']!='completed':raise TaskActionError('base job is not a completed authorized training job')
+                parent=previous['candidate'];model=parent.artifacts[0]
+            binding=_digest({'request':body,'model':model.sha256,'data':data.sha256,'policy':self.policy.sha256})
+            if identifier in self._jobs:
+                existing=self._jobs[identifier]
+                if existing['binding']!=binding:raise TaskActionError('training request identity already binds different inputs')
+                return self._project(existing)
+            plan=prepare_training_request(self.adapter,policy=self.policy,changes=body.get('changes',{}),
+                model=model,data=data,artifacts=self.artifacts)
+            plan=replace(plan,inputs={**plan.input_refs(),**self.fixed_inputs})
+            entry={'id':identifier,'state':'queued','plan':plan,'binding':binding,'candidate':None,'usage':None,'parent':parent}
+            self._persist(entry);self._jobs[identifier]=entry
+            self.journal.append('training_submitted',job_id=identifier,plan_sha256=plan.sha256,
+                                recipe_policy_sha256=self.policy.sha256,model_sha256=model.sha256,data_sha256=data.sha256,
+                                research_owner='agent')
+            entry['future']=self._pool.submit(self._run,entry)
+            return self._project(entry)
+
+    def _run(self,entry):
+        try:
+            with self._lock:entry['state']='running';self._persist(entry)
+            result=self.adapter.train(entry['plan'],service=self.service,artifacts=self.artifacts,parent=entry['parent'])
+            with self._lock:
+                entry['usage']=asdict(result.receipt.usage) if result.receipt is not None else None
+                entry['candidate']=result.candidate if result.ok else None
+                entry['state']='completed' if result.ok else 'failed'
+                self._persist(entry)
+                self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
+                                    plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
+        except Exception as error:
+            with self._lock:
+                lookup=getattr(self.service,'receipt_for_plan',None)
+                receipt=lookup(entry['plan'].sha256) if callable(lookup) else None
+                if receipt is not None:entry['usage']=asdict(receipt.usage)
+                entry['state']='failed';entry['candidate']=None;self._persist(entry)
+                (self.root/entry['id']/'diagnostic.json').write_text(json.dumps({'error_type':type(error).__name__}),encoding='utf-8')
+                self.journal.append('training_finished',job_id=entry['id'],state='failed',
+                                    plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
+
+    def call(self,operation,payload):
+        if operation=='describe':
+            if payload:raise TaskActionError('training describe does not accept fields')
+            return self.describe()
+        if operation=='submit':return self.submit(payload)
+        if operation not in {'status','wait'} or set(payload)-{'job_id','timeout_s'}:
+            raise TaskActionError('unsupported training operation or fields')
+        with self._lock:
+            entry=self._jobs.get(payload.get('job_id'))
+            if entry is None:raise TaskActionError('training job is not registered')
+            future=entry['future']
+        if operation=='wait':
+            timeout=payload.get('timeout_s',30)
+            if type(timeout) not in (int,float) or not 0<timeout<=120:raise TaskActionError('training observation timeout must be between zero and 120 seconds')
+            try:future.result(timeout=timeout)
+            except FutureTimeout:
+                with self._lock:return {**self._project(entry),'observation_timed_out':True}
+        with self._lock:return self._project(entry)
+
+    def close(self):
+        with self._lock:self._closed=True
+        self._pool.shutdown(wait=True)

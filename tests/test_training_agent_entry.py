@@ -1,0 +1,175 @@
+"""Agent IPC training requests on CPU protocol fixtures, not real LLM research."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import pytest
+
+from rsiplat.training import TrainingRecipePolicy
+from rsiplat.training_action import TrainingAction
+from rsiplat.training_launch import parse_training_launch
+from rsiplat.run_config import RunConfig, run_from_config
+from test_run_config import setup_config
+from rsiplat.agent_gate import AgentGateHandler
+from rsiplat.compute.client import ComputeClient
+from rsiplat.compute.lease import Requester
+from test_configured_training import prepared
+
+
+@pytest.fixture
+def entry(prepared):
+    host,adapter,refs,_=prepared
+    data=host.workspace/'data';data.mkdir()
+    import shutil
+    shutil.copytree(host.artifacts.resolve(refs['data']),data/'round1')
+    policy=TrainingRecipePolicy({'stage':'sft','dataset':'train','finetuning_type':'full','learning_rate':1e-5},('/learning_rate',))
+    action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,
+        model=refs['model'],policy=policy,workroot=host.workspace,run_dir=host.run_dir/'control/training',
+        journal=host.trajectory_journal(),fixed_inputs={'fixture':refs['fixture']})
+    host.bind_training_action(action)
+    host.start_agent_gate(unix_socket=False,listen_tcp='tcp://127.0.0.1:0',token='training-test-token')
+    gate=host._agent_gate
+    env={**os.environ,'RSI_AGENT_GATE':gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'training-test-token',
+         'PYTHONPATH':str(Path(__file__).parents[1]/'src'),'PYTHONIOENCODING':'utf-8'}
+    def cli(*args,ok=True):
+        result=subprocess.run([sys.executable,'-m','rsiplat.agent_cli','--raw','train',*args],cwd=host.workspace,
+                              env=env,capture_output=True,text=True,encoding='utf-8',timeout=40)
+        if ok:assert result.returncode==0,result.stderr
+        else:assert result.returncode!=0
+        return json.loads(result.stdout)
+    def write(name,**changes):
+        body={'data_path':'data/round1','changes':{'/learning_rate':2e-5},**changes}
+        (host.workspace/name).write_text(json.dumps(body),encoding='utf-8')
+    yield host,action,cli,write
+
+
+def test_cli_submits_observes_and_reuses_only_identical_request(entry):
+    host,action,cli,write=entry
+    description=cli('describe')['result']
+    assert description['mutable_fields']==['/learning_rate']
+    assert str(host.run_dir) not in json.dumps(description)
+    write('request.json')
+    first=cli('submit','--path','request.json','--request-id','round1')['result']
+    assert first['job_id']=='round1'
+    finished=cli('wait','round1','--timeout','30')['result']
+    assert finished['state']=='completed' and finished['candidate']['kind']=='weights'
+    duplicate=cli('submit','--path','request.json','--request-id','round1')['result']
+    assert duplicate['plan_sha256']==finished['plan_sha256']
+    assert len(host.gateway._live)==1
+    (host.workspace/'data/round1/train.json').write_text('[{"instruction":"new","output":"new"}]')
+    cli('submit','--path','request.json','--request-id','round1',ok=False)
+    second=cli('submit','--path','request.json','--request-id','round2')['result']
+    assert cli('wait','round2','--timeout','30')['result']['state']=='completed'
+    assert second['plan_sha256']!=first['plan_sha256']
+    assert len(host.gateway._live)==2
+    assert all(live.rec.state.terminal for live in host.gateway._live.values())
+    events=host.trajectory_journal().path.read_text()
+    assert 'training_submitted' in events and 'training_finished' in events
+    assert 'training-test-token' not in events
+
+
+@pytest.mark.parametrize('body',[{'image':'other'},{'changes':{'/stage':'dpo'}},
+    {'data_path':'../private'},{'data_path':'other'},{'base_job_id':'unowned'}])
+def test_agent_cannot_override_execution_scope_or_model_source(entry,body):
+    host,_,cli,write=entry
+    write('denied.json',**body)
+    result=cli('submit','--path','denied.json','--request-id','denied',ok=False)
+    assert not result['ok'] and not host.gateway._live
+    assert str(host.run_dir) not in json.dumps(result)
+
+
+def test_host_side_research_submission_is_rejected(entry):
+    host,_,_,write=entry
+    write('request.json')
+    response=host._agent_gate.host_handle({'op':'train.submit','path':'request.json'})
+    assert not response['ok'] and not host.gateway._live
+
+
+def test_request_symlink_cannot_escape_workspace(entry,tmp_path):
+    host,_,cli,_=entry
+    secret=tmp_path/'outside.json';secret.write_text('{}')
+    link=host.workspace/'linked.json'
+    try:link.symlink_to(secret)
+    except OSError:pytest.skip('symlink creation unavailable')
+    cli('submit','--path','linked.json','--request-id','linked',ok=False)
+
+
+def test_training_launch_shape_and_relative_asset_binding(tmp_path):
+    raw={'adapter_config':{'adapter':'custom'},'model':{'path':'model','sha256':'a'*64},
+         'recipe':{'custom':1},'mutable_fields':['/custom'],'data_roots':['datasets']}
+    parsed=parse_training_launch(raw,tmp_path)
+    assert parsed['model']['path']==str((tmp_path/'model').resolve())
+    assert parsed['data_roots']==['datasets']
+    assert parsed['allow_model_evolution'] is False
+
+
+def test_output_validation_failure_retains_actual_usage(entry,prepared):
+    host,action,cli,write=entry
+    _,_,refs,script=prepared
+    script.write_text(script.read_text().replace("output/'model.safetensors'","output/'adapter_model.safetensors'"))
+    action.fixed_inputs={'fixture':host.artifacts.add_path(script.parent)}
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','invalid-output')
+    result=cli('wait','invalid-output')['result']
+    assert result['state']=='failed' and 'candidate' not in result
+    assert result['usage']['wall_s']>0
+    assert len(host.gateway._live)==1
+
+
+def test_formal_launch_binds_training_before_agent_execution(tmp_path,prepared,monkeypatch):
+    _,_,refs,_=prepared
+    source=prepared[0].artifacts
+    path,raw=setup_config(tmp_path)
+    raw['run_dir']='formal-run'
+    raw['training']={'adapter_config':{'adapter':'llamafactory','version':'1.0',
+        'lease':{'image':'cpu-label','timeout_s':30,'gpu':0},'env':{'PYTHONPATH':'{input:fixture}'}},
+        'model':{'path':str(source.resolve(refs['model'])),'sha256':refs['model'].sha256},
+        'assets':{'fixture':{'path':str(source.resolve(refs['fixture'])),'sha256':refs['fixture'].sha256}},
+        'recipe':{'stage':'sft','dataset':'train','finetuning_type':'full'},'data_roots':['datasets']}
+    path.write_text(json.dumps(raw))
+    config=RunConfig.load(path)
+    assert config.to_dict()['training']['model']['sha256']==refs['model'].sha256
+    def agent(host,spec):
+        assert host._training_action.describe()['data_roots']==['datasets']
+        assert not host.gateway._live  # Binding itself does not train.
+        return {'ok':True}
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process',agent)
+    assert run_from_config(config)['ok']
+
+
+def test_authorized_evolution_uses_only_completed_job_weights(entry,prepared):
+    host,action,cli,write=entry
+    script=prepared[3]
+    script.write_text(script.read_text().replace("==b'base'","in (b'base',b'protocol-produced-weights')"))
+    action.fixed_inputs={'fixture':host.artifacts.add_path(script.parent)}
+    action.allow_model_evolution=True
+    write('first.json');cli('submit','--path','first.json','--request-id','first')
+    first=cli('wait','first')['result']['candidate']
+    write('second.json',base_job_id='first');cli('submit','--path','second.json','--request-id','second')
+    second=cli('wait','second')['result']['candidate']
+    assert second['parent_ids']==[first['id']]
+    assert second['base_ref']==first['artifacts'][0]['sha256']
+    assert len(host.gateway._live)==2
+
+
+def test_training_wait_timeout_observes_same_job_without_resubmission(entry):
+    import threading
+    host,action,cli,write=entry
+    release=threading.Event();original=action.adapter
+    class PausedAdapter:
+        def capabilities(self):return original.capabilities()
+        def prepare(self,**kwargs):return original.prepare(**kwargs)
+        def train(self,*args,**kwargs):
+            assert release.wait(15)
+            return original.train(*args,**kwargs)
+    action.adapter=PausedAdapter()
+    try:
+        write('request.json');cli('submit','--path','request.json','--request-id','observed')
+        result=cli('wait','observed','--timeout','.01')['result']
+        assert result['observation_timed_out'] is True and result['state']=='running'
+        assert not host.gateway._live
+        release.set()
+        assert cli('wait','observed')['result']['state']=='completed'
+        assert len(host.gateway._live)==1
+    finally:release.set()

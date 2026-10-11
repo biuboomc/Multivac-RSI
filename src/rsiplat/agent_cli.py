@@ -194,6 +194,16 @@ def cmd_task_action(args: argparse.Namespace) -> int:
                                timeout_s=float(args.timeout) + 5), raw=args.raw)
 
 
+def cmd_training(args):
+    payload={}
+    if args.train_cmd=='submit':
+        payload={'path':args.path}
+        if args.request_id:payload['request_id']=args.request_id
+    elif args.train_cmd in {'status','wait'}:payload={'job_id':args.job_id}
+    if args.train_cmd=='wait':payload['timeout_s']=args.timeout
+    return _emit_response(_call('train.'+args.train_cmd,payload,timeout_s=float(args.timeout)+5),raw=args.raw)
+
+
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {"attempt_id": args.attempt_id}
     return _emit_response(
@@ -640,6 +650,16 @@ def build_parser() -> argparse.ArgumentParser:
     final.add_argument("--timeout", type=float, default=120)
     final.set_defaults(func=cmd_eval_request_final)
 
+    train=sub.add_parser('train',help='configured Agent-requested training')
+    train_sub=train.add_subparsers(dest='train_cmd',required=True)
+    for command in ('describe','submit','status','wait'):
+        operation=train_sub.add_parser(command)
+        if command=='submit':
+            operation.add_argument('--path',required=True)
+            operation.add_argument('--request-id',required=True,help='stable identity for this exact training request')
+        if command in {'status','wait'}:operation.add_argument('job_id')
+        operation.add_argument('--timeout',type=float,default=30)
+        operation.set_defaults(func=cmd_training)
     action = sub.add_parser("action", help="configured task actions selected before startup")
     action_sub = action.add_subparsers(dest="action_cmd", required=True)
     listing = action_sub.add_parser("list", help="declared actions and actual capabilities")
