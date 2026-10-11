@@ -182,3 +182,29 @@ def test_registered_user_plugin_participates_without_group_or_loop_changes(tmp_p
         assert backend.wait(handle,timeout_s=10).state=='completed'
         assert backend.receipt(handle).metrics=={'quality/value':.8,'external/accuracy':1.,'private_control/value':.25}
     finally:backend.close()
+
+
+def test_component_receives_host_context_and_missing_context_refuses_start(tmp_path):
+    import hashlib
+    from rsiplat.evaluation_runtime import EvaluationRuntimeError,CommandEvaluationAdapter
+    from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
+    raw=config(tmp_path);raw['targets'][1]['adapter']='host-context-plugin'
+    target=from_mapping(raw).execution_target()
+    registry=default_evaluation_registry();seen=[]
+    def factory(target,runtime_context):
+        seen.append(runtime_context)
+        return ThreadedEvaluationBackend(CommandEvaluationAdapter.from_target,
+            EvaluationCapabilities(name='host-context-plugin',modalities=frozenset({'llm'}),candidate_kinds=frozenset({'code'})))
+    registry.register('evaluation_backend','host-context-plugin',factory)
+    with pytest.raises(EvaluationRuntimeError,match='requires a Host runtime_context'):
+        evaluation_backend_from_config(target,registry=registry)
+    context=object()
+    backend=evaluation_backend_from_config(target,registry=registry,runtime_context=context)
+    candidate=tmp_path/'candidate.json';candidate.write_text('{"quality":0.8,"cost":12,"private_control":0.25}')
+    target['execution_context']={'candidate_sha256':hashlib.sha256(candidate.read_bytes()).hexdigest()}
+    try:
+        handle=backend.evaluate(candidate,target,run_dir=tmp_path/'group')
+        assert backend.wait(handle,timeout_s=10).state=='completed'
+        assert seen and all(value is context for value in seen)
+        assert 'runtime_context' not in (tmp_path/'group/components/1/evaluation_target.json').read_text()
+    finally:backend.close()
