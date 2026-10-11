@@ -1,8 +1,8 @@
 """Host-only binding to a sealed Compute deployment lease.
 
-The guard pins a Compute handle and holds its lifecycle lock through one
-request/settlement. It does not attest server process identity inside a lease
-or prove physical isolation; deployment plugins retain those responsibilities.
+The guard pins a Compute handle and an optional deployment-observed process
+identity, holding the lifecycle lock through one request/settlement. Observer
+truth, endpoint authentication and physical isolation belong to deployments.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass

@@ -51,3 +51,23 @@ service was stopped after proof; its receipt does not attest any replacement.
 Do not activate it for paid production runs without fresh deployment evidence
 and managed-service lifecycle review.
 Responses, VLM and remote API providers need their own verified adapters.
+
+## Optional process-instance binding
+
+Trusted deployment setup can create `LinuxProcessIdentityObserver` from this
+package using its Host Compute client, deployment lease and private PID file,
+then pass it as `identity_observer` to `register_driver_service`. Configure
+`service_binding` plus `service_identity: "process"` on driver_transport to
+require it; a lease-only binding cannot satisfy that requirement.
+
+The Linux observer returns only a SHA256 identity combining PID/start ticks,
+kernel boot identifier, command digest and executable path. Missing, exited,
+zombie or changed processes refuse before admission. No command/environment
+text is returned. Other physical environments provide their own observer through
+the same callable interface; Kernel does not interpret Linux process fields.
+
+The PID file must be in trusted deployment storage. This probe does not itself
+authenticate the HTTP listener, prevent external replacement after observation,
+or detect in-place model/code mutation in the same process. Lifecycle locking
+coordinates platform release; deployment authentication and hard isolation remain
+separate capabilities requiring actual evidence.
