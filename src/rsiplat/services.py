@@ -214,6 +214,12 @@ class InferService:
         self._compute = compute
         self._task = task
 
+    def with_receipt_capture(self):
+        """Create an isolated recorder for one operation, including failed runs."""
+        from rsiplat.service_receipts import ReceiptCapture
+        capture=ReceiptCapture(self._compute)
+        return InferService(capture.compute,self._task),capture
+
     def run(self, candidate: Candidate, items: ArtifactRef, *, runner: ArtifactRef | None = None,
             gpu: int = 0, timeout_s: int = 1800, image: str | None = None,
             cpu: float = 2.0, mem_gb: int = 8, disk_gb: int = 20,

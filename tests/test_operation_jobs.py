@@ -35,3 +35,14 @@ def test_observation_timeout_and_duplicate_do_not_repeat_execution(tmp_path):
         assert jobs.observe('one',2)['value']=='done' and calls==[1]
     finally:
         release.set();jobs.close()
+
+
+def test_failed_projection_cannot_forge_a_successful_state(tmp_path):
+    jobs=OperationJobs(kind='test',run_dir=tmp_path/'jobs',journal=Journal())
+    def fail():raise RuntimeError('private diagnostic')
+    try:
+        jobs.submit('one','fixed',fail,failure_projection=lambda:{'state':'completed'})
+        result=jobs.observe('one',1)
+        assert result['state']=='failed' and result['binding_sha256']=='fixed'
+        assert result['failure']['code']=='operation_failed'
+    finally:jobs.close()

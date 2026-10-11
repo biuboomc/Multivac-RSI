@@ -43,13 +43,16 @@ class InferenceAction:
         # Bind semantics, not newly generated ArtifactRef IDs.
         binding=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
             'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
+        scoped_service,capture=self.service.with_receipt_capture()
         def execute():
-            result=self.adapter.run(candidate,items,service=self.service,artifacts=self.artifacts)
-            if not result.ok:raise TaskActionError('inference did not produce accepted outputs')
-            public=self.adapter.project_outputs(result,artifacts=self.artifacts)
-            if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
-            return {'outputs':asdict(result.outputs),'predictions':public,
-                    'usage':asdict(result.receipt.usage) if result.receipt else None,'model_id':body['model_id']}
-        return self.jobs.submit(payload['request_id'],binding,execute)
+            try:
+                result=self.adapter.run(candidate,items,service=scoped_service,artifacts=self.artifacts)
+                if not result.ok:raise TaskActionError('inference did not produce accepted outputs')
+                public=self.adapter.project_outputs(result,artifacts=self.artifacts)
+                if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
+                return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
+            finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
+        return self.jobs.submit(payload['request_id'],binding,execute,
+            failure_projection=lambda:{**capture.project(),'model_id':body['model_id']})
 
     def close(self):self.jobs.close()

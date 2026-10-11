@@ -27,7 +27,7 @@ class OperationJobs:
         temporary=directory/'state.tmp';temporary.write_text(json.dumps(self._project(entry),indent=2,allow_nan=False),encoding='utf-8')
         temporary.replace(directory/'state.json')
 
-    def submit(self,identifier,binding,execute):
+    def submit(self,identifier,binding,execute,*,failure_projection=None):
         if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):raise TaskActionError('operation identity is invalid')
         with self._lock:
             if self._closed:raise TaskActionError('operation service is closed')
@@ -38,22 +38,31 @@ class OperationJobs:
             entry={'id':identifier,'binding':binding,'state':'queued','result':None}
             self._persist(entry);self._jobs[identifier]=entry
             self.journal.append(self.kind+'_submitted',job_id=identifier,binding_sha256=binding,research_owner='agent')
-            entry['future']=self._pool.submit(self._run,entry,execute)
+            entry['future']=self._pool.submit(self._run,entry,execute,failure_projection)
             return self._project(entry)
 
-    def _run(self,entry,execute):
+    @staticmethod
+    def _result(output):
+        if not isinstance(output,Mapping) or {'job_id','state','binding_sha256','failure','observation_timed_out'}.intersection(output):
+            raise ValueError('operation result must be an object without reserved observation fields')
+        return freeze_json(output)
+
+    def _run(self,entry,execute,failure_projection):
         try:
             with self._lock:entry['state']='running';self._persist(entry)
-            output=execute()
-            if not isinstance(output,Mapping) or {'job_id','state','binding_sha256','failure','observation_timed_out'}.intersection(output):
-                raise ValueError('operation result must be an object without reserved observation fields')
-            result=freeze_json(output)
+            result=self._result(execute())
             with self._lock:entry['result']=result;entry['state']='completed';self._persist(entry)
         except Exception as error:
+            projected=None
+            if failure_projection is not None:
+                try:projected=self._result(failure_projection())
+                except Exception:pass
             with self._lock:
-                entry['result']=None;entry['state']='failed';self._persist(entry)
+                entry['result']=projected;entry['state']='failed';self._persist(entry)
                 (self.root/entry['id']/'diagnostic.json').write_text(json.dumps({'error_type':type(error).__name__}),encoding='utf-8')
-        self.journal.append(self.kind+'_finished',job_id=entry['id'],state=entry['state'],binding_sha256=entry['binding'],research_owner='agent')
+        projected=self._project(entry)
+        self.journal.append(self.kind+'_finished',job_id=entry['id'],state=entry['state'],binding_sha256=entry['binding'],
+            usage=projected.get('usage'),research_owner='agent')
 
     def observe(self,identifier,timeout=None):
         with self._lock:

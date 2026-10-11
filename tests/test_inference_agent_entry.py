@@ -116,3 +116,43 @@ def test_agent_infers_only_completed_owned_training_output(entry,batch):
     assert result['predictions']['model_sha256']==training.candidate_for_job('trained').artifacts[0].sha256
     assert result['predictions']['predictions'][0]['outputs'][0]['text']=='HELLO'
     assert len(host.gateway._live)==2 and host.agent_driver is None
+
+
+@pytest.mark.parametrize('failure',['command','validation','projection','transfer','before-allocation'])
+def test_failed_inference_preserves_only_its_released_receipts(inference_entry,batch,monkeypatch,failure):
+    host,action,cli,write=inference_entry
+    _,_,_,_,package=batch
+    private='private diagnostic never projected'
+    if failure in {'command','validation'}:
+        script=package/'vllm/__init__.py'
+        script.write_text('raise RuntimeError('+repr(private)+')' if failure=='command' else
+            script.read_text().replace('text=value.upper()','text=True'))
+    elif failure=='projection':
+        def project(*args,**kwargs):raise ValueError(private)
+        monkeypatch.setattr(type(action.adapter),'project_outputs',project)
+    elif failure=='transfer':
+        def put(*args,**kwargs):raise RuntimeError(private)
+        monkeypatch.setattr(action.service._compute,'put',put)
+    else:
+        (host.workspace/'queries/items.json').write_text('{"items":[]}')
+    write();cli('submit','--path','request.json','--request-id','failed')
+    result=cli('wait','failed')['result']
+    assert result['state']=='failed' and 'predictions' not in result and 'outputs' not in result
+    assert private not in json.dumps(result) and str(host.run_dir) not in json.dumps(result)
+    if failure=='before-allocation':
+        assert result['usage'] is None and result['resource_receipts']==[] and not host.gateway._live
+    else:
+        assert result['usage']['wall_s'] is not None
+        assert len(result['resource_receipts'])==1
+        assert result['resource_receipts'][0]['role']=='infer'
+        assert all(live.rec.state.terminal for live in host.gateway._live.values())
+    persisted=json.loads((action.jobs.root/'failed/state.json').read_text())
+    assert persisted['usage']==result['usage'] and persisted['resource_receipts']==result['resource_receipts']
+    events=[json.loads(line) for line in host.trajectory_journal().path.read_text().splitlines()]
+    finished=next(event for event in events if event.get('event')=='inference_finished')
+    # Monitor omits unknown/null fields; omission must never become zero.
+    assert finished.get('usage',{}).get('wall_s')==(result['usage'] or {}).get('wall_s')
+    if failure!='before-allocation':
+        released=next(event for event in events if event.get('event')=='inference_resource_released')
+        assert released['lease_id']==result['resource_receipts'][0]['lease']
+        assert released['usage']['wall_s']==result['usage']['wall_s']
