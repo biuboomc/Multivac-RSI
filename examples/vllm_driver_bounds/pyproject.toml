@@ -11,5 +11,8 @@ dependencies = ["rsiplat>=0.1.0"]
 [project.entry-points."rsiplat.driver_bounds"]
 vllm-reviewed-context = "vllm_driver_bounds:create"
 
+[project.entry-points."rsiplat.driver_services"]
+managed-vllm = "managed_vllm:ManagedVllmService"
+
 [tool.setuptools]
-py-modules = ["vllm_driver_bounds", "linux_process_identity"]
+py-modules = ["vllm_driver_bounds", "linux_process_identity", "managed_vllm", "service_bound_probe"]

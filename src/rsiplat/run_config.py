@@ -69,18 +69,20 @@ class RunConfig:
     task_setup: str | None = None
     task_setup_options: Mapping = field(default_factory=dict)
     source_path: Path | None = field(default=None, repr=False, compare=False)
+    driver_service: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
         object.__setattr__(self, "agent", freeze_json(self.agent))
         object.__setattr__(self, "worker", freeze_json(self.worker))
         object.__setattr__(self, "task_setup_options", freeze_json(self.task_setup_options))
+        object.__setattr__(self, "driver_service", freeze_json(self.driver_service))
 
     @classmethod
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -161,10 +163,16 @@ class RunConfig:
         setup_name = setup.get("plugin")
         if setup and (not isinstance(setup_name, str) or not setup_name.strip()):
             raise ValueError("task_setup.plugin is required")
+        service = _object(raw.get("driver_service", {}), "driver_service")
+        _fields(service, ("plugin", "options"), "driver_service")
+        if service:
+            if not isinstance(service.get("plugin"), str) or not service["plugin"].strip():
+                raise ValueError("driver_service.plugin is required")
+            service = {"plugin": service["plugin"], "options": expand(_object(service.get("options", {}), "driver_service.options"))}
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -176,6 +184,8 @@ class RunConfig:
                 "plugins": {"compute": list(self.compute_plugins), "adapters": list(self.adapter_plugins)}}
         if self.task_setup:
             raw["task_setup"] = {"plugin": self.task_setup, "options": thaw_json(self.task_setup_options)}
+        if self.driver_service:
+            raw["driver_service"] = thaw_json(self.driver_service)
         return raw
 
     def check(self):
@@ -202,6 +212,10 @@ class RunConfig:
         _selected_entries("rsiplat.adapters", self.adapter_plugins)
         if self.task_setup:
             _selected_entries("rsiplat.task_setups", (self.task_setup,))
+        if self.driver_service:
+            _selected_entries("rsiplat.driver_services", (self.driver_service['plugin'],))
+            if spec.driver.kind != 'local_serve' or not spec.driver_transport:
+                raise ValueError('managed Driver requires local_serve and explicit budgeted transport')
         if set(self.compute_plugins) & set(available()):
             raise ValueError("compute plugins cannot shadow built-in backend names")
         if self.backend not in set(available()) | set(self.compute_plugins):
@@ -231,6 +245,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup
     package = config.check()
+    if resume is not None and config.driver_service:
+        raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
     restored = resume.validate(config) if resume is not None else None
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
@@ -252,6 +268,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise TypeError("task setup plugin must provide a factory")
         setup = validate_setup(factory(**thaw_json(config.task_setup_options)))
     host = None
+    service = None
     episode = None
     failed = False
     failure_type = None
@@ -296,6 +313,11 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if not stage.is_dir():
             raise ValueError("task setup must provide an Agent staging directory")
         spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
+        if config.driver_service:
+            from rsiplat.managed_driver import prepare_managed_driver
+            entry, = _selected_entries('rsiplat.driver_services', (config.driver_service['plugin'],))
+            service = entry.load()(**thaw_json(config.driver_service.get('options', {})))
+            spec = prepare_managed_driver(host, service, spec)
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
@@ -384,7 +406,11 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if host is not None:
                 host.close()
         finally:
-            setup.close(host)
+            try:
+                if service is not None:
+                    service.close(host)
+            finally:
+                setup.close(host)
             if episode is not None:
                 ready=(episode/'agent_lease_ready.json').is_file()
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
