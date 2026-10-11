@@ -1,0 +1,79 @@
+"""Host-owned request admission, measured settlement and uncertain usage.
+
+The transport must provide a genuinely enforced conservative bound. This
+module does not turn a token estimate or a caller declaration into such a bound.
+Upstream credentials and actual dispatch remain with the selected transport.
+"""
+from __future__ import annotations
+
+import hashlib
+from typing import Callable, Mapping
+from uuid import uuid4
+
+from rsiplat.budget import Budget
+
+
+class DriverUsageUnavailable(RuntimeError):
+    """A sent request has no trustworthy terminal token receipt."""
+
+
+class DriverRequestAlreadySent(RuntimeError):
+    """A persisted request identity must not dispatch another upstream call."""
+
+
+def openai_usage_tokens(response: Mapping, *, protocol: str) -> int:
+    fields = {'chat_completions': ('prompt_tokens', 'completion_tokens'),
+              'responses': ('input_tokens', 'output_tokens')}
+    if protocol not in fields:
+        raise ValueError('unsupported driver usage protocol')
+    usage = response.get('usage')
+    if not isinstance(usage, Mapping):
+        raise DriverUsageUnavailable('terminal provider usage is missing')
+    names = fields[protocol]
+    values = [usage.get(name) for name in names]
+    if any(type(value) is not int or value < 0 for value in values):
+        raise DriverUsageUnavailable('terminal provider token counters are invalid')
+    total = sum(values)
+    if 'total_tokens' in usage and (type(usage['total_tokens']) is not int or usage['total_tokens'] != total):
+        raise DriverUsageUnavailable('terminal provider token total is inconsistent')
+    # OpenAI cache/reasoning counters are subsets of input/output, not extra use.
+    for key, field, upper in ((names[0]+'_details', 'cached_tokens', values[0]),
+                             (names[1]+'_details', 'reasoning_tokens', values[1])):
+        if key in usage:
+            detail = usage[key]
+            if not isinstance(detail, Mapping):
+                raise DriverUsageUnavailable('provider token details are invalid')
+            if field in detail and (type(detail[field]) is not int or not 0 <= detail[field] <= upper):
+                raise DriverUsageUnavailable('provider token subset exceeds its counter')
+    return total
+
+
+class BudgetedDriverRequests:
+    """One shared Budget for local serve and remote driver transports."""
+
+    def __init__(self, budget: Budget):
+        self.budget = budget
+
+    def execute(self, *, operation: str, payload: bytes, token_bound: int,
+                send: Callable[[], Mapping], usage: Callable[[Mapping], int],
+                request_id: str | None = None) -> Mapping:
+        if not isinstance(operation, str) or not operation or not isinstance(payload, bytes):
+            raise ValueError('driver operation and exact request bytes are required')
+        identity = request_id if request_id is not None else 'driver-'+uuid4().hex
+        binding = hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
+        self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding)
+        if not self.budget.dispatch_token_request(identity):
+            raise DriverRequestAlreadySent('driver request identity already dispatched or terminated')
+        try:
+            response = send()
+            if not isinstance(response, Mapping):
+                raise DriverUsageUnavailable('provider response is not a token-receipt object')
+            tokens = usage(response)
+            if type(tokens) is not int or tokens < 0:
+                raise DriverUsageUnavailable('normalized provider token usage is invalid')
+        except BaseException:
+            self.budget.mark_token_request_uncertain(identity)
+            raise
+        # A ledger/diagnostic failure or exceeded bound never resends send().
+        self.budget.settle_token_request(identity, tokens)
+        return response

@@ -152,12 +152,26 @@ class OpenAICompatibleDriver:
         *,
         api_key: str | None = None,
         opener: Opener | None = None,
+        budget=None,
+        request_token_bound: Callable[[str, bytes], int] | None = None,
     ) -> None:
         self.spec = spec
         self._api_key = api_key
         self._opener = opener or urlopen
+        if (budget is None) != (request_token_bound is None):
+            raise ValueError('metered driver requires both Budget and an enforced request-bound transport')
+        if request_token_bound is not None and not callable(request_token_bound):
+            raise ValueError('driver request-bound transport must be callable')
+        from rsiplat.driver_requests import BudgetedDriverRequests
+        self._request_budget = BudgetedDriverRequests(budget) if budget is not None else None
+        self._request_token_bound = request_token_bound
         self.usage = DriverUsage()
         self._model_fingerprint: str | None = None
+
+    @property
+    def request_budget_owner(self):
+        """Host composition can avoid charging an additional text estimate."""
+        return self._request_budget.budget if self._request_budget is not None else None
 
     @classmethod
     def local_serve(
@@ -168,6 +182,8 @@ class OpenAICompatibleDriver:
         timeout_s: float = 120.0,
         api_key: str | None = None,
         opener: Opener | None = None,
+        budget=None,
+        request_token_bound: Callable[[str, bytes], int] | None = None,
     ) -> "OpenAICompatibleDriver":
         return cls(
             AgentDriverSpec(
@@ -178,6 +194,8 @@ class OpenAICompatibleDriver:
             ),
             api_key=api_key,
             opener=opener,
+            budget=budget,
+            request_token_bound=request_token_bound,
         )
 
     @classmethod
@@ -189,6 +207,17 @@ class OpenAICompatibleDriver:
         return cls(spec, api_key=key)
 
     def _request(self, path: str, payload: bytes | None = None) -> dict:
+        if payload is not None and self._request_budget is not None:
+            from rsiplat.driver_requests import openai_usage_tokens
+            if path not in {'/responses', '/chat/completions'}:
+                raise ValueError('unsupported metered driver operation')
+            return self._request_budget.execute(operation=path, payload=payload,
+                token_bound=self._request_token_bound(path, payload),
+                send=lambda: self._send_request(path, payload),
+                usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol))
+        return self._send_request(path, payload)
+
+    def _send_request(self, path: str, payload: bytes | None = None) -> dict:
         headers = {"Accept": "application/json"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -201,7 +230,16 @@ class OpenAICompatibleDriver:
                 raw = resp.read()
         except (HTTPError, URLError, OSError, TimeoutError, socket.timeout):
             raise
-        return json.loads(raw.decode("utf-8"))
+        def pairs(items):
+            value = {}
+            for key, child in items:
+                if key in value:
+                    raise ValueError('duplicate provider response JSON key')
+                value[key] = child
+            return value
+        def constant(_):
+            raise ValueError('nonfinite provider response JSON value')
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
 
     def complete(self, prompt: str, *, system: str | None = None,
                  max_tokens: int = DEFAULT_MAX_TOKENS) -> str:

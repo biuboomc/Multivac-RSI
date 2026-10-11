@@ -20,7 +20,7 @@ import math
 import os
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -32,9 +32,28 @@ class LedgerIntegrityError(RuntimeError):
     """Accounting cannot safely continue from damaged or conflicting evidence."""
 
 
+class TokenBudgetRejected(RuntimeError):
+    code = 'budget_exhausted'
+
+
+class TokenBoundExceeded(RuntimeError):
+    """Actual usage was retained, but the transport violated its admitted bound."""
+
+
+@dataclass(frozen=True)
+class TokenRequest:
+    """max_tokens bounds total input plus output, not the generation allowance."""
+    request_id: str
+    max_tokens: int
+    ref: str
+    state: str = 'reserved'
+    actual_tokens: int | None = None
+
+
 class LedgerKind(str, enum.Enum):
     LEASE = "lease"
     LLM = "llm"
+    LLM_REQUEST = "llm_request"
     PROVIDER_ERROR = "provider_error"
     REJECTED = "rejected"
     INFRA_FAILURE = "infra_failure"
@@ -196,6 +215,9 @@ class Budget:
         self._leases = 0
         self._lock = threading.Lock()
         self._charges = {}
+        self._token_requests: dict[str, TokenRequest] = {}
+        self._token_request_events: dict[tuple[str, str], dict] = {}
+        self._token_bound_failed = False
         if self._started_at_wall is None:
             self._started_at_wall = float(wall_clock())
         if record_start:
@@ -236,6 +258,12 @@ class Budget:
         )
         with budget._lock:
             for entry in ledger:
+                if entry.kind == LedgerKind.LLM_REQUEST or (
+                        entry.kind == LedgerKind.LLM and 'request_budget' in entry.data):
+                    budget._apply_token_request_event(entry)
+                    continue
+                if entry.kind == LedgerKind.LLM and entry.data.get('charge_id') in budget._token_requests:
+                    raise LedgerIntegrityError('reserved request lacks typed settlement')
                 if budget._is_infra_diagnostic(entry):
                     continue
                 if budget._already_charged(entry):
@@ -315,10 +343,146 @@ class Budget:
         entry=LedgerEntry(ts=time.time(),kind=LedgerKind.LLM,ref=ref,tokens=n,
             data={} if charge_id is None else {'charge_id':charge_id})
         with self._lock:
+            if charge_id in self._token_requests:
+                raise LedgerIntegrityError('reserved requests require explicit settlement')
             if self._already_charged(entry):return
             self.ledger.append(entry)
             self._tokens += n
             self._remember_charge(entry)
+
+    # Request admission is Host-only. State advances only after a durable append;
+    # uncertain dispatch retains the full bound instead of becoming zero usage.
+    def _check_token_request_event(self, entry):
+        data = entry.data
+        state = data.get('state')
+        if not isinstance(state, str):
+            raise LedgerIntegrityError('invalid token-request ledger state')
+        settled = state in {'settled', 'overrun'}
+        keys = {'request_budget', 'request_id', 'state', 'max_tokens'} | ({'charge_id'} if settled else set())
+        identity = data.get('request_id')
+        bound = data.get('max_tokens')
+        if (set(data) != keys or data.get('request_budget') != 'v1' or not isinstance(identity, str) or not identity
+                or len(identity) > 200 or any(ord(c) < 32 for c in identity)
+                or type(bound) is not int or bound < 1
+                or state not in {'reserved', 'dispatched', 'uncertain', 'released', 'settled', 'overrun'}
+                or entry.kind != (LedgerKind.LLM if settled else LedgerKind.LLM_REQUEST)
+                or entry.charged is not settled or entry.wall_s != 0 or entry.gpu_s != 0 or entry.note
+                or (not settled and entry.tokens != 0)
+                or (settled and data.get('charge_id') != identity)):
+            raise LedgerIntegrityError('invalid token-request ledger event')
+        signature = asdict(entry); signature.pop('ts')
+        old_event = self._token_request_events.get((identity, state))
+        if old_event is not None:
+            if old_event != signature:
+                raise LedgerIntegrityError('token-request event identity conflicts')
+            return None
+        old = self._token_requests.get(identity)
+        if state == 'reserved':
+            if old is not None or ('llm', identity) in self._charges:
+                raise LedgerIntegrityError('token-request identity was already used')
+            new = TokenRequest(identity, bound, entry.ref)
+        else:
+            if old is None or (old.max_tokens, old.ref) != (bound, entry.ref):
+                raise LedgerIntegrityError('token-request binding is missing or changed')
+            allowed = {'dispatched': {'reserved'}, 'released': {'reserved'},
+                'uncertain': {'dispatched'}, 'settled': {'dispatched', 'uncertain'},
+                'overrun': {'dispatched', 'uncertain'}}
+            if old.state not in allowed[state]:
+                raise LedgerIntegrityError('invalid token-request state transition')
+            if settled and (entry.tokens > bound) != (state == 'overrun'):
+                raise LedgerIntegrityError('token settlement disagrees with admitted bound')
+            new = replace(old, state=state, actual_tokens=entry.tokens if settled else None)
+        return new, signature
+
+    def _apply_token_request_event(self, entry):
+        checked = self._check_token_request_event(entry)
+        if checked is None:
+            return
+        request, signature = checked
+        self._token_requests[request.request_id] = request
+        self._token_request_events[(request.request_id, request.state)] = signature
+        if request.state in {'settled', 'overrun'}:
+            self._tokens += entry.tokens
+            self._remember_charge(entry)
+            if request.state == 'overrun':
+                self._token_bound_failed = True
+
+    def _commit_token_request_event(self, request, state, tokens=0):
+        settled = state in {'settled', 'overrun'}
+        data = {'request_budget': 'v1', 'request_id': request.request_id, 'max_tokens': request.max_tokens, 'state': state}
+        if settled:
+            data['charge_id'] = request.request_id
+        entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM if settled else LedgerKind.LLM_REQUEST,
+            ref=request.ref, tokens=tokens, charged=settled, data=data)
+        if self._check_token_request_event(entry) is not None:
+            self.ledger.append(entry)
+            self._apply_token_request_event(entry)
+        return self._token_requests[request.request_id]
+
+    def _held_tokens(self):
+        return sum(r.max_tokens for r in self._token_requests.values()
+            if r.state in {'reserved', 'dispatched', 'uncertain'})
+
+    def _validate_token_admission_spec(self):
+        if (type(self.spec.llm_tokens) is not int or self.spec.llm_tokens < 0
+                or type(self.spec.wall_s) not in (int, float)
+                or not math.isfinite(self.spec.wall_s) or self.spec.wall_s < 0):
+            raise LedgerIntegrityError('invalid configured driver token budget or deadline')
+
+    def reserve_tokens(self, request_id: str, max_tokens: int, *, ref: str = 'driver') -> TokenRequest:
+        """Admit a transport-enforced total-request bound without sending."""
+        request = TokenRequest(request_id, max_tokens, ref)
+        entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM_REQUEST, ref=ref, charged=False,
+            data={'request_budget': 'v1', 'request_id': request_id, 'max_tokens': max_tokens, 'state': 'reserved'})
+        with self._lock:
+            self._validate_token_admission_spec()
+            checked = self._check_token_request_event(entry)
+            if checked is None:
+                return self._token_requests[request_id]
+            if (self._token_bound_failed or self.elapsed_s() >= self.spec.wall_s
+                    or max_tokens > self.spec.llm_tokens-self._tokens-self._held_tokens()):
+                raise TokenBudgetRejected('driver request cannot fit the remaining token budget')
+            return self._commit_token_request_event(request, 'reserved')
+
+    def dispatch_token_request(self, request_id: str) -> bool:
+        """Only True admits an upstream call; replay never admits a second send."""
+        with self._lock:
+            self._validate_token_admission_spec()
+            request = self._token_requests[request_id]
+            if request.state != 'reserved':
+                return False
+            if (self.elapsed_s() >= self.spec.wall_s or self._token_bound_failed
+                    or self._tokens+self._held_tokens() > self.spec.llm_tokens):
+                raise TokenBudgetRejected('driver request deadline or transport bound exhausted')
+            self._commit_token_request_event(request, 'dispatched')
+            return True
+
+    def release_token_request(self, request_id: str) -> TokenRequest:
+        """Release only a request proven never dispatched."""
+        with self._lock:
+            return self._commit_token_request_event(self._token_requests[request_id], 'released')
+
+    def mark_token_request_uncertain(self, request_id: str) -> TokenRequest:
+        with self._lock:
+            request = self._token_requests[request_id]
+            if request.state in {'settled', 'overrun'}:
+                return request
+            return self._commit_token_request_event(request, 'uncertain')
+
+    def settle_token_request(self, request_id: str, actual_tokens: int) -> TokenRequest:
+        if type(actual_tokens) is not int or actual_tokens < 0:
+            raise ValueError('actual token usage must be a nonnegative integer')
+        with self._lock:
+            request = self._token_requests[request_id]
+            state = 'overrun' if actual_tokens > request.max_tokens else 'settled'
+            saved = self._commit_token_request_event(request, state, actual_tokens)
+            if saved.state == 'overrun':
+                raise TokenBoundExceeded('measured usage retained; driver transport exceeded its reserved bound')
+            return saved
+
+    def token_request(self, request_id: str) -> TokenRequest:
+        with self._lock:
+            return self._token_requests[request_id]
 
     def note_rejected(self, ref: str, reason: str, code: str) -> None:
         self.ledger.record(LedgerKind.REJECTED, ref=ref, charged=False, note=reason, data={"code": code})
@@ -343,7 +507,7 @@ class Budget:
             return Remaining(
                 wall_s=self.spec.wall_s - self.elapsed_s(),
                 gpu_s=self.spec.gpu_s - self._gpu_s,
-                llm_tokens=self.spec.llm_tokens - self._tokens,
+                llm_tokens=self.spec.llm_tokens - self._tokens - self._held_tokens(),
                 leases=self.spec.lease_count - self._leases,
             )
 

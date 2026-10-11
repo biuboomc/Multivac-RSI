@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Protocol
 
 from rsiplat.archive import ArchiveClient
-from rsiplat.budget import Budget, BudgetView, LedgerKind
+from rsiplat.budget import Budget, BudgetView, LedgerKind, TokenBudgetRejected
 from rsiplat.compatibility import CompatibilityView
 from rsiplat.compute.client import ComputeClient
 from rsiplat.feedback import FeedbackView
@@ -50,11 +50,21 @@ class _MeteredLLM:
     def __init__(self, inner: LLMClient, budget: Budget):
         self._inner = inner
         self._budget = budget
+        owner = getattr(inner, 'request_budget_owner', None)
+        if owner is not None and owner is not budget:
+            raise ValueError('driver request budget belongs to a different Agent context')
+        self._request_metered = owner is budget
+        self._request_owner = owner
 
     def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
+        if getattr(self._inner, 'request_budget_owner', None) is not self._request_owner:
+            raise ValueError('driver request budget changed during the Agent context')
         try:
             out = self._inner.complete(prompt, system=system, max_tokens=max_tokens)
         except Exception as exc:  # noqa: BLE001 - record, then preserve caller semantics
+            if isinstance(exc, TokenBudgetRejected):
+                self._budget.note_rejected('llm', 'driver request budget exhausted', exc.code)
+                raise
             failure = classify_provider_error(exc)
             self._budget.ledger.record(
                 LedgerKind.PROVIDER_ERROR,
@@ -65,7 +75,8 @@ class _MeteredLLM:
             )
             raise
         # crude token estimate; a real proxy reports exact usage
-        self._budget.charge_tokens((len(prompt) + len(system or "") + len(out)) // 4, ref="llm")
+        if not self._request_metered:
+            self._budget.charge_tokens((len(prompt) + len(system or "") + len(out)) // 4, ref="llm")
         return out
 
 
