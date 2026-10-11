@@ -25,7 +25,7 @@ from rsiplat.compute.lease import ExecResult, Role
 from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
 from rsiplat.runner.main import main
 from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.own_loop import next_prompt_from_turn, run_owned_session
+from rsiplat.runner.own_loop import continuation_from_turn, run_owned_session
 
 
 def test_host_home_filter_accepts_mixed_path_separators(tmp_path: Path):
@@ -103,7 +103,7 @@ def test_missing_decision_does_not_invent_a_turn(tmp_path: Path):
         messages=(HarnessMessage(role="assistant", content="echo RSI_NEXT: more"),),
         status="ok",
     )
-    assert next_prompt_from_turn(result, tmp_path) is None
+    assert continuation_from_turn(result, tmp_path).state == "missing"
 
 
 

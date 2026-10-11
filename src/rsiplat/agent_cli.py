@@ -195,9 +195,7 @@ def cmd_task_action(args: argparse.Namespace) -> int:
 
 
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
-    payload: dict[str, Any] = {}
-    if args.attempt_id:
-        payload["attempt_id"] = args.attempt_id
+    payload: dict[str, Any] = {"attempt_id": args.attempt_id}
     return _emit_response(
         _call("eval.request_final", payload, timeout_s=float(args.timeout)),
         raw=args.raw,
@@ -638,7 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
         lifecycle.set_defaults(func=cmd_eval_lifecycle)
 
     final = ev_sub.add_parser("request-final", help="select a completed candidate on the Host")
-    final.add_argument("--attempt-id", default="")
+    final.add_argument("--attempt-id", required=True)
     final.add_argument("--timeout", type=float, default=120)
     final.set_defaults(func=cmd_eval_request_final)
 

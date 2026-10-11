@@ -869,6 +869,7 @@ class EvalBroker:
         """Read Host progress without marking feedback as consumed by Agent."""
         self._refresh_evaluations()
         return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
+                "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
@@ -881,6 +882,7 @@ class EvalBroker:
                 "completed_attempts": len(self._history),
                 "latest_aggregate": self._last_result.get("aggregate") if self._last_result else None,
                 "feedback_read": feedback_read,
+                "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
             })
         if not availability['canonical']:
@@ -889,6 +891,10 @@ class EvalBroker:
                 error_types=availability['error_types'])
 
     def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        aid = (req or {}).get("attempt_id")
+        if not isinstance(aid, str) or not aid.strip():
+            raise EvalBrokerError("final selection requires an explicit attempt_id", "policy")
+        aid = aid.strip()
         self._refresh_evaluations()
         self._reject_profile_path(req)
         if not self._history:
@@ -899,14 +905,13 @@ class EvalBroker:
                 f"minimum evaluation attempts required ({minimum})",
                 "budget",
             )
-        requested = str((req or {}).get("attempt_id") or "").strip()
-        aid = requested or self._history[-1].attempt_id
         if not any(item.attempt_id == aid for item in self._history):
             raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
         self._selected_attempt_id = aid
         selection_path = (self._state_path.parent if self._state_path else self.workroot) / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':next(item.kind for item in self._history if item.attempt_id==aid),'selected':True})+'\n',encoding='utf-8')
         self._persist_state()
+        self._publish_iteration_status(feedback_read=self._saw_last_result)
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
 

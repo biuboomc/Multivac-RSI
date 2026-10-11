@@ -5,8 +5,7 @@ the Agent's workspace intent. A turn continues when the harness writes
 ``.rsi/agent_next.json`` (``{"prompt": "..."}``) or sets
 ``message.meta["next_prompt"]``. Configured sessions report missing/malformed
 continuation as protocol failure. ``{"stop": true}`` stops even if a next
-prompt is also present. Legacy callers that omit a stop policy retain the
-original prompt-only compatibility behavior.
+prompt is also present. Every session requires an explicit stop policy.
 """
 
 from __future__ import annotations
@@ -71,11 +70,6 @@ def continuation_from_turn(result: Any, workdir: Path) -> AgentContinuation:
     return AgentContinuation("missing", error="Agent did not provide a next action")
 
 
-def next_prompt_from_turn(result: Any, workdir: Path) -> str | None:
-    """Legacy prompt-only projection of the explicit continuation protocol."""
-    return continuation_from_turn(result, workdir).prompt
-
-
 def run_owned_session(
     harness: Any,
     *,
@@ -115,7 +109,7 @@ def run_owned_session(
         if deadline is not None and (type(deadline) not in (int,float)
             or not math.isfinite(deadline) or deadline<0):
             raise ValueError('session deadlines must be finite wall-clock timestamps')
-    if deadline_at is not None and (stop is None or stop.mode!='wall_time'):
+    if deadline_at is not None and stop.mode!='wall_time':
         raise ValueError('iteration deadline requires a wall_time stop policy')
     clock=wall_clock or time.time
     deadlines=[(value,reason) for value,reason in
@@ -124,7 +118,7 @@ def run_owned_session(
     def time_stop():
         if deadlines and clock()>=deadlines[0][0]:
             return deadlines[0][1]
-        if stop is not None and stop.mode=='wall_time' and deadline_at is None and time.monotonic()-started>=float(stop.wall_s or 0):
+        if stop.mode=='wall_time' and deadline_at is None and time.monotonic()-started>=float(stop.wall_s or 0):
             return 'wall_time'
         return None
     current = prompt
@@ -134,60 +128,53 @@ def run_owned_session(
         reason=time_stop()
         if reason:
             report={'stop':reason,'turns':turn}
-            if stop is not None:
-                try:report['completed_attempts']=int(progress().get('completed_attempts') or 0)
-                except Exception:report['completed_attempts']=None
+            try:report['completed_attempts']=int(progress().get('completed_attempts') or 0)
+            except Exception:report['completed_attempts']=None
             return report
         if safety_cap is not None and turn >= safety_cap:
             report: dict[str, Any] = {"stop": "max_turns", "turns": turn}
-            if stop is not None:
-                report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
+            report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
             return report
         result = harness.run_turn(current, session_id=session_id)
         turn += 1
 
         if getattr(result,"error_kind",None)=="provider_refusal":
             report = {"stop":"provider_refusal","turns":turn,"error":getattr(result,"error",None)}
-            if stop is not None:
-                try:
-                    report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
-                except Exception:
-                    report["completed_attempts"] = None
+            try:
+                report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
+            except Exception:
+                report["completed_attempts"] = None
             return report
 
-        if stop is not None:
-            try:
-                state = progress()
-            except Exception as exc:
-                return {"stop": "progress_error", "turns": turn, "error": str(exc)}
-            completed = int(state.get("completed_attempts") or 0)
-            feedback_read = state.get("feedback_read") is True
-            if stop.mode == "attempts" and completed >= int(stop.max_attempts or 0) and feedback_read:
-                return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
-            reason=time_stop()
-            if reason:
-                return {'stop':reason,'turns':turn,'completed_attempts':completed}
-            if getattr(result, "status", None) != "ok":
-                return {
-                    "stop": _failure_stop(result),
-                    "turns": turn,
-                    "completed_attempts": completed,
-                    "error": getattr(result, "error", None),
-                }
-
+        try:
+            state = progress()
+        except Exception as exc:
+            return {"stop": "progress_error", "turns": turn, "error": str(exc)}
+        completed = int(state.get("completed_attempts") or 0)
+        feedback_read = state.get("feedback_read") is True
         if getattr(result, "status", None) != "ok":
             return {
                 "stop": _failure_stop(result),
                 "turns": turn,
+                "completed_attempts": completed,
                 "error": getattr(result, "error", None),
             }
+        reason=time_stop()
+        if reason:
+            return {'stop':reason,'turns':turn,'completed_attempts':completed}
+        # Broker caps new evaluations. Do not cut off an Agent-authored
+        # finalization turn merely because the last evaluation completed.
+        if (stop.mode == "attempts" and completed >= int(stop.max_attempts or 0)
+                and feedback_read and state.get("selected_attempt_id")):
+            return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
         decision = continuation_from_turn(result, workdir)
-        if stop is not None and decision.state in {"missing", "invalid"}:
+        if decision.state in {"missing", "invalid"}:
             return {"stop": f"continuation_{decision.state}", "turns": turn,
-                    "completed_attempts": int(progress().get("completed_attempts") or 0), "error": decision.error}
+                    "completed_attempts": completed, "error": decision.error}
         if decision.prompt is None:
+            if completed > 0 and not state.get("selected_attempt_id"):
+                return {"stop": "selection_missing", "turns": turn, "completed_attempts": completed}
             report = {"stop": "agent", "turns": turn}
-            if stop is not None:
-                report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
+            report["completed_attempts"] = completed
             return report
         current = decision.prompt

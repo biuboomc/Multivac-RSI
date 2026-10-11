@@ -44,7 +44,8 @@ def test_agent_owned_session_enforces_attempt_cap_without_host_continuation(tmp_
         def run_turn(self, prompt, *, session_id):
             prompts.append(prompt)
             n = len(prompts)
-            status.write_text(json.dumps({"completed_attempts": n, "feedback_read": True}))
+            status.write_text(json.dumps({"completed_attempts": n, "feedback_read": True,
+                                          "selected_attempt_id": "chosen" if n == 2 else None}))
             if n < 3:
                 (rsi / "agent_next.json").write_text(
                     json.dumps({"prompt": f"agent step {n + 1}"}), encoding="utf-8"
@@ -57,6 +58,108 @@ def test_agent_owned_session_enforces_attempt_cap_without_host_continuation(tmp_
     )
     assert report == {"stop": "attempts", "turns": 2, "completed_attempts": 2}
     assert prompts == ["initial goal", "agent step 2"]
+
+
+def test_attempt_cap_allows_agent_authored_selection_turn(tmp_path):
+    prompts = []
+    state = {'completed_attempts': 1, 'feedback_read': True, 'selected_attempt_id': None}
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return SimpleNamespace(status='ok', messages=[SimpleNamespace(meta={'next_prompt': 'compare candidates and select'})])
+            state['selected_attempt_id'] = 'agent-choice'
+            return SimpleNamespace(status='ok')
+    report = run_owned_session(Harness(), prompt='evaluate my candidate', workdir=tmp_path,
+        stop=IterationStop(mode='attempts', min_attempts=1, max_attempts=1), progress_reader=lambda: state)
+    assert report == {'stop': 'attempts', 'turns': 2, 'completed_attempts': 1}
+    assert prompts == ['evaluate my candidate', 'compare candidates and select']
+
+
+def test_agent_stop_without_final_selection_is_not_success(tmp_path):
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            return SimpleNamespace(status='ok', messages=[SimpleNamespace(meta={'stop': True})])
+    report = run_owned_session(Harness(), prompt='goal', workdir=tmp_path,
+        stop=IterationStop(mode='agent_decides'),
+        progress_reader=lambda: {'completed_attempts': 1, 'feedback_read': True})
+    assert report == {'stop': 'selection_missing', 'turns': 1, 'completed_attempts': 1}
+
+
+def test_attempt_cap_and_selection_do_not_mask_driver_failure(tmp_path):
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            return SimpleNamespace(status='error', error='failed request')
+    report = run_owned_session(Harness(), prompt='goal', workdir=tmp_path,
+        stop=IterationStop(mode='attempts', min_attempts=1, max_attempts=1),
+        progress_reader=lambda: {'completed_attempts': 1, 'feedback_read': True, 'selected_attempt_id': 'chosen'})
+    assert report['stop'] == 'turn_error'
+
+
+def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate(tmp_path):
+    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+    class Evaluator:
+        def prepare(self, target, *, run_dir):
+            return run_dir
+        def score(self, value, target, *, run_dir):
+            return EvaluationReceipt('user-eval', 'protocol-v1', 'candidate', {'score': float(Path(value).read_text())})
+        def project_feedback(self, receipt, *, policy):
+            return {'metrics': dict(receipt.metrics)}
+    stop = IterationStop(mode='attempts', min_attempts=2, max_attempts=2)
+    broker = EvalBroker.open(None, workroot=tmp_path/'work', run_dir=tmp_path/'eval',
+        evaluation_adapter=Evaluator(), evaluation_target={'candidate_kind': 'code', 'metrics': [{'id': 'score'}]},
+        artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path/'store')), iteration_stop=stop)
+    ids, prompts = [], []
+    candidate = broker.workroot/'solver.txt'
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            if len(prompts) <= 2:
+                candidate.write_text('1' if len(prompts) == 1 else '0')
+                ack = broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'})
+                ids.append(ack['attempt_id'])
+                broker.last_result()
+                return SimpleNamespace(status='ok', messages=[SimpleNamespace(meta={'next_prompt': 'revise' if len(prompts) == 1 else 'choose earlier candidate'})])
+            with pytest.raises(EvalBrokerError, match='attempt'):
+                broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'})
+            candidate.write_text('999')
+            broker.request_final({'attempt_id': ids[0]})
+            return SimpleNamespace(status='ok')
+    try:
+        report = run_owned_session(Harness(), prompt='initial', workdir=broker.workroot,
+            stop=stop, progress_reader=broker.iteration_status)
+        assert report == {'stop': 'attempts', 'turns': 3, 'completed_attempts': 2}
+        assert prompts == ['initial', 'revise', 'choose earlier candidate']
+        assert broker.selected_payload_path().read_text() == '1'
+        assert broker.selected_attempt_id == ids[0]
+    finally:
+        broker.close()
+
+
+@pytest.mark.parametrize('selection,expected_ok', [(None, False), ('chosen', True), ('unavailable', False)])
+def test_runner_deadline_success_requires_authoritative_selection(tmp_path, monkeypatch, capsys, selection, expected_ok):
+    from rsiplat.runner.main import _run_harness
+    from rsiplat.runner.stub import StubHarness
+    class Harness(StubHarness):
+        def start(self, *, workdir, config): pass
+        def stop(self): pass
+    monkeypatch.setattr('rsiplat.runner.main.load_harness', lambda name: Harness())
+    monkeypatch.setattr('rsiplat.runner.own_loop.run_owned_session', lambda *args, **kw:
+                        {'stop': 'wall_time', 'turns': 1, 'completed_attempts': 1})
+    def progress():
+        if selection == 'unavailable': raise RuntimeError('gate unavailable')
+        return {'completed_attempts': 1, 'selected_attempt_id': selection}
+    monkeypatch.setattr('rsiplat.runner.main.owned_progress_from_gate', progress)
+    monkeypatch.setenv('RSI_AGENT_RUNTIME_CONFIG', json.dumps({'iteration_stop': {'mode': 'wall_time', 'wall_s': 60}}))
+    args = SimpleNamespace(harness='stub', prompt='goal', session_id='agent')
+    assert _run_harness(args, tmp_path) == (0 if expected_ok else 1)
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report['ok'] is expected_ok
+    if not expected_ok:
+        assert report['session_stop'] == 'wall_time'
+        assert report['stop'] == ('progress_error' if selection == 'unavailable' else 'selection_missing')
 
 
 def test_startup_ownership_selects_agent_loop_without_benchmark_logic():
@@ -107,7 +210,8 @@ def test_trusted_progress_source_overrides_agent_writable_status(tmp_path):
     harness = Harness()
     report = run_owned_session(harness, prompt="goal", workdir=tmp_path,
                               stop=IterationStop.from_mapping({"mode": "attempts", "max_attempts": 1}),
-                              progress_reader=lambda: {"completed_attempts": int(harness.turns >= 2), "feedback_read": harness.turns >= 2})
+                              progress_reader=lambda: {"completed_attempts": int(harness.turns >= 2), "feedback_read": harness.turns >= 2,
+                                                       "selected_attempt_id": "chosen" if harness.turns >= 2 else None})
     assert report["turns"] == 2
     assert report["completed_attempts"] == 1
 

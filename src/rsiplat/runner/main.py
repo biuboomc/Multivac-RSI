@@ -319,6 +319,18 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 report.get("stop") in {"attempts", "wall_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts
             )
+            if ok:
+                # A configured deadline may end research, but cannot choose
+                # a candidate or turn an unfinished session into acceptance.
+                try:
+                    selected = owned_progress_from_gate().get("selected_attempt_id")
+                except Exception:
+                    report = {**report, "session_stop": report["stop"], "stop": "progress_error"}
+                    ok = False
+                else:
+                    if not isinstance(selected, str) or not selected:
+                        report = {**report, "session_stop": report["stop"], "stop": "selection_missing"}
+                        ok = False
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)

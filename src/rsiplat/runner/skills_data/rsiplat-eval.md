@@ -34,6 +34,12 @@ An async submission returns a handle. Wait/status observes that same job;
 an observation timeout does not cancel it or start another evaluation.
 Read projected feedback yourself before choosing the next experiment.
 
+Final selection requires an explicit completed attempt ID; there is no latest
+candidate default. The attempt cap rejects more evaluations, but you can still
+read feedback and select a candidate in your own continuation. Do so before
+stopping and before the configured time/budget deadline. A completed evaluation
+alone does not close the research session.
+
 Do **not** open HEVAL attempt dirs, sealed answer files, or other Host-only paths.
 Do not search the Host home or shared FS for scores.
 

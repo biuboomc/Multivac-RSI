@@ -73,9 +73,9 @@ def test_runner_uses_frozen_stop_and_never_enters_legacy_host_loop(tmp_path, mon
         calls.append(kwargs["stop"].to_dict())
         assert kwargs['budget_deadline_at']==1600 and kwargs['deadline_at'] is None
         return {"stop": "attempts", "turns": 1, "completed_attempts": 3}
-    def forbidden(*args, **kwargs):
-        raise AssertionError("workspace hints must not activate Host prompting")
     monkeypatch.setattr("rsiplat.runner.own_loop.run_owned_session", owned)
+    monkeypatch.setattr("rsiplat.runner.main.owned_progress_from_gate",
+                        lambda: {"completed_attempts": 3, "selected_attempt_id": "agent-chosen"})
     args = SimpleNamespace(harness="controlled", session_id="one", prompt="task")
     assert _run_harness(args, tmp_path) == 0
     assert len(calls) == 1 and calls[0]["max_attempts"] == 3 and calls[0]["min_attempts"] == 2

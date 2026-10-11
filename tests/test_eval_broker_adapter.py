@@ -107,10 +107,17 @@ def test_generic_adapter_freezes_directory_candidates_before_scoring(tmp_path: P
     assert broker.selected_attempt_id is None
     with pytest.raises(EvalBrokerError, match="no selected attempt"):
         broker.selected_payload_path()
+    for request in (None, {}, {"attempt_id": ""}, {"attempt_id": 7}, {"attempt_id": True}):
+        with pytest.raises(EvalBrokerError, match="explicit attempt_id"):
+            broker.request_final(request)
     assert broker.selected_attempt_id is None
     broker.request_final({"attempt_id": ack["attempt_id"]})
     assert broker.selected_attempt_id == ack["attempt_id"]
     assert broker.selected_payload_path() == seen[0]
+    assert broker.iteration_status()['selected_attempt_id'] == ack['attempt_id']
+    assert broker.iteration_status()['feedback_read'] is False
+    projection = json.loads((tmp_path/'.rsi_iteration_status.json').read_text())
+    assert projection['selected_attempt_id'] == ack['attempt_id']
 
 
 def test_package_authority_exports_a_serializable_target_for_external_evaluators(tmp_path):

@@ -154,6 +154,23 @@ GPU或论文任务验收通过；实跑保持暂停。
 源码未因这个断言调整。wheel从干净源码离线构建，diff检查通过。实跑仍暂停，
 没有资源申请、模型调用或远端部署。
 
+## 第五批：Agent最终选择与会话收尾
+
+删除`request_final`默认选择最后候选的行为，要求明确的字符串attempt_id；CLI
+同步要求`--attempt-id`。安全进度提供selected_attempt_id，读取或发布选择不
+把反馈标为已读。删除旧prompt-only continuation helper和stop=None的死分支。
+
+Broker仍限制新评测次数；到达上限但未选择时，Runner继续遵循Agent写出的
+continuation，允许反馈比较和最终选择，不生成Host提示或新增评测额度。
+主动停止但未选择返回selection_missing；Driver失败优先于次数达标判断。
+时间/总预算截止照常停止，Runner通过Gate核验选择后才允许报告成功。
+
+新增真实Broker+冻结产物的本地协议测试：两次评测后第三次提交被拒绝，Agent
+作者的第三个会话步骤选择第一轮产物，工作区修改不影响其内容。这是脚本Harness
+协议证据，不是模型自主研究或论文验收。失败/超时/缺选择路径也有检查。
+当前完整本地回归1385 passed、69 skipped、1条既有tar解包弃用警告。wheel离线
+重建，diff检查通过。未运行训练、模型API、集群任务或部署镜像。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

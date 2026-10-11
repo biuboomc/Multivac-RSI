@@ -77,6 +77,9 @@ def test_aime_agent_owned_local_final_model_loop(tmp_path: Path):
                 assert ack["ok"] is True, ack
                 feedback = call_gate(endpoint, {"op": "eval.last_result"}, token="aime-smoke-token")
                 assert feedback["ok"] is True, feedback
+                if turn == 2:
+                    chosen = call_gate(endpoint, {"op": "eval.request_final", "attempt_id": ack['result']['attempt_id']}, token="aime-smoke-token")
+                    assert chosen['ok'] is True
                 (workspace / ".rsi" / "agent_next.json").write_text(
                     json.dumps({"prompt": "revise training rows"} if turn == 1 else {"stop": True}),
                     encoding="utf-8",

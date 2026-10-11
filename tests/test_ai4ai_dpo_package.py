@@ -58,11 +58,11 @@ def test_agent_cli_can_select_final_patch(monkeypatch, capsys):
     from rsiplat import agent_cli
     calls = []
     def call(op, body=None, **kwargs):
-        calls.append(op)
+        calls.append((op, body))
         return {"ok": True, "result": {"selected": True}}
     monkeypatch.setattr(agent_cli, "_call", call)
-    assert agent_cli.main(["eval", "request-final"]) == 0
-    assert calls == ["eval.request_final"]
+    assert agent_cli.main(["eval", "request-final", "--attempt-id", "chosen-patch"]) == 0
+    assert calls == [("eval.request_final", {"attempt_id": "chosen-patch"})]
 
 
 
