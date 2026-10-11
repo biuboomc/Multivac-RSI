@@ -29,6 +29,10 @@ Validation:
   had not created the configured backend parent directory. Its evidence remains.
 - AIME binding plus accounting/task contracts: 48 passed. No research or scoring
   was launched by the binding fixture.
+- Follow-up `7d721de` deployed immutable AIME scope integration. Linux
+  `platform-linux-contracts-20261010-3f1abe8860`: 586 passed, four upstream
+  warnings. Public changes synchronized to the five active task branches;
+  intentionally absent unrelated task plugins remain absent.
 
 Aggregate allowance comes only from root configuration. This does not implement
 separate child spending quotas, distributed budget admission or reservation of
@@ -45,3 +49,11 @@ verified public Qwen3-30B-A3B Thinking revision
 `144afc2f379b542fdd4e85a1fcd5e1f79112d95d`, declared context262144, safetensors
 61066575656 bytes and sufficient shared-storage space. Metadata is not inference
 or single-GPU capacity evidence; deployment still needs fresh live verification.
+
+Pinned download PID1941354 began under
+`source/development_records/local_driver/pinned-driver-download-20261011-18df62c2e4`.
+Its options freeze repository, commit, destination, expected model type/context
+and storage reserve. The downloader uses mihomo, verifies file size and LFS/Git
+identity, and does not install environments or allocate GPUs. At the last check
+the process was live and small configuration assets verified; all shard checks
+remain pending. Old 4B experiments and their evidence are untouched.

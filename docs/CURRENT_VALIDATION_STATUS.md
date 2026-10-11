@@ -3,6 +3,8 @@
 ## 当前索引（2026-10-11）
 
 最新公共能力：`191fc5d` 已实现私有执行域共享root账本、截止时间和并发上限。
+后续 `7d721de` 已部署AIME接入，Linux `platform-linux-contracts-20261010-3f1abe8860`
+为586 passed（4项上游警告），公共改动已同步五项任务分支，保留各分支有意缺席的无关插件。
 AI4AI接入，AIME接入的绑定检查亦已通过；私有网络策略和lease lookup不与主域合并。
 Linux `platform-linux-contracts-20261010-d0914e06fa` 为585 passed；真实两个CPU租约
 `execution-accounting-live-20261011-7a78f38cf0` 已验证记账、隔离查找、统一回收和预算重建，
@@ -10,6 +12,9 @@ Linux `platform-linux-contracts-20261010-d0914e06fa` 为585 passed；真实两�
 GPQA `687ce51986` 最终2 turns、0候选、Agent停止；基线已排空，controller退出，Driver已Stopped。
 原始session/checkpoint保留，Host没有代写继续指令。正在核对更大临时Driver的单卡可行性；
 当前只有官方metadata和存储依据，没有新模型推理或新五轮结果。
+Qwen3-30B-A3B Thinking固定提交的下载进程PID1941354已启动，通过mihomo；
+记录为 `source/development_records/local_driver/pinned-driver-download-20261011-18df62c2e4`。
+下载前权重约61.1GB、共享存储可用约325GB；当前未分配GPU，尚未完成全部权重校验。
 详见 `progress/2026-10-11-shared-execution-accounting.md`。以下记录是按时间保留的历史观察。
 
 最新进展：`c7e52db` 运行包与独立 managed-vllm 插件已按提交字节部署，
