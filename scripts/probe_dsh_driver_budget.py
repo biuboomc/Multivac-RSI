@@ -1,0 +1,95 @@
+"""Actual installed DSH + scoped streaming proxy; scripted provider, no paid API."""
+import http.server
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+from types import SimpleNamespace
+import uuid
+
+import argparse
+parser=argparse.ArgumentParser()
+parser.add_argument('--output-root',type=Path,required=True)
+parser.add_argument('--sdk-path',type=Path)
+args=parser.parse_args()
+if args.sdk_path:sys.path.insert(0,str(args.sdk_path.resolve()))
+from deepseek_harness import DeepSeekHarness
+from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+from rsiplat.budget import Budget,Ledger,LedgerKind
+from rsiplat.spec import BudgetSpec
+from rsiplat.driver_proxy import DriverStreamProxy
+from rsiplat.runner.engines import _dsh_compatible_provider_patch
+from rsiplat.runner.harness import HarnessCapabilities
+from rsiplat.runner.native_checkpoint import export_native_checkpoint,validate_native_checkpoint
+from rsiplat.runner.trace_evidence import TraceSource
+from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
+
+run=args.output_root.resolve()/('sdk-driver-budget-proxy-20261011-'+uuid.uuid4().hex[:10])
+workspace=run/'workspace';workspace.mkdir(parents=True)
+profile=workspace/'profile';profile.mkdir()
+sid='driver-budget-scripted-probe'
+observed={'external_model_calls':0,'gpu_leases':0,'research_acceptance':False,'upstream_requests':0,'allowances':[]}
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_POST(self):
+        body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        observed['upstream_requests']+=1
+        number=observed['upstream_requests'];observed['allowances'].append(body.get('max_tokens'))
+        if number>2:
+            self.send_response(500);self.end_headers();return
+        delta={'role':'assistant','tool_calls':[{'index':0,'id':'scripted-call-'+str(number),'type':'function',
+            'function':{'name':'bash','arguments':json.dumps({'command':':','description':'Scripted budget tool-loop probe'})}}]}
+        chunks=[]
+        for content,finish in ((delta,None),({},'tool_calls')):
+            chunks.append({'id':'scripted-response-'+str(number),'object':'chat.completion.chunk',
+                'created':int(time.time()),'model':'scripted-budget-provider',
+                'choices':[{'index':0,'delta':content,'finish_reason':finish}],
+                'usage':{'prompt_tokens':32,'completion_tokens':32,'total_tokens':64}})
+        payload=b''.join(('data: '+json.dumps(chunk)+'\n\n').encode() for chunk in chunks)+b'data: [DONE]\n\n'
+        self.send_response(200);self.send_header('Content-Type','text/event-stream')
+        self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
+server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+budget=Budget(BudgetSpec(wall_s=180,llm_tokens=128),Ledger(run/'ledger.jsonl'))
+driver=OpenAICompatibleDriver(AgentDriverSpec(kind='local_serve',base_url=f'http://127.0.0.1:{server.server_port}/v1',
+    model='scripted-budget-provider',timeout_s=60),budget=budget,request_token_bound=lambda path,body:64)
+report={'ok':False,'run':run.name,**observed,'stage':'sdk_start'}
+try:
+    with DriverStreamProxy(driver) as proxy:
+        patch=_dsh_compatible_provider_patch(profile,base_url=proxy.base_url,model=driver.spec.model,
+            max_tokens=128000,timeout_s=60,output_limit_parameter='max_tokens')
+        standing=standing_tool_patch(profile,'disabled')
+        with DeepSeekHarness(cwd=str(workspace),dsh_home=str(profile),base_url=proxy.base_url,
+                api_key=proxy.api_key,provider='rsiplat-compatible',model=driver.spec.model,max_tokens=128000,
+                request_timeout_seconds=60,env={'DSH_PERMISSION_MODE':'danger-full-access',
+                    'DSH_APPROVAL_POLICY':'never','NO_PROXY':'localhost,127.0.0.1'},
+                patches=(str(patch),str(standing))) as harness:
+            report['stage']='sdk_run'
+            result=harness.run('Run the fixed scripted infrastructure diagnostic.',session_id=sid)
+            events=result.events
+            (run/'sdk_events.json').write_text(json.dumps(events,indent=2)+'\n')
+            report.update(finish_reason=result.finish_reason,event_count=len(events),stage='checkpoint')
+        matches=[p for p in (profile/'sessions').rglob('session.v3.jsonl.zstd') if p.parent.name==sid]
+        assert len(matches)==1
+        source=matches[0]
+        facade=SimpleNamespace(capabilities=lambda:HarnessCapabilities('dsh',True),
+            trace_sources=lambda _: (TraceSource(profile,source.relative_to(profile).as_posix(),'native/session.jsonl',
+                format='zstd_jsonl',kind='native_jsonl'),))
+        destination=run/'native_checkpoint.tar.gz'
+        captured=export_native_checkpoint(facade,session_id=sid,destination=destination,max_bytes=67108864,
+            secrets=(proxy.api_key,))
+        verified=validate_native_checkpoint(destination,session_id=sid,max_bytes=67108864,secrets=(proxy.api_key,))
+        report['checkpoint']={'valid':True,'archive_sha256':verified['archive_sha256'],'minimum_seq':verified['minimum_seq']}
+        report['stage']='verified'
+except Exception as error:
+    report['error_type']=type(error).__name__
+finally:
+    server.shutdown();server.server_close()
+report.update(observed,remaining_tokens=budget.remaining().llm_tokens,
+    settled_requests=len(budget.ledger.of_kind(LedgerKind.LLM)))
+report['ok']=bool(report.get('checkpoint',{}).get('valid') and observed['upstream_requests']==2
+    and observed['allowances']==[128000,128000] and report['settled_requests']==2 and report['remaining_tokens']==0)
+with (run/'report.json').open('x') as stream:json.dump(report,stream,indent=2);stream.write('\n')
+print(json.dumps(report),flush=True)
