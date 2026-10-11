@@ -80,7 +80,8 @@ class BudgetedDriverRequests:
 
     def execute_stream(self, *, operation: str, payload: bytes, token_bound: int,
                        send, protocol: str, request_id: str | None = None,
-                       max_event_bytes: int = 67108864, max_chunk_bytes: int = 4194304):
+                       max_event_bytes: int = 67108864, max_chunk_bytes: int = 4194304,
+                       reject_unresolved: bool = False):
         """Yield exact bytes; retain known terminal usage even on downstream close.
 
         Admission is lazy at first iteration. The HTTP owner must iterate once
@@ -92,7 +93,8 @@ class BudgetedDriverRequests:
             raise ValueError('driver operation and exact request bytes are required')
         identity=request_id if request_id is not None else 'driver-'+uuid4().hex
         binding=hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
-        self.budget.reserve_tokens(identity,token_bound,ref='driver-request:'+binding)
+        self.budget.reserve_tokens(identity,token_bound,ref='driver-request:'+binding,
+            reject_unresolved=reject_unresolved)
         if not self.budget.dispatch_token_request(identity):
             raise DriverRequestAlreadySent('driver stream identity already dispatched or terminated')
         source=None

@@ -13,6 +13,7 @@ import argparse
 parser=argparse.ArgumentParser()
 parser.add_argument('--output-root',type=Path,required=True)
 parser.add_argument('--sdk-path',type=Path)
+parser.add_argument('--fault-mode',choices=['none','truncated'],default='none')
 args=parser.parse_args()
 if args.sdk_path:sys.path.insert(0,str(args.sdk_path.resolve()))
 from deepseek_harness import DeepSeekHarness
@@ -37,6 +38,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         observed['upstream_requests']+=1
         number=observed['upstream_requests'];observed['allowances'].append(body.get('max_tokens'))
+        if args.fault_mode=='truncated':
+            payload=('data: '+json.dumps({'id':'truncated-response','object':'chat.completion.chunk',
+                'created':int(time.time()),'model':'scripted-budget-provider',
+                'choices':[{'index':0,'delta':{'role':'assistant','content':'partial diagnostic'},'finish_reason':None}],
+                'usage':None})+'\n\n').encode()
+            self.send_response(200);self.send_header('Content-Type','text/event-stream')
+            self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
+            return
         if number>2:
             self.send_response(500);self.end_headers();return
         delta={'role':'assistant','tool_calls':[{'index':0,'id':'scripted-call-'+str(number),'type':'function',
@@ -69,6 +78,10 @@ try:
             report['stage']='sdk_run'
             result=harness.run('Run the fixed scripted infrastructure diagnostic.',session_id=sid)
             events=result.events
+            if args.fault_mode=='truncated':
+                second=harness.run('Continue the scripted infrastructure diagnostic.',session_id=sid)
+                events=(*events,*second.events)
+                report['second_finish_reason']=second.finish_reason
             (run/'sdk_events.json').write_text(json.dumps(events,indent=2)+'\n')
             report.update(finish_reason=result.finish_reason,event_count=len(events),stage='checkpoint')
         matches=[p for p in (profile/'sessions').rglob('session.v3.jsonl.zstd') if p.parent.name==sid]
@@ -88,8 +101,12 @@ except Exception as error:
 finally:
     server.shutdown();server.server_close()
 report.update(observed,remaining_tokens=budget.remaining().llm_tokens,
-    settled_requests=len(budget.ledger.of_kind(LedgerKind.LLM)))
-report['ok']=bool(report.get('checkpoint',{}).get('valid') and observed['upstream_requests']==2
-    and observed['allowances']==[128000,128000] and report['settled_requests']==2 and report['remaining_tokens']==0)
+    settled_requests=len(budget.ledger.of_kind(LedgerKind.LLM)),fault_mode=args.fault_mode)
+if args.fault_mode=='truncated':
+    report['ok']=bool(report.get('checkpoint',{}).get('valid') and observed['upstream_requests']==1
+        and observed['allowances']==[128000] and report['settled_requests']==0 and report['remaining_tokens']==64)
+else:
+    report['ok']=bool(report.get('checkpoint',{}).get('valid') and observed['upstream_requests']==2
+        and observed['allowances']==[128000,128000] and report['settled_requests']==2 and report['remaining_tokens']==0)
 with (run/'report.json').open('x') as stream:json.dump(report,stream,indent=2);stream.write('\n')
 print(json.dumps(report),flush=True)

@@ -12,7 +12,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 
-from rsiplat.budget import TokenBudgetRejected
+from rsiplat.budget import TokenBudgetRejected,TokenUsageUnresolved
 from rsiplat.driver_requests import DriverRequestAlreadySent,DriverUsageUnavailable
 
 
@@ -60,7 +60,7 @@ class DriverStreamProxy:
                 try:
                     payload=self.rfile.read(length)
                     if len(payload)!=length:raise ValueError('truncated request')
-                    stream=owner.driver.stream_request(payload)
+                    stream=owner.driver.stream_request(payload,reject_unresolved=True)
                     first=next(stream)  # Admission/dispatch precede successful headers.
                     self.send_response(200);self.send_header('Content-Type','text/event-stream')
                     self.send_header('Connection','close');self.end_headers();started=True
@@ -68,6 +68,8 @@ class DriverStreamProxy:
                     for chunk in stream:self.wfile.write(chunk);self.wfile.flush()
                 except TokenBudgetRejected:
                     if not started:self.error(402,'budget_exhausted')
+                except TokenUsageUnresolved:
+                    if not started:self.error(400,'usage_unresolved')
                 except DriverRequestAlreadySent:
                     if not started:self.error(400,'request_already_sent')
                 except (ValueError,DriverUsageUnavailable):

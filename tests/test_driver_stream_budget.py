@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from rsiplat.budget import Budget,Ledger,LedgerKind,TokenBudgetRejected
+from rsiplat.budget import Budget,Ledger,LedgerKind,TokenBudgetRejected,TokenUsageUnresolved
 from rsiplat.driver_requests import BudgetedDriverRequests,DriverRequestAlreadySent,DriverUsageUnavailable
 from rsiplat.driver_streams import OpenAIStreamUsage
 from rsiplat.spec import BudgetSpec
@@ -245,3 +245,38 @@ def test_scoped_http_proxy_hides_upstream_key_and_blocks_unaffordable_request(tm
             assert seen==[('Bearer upstream-test-key',payload)]
     finally:
         server.shutdown();server.server_close();thread.join(timeout=5)
+
+
+def test_uncertain_stream_quarantines_retries_even_with_changed_body_after_restart(tmp_path):
+    gate,budget,path=gateway(tmp_path);calls=[]
+    options=dict(operation='responses',payload=b'original',token_bound=30,protocol='responses',
+        request_id='unknown',reject_unresolved=True)
+    def send():calls.append(True);return [frame({'type':'response.created'})]
+    with pytest.raises(DriverUsageUnavailable):list(gate.execute_stream(send=send,**options))
+    restored=Budget.resume(budget.spec,Ledger(path,load_existing=True))
+    with pytest.raises(TokenUsageUnresolved):
+        list(BudgetedDriverRequests(restored).execute_stream(operation='responses',payload=b'changed retry metadata',
+            token_bound=30,protocol='responses',reject_unresolved=True,
+            send=lambda:pytest.fail('unknown use must block replay')))
+    assert calls==[True] and restored.remaining().llm_tokens==70
+
+
+def test_inflight_equal_payload_does_not_admit_another_send(tmp_path):
+    gate,budget,_=gateway(tmp_path)
+    wire=frame({'type':'response.created'})
+    first=gate.execute_stream(operation='responses',payload=b'same',token_bound=30,protocol='responses',
+        reject_unresolved=True,request_id='first',send=lambda:[wire])
+    next(first)
+    with pytest.raises(TokenUsageUnresolved):
+        list(gate.execute_stream(operation='responses',payload=b'same',token_bound=30,protocol='responses',
+            reject_unresolved=True,send=lambda:pytest.fail('same in-flight request must not send')))
+    first.close()
+    assert budget.token_request('first').state=='uncertain'
+
+
+def test_completed_identical_requests_are_not_mistaken_for_uncertain_retry(tmp_path):
+    gate,budget,_=gateway(tmp_path)
+    for i in range(2):
+        list(gate.execute_stream(operation='responses',payload=b'same',token_bound=30,protocol='responses',
+            reject_unresolved=True,request_id='completed-'+str(i),send=lambda:[response_stream()]))
+    assert budget.remaining().llm_tokens==50 and len(budget.ledger.of_kind(LedgerKind.LLM))==2

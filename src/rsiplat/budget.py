@@ -40,6 +40,10 @@ class TokenBoundExceeded(RuntimeError):
     """Actual usage was retained, but the transport violated its admitted bound."""
 
 
+class TokenUsageUnresolved(RuntimeError):
+    """A proxy must not turn uncertain usage into another upstream request."""
+
+
 @dataclass(frozen=True)
 class TokenRequest:
     """max_tokens bounds total input plus output, not the generation allowance."""
@@ -429,13 +433,20 @@ class Budget:
                 or not math.isfinite(self.spec.wall_s) or self.spec.wall_s < 0):
             raise LedgerIntegrityError('invalid configured driver token budget or deadline')
 
-    def reserve_tokens(self, request_id: str, max_tokens: int, *, ref: str = 'driver') -> TokenRequest:
+    def reserve_tokens(self, request_id: str, max_tokens: int, *, ref: str = 'driver',
+                       reject_unresolved: bool = False) -> TokenRequest:
         """Admit a transport-enforced total-request bound without sending."""
         request = TokenRequest(request_id, max_tokens, ref)
         entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM_REQUEST, ref=ref, charged=False,
             data={'request_budget': 'v1', 'request_id': request_id, 'max_tokens': max_tokens, 'state': 'reserved'})
         with self._lock:
             self._validate_token_admission_spec()
+            if type(reject_unresolved) is not bool:
+                raise ValueError('unresolved-usage policy must be explicit boolean')
+            if reject_unresolved and any(
+                    other.state == 'uncertain' or (other.request_id != request_id and other.ref == ref
+                        and other.state in {'reserved','dispatched'}) for other in self._token_requests.values()):
+                raise TokenUsageUnresolved('driver usage is unresolved; no automatic replay admitted')
             checked = self._check_token_request_event(entry)
             if checked is None:
                 return self._token_requests[request_id]
