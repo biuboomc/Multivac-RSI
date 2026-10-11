@@ -14,6 +14,13 @@
 | Gödel GPQA+DROP | 固定协议 GPQA166×5 + DROP800×1；源码候选路径与恢复材料保留 | 完整baseline/selected评测未完成；第6次请求按用户要求搁置，不重发/换模型 |
 | AAR sycophancy | 第二候选 `att-1f4047630c` 原生七项子集评测完成，回执/模型身份重算校验通过，评测worker已Stopped；headline_pct=0、capability_pass=1；Monitor因缺少rationale/changed_surface拒绝有效迭代 | 尚无合法Agent最终选择；旧Agent累计用量超过冻结预算且没有安全续跑checkpoint，不能据账本0重置重跑或由Host补研究理由/代选 |
 
+GPQA训练补充（不改写上表旧运行）：正式任务配置已改为完整epoch，Agent指令
+从fixed_recipe_cmd和Monitor字段配置生成。独立GPU诊断
+`gpqa-trainer-epoch-proof-20261011-f61394467e`确认16行全部参与16个优化步，
+8项检查通过，完整合并权重已保存/哈希；worker已Stopped。新公共版本Linux
+407项检查通过。这不是新Agent五轮评测，完整自主闭环仍待实跑。
+详见 `progress/2026-10-11-gpqa-training-and-generality-review.md`。
+
 公共能力的新证据：正常本地/Compute启动入口已验证真实SDK的预算停止、
 未知用量预留和checkpoint；独立vLLM插件在一个受审查服务上完成真实推理和
 7220-token结算，生成额度128000未变，下一请求被预算阻止，该验证服务已释放。

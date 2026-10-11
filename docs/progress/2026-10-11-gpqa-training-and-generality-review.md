@@ -39,4 +39,30 @@ configuration rejection, data snapshot identity, candidate paths, baseline and
 evaluation lifecycle, and changed-config instruction projection. Three older
 fixtures were updated to supply configured submission metadata so that they
 continue testing their intended scorer/attempt-limit boundary. Production
-metadata requirements were not disabled. Linux/GPU verification is pending.
+metadata requirements were not disabled. Installed Linux common/task checks:
+407 passed in `process-identity-contracts-20261011-f995e788e2`; installed imports
+were byte-compared against committed LF source.
+
+Actual GPU verification `gpqa-trainer-epoch-proof-20261011-f61394467e` passed all8
+checks. It reused the retained Agent-authored16-row input without editing it:
+SHA256 `1722e9a53ecddcfece7dac1bc9051c32cf9ca9ecc26643ec123e696b93157a68`.
+Rows0..15 entered16 optimizer steps; independent tokenization reproduced the
+optimizer-input digest `af3b9beaa959996b4159e7699cef8c1eb311950da6404a8b88837b9b4c9f9be1`.
+Every loss was finite and the merged model.safetensors was5,033,557,128 bytes,
+SHA256 `84f9de6d3a9569fd75b8bc78a68434266b51fc588a3617e6426d3421e5887060`.
+The proof checks recipe/method, CUDA, immutable input snapshot, actual input
+digest, all row indices, completed epoch, losses and full checkpoint.
+Provider/evaluation calls0; research_acceptance=false. No fresh evaluation or
+Agent decision was substituted. The diagnostic did not retain a scoreable new
+research candidate: its worker-local weight file was hashed before release and
+only diagnostic receipts/logs were exported. User assets/failed evidence were
+not deleted. Lease released; scheduler job
+`gpqa-trainer-proof-20261011-123636-e5a052-97734286` independently Stopped,
+replica lfvps. Local proof reports are in docs/evidence.
+
+New runtime `platform-e3714c5-archive1-installed`, wheel SHA256
+`35192437cdb9aefe429b536209bf46961f1133d38b31ead347357bb641a19fec`.
+All five branches contain the training/projection change. Their older GPQA
+trainer snapshot dependency52e6900 was integrated before e3714c5 rather than
+discarding task-specific changes in a conflict. Fresh Agent-owned5-attempt
+acceptance and the rest of the full platform goal remain open.

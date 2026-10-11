@@ -1,0 +1,90 @@
+{
+  "ok": true,
+  "run": "gpqa-trainer-epoch-proof-20261011-f61394467e",
+  "provider_calls": 0,
+  "evaluation_calls": 0,
+  "research_acceptance": false,
+  "original_run": "gpqa-20261010-f222c346ee",
+  "retained_input_sha256": "1722e9a53ecddcfece7dac1bc9051c32cf9ca9ecc26643ec123e696b93157a68",
+  "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+  "resources": {
+    "gpu": 1,
+    "cpu": 8,
+    "mem_gb": 128
+  },
+  "epochs": 1,
+  "lease_id": "lease-d29fa998d9fb",
+  "phase": "staging",
+  "job_name": "gpqa-trainer-proof-20261011-123636-e5a052-97734286",
+  "exit_code": 0,
+  "timed_out": false,
+  "proof": {
+    "ok": true,
+    "checks": {
+      "gpu": true,
+      "full_recipe": true,
+      "snapshot": true,
+      "optimizer_inputs": true,
+      "all_rows_in_order": true,
+      "full_epoch": true,
+      "finite_losses": true,
+      "merged_full_checkpoint": true
+    },
+    "trainer_sha256": "b9402dd7f01a774acbed9e59e5d8d07560a5e0e1d521291d6926fb67645bd1fd",
+    "data_sha256": "1722e9a53ecddcfece7dac1bc9051c32cf9ca9ecc26643ec123e696b93157a68",
+    "optimizer_inputs_sha256": "af3b9beaa959996b4159e7699cef8c1eb311950da6404a8b88837b9b4c9f9be1",
+    "loaded_rows": 16,
+    "consumed_rows": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "optimizer_steps": 16,
+    "losses": [
+      2.688715934753418,
+      2.6057159900665283,
+      2.809828042984009,
+      2.1299099922180176,
+      2.595074415206909,
+      2.4408318996429443,
+      2.694240093231201,
+      2.4901630878448486,
+      2.385005474090576,
+      2.589712619781494,
+      2.8318490982055664,
+      2.312692165374756,
+      2.51310133934021,
+      2.628801107406616,
+      1.6683754920959473,
+      2.3450467586517334
+    ],
+    "weights": [
+      {
+        "name": "model.safetensors",
+        "size_bytes": 5033557128,
+        "sha256": "84f9de6d3a9569fd75b8bc78a68434266b51fc588a3617e6426d3421e5887060"
+      }
+    ],
+    "research_acceptance": false,
+    "evaluation_calls": 0,
+    "provider_calls": 0
+  },
+  "verification_artifact": {
+    "sha256": "74f726f06f8dae9a4233b378edd0dcc78b42bba683b03de8b2343eb560a1111a",
+    "size_bytes": 1360
+  },
+  "lease_released": true
+}
