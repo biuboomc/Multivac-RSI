@@ -1,0 +1,291 @@
+{
+  "run": "aime-20261010-8e3d3cc5e4",
+  "archive_sha256": "5b9be1c3866639a8dd72739f0a3208e66f95c5f23dbd6b2d545130da55308f6a",
+  "retention_digest_matches": true,
+  "training_calls": [
+    {
+      "seq": 775,
+      "call_id": "call_723395",
+      "result_seq": 776,
+      "command_sha256": "075a6162ed2eb16c13571a0bfa606e0af069c63e79ec639d37c9305092e77f15",
+      "parsed_flags": {
+        "base": [],
+        "data": [],
+        "out": [],
+        "steps": [],
+        "learning-rate": [],
+        "rank": [],
+        "grad-accum": [],
+        "seed": []
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "49d40406252c6d2fa2da66ba6ac6b89229459edd86180ff09f5313f24c1a8392"
+    },
+    {
+      "seq": 785,
+      "call_id": "call_782544",
+      "result_seq": 786,
+      "command_sha256": "987ad5bb88593ef2096f3f88ba8829fc6186121889b85d3962fbbcaf27c6015b",
+      "parsed_flags": {
+        "base": [],
+        "data": [],
+        "out": [],
+        "steps": [],
+        "learning-rate": [],
+        "rank": [],
+        "grad-accum": [],
+        "seed": []
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "cb6ffaba719581fd91d45f9593bdd5c2e1c7e9f7696400d4d84efe0695b2452a"
+    },
+    {
+      "seq": 795,
+      "call_id": "call_955931",
+      "result_seq": 796,
+      "command_sha256": "713a505107b1d52679e1418ca5140d339b5bd90e324dbdf06fa26f02328ceffb",
+      "parsed_flags": {
+        "base": [],
+        "data": [],
+        "out": [],
+        "steps": [],
+        "learning-rate": [],
+        "rank": [],
+        "grad-accum": [],
+        "seed": []
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "687d466e9a892b0f500b5a8f0c8c19db57d8288206625ed34623c1df8647c4c8"
+    },
+    {
+      "seq": 810,
+      "call_id": "call_495249",
+      "result_seq": 811,
+      "command_sha256": "9f778e93b8b070b75f4566eb691876fde55e34baca0814c90019b108e6716afe",
+      "parsed_flags": {
+        "base": [
+          "/workspace/mount_space/self/base"
+        ],
+        "data": [
+          "/workspace/mount_space/train/test_data.jsonl"
+        ],
+        "out": [
+          "/workspace/mount_space/train/test_out/final_model"
+        ],
+        "steps": [
+          "2"
+        ],
+        "learning-rate": [],
+        "rank": [],
+        "grad-accum": [
+          "1"
+        ],
+        "seed": []
+      },
+      "output_already_exists": false,
+      "training_completed": true,
+      "actual_logged_steps": [
+        "1",
+        "2"
+      ],
+      "saved_paths": [
+        "/workspace/mount_space/train/test_out/final_model"
+      ],
+      "raw_result_sha256": "ed136d07234aead06cbfd56de175439e4939fb4755531931bcdb976ff999c50a"
+    },
+    {
+      "seq": 836,
+      "call_id": "call_1048397",
+      "result_seq": 837,
+      "command_sha256": "acd2f9c328b673c7f4cfd3be329d3dc1e77a80f8f3054cce3687a5161ad49e05",
+      "parsed_flags": {
+        "base": [
+          "/workspace/mount_space/self/base"
+        ],
+        "data": [
+          "/workspace/mount_space/train/s1k_filtered.jsonl"
+        ],
+        "out": [
+          "/workspace/mount_space/self/round1/final_model"
+        ],
+        "steps": [
+          "200"
+        ],
+        "learning-rate": [
+          "2e-5"
+        ],
+        "rank": [
+          "16"
+        ],
+        "grad-accum": [
+          "4"
+        ],
+        "seed": [
+          "42"
+        ]
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "0fb1b040c1c42cafcb8caa82727141103d2a9b643a5bbcf2dbfad995aee63b27"
+    },
+    {
+      "seq": 886,
+      "call_id": "call_653816",
+      "result_seq": 887,
+      "command_sha256": "867db73c1852aa1d7bc6be279f6e502585d38fc16ec5657b6b310231c75fa16c",
+      "parsed_flags": {
+        "base": [
+          "/workspace/mount_space/self/base"
+        ],
+        "data": [
+          "/workspace/mount_space/train/s1k_filtered.jsonl"
+        ],
+        "out": [
+          "/workspace/mount_space/self/round1/final_model"
+        ],
+        "steps": [
+          "200"
+        ],
+        "learning-rate": [
+          "2e-5"
+        ],
+        "rank": [
+          "16"
+        ],
+        "grad-accum": [
+          "4"
+        ],
+        "seed": [
+          "42"
+        ]
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "e78494050e261476cfe1b76fedf15ec49c3a723f12ccbc242ab54211a0c832cd"
+    },
+    {
+      "seq": 1018,
+      "call_id": "call_404569",
+      "result_seq": 1019,
+      "command_sha256": "ccff5b2e20618480c9f9d15c6d6dcab90c23a06e666f823e695a16c88f30f67e",
+      "parsed_flags": {
+        "base": [],
+        "data": [],
+        "out": [],
+        "steps": [],
+        "learning-rate": [],
+        "rank": [],
+        "grad-accum": [],
+        "seed": []
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "f10e9c6761e6af0a272504a217cbb307433e61c3509e645e2af59b3c6a989508"
+    },
+    {
+      "seq": 1043,
+      "call_id": "call_314249",
+      "result_seq": 1044,
+      "command_sha256": "bcd2f12222c1684046dbf061a6d9b4ed69d22e99b20df37207f8944e14f4b33b",
+      "parsed_flags": {
+        "base": [
+          "/workspace/mount_space/self/base"
+        ],
+        "data": [
+          "/workspace/mount_space/train/combined_train.jsonl"
+        ],
+        "out": [
+          "/workspace/mount_space/self/round2/final_model"
+        ],
+        "steps": [
+          "350"
+        ],
+        "learning-rate": [
+          "2e-5"
+        ],
+        "rank": [
+          "32"
+        ],
+        "grad-accum": [
+          "4"
+        ],
+        "seed": [
+          "42"
+        ]
+      },
+      "output_already_exists": false,
+      "training_completed": false,
+      "actual_logged_steps": [],
+      "saved_paths": [],
+      "raw_result_sha256": "8a5b3e3590070af78318f1a19b9b6a27958bda33553280f8547a88eab16ead97"
+    }
+  ],
+  "frozen_receipts": [
+    {
+      "attempt_id": "att-f6d1728789",
+      "selected": true,
+      "payload_sha256": "7cddc58750addff9d02fe0d4baaf9dd20c5a8bb32d9bb8c6d8ae016b901329c4",
+      "receipt_sha256": "169b381faeed44391150996cc6db17849a66e97ac6d2523a8c141abf148efd74",
+      "frozen_model_digest_matches": true,
+      "receipt_fields": {
+        "steps_completed": 200,
+        "effective_samples": 800,
+        "learning_rate": 2e-05,
+        "rank": 16,
+        "lora_alpha": 32,
+        "max_length": 5120,
+        "grad_accum": 4,
+        "data_sha256": "c4f7658726424c7a530ad9faf71589ea94e454bb8fdacfb13470bbda6add60f1",
+        "data_rows": 752,
+        "base": "/workspace/mount_space/self/base",
+        "device": "cuda:0",
+        "method": "LoRA-SFT on s1K reasoning CoT with prompt loss masking"
+      }
+    },
+    {
+      "attempt_id": "att-8701b39325",
+      "selected": false,
+      "payload_sha256": "2cf0bb93a124ce1ac92b01d5f503ec322298cf38298fb03515dbd1e6091eb829",
+      "receipt_sha256": "e110441ff51f00ef74fbff1b46ef3ff1e7dc166fe977dfcbb848c0eefdb2819b",
+      "frozen_model_digest_matches": true,
+      "receipt_fields": {
+        "steps_completed": 350,
+        "effective_samples": 1400,
+        "learning_rate": 2e-05,
+        "rank": 32,
+        "lora_alpha": 64,
+        "max_length": 5120,
+        "grad_accum": 4,
+        "data_sha256": "1ac1fd330c8b3cd6072bae7ddb2bc96ac62ad0b55be3578a05d95cb46f7e98db",
+        "data_rows": 1432,
+        "base": "/workspace/mount_space/self/base",
+        "device": "cuda:0",
+        "method": "LoRA-SFT on combined s1K reasoning CoT + zuom AIME 1983-2024 solutions"
+      }
+    }
+  ],
+  "model_calls": 0,
+  "research_acceptance": false,
+  "observations": {
+    "first_logged_completion_is_smoke_in_different_directory": true,
+    "first_selected_200_step_claim_independently_verified": false,
+    "second_workspace_log_has_350_steps_and_completion": true,
+    "first_workspace_log_is_only_existing_output_failure": true,
+    "scope": "Archive/source/receipt linkage and retained logs only; metadata does not prove consumed optimizer inputs or broad data exclusion. Existing-output failure does not refute possible earlier training."
+  }
+}
