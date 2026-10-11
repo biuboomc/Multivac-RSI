@@ -36,8 +36,8 @@ def test_absent_evaluation_keeps_policy_refusal(monkeypatch):
 def test_status_reports_live_reference_without_private_backend_diagnostics(monkeypatch,tmp_path):
     item=broker()
     monkeypatch.setattr(EvalBroker,'_refresh_evaluations',lambda self:None)
-    handle=SimpleNamespace(agent_projection=lambda:{'id':'evaluation-1'})
-    state=SimpleNamespace(state='running',created_at=time.time()-65,started_at=time.time()-60,ended_at=None,
+    handle=EvaluationHandle('evaluation-1','preflight-fixture',tmp_path/'eval')
+    state=EvaluationStatus(handle,state='running',created_at=time.time()-65,started_at=time.time()-60,ended_at=None,
                           error='PRIVATE_DIAGNOSTIC',failure=None)
     item.evaluation_backend=SimpleNamespace(status=lambda h:state)
     item.evaluation_target={'evaluator_runtime':{'timeout_s':7200,'private_asset':'SECRET_PATH'}}

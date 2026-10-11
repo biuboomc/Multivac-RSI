@@ -431,11 +431,11 @@ class EvalBroker:
             for aid, (handle, rid, digest) in handles.items():
                 # The bridge explicitly refuses a running resume. Never start
                 # another evaluation just because the observer restarted.
-                self.evaluation_backend.resume(handle)
+                self._resume_evaluation(aid, handle)
                 self._pending_evaluations[aid] = {"handle":handle, "reference_id":rid,
                     "candidate_sha256":digest, "finalized":False, "error":None}
             for aid, (handle, record) in candidates.items():
-                self.evaluation_backend.resume(handle)
+                self._resume_evaluation(aid, handle)
                 self._pending_evaluations[aid] = {"record":record, "handle":handle,
                     "finalized":False, "error":None}
             self._claimed_attempt_ids.update(known)
@@ -457,6 +457,26 @@ class EvalBroker:
             if isinstance(baseline, Mapping) and baseline.get("reference_id"):
                 visible["baseline"] = {key: baseline[key] for key in ("reference_id", "required", "comparison", "metric") if key in baseline}
             return visible
+
+    def _validate_handle(self, aid, handle):
+        from rsiplat.evaluation_backend import validate_evaluation_handle
+        root = self._state_path.parent if self._state_path is not None else self.workroot
+        return validate_evaluation_handle(handle, backend_name=self._evaluation_capabilities.name,
+                                          run_dir=root/'evaluation_runs'/aid)
+
+    def _resume_evaluation(self, aid, handle):
+        from rsiplat.evaluation_backend import EvaluationObservationError
+        self._validate_handle(aid, handle)
+        restored = self.evaluation_backend.resume(handle)
+        if restored != handle:
+            raise EvaluationObservationError('resume must reattach the original evaluation handle')
+
+    @staticmethod
+    def _observe_evaluation(entry, status):
+        from rsiplat.evaluation_backend import validate_evaluation_status
+        observed = validate_evaluation_status(status, entry['handle'], previous=entry.get('last_status'))
+        entry['last_status'] = observed
+        return observed
     def bind_reference(self, reference_id: str, source: Path) -> Path:
         """Host initialization freezes a configured reference without scoring it."""
         baseline = self.evaluation_target.get("baseline", {})
@@ -512,6 +532,7 @@ class EvalBroker:
                                            "purpose": "reference", "reference_id": rid, "requester": requester.value}
             root = self._state_path.parent if self._state_path else self.workroot
             handle = self.evaluation_backend.evaluate(path, target, run_dir=root / "evaluation_runs" / aid)
+            self._validate_handle(aid, handle)
             self._pending_evaluations[aid] = {"handle": handle, "reference_id": rid,
                 "candidate_sha256": digest, "finalized": False, "error": None}
             self._reference_attempts[rid] = aid
@@ -641,11 +662,12 @@ class EvalBroker:
                 target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
+                self._validate_handle(aid, handle)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
                 self._persist_state()
                 self.monitor.note_gate("eval_started", ok=True, attempt_id=aid, evaluation_handle=handle.id, digest=digest[:16])
                 if not asynchronous:
-                    self.evaluation_backend.wait(handle)
+                    self._observe_evaluation(self._pending_evaluations[aid], self.evaluation_backend.wait(handle))
                 state = self.attempt_status({"attempt_id": aid})
                 if not asynchronous and state["status"] != "completed":
                     raise EvalBrokerError("evaluation failed; evaluator diagnostics retained by Host", "runtime")
@@ -695,7 +717,7 @@ class EvalBroker:
                 if any(record.attempt_id == aid for record in self._history):
                     return {"attempt_id": aid, "status": "completed"}
                 raise EvalBrokerError("unknown evaluation attempt_id", "policy")
-            state = self.evaluation_backend.status(entry["handle"])
+            state = self._observe_evaluation(entry, self.evaluation_backend.status(entry["handle"]))
             if not entry["finalized"] and state.state in {"completed", "failed", "cancelled"}:
                 if state.state == "completed":
                     receipt = self.evaluation_backend.receipt(entry["handle"])
@@ -741,7 +763,7 @@ class EvalBroker:
             return self.attempt_status(req)
         timed_out = False
         try:
-            self.evaluation_backend.wait(entry["handle"], timeout_s=float(req.get("timeout_s", 120)))
+            self._observe_evaluation(entry, self.evaluation_backend.wait(entry["handle"], timeout_s=float(req.get("timeout_s", 120))))
         except TimeoutError:
             timed_out = True
         result = self.attempt_status(req)
@@ -754,7 +776,11 @@ class EvalBroker:
         entry = self._pending_evaluations.get(aid)
         if entry is None:
             return self.attempt_status(req)
-        self.evaluation_backend.cancel(entry["handle"])
+        state = self._observe_evaluation(entry, self.evaluation_backend.status(entry['handle']))
+        if state.state in {'queued', 'running'} and not getattr(self._evaluation_capabilities,
+                'cancel_pending' if state.state == 'queued' else 'cancel_running'):
+            raise EvalBrokerError('evaluation backend does not support cancellation in this state', 'policy')
+        self._observe_evaluation(entry, self.evaluation_backend.cancel(entry["handle"]))
         return self.attempt_status(req)
 
     def close(self) -> None:

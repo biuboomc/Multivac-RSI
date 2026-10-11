@@ -35,6 +35,10 @@ class EvaluationCapabilityError(EvaluationBackendError):
     pass
 
 
+class EvaluationObservationError(EvaluationBackendError):
+    """Observation or protocol failure; the original job is not terminal."""
+
+
 @dataclass(frozen=True)
 class EvaluationFailure:
     """Public diagnostic category; never carries arbitrary exception text."""
@@ -213,6 +217,53 @@ class EvaluationStatus:
     ended_at: float | None = None
     error: str | None = None
     failure: EvaluationFailure | None = None
+
+
+def validate_evaluation_handle(handle, *, backend_name=None, run_dir=None) -> EvaluationHandle:
+    if (not isinstance(handle, EvaluationHandle)
+            or any(not isinstance(value, str) or not value.strip() for value in (handle.id, handle.backend))
+            or not isinstance(handle.run_dir, Path)):
+        raise EvaluationObservationError('evaluation backend returned an invalid handle')
+    if backend_name is not None and handle.backend != backend_name:
+        raise EvaluationObservationError('evaluation handle backend identity differs')
+    if run_dir is not None and handle.run_dir.resolve() != Path(run_dir).resolve():
+        raise EvaluationObservationError('evaluation handle evidence directory differs')
+    return handle
+
+
+def validate_evaluation_status(status, handle, *, previous=None) -> EvaluationStatus:
+    validate_evaluation_handle(handle)
+    if not isinstance(status, EvaluationStatus) or status.handle != handle:
+        raise EvaluationObservationError('evaluation status handle identity differs')
+    if not isinstance(status.state, str) or status.state not in {'queued', 'running', *_TERMINAL}:
+        raise EvaluationObservationError('evaluation backend returned an invalid state')
+    for name in ('created_at', 'started_at', 'ended_at'):
+        value = getattr(status, name)
+        if value is None and name != 'created_at':
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise EvaluationObservationError('evaluation status timestamps must be finite nonnegative numbers')
+    if status.error is not None and not isinstance(status.error, str):
+        raise EvaluationObservationError('evaluation status error must be private text or null')
+    if status.failure is not None and not isinstance(status.failure, EvaluationFailure):
+        raise EvaluationObservationError('evaluation status failure must use the declared failure contract')
+    if previous is not None and previous.state in _TERMINAL and status.state != previous.state:
+        raise EvaluationObservationError('terminal evaluation state changed')
+    return status
+
+
+def validate_evaluation_usage(value):
+    if not isinstance(value, Mapping):
+        raise EvaluationObservationError('evaluation usage must be an object')
+    for name in ('wall_s', 'gpu_s', 'tokens'):
+        amount = value.get(name)
+        if amount is None:
+            continue
+        if (isinstance(amount, bool) or not isinstance(amount, (int, float))
+                or not math.isfinite(amount) or amount < 0
+                or name == 'tokens' and not isinstance(amount, int)):
+            raise EvaluationObservationError('evaluation usage must contain measured nonnegative values or null')
+    return value
 
 
 class EvaluationBackend(Protocol):

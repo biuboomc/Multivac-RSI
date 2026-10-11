@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 from pathlib import Path
 from typing import Mapping
 
 from rsiplat.adapters import EvaluationReceipt
-from rsiplat.config_snapshot import thaw_json
-from rsiplat.evaluation_backend import EvaluationExecutionError
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.evaluation_backend import (EvaluationExecutionError, validate_evaluation_handle,
+    validate_evaluation_status, validate_evaluation_receipt, validate_evaluation_usage)
 from rsiplat.monitor import payload_digest
 
 
@@ -65,6 +65,8 @@ class GroupEvaluationAdapter:
         return Path(run_dir)
 
     def score(self,candidate,target,*,run_dir):
+        self._receipt=None
+        Path(run_dir).mkdir(parents=True,exist_ok=True)
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         children=configured_group(target)
         if target['evaluator_runtime']['fingerprint']!=self.fingerprint:
@@ -81,33 +83,36 @@ class GroupEvaluationAdapter:
         metrics={};receipts=[]
         for index,child in enumerate(children):
             child={**child,'execution_context':context}
+            declared=freeze_json(child)
             backend=evaluation_backend_from_config(child,registry=self.registry,runtime_context=self.runtime_context)
             try:
                 # Index-based paths keep user target IDs out of filesystem traversal.
                 component_dir=Path(run_dir)/'components'/str(index)
-                handle=backend.evaluate(candidate,child,run_dir=component_dir)
+                handle=backend.evaluate(candidate,thaw_json(declared),run_dir=component_dir)
+                validate_evaluation_handle(handle,backend_name=backend.capabilities().name,run_dir=component_dir)
+                previous=None
                 while True:
-                    status=backend.wait(handle,timeout_s=30)
+                    try:
+                        observed=backend.wait(handle,timeout_s=30)
+                    except TimeoutError:
+                        observed=backend.status(handle)
+                    status=validate_evaluation_status(observed,handle,previous=previous)
+                    previous=status
                     if status.state in {'completed','failed','cancelled'}:break
                 if status.state!='completed':
                     failure=status.failure
                     raise EvaluationExecutionError('component evaluation did not complete',
                         kind=failure.kind if failure else 'unknown',retryable=False)
-                receipt=backend.receipt(handle)
-                if receipt is None or receipt.model_fingerprint!=digest:
-                    raise EvaluationExecutionError('component candidate identity mismatch',kind='evaluator')
-                if receipt.evaluator_fingerprint!=child['evaluator_runtime']['fingerprint']:
-                    raise EvaluationExecutionError('component protocol identity mismatch',kind='evaluator')
+                receipt=validate_evaluation_receipt(backend.receipt(handle),declared,candidate_sha256=digest)
                 check_candidate()
                 for goal in child['metrics']:
-                    value=receipt.metrics.get(goal['id'])
-                    if isinstance(value,bool) or not isinstance(value,(float,int)) or not math.isfinite(value):
-                        raise EvaluationExecutionError('missing or invalid component metric',kind='evaluator')
+                    value=receipt.metrics[goal['id']]
                     metrics[child['id']+'/'+goal['id']]=float(value)
                 receipts.append({'target_id':child['id'],'handle':{'id':handle.id,'backend':handle.backend,
                     'run_dir':str(handle.run_dir)},'evaluator_fingerprint':receipt.evaluator_fingerprint,
                     'model_fingerprint':receipt.model_fingerprint,'metrics':dict(receipt.metrics),
-                    'artifact':receipt.artifact,'metadata':thaw_json(receipt.metadata),'usage':thaw_json(backend.usage(handle))})
+                    'artifact':receipt.artifact,'metadata':thaw_json(receipt.metadata),
+                    'usage':thaw_json(validate_evaluation_usage(backend.usage(handle)))})
             finally:
                 close=getattr(backend,'close',None)
                 if callable(close):close()

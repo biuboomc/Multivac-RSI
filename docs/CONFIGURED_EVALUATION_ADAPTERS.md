@@ -190,3 +190,32 @@ def backend_factory(target, *, runtime_context):
 这是可信 Host 插件的依赖注入，不是针对恶意插件的隔离边界。Context 不写入 target JSON、Agent 投影或回执；声明仅 `**kwargs` 的旧 factory 不会收到它。插件接入契约和实际支持的取消/恢复能力仍需分别验收。
 
 相关组件检查已实际通过 LocalProcessBackend 申请 HEVAL 租约、执行评分命令、留存制品、记录 Monitor 和释放/读取用量；这是插件/算力连通证据，没有模型调用，不能替代开源库或复现任务的真实验证。
+
+## 生命周期观察与插件一致性测试
+
+后端返回的 `EvaluationHandle` 必须绑定声明的 backend 和本次输出目录；
+`status/wait/cancel` 返回的 `EvaluationStatus` 必须携带同一 handle。
+`resume` 只能重新附着原 handle，不能另起评分。终态不能回退或改成另一终态。
+`wait` 的观察超时不是评分失败：调用方保留原 handle，继续查询同一任务，不能
+因为观察超时重新提交。组合评测的每个 component 也遵守这个契约。
+无效观察抛出 `EvaluationObservationError`，不会据此把待执行任务标成已完成。
+取消操作还须满足后端声明的 queued/running 取消能力。
+
+用量中的 `wall_s/gpu_s/tokens` 是非负实测值或 null；tokens 必须为整数。
+未知用量不能填零。回执仍经冻结候选摘要、固定协议指纹与配置指标验证。
+
+`tests/conformance/test_evaluation_backend_conformance.py` 提供可复用的
+`EvaluationBackendConformance` 测试 mixin。插件测试类继承它，并提供两个 pytest
+fixture：`evaluation_backend_factory` 创建独立 backend（测试清理须提供 close），
+`evaluation_case` 提供以下字段：
+
+- `candidate/failure_candidate/target`：成功、失败输入和目标配置。
+- `fingerprint(candidate)`：候选身份摘要，不限定候选文件格式。
+- `release(handle)`：幂等解除执行阻塞，也支持尚未启动/已取消的 handle。
+- `wait_started(handle)/started_count(handle)`：等待实际执行与统计实际启动次数。
+- `unmeasured_usage/timeout_s/observation_timeout_s`：未知用量项及测试等待边界。
+
+fixture 应限制一个执行槽，使第二个请求进入 queued；通过受控执行门验证观察
+超时、取消、恢复不会重复评分。自带参考 fixture 运行真实 CPU 子进程，没有
+模型调用。这套检查验证接口行为，不能替代所选库、镜像、模型和benchmark的
+实际兼容性测试，也不证明跨进程恢复已经支持。

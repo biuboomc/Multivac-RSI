@@ -68,6 +68,47 @@ def test_all_targets_execute_without_averaging_or_private_feedback(tmp_path):
     finally:broker.close()
 
 
+def test_component_wait_timeout_observes_original_job_without_resubmission(tmp_path):
+    from fakes import IdleEvaluationBackend
+    from rsiplat.adapters import AdapterRegistry, EvaluationReceipt
+    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationHandle, EvaluationStatus
+    from rsiplat.evaluators.group import GroupEvaluationAdapter
+    from rsiplat.monitor import payload_digest
+    import time
+    raw = config(tmp_path)
+    for child in raw['targets']: child['adapter'] = 'delayed-native'
+    target = from_mapping(raw).execution_target()
+    candidate = tmp_path/'candidate.json'
+    candidate.write_text(json.dumps({'quality': .8, 'cost': 12, 'private_control': .25}))
+    target['execution_context'] = {'candidate_sha256': payload_digest(kind='code', answers={}, path=candidate)}
+    submissions, waits = [], []
+    class Backend(IdleEvaluationBackend):
+        count = 0
+        def capabilities(self):
+            return EvaluationCapabilities(name='delayed-native', modalities={'llm'}, candidate_kinds={'code'})
+        def evaluate(self, candidate, target, *, run_dir):
+            self.target = target
+            submissions.append(target['id'])
+            return EvaluationHandle('native-'+target['id'], 'delayed-native', run_dir)
+        def wait(self, handle, **kwargs):
+            self.count += 1
+            waits.append(handle.id)
+            if self.count == 1: raise TimeoutError('observation only')
+            return EvaluationStatus(handle, 'completed', time.time())
+        def status(self, handle): return EvaluationStatus(handle, 'running', time.time())
+        def receipt(self, handle):
+            return EvaluationReceipt('delayed-native', self.target['evaluator_runtime']['fingerprint'],
+                self.target['execution_context']['candidate_sha256'], {'value': .5})
+        def usage(self, handle): return {'wall_s': None, 'gpu_s': None, 'tokens': None}
+        def close(self): pass
+    registry = AdapterRegistry()
+    registry.register('evaluation_backend', 'delayed-native', lambda target: Backend())
+    receipt = GroupEvaluationAdapter(target, registry).score(candidate, target, run_dir=tmp_path/'group')
+    assert len(submissions) == 3 and len(waits) == 6
+    assert all(waits[index] == waits[index+1] for index in range(0, 6, 2))
+    assert len(receipt.metrics) == 3
+
+
 def test_second_component_capability_is_negotiated_before_any_scoring(tmp_path):
     raw=config(tmp_path);raw['targets'][1]['required_capabilities']=['resume_running']
     target=from_mapping(raw).execution_target()
