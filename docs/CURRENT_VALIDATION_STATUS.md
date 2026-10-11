@@ -13,7 +13,9 @@ context262144、output128000、timeout7200s。尚无新五轮验收结果。
 该运行随后在rjob提交前因启动shell未加载集群环境而失败（0模型调用、0GPU分配）；
 原始失败证据保留，不属于Agent研究失败。下一次启动显式加载ssh-init环境。
 新运行 `gpqa-local-driver-20261011-687ce51986`（PID1938775）已在正确集群环境下启动；
-当前仍为服务准备阶段，未产生训练候选。
+服务的两种文本reasoning重放probe均通过（基础设施365 tokens）；Agent worker已READY，
+真实会话完成task_view并自主请求pristine_model基线。已越过旧版第二次请求拒绝点，
+3次研究模型调用后累计计量32622 tokens（含probe），未产生训练候选，五轮验收仍未完成。
 详见 `progress/2026-10-11-sdk-reasoning-alias.md`。下列逐轮记录保留当时配置，
 其中“最多并发两张GPU”是已撤销的早期配置，不代表最新运行。
 
