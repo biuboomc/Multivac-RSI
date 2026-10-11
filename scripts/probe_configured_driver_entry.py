@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from dataclasses import replace
 
 
 def run_configured_probe(run, server, observed, args):
@@ -39,13 +40,25 @@ def create(*, driver, marker): return Bound(marker)
     (dist/'entry_points.txt').write_text('[rsiplat.driver_bounds]\ndiagnostic-fixed-provider = diagnostic_bounds:create\n')
     sys.path.insert(0,str(plugin_root))
     marker=run/'diagnostic_plugin_closed.txt'
+    worker=None
+    backend=LocalProcessBackend(run/'units')
+    if args.worker_launch_json:
+        from rsiplat.compute.resolver import ComputeBackendResolver
+        launch=json.loads(args.worker_launch_json.read_text())
+        worker=dict(launch['agent']['worker'])
+        worker['resources']={'cpu':2,'mem_gb':8,'disk_gb':20}
+        worker['runtime_source_root']=str(Path(__file__).resolve().parent.parent)
+        options=dict(launch['compute']['options'])
+        options.update(rsi_host_root=str(run/'host'),transfer_temp_root=str(run/'transfer_temp'),
+            job_prefix='driver-entry-proof',ready_timeout_s=600)
+        backend=ComputeBackendResolver().create({'backend':launch['compute']['backend'],'options':options})
     task=TaskSpec(task_id='configured-driver-diagnostic',run_id=run.name,
         goal='Run the fixed infrastructure diagnostic.',domain='infrastructure',
         feedback=FeedbackGranularity.AGGREGATE,compute_mode=ComputeMode.INTERACTIVE_WORKER,
-        budget=BudgetSpec(wall_s=180,llm_tokens=128),roles=dev_open_role_table(train_gpu=0),isolation_label='dev-open')
+        budget=BudgetSpec(wall_s=900 if worker else 180,llm_tokens=128),roles=dev_open_role_table(train_gpu=0),isolation_label='dev-open')
     intent=RunIntent.from_mapping({'run_id':run.name,'task_id':task.task_id,'ownership':'agent_owned',
         'candidate_kind':'code','evaluation':{'adapter':'diagnostic-unused'},'stop':{'mode':'agent_decides'}})
-    host=Host.create(task,LocalProcessBackend(run/'units'),run/'host',run_intent=intent)
+    host=Host.create(task,backend,run/'host',run_intent=intent)
     # Explicit fixture satisfies launch wiring only; no evaluation is requested.
     host.bind_eval_session(profile=fixture_profile_path())
     paths=[str(Path(__file__).resolve().parent.parent/'src')]
@@ -61,8 +74,24 @@ def create(*, driver, marker): return Bound(marker)
         'driver_transport':{'kind':'budgeted_proxy','bounds_plugin':'diagnostic-fixed-provider',
             'options':{'marker':str(marker)}}})
     original=spec.driver.to_dict()
+    jobs=[]
     try:
-        session=run_agent_process(host,spec)
+        if worker:
+            from rsiplat.agent_worker import run_configured_worker
+            transport={**dict(spec.driver_transport),'listen_host':'0.0.0.0',
+                'advertise_host':worker['gate']['advertise_host']}
+            environment=dict(spec.env)
+            environment.pop('PYTHONPATH',None)  # The pinned image supplies SDK dependencies.
+            environment['NO_PROXY']+=','+worker['gate']['advertise_host']
+            spec=replace(spec,python=launch['agent'].get('python','python3'),timeout_s=600,
+                env=environment,driver_transport=transport)
+            def ready(compute,lease):
+                job=backend._job(host.gateway._live[lease].handle)
+                jobs.append({'lease_id':str(lease),'job_name':job.job_name})
+                (run/'live_handle.json').write_text(json.dumps(jobs)+'\n')
+            session=run_configured_worker(host,spec,worker,stage_dir=host.workspace,on_ready=ready)
+        else:
+            session=run_agent_process(host,spec)
         remaining=host.budget.remaining().llm_tokens
         settled=len(host.ledger.of_kind(LedgerKind.LLM))
     finally:
@@ -77,6 +106,8 @@ def create(*, driver, marker): return Bound(marker)
         'remaining_budget':remaining==(64 if args.fault_mode=='truncated' else 0),
         'original_driver_unchanged':spec.driver.to_dict()==original,'plugin_closed':marker.is_file(),
         'gate_closed':host._agent_gate is None}
-    return {'ok':all(checks.values()),'entry':'run_agent_process','run':run.name,'checks':checks,
+    if worker:
+        checks['leases_released']=bool(jobs) and all(live.rec.state.value=='RELEASED' for live in host.gateway._live.values())
+    return {'ok':all(checks.values()),'entry':'run_configured_worker' if worker else 'run_agent_process','run':run.name,'checks':checks,
         'session':session,**observed,'remaining_tokens':remaining,'settled_requests':settled,
-        'fault_mode':args.fault_mode,'evaluation_calls':0,'isolation':'dev-open'}
+        'fault_mode':args.fault_mode,'evaluation_calls':0,'isolation':'dev-open','jobs':jobs}

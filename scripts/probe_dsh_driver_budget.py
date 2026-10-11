@@ -15,7 +15,9 @@ parser.add_argument('--output-root',type=Path,required=True)
 parser.add_argument('--sdk-path',type=Path)
 parser.add_argument('--fault-mode',choices=['none','truncated'],default='none')
 parser.add_argument('--configured-entry',action='store_true',help='Use the normal Host local-process entry and a registered diagnostic bounds plugin')
+parser.add_argument('--worker-launch-json',type=Path,help='Reuse reviewed compute/image/gate selection for a separate zero-GPU configured-worker diagnostic')
 args=parser.parse_args()
+if args.worker_launch_json and not args.configured_entry:parser.error('--worker-launch-json requires --configured-entry')
 if args.sdk_path:sys.path.insert(0,str(args.sdk_path.resolve()))
 from deepseek_harness import DeepSeekHarness
 from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
@@ -30,6 +32,7 @@ from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
 
 run=args.output_root.resolve()/('sdk-driver-budget-proxy-20261011-'+uuid.uuid4().hex[:10])
 workspace=run/'workspace';workspace.mkdir(parents=True)
+print(json.dumps({'diagnostic_run':str(run),'configured_entry':args.configured_entry}),flush=True)
 profile=workspace/'profile';profile.mkdir()
 sid='driver-budget-scripted-probe'
 observed={'external_model_calls':0,'gpu_leases':0,'research_acceptance':False,'upstream_requests':0,'allowances':[]}
