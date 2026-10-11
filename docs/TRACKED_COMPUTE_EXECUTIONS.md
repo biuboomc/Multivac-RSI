@@ -139,6 +139,8 @@ owner和原权限摘要在provision前锚定Ledger，checkpoint保留描述，�
 
 这是当前Gateway内的API授权，不是生产后端跨进程控制器隔离证明；物理隔离、
 后端持久化、申请/释放确认和正式运行中研究恢复仍待验收。
+另有只读OperationExecutionRecovery预检查/原资源attach与服务collect接口，
+用于观察和收集原结果，不派发命令；尚未接正式运行中研究注册表和native会话。
 
 ## 已验证与下一步
 

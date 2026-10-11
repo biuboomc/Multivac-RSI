@@ -11,6 +11,10 @@ class ServiceExecutionCancelled(BackendError):
     """The backend observed cancellation; no command result was published."""
 
 
+class ServiceExecutionFailed(BackendError):
+    """The original backend execution was observed infrastructure-failed."""
+
+
 @dataclass(frozen=True)
 class ServiceExecutionPolicy:
     mode: str = 'sync'
@@ -45,12 +49,18 @@ class ServiceExecutionPolicy:
         except BackendObservationError:
             # Acceptance is uncertain. Query the original identity only.
             pass
+        return self.collect(compute,lease,request_id)
+
+    def collect(self,compute,lease,request_id):
+        """Observe an already registered execution; never begin or exec."""
+        if self.mode!='tracked':raise ValueError('original command collection requires tracked execution')
+        self.preflight(compute)
         while True:
             try:observation=compute.observe_execution(lease,request_id)
             except BackendObservationError:
                 time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))
                 continue
             if observation.state=='completed':return observation.result
-            if observation.state=='failed':raise BackendError('tracked command infrastructure failed')
+            if observation.state=='failed':raise ServiceExecutionFailed('tracked command infrastructure failed')
             if observation.state=='cancelled':raise ServiceExecutionCancelled('tracked command was cancelled')
             time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))

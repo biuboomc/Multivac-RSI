@@ -1,0 +1,147 @@
+"""Original CPU execution collection after a new Host; no real ML library proof."""
+from dataclasses import replace
+import json,sys
+import pytest
+from conftest import make_task
+from test_configured_training import prepared,plan_for
+from test_durable_compute_retention import RetainingFixture
+from rsiplat.host import Host
+from rsiplat.operation_evidence import OperationEvidence
+from rsiplat.operation_execution_recovery import OperationExecutionRecovery
+from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
+from rsiplat.training import TRAINING_BOOTSTRAP
+from rsiplat.compute.backend import BackendObservationError
+from rsiplat.compute.execution import ExecutionObservation
+from rsiplat.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
+
+
+def prepare(host,kind,payload,inputs):
+    root=host.run_dir/'control'/kind;root.mkdir()
+    evidence=OperationEvidence(kind=kind,root=root,authority={'run':host.authority.fingerprint,'protocol':'CPU'})
+    sha=evidence.commit('one','a'*64,payload,inputs)
+    service=host.agent_context().train if kind=='training' else host.agent_context().infer
+    _,capture=service.with_receipt_capture()
+    capture.bind_operation(evidence,'one',sha,host.trajectory_journal())
+    return evidence,sha,capture
+
+
+def recovery(evidence,sha,host):
+    return OperationExecutionRecovery(evidence=evidence,identifier='one',manifest_sha256=sha,
+        artifacts=host.artifacts,ledger=host.ledger,retention_journal=host.gateway.retention_journal)
+
+
+@pytest.mark.parametrize('algorithm',['sft','dpo'])
+def test_original_training_plan_collected_without_resubmission(prepared,tmp_path,algorithm):
+    previous,adapter,refs,_=prepared
+    task=replace(previous.task,extra={**previous.task.extra,'service_execution':{'train':{'mode':'tracked','poll_interval_s':.01}}})
+    backend=RetainingFixture(tmp_path/'retained-units');old=Host.create(task,backend,tmp_path/'retained-run');resumed=None
+    try:
+        refs={key:old.artifacts.add_path(previous.artifacts.resolve(ref)) for key,ref in refs.items()}
+        plan=plan_for(old,adapter,refs,algorithm)
+        evidence,sha,capture=prepare(old,'training',{'plan':plan.to_dict(),'parent':None},plan.input_refs())
+        compute=capture.compute;lease=compute.request(plan.lease);compute.wait(lease,'READY',2)
+        for name,ref in plan.input_refs().items():compute.put(lease,ref,'/job/training/inputs/'+name)
+        request=old.artifacts.add_text(json.dumps(plan.to_dict()),'request.json');compute.put(lease,request,'/job/training/request.json')
+        backend.lose_ack=True
+        with pytest.raises(BackendObservationError):compute.begin_execution(lease,'service-command',
+            [plan.python,'-c',TRAINING_BOOTSTRAP,'/job/training/request.json'],plan.lease.timeout_s,env=dict(plan.env))
+        prepared_recovery=recovery(evidence,sha,old)
+        old.gateway._live.clear()
+        resumed=Host.create(old.task,backend,old.run_dir,resume=True)
+        handles=prepared_recovery.attach(resumed)
+        assert prepared_recovery.attach(resumed)[lease] is handles[lease]
+        with pytest.raises(LeaseRejected):resumed.agent_context().compute.get(lease,'/job/training/output')
+        collector=resumed.agent_context().train.for_restored_compute(handles[lease])
+        result=collector.collect_plan(plan,lease,prepared_recovery.command(lease))
+        assert result.ok and backend.starts==1 and backend.provisions==1
+        assert result.candidate.meta['training_plan_sha256']==plan.sha256
+        assert (resumed.artifacts.resolve(result.candidate.artifacts[0])/'model.safetensors').read_bytes()==b'protocol-produced-weights'
+        assert resumed.host_compute().release(lease)==result.receipt
+    finally:
+        backend.pool.shutdown(wait=True)
+        if resumed:resumed.close()
+        old.close()
+
+
+@pytest.fixture
+def original_inference(tmp_path):
+    backend=RetainingFixture(tmp_path/'units')
+    task=make_task(strict=False,train_gpu=0,extra={'service_execution':{'infer':{'mode':'tracked','poll_interval_s':.01}}})
+    old=Host.create(task,backend,tmp_path/'run')
+    source=old.artifacts.add_text('question','input.txt')
+    evidence,sha,capture=prepare(old,'inference',{'model_id':'fixture'},{'input':source})
+    compute=capture.compute;lease=compute.request(LeaseSpec(Role.INFER,'cpu-label',60,gpu=0));compute.wait(lease,'READY',2)
+    compute.put(lease,source,'/job/input.txt')
+    script="from pathlib import Path\np=Path('job/out');p.mkdir(parents=True);(p/'answer.txt').write_text(Path('job/input.txt').read_text().upper())"
+    compute.begin_execution(lease,'service-command',[sys.executable,'-c',script],30)
+    try:yield old,backend,lease,evidence,sha
+    finally:backend.pool.shutdown(wait=True);old.close()
+
+
+def test_original_inference_output_collected_with_same_usage_identity(original_inference):
+    old,backend,lease,evidence,sha=original_inference
+    prepared_recovery=recovery(evidence,sha,old);old.gateway._live.clear()
+    resumed=Host.create(old.task,backend,old.run_dir,resume=True)
+    try:
+        compute=prepared_recovery.attach(resumed)[lease]
+        collector=resumed.agent_context().infer.for_restored_compute(compute)
+        result=collector.collect(lease,prepared_recovery.command(lease,'service-command'))
+        assert result.ok and backend.provisions==1 and backend.starts==1
+        assert (resumed.artifacts.resolve(result.outputs)/'answer.txt').read_text()=='QUESTION'
+        assert resumed.host_compute().release(lease)==result.receipt
+        with pytest.raises(ValueError):prepared_recovery.command(lease,'missing')
+    finally:resumed.close()
+
+
+@pytest.mark.parametrize('corruption',['scope','semantic','request','spec','untracked'])
+def test_preflight_rejects_mismatched_retained_operation_before_attach(original_inference,monkeypatch,corruption):
+    old,backend,lease,evidence,sha=original_inference
+    journal=old.gateway.retention_journal;original=journal.load
+    def altered(lid):
+        data=original(lid);snapshot=data['payload']
+        if corruption=='scope':snapshot['lease']['service_owner']['job_id']='other'
+        elif corruption=='semantic':snapshot['executions']['semantic_bindings']['service-command']='f'*64
+        elif corruption=='request':snapshot['executions']['tracker']['executions'][0]['request_sha256']='f'*64
+        elif corruption=='spec':snapshot['lease']['spec']['image']='other'
+        else:data['stage']='untracked'
+        return data
+    monkeypatch.setattr(journal,'load',altered)
+    with pytest.raises((ValueError,BackendObservationError)):recovery(evidence,sha,old)
+    assert backend.attachments==0 and backend.provisions==1 and backend.starts==1
+
+
+def test_changed_binding_evidence_after_preflight_cannot_attach(original_inference):
+    old,backend,lease,evidence,sha=original_inference
+    prepared_recovery=recovery(evidence,sha,old)
+    path=evidence.control_directory_for('one')/'compute'/lease/'lease.json';path.write_text('{}')
+    with pytest.raises(ValueError):prepared_recovery.attach(old)
+    assert backend.attachments==0 and backend.provisions==1
+
+
+@pytest.mark.parametrize('state,error',[('failed',ServiceExecutionFailed),('cancelled',ServiceExecutionCancelled)])
+def test_observed_terminal_failure_releases_without_publishing_outputs(original_inference,monkeypatch,state,error):
+    old,backend,lease,evidence,sha=original_inference
+    prepared_recovery=recovery(evidence,sha,old);old.gateway._live.clear()
+    resumed=Host.create(old.task,backend,old.run_dir,resume=True)
+    try:
+        compute=prepared_recovery.attach(resumed)[lease]
+        monkeypatch.setattr(backend,'observe_execution',lambda resource,handle:ExecutionObservation(handle,state))
+        service=resumed.agent_context().infer.for_restored_compute(compute)
+        with pytest.raises(error):service.collect(lease,'service-command')
+        assert resumed.host_compute().state(lease).terminal and backend.starts==1 and backend.provisions==1
+    finally:resumed.close()
+
+
+def test_partial_attachment_is_not_reported_as_success(original_inference,monkeypatch):
+    old,backend,_,evidence,sha=original_inference
+    prepared_recovery=recovery(evidence,sha,old);old.gateway._live.clear()
+    resumed=Host.create(old.task,backend,old.run_dir,resume=True)
+    def unknown(*args):raise BackendObservationError('attachment observation unavailable')
+    monkeypatch.setattr(backend,'attach_resource',unknown)
+    try:
+        with pytest.raises(BackendObservationError):prepared_recovery.attach(resumed)
+        with pytest.raises(BackendObservationError,match='remains unresolved'):prepared_recovery.attach(resumed)
+        assert backend.provisions==1 and backend.starts==1 and not resumed.gateway._live
+    finally:
+        for resource in backend.admissions:backend.destroy(resource)
+        resumed.close()

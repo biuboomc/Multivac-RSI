@@ -676,6 +676,22 @@ owner描述在provision前锚定Ledger并随checkpoint保留。恢复核对原ow
 重复计费；相关39项通过。源码保持冻结，运行包已同步，最终完整回归
 1765 passed、71 skipped、1条既有tar解包弃用警告。
 
+## 第三十批：原执行预检查与原产物收集（2026-10-12）
+
+OperationExecutionRecovery从manifest/Ledger发现原资源，核对完整绑定、
+未结算租约、owner、规格、实际/语义命令摘要及tracker；attach前再次验证。
+只接回原handle并重绑服务访问，不分配资源或发命令。部分附着确认失败不
+返回成功，已成功附着同Host调用保持原访问对象；命令需明确唯一ID。
+
+共享执行策略新增collect；训练计划的正常/恢复收集共用产物逻辑，推理也能
+直接收集原结果。没有输入重传、重新提交、Host研究迭代或benchmark分支。
+CPU协议替身验证新Host收集原SFT/DPO和推理产物，资源/命令计数保持一次。
+这不是正式运行中resume：还需联合操作注册表、Adapter校验、native会话和
+收据/终态封存，生产后端及真实模型仍未验收。
+原执行、服务与既有恢复定向组41项通过；源码冻结并重建wheel后，完整回归
+1777 passed、71 skipped、1条既有tar解包弃用警告。未进行真实模型/API/GPU
+实验、安装库或部署远端。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

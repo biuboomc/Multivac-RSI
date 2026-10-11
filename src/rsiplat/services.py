@@ -91,6 +91,10 @@ class TrainService:
     def mode(self) -> ComputeMode:
         return self._task.compute_mode
 
+    def for_restored_compute(self,compute):
+        from copy import copy
+        service=copy(self);service._compute=compute;return service
+
     def with_receipt_capture(self):
         """Create an isolated recorder for one training request."""
         from rsiplat.service_receipts import ReceiptCapture
@@ -123,19 +127,39 @@ class TrainService:
             self._compute.put(lease,request,root+'/request.json')
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
-            if result.ok:
-                try:
-                    output=self._compute.get(lease,root+'/output')
-                    path=self._artifacts.resolve(output)
-                    if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):
-                        raise ValueError('training output must be a nonempty directory')
-                    candidate=Candidate.new(CandidateKind.WEIGHTS,[output],parent_ids=(parent.id,) if parent else (),
-                        base_ref=plan.inputs['model'].sha256 if 'model' in plan.inputs else None,
-                        meta={'training_plan_sha256':plan.sha256,'adapter':plan.adapter,'algorithm':plan.algorithm})
-                except FileNotFoundError:pass
+            candidate=self._collect_plan_output(plan,lease,result,parent)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:
             receipt=self._compute.release(lease)
+        return TrainResult(candidate,result,receipt,tail)
+
+    def _collect_plan_output(self,plan,lease,result,parent):
+        if not result.ok:return None
+        try:output=self._compute.get(lease,'/job/training/output')
+        except FileNotFoundError:return None
+        path=self._artifacts.resolve(output)
+        if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):
+            raise ValueError('training output must be a nonempty directory')
+        return Candidate.new(CandidateKind.WEIGHTS,[output],parent_ids=(parent.id,) if parent else (),
+            base_ref=plan.inputs['model'].sha256 if 'model' in plan.inputs else None,
+            meta={'training_plan_sha256':plan.sha256,'adapter':plan.adapter,'algorithm':plan.algorithm})
+
+    def collect_plan(self,plan,lease,request_id,*,parent=None):
+        """Trusted resumed service: collect original execution and release once."""
+        from rsiplat.training import TrainingPlan
+        if not isinstance(plan,TrainingPlan):raise TypeError('training collection requires a typed plan')
+        self._execution.preflight(self._compute)
+        from rsiplat.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
+        try:result=self._execution.collect(self._compute,lease,request_id)
+        except (ServiceExecutionFailed,ServiceExecutionCancelled):
+            self._compute.release(lease)
+            raise
+        # Query/observation failures above retain the lease. Only observed
+        # command results enter artifact collection and final release.
+        try:
+            candidate=self._collect_plan_output(plan,lease,result,parent)
+            tail='\n'.join(list(self._compute.logs(lease))[-40:])
+        finally:receipt=self._compute.release(lease)
         return TrainResult(candidate,result,receipt,tail)
 
     def train(self, data: ArtifactRef, base_ref: str, config: Mapping | None = None, *,
@@ -228,6 +252,26 @@ class InferService:
         capture=ReceiptCapture(self._compute)
         service=copy(self);service._compute=capture.compute
         return service,capture
+
+    def for_restored_compute(self,compute):
+        from copy import copy
+        service=copy(self);service._compute=compute;return service
+
+    def collect(self,lease,request_id):
+        """Read original batch output without reconstructing or sending a command."""
+        self._execution.preflight(self._compute)
+        from rsiplat.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
+        try:result=self._execution.collect(self._compute,lease,request_id)
+        except (ServiceExecutionFailed,ServiceExecutionCancelled):
+            self._compute.release(lease)
+            raise
+        output=None
+        try:
+            if result.ok:
+                try:output=self._compute.get(lease,'/job/out')
+                except FileNotFoundError:pass
+        finally:receipt=self._compute.release(lease)
+        return InferResult(output,result,receipt)
 
     def run(self, candidate: Candidate, items: ArtifactRef, *, runner: ArtifactRef | None = None,
             gpu: int = 0, timeout_s: int = 1800, image: str | None = None,

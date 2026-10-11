@@ -152,7 +152,29 @@ Host-only租约checkpoint包含公开owner描述，其权限仍需原始Ledger�
 无法伪造它。重绑使旧对象失效，session每次命令也检查授权。
 这不证明跨控制进程的Backend fencing或OS隔离；正式执行中联合恢复仍未完成。
 
-## 后续验收
+## 原执行收集接口与接回预检查
+
+`OperationExecutionRecovery` 从原 operation manifest 和 Ledger 索引发现资源，
+不从“最近的目录/模型”猜测归属。它只读核对输入工件、完整绑定清单、未结算
+资源、原租约规格/resolved摘要、服务owner、实际/语义命令摘要和保留的tracker。
+不明确的申请、同步执行或缺少命令身份时拒绝；构造预检查不调用后端。
+
+attach前再次校验；仅接回原handle、重新授予该服务访问域，不provision、不
+begin。附着确认失败保持unresolved，不把部分资源附着当成功；成功后的同Host
+重复调用复用原访问对象。多个命令必须明确选择唯一原request_id。
+
+`ServiceExecutionPolicy.collect` 只observe原ID；TrainService.collect_plan与
+InferService.collect收集原产物并按原租约释放。它们不准备输入、提交请求或
+启动第二条命令。暂时观察失败查同一身份，真实completed结果进入产物收集；
+已观察的failed/cancelled不虚构结果，清理资源后报告失败。
+
+这些是Host侧Python接口。CPU协议检查证明新Host能接回同一服务保留的原执行，
+收集SFT/DPO和推理的协议产物且不重复分配/执行；使用明确的ML库替身。
+正式run_from_config仍只支持终态研究恢复。运行中注册表、Adapter输出校验、
+native会话、原收据与封存终态的联合装配，以及生产Backend持久化/fencing
+尚未完成；受管Driver重建与真实五任务验收也未完成。
+
+## 后续联合恢复验收
 
 终态恢复后，Agent能读原结果、选择原训练模型或提交后续评测，且无新增执行。
 运行中恢复观察同一远端身份；观察超时或失败保持该身份，不生成替代任务。

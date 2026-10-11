@@ -79,6 +79,15 @@ class OperationComputeBindings:
     def project(self):
         with self._lock:return [link.to_dict() for link in self._links]
 
+    def discover(self,ledger):
+        """Find original identities from the authoritative scoped ledger index."""
+        owner={'kind':self.evidence.kind,'job_id':self.identifier,'manifest_sha256':self.manifest_sha256,
+               'authority_sha256':self.evidence.authority_sha256}
+        refs=[entry.data['operation_compute'] for entry in ledger if entry.kind is LedgerKind.NOTE
+            and isinstance(entry.data.get('operation_compute'),dict)
+            and all(entry.data['operation_compute'].get(key)==value for key,value in owner.items())]
+        return refs,self.load(refs,ledger)
+
     def load(self,refs,ledger):
         if not isinstance(refs,list):raise ValueError('operation compute links must be a list')
         links=[ComputeEvidenceLink(**ref) for ref in refs];records=[];seen=set();resources={};paths=set()
