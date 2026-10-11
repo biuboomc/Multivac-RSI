@@ -24,7 +24,7 @@ from rsiplat.iteration_stop import IterationStop
 
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
-    return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable'} else 'turn_error'
+    return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable','driver_request_already_sent'} else 'turn_error'
 
 
 def _text(value: Any) -> str | None:
