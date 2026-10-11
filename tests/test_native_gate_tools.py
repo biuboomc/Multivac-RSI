@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import pytest
-from rsiplat.runner.native_gate_tools import native_gate_patch, evaluation_operations
+from rsiplat.runner.native_gate_tools import native_gate_patch, evaluation_operations,evaluation_tool_guide
 
 
 def test_task_config_controls_native_submission_fields():
@@ -15,6 +15,13 @@ def test_task_config_controls_native_submission_fields():
     assert empty['parameters']['required']==['kind']
     for invalid in (['op'],['gate_token'],['async'],['hypothesis','hypothesis'],'hypothesis'):
         with pytest.raises(ValueError):evaluation_operations(invalid)
+
+
+def test_interface_guide_advertises_registered_names_without_a_research_plan():
+    guide=evaluation_tool_guide(['hypothesis'])
+    assert 'rsi_eval_task_view' in guide and 'rsi_eval_submit_attempt' in guide
+    assert 'shell CLI' in guide and 'bash tool' in guide
+    assert 'GPQA' not in guide and 'http://' not in guide and 'seed' not in guide
 
 
 def test_bridge_has_no_embedded_identity_and_rejects_direct_transport(tmp_path):

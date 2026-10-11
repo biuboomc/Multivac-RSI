@@ -68,3 +68,13 @@ def native_gate_patch(profile, mode, endpoint, *, submission_fields=None):
         if path.read_bytes() != data:
             raise ValueError('native Gate tool configuration changed during the session')
     return path
+
+
+def evaluation_tool_guide(submission_fields=None):
+    """Transport instructions only; no task, method or continuation decisions."""
+    operations=evaluation_operations(submission_fields)
+    names=', '.join(row['name'] for row in operations)
+    return ('Tool interface: native evaluation functions are '+names+'. '
+            'Use their advertised JSON argument schemas. `rsiplat` is a shell CLI, '
+            'not a native function name; run CLI examples through the bash tool. '
+            'Tool-not-found for an invented function name does not establish that the CLI is unavailable.\n')

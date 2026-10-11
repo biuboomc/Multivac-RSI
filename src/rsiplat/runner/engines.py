@@ -360,6 +360,9 @@ class DshHarness(CliHarnessGlue):
                 submission_fields=runtime_config.get('submission_fields'))
             if native_tools is not None:
                 kwargs['patches'] = (*kwargs.get('patches', ()), str(native_tools))
+                if self._sdk_context is None and self._native_restore is None:
+                    from rsiplat.runner.native_gate_tools import evaluation_tool_guide
+                    prompt=evaluation_tool_guide(runtime_config.get('submission_fields'))+prompt
         except (OSError, ValueError):
             return HarnessTurnResult(messages=(), status='error', error='DSH native Gate tool configuration is invalid or changed')
         if self._native_restore is not None:
