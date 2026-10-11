@@ -47,3 +47,13 @@ charge and a distinct new request. Upstream SSE in these checks is scripted,
 not paid model inference or actual SDK recovery. Linux/common-runtime checks,
 actual SDK identity generation/persistence and response replay remain pending.
 The full platform/five-task objective remains active.
+
+Installed Linux current runtime438fb17 passed466 common/task checks in
+`process-identity-contracts-20261011-f7ce6a2881`, including actual HTTP proxy
+retry/restart tests. Imported core modules were byte-compared with committed LF
+source. No model API calls or GPU leases were used. Runtime wheel SHA256:
+`b318eda8aa412df1f0b836e32e60a59e69a8b9a7b3468475c54cb05b4bc09ea5`.
+Code was synchronized to all five task branches. Native SDK header generation,
+durable client identity across SDK recovery, completed response replay and
+production provider bounds remain open; this configuration was not silently
+enabled for existing research runs or used to restart exhausted episodes.

@@ -64,6 +64,13 @@ AIME训练证据补充（2026-10-11）：旧两个冻结final_model和原生归�
 worker已Stopped；未新增AIME评测或研究Agent运行。详见
 `progress/2026-10-11-aime-native-training-and-explicit-input.md`。
 
+请求恢复补充（2026-10-11）：预算代理可配置请求ID头与稳定caller namespace，
+重复ID、内容冲突和代理重启后的同一ID均不会再次派发/扣账；不同ID可正常执行。
+Windows49项及安装版Linux466项相关检查通过，无模型调用/GPU租约。
+这是HTTP发送去重，尚未证明原生SDK跨恢复提供稳定ID，也未实现已完成响应重放；
+未为已有研究运行静默启用。详见
+`progress/2026-10-11-driver-logical-request-identity.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。
