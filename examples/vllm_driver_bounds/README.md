@@ -61,7 +61,11 @@ then pass it as `identity_observer` to `register_driver_service`. Configure
 require it; a lease-only binding cannot satisfy that requirement.
 
 The Linux observer returns only a SHA256 identity combining PID/start ticks,
-kernel boot identifier, command digest and executable path. Missing, exited,
+kernel boot identifier, command digest and the explicit profile. Default
+`identity_profile="executable"` additionally requires the executable path.
+Operator-selected `identity_profile="lifecycle"` omits that path for restricted
+procfs deployments; it detects process exit/replacement, not executable identity.
+There is no automatic fallback when the default profile is denied. Missing, exited,
 zombie or changed processes refuse before admission. No command/environment
 text is returned. Other physical environments provide their own observer through
 the same callable interface; Kernel does not interpret Linux process fields.
@@ -71,3 +75,10 @@ authenticate the HTTP listener, prevent external replacement after observation,
 or detect in-place model/code mutation in the same process. Lifecycle locking
 coordinates platform release; deployment authentication and hard isolation remain
 separate capabilities requiring actual evidence.
+
+The lifecycle profile passed actual background launch, stable observation,
+process exit refusal and changed replacement on a managed zero-GPU worker
+(`process-observer-preflight-20261011-d7f585de08`). The default profile's procfs
+permission failure was retained in its own run. See the managed cache/serve
+progress report for GPU inference verification; neither check alone establishes
+production endpoint authentication or a complete research run.

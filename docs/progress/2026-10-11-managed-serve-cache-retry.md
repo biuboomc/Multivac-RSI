@@ -49,8 +49,15 @@ fallback. Opt-in `lifecycle` fingerprints profile, PID, start ticks, boot ID and
 command digest, with the existing second start/state check. It does not read or
 authenticate the executable pathname. Neither profile authenticates HTTP
 listeners or prevents in-place process mutation. Actual managed-worker
-replacement/exit and new GPU inference/stop checks remain to be verified with
-the explicit lifecycle profile; these limits cannot be hidden behind the hash.
+replacement/exit passed in zero-GPU run
+`process-observer-preflight-20261011-d7f585de08`: identity stable, exited process
+refused, replacement identity changed. Lease released, scheduler independently
+Stopped. Runtimeab8fbe3 installed imports were compared against frozen source
+and passed376 Linux checks in `process-identity-contracts-20261011-fde0fad0c1`.
+Windows16 passed/2 Linux skips without cache warnings. New GPU inference/stop
+checks use independent run `managed-vllm-process-proof-20261011-6b8ec4d0b2`,
+controller1920445, explicit lifecycle profile; terminal result still pending.
+These limits cannot be hidden behind the identity hash.
 
 ## Historical observations
 
