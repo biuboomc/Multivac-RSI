@@ -13,6 +13,7 @@ from rsiplat.score_backends.ai4ai_dpo import validate_receipt, validate_source_p
 from rsiplat.score_backends.ai4ai_dpo_evaluation import NAME, evaluator_fingerprint, register_dpo_evaluation
 from rsiplat.score_backends.ai4ai_dpo_lease import (
     Ai4aiDpoLeaseRunner, create_formal_host, replay_budget_spec, _SOURCE_FILES,
+    replay_task_spec,
     IFEVAL_PROXY_SHA256, IFEVAL_SOURCE_SHA256, ULTRAFEEDBACK_TRAIN_SHA256,
 )
 
@@ -205,7 +206,8 @@ class Ai4aiDpoTaskSetup:
         from rsiplat.compute.backend import NetworkMode
         if not formal_backend.capabilities().protected_runtime or NetworkMode.NONE not in formal_backend.capabilities().network_modes:
             raise ValueError('DPO worker binding lost required protected/offline capabilities')
-        self.formal_host, assets = create_formal_host(package, host.run_dir / "formal_host",
+        private_package=replace(package,host=replace(package.host,task_spec=replay_task_spec(package.task_spec,package.task_spec.budget)))
+        self.formal_host, assets = create_formal_host(private_package, host.run_dir / "formal_host",
             backend=formal_backend, proxy_attempts=self.proxy_attempts, formal_replays=2,
             proxy_train_timeout_s=self.timeouts["proxy_train_timeout_s"], score_timeout_s=self.timeouts["score_timeout_s"],
             replay_budget=self.replay_budget)
@@ -305,7 +307,8 @@ class Ai4aiDpoTaskSetup:
             raise ValueError('DPO retained workspace binding differs')
         backend=self._formal_backend()
         if self._snapshot_binding is None:
-            self.formal_host,assets=create_formal_host(package,host.run_dir/'formal_host',backend=backend,
+            private_package=replace(package,host=replace(package.host,task_spec=replay_task_spec(package.task_spec,package.task_spec.budget)))
+            self.formal_host,assets=create_formal_host(private_package,host.run_dir/'formal_host',backend=backend,
                 proxy_attempts=self.proxy_attempts,formal_replays=2,
                 proxy_train_timeout_s=self.timeouts['proxy_train_timeout_s'],score_timeout_s=self.timeouts['score_timeout_s'],
                 replay_budget=self.replay_budget,resume=True)
@@ -317,7 +320,7 @@ class Ai4aiDpoTaskSetup:
             if assets.parent==mount or assets.parent.is_relative_to(mount) or mount.is_relative_to(assets.parent):
                 raise ValueError('DPO retained Formal and Agent roots overlap')
             backend.ensure_platform_rsi_dir(assets.parent.name)
-            self.formal_host=Host.create(self._lease_module.replay_task_spec(package.task_spec,budget),backend,host.run_dir/'formal_host',resume=True)
+            self.formal_host=Host.create(replay_task_spec(package.task_spec,budget),backend,host.run_dir/'formal_host',resume=True)
             host.trajectory_journal().append('task_plugin_snapshot_bound',**self._snapshot_binding)
         if str(assets)!=binding['formal_assets']:
             raise ValueError('DPO retained Formal assets layout differs')
