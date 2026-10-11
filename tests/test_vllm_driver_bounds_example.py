@@ -32,11 +32,12 @@ def test_conservative_total_preserves_generation_and_counts_input(tmp_path):
     adapter=bound(tmp_path);payload=request()
     assert adapter.bound_request('/chat/completions',payload)==390144
     assert json.loads(payload)['max_tokens']==128000
+    assert adapter.bound_request('/chat/completions',request(store=False))==390144
 
 
 @pytest.mark.parametrize('extra',[{'n':2},{'best_of':2},{'truncate_prompt_tokens':1},
     {'model':'other'},{'max_completion_tokens':128000},{'max_tokens':None},
-    {'max_tokens':True},{'tools':[{'type':'web_search'}]},
+    {'max_tokens':True},{'store':True},{'store':0},{'tools':[{'type':'web_search'}]},
     {'messages':[{'role':'user','content':[{'type':'image_url','image_url':{'url':'http://image'}}]}]}])
 def test_uncovered_requests_refused_before_admission(tmp_path,extra):
     with pytest.raises(ValueError):bound(tmp_path).bound_request('/chat/completions',request(**extra))

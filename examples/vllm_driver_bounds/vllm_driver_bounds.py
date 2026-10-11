@@ -58,8 +58,10 @@ class ReviewedVllmBound:
         # truncation overrides and server-side multi-step tools are not admitted.
         allowed={'model','messages','tools','tool_choice','parallel_tool_calls','stream','stream_options',
             'max_tokens','max_completion_tokens','temperature','top_p','top_k','min_p','seed',
-            'frequency_penalty','presence_penalty','repetition_penalty','stop','logprobs','top_logprobs','user'}
+            'frequency_penalty','presence_penalty','repetition_penalty','stop','logprobs','top_logprobs','user','store'}
         if set(request)-allowed:raise ValueError('request feature is outside reviewed bounds')
+        if 'store' in request and request['store'] is not False:
+            raise ValueError('stored server-side state is not covered by this adapter')
         messages=request.get('messages')
         if not isinstance(messages,list) or not messages or any(not isinstance(m,dict) for m in messages):
             raise ValueError('a single chat sequence is required')
