@@ -173,3 +173,11 @@ def test_training_wait_timeout_observes_same_job_without_resubmission(entry):
         assert cli('wait','observed')['result']['state']=='completed'
         assert len(host.gateway._live)==1
     finally:release.set()
+
+
+def test_data_copy_limit_refuses_request_before_any_job_is_created(entry):
+    host,action,cli,write=entry
+    action.limits=(2,65536)
+    write('request.json')
+    response=cli('submit','--path','request.json','--request-id','oversized',ok=False)
+    assert not response['ok'] and not action._jobs and not host.gateway._live

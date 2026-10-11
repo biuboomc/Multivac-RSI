@@ -122,7 +122,7 @@ class TrainingAction:
             if current.is_symlink():raise TaskActionError('training input cannot contain links')
         if not path.exists() or not path.resolve().is_relative_to(self.workroot):
             raise TaskActionError('training input is outside its workspace or missing')
-        ref=self.artifacts.add_path(path,source_root=self.workroot)
+        ref=self.artifacts.add_path(path,source_root=self.workroot,max_bytes=limit)
         if ref.size_bytes>limit:raise TaskActionError('training input exceeds configured size limit')
         return ref
 

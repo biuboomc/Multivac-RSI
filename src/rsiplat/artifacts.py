@@ -18,6 +18,31 @@ from pathlib import Path
 from rsiplat.candidate import ArtifactRef
 
 
+class ArtifactSizeLimit(ValueError):
+    """The detached copy reached its configured content-byte limit."""
+
+
+class _CopyBudget:
+    def __init__(self,limit):self.remaining=limit
+
+    def copy(self,source,output):
+        while True:
+            chunk=source.read(min(1<<20,self.remaining+1))
+            if not chunk:return
+            if len(chunk)>self.remaining:raise ArtifactSizeLimit('artifact exceeds configured copy byte limit')
+            output.write(chunk);self.remaining-=len(chunk)
+
+
+def _discard_snapshot(directory):
+    root=directory.resolve()
+    def writable_remove(function,path,error):
+        target=Path(path).resolve()
+        if target!=root and root not in target.parents:raise ValueError('artifact cleanup path escaped its temporary directory')
+        os.chmod(path,stat.S_IRUSR|stat.S_IWUSR|stat.S_IXUSR)
+        function(path)
+    shutil.rmtree(directory,onerror=writable_remove)
+
+
 def _reject_links(p: Path) -> None:
     for item in chain((p,),p.rglob("*")):
         mode = item.lstat().st_mode
@@ -25,26 +50,27 @@ def _reject_links(p: Path) -> None:
             raise ValueError("artifact cannot contain links or special files")
 
 
-def _copy_fd(source_fd: int, destination: Path) -> None:
+def _copy_fd(source_fd: int, destination: Path, budget=None) -> None:
     mode = os.fstat(source_fd).st_mode
     if stat.S_ISDIR(mode):
         destination.mkdir()
         for name in sorted(os.listdir(source_fd)):
             entry = os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=source_fd)
             try:
-                _copy_fd(entry,destination/name)
+                _copy_fd(entry,destination/name,budget)
             finally:
                 os.close(entry)
         os.chmod(destination,stat.S_IMODE(mode) & 0o777)
     elif stat.S_ISREG(mode):
         with os.fdopen(os.dup(source_fd),"rb") as source, destination.open("wb") as output:
-            shutil.copyfileobj(source,output,1<<20)
+            if budget is None:shutil.copyfileobj(source,output,1<<20)
+            else:budget.copy(source,output)
         os.chmod(destination,stat.S_IMODE(mode) & 0o777)
     else:
         raise ValueError("artifact cannot contain links or special files")
 
 
-def _copy_scoped(source: Path, destination: Path, root: Path) -> None:
+def _copy_scoped(source: Path, destination: Path, root: Path, budget=None) -> None:
     relative = source.relative_to(root)
     if '..' in relative.parts:
         raise ValueError("artifact source escapes its scope")
@@ -54,11 +80,31 @@ def _copy_scoped(source: Path, destination: Path, root: Path) -> None:
             next_fd = os.open(part,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=descriptor)
             os.close(descriptor)
             descriptor = next_fd
-        _copy_fd(descriptor,destination)
+        _copy_fd(descriptor,destination,budget)
     except OSError as error:
         raise ValueError("artifact source changed or contains an unsafe path") from error
     finally:
         os.close(descriptor)
+
+
+def _copy_bounded_path(source,destination,budget):
+    """Portable bounded copy; POSIX scoped callers use descriptor traversal."""
+    mode=source.lstat().st_mode
+    if source.is_symlink() or getattr(source,'is_junction',lambda:False)():
+        raise ValueError('artifact cannot contain links')
+    if stat.S_ISDIR(mode):
+        destination.mkdir()
+        for child in sorted(source.iterdir()):_copy_bounded_path(child,destination/child.name,budget)
+    elif stat.S_ISREG(mode):
+        flags=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_BINARY',0)
+        descriptor=os.open(source,flags)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):raise ValueError('artifact source changed to an unsafe type')
+            with os.fdopen(os.dup(descriptor),'rb') as stream,destination.open('wb') as output:
+                budget.copy(stream,output)
+        finally:os.close(descriptor)
+    else:raise ValueError('artifact cannot contain special files')
+    os.chmod(destination,stat.S_IMODE(mode)&0o777)
 
 
 def _hash_path(p: Path) -> tuple[str, int]:
@@ -87,8 +133,12 @@ class ArtifactStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._index: dict[str, Path] = {}
 
-    def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None) -> ArtifactRef:
+    def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None,
+                 max_bytes: int | None = None) -> ArtifactRef:
         src = Path(src)
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes<0):
+            raise ValueError('artifact max_bytes must be a nonnegative integer or null')
+        budget=_CopyBudget(max_bytes) if max_bytes is not None else None
         label = Path(name or src.name)
         if label.is_absolute() or '..' in label.parts or label.name in {'','.','..'}:
             raise ValueError("artifact name must stay inside its storage directory")
@@ -102,7 +152,10 @@ class ArtifactStore:
         dst.parent.mkdir(parents=True,exist_ok=True)
         try:
             if source_root is not None and os.name == 'posix':
-                _copy_scoped(src,dst,Path(source_root).resolve())
+                if budget is None:_copy_scoped(src,dst,Path(source_root).resolve())
+                else:_copy_scoped(src,dst,Path(source_root).resolve(),budget)
+            elif budget is not None:
+                _copy_bounded_path(src,dst,budget)
             elif src.is_dir():
                 shutil.copytree(src,dst,symlinks=True)
             else:
@@ -110,7 +163,9 @@ class ArtifactStore:
             # Hash the detached snapshot, never re-open the Agent's live tree.
             sha, size = _hash_path(dst)
         except Exception:
-            shutil.rmtree(dst_dir)
+            if dst_dir.resolve().parent!=self.root.resolve():
+                raise ValueError('artifact temporary cleanup target changed outside its store')
+            _discard_snapshot(dst_dir)
             raise
         ref = ArtifactRef(id=art_id, sha256=sha, size_bytes=size, name=name or src.name, is_dir=dst.is_dir())
         self._index[art_id] = dst
