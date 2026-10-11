@@ -20,12 +20,16 @@ class TrainingCapabilities:
     algorithms: frozenset[str]
     asynchronous: bool = False
     resume_running: bool = False
+    candidate_kinds: frozenset[str] = frozenset({'weights'})
 
     def __post_init__(self):
         if not isinstance(self.name,str) or not self.name.strip():raise ValueError('training adapter name is required')
         if isinstance(self.algorithms,str) or not self.algorithms or any(not isinstance(name,str) or not name.strip() for name in self.algorithms):
             raise ValueError('training algorithms must be a nonempty collection of names')
         object.__setattr__(self,'algorithms',frozenset(self.algorithms))
+        if isinstance(self.candidate_kinds,str) or not self.candidate_kinds or any(not isinstance(name,str) or not name.strip() for name in self.candidate_kinds):
+            raise ValueError('training candidate kinds must be a nonempty collection of names')
+        object.__setattr__(self,'candidate_kinds',frozenset(self.candidate_kinds))
         if type(self.asynchronous) is not bool or type(self.resume_running) is not bool:
             raise ValueError('training lifecycle flags must be boolean')
 

@@ -165,5 +165,37 @@ base_job_id作为模型来源，候选记录父版本；默认禁止。这个选
 
 状态返回候选ArtifactRef及已知用量，未知为null；失败诊断留在Host，公开响应
 不带任意stderr。Monitor记录Agent提交和任务结束、计划与输入身份、资源用量。
-当前权重没有自动发布到Agent文件系统，也没有代Agent提交评测；安全制品
-提交路径将在后续实现。启动配置若要求训练恢复，入口明确拒绝，不默默重跑。
+当前权重没有自动发布到Agent文件系统，也没有代Agent提交评测。Agent可显式
+选择已完成的训练任务发起评测，走下面的制品提交通路。启动配置若要求训练
+恢复，入口明确拒绝，不默默重跑。
+
+## Agent选择训练产物发起评测
+
+```bash
+rsiplat train evaluate trial-001 --attempt-id eval-001 \
+  --rationale "选择本轮训练产物验证数据改动" --changed-surface training_data
+rsiplat eval wait eval-001 --timeout 30
+rsiplat eval last-result
+# 后续修改与再训练仍由Agent决定；最终选择也必须显式请求。
+rsiplat eval request-final --attempt-id eval-001
+```
+
+training配置绑定原有Broker，不另建评分器或改变协议。evaluator必须配置为
+async，candidate_kind必须属于训练插件声明的产物表示；LlamaFactory初版
+声明weights/final_model。目标不兼容时describe显示handoff未启用，evaluate拒绝。
+
+请求只接受job_id、attempt_id、rationale和changed_surface。job必须在本次
+训练服务中完成，产物由服务查找和核验；不能指定Host路径、原始ArtifactRef、
+其他运行的任务或未经完成的候选。attempt_id必填，同一身份不能换任务或元数据；
+已取得回执的重复请求观察同一attempt，没有隐式再次评分。提交仍在处理时，
+响应submission_pending；提交未返回确认时，不自动重提，调用方先观察原attempt。
+
+Broker的submit_artifact是可信服务端接口，接收CandidateArtifactBinding，
+包含带摘要的制品、来源和已由服务解析的Host源路径；网络Gate不接受该对象。
+它会复核源身份，在Broker自己的制品存储中重新冻结并复核，随后走共同的
+kind、停止预算、Monitor元数据/反作弊、回执验证、反馈和最终选择机制。
+MethodSubmission无需伪造Agent工作区路径，来源记录在候选provenance中。
+训练与Broker可使用不同存储，不假设ArtifactRef.id在其他存储中可直接解析。
+
+输入身份检查以及私有冻结目录复制不证明实际后端隔离；最终模型加载、真实
+Agent根据反馈迭代、容器/远端环境、训练恢复与五项协议仍需分别验收。

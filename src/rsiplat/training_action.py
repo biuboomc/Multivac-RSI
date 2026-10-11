@@ -46,15 +46,72 @@ class TrainingAction:
         self.root=Path(run_dir);self.root.mkdir(parents=True,exist_ok=False)
         self.journal=journal
         self._jobs={};self._lock=threading.RLock();self._closed=False
+        self.evaluator=None;self._evaluation_requests={}
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix='agent-training')
 
     def describe(self):
         caps=TaskActionCapabilities('training',operations=frozenset({'submit','status','wait'}))
-        return {**caps.agent_projection(),'adapter':self.adapter.capabilities().name,
+        available=(self.evaluator is not None and self.evaluator.evaluation_target.get('execution_mode')=='async'
+                   and self.evaluator.evaluation_target.get('candidate_kind') in self.adapter.capabilities().candidate_kinds)
+        evaluation={'enabled':available,
+                    'operation':'train.evaluate','requires_completed_job':True}
+        return {**caps.agent_projection(),'evaluation_handoff':evaluation,'adapter':self.adapter.capabilities().name,
             'algorithms':sorted(self.adapter.capabilities().algorithms),
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
             'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution}
+
+    def bind_evaluator(self,evaluator):
+        if self.evaluator is not None and self.evaluator is not evaluator:
+            raise ValueError('training evaluator binding cannot change')
+        self.evaluator=evaluator
+
+    def evaluate(self,payload):
+        from rsiplat.candidate import CandidateArtifactBinding
+        from rsiplat.compute.lease import Requester
+        allowed={'job_id','attempt_id','rationale','changed_surface'}
+        if set(payload)!=allowed:raise TaskActionError('training evaluation requires only job, attempt and Agent submission metadata')
+        identifier=payload['attempt_id']
+        if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):
+            raise TaskActionError('evaluation attempt identity is invalid')
+        if self.evaluator is None:raise TaskActionError('training evaluation is not configured')
+        kind=self.evaluator.evaluation_target.get('candidate_kind')
+        if kind not in self.adapter.capabilities().candidate_kinds:
+            raise TaskActionError('evaluation candidate kind is not a declared training output')
+        if self.evaluator.evaluation_target.get('execution_mode')!='async':
+            raise TaskActionError('training artifact handoff requires configured asynchronous evaluation')
+        with self._lock:
+            entry=self._jobs.get(payload['job_id'])
+            if entry is None or entry['state']!='completed' or entry['candidate'] is None:
+                raise TaskActionError('evaluation source is not a completed owned training job')
+            candidate=entry['candidate']
+            if len(candidate.artifacts)!=1:raise TaskActionError('training evaluation requires one complete artifact')
+            source=CandidateArtifactBinding(candidate.artifacts[0],{'source':'training','job_id':entry['id'],
+                'candidate_id':candidate.id,'training_plan_sha256':entry['plan'].sha256},
+                source_path=Path(self.artifacts.resolve(candidate.artifacts[0])))
+            binding=_digest({'request':payload,'artifact_sha256':source.artifact.sha256})
+            previous=self._evaluation_requests.get(identifier)
+            if previous is not None:
+                if previous['binding']!=binding:raise TaskActionError('evaluation identity already binds another request')
+                if previous.get('failed'):raise TaskActionError('original evaluation submission did not return acknowledgment; observe its original attempt before deciding another request')
+                if previous['ack'] is None:return {'attempt_id':identifier,'submission_pending':True}
+                return {**previous['ack'],**self.evaluator.attempt_status({'attempt_id':identifier})}
+            cached={'binding':binding,'ack':None,'job_id':entry['id']}
+            self._evaluation_requests[identifier]=cached
+        request={key:payload[key] for key in ('attempt_id','rationale','changed_surface')}
+        request.update({'kind':kind,'async':True})
+        try:
+            ack=self.evaluator.submit_artifact(request,source,requester=Requester.AGENT)
+        except Exception:
+            with self._lock:cached['failed']=True
+            raise
+        with self._lock:
+            cached['ack']=ack
+            (self.root/entry['id']/'evaluation_requests.json').write_text(json.dumps(
+                {key:value for key,value in self._evaluation_requests.items() if value['job_id']==entry['id']},indent=2),encoding='utf-8')
+        self.journal.append('training_evaluation_requested',job_id=entry['id'],attempt_id=identifier,
+                            training_plan_sha256=entry['plan'].sha256,research_owner='agent')
+        return ack
 
     def _snapshot(self,value,limit):
         relative=_relative(value)
@@ -142,6 +199,7 @@ class TrainingAction:
                                     plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
 
     def call(self,operation,payload):
+        if operation=='evaluate':return self.evaluate(payload)
         if operation=='describe':
             if payload:raise TaskActionError('training describe does not accept fields')
             return self.describe()

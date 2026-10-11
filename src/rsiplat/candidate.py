@@ -18,6 +18,8 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
+from pathlib import Path
+from rsiplat.config_snapshot import freeze_json
 
 
 class CandidateKind(str, enum.Enum):
@@ -40,6 +42,21 @@ class ArtifactRef:
 
     def short(self) -> str:
         return f"{self.name or self.id}@{self.sha256[:10]}"
+
+
+@dataclass(frozen=True)
+class CandidateArtifactBinding:
+    """Trusted service grants a candidate source; never accepted as raw Agent JSON."""
+    artifact: ArtifactRef
+    provenance: Mapping[str,object]
+    source_path: Path
+
+    def __post_init__(self):
+        if not isinstance(self.artifact,ArtifactRef) or not isinstance(self.provenance,Mapping):
+            raise TypeError('candidate source requires a typed reference and provenance')
+        if not isinstance(self.source_path,Path) or not self.source_path.is_absolute():
+            raise TypeError('trusted candidate source must provide its materialized absolute path')
+        object.__setattr__(self,'provenance',freeze_json(self.provenance))
 
 
 def new_candidate_id() -> str:

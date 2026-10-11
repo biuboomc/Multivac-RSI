@@ -36,7 +36,7 @@ class LlamaFactoryAdapter:
     def capabilities(self):
         # Initial implementation deliberately declares only validated full-weight
         # paths. LoRA export and async restoration are not advertised.
-        return TrainingCapabilities('llamafactory',frozenset({'sft','dpo'}))
+        return TrainingCapabilities('llamafactory',frozenset({'sft','dpo'}),candidate_kinds=frozenset({'weights','final_model'}))
 
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
         if not isinstance(model,ArtifactRef) or not model.is_dir or not isinstance(data,ArtifactRef) or not data.is_dir:

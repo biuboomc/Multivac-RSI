@@ -201,6 +201,8 @@ def cmd_training(args):
         if args.request_id:payload['request_id']=args.request_id
     elif args.train_cmd in {'status','wait'}:payload={'job_id':args.job_id}
     if args.train_cmd=='wait':payload['timeout_s']=args.timeout
+    if args.train_cmd=='evaluate':payload={'job_id':args.job_id,'attempt_id':args.attempt_id,
+        'rationale':args.rationale,'changed_surface':args.changed_surface}
     return _emit_response(_call('train.'+args.train_cmd,payload,timeout_s=float(args.timeout)+5),raw=args.raw)
 
 
@@ -652,12 +654,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     train=sub.add_parser('train',help='configured Agent-requested training')
     train_sub=train.add_subparsers(dest='train_cmd',required=True)
-    for command in ('describe','submit','status','wait'):
+    for command in ('describe','submit','status','wait','evaluate'):
         operation=train_sub.add_parser(command)
         if command=='submit':
             operation.add_argument('--path',required=True)
             operation.add_argument('--request-id',required=True,help='stable identity for this exact training request')
-        if command in {'status','wait'}:operation.add_argument('job_id')
+        if command in {'status','wait','evaluate'}:operation.add_argument('job_id')
+        if command=='evaluate':
+            operation.add_argument('--attempt-id',required=True)
+            operation.add_argument('--rationale',required=True)
+            operation.add_argument('--changed-surface',required=True)
         operation.add_argument('--timeout',type=float,default=30)
         operation.set_defaults(func=cmd_training)
     action = sub.add_parser("action", help="configured task actions selected before startup")

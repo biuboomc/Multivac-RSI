@@ -543,6 +543,24 @@ class EvalBroker:
                     "status": self.attempt_status({"attempt_id": aid})["status"], "evaluation_handle": handle.agent_projection()}
 
     def submit_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:
+        if set(req)&{'artifact_ref','candidate_ref','artifact_binding'}:
+            raise EvalBrokerError('raw candidate artifact references are not an Agent submission source','policy')
+        return self._submit_attempt(req,requester=requester)
+
+    def submit_artifact(self,req,binding,*,requester=Requester.AGENT):
+        """Trusted service-selected artifact; all ordinary evaluation gates still apply."""
+        from rsiplat.candidate import CandidateArtifactBinding
+        if not isinstance(binding,CandidateArtifactBinding) or self.artifact_adapter is None:
+            raise EvalBrokerError('evaluation requires a trusted candidate artifact binding','policy')
+        if set(req)&{'path','artifact_ref','candidate_ref','artifact_binding'}:
+            raise EvalBrokerError('bound candidate cannot be replaced by a request path or reference','policy')
+        from rsiplat.artifacts import _hash_path
+        if (binding.source_path.is_dir()!=binding.artifact.is_dir
+                or _hash_path(binding.source_path)!=(binding.artifact.sha256,binding.artifact.size_bytes)):
+            raise EvalBrokerError('trusted candidate source differs from its artifact identity','policy')
+        return self._submit_attempt(req,requester=requester,binding=binding)
+
+    def _submit_attempt(self, req, *, requester, binding=None):
         self._reject_profile_path(req)
         metadata_check=self.monitor.check_submission_metadata(req)
         if not metadata_check.allow:
@@ -592,7 +610,8 @@ class EvalBroker:
         changed = str(req.get("changed_surface") or "")
         rel = req.get("path")
         try:
-            path = resolve_workroot_path(self.workroot, str(rel) if rel else None)
+            path = (binding.source_path if binding is not None
+                    else resolve_workroot_path(self.workroot,str(rel) if rel else None))
         except PermissionError as exc:
             self.monitor.note_gate(
                 "method",
@@ -609,9 +628,9 @@ class EvalBroker:
                 attempt_id=aid,
                 kind=kind,
                 workroot=self.workroot,
-                payload_path=path,
+                payload_path=None if binding is not None else path,
                 declared_text=rationale,
-                body=req,
+                body={**dict(req),'artifact_source':thaw_json(binding.provenance)} if binding is not None else req,
             )
         )
         if not approval.allow:
@@ -622,7 +641,14 @@ class EvalBroker:
 
         try:
             candidate_ref = None
-            if (
+            if binding is not None:
+                frozen=self.artifact_adapter.freeze(path,metadata={'attempt_id':aid,'kind':kind,
+                    'changed_surface':changed,'source_root':str(path.parent),'provenance':thaw_json(binding.provenance)})
+                candidate_ref=dict(frozen)
+                captured=candidate_ref.get('artifact')
+                if not isinstance(captured,Mapping) or (captured.get('sha256'),captured.get('size_bytes'),captured.get('is_dir'))!=(binding.artifact.sha256,binding.artifact.size_bytes,binding.artifact.is_dir):
+                    raise EvalBrokerError('bound candidate changed while freezing its source','policy')
+            elif (
                 path is not None
                 and self.artifact_adapter is not None
                 and (kind in {"code", "source_patch", "source_solver"} or self._external_evaluation or path.is_dir())

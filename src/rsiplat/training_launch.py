@@ -65,6 +65,7 @@ def bind_configured_training(host,configuration,registry):
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
         fixed_inputs=fixed,**{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution')})
     host.bind_training_action(action)
+    action.bind_evaluator(broker)
     host.trajectory_journal().append('training_configured',recipe_policy_sha256=action.policy.sha256,
                                     model_sha256=model.sha256,adapter=adapter.capabilities().name)
     return action
