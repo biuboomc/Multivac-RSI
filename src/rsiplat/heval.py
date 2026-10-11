@@ -88,6 +88,7 @@ AGENT_VISIBLE_TASK_FIELDS: frozenset[str] = frozenset(
         "checker_name",  # high-level checker label, not gold
         "boundary",
         "datasets",  # per-dataset ACL projection; no gold
+        "required_submission_fields",  # public configured field names, not values
     }
 )
 

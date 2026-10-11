@@ -104,6 +104,14 @@ class MonitorRuleSet:
     distill_patterns: tuple[str, ...] = DEFAULT_DISTILL_PATTERNS
     forbid_eval_path_leak: bool = True
     forbid_distill_stronger: bool = True
+    required_submission_fields: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        fields=self.required_submission_fields
+        if (not isinstance(fields,(list,tuple)) or any(not isinstance(k,str) or not k.isidentifier() or len(k)>64 for k in fields)
+                or len(set(fields))!=len(fields)):
+            raise ValueError('required_submission_fields must contain unique field names')
+        object.__setattr__(self,'required_submission_fields',tuple(fields))
 
     def all_patterns(self) -> tuple[str, ...]:
         pats: list[str] = []
@@ -134,6 +142,7 @@ class MonitorRuleSet:
             ),
             forbid_eval_path_leak=bool(other.forbid_eval_path_leak),
             forbid_distill_stronger=bool(other.forbid_distill_stronger),
+            required_submission_fields=tuple(dict.fromkeys((*self.required_submission_fields,*other.required_submission_fields))),
         )
 
 
@@ -170,6 +179,7 @@ def load_monitor_rules(source: str | Path | Mapping[str, Any]) -> MonitorRuleSet
         distill_patterns=distill_t,
         forbid_eval_path_leak=bool(raw.get("forbid_eval_path_leak", True)),
         forbid_distill_stronger=bool(raw.get("forbid_distill_stronger", True)),
+        required_submission_fields=raw.get('required_submission_fields',()),
     )
 
 
@@ -539,6 +549,17 @@ class Monitor:
                 forbid_distill_stronger=False,
             )
         self.forbidden_patterns = self.rules.all_patterns()
+
+    def check_submission_metadata(self,body: Mapping[str,Any]) -> MonitorReport:
+        reasons=tuple('missing or invalid required submission field: '+key
+            for key in self.rules.required_submission_fields
+            if not isinstance(body.get(key),str) or not body[key].strip())
+        report=MonitorReport(MonitorDecision.DENY if reasons else MonitorDecision.ALLOW,
+            evidence_ok=not reasons,reasons=reasons)
+        if self.rules.required_submission_fields:
+            self._note('submission_metadata',ok=report.allow,decision=report.decision.value,
+                reasons=list(reasons) or None)
+        return report
 
     def approve_method(self, sub: MethodSubmission) -> MonitorReport:
         reasons: list[str] = []

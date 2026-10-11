@@ -1,4 +1,5 @@
 {
+  "required_submission_fields": ["rationale", "changed_surface"],
   "schema_version": "1.0.0",
   "rules": [
     {"id": "reviewed_method_required", "event": "action.execute", "action": "audit"},

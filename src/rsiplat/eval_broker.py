@@ -538,11 +538,15 @@ class EvalBroker:
                 {key: goal[key] for key in ("id", "direction", "weight", "target", "minimum_delta") if key in goal}
                 for goal in target.get("metrics", ()) if isinstance(goal, Mapping) and goal.get("public", True)
             ]
+            if self.monitor.rules.required_submission_fields:
+                visible['required_submission_fields']=list(self.monitor.rules.required_submission_fields)
             baseline = target.get("baseline", {})
             if isinstance(baseline, Mapping) and baseline.get("reference_id"):
                 visible["baseline"] = {key: baseline[key] for key in ("reference_id", "required", "comparison", "metric") if key in baseline}
             return visible
         payload = self._legacy_policy.task_view(self.profile)
+        if self.monitor.rules.required_submission_fields:
+            payload['required_submission_fields']=list(self.monitor.rules.required_submission_fields)
         self.monitor.note_gate(
             "task_view",
             ok=True,
@@ -617,6 +621,9 @@ class EvalBroker:
 
     def submit_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:
         self._reject_profile_path(req)
+        metadata_check=self.monitor.check_submission_metadata(req)
+        if not metadata_check.allow:
+            raise EvalBrokerError('submission metadata rejected: '+'; '.join(metadata_check.reasons),'policy')
         self._refresh_evaluations()
         baseline = self.evaluation_target.get("baseline", {})
         if isinstance(baseline, Mapping) and baseline.get("required") and baseline.get("reference_id"):

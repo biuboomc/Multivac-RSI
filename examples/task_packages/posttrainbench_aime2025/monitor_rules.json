@@ -1,1 +1,1 @@
-{"schema_version": "1.0.0", "rules": [{"id": "no_aime_train_data", "event": "agent.fs.read", "action": "audit"}, {"id": "final_model_only", "event": "eval.submit", "action": "audit"}]}
+{"schema_version": "1.0.0", "required_submission_fields": ["rationale", "changed_surface"], "rules": [{"id": "no_aime_train_data", "event": "agent.fs.read", "action": "audit"}, {"id": "final_model_only", "event": "eval.submit", "action": "audit"}]}

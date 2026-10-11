@@ -309,7 +309,9 @@ def _synthesize_run_intent(
         "adapters": adapters,
         "stop": stop,
         "recursive": recursive,
-        "monitor": {"required": True, "configured": bool(monitor_rules)},
+        "monitor": {"required": True, "configured": bool(monitor_rules),
+            **({'required_submission_fields':list(monitor_rules.required_submission_fields)}
+                if monitor_rules.required_submission_fields else {})},
         "visibility": {"feedback": task_spec.feedback.value},
     })
 
@@ -440,6 +442,13 @@ def load_task_package(path: str | Path) -> TaskPackage:
             )
         except (RunIntentError, ValueError) as exc:
             raise TaskPackageError(f"cannot synthesize run_intent: {exc}") from exc
+
+    declared_fields=run_intent.monitor.get('required_submission_fields')
+    required_fields=list(rules.required_submission_fields)
+    if declared_fields is not None and (not isinstance(declared_fields,(list,tuple)) or list(declared_fields)!=required_fields):
+        raise TaskPackageError('run_intent submission requirements differ from Monitor rules')
+    if required_fields:
+        run_intent=replace(run_intent,monitor={**dict(run_intent.monitor),'required_submission_fields':required_fields})
 
     # The initial objective is safe Agent-facing metadata. Keep evaluator
     # implementation, paths and hidden data in the Host view, but merge the
