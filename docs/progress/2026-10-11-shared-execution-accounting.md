@@ -40,7 +40,9 @@ future GPU seconds for all live leases. Live Formal and multi-layer acceptance
 remain open; these tests must not be reported as their completion.
 
 GPQA temporary 4B Driver episode `687ce51986` stopped with two turns and zero
-candidates after its wrong TRAIN image was refused. Baseline evaluation drained,
+candidates after CLI supplied a wrong TRAIN image for an omitted image flag.
+The raw call was consistent with the brief; see the Host image-default report
+for corrected attribution and the common fix. Baseline evaluation drained,
 controller exited and Driver was confirmed Stopped. Its native session and
 checkpoint remain. The Host did not author a continuation or choose a candidate.
 

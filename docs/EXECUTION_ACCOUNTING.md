@@ -35,3 +35,8 @@ within one trusted controller. It does not implement a distributed accounting
 service, child quotas, or reservation of future GPU seconds for every live lease.
 Those require additional capabilities and live validation. Contract checks alone
 do not prove a completed private Formal evaluation or recursive RSI experiment.
+
+Lease image defaults are also Host configuration: `extra.lease_images` maps
+roles to images, and existing `extra.train_image` remains compatible. Omitting
+CLI `--image` does not substitute the Agent's image or ambient TRAIN variables.
+Explicit overrides remain subject to the same configured policy and pin checks.

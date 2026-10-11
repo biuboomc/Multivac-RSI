@@ -243,7 +243,6 @@ def lease_timeout_s(role: str, timeout: int | None) -> int:
 def cmd_lease_request(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {
         "role": args.role,
-        "image": image_for_role(args.role, args.image),
         "timeout_s": lease_timeout_s(args.role, args.timeout),
         "gpu": args.gpu,
         "cpu": args.cpu,
@@ -252,6 +251,8 @@ def cmd_lease_request(args: argparse.Namespace) -> int:
         "exclusive": not args.shared,
         "label": args.label or "",
     }
+    if args.image is not None:
+        payload['image'] = image_for_role(args.role, args.image)
     if args.gpu_mem is not None:
         payload["gpu_mem_gb"] = args.gpu_mem
     # Submit plus one status get. Must outlive those RPCs or the id is dropped.
@@ -556,7 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
             "(pack1 train path — lease.* + --role train, not a missing tool)"
         ),
     )
-    req.add_argument("--image", default="local:agent", help="image ref (backend-interpreted)")
+    req.add_argument("--image", default=None, help="explicit image override; omitted uses the Host's configured role default")
     req.add_argument("--gpu", type=int, default=0)
     req.add_argument("--gpu-mem", type=int, default=None, dest="gpu_mem")
     req.add_argument("--cpu", type=float, default=2.0)

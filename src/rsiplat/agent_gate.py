@@ -304,7 +304,8 @@ class AgentGateHandler:
             raise LeaseRejected(f"agent may not request role {role.value}", "policy")
         # No heval.* / score / gold ops on the agent gate — sealed Host surface.
         # (Scorer lives in rsiplat.heval; AgentGate never dispatches it.)
-        image = str(req.get("image") or self._default_image)
+        role_images = self._gateway.role_images if self._gateway else {}
+        image = str(req.get("image") or role_images.get(role.value) or self._default_image)
         if not self._as_host:
             from rsiplat.compute.backends.local import LocalProcessBackend
 
@@ -320,7 +321,7 @@ class AgentGateHandler:
             if not (self._gateway and isinstance(self._gateway.backend, LocalProcessBackend)):
                 try:
                     if role is Role.TRAIN:
-                        train_pin = str(self._gateway.task.extra.get("train_image") or "") if self._gateway else ""
+                        train_pin = str(role_images.get('train') or '')
                         image = assert_agent_train_lease_image(image, expected=train_pin or None)
                     else:
                         image = assert_agent_registry_lease_image(image)

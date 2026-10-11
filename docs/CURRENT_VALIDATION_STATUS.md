@@ -2,6 +2,13 @@
 
 ## 当前索引（2026-10-11）
 
+最新诊断纠正：`687ce51986` 的Agent按brief省略`--image`，CLI未获得TRAIN环境变量而
+补成Agent镜像；不能仅归因于小模型能力。已将省略镜像的解析交回Host冻结配置，
+新增通用 `extra.lease_images`，兼容已有`extra.train_image`，显式错误override仍拒绝。
+43项相关检查通过，2项Windows Unix-socket检查跳过；待Linux与真实Agent验证。
+详见 `progress/2026-10-11-host-image-defaults.md`。此前“错误TRAIN镜像”指被拒绝的实际
+镜像，并不证明Agent显式选择了它。
+
 最新公共能力：`191fc5d` 已实现私有执行域共享root账本、截止时间和并发上限。
 后续 `7d721de` 已部署AIME接入，Linux `platform-linux-contracts-20261010-3f1abe8860`
 为586 passed（4项上游警告），公共改动已同步五项任务分支，保留各分支有意缺席的无关插件。

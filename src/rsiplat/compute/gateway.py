@@ -105,6 +105,8 @@ class PolicyGateway:
         accounting_group=None,
     ):
         self.task = task
+        from rsiplat.compute.role_images import configured_role_images
+        self.role_images = configured_role_images(task)
         self.backend = backend
         self.budget = budget
         self.artifacts = artifacts
