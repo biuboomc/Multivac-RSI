@@ -241,6 +241,49 @@ class OpenAICompatibleDriver:
             raise ValueError('nonfinite provider response JSON value')
         return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
 
+    def stream_request(self, payload: bytes):
+        """Host transport for already serialized SSE requests.
+
+        Requires the metered transport configuration. Streaming usage lives in
+        the request ledger; the legacy complete()-only usage counter is separate.
+        This entry point does not yet route DSH's own internal provider.
+        """
+        if self._request_budget is None:
+            raise ValueError('streaming driver requires request-budget admission')
+        if not isinstance(payload, bytes):
+            raise ValueError('streaming driver requires exact serialized request bytes')
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError('duplicate driver request JSON key')
+                result[key] = value
+            return result
+        def constant(_):
+            raise ValueError('nonfinite driver request JSON value')
+        body = json.loads(payload, object_pairs_hook=pairs, parse_constant=constant)
+        if not isinstance(body, dict) or body.get('stream') is not True or body.get('model') != self.spec.model:
+            raise ValueError('streaming request must bind the selected driver model')
+        path = '/responses' if self.spec.api_protocol == 'responses' else '/chat/completions'
+        return self._request_budget.execute_stream(operation=path, payload=payload,
+            token_bound=self._request_token_bound(path, payload), protocol=self.spec.api_protocol,
+            send=lambda: self._send_stream_request(path, payload))
+
+    def _send_stream_request(self, path: str, payload: bytes):
+        from rsiplat.driver_requests import DriverUsageUnavailable
+        headers = {'Accept': 'text/event-stream', 'Content-Type': 'application/json'}
+        if self._api_key:
+            headers['Authorization'] = 'Bearer '+self._api_key
+        request = Request(self.spec.normalized_base_url+path, data=payload, headers=headers, method='POST')
+        with self._opener(request, timeout=self.spec.timeout_s) as response:
+            if response.headers.get_content_type() != 'text/event-stream':
+                raise DriverUsageUnavailable('provider did not return an SSE stream')
+            while True:
+                chunk = response.read(8192)
+                if not chunk:
+                    break
+                yield chunk
+
     def complete(self, prompt: str, *, system: str | None = None,
                  max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         messages: list[dict[str, str]] = []
