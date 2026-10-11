@@ -2,13 +2,16 @@
 
 这些配置是环境相关示例，不是开箱即可实跑的默认部署。需要替换新run目录、
 控制端可达地址和本机资产路径；模型、镜像和路由的声明不证明其当前可用。
-检查命令是 `rsiplat-run <config.json> --check`，检查不会创建worker或调用模型。
+检查命令是 `rsiplat-run <config.json> --check`，不导入插件、不创建worker或调用模型。
+显式 `--check-plugins` 会导入所选 task_setup/driver_service factory，通过 Python
+函数签名检查必填/未知参数，不调用构造器或Hook。它不验证资产内容、后端能力、
+网络、服务额度或模型请求上界；所选插件是用户信任的已安装代码，导入必须无运行副作用。
 
 ## 镜像的配置归属
 
 | 用途 | 配置位置 | 说明 |
 |---|---|---|
-| 主Agent运行worker | RunConfig `agent.worker.image` | 三个现有远端示例已显式提供digest；不从公共Python常量取默认值 |
+| 主Agent运行worker | RunConfig `agent.worker.image` | 五个远端示例显式提供digest；不从公共Python常量取默认值 |
 | Agent申请的资源 | TaskSpec `extra.lease_images` | role→image；Host解析省略值并校验显式请求 |
 | 私有评测环境 | 任务插件的evaluator配置 | 不使用Agent镜像兜底；不向Agent开放HEVAL权限 |
 | 本地Driver服务 | `driver_service`所选插件options | 与Agent worker和被训练模型分别配置；不是本次镜像迁移的替代项 |
@@ -53,12 +56,31 @@
 提供旧字段将直接拒绝。插件options中的训练镜像是部署绑定参数，必须与
 任务角色配置一致，不会覆盖它。
 
-AI4AI/AAR目前没有与其余三任务同样完整的仓库启动JSON示例；其历史operator
-启动材料不能冒充新的标准示例。这是待收敛的配置装配工作，不通过新增隐式
-默认值弥补，也不表示这两个任务的研究验收已完成。
+## 五项标准启动示例
+
+| 配置 | Task Setup | 特有协议 |
+|---|---|---|
+| `rsibench_gpqa_worker.json` | rsibench-gpqa | 数据改进、训后权重、固定100题 |
+| `godel_gpqa_drop_worker.json` | godel-gpqa-drop | solver源码改进与固定GPQA+DROP |
+| `posttrain_aime2025_worker.json` | posttrain-aime | final_model与AIME 2025 |
+| `ai4ai_dpo_worker.json` | ai4ai-dpo | source_patch与固定Formal重放 |
+| `aar_sycophancy_worker.json` | aar-sycophancy | reviewed_training与原生评测 |
+
+AI4AI示例的路径、镜像和模型摘要取自任务分支`repro/ai4ai-dpo-configured`
+的`c406163460f001ffce9a0e3f5a3a737c6925f8c6`配置，迁移到当前公共接口；
+这些值是历史部署绑定，不表示本次重新核验了资产。AAR示例以2026-10-10的
+`aar-98f1bd425f-launch.json`记录为来源，移除具体run身份与旧安装目录，
+platform_source改为当前仓库src。此配置将上游`gpt-4/gpt-4o` judge映射为
+`gemini-3.8-flash`，属于评测模型适配，不能宣称原judge严格复现。Monitor
+driver与研究Agent driver分别配置，不能因改Agent模型而隐式替换judge。
+
+运行前必须替换新run目录和控制端地址，核查资产/镜像与Python环境，配置可验证
+的Driver请求用量上界和预算传输。AAR的Monitor/judge还需各自配置
+`monitor_transport/judge_transport`及可信的bounds插件；示例没有虚构这些证据。
+无budgeted transport的配置检查通过不等于累计模型用量验收通过。
 
 ## 检查结果（2026-10-11）
 
-五个任务包load通过；现有GPQA/AIME/Gödel远端示例和library_arc_cpu本地示例
-均通过RunConfig.check。相关61项本地测试通过。未访问集群、下载镜像、创建
-资源或调用模型；检查不证明远端部署、训练或预算路由已经可用。
+五个任务包load通过；五个远端示例及library_arc_cpu本地示例均通过
+RunConfig.check和显式check_plugins。没有检查私有资产内容或访问集群，
+没有下载镜像、创建资源或调用模型；检查不证明部署、训练或预算路由可用。

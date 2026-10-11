@@ -33,6 +33,64 @@ def setup_config(tmp_path):
     return path, raw
 
 
+@pytest.mark.parametrize('options', [{}, {'asset': 'asset-path', 'asste': 'private-value'}])
+def test_invalid_task_options_fail_before_backend_construction(tmp_path, monkeypatch, options):
+    path, raw = setup_config(tmp_path)
+    raw['task_setup'] = {'plugin': 'user-task', 'options': options}
+    path.write_text(json.dumps(raw))
+    def factory(*, asset):
+        raise AssertionError('invalid config must not construct task services')
+    class Entry:
+        name = 'user-task'
+        def load(self): return factory
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',
+                        lambda: {'rsiplat.task_setups': [Entry()]})
+    def create(*args, **kwargs):
+        raise AssertionError('invalid config must not construct compute backends')
+    monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create', create)
+    config = RunConfig.load(path)
+    # Discovery-only checks deliberately do not import or bind plugin options.
+    config.check()
+    with pytest.raises(ValueError, match='task_setup options do not match factory') as error:
+        run_from_config(config)
+    assert 'private-value' not in str(error.value)
+    assert not config.run_dir.exists()
+
+
+def test_opt_in_plugin_check_imports_but_never_constructs(tmp_path, monkeypatch, capsys):
+    path, raw = setup_config(tmp_path)
+    raw['task_setup'] = {'plugin': 'user-task', 'options': {'asset': 'asset-path'}}
+    path.write_text(json.dumps(raw))
+    imports = []
+    def factory(*, asset):
+        raise AssertionError('checks must not construct services or inspect assets')
+    class Entry:
+        name = 'user-task'
+        def load(self):
+            imports.append(self.name)
+            return factory
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',
+                        lambda: {'rsiplat.task_setups': [Entry()]})
+    assert main([str(path), '--check']) == 0
+    assert not imports
+    assert main([str(path), '--check-plugins']) == 0
+    assert imports == ['user-task']
+    assert 'plugin_configuration_check' in capsys.readouterr().out
+    assert not (tmp_path/'run').exists()
+
+
+@pytest.mark.parametrize('label', ['task_setup', 'driver_service'])
+def test_factory_option_checks_accept_user_factories_and_reject_positional_only(label):
+    from rsiplat.run_config import _load_configured_factory
+    def user_factory(required, /): pass
+    entry = SimpleNamespace(load=lambda: user_factory)
+    with pytest.raises(ValueError, match='options do not match factory'):
+        _load_configured_factory(entry, {'required': 'value'}, label)
+    def extensible_factory(*, asset, **extensions): pass
+    entry = SimpleNamespace(load=lambda: extensible_factory)
+    assert _load_configured_factory(entry, {'asset': 'path', 'user_extension': True}, label) is extensible_factory
+
+
 def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_close(tmp_path,monkeypatch):
     import threading
     from rsiplat.adapters import AdapterRegistry,EvaluationReceipt

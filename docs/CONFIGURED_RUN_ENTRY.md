@@ -7,6 +7,13 @@
 
 入口支持显式 `local_process` 和 `compute_worker` transport。本地进程仅支持 `dev-open`，与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。Compute worker 的隔离、网络和挂载由所选后端与 TaskSpec 决定；选择这个 transport 本身不提供隔离保证。不会将未知 transport 降级成本地进程。
 
+`--check` 只做配置、任务包与插件发现检查，不导入插件。可显式使用
+`--check-plugins`，导入所选 TaskSetup/DriverService factory 并绑定配置关键字
+参数，检查缺失和未知字段；不调用构造器、Hook、后端或模型。正常启动也在创建
+算力后端之前执行这个参数检查。插件需提供可检查签名；接受`**kwargs`的插件
+自行校验扩展字段。此检查不覆盖参数值语义、资产内容和实际环境能力。
+安装的插件属于受信任代码，模块导入应无资源或网络操作。
+
 ## 本地开源库示例
 
 安装平台后，先检查配置：

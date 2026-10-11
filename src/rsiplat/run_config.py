@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 from importlib import metadata
+import inspect
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,23 @@ def _selected_entries(group, names):
             raise ValueError(f"plugin selection requires exactly one {group}:{name}; found {len(matches)}")
         selected.append(matches[0])
     return tuple(selected)
+
+
+def _load_configured_factory(entry, options, label):
+    """Import explicitly selected trusted code, without constructing its service."""
+    factory = entry.load()
+    if not callable(factory):
+        raise TypeError(label + " plugin must provide a factory")
+    try:
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError):
+        raise TypeError(label + " factory must have an inspectable signature") from None
+    try:
+        signature.bind(**thaw_json(options))
+    except TypeError as error:
+        # Signature errors describe argument names, never configured values.
+        raise ValueError(label + " options do not match factory: " + str(error)) from None
+    return factory
 
 
 @dataclass(frozen=True)
@@ -222,6 +240,23 @@ class RunConfig:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
         return package
 
+    def _launch_factories(self):
+        factories = {}
+        for label, group, name, options in (
+            ("task_setup", "rsiplat.task_setups", self.task_setup, self.task_setup_options),
+            ("driver_service", "rsiplat.driver_services", self.driver_service.get("plugin"), self.driver_service.get("options", {})),
+        ):
+            if name:
+                entry, = _selected_entries(group, (name,))
+                factories[label] = _load_configured_factory(entry, options, label)
+        return factories
+
+    def check_plugins(self):
+        """Opt-in imports validate task/service arguments; no constructors or hooks."""
+        package = self.check()
+        self._launch_factories()
+        return package
+
 
 def _initial_run_dir_available(config: RunConfig) -> bool:
     """Allow only the selected launch file and empty bootstrap log filenames."""
@@ -250,6 +285,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     restored = resume.validate(config) if resume is not None else None
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
+    launch_factories = config._launch_factories()
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins))
     factories = {}
@@ -262,11 +298,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     backend = resolver.create({"backend": config.backend, "options": config.backend_options})
     setup = DefaultTaskSetup()
     if config.task_setup:
-        entry, = _selected_entries("rsiplat.task_setups", (config.task_setup,))
-        factory = entry.load()
-        if not callable(factory):
-            raise TypeError("task setup plugin must provide a factory")
-        setup = validate_setup(factory(**thaw_json(config.task_setup_options)))
+        setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
     host = None
     service = None
     episode = None
@@ -316,8 +348,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
         if config.driver_service:
             from rsiplat.managed_driver import prepare_managed_driver
-            entry, = _selected_entries('rsiplat.driver_services', (config.driver_service['plugin'],))
-            service = entry.load()(**thaw_json(config.driver_service.get('options', {})))
+            service = launch_factories["driver_service"](**thaw_json(config.driver_service.get('options', {})))
             spec = prepare_managed_driver(host, service, spec)
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
@@ -425,16 +456,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
     parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")
+    parser.add_argument("--check-plugins", action="store_true", help="also import selected task/service factories and validate arguments, without constructing services")
     parser.add_argument('--resume',type=Path,help='explicit native checkpoint continuation manifest; recreates a worker')
     args = parser.parse_args(argv)
     try:
         config = RunConfig.load(args.config)
         from rsiplat.run_resume import RunResume
         resume=RunResume.load(args.resume) if args.resume is not None else None
-        if args.check:
-            package = config.check()
+        if args.check or args.check_plugins:
+            package = config.check_plugins() if args.check_plugins else config.check()
             if resume is not None:resume.validate(config)
-            report = {"ok": True, "mode": "configuration_check", "task_id": package.task_spec.task_id,
+            report = {"ok": True, "mode": "plugin_configuration_check" if args.check_plugins else "configuration_check", "task_id": package.task_spec.task_id,
                       "transport": config.transport, "backend": config.backend,
                       "driver": AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.to_dict()}
         else:

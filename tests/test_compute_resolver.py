@@ -57,7 +57,8 @@ def test_task_evaluator_receives_same_explicit_compute_factory_selection(tmp_pat
     monkeypatch.setattr('rsiplat.run_config.run_agent_process',lambda host,spec:{'ok':True,'stop':'agent'})
     assert run_from_config(config)['ok']
     assert roots == [str(tmp_path/'run')+'/driver-units',str(tmp_path/'run')+'/eval-units']
-    assert loads == ['user-cluster','user-task']
+    # Task factory arguments are checked before creating the compute backend.
+    assert loads == ['user-task','user-cluster']
     assert 'user-cluster' not in available()
 
 

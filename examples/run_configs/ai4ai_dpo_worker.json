@@ -1,0 +1,97 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/ai4ai_dpo_preference_alignment",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/ai4ai-dpo-NEW_RUN_ID",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "worker_python_by_image": {
+        "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820": "/opt/conda/bin/python3"
+      },
+      "enforce_network_policy": true
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 72000,
+    "session_id": "ai4ai-agent",
+    "evidence": {
+      "native_trace": "required",
+      "max_bytes": 67108864,
+      "native_checkpoint": "required"
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "http://203.0.113.10:3888/v1",
+      "model": "gpt-6-luna",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
+    },
+    "env": {
+      "HTTP_PROXY": "http://198.51.100.11:17890",
+      "HTTPS_PROXY": "http://198.51.100.11:17890",
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_MAX_TOKENS": "128000"
+    },
+    "worker": {
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    }
+  },
+  "task_setup": {
+    "plugin": "ai4ai-dpo",
+    "options": {
+      "upstream": "/mnt/shared-storage-user/account/rsi/source/sources/ai4ai",
+      "model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
+      "ultrafeedback_source": "/mnt/shared-storage-user/account/rsi/source/assets/ai4ai/ultrafeedback",
+      "proxy_file": "/mnt/shared-storage-user/account/rsi/source/assets/ai4ai/ifeval_proxy/proxy.jsonl",
+      "final_file": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/ai4ai_ifeval/ifeval_input_data.jsonl",
+      "expected_model_sha256": "14fb8e7f0a18d53d1f239773758bf581cee7e456a4523a54622c3a245b64402c",
+      "train_timeout_s": 43200,
+      "proxy_train_timeout_s": 3600,
+      "score_timeout_s": 14400,
+      "formal_compute": {
+        "backend": "rjob",
+        "options": {
+          "automount_service_account_token": false,
+          "control_python": "/usr/bin/python3",
+          "worker_python": "/opt/conda/bin/python3",
+          "proc_runtime_writes": true,
+          "ready_timeout_s": 7200,
+          "job_prefix": "ai4ai-formal",
+          "rsi_host_root": "{run_dir}",
+          "transfer_temp_root": "{run_dir}/transfer_temp",
+          "enforce_network_policy": true
+        }
+      },
+      "runtime_layout": {
+        "output": "/job/out",
+        "workspace": "/job/workspace",
+        "assets": "/job/assets"
+      }
+    }
+  }
+}
