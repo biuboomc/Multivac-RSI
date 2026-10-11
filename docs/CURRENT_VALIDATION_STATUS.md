@@ -17,6 +17,11 @@ shell 文件工具配置，准备新的不可变快照和独立运行；不把�
 550项通过。上一轮基线full100=0.37已排空，Driver作业已独立确认Stopped。
 新运行 `gpqa-local-driver-20261011-d1601d73b3`（controller 1930284）已提交，
 显式shell文件工具、128k生成额度、7200s请求超时；目前仍在启动，暂无训练候选。
+该新会话随后因误判pending基线为卡住而由Agent主动停止（0候选），停止文件成功写入；
+原生轨迹/checkpoint保留，控制端仍排空同一基线。进一步补齐通用 `eval status` 的
+活跃评测、terminal、elapsed_s 和 configured_timeout_s；修正版 `dd09b05` 的Linux
+551项通过。AI4AI私有replay的断网策略也已与主Host部署策略分离，为本地Driver接入准备。
+详见 `progress/2026-10-11-local-driver-observation-and-replay-scope.md`；五项正式验收尚未完成。
 部署和服务启动不等于研究闭环完成，也不改变下表的任务完成状态。
 下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
 本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
