@@ -18,9 +18,11 @@ class EvaluationHandoffs:
         self.evidence=OperationEvidence(kind='artifact_evaluation_handoff',root=self.root,authority=authority,
             max_bytes=max_bytes,max_terminal_bytes=max_terminal_bytes)
         self._entries={};self._lock=threading.RLock()
+        self._restore=restore
         if restore:
             if ledger is None:raise ValueError('handoff restoration requires the original ledger')
             for folder in sorted(self.root.iterdir()):
+                if folder.name=='broker_binding.json':continue
                 state=self._read(folder/'state.json')
                 manifest=self.evidence.load(folder.name,expected_sha256=state['manifest_sha256'],artifacts=artifacts)
                 if state['job_id']!=folder.name or state['binding_sha256']!=manifest['binding_sha256']:
@@ -32,6 +34,27 @@ class EvaluationHandoffs:
                     entry['ack']=snapshot['state']['ack'];entry['unresolved']=False
                 elif state['state']!='queued':raise ValueError('retained handoff state differs')
                 self._entries[folder.name]=entry
+
+    def bind_broker(self,evaluator):
+        binding=evaluator.recovery_binding();path=self.root/'broker_binding.json'
+        if self._restore:
+            if self.broker_binding()!=binding:raise ValueError('handoff Broker protocol binding differs')
+        else:
+            with path.open('x',encoding='utf-8') as stream:
+                json.dump(binding,stream,allow_nan=False);stream.flush();os.fsync(stream.fileno())
+
+    def broker_binding(self):return self._read(self.root/'broker_binding.json')
+
+    def validate_retained_sources(self,validate_source):
+        """Static preflight using the retained Broker, with no dispatch or writes."""
+        from rsiplat.eval_broker import EvalBroker
+        identities=EvalBroker.checkpoint_submission_identities(self.broker_binding())
+        for entry in self._entries.values():
+            payload=entry['payload'];request=payload['request'];validate_source(payload)
+            expected={'attempt_id':entry['id'],'kind':request['kind'],'rationale':request['rationale'],
+                'changed_surface':request['changed_surface'],'artifact_sha256':payload['artifact_sha256'],
+                'provenance':payload['provenance']}
+            if identities.get(entry['id'])!=expected:raise ValueError('handoff has no matching retained Broker submission; do not redispatch')
 
     def _read(self,path):
         if path.is_symlink() or not path.is_file():raise ValueError('handoff state missing or linked')

@@ -61,13 +61,20 @@ class TrainingAction:
             self._restore_terminal(ledger)
 
     def _restore_terminal(self,ledger):
+        self._jobs=self.validate_retained_snapshots(self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger),
+            adapter=self.adapter,policy=self.policy,allow_model_evolution=self.allow_model_evolution)
+        for entry in self._jobs.values():self.journal.append('training_restored',job_id=entry['id'],
+            state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent')
+
+    @staticmethod
+    def validate_retained_snapshots(snapshots,*,adapter,policy,allow_model_evolution):
         restored={}
-        for snapshot in self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger):
+        for snapshot in snapshots:
             state=snapshot['state'];manifest=snapshot['manifest'];payload=manifest['payload']
             plan=TrainingPlan.from_dict(payload['plan'])
-            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=self.policy.sha256:
+            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=policy.sha256:
                 raise ValueError('retained training plan or policy differs')
-            if plan.adapter!=self.adapter.capabilities().name or plan.algorithm not in self.adapter.capabilities().algorithms:
+            if plan.adapter!=adapter.capabilities().name or plan.algorithm not in adapter.capabilities().algorithms:
                 raise ValueError('retained training adapter capability differs')
             candidate=Candidate.from_dict(state['candidate']) if state.get('candidate') is not None else None
             if (state['state']=='completed' and (candidate is None or candidate.meta.get('training_plan_sha256')!=plan.sha256)
@@ -83,11 +90,9 @@ class TrainingAction:
             base=entry['request'].get('base_job_id')
             if base is not None:
                 parent=restored.get(base)
-                if (not self.allow_model_evolution or parent is None or parent['candidate'] is None or entry['parent'] is None
+                if (not allow_model_evolution or parent is None or parent['candidate'] is None or entry['parent'] is None
                     or entry['parent'].to_dict()!=parent['candidate'].to_dict()):raise ValueError('retained model evolution source differs')
-        self._jobs=restored
-        for entry in restored.values():self.journal.append('training_restored',job_id=entry['id'],
-            state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent')
+        return restored
 
     def describe(self):
         caps=TaskActionCapabilities('training',operations=frozenset({'submit','status','wait'}))
@@ -99,16 +104,20 @@ class TrainingAction:
             'algorithms':sorted(self.adapter.capabilities().algorithms),
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
-            'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution}
+            'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution,
+            'resume_terminal':True,'resume_running':False}
 
     def bind_evaluator(self,evaluator):
         if self.evaluator is not None and self.evaluator is not evaluator:
             raise ValueError('training evaluator binding cannot change')
+        if self.evaluator is evaluator:return
+        self.handoffs.bind_broker(evaluator)
         self.evaluator=evaluator
-        if self._restoring:self.handoffs.reconcile(evaluator,self._validate_handoff_source)
+        if self._restoring:self.handoffs.reconcile(evaluator,lambda payload:self.validate_handoff_source(payload,self._jobs))
 
-    def _validate_handoff_source(self,payload):
-        source=payload['provenance'];entry=self._jobs.get(source.get('job_id'))
+    @staticmethod
+    def validate_handoff_source(payload,jobs):
+        source=payload['provenance'];entry=jobs.get(source.get('job_id'))
         if (source.get('source')!='training' or entry is None or entry['candidate'] is None
             or source.get('candidate_id')!=entry['candidate'].id or source.get('training_plan_sha256')!=entry['plan'].sha256
             or payload['artifact_sha256']!=entry['candidate'].artifacts[0].sha256):

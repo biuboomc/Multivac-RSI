@@ -751,6 +751,38 @@ class EvalBroker:
                 'artifact_sha256':ref.get('artifact',{}).get('sha256'),
                 'provenance':ref.get('metadata',{}).get('provenance',{})}))
 
+    def recovery_binding(self):
+        """Host-only checkpoint location and fixed protocol identity."""
+        from rsiplat.operation_evidence import _digest
+        if self._state_path is None:raise ValueError('Broker has no retained checkpoint')
+        return {'schema_version':'rsiplat.eval_broker_binding.v1','state_path':str(self._state_path.resolve()),
+                'target_sha256':_digest(self.evaluation_target)}
+
+    @staticmethod
+    def checkpoint_submission_identities(binding):
+        """Read original submission identities without starting an evaluator."""
+        if not isinstance(binding,dict) or set(binding)!={'schema_version','state_path','target_sha256'} or binding['schema_version']!='rsiplat.eval_broker_binding.v1':
+            raise ValueError('Broker recovery binding differs')
+        path=Path(binding['state_path'])
+        if path.is_symlink() or not path.is_file():raise ValueError('Broker checkpoint missing or linked')
+        raw=json.loads(path.read_text(encoding='utf-8'))
+        if raw.get('schema')!='rsiplat.eval_broker_state.v2':raise ValueError('Broker checkpoint schema differs')
+        identities={}
+        for record in [*raw['history'],*(item['record'] for item in raw['candidate_evaluations'].values())]:
+            ref=record.get('candidate_ref') or {}
+            frozen=ref.get('frozen_path');candidate=Path(frozen) if isinstance(frozen,str) else None
+            if candidate is not None and not candidate.resolve().is_relative_to((path.parent/'frozen_candidates').resolve()):
+                raise ValueError('Broker checkpoint candidate is outside retained storage')
+            if payload_digest(kind=record['kind'],answers=record['answers'],path=candidate)!=record['payload_sha256']:
+                raise ValueError('Broker checkpoint candidate integrity differs')
+            identity={'attempt_id':record['attempt_id'],'kind':record['kind'],'rationale':record['rationale'],
+                'changed_surface':record['changed_surface'],'artifact_sha256':ref.get('artifact',{}).get('sha256'),
+                'provenance':ref.get('metadata',{}).get('provenance',{})}
+            previous=identities.get(identity['attempt_id'])
+            if previous is not None and previous!=identity:raise ValueError('Broker checkpoint submission identities conflict')
+            identities[identity['attempt_id']]=identity
+        return identities
+
     def attempt_status(self, req: Mapping[str, Any]) -> dict[str, Any]:
         aid = str(req.get("attempt_id") or "")
         with self._evaluation_result_lock:

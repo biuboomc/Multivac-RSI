@@ -103,22 +103,22 @@ rsiplat infer wait query-001 --timeout 30
 Monitor逐条记录资源释放事件及终态汇总，避免嵌套回执被转为截断文本；
 Monitor省略未知字段，持久化任务状态和Agent结果保留null。
 
-任务状态持久化供审计，但尚不支持恢复。配置训练或推理的运行在resume入口
-明确拒绝，避免未经恢复协议重新执行。结果字节上限在插件投影后检查，尚不是
+任务终态持久化供审计并支持正式native终态恢复；执行中作业仍拒绝恢复，
+不会重新执行原命令。结果字节上限在插件投影后检查，尚不是
 流式内存限制。关闭时等待当前请求排空；没有Host自动启动下一轮。
 
 执行前保留不可覆盖的Host私有manifest，绑定冻结请求、输入、候选及启动
 配置/授权摘要。Agent只看到manifest_sha256，不能提交自己的manifest。
 max_manifest_bytes可配置，默认4194304；超限不创建执行。已有但未登记的
-清单不能覆盖重跑。正式恢复仍未开放，见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
+清单不能覆盖重跑。正式终态恢复见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
 
 成功/失败终态封存在terminal.json并以terminal_sha256关联state及Monitor。
 max_terminal_bytes默认8388608，可配置；证据写入失败显示unresolved，不重发。
 可信Host的restore_terminal=True要求原Ledger、所有作业已封存、配置及制品
 一致；复用原请求身份和预测，project_artifact只解析保留制品，不执行推理。
-正式native resume的联合装配仍未开放。
+正式native resume在新worker申请前预检查，worker就绪后重新核验并装配。
 
 配置factory在首次启动保存固定模型目录和Candidate身份；恢复使用保留的
 ArtifactRef与模型ID，不重新读取原模型路径。training/<job_id>仍从已恢复、
 已完成的训练作业解析，不改变Driver或隐式选择最新模型。正式native启动
-预检查仍待完成。
+预检查已接入；执行中作业接回、受管Driver重建和真实库/模型验收仍待完成。

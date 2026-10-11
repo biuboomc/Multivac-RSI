@@ -70,22 +70,46 @@ attempt ID、方法元数据及来源。确认后封存ack；它表示提交获�
 
 Broker初始空会话也持久化状态，避免首轮评测前中断无法恢复；已有状态必须
 显式resume，不让重新初始化覆盖历史。这些组件已通过配置factory/新Host/
-原CLI的CPU检查，正式native联合入口仍未开放。
+原CLI的CPU检查，正式native入口现已接入下面的终态恢复检查。
+
+## 正式native入口：已封存终态的研究恢复
+
+run_from_config(config,resume=RunResume(...))沿用native checkpoint的冻结配置、
+原输入、工作区和前驱身份校验。配置training/inference不再被统一拒绝；在
+算力后端构造和新Agent worker申请前，preflight_terminal_research核验启动
+来源、typed计划/模型权限、全部终态与制品、原预算起始记录及结算、评测交接
+和Broker冻结候选。这个阶段只读取证据，不评分、训练或创建作业。
+
+worker就绪后按原工作区重新绑定Broker，配置factory再次核验并恢复训练/
+推理注册表、模型目录与交接。确认丢失但原Broker已接收的评测，只封存恢复
+确认；不能确认原提交时在预检查阶段拒绝，不授权重复评分。之后才运行原
+native会话续接，下一次研究决策和最终候选选择仍由Agent提出。
+
+Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协议摘要，
+支持任务插件选择自己的存储目录；没有在研究行为中写死benchmark或评分库。
+原控制器终止、原配置/权限和来源完整仍是必要条件。CLI的--resume入口继承
+现有native manifest语义，不增加旧实验格式转换。
+
+实际CLI/CPU fixture检查覆盖训练→评测→中断→恢复反馈→明确最终选择，
+训练产物推理恢复、确认丢失恢复、预算期限不重置和无第二次研究执行；未完成
+状态、交接冲突、输入或Broker候选篡改在后端构造前拒绝。Worker和库是明确
+协议替身，未做真实模型、镜像、隔离或科研任务验收。
 
 ## 尚未完成的联合恢复路径
 
 | 证据或能力 | 当前情况 | 恢复所需工作 |
 | --- | --- | --- |
-| 原始输入、计划与授权 | 已有私有清单及typed plan恢复核验 | 接入正式启动预检查与恢复装配 |
-| 已完成候选和结果 | 已有封存结果、制品和Ledger核验、配置factory恢复 | 与正式Agent会话启动联合校验 |
+| 原始输入、计划与授权 | 已接正式native启动预检查及恢复装配 | 真实环境与模型验收 |
+| 已完成候选和结果 | 已与native会话、配置factory和交接联合恢复 | 扩展真实后端/协议验证 |
 | 执行中的资源 | 现有Compute运行句柄在内存中 | 持久化申请/执行身份，声明后端attach/observe/get/release能力 |
 | 申请确认前中断 | 尚无提交事务与远端幂等握手 | 保留不确定状态，按原身份查询，不能直接重复provision |
 | 累计预算 | 有Ledger/Budget恢复机制 | 核对未结算租约和唯一charge身份，不重置或重复扣费 |
-| Agent会话 | 有显式native checkpoint路径 | 联合恢复研究操作、模型来源、评测handoff与Driver绑定 |
+| Agent会话 | native会话已联合终态研究操作恢复 | 受管Driver重建与真实Agent验证 |
 
-目前配置training或inference的正式resume仍明确拒绝。Host层终态恢复尚未
-与native checkpoint启动预检查和Driver绑定联合装配，不声明正式运行
-可以恢复。CPU检查也不证明真实库、镜像、模型或后端隔离通过。
+目前正式入口只支持已有封存终态的研究操作。执行中/未确认资源申请不重建
+执行，缺少接回能力时拒绝。配置driver_service的受管Driver重建仍明确拒绝；
+外部API或已存在local serve的Driver沿用冻结配置。CPU检查不证明真实库、
+镜像、模型、物理隔离或五项复现通过。
 恢复只支持新的公共运行时，不增加旧Host循环或旧实验格式兼容。
 
 ## 后续验收

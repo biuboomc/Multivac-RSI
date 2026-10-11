@@ -297,14 +297,15 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     package = config.check()
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
-    if resume is not None and (config.training or config.inference):
-        raise ValueError('configured research job restoration is not implemented; do not recreate jobs implicitly')
     restored = resume.validate(config) if resume is not None else None
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     launch_factories = config._launch_factories()
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins))
+    if resume is not None:
+        from rsiplat.research_recovery import preflight_terminal_research
+        preflight_terminal_research(config,registry)
     factories = {}
     for entry in _selected_entries("rsiplat.backends", config.compute_plugins):
         factory = entry.load()

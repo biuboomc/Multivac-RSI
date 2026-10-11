@@ -38,10 +38,13 @@ def parse_inference_launch(value,config_dir):
     return result
 
 
-def bind_configured_inference(host,configuration,registry):
-    config=configuration['adapter_config']
+def selected_inference_adapter(config,registry):
     selected=registry if config['adapter'] in registry.names('inference') else default_inference_registry()
-    adapter=inference_adapter_from_config(config,registry=selected)
+    return inference_adapter_from_config(config,registry=selected)
+
+
+def bind_configured_inference(host,configuration,registry):
+    adapter=selected_inference_adapter(configuration['adapter_config'],registry)
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
     models={};startup_sha=None
     if configuration['models']:

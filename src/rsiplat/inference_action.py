@@ -26,25 +26,27 @@ class InferenceAction:
             max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
         if restore_terminal:
             if ledger is None:raise ValueError('restored inference requires the original ledger')
-            self.jobs.restore_terminal(artifacts=artifacts,ledger=ledger,validate_result=self._validate_restored)
+            self.jobs.restore_terminal(artifacts=artifacts,ledger=ledger,validate_result=lambda snapshot:
+                self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
 
-    def _validate_restored(self,snapshot):
+    @staticmethod
+    def validate_retained_snapshot(snapshot,*,catalog,adapter,artifacts):
         state=snapshot['state'];manifest=snapshot['manifest'];body=manifest['payload']['request']
         candidate=Candidate.from_dict(manifest['payload']['candidate'])
-        if self.catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():
+        if catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():
             raise ValueError('retained inference model source differs')
         if state.get('model_id')!=body['model_id']:raise ValueError('retained inference selector differs')
         if state['state']=='completed':
             ref=ArtifactRef(**state['outputs'])
             if snapshot['terminal']['outputs']!=[asdict(ref)]:raise ValueError('retained inference outputs differ')
-            if self.adapter.project_artifact(ref,artifacts=self.artifacts)!=state['predictions']:
+            if adapter.project_artifact(ref,artifacts=artifacts)!=state['predictions']:
                 raise ValueError('retained inference projection differs')
         elif 'outputs' in state or 'predictions' in state:raise ValueError('failed inference has accepted outputs')
 
     def describe(self):
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
             'model_sources':self.catalog.describe(),'input_roots':[str(root) for root in self.input_roots],
-            'operations':['submit','status','wait'],'resume_running':False,'resume_terminal':False}
+            'operations':['submit','status','wait'],'resume_running':False,'resume_terminal':True}
 
     def call(self,operation,payload):
         if operation=='describe':

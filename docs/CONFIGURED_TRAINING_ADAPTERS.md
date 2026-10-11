@@ -221,16 +221,16 @@ Agent状态包含usage和resource_receipts。没有已返回回执时为null和�
 训练请求在执行前保留不可覆盖的私有manifest，包含完整计划、请求、父候选、
 输入引用及启动授权摘要；Agent只看到manifest_sha256。max_manifest_bytes
 可配置，默认4194304，超限不创建执行。新读取器核验所有输入及授权；正式
-作业恢复仍未开放。见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
+已有封存终态的作业可正式恢复；执行中仍拒绝。见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
 
 终态另封存在terminal.json，并以terminal_sha256关联state及Monitor。
 max_terminal_bytes默认8388608，可配置。可信Host可显式restore_terminal=True
 并提供原Ledger，恢复typed plan、候选、父版本和原回执；核验全部作业后安装
 注册表，重复请求不重训，不再记账。证据不完整显示unresolved或拒绝恢复。
-正式native resume与评测handoff的联合装配仍未开放。
+正式native resume与评测handoff已联合装配，真实环境和模型仍未验收。
 
 配置factory恢复时使用启动时的冻结模型/asset引用，原路径缺失不会重新导入。
 训练到评测提交现用公共EvaluationHandoffs，提交前保留意图，确认后封存ack；
 恢复核对Broker原attempt与候选来源，确认丢失时观察原评分，不再次提交。
-未确认的原ID保持unresolved，Broker身份冲突拒绝。正式native入口的联合预检查
-仍待完成；Host配置factory通过不等于该入口已开放。
+未确认的原ID保持unresolved，Broker身份冲突拒绝。正式native入口在后端构造
+前核验研究证据，worker就绪后再次核验。不能确认原评测时拒绝启动，不重发。
