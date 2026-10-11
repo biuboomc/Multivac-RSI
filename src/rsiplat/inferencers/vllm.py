@@ -1,0 +1,129 @@
+"""Configured vLLM batch generation on a frozen target checkpoint."""
+from dataclasses import dataclass, field
+import hashlib
+import json
+import math
+from pathlib import Path
+from typing import Mapping
+
+from rsiplat.candidate import CandidateKind
+from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.inference import InferenceCapabilities
+
+
+_WORKER='''import argparse,hashlib,json,pathlib
+from importlib.metadata import version
+parser=argparse.ArgumentParser()
+for name in ('candidate','items','out'):parser.add_argument('--'+name,required=True)
+args=parser.parse_args()
+model=pathlib.Path(args.candidate);items=pathlib.Path(args.items);out=pathlib.Path(args.out)
+def identity(path):
+    h=hashlib.sha256()
+    files=sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
+    for file in files:
+        if file.is_symlink():raise RuntimeError('inference input contains a link')
+        if path.is_dir():
+            relative=file.relative_to(path).as_posix().encode();h.update(len(relative).to_bytes(4,'big')+relative)
+        with file.open('rb') as stream:
+            for chunk in iter(lambda:stream.read(1048576),b''):h.update(chunk)
+    return h.hexdigest()
+def verify():
+    if identity(model)!=CONFIG['model_sha256'] or identity(items)!=CONFIG['items_sha256']:
+        raise RuntimeError('inference input identity differs')
+    if {name:version(name) for name in CONFIG['dependencies']}!=CONFIG['dependencies']:
+        raise RuntimeError('inference dependency version differs')
+verify()
+from vllm import LLM,SamplingParams
+rows=json.loads(items.read_text(encoding='utf-8'))['items']
+engine=LLM(model=str(model),**CONFIG['engine_args'])
+generated=engine.generate([row['prompt'] for row in rows],SamplingParams(**CONFIG['sampling']),use_tqdm=False)
+if len(generated)!=len(rows):raise RuntimeError('inference output count differs')
+predictions=[]
+for row,response in zip(rows,generated):
+    if response.prompt!=row['prompt']:raise RuntimeError('inference prompt alignment differs')
+    completions=[{'text':item.text,'tokens':len(item.token_ids)} for item in response.outputs]
+    if len(completions)!=CONFIG['sampling'].get('n',1):raise RuntimeError('inference completion count differs')
+    predictions.append({'id':row['id'],'outputs':completions,'prompt_tokens':len(response.prompt_token_ids)})
+verify()
+out.mkdir(parents=True,exist_ok=True)
+(out/'predictions.json').write_text(json.dumps({'schema_version':'rsiplat.vllm_batch.v1',
+    'model_sha256':CONFIG['model_sha256'],'items_sha256':CONFIG['items_sha256'],
+    'protocol_sha256':CONFIG['protocol_sha256'],'dependency_versions':CONFIG['dependencies'],
+    'predictions':predictions},ensure_ascii=False,allow_nan=False),encoding='utf-8')
+'''
+
+
+@dataclass(frozen=True)
+class VllmBatchAdapter:
+    lease: LeaseSpec
+    version: str
+    engine_args: Mapping[str,object] = field(default_factory=dict)
+    sampling: Mapping[str,object] = field(default_factory=dict)
+    dependencies: Mapping[str,str] = field(default_factory=dict)
+    python: str = 'python3'
+    env: Mapping[str,str] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.INFER:raise ValueError('vLLM target inference requires an INFER lease')
+        if (any(type(getattr(self.lease,name)) is not int for name in ('timeout_s','gpu','mem_gb','disk_gb'))
+                or type(self.lease.cpu) not in (int,float) or not math.isfinite(self.lease.cpu)):
+            raise ValueError('inference resource types must be valid numeric quantities')
+        if not isinstance(self.version,str) or not self.version.strip():raise ValueError('vLLM version must be pinned')
+        if not isinstance(self.python,str) or not self.python.strip():raise ValueError('inference interpreter is required')
+        for name in ('engine_args','sampling','dependencies','env'):
+            if not isinstance(getattr(self,name),Mapping):raise ValueError(name+' must be an object')
+            object.__setattr__(self,name,freeze_json(getattr(self,name)))
+        if {'model','tokenizer'}&set(self.engine_args):raise ValueError('vLLM model/tokenizer are bound to the submitted checkpoint')
+        pins=thaw_json(self.dependencies)
+        if 'vllm' in pins and pins['vllm']!=self.version:raise ValueError('vLLM version declarations conflict')
+        pins['vllm']=self.version
+        if any(not isinstance(name,str) or not name.strip() or not isinstance(value,str) or not value.strip() for name,value in pins.items()):
+            raise ValueError('inference dependency pins must be explicit strings')
+        object.__setattr__(self,'dependencies',freeze_json(pins))
+        if any(not isinstance(name,str) or not name or not isinstance(value,str) for name,value in self.env.items()):raise ValueError('inference env must contain strings')
+        count=self.sampling.get('n',1)
+        if type(count) is not int or count<1:raise ValueError('sampling n must be a positive integer')
+        json.dumps({'engine_args':thaw_json(self.engine_args),'sampling':thaw_json(self.sampling)},allow_nan=False)
+
+    def capabilities(self):return InferenceCapabilities('vllm_batch',frozenset({'text'}))
+
+    @property
+    def protocol_sha256(self):
+        body={'worker':_WORKER,'image':self.lease.image,'version':self.version,'engine_args':thaw_json(self.engine_args),
+              'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies),'python':self.python,'env':thaw_json(self.env)}
+        return hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+    def run(self,candidate,items,*,service,artifacts):
+        if candidate.kind is not CandidateKind.WEIGHTS or len(candidate.artifacts)!=1 or not candidate.artifacts[0].is_dir:
+            raise ValueError('vLLM requires one full checkpoint directory candidate')
+        artifacts.resolve(candidate.artifacts[0])
+        payload=json.loads(artifacts.read_text(items))
+        rows=payload.get('items') if isinstance(payload,dict) else None
+        if (not isinstance(rows,list) or not rows or any(not isinstance(row,dict) or set(row)!={'id','prompt'}
+                or not isinstance(row['id'],str) or not row['id'] or not isinstance(row['prompt'],str) for row in rows)
+                or len({row['id'] for row in rows})!=len(rows)):
+            raise ValueError('inference items require distinct IDs and text prompts')
+        config={'model_sha256':candidate.artifacts[0].sha256,'items_sha256':items.sha256,
+                'protocol_sha256':self.protocol_sha256,'engine_args':thaw_json(self.engine_args),
+                'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies)}
+        source='import json\nCONFIG=json.loads('+repr(json.dumps(config,allow_nan=False))+')\n'+_WORKER
+        runner=artifacts.add_text(source,'vllm_batch.py')
+        result=service.run(candidate,items,runner=runner,gpu=self.lease.gpu,timeout_s=self.lease.timeout_s,
+            image=self.lease.image,cpu=self.lease.cpu,mem_gb=self.lease.mem_gb,disk_gb=self.lease.disk_gb,
+            python=self.python,env=thaw_json(self.env),gpu_mem_gb=self.lease.gpu_mem_gb)
+        if result.ok:
+            output=json.loads((Path(artifacts.resolve(result.outputs))/'predictions.json').read_text(encoding='utf-8'))
+            if (output.get('schema_version')!='rsiplat.vllm_batch.v1' or output.get('model_sha256')!=config['model_sha256']
+                    or output.get('items_sha256')!=items.sha256 or output.get('protocol_sha256')!=self.protocol_sha256
+                    or output.get('dependency_versions')!=thaw_json(self.dependencies)
+                    or not isinstance(output.get('predictions'),list) or [row.get('id') for row in output['predictions']]!=[row['id'] for row in rows]):
+                raise ValueError('vLLM output identity or sample alignment differs')
+            for row in output['predictions']:
+                values=row.get('outputs')
+                if (type(row.get('prompt_tokens')) is not int or row['prompt_tokens']<0
+                        or not isinstance(values,list) or len(values)!=self.sampling.get('n',1)
+                        or any(not isinstance(value,dict) or not isinstance(value.get('text'),str)
+                               or type(value.get('tokens')) is not int or value['tokens']<0 for value in values)):
+                    raise ValueError('vLLM output text or measured token counts are invalid')
+        return result

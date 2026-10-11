@@ -215,29 +215,32 @@ class InferService:
         self._task = task
 
     def run(self, candidate: Candidate, items: ArtifactRef, *, runner: ArtifactRef | None = None,
-            gpu: int = 0, timeout_s: int = 1800, image: str | None = None) -> InferResult:
+            gpu: int = 0, timeout_s: int = 1800, image: str | None = None,
+            cpu: float = 2.0, mem_gb: int = 8, disk_gb: int = 20,
+            python: str = 'python', env: Mapping[str,str] | None = None,
+            gpu_mem_gb: int | None = None) -> InferResult:
         tmpl = self._task.extra.get("infer_cmd")
         if runner is None and not tmpl:
             raise ValueError("no runner given and Task Spec has no default infer_cmd")
         spec = LeaseSpec(role=Role.INFER, image=image or self._task.default_image, timeout_s=timeout_s + 120,
-                         gpu=gpu, label=f"infer:{candidate.id}")
+                         gpu=gpu,gpu_mem_gb=gpu_mem_gb,cpu=cpu,mem_gb=mem_gb,disk_gb=disk_gb,label=f"infer:{candidate.id}")
         subst = {"items": f"/job/items/{items.name}", "out": "/job/out", "runner": "/job/runner.py",
                  "candidate": "/job/candidate" if len(candidate.artifacts) > 1 else f"/job/candidate/{candidate.artifacts[0].name}"}
         out: ArtifactRef | None = None
         res = ExecResult(exit_code=-1, stdout="", stderr="lease never became READY", duration_s=0.0)
         lid = self._compute.request(spec)
         try:
-            if self._compute.wait(lid, "READY", timeout_s).terminal:
-                raise RuntimeError(f"infer lease {lid} ended before READY")
+            from rsiplat.compute.readiness import wait_compute_ready
+            wait_compute_ready(self._compute,lid,timeout_s)
             self._compute.put(lid, items, subst["items"])
             for a in candidate.artifacts:
                 self._compute.put(lid, a, f"/job/candidate/{a.name}")
             if runner is not None:
                 self._compute.put(lid, runner, subst["runner"])
-                argv_t = ["python", "{runner}", "--candidate", "{candidate}", "--items", "{items}", "--out", "{out}"]
+                argv_t = [python, "{runner}", "--candidate", "{candidate}", "--items", "{items}", "--out", "{out}"]
             else:
                 argv_t = list(tmpl)
-            res = self._compute.exec(lid, subst_argv(argv_t, subst), timeout_s=timeout_s)
+            res = self._compute.exec(lid, subst_argv(argv_t, subst), timeout_s=timeout_s,env=env)
             if res.ok:
                 try:
                     out = self._compute.get(lid, subst["out"])

@@ -1,0 +1,69 @@
+# 可配置Target批量推理
+
+状态：InferenceAdapter/InferenceCapabilities、注册装配和vLLM文本batch插件初版
+已实现，复用InferService。当前只有Host端API和CPU协议fixture检查；没有实际
+vLLM、模型、GPU、服务部署或五任务验收，也尚未接入Agent推理CLI。
+
+## 接口与分工
+
+公共接口是capabilities/run，按inference类别注册factory。能力声明输入类型、
+异步和serving支持；当前batch装配拒绝未实现的异步/serving声明。用户插件不必
+修改Kernel，库命令与原生输出规则放在inferencers插件中。
+
+InferService统一申请INFER角色、传输候选与输入、执行runner、收集制品、释放
+和资源回执。资源观察失败继续等待原租约至配置期限；不因此创建第二个任务。
+env仍经过Gateway，不能替换策略注入变量。库依赖由所选镜像提供，平台不会
+安装vLLM或改变Driver绑定。这个batch接口与ModelServingAdapter的长生命周期
+deploy/health/infer/handover/stop是不同能力，后者仍需配置化接入和实际验证。
+
+## vLLM配置示例
+
+下面需要替换真实版本、镜像和已授权制品，没有默认MiniCPM模型或集群路径。
+
+```python
+from rsiplat.inference_runtime import inference_adapter_from_config
+
+adapter = inference_adapter_from_config({
+    "adapter": "vllm_batch", "version": "<实际固定版本>",
+    "lease": {"image": "<固定推理镜像>", "timeout_s": 7200,
+              "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40},
+    "python": "python3",
+    "engine_args": {"dtype": "auto", "max_model_len": 8192},
+    "sampling": {"temperature": 0, "max_tokens": 512, "n": 1},
+    "required_input_types": ["text"]
+})
+result = adapter.run(candidate, items_ref,
+                     service=host.agent_context().infer, artifacts=host.artifacts)
+```
+
+candidate为WEIGHTS且只有一个完整模型目录ArtifactRef。items_ref为冻结JSON文件：
+
+```json
+{"items":[{"id":"example-1","prompt":"完整提示词"}]}
+```
+
+ID必须唯一，输入只有id/prompt文本。插件不会自动套chat template或改写提示词；
+提示词语义由研究者或固定benchmark插件决定。engine_args不能重绑model/tokenizer，
+它们取自提交checkpoint。其余引擎/采样参数由固定库版本验证，未知参数失败而非
+默默忽略。多模态、token输入和serve当前未声明支持。
+
+lease只接受image、timeout_s、gpu/gpu_mem_gb、cpu、mem_gb和disk_gb，role固定
+为INFER；服务沿用候选标签，并在执行timeout外保留120秒资源收集余量。配置
+解释器负责runner和库，配置版本/依赖在同一环境中核验，不取Host解释器路径。
+
+## 身份、结果和证据范围
+
+worker评分前后校验模型与items的ArtifactStore摘要、依赖版本；runner摘要及
+固定配置形成protocol_sha256（包括镜像声明和代码）。输出数量、原始prompt
+顺序、ID、完成项数量、文本和token计数均检查。结果为predictions.json目录
+制品，包含输入/模型/协议身份、逐条文本和已测token计数；资源用量由租约回执
+返回。Target生成的token记录不作为Driver请求扣费，也不声称已有独立Target
+token预算执行。未知资源用量保持null。
+
+输出结构校验失败不返回有效结果；命令失败或输入变化不收集成功输出，资源均
+释放。结构/身份通过不是模型数值或benchmark语义已验收；tokenizer、模型架构、
+硬件/驱动、实际镜像内容和采样语义仍须验证。LocalProcessBackend没有隔离，
+只用于真实CPU子进程协议检查，测试内的vLLM模块和版本元数据为显式fixture。
+
+接下来需要Agent权限与异步入口、真实vLLM加载、serving装配、恢复及统一
+训练→推理→固定评测的模型证据。五项复现和多层RSI目标保持完整。

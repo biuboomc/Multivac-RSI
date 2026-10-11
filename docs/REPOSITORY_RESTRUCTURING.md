@@ -369,6 +369,27 @@ Agent新增train.evaluate：只选择当前运行中完成的训练job、稳定a
 真实库/模型兼容性、vLLM推理装配、训练恢复、远端隔离和五项固定协议仍待验收。
 本轮不缩小平台总目标，也不把脚本式通路检查作为真实Agent自主研究验收。
 
+## 第十五批：Target批量推理插件初版（2026-10-12）
+
+新增InferenceAdapter/InferenceCapabilities与inference注册装配，vLLM插件负责
+引擎/采样配置、版本核验、输入身份及原生输出解析。InferService复用现有
+INFER角色、预算、资源执行与制品收集，补齐CPU/内存/磁盘/GPU内存、解释器和
+env配置，共用资源readiness观察机制。没有Driver重绑或训练库/任务研究分支。
+
+文本batch只接收唯一ID与prompt，模型/tokenizer取提交checkpoint；worker
+前后校验模型/items与依赖，检查原始prompt顺序及完成项数。Host再核验模型/
+输入/协议身份、ID、文本和已测token计数，错误结果不返回为成功。同步batch
+接口拒绝异步/serving能力声明，不把batch当作长期服务或VLM支持。
+
+新增11项CPU协议检查，使用明确的vLLM模块/metadata fixture，覆盖实际进程、
+配置/输入拒绝、版本不符、模型修改、prompt顺序、非法文本与资源释放。没有
+实际vLLM或模型调用。wheel从干净源码重建并扩展源码一致性检查；完整回归
+1596 passed、70 skipped、1条既有tar解包弃用警告。文档见
+CONFIGURED_INFERENCE_ADAPTERS.md。
+
+现仅Host端接口，尚未接Agent推理CLI、配置化serve和恢复；实际镜像/模型兼容、
+三库模型闭环及五项协议仍pending。未申请GPU、安装库或部署远端。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

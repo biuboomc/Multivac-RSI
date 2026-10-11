@@ -1,0 +1,37 @@
+"""Explicit target inference factory selection; no Driver or scheduler choices."""
+from collections.abc import Mapping
+from rsiplat.adapters import AdapterRegistry
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.inference import InferenceCapabilities
+
+
+def default_inference_registry():
+    from rsiplat.inferencers.vllm import VllmBatchAdapter
+    from rsiplat.compute.lease import LeaseSpec,Role
+    registry=AdapterRegistry()
+    def factory(configuration):
+        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown vLLM inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env') if key in configuration}
+        return VllmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    registry.register('inference','vllm_batch',factory)
+    return registry
+
+
+def inference_adapter_from_config(configuration,*,registry=None):
+    if not isinstance(configuration,Mapping):raise ValueError('inference configuration must be an object')
+    registry=registry if registry is not None else default_inference_registry()
+    configured=thaw_json(freeze_json(configuration))
+    adapter=registry.validate('inference',registry.create('inference',configured.get('adapter',''),configuration=configured))
+    caps=adapter.capabilities()
+    if not isinstance(caps,InferenceCapabilities) or caps.name!=configured.get('adapter'):
+        raise ValueError('inference capability identity differs')
+    if caps.asynchronous or caps.serving:raise ValueError('batch inference contract does not implement async or serving')
+    required=configured.get('required_input_types',[])
+    if (not isinstance(required,list) or any(not isinstance(name,str) or not name for name in required)
+            or len(set(required))!=len(required) or not set(required)<=caps.input_types):
+        raise ValueError('requested inference input types are unsupported')
+    return adapter

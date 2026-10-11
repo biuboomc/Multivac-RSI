@@ -18,6 +18,7 @@ from rsiplat.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, Role
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.candidate import ArtifactRef
 from rsiplat.training import TrainingAdapter, TrainingCapabilities, TrainingPlan
+from rsiplat.inference import InferenceAdapter, InferenceCapabilities
 
 
 class ComputeAdapter(Protocol):
@@ -364,6 +365,7 @@ class AdapterRegistry:
 
 
 ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
+    "inference": ("capabilities", "run"),
     "training": ("capabilities", "prepare", "train"),
     "compute": ("provision", "lease", "wait", "exec", "logs", "put", "get", "release", "usage"),
     "environment": ("reset", "observe", "act", "snapshot", "restore", "close"),
@@ -382,4 +384,5 @@ __all__ = [
     "EnvironmentAdapter", "EnvironmentAdapterBridge", "EvaluationAdapter", "EvaluationReceipt",
     "ModelServingAdapter", "ModelServingAdapterBridge",
     "TrainingAdapter", "TrainingCapabilities", "TrainingPlan",
+    "InferenceAdapter", "InferenceCapabilities",
 ]

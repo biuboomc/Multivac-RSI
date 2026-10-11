@@ -18,5 +18,6 @@ def test_wheel_has_current_runtime_without_retired_modules():
                      'evaluation_backend.py','evaluation_runtime.py','eval_config.py','run_intent.py','task_package.py',
                      'evaluators/group.py','evaluators/lm_eval_harness.py','evaluation_execution.py',
                      'training.py','training_runtime.py','trainers/llamafactory.py','services.py','compute/readiness.py',
-                     'driver_proxy.py','training_action.py','training_launch.py','agent_gate.py','agent_cli.py','host.py','candidate.py']:
+                     'driver_proxy.py','training_action.py','training_launch.py','agent_gate.py','agent_cli.py','host.py','candidate.py',
+                     'inference.py','inference_runtime.py','inferencers/vllm.py','adapters.py']:
             assert archive.read('rsiplat/'+name)==(ROOT/'src/rsiplat'/name).read_bytes()
