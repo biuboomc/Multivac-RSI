@@ -1,5 +1,5 @@
 """Configured Host-owned driver transport and transient worker credentials."""
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from dataclasses import dataclass,replace
 from importlib import metadata
 from collections.abc import Mapping
@@ -72,6 +72,12 @@ def configured_model_client(host,driver_spec,transport,*,opener=None):
             require_process_identity=config.get('service_identity','lease')=='process')
         with guard.request():pass  # Refuse stale deployment before proxy/worker allocation.
     bound=selected_bound_entry(config['bounds_plugin']).load()(driver=driver_spec,**dict(config.get('options',{})))
+    active=True
+    @contextmanager
+    def request_scope():
+        if not active:raise RuntimeError('configured model client context is closed')
+        with guard.request() if guard is not None else nullcontext():
+            yield
     try:
         caps=bound.capabilities()
         protocols=caps.get('protocols') if isinstance(caps,Mapping) else None
@@ -82,8 +88,9 @@ def configured_model_client(host,driver_spec,transport,*,opener=None):
         key=os.environ.get(driver_spec.api_key_env) if driver_spec.api_key_env else None
         if driver_spec.api_key_env and not key:raise ValueError('configured model credential environment variable is missing')
         yield OpenAICompatibleDriver(driver_spec,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
-            request_context=guard.request if guard is not None else None,opener=opener)
+            request_context=request_scope,opener=opener)
     finally:
+        active=False
         close=getattr(bound,'close',None)
         if close is not None:close()
 

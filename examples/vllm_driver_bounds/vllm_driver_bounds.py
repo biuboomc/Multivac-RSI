@@ -45,6 +45,7 @@ class ReviewedVllmBound:
                 raise ValueError('deployment evidence artifact differs')
         self.driver=driver;self.context=context
         self.reasoning_replay=proof.get('reasoning_text_replay_verified') is True
+        self.reasoning_alias_replay=proof.get('reasoning_alias_text_replay_verified') is True
 
     def capabilities(self):
         return {'version':'rsiplat.driver_bound.v1','enforced_total_tokens':True,
@@ -68,12 +69,14 @@ class ReviewedVllmBound:
             raise ValueError('a single chat sequence is required')
         # This first adapter covers textual messages/function tools only.
         for message in messages:
-            if set(message)-{'role','content','name','tool_call_id','tool_calls','function_call','reasoning_content'}:
+            if set(message)-{'role','content','name','tool_call_id','tool_calls','function_call','reasoning_content','reasoning'}:
                 raise ValueError('unsupported chat message feature')
-            if 'reasoning_content' in message and (message.get('role')!='assistant' or not isinstance(message['reasoning_content'],str)):
-                raise ValueError('reasoning replay requires assistant text')
-            if 'reasoning_content' in message and not self.reasoning_replay:
-                raise ValueError('reasoning replay is not covered by deployment evidence')
+            for field,verified in (('reasoning_content',self.reasoning_replay),('reasoning',self.reasoning_alias_replay)):
+                if field in message:
+                    if message.get('role')!='assistant' or not isinstance(message[field],str):
+                        raise ValueError('reasoning replay requires assistant text')
+                    if not verified:
+                        raise ValueError('reasoning replay is not covered by deployment evidence')
             if message.get('content') is not None and not isinstance(message['content'],str):
                 raise ValueError('multimodal input is not covered by this adapter')
         tools=request.get('tools',[])

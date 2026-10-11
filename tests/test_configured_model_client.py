@@ -33,6 +33,9 @@ def test_direct_client_settles_same_host_budget_without_proxy(gpu_host,monkeypat
         assert client.complete('classify',max_tokens=2)=='accepted'
     assert gpu_host.budget.remaining().llm_tokens==before-22
     assert closed==[True]
+    with pytest.raises(RuntimeError,match='context is closed'):
+        client.complete('late request',max_tokens=2)
+    assert gpu_host.budget.remaining().llm_tokens==before-22
 
 
 def test_missing_receipt_keeps_conservative_reservation(gpu_host,monkeypatch):

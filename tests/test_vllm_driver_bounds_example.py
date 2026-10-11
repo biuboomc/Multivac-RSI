@@ -35,16 +35,21 @@ def test_conservative_total_preserves_generation_and_counts_input(tmp_path):
     assert adapter.bound_request('/chat/completions',request(store=False))==390144
 
 
-def test_textual_assistant_reasoning_replay_uses_same_context_bound(tmp_path):
-    payload=request(messages=[{'role':'assistant','content':None,'reasoning_content':'think before invoking tools',
+@pytest.mark.parametrize('field,flag',[('reasoning_content','reasoning_text_replay_verified'),
+                                    ('reasoning','reasoning_alias_text_replay_verified')])
+def test_textual_assistant_reasoning_replay_uses_same_context_bound(tmp_path,field,flag):
+    payload=request(messages=[{'role':'assistant','content':None,field:'think before invoking tools',
                                'tool_calls':[{'id':'call-1','type':'function','function':{'name':'status','arguments':'{}'}}]},
                               {'role':'tool','tool_call_id':'call-1','content':'running'}])
-    assert bound(tmp_path,reasoning_text_replay_verified=True).bound_request('/chat/completions',payload)==390144
+    assert bound(tmp_path,**{flag:True}).bound_request('/chat/completions',payload)==390144
     with pytest.raises(ValueError,match='deployment evidence'):
         bound(tmp_path).bound_request('/chat/completions',payload)
     for role,value in [('user','text'),('assistant',{}),('assistant',[{'type':'text','text':'opaque'}]),('assistant',None)]:
         with pytest.raises(ValueError):
-            bound(tmp_path).bound_request('/chat/completions',request(messages=[{'role':role,'content':None,'reasoning_content':value}]))
+            bound(tmp_path,**{flag:True}).bound_request('/chat/completions',request(messages=[{'role':role,'content':None,field:value}]))
+    other='reasoning_alias_text_replay_verified' if field=='reasoning_content' else 'reasoning_text_replay_verified'
+    with pytest.raises(ValueError,match='deployment evidence'):
+        bound(tmp_path,**{other:True}).bound_request('/chat/completions',payload)
 
 
 @pytest.mark.parametrize('extra',[{'n':2},{'best_of':2},{'truncate_prompt_tokens':1},

@@ -108,22 +108,26 @@ class ManagedVllmService:
         short_usage['total_tokens']=sum(short_usage.values())
         if not 0 < short_usage['completion_tokens'] <= 1:
             raise ValueError('service did not enforce completion allowance')
-        measured.request_json('/chat/completions',{'model':driver.model,'messages':[
-            {'role':'user','content':'Inspect a tool status, then reply OK.'},
-            {'role':'assistant','content':None,'reasoning_content':'Inspect the status before replying.',
-             'tool_calls':[{'id':'fixed-status','type':'function','function':{'name':'status','arguments':'{}'}}]},
-            {'role':'tool','tool_call_id':'fixed-status','content':'running'}],
-            'tools':[{'type':'function','function':{'name':'status','description':'Return a fixed status',
-                      'parameters':{'type':'object','properties':{}}}}],'max_tokens':1})
-        replay_usage={key:measured.usage()[key]-usage[key] for key in ('prompt_tokens','completion_tokens')}
-        replay_usage['total_tokens']=sum(replay_usage.values())
-        if not 0 < replay_usage['completion_tokens'] <= 1:
-            raise ValueError('service did not enforce replay completion allowance')
+        replay_usage={}
+        for field in ('reasoning_content','reasoning'):
+            before=measured.usage()
+            measured.request_json('/chat/completions',{'model':driver.model,'messages':[
+                {'role':'user','content':'Inspect a tool status, then reply OK.'},
+                {'role':'assistant','content':None,field:'Inspect the status before replying.',
+                 'tool_calls':[{'id':'fixed-status','type':'function','function':{'name':'status','arguments':'{}'}}]},
+                {'role':'tool','tool_call_id':'fixed-status','content':'running'}],
+                'tools':[{'type':'function','function':{'name':'status','description':'Return a fixed status',
+                          'parameters':{'type':'object','properties':{}}}}],'max_tokens':1})
+            delta={key:measured.usage()[key]-before[key] for key in ('prompt_tokens','completion_tokens')}
+            delta['total_tokens']=sum(delta.values())
+            if not 0 < delta['completion_tokens'] <= 1:
+                raise ValueError('service did not enforce replay completion allowance')
+            replay_usage[field]=delta
         evidence=host.run_dir/'control/driver_service'
         evidence.mkdir()
         manifest={'schema_version':'rsiplat.vllm_context_bound.v1','base_url':endpoint,'model':driver.model,
             'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
-            'reasoning_text_replay_verified':True}
+            'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True}
         for name in ('implementation','negative_test'):
             artifact=self.compute.get(self.lease,'/job/service_bounds/'+name+'.json')
             path=evidence/(name+'.json')
@@ -137,7 +141,7 @@ class ManagedVllmService:
         receipt=evidence/'reviewed_receipt.json'
         receipt.write_text(json.dumps(manifest,indent=2)+'\n')
         host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
-            infrastructure_tokens=short_usage['total_tokens']+replay_usage['total_tokens'],
+            infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values()),
             gpu=1,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
         return {'base_url':endpoint,'service_binding':'configured-driver','bounds_options':
             {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
