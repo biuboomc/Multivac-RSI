@@ -6,7 +6,7 @@ fixture；没有实际vLLM、模型、GPU、服务部署或五任务验收。
 
 ## 接口与分工
 
-公共接口是capabilities/run/project_outputs，按inference类别注册factory。能力声明输入类型、
+公共接口是capabilities/run/project_outputs/project_artifact，按inference类别注册factory。能力声明输入类型、
 异步和serving支持；当前batch装配拒绝未实现的异步/serving声明。用户插件不必
 修改Kernel，库命令与原生输出规则放在inferencers插件中。
 
@@ -111,3 +111,9 @@ Monitor省略未知字段，持久化任务状态和Agent结果保留null。
 配置/授权摘要。Agent只看到manifest_sha256，不能提交自己的manifest。
 max_manifest_bytes可配置，默认4194304；超限不创建执行。已有但未登记的
 清单不能覆盖重跑。正式恢复仍未开放，见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
+
+成功/失败终态封存在terminal.json并以terminal_sha256关联state及Monitor。
+max_terminal_bytes默认8388608，可配置；证据写入失败显示unresolved，不重发。
+可信Host的restore_terminal=True要求原Ledger、所有作业已封存、配置及制品
+一致；复用原请求身份和预测，project_artifact只解析保留制品，不执行推理。
+正式native resume的联合装配仍未开放。

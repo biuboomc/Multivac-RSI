@@ -503,6 +503,32 @@ fresh-reader核验摘要、操作类型、启动授权及所有保留输入。Ar
 执行身份和终态证据，恢复typed计划/候选及评测handoff，再接入显式后端
 attach/observe/get/release和累计预算核验。当前清单不代表作业恢复已可用。
 
+## 第二十一批：封存终态与Host层已完成作业恢复（2026-10-12）
+
+公共OperationEvidence增加不可覆盖的终态文件，绑定原清单、结果及typed输出
+制品。state与Monitor结束事件记录terminal_sha256；max_terminal_bytes可配置，
+默认8388608。证据发布失败不先显示成功，状态为unresolved、不自动重发。
+
+Host层可显式恢复已封存的训练/推理作业。先核验所有清单、状态、输入/输出、
+回执与Ledger结算，再安装注册表；任何未完成、缺失或冲突记录均拒绝。训练
+恢复typed plan，核验执行器、recipe权限、能力和候选/父版本来源；推理复核
+授权模型来源，通过新project_artifact插件接口解析保留输出，不调用run或构造
+虚假的执行回执。原请求ID、候选和结果身份不变，重复提交只观察原终态。
+
+Ledger核验识别正式资源结算，不让随后诊断覆盖回执，并检查汇总用量。检查
+发现Gateway重复release原先丢失已测usage，现保留第一次结算的原回执；重复
+释放不再次记账。没有按库或任务处理失败、恢复或研究决策。
+
+CPU协议检查通过新Host/ArtifactStore和实际CLI验证成功/失败训练与推理恢复、
+原候选、预算起始时间、重复请求无新租约，以及异常结果/制品/账本、未完成
+状态拒绝。另检查发布失败为unresolved、基础设施失败的原结算可恢复。定向
+恢复/异常/推理检查32项通过；完整回归1659 passed、71 skipped、1条既有tar
+解包弃用警告。wheel从干净源码重建，源码契约涵盖Gateway回执修复。
+
+正式native resume仍拒绝配置研究作业，联合启动预检查、Agent会话、模型目录、
+评测handoff及Driver绑定尚未装配，不能因Host层API通过而放开。运行中作业
+接回仍需后端契约；五项复现均未验收。本轮没有模型、GPU、安装或远端部署。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

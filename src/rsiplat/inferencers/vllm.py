@@ -90,7 +90,10 @@ class VllmBatchAdapter:
 
     def project_outputs(self,result,*,artifacts):
         if not result.ok:raise ValueError('failed inference has no public output')
-        return json.loads((Path(artifacts.resolve(result.outputs))/'predictions.json').read_text(encoding='utf-8'))
+        return self.project_artifact(result.outputs,artifacts=artifacts)
+
+    def project_artifact(self,outputs,*,artifacts):
+        return json.loads((Path(artifacts.resolve(outputs))/'predictions.json').read_text(encoding='utf-8'))
 
     @property
     def protocol_sha256(self):

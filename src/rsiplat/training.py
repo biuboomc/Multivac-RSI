@@ -97,6 +97,19 @@ class TrainingPlan:
     def sha256(self):
         return hashlib.sha256(json.dumps(self.to_dict(),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
+    @classmethod
+    def from_dict(cls,value):
+        required={'schema_version','adapter','algorithm','inputs','command','lease','json_inputs','python','env','dependencies','metadata','executor_sha256'}
+        if not isinstance(value,Mapping) or set(value)!=required or value['schema_version']!='rsiplat.training_plan.v1':
+            raise ValueError('retained training plan schema differs')
+        lease=dict(value['lease']);lease['role']=Role(lease['role'])
+        plan=cls(adapter=value['adapter'],algorithm=value['algorithm'],
+            inputs={name:ArtifactRef(**ref) for name,ref in value['inputs'].items()},command=tuple(value['command']),
+            lease=LeaseSpec(**lease),json_inputs=tuple(value['json_inputs']),python=value['python'],env=value['env'],
+            dependencies=value['dependencies'],metadata=value['metadata'])
+        if plan.executor_sha256!=value['executor_sha256']:raise ValueError('retained training executor differs')
+        return plan
+
 
 class TrainingAdapter(Protocol):
     def capabilities(self) -> TrainingCapabilities: ...

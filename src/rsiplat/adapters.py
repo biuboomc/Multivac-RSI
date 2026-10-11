@@ -365,7 +365,7 @@ class AdapterRegistry:
 
 
 ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
-    "inference": ("capabilities", "run", "project_outputs"),
+    "inference": ("capabilities", "run", "project_outputs", "project_artifact"),
     "training": ("capabilities", "prepare", "train"),
     "compute": ("provision", "lease", "wait", "exec", "logs", "put", "get", "release", "usage"),
     "environment": ("reset", "observe", "act", "snapshot", "restore", "close"),

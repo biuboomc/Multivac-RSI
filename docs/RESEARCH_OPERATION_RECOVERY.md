@@ -27,19 +27,42 @@ manifest_sha256。重复提交已登记任务只观察原任务；已有清单�
 所有输入制品。ArtifactStore在冷读和热读中复核摘要、类型、大小、目录范围及
 链接；嵌套文件名按保留引用定位。工作区后续修改不会替换冻结输入。
 
-## 尚未完成的恢复路径
+## 当前已实现：终态封存与Host层恢复
+
+终态写入不可覆盖的terminal.json，绑定原manifest摘要、完整公开结果和已接受
+输出制品。state.json保存terminal_sha256，Monitor结束事件记录同一摘要。
+max_terminal_bytes由训练/推理配置设置，默认8388608。写入失败不发布成功；
+观察返回unresolved、evidence_unresolved，原ID不能因此触发新执行。
+
+可信Host可显式用restore_terminal=True和原ledger打开保留目录。所有作业必须
+已有封存终态；先核验全部记录，再安装恢复注册表，失败不部分恢复。原控制器
+必须已停止。公共恢复检查manifest、终态/state一致性、输入/输出内容及逐租约
+结算。匹配正式LEASE/INFRA_FAILURE结算，不用后续诊断覆盖回执，并复核汇总
+用量。恢复不记新资源消耗，Host预算由原Ledger恢复且起始时间保持原值。
+
+训练从原清单恢复typed plan并复核执行器、计划摘要、recipe权限和当前插件
+能力；候选来源、父版本和制品保持原身份。推理复核当前授权模型来源，并通过
+插件project_artifact读取原输出，与封存的预测比较，不调用run或伪造ExecResult。
+Agent经原CLI读取status/wait，重复提交原ID只观察原终态。失败结果也可恢复。
+
+Compute的终态释放返回原结算回执，重复release不丢失已测用量或再次扣费。
+CPU协议检查使用新Host和ArtifactStore验证成功/失败恢复、原候选、预算连续性、
+重复请求无新租约，以及异常证据/未完成状态拒绝。不是实际模型或后端验收。
+
+## 尚未完成的联合恢复路径
 
 | 证据或能力 | 当前情况 | 恢复所需工作 |
 | --- | --- | --- |
-| 原始输入、计划与授权 | 已有私有清单与fresh-reader验证 | 接入正式恢复并重建typed plan，复核执行器和能力 |
-| 已完成候选和结果 | 有state.json、制品、资源回执 | 验证终态与制品来源，恢复模型目录及评测提交身份 |
+| 原始输入、计划与授权 | 已有私有清单及typed plan恢复核验 | 接入正式启动预检查与恢复装配 |
+| 已完成候选和结果 | 已有封存结果、制品和Ledger核验及Host层恢复 | 联合恢复模型目录、评测提交与Agent会话身份 |
 | 执行中的资源 | 现有Compute运行句柄在内存中 | 持久化申请/执行身份，声明后端attach/observe/get/release能力 |
 | 申请确认前中断 | 尚无提交事务与远端幂等握手 | 保留不确定状态，按原身份查询，不能直接重复provision |
 | 累计预算 | 有Ledger/Budget恢复机制 | 核对未结算租约和唯一charge身份，不重置或重复扣费 |
 | Agent会话 | 有显式native checkpoint路径 | 联合恢复研究操作、模型来源、评测handoff与Driver绑定 |
 
-目前配置training或inference的正式resume仍明确拒绝。私有清单和CPU协议
-检查不代表作业恢复已经可用，也不证明真实库、镜像、模型或后端隔离通过。
+目前配置training或inference的正式resume仍明确拒绝。Host层终态恢复尚未
+与native checkpoint启动、评测handoff和Driver绑定联合装配，不声明正式运行
+可以恢复。CPU检查也不证明真实库、镜像、模型或后端隔离通过。
 恢复只支持新的公共运行时，不增加旧Host循环或旧实验格式兼容。
 
 ## 后续验收

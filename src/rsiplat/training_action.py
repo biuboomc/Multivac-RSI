@@ -1,6 +1,6 @@
 """Agent-requested training jobs under frozen startup authority."""
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout,Future
+from dataclasses import replace,asdict
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +12,8 @@ from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
 from rsiplat.training import TrainingRecipePolicy, prepare_training_request
 from rsiplat.workspace_inputs import workspace_relative, snapshot_workspace_input
 from rsiplat.operation_evidence import OperationEvidence
+from rsiplat.candidate import Candidate
+from rsiplat.training import TrainingPlan
 
 
 def _digest(value):
@@ -21,7 +23,9 @@ def _digest(value):
 class TrainingAction:
     def __init__(self,*,adapter,service,artifacts,model,policy,workroot,run_dir,journal,startup_authority,
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
-                 max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304):
+                 max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304,
+                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None):
+        if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if not isinstance(policy,TrainingRecipePolicy):raise ValueError('training requires a recipe policy')
         if type(allow_model_evolution) is not bool:raise ValueError('model evolution flag must be boolean')
         if any(type(value) is not int or value<1 for value in (max_data_bytes,max_request_bytes,max_parallel)):
@@ -37,12 +41,48 @@ class TrainingAction:
         for ref in self.fixed_inputs.values():artifacts.resolve(ref)
         self.limits=(max_data_bytes,max_request_bytes)
         self.allow_model_evolution=allow_model_evolution
-        self.root=Path(run_dir);self.root.mkdir(parents=True,exist_ok=False)
+        self.root=Path(run_dir)
+        if restore_terminal:
+            if not self.root.is_dir() or self.root.is_symlink():raise ValueError('retained training directory is missing or linked')
+        else:self.root.mkdir(parents=True,exist_ok=False)
         self.journal=journal
-        self.evidence=OperationEvidence(kind='training',root=self.root,authority=startup_authority,max_bytes=max_manifest_bytes)
+        self.evidence=OperationEvidence(kind='training',root=self.root,authority=startup_authority,
+            max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
         self._jobs={};self._lock=threading.RLock();self._closed=False
         self.evaluator=None;self._evaluation_requests={}
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix='agent-training')
+        if restore_terminal:
+            if ledger is None:raise ValueError('restored training requires the original ledger')
+            self._restore_terminal(ledger)
+
+    def _restore_terminal(self,ledger):
+        restored={}
+        for snapshot in self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger):
+            state=snapshot['state'];manifest=snapshot['manifest'];payload=manifest['payload']
+            plan=TrainingPlan.from_dict(payload['plan'])
+            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=self.policy.sha256:
+                raise ValueError('retained training plan or policy differs')
+            if plan.adapter!=self.adapter.capabilities().name or plan.algorithm not in self.adapter.capabilities().algorithms:
+                raise ValueError('retained training adapter capability differs')
+            candidate=Candidate.from_dict(state['candidate']) if state.get('candidate') is not None else None
+            if (state['state']=='completed' and (candidate is None or candidate.meta.get('training_plan_sha256')!=plan.sha256)
+                or state['state']=='failed' and candidate is not None):raise ValueError('retained training candidate differs')
+            if snapshot['terminal']['outputs']!=([asdict(ref) for ref in candidate.artifacts] if candidate else []):
+                raise ValueError('retained training output references differ')
+            future=Future();future.set_result(None)
+            restored[state['job_id']]={'id':state['job_id'],'state':state['state'],'plan':plan,'binding':manifest['binding_sha256'],
+                'manifest_sha256':state['manifest_sha256'],'terminal_sha256':state['terminal_sha256'],
+                'candidate':candidate,'parent':Candidate.from_dict(payload['parent']) if payload['parent'] else None,
+                'usage':state['usage'],'resource_receipts':state['resource_receipts'],'future':future,'request':payload['request']}
+        for entry in restored.values():
+            base=entry['request'].get('base_job_id')
+            if base is not None:
+                parent=restored.get(base)
+                if (not self.allow_model_evolution or parent is None or parent['candidate'] is None or entry['parent'] is None
+                    or entry['parent'].to_dict()!=parent['candidate'].to_dict()):raise ValueError('retained model evolution source differs')
+        self._jobs=restored
+        for entry in restored.values():self.journal.append('training_restored',job_id=entry['id'],
+            state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent')
 
     def describe(self):
         caps=TaskActionCapabilities('training',operations=frozenset({'submit','status','wait'}))
@@ -116,15 +156,23 @@ class TrainingAction:
     def _project(self,entry):
         result={'job_id':entry['id'],'state':entry['state'],'plan_sha256':entry['plan'].sha256}
         result['manifest_sha256']=entry['manifest_sha256']
+        if entry.get('terminal_sha256') is not None:result['terminal_sha256']=entry['terminal_sha256']
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
         result['usage']=entry.get('usage')
         result['resource_receipts']=entry.get('resource_receipts',[])
         if entry['state']=='failed':result['failure']={'code':'training_failed','retryable':False}
+        future=entry.get('future')
+        if entry['state']=='running' and future is not None and future.done() and future.exception() is not None:
+            result['state']='unresolved';result['failure']={'code':'evidence_unresolved','retryable':False}
         return result
 
     def _persist(self,entry):
         folder=self.root/entry['id'];folder.mkdir(exist_ok=True)
         body={**self._project(entry),'binding_sha256':entry['binding']}
+        if entry['state'] in {'completed','failed'} and entry.get('terminal_sha256') is None:
+            entry['terminal_sha256']=self.evidence.seal_terminal(entry['id'],entry['manifest_sha256'],body,
+                entry['candidate'].artifacts if entry['candidate'] else ())
+            body['terminal_sha256']=entry['terminal_sha256']
         temporary=folder/'state.tmp';temporary.write_text(json.dumps(body,indent=2,allow_nan=False),encoding='utf-8')
         temporary.replace(folder/'state.json')
 
@@ -183,9 +231,11 @@ class TrainingAction:
                 (self.root/entry['id']/'diagnostic.json').write_text(json.dumps({'error_type':type(error).__name__}),encoding='utf-8')
         finally:
             with self._lock:
-                entry.update(capture.project());entry.update(state=state,candidate=candidate);self._persist(entry)
+                terminal={**entry,**capture.project(),'state':state,'candidate':candidate}
+                self._persist(terminal);entry.update(terminal)
                 capture.note(self.journal,'training',entry['id'])
                 self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
+                                    terminal_sha256=entry['terminal_sha256'],
                                     plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
 
     def call(self,operation,payload):

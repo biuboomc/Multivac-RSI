@@ -222,3 +222,9 @@ Agent状态包含usage和resource_receipts。没有已返回回执时为null和�
 输入引用及启动授权摘要；Agent只看到manifest_sha256。max_manifest_bytes
 可配置，默认4194304，超限不创建执行。新读取器核验所有输入及授权；正式
 作业恢复仍未开放。见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
+
+终态另封存在terminal.json，并以terminal_sha256关联state及Monitor。
+max_terminal_bytes默认8388608，可配置。可信Host可显式restore_terminal=True
+并提供原Ledger，恢复typed plan、候选、父版本和原回执；核验全部作业后安装
+注册表，重复请求不重训，不再记账。证据不完整显示unresolved或拒绝恢复。
+正式native resume与评测handoff的联合装配仍未开放。

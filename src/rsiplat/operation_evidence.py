@@ -19,12 +19,13 @@ def _digest(value):return hashlib.sha256(_encoded(value)).hexdigest()
 
 
 class OperationEvidence:
-    def __init__(self,*,kind,root,authority,max_bytes=4194304):
+    def __init__(self,*,kind,root,authority,max_bytes=4194304,max_terminal_bytes=8388608):
         if not isinstance(kind,str) or not kind:raise ValueError('operation kind is required')
         if not isinstance(authority,Mapping) or not authority:raise ValueError('operation startup authority is required')
-        if type(max_bytes) is not int or max_bytes<1:raise ValueError('operation manifest limit must be positive')
+        if any(type(value) is not int or value<1 for value in (max_bytes,max_terminal_bytes)):raise ValueError('operation evidence limits must be positive')
         self.kind=kind;self.root=Path(root).resolve(strict=True)
         self.authority_sha256=_digest(authority);self.max_bytes=max_bytes
+        self.max_terminal_bytes=max_terminal_bytes
 
     def _path(self,identifier):
         if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):
@@ -78,3 +79,88 @@ class OperationEvidence:
             path=artifacts.resolve(ref)
             if path.is_dir()!=ref.is_dir:raise ValueError('retained input type differs')
         return thaw_json(freeze_json(body))
+
+    def seal_terminal(self,identifier,manifest_sha256,result,outputs):
+        if not isinstance(result,Mapping) or result.get('state') not in {'completed','failed'}:
+            raise ValueError('only terminal operations can be sealed')
+        if result.get('manifest_sha256')!=manifest_sha256 or result.get('job_id')!=identifier:
+            raise ValueError('terminal operation identity differs')
+        if any(not isinstance(ref,ArtifactRef) for ref in outputs):raise TypeError('terminal outputs must be typed references')
+        if result['state']=='failed' and outputs:raise ValueError('failed operation cannot publish accepted outputs')
+        body={'schema_version':'rsiplat.operation_terminal.v1','kind':self.kind,'request_id':identifier,
+              'manifest_sha256':manifest_sha256,'result':result,'outputs':[asdict(ref) for ref in outputs]}
+        sha=_digest(body);encoded=_encoded({'terminal':body,'terminal_sha256':sha})
+        if len(encoded)>self.max_terminal_bytes:raise ValueError('operation terminal evidence exceeds configured size limit')
+        path=self._path(identifier).with_name('terminal.json')
+        with path.open('xb') as stream:
+            stream.write(encoded);stream.flush();os.fsync(stream.fileno())
+        return sha
+
+    def terminal_snapshots(self,*,artifacts,ledger):
+        """Verify all retained operations before callers install any restored jobs."""
+        snapshots=[]
+        for folder in sorted(self.root.iterdir()):
+            if not folder.is_dir():raise ValueError('operation directory contains unexpected files')
+            state_path=self._path(folder.name).with_name('state.json')
+            if state_path.is_symlink() or not state_path.is_file():raise ValueError('operation state missing or linked')
+            with state_path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
+            if len(raw)>self.max_terminal_bytes:raise ValueError('operation state exceeds configured size limit')
+            state=json.loads(raw)
+            if not isinstance(state,dict) or state.get('state') not in {'completed','failed'}:
+                raise ValueError('unfinished operation requires execution reattachment; do not redispatch')
+            sha=state.get('terminal_sha256')
+            if not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha):raise ValueError('terminal operation lacks sealed evidence')
+            path=state_path.with_name('terminal.json')
+            if path.is_symlink() or not path.is_file():raise ValueError('terminal operation evidence missing or linked')
+            with path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
+            if len(raw)>self.max_terminal_bytes:raise ValueError('terminal operation evidence exceeds configured size limit')
+            envelope=json.loads(raw)
+            if not isinstance(envelope,dict) or set(envelope)!={'terminal','terminal_sha256'}:
+                raise ValueError('terminal operation envelope differs')
+            body=envelope['terminal']
+            if (not isinstance(body,dict) or set(body)!={'schema_version','kind','request_id','manifest_sha256','result','outputs'}
+                or body['schema_version']!='rsiplat.operation_terminal.v1' or body['kind']!=self.kind
+                or body['request_id']!=folder.name or envelope['terminal_sha256']!=sha or _digest(body)!=sha
+                or body['result']!={key:value for key,value in state.items() if key!='terminal_sha256'}):
+                raise ValueError('terminal operation identity or state differs')
+            manifest=self.load(folder.name,expected_sha256=body['manifest_sha256'],artifacts=artifacts)
+            if state.get('manifest_sha256')!=body['manifest_sha256'] or state.get('job_id')!=folder.name:
+                raise ValueError('terminal operation manifest binding differs')
+            if state.get('binding_sha256')!=manifest['binding_sha256']:raise ValueError('terminal operation input binding differs')
+            if not isinstance(body['outputs'],list) or state['state']=='failed' and body['outputs']:
+                raise ValueError('terminal operation output declarations differ')
+            for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
+            self._verify_receipts(state,ledger)
+            snapshots.append({'manifest':manifest,'terminal':body,'state':state})
+        return snapshots
+
+    @staticmethod
+    def _verify_receipts(state,ledger):
+        from rsiplat.budget import LedgerKind
+        from rsiplat.compute.lease import LeaseReceipt,LeaseId,Role,LeaseState,Usage
+        from rsiplat.service_receipts import ReceiptCapture
+        import math
+        receipts=state.get('resource_receipts',[])
+        if not isinstance(receipts,list):raise ValueError('terminal resource receipts differ')
+        records={entry.ref:entry for entry in ledger if entry.kind in {LedgerKind.LEASE,LedgerKind.INFRA_FAILURE}
+            and set(entry.data)=={'queued_s','provisioning_s','usage'}}
+        seen=set()
+        capture=ReceiptCapture(None)
+        for receipt in receipts:
+            if not isinstance(receipt,dict) or receipt.get('lease') in seen:raise ValueError('terminal receipt identity differs')
+            if (type(receipt.get('gpu_count')) is not int or receipt['gpu_count']<0
+                or type(receipt.get('infra_failure')) is not bool
+                or any(type(receipt.get(key)) not in (int,float) or not math.isfinite(receipt[key]) or receipt[key]<0
+                       for key in ('held_s','queued_s','provisioning_s'))):raise ValueError('terminal receipt metadata differs')
+            typed=LeaseReceipt(**{**receipt,'lease':LeaseId(receipt['lease']),'role':Role(receipt['role']),
+                'final_state':LeaseState(receipt['final_state']),'usage':Usage(**receipt['usage'])})
+            if not typed.final_state.terminal:raise ValueError('terminal receipt is not released')
+            capture.record(typed)
+            identifier=receipt.get('lease');seen.add(identifier);entry=records.get(identifier)
+            if (entry is None or entry.wall_s!=receipt.get('held_s')
+                or entry.gpu_s!=receipt.get('held_s',0)*receipt.get('gpu_count',0)
+                or entry.charged!= (not receipt.get('infra_failure'))
+                or entry.note!=f"role={receipt.get('role')} state={receipt.get('final_state')}"
+                or entry.data!={'queued_s':receipt.get('queued_s'),'provisioning_s':receipt.get('provisioning_s'),'usage':receipt.get('usage')}):
+                raise ValueError('terminal receipt lacks matching budget evidence')
+        if state.get('usage')!=capture.project()['usage']:raise ValueError('terminal aggregate usage differs')

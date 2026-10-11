@@ -87,6 +87,7 @@ class _Live:
     session: Session | None = None
     ready_deadline: float | None = None
     accounted: bool = False
+    final_receipt: LeaseReceipt | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -986,6 +987,7 @@ class PolicyGateway:
             return self._receipt(live, infra_failure=False, usage=usage)
 
     def _receipt(self, live: _Live, *, infra_failure: bool, usage: Usage | None, record: bool = True) -> LeaseReceipt:
+        if live.final_receipt is not None:return live.final_receipt
         rec = live.rec
         q, p, held = rec.durations()
         r = LeaseReceipt(
@@ -996,6 +998,7 @@ class PolicyGateway:
             with self.accounting_group.lock:
                 self.budget.charge_lease(r)
                 live.accounted = True
+                live.final_receipt = r
         return r
 
     # -------------------------------------------------------------- sweeping

@@ -1,5 +1,6 @@
 """Configured Agent inference over authorized run-owned candidates."""
 from dataclasses import asdict
+from rsiplat.candidate import ArtifactRef,Candidate
 import hashlib
 import json
 from pathlib import Path
@@ -11,15 +12,34 @@ from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
 
 class InferenceAction:
     def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,startup_authority,input_roots=('queries',),
-                 max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1,max_manifest_bytes=4194304):
+                 max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1,max_manifest_bytes=4194304,
+                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None):
+        if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if any(type(value) is not int or value<1 for value in (max_items_bytes,max_request_bytes,max_result_bytes)):
             raise ValueError('inference input/result limits must be positive')
         self.adapter,self.service,self.artifacts,self.catalog=adapter,service,artifacts,catalog
         self.workroot=Path(workroot).resolve(strict=True);self.input_roots=tuple(workspace_relative(value) for value in input_roots)
         if not self.input_roots:raise ValueError('inference input roots are required')
         self.limits=(max_items_bytes,max_request_bytes,max_result_bytes)
-        self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel)
-        self.jobs.evidence=OperationEvidence(kind='inference',root=self.jobs.root,authority=startup_authority,max_bytes=max_manifest_bytes)
+        self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel,restore_directory=restore_terminal)
+        self.jobs.evidence=OperationEvidence(kind='inference',root=self.jobs.root,authority=startup_authority,
+            max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
+        if restore_terminal:
+            if ledger is None:raise ValueError('restored inference requires the original ledger')
+            self.jobs.restore_terminal(artifacts=artifacts,ledger=ledger,validate_result=self._validate_restored)
+
+    def _validate_restored(self,snapshot):
+        state=snapshot['state'];manifest=snapshot['manifest'];body=manifest['payload']['request']
+        candidate=Candidate.from_dict(manifest['payload']['candidate'])
+        if self.catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():
+            raise ValueError('retained inference model source differs')
+        if state.get('model_id')!=body['model_id']:raise ValueError('retained inference selector differs')
+        if state['state']=='completed':
+            ref=ArtifactRef(**state['outputs'])
+            if snapshot['terminal']['outputs']!=[asdict(ref)]:raise ValueError('retained inference outputs differ')
+            if self.adapter.project_artifact(ref,artifacts=self.artifacts)!=state['predictions']:
+                raise ValueError('retained inference projection differs')
+        elif 'outputs' in state or 'predictions' in state:raise ValueError('failed inference has accepted outputs')
 
     def describe(self):
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
@@ -46,17 +66,20 @@ class InferenceAction:
         binding=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
             'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
         scoped_service,capture=self.service.with_receipt_capture()
+        accepted_outputs=[]
         def execute():
             try:
                 result=self.adapter.run(candidate,items,service=scoped_service,artifacts=self.artifacts)
                 if not result.ok:raise TaskActionError('inference did not produce accepted outputs')
                 public=self.adapter.project_outputs(result,artifacts=self.artifacts)
                 if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
+                accepted_outputs.append(result.outputs)
                 return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
             finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
         return self.jobs.submit(payload['request_id'],binding,execute,
             failure_projection=lambda:{**capture.project(),'model_id':body['model_id']},
             evidence_payload={'request':body,'candidate':candidate.to_dict()},
-            input_refs={'request':request,'items':items,**{'candidate.'+str(index):ref for index,ref in enumerate(candidate.artifacts)}})
+            input_refs={'request':request,'items':items,**{'candidate.'+str(index):ref for index,ref in enumerate(candidate.artifacts)}},
+            output_refs=lambda:accepted_outputs)
 
     def close(self):self.jobs.close()

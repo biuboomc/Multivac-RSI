@@ -1,5 +1,5 @@
 """Run-scoped asynchronous operations with stable identities and bounded waits."""
-from concurrent.futures import ThreadPoolExecutor,TimeoutError as FutureTimeout
+from concurrent.futures import ThreadPoolExecutor,TimeoutError as FutureTimeout,Future
 from collections.abc import Mapping
 import json
 from pathlib import Path
@@ -10,9 +10,13 @@ from rsiplat.task_actions import TaskActionError
 
 
 class OperationJobs:
-    def __init__(self,*,kind,run_dir,journal,max_parallel=1,evidence=None):
+    def __init__(self,*,kind,run_dir,journal,max_parallel=1,evidence=None,restore_directory=False):
+        if type(restore_directory) is not bool:raise ValueError('operation directory restoration must be boolean')
         if type(max_parallel) is not int or max_parallel<1:raise ValueError('operation concurrency must be positive')
-        self.kind=kind;self.root=Path(run_dir);self.root.mkdir(parents=True,exist_ok=False)
+        self.kind=kind;self.root=Path(run_dir)
+        if restore_directory:
+            if not self.root.is_dir() or self.root.is_symlink():raise ValueError('retained operation directory is missing or linked')
+        else:self.root.mkdir(parents=True,exist_ok=False)
         self.journal=journal;self._lock=threading.RLock();self._jobs={};self._closed=False
         self.evidence=evidence
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix=kind)
@@ -20,16 +24,22 @@ class OperationJobs:
     def _project(self,entry):
         result={'job_id':entry['id'],'state':entry['state'],'binding_sha256':entry['binding']}
         if entry.get('manifest_sha256') is not None:result['manifest_sha256']=entry['manifest_sha256']
+        if entry.get('terminal_sha256') is not None:result['terminal_sha256']=entry['terminal_sha256']
         if entry['result'] is not None:result.update(thaw_json(entry['result']))
         if entry['state']=='failed':result['failure']={'code':'operation_failed','retryable':False}
+        future=entry.get('future')
+        if entry['state']=='running' and future is not None and future.done() and future.exception() is not None:
+            result['state']='unresolved';result['failure']={'code':'evidence_unresolved','retryable':False}
         return result
 
     def _persist(self,entry):
         directory=self.root/entry['id'];directory.mkdir(exist_ok=True)
+        if self.evidence is not None and entry['state'] in {'completed','failed'} and entry.get('terminal_sha256') is None:
+            entry['terminal_sha256']=self.evidence.seal_terminal(entry['id'],entry['manifest_sha256'],self._project(entry),entry.get('outputs',()))
         temporary=directory/'state.tmp';temporary.write_text(json.dumps(self._project(entry),indent=2,allow_nan=False),encoding='utf-8')
         temporary.replace(directory/'state.json')
 
-    def submit(self,identifier,binding,execute,*,failure_projection=None,evidence_payload=None,input_refs=None):
+    def submit(self,identifier,binding,execute,*,failure_projection=None,evidence_payload=None,input_refs=None,output_refs=None):
         if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):raise TaskActionError('operation identity is invalid')
         with self._lock:
             if self._closed:raise TaskActionError('operation service is closed')
@@ -43,30 +53,35 @@ class OperationJobs:
             self._persist(entry);self._jobs[identifier]=entry
             self.journal.append(self.kind+'_submitted',job_id=identifier,binding_sha256=binding,
                 manifest_sha256=entry.get('manifest_sha256'),research_owner='agent')
-            entry['future']=self._pool.submit(self._run,entry,execute,failure_projection)
+            entry['future']=self._pool.submit(self._run,entry,execute,failure_projection,output_refs)
             return self._project(entry)
 
     @staticmethod
     def _result(output):
-        if not isinstance(output,Mapping) or {'job_id','state','binding_sha256','manifest_sha256','failure','observation_timed_out'}.intersection(output):
+        if not isinstance(output,Mapping) or {'job_id','state','binding_sha256','manifest_sha256','terminal_sha256','failure','observation_timed_out'}.intersection(output):
             raise ValueError('operation result must be an object without reserved observation fields')
         return freeze_json(output)
 
-    def _run(self,entry,execute,failure_projection):
+    def _run(self,entry,execute,failure_projection,output_refs):
         try:
             with self._lock:entry['state']='running';self._persist(entry)
             result=self._result(execute())
-            with self._lock:entry['result']=result;entry['state']='completed';self._persist(entry)
+            outputs=tuple(output_refs()) if output_refs is not None else ()
+            with self._lock:
+                terminal={**entry,'result':result,'outputs':outputs,'state':'completed'}
+                self._persist(terminal);entry.update(terminal)
         except Exception as error:
             projected=None
             if failure_projection is not None:
                 try:projected=self._result(failure_projection())
                 except Exception:pass
             with self._lock:
-                entry['result']=projected;entry['state']='failed';self._persist(entry)
+                terminal={**entry,'result':projected,'outputs':(),'state':'failed'}
+                self._persist(terminal);entry.update(terminal)
                 (self.root/entry['id']/'diagnostic.json').write_text(json.dumps({'error_type':type(error).__name__}),encoding='utf-8')
         projected=self._project(entry)
         self.journal.append(self.kind+'_finished',job_id=entry['id'],state=entry['state'],binding_sha256=entry['binding'],
+            terminal_sha256=entry.get('terminal_sha256'),
             usage=projected.get('usage'),research_owner='agent')
 
     def observe(self,identifier,timeout=None):
@@ -84,3 +99,21 @@ class OperationJobs:
     def close(self):
         with self._lock:self._closed=True
         self._pool.shutdown(wait=True)
+
+    def restore_terminal(self,*,artifacts,ledger,validate_result):
+        if self.evidence is None:raise ValueError('restoration requires retained operation evidence')
+        with self._lock:
+            if self._jobs or self._closed:raise ValueError('restoration requires an empty active registry')
+            restored={}
+            for snapshot in self.evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
+                validate_result(snapshot)
+                state=snapshot['state'];manifest=snapshot['manifest']
+                public={key:value for key,value in state.items() if key not in
+                    {'job_id','state','binding_sha256','manifest_sha256','terminal_sha256','failure'}}
+                future=Future();future.set_result(None)
+                restored[state['job_id']]={'id':state['job_id'],'state':state['state'],'binding':manifest['binding_sha256'],
+                    'manifest_sha256':state['manifest_sha256'],'terminal_sha256':state['terminal_sha256'],
+                    'result':freeze_json(public),'future':future}
+            self._jobs=restored
+            for entry in restored.values():self.journal.append(self.kind+'_restored',job_id=entry['id'],
+                state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent')
