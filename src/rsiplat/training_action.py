@@ -14,6 +14,7 @@ from rsiplat.workspace_inputs import workspace_relative, snapshot_workspace_inpu
 from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.candidate import Candidate
 from rsiplat.training import TrainingPlan
+from rsiplat.evaluation_handoff import EvaluationHandoffs
 
 
 def _digest(value):
@@ -49,7 +50,11 @@ class TrainingAction:
         self.evidence=OperationEvidence(kind='training',root=self.root,authority=startup_authority,
             max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
         self._jobs={};self._lock=threading.RLock();self._closed=False
-        self.evaluator=None;self._evaluation_requests={}
+        self.evaluator=None
+        self._restoring=restore_terminal
+        self.handoffs=EvaluationHandoffs(root=self.root.with_name(self.root.name+'_handoffs'),
+            authority={'operation_authority_sha256':self.evidence.authority_sha256},artifacts=artifacts,journal=journal,
+            restore=restore_terminal,ledger=ledger,max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix='agent-training')
         if restore_terminal:
             if ledger is None:raise ValueError('restored training requires the original ledger')
@@ -100,10 +105,17 @@ class TrainingAction:
         if self.evaluator is not None and self.evaluator is not evaluator:
             raise ValueError('training evaluator binding cannot change')
         self.evaluator=evaluator
+        if self._restoring:self.handoffs.reconcile(evaluator,self._validate_handoff_source)
+
+    def _validate_handoff_source(self,payload):
+        source=payload['provenance'];entry=self._jobs.get(source.get('job_id'))
+        if (source.get('source')!='training' or entry is None or entry['candidate'] is None
+            or source.get('candidate_id')!=entry['candidate'].id or source.get('training_plan_sha256')!=entry['plan'].sha256
+            or payload['artifact_sha256']!=entry['candidate'].artifacts[0].sha256):
+            raise ValueError('retained handoff is not a completed owned training candidate')
 
     def evaluate(self,payload):
         from rsiplat.candidate import CandidateArtifactBinding
-        from rsiplat.compute.lease import Requester
         allowed={'job_id','attempt_id','rationale','changed_surface'}
         if set(payload)!=allowed:raise TaskActionError('training evaluation requires only job, attempt and Agent submission metadata')
         identifier=payload['attempt_id']
@@ -124,26 +136,9 @@ class TrainingAction:
             source=CandidateArtifactBinding(candidate.artifacts[0],{'source':'training','job_id':entry['id'],
                 'candidate_id':candidate.id,'training_plan_sha256':entry['plan'].sha256},
                 source_path=Path(self.artifacts.resolve(candidate.artifacts[0])))
-            binding=_digest({'request':payload,'artifact_sha256':source.artifact.sha256})
-            previous=self._evaluation_requests.get(identifier)
-            if previous is not None:
-                if previous['binding']!=binding:raise TaskActionError('evaluation identity already binds another request')
-                if previous.get('failed'):raise TaskActionError('original evaluation submission did not return acknowledgment; observe its original attempt before deciding another request')
-                if previous['ack'] is None:return {'attempt_id':identifier,'submission_pending':True}
-                return {**previous['ack'],**self.evaluator.attempt_status({'attempt_id':identifier})}
-            cached={'binding':binding,'ack':None,'job_id':entry['id']}
-            self._evaluation_requests[identifier]=cached
         request={key:payload[key] for key in ('attempt_id','rationale','changed_surface')}
         request.update({'kind':kind,'async':True})
-        try:
-            ack=self.evaluator.submit_artifact(request,source,requester=Requester.AGENT)
-        except Exception:
-            with self._lock:cached['failed']=True
-            raise
-        with self._lock:
-            cached['ack']=ack
-            (self.root/entry['id']/'evaluation_requests.json').write_text(json.dumps(
-                {key:value for key,value in self._evaluation_requests.items() if value['job_id']==entry['id']},indent=2),encoding='utf-8')
+        ack=self.handoffs.submit(self.evaluator,request,source)
         self.journal.append('training_evaluation_requested',job_id=entry['id'],attempt_id=identifier,
                             training_plan_sha256=entry['plan'].sha256,research_owner='agent')
         return ack

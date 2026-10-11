@@ -134,6 +134,10 @@ class EvalBroker:
         self.workroot.mkdir(parents=True, exist_ok=True)
         if self._resume:
             self._restore_state()
+        else:
+            if self._state_path is not None and self._state_path.exists():
+                raise EvalBrokerError('existing broker state requires explicit resume','runtime')
+            self._persist_state()
 
     @property
     def _external_evaluation(self) -> bool:
@@ -734,6 +738,18 @@ class EvalBroker:
     def _refresh_evaluations(self) -> None:
         for aid in tuple(self._pending_evaluations):
             self.attempt_status({"attempt_id": aid})
+
+    def submission_identity(self,attempt_id):
+        """Trusted service corroboration; no scoring or feedback consumption."""
+        with self._evaluation_result_lock:
+            entry=self._pending_evaluations.get(attempt_id)
+            record=entry['record'] if entry is not None else next((item for item in self._history if item.attempt_id==attempt_id),None)
+            if record is None:return None
+            ref=record.candidate_ref or {}
+            return thaw_json(freeze_json({'attempt_id':record.attempt_id,'kind':record.kind,
+                'rationale':record.rationale,'changed_surface':record.changed_surface,
+                'artifact_sha256':ref.get('artifact',{}).get('sha256'),
+                'provenance':ref.get('metadata',{}).get('provenance',{})}))
 
     def attempt_status(self, req: Mapping[str, Any]) -> dict[str, Any]:
         aid = str(req.get("attempt_id") or "")

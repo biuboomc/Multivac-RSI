@@ -8,6 +8,7 @@ from rsiplat.training import TrainingRecipePolicy
 from rsiplat.training_runtime import training_adapter_from_config, default_training_registry
 from rsiplat.training_action import TrainingAction
 from rsiplat.workspace_inputs import workspace_relative
+from rsiplat.operation_startup import startup_sources
 
 
 def parse_training_launch(value,config_dir):
@@ -53,21 +54,21 @@ def selected_training_adapter(configuration,registry):
 
 def bind_configured_training(host,configuration,registry):
     adapter=selected_training_adapter(configuration['adapter_config'],registry)
-    def freeze_asset(raw):
-        ref=host.artifacts.add_path(raw['path'])
-        if ref.sha256!=raw['sha256']:raise ValueError('training startup asset identity differs')
-        return ref
-    model=freeze_asset(configuration['model'])
-    fixed={name:freeze_asset(raw) for name,raw in configuration['assets'].items()}
+    authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
+    refs,_,startup_sha=startup_sources(run_dir=host.run_dir,kind='training',authority=authority,
+        sources={'model':configuration['model'],**{'asset.'+name:raw for name,raw in configuration['assets'].items()}},
+        artifacts=host.artifacts,restore=host.resumed,max_bytes=configuration['max_manifest_bytes'])
+    model=refs['model'];fixed={name:refs['asset.'+name] for name in configuration['assets']}
     broker=host.evaluation_session()
     if broker is None:raise ValueError('training requires a configured submission workspace')
     action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,
         model=model,policy=TrainingRecipePolicy(configuration['recipe'],configuration['mutable_fields']),
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
-        startup_authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint},
+        startup_authority=authority,restore_terminal=host.resumed,ledger=host.ledger,
         fixed_inputs=fixed,**{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)
     host.trajectory_journal().append('training_configured',recipe_policy_sha256=action.policy.sha256,
+                                    startup_manifest_sha256=startup_sha,
                                     model_sha256=model.sha256,adapter=adapter.capabilities().name)
     return action

@@ -529,6 +529,30 @@ CPU协议检查通过新Host/ArtifactStore和实际CLI验证成功/失败训练�
 评测handoff及Driver绑定尚未装配，不能因Host层API通过而放开。运行中作业
 接回仍需后端契约；五项复现均未验收。本轮没有模型、GPU、安装或远端部署。
 
+## 第二十二批：启动来源和评测交接的恢复装配（2026-10-12）
+
+新增公共startup_sources，配置factory冻结模型/固定asset引用并保留推理模型
+Candidate身份。Host恢复使用原输入引用和目录，不再重读live source；原模型
+文件被移除仍可读取原结果，模型ID保持不变。启动绑定必须完整且配置/摘要
+一致，不提供旧来源格式或路径重导入兜底。
+
+新增公共EvaluationHandoffs，转交Broker前独占持久化意图与候选，确认后封存
+ack。TrainingAction删除原内存/汇总文件缓存路径；恢复校验训练归属并根据
+Broker新submission_identity接口核对来源及方法元数据，原确认丢失只观察原
+attempt，不重发或再评分。未确认保持unresolved，已确认但Broker缺失/冲突
+拒绝。ack确认与评分完成含义分开，最终候选选择仍由Agent请求。
+
+检查还发现空Broker会话此前没有初始state，首轮评测前中断不能恢复。现在
+首次初始化持久化空状态，已有状态要求显式resume，禁止重新初始化覆盖。
+没有任务名分支、Host自主研究重跑或旧实验格式兼容。
+
+新增检查覆盖startup来源移除、配置factory/新Host/CLI恢复、启动身份冲突、
+已确认及确认丢失的原评测恢复、未知确认不重发、Broker元数据冲突拒绝。
+相关恢复/原native路径定向32项通过、1项跳过。wheel从干净源码重建，完整
+回归1670 passed、71 skipped、1条既有tar解包弃用警告。
+正式native联合预检查仍未装配，运行中接回和五项验收未完成。
+本轮没有模型/GPU实跑、依赖安装或远端部署。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

@@ -8,6 +8,8 @@ from rsiplat.candidate_catalog import CandidateCatalog
 from rsiplat.inference_action import InferenceAction
 from rsiplat.inference_runtime import inference_adapter_from_config,default_inference_registry
 from rsiplat.workspace_inputs import workspace_relative
+from rsiplat.operation_startup import startup_sources
+from dataclasses import asdict
 
 
 def parse_inference_launch(value,config_dir):
@@ -40,11 +42,20 @@ def bind_configured_inference(host,configuration,registry):
     config=configuration['adapter_config']
     selected=registry if config['adapter'] in registry.names('inference') else default_inference_registry()
     adapter=inference_adapter_from_config(config,registry=selected)
-    models={}
-    for name,source in configuration['models'].items():
-        ref=host.artifacts.add_path(source['path'])
-        if ref.sha256!=source['sha256']:raise ValueError('inference model identity differs')
-        models[name]=Candidate.new(CandidateKind.WEIGHTS,[ref])
+    authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
+    models={};startup_sha=None
+    if configuration['models']:
+        refs,payload,startup_sha=startup_sources(run_dir=host.run_dir,kind='inference',authority=authority,
+            sources={'model.'+name:source for name,source in configuration['models'].items()},artifacts=host.artifacts,
+            restore=host.resumed,max_bytes=configuration['max_manifest_bytes'],
+            payload_factory=lambda refs:{'models':{name:Candidate.new(CandidateKind.WEIGHTS,[refs['model.'+name]]).to_dict()
+                for name in configuration['models']}})
+        if set(payload)!= {'models'} or set(payload['models'])!=set(configuration['models']):raise ValueError('retained model catalog differs')
+        for name,raw in payload['models'].items():
+            candidate=Candidate.from_dict(raw)
+            if candidate.kind is not CandidateKind.WEIGHTS or [asdict(ref) for ref in candidate.artifacts]!=[asdict(refs['model.'+name])]:
+                raise ValueError('retained model catalog artifacts differ')
+            models[name]=candidate
     resolvers={}
     if configuration['training_outputs']:
         training=host.training_action()
@@ -54,8 +65,8 @@ def bind_configured_inference(host,configuration,registry):
     if broker is None:raise ValueError('inference requires the submission workspace')
     action=InferenceAction(adapter=adapter,service=host.agent_context().infer,artifacts=host.artifacts,
         catalog=CandidateCatalog(models,resolvers),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
-        startup_authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint},
+        startup_authority=authority,restore_terminal=host.resumed,ledger=host.ledger,
         journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
     host.bind_inference_action(action)
-    host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name)
+    host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name,startup_manifest_sha256=startup_sha)
     return action

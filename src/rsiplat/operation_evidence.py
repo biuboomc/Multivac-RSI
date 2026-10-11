@@ -96,10 +96,11 @@ class OperationEvidence:
             stream.write(encoded);stream.flush();os.fsync(stream.fileno())
         return sha
 
-    def terminal_snapshots(self,*,artifacts,ledger):
+    def terminal_snapshots(self,*,artifacts,ledger,identifiers=None):
         """Verify all retained operations before callers install any restored jobs."""
         snapshots=[]
-        for folder in sorted(self.root.iterdir()):
+        folders=sorted(self.root.iterdir()) if identifiers is None else [self._path(identifier).parent for identifier in identifiers]
+        for folder in folders:
             if not folder.is_dir():raise ValueError('operation directory contains unexpected files')
             state_path=self._path(folder.name).with_name('state.json')
             if state_path.is_symlink() or not state_path.is_file():raise ValueError('operation state missing or linked')

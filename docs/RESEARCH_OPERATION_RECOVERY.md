@@ -49,19 +49,42 @@ Compute的终态释放返回原结算回执，重复release不丢失已测用量
 CPU协议检查使用新Host和ArtifactStore验证成功/失败恢复、原候选、预算连续性、
 重复请求无新租约，以及异常证据/未完成状态拒绝。不是实际模型或后端验收。
 
+## 当前已实现：配置装配的启动来源与评测交接
+
+训练/推理配置装配通过公共startup_sources保存启动时的模型、固定资源和推理
+模型目录身份；位于control/training_startup或inference_startup。恢复从原引用
+加载并核验配置摘要，不重新读取live source或因原路径缺失而下载模型；别名、
+Candidate ID及ArtifactRef保留。仅使用训练输出的推理配置由已恢复训练目录
+解析来源，无固定模型时不创建空的固定模型目录。
+
+公共EvaluationHandoffs在转交Broker前发布提交意图和候选引用，明确绑定
+attempt ID、方法元数据及来源。确认后封存ack；它表示提交获确认，不表示
+科研评测得分已经完成。训练evaluate复用该组件，删除原内存缓存与汇总文件
+路径，不提供旧交接格式兼容。
+
+恢复装配根据Broker.submission_identity核对原候选摘要、来源、kind、rationale
+及changed_surface，只调用原attempt的状态观察。确认丢失但Broker已保存身份
+时可保留原提交，封存恢复确认，不调用submit_artifact或评分函数。Broker没有
+原身份时保持unresolved，原ID不重新发送；已经确认的交接缺失/冲突则拒绝。
+该公开Python接口只供可信服务核验，不是新增Agent RPC，也不消费反馈。
+
+Broker初始空会话也持久化状态，避免首轮评测前中断无法恢复；已有状态必须
+显式resume，不让重新初始化覆盖历史。这些组件已通过配置factory/新Host/
+原CLI的CPU检查，正式native联合入口仍未开放。
+
 ## 尚未完成的联合恢复路径
 
 | 证据或能力 | 当前情况 | 恢复所需工作 |
 | --- | --- | --- |
 | 原始输入、计划与授权 | 已有私有清单及typed plan恢复核验 | 接入正式启动预检查与恢复装配 |
-| 已完成候选和结果 | 已有封存结果、制品和Ledger核验及Host层恢复 | 联合恢复模型目录、评测提交与Agent会话身份 |
+| 已完成候选和结果 | 已有封存结果、制品和Ledger核验、配置factory恢复 | 与正式Agent会话启动联合校验 |
 | 执行中的资源 | 现有Compute运行句柄在内存中 | 持久化申请/执行身份，声明后端attach/observe/get/release能力 |
 | 申请确认前中断 | 尚无提交事务与远端幂等握手 | 保留不确定状态，按原身份查询，不能直接重复provision |
 | 累计预算 | 有Ledger/Budget恢复机制 | 核对未结算租约和唯一charge身份，不重置或重复扣费 |
 | Agent会话 | 有显式native checkpoint路径 | 联合恢复研究操作、模型来源、评测handoff与Driver绑定 |
 
 目前配置training或inference的正式resume仍明确拒绝。Host层终态恢复尚未
-与native checkpoint启动、评测handoff和Driver绑定联合装配，不声明正式运行
+与native checkpoint启动预检查和Driver绑定联合装配，不声明正式运行
 可以恢复。CPU检查也不证明真实库、镜像、模型或后端隔离通过。
 恢复只支持新的公共运行时，不增加旧Host循环或旧实验格式兼容。
 

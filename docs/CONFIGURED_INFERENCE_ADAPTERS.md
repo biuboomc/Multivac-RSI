@@ -117,3 +117,8 @@ max_terminal_bytes默认8388608，可配置；证据写入失败显示unresolved
 可信Host的restore_terminal=True要求原Ledger、所有作业已封存、配置及制品
 一致；复用原请求身份和预测，project_artifact只解析保留制品，不执行推理。
 正式native resume的联合装配仍未开放。
+
+配置factory在首次启动保存固定模型目录和Candidate身份；恢复使用保留的
+ArtifactRef与模型ID，不重新读取原模型路径。training/<job_id>仍从已恢复、
+已完成的训练作业解析，不改变Driver或隐式选择最新模型。正式native启动
+预检查仍待完成。
