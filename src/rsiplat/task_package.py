@@ -269,10 +269,13 @@ def _synthesize_run_intent(
             "required_capabilities": list(primary.required_capabilities),
             **({"backend_api_version": primary.backend_api_version} if primary.backend_api_version else {}),
         }
+        if len(evaluation_config.targets)>1:
+            evaluation={**evaluation_config.execution_target(),'config_id':evaluation_config.config_id,
+                        'benchmark':evaluation_config.benchmark}
         ownership = evaluation_config.ownership
         candidate_kind = primary.candidate_kind
         stop = dict(task_spec.extra.get("iteration_stop") or primary.stop or {"mode": "agent_decides"})
-        evaluation_adapter = primary.adapter
+        evaluation_adapter = str(evaluation['adapter'])
     else:
         evaluation = {
             "config_id": str(manifest.get("package_id") or task_spec.task_id),
@@ -361,7 +364,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
     if not profile_rels:
         single = manifest.get("eval_profile")
         profile_rels = [single] if single else None
-    if not profile_rels and not (evaluation_config is not None and evaluation_config.primary.backend_api_version):
+    if not profile_rels and not (evaluation_config is not None and evaluation_config.execution_target().get('backend_api_version')):
         raise TaskPackageError(
             "manifest.eval_profiles (or eval_profile) required; "
             "no implicit GPQA / fixture profile default"
@@ -442,6 +445,15 @@ def load_task_package(path: str | Path) -> TaskPackage:
             )
         except (RunIntentError, ValueError) as exc:
             raise TaskPackageError(f"cannot synthesize run_intent: {exc}") from exc
+
+    if evaluation_config is not None and len(evaluation_config.targets)>1:
+        expected_group=evaluation_config.execution_target()
+        actual_group=run_intent.to_dict()['evaluation']
+        for field in ('adapter','candidate_kind','metrics','baseline'):
+            if actual_group.get(field)!=expected_group.get(field):
+                raise TaskPackageError('run_intent differs from configured evaluation group: '+field)
+        if actual_group.get('evaluator_runtime',{}).get('fingerprint')!=expected_group['evaluator_runtime']['fingerprint']:
+            raise TaskPackageError('run_intent differs from configured evaluation group protocol')
 
     declared_fields=run_intent.monitor.get('required_submission_fields')
     required_fields=list(rules.required_submission_fields)

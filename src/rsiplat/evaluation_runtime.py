@@ -48,7 +48,7 @@ def _create_evaluation(registry, kind, name, target, runtime_context):
     # Opt-in by a declared keyword, not by **kwargs: existing factories keep
     # their contract and cannot accidentally forward a Host object to a library.
     if "runtime_context" in parameters:
-        if runtime_context is None:
+        if runtime_context is None and parameters['runtime_context'].default is inspect.Parameter.empty:
             raise EvaluationRuntimeError("evaluation factory requires a Host runtime_context")
         kwargs["runtime_context"] = runtime_context
     return registry.create(kind,name,**kwargs)
@@ -82,6 +82,17 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "vlm", "agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "inspect_ai", inspect_backend)
+    from rsiplat.evaluators.group import GroupEvaluationAdapter
+    def group_adapter(target,runtime_context=None):
+        return GroupEvaluationAdapter(target,registry,runtime_context)
+    def group_backend(target,runtime_context=None):
+        # Negotiate every component before returning an executor or handle.
+        group_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:group_adapter(configured,runtime_context),
+            EvaluationCapabilities(name='evaluation_group',modalities=frozenset({'*'}),
+                                   candidate_kinds=frozenset({'*'})))
+    registry.register('evaluation','evaluation_group',group_adapter)
+    registry.register('evaluation_backend','evaluation_group',group_backend)
     return registry
 
 

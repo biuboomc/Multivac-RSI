@@ -150,6 +150,36 @@ class UnifiedEvaluationConfig:
     def primary(self) -> EvaluationTarget:
         return self.targets[0]
 
+    def execution_target(self) -> dict[str, object]:
+        """Compile all goals into one lifecycle; single-target shape is unchanged."""
+        if len(self.targets)==1:
+            return self.primary.to_dict()
+        from rsiplat.evaluators.group import group_fingerprint
+        if len({t.candidate_kind for t in self.targets})!=1:
+            raise ValueError('evaluation group targets must accept the same candidate kind')
+        stops=[dict(t.stop) for t in self.targets if t.stop]
+        if stops and any(s!=stops[0] for s in stops):
+            raise ValueError('evaluation group requires one common iteration stop configuration')
+        children=[t.to_dict() for t in self.targets]
+        metrics=[{**m.to_dict(),'id':t.id+'/'+m.id,
+                  'public':t.public and m.public and t.feedback!='none'} for t in self.targets for m in t.metrics]
+        if len({m['id'] for m in metrics})!=len(metrics):
+            raise ValueError('evaluation group metric namespaces collide')
+        baseline=dict(self.baseline)
+        if baseline.get('metric') and baseline['metric'] not in {m['id'] for m in metrics}:
+            matches=[t.id+'/'+m.id for t in self.targets for m in t.metrics if m.id==baseline['metric']]
+            if len(matches)!=1:
+                raise ValueError('evaluation group baseline metric must name an unambiguous target/metric')
+            baseline['metric']=matches[0]
+        return {'id':self.config_id,'adapter':'evaluation_group','modality':self.primary.modality,
+                'suite':self.benchmark,'split':'','candidate_kind':self.primary.candidate_kind,
+                'feedback':'aggregate' if any(m['public'] for m in metrics) else 'none',
+                'metrics':metrics,'baseline':baseline,'stop':stops[0] if stops else {},
+                'resources':{},'input_contract':{},'execution_mode':'async',
+                'backend_api_version':'rsiplat.evaluation_backend.v1',
+                'required_capabilities':sorted({'asynchronous'} | {c for t in self.targets for c in t.required_capabilities}),
+                'evaluator_runtime':{'targets':children,'fingerprint':group_fingerprint(children)}}
+
     def agent_projection(self) -> dict[str, object]:
         return {
             "config_id": self.config_id,

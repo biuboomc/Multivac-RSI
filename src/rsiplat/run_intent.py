@@ -76,7 +76,10 @@ def _safe_evaluation(raw: Mapping[str, object]) -> dict[str, object]:
     for key in allowed:
         if key not in raw:
             continue
-        projected = _safe_value(raw[key], key=key)
+        value=raw[key]
+        if key=='metrics' and isinstance(value,(tuple,list)):
+            value=[m for m in value if isinstance(m,Mapping) and m.get('public',True)]
+        projected = _safe_value(value, key=key)
         if projected is not None:
             out[key] = projected
     return out
