@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from rsiplat.compute.lease import LeaseRejected, Requester
+from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.eval_contract import (
     EvalDataset,
     EvalProfile,
@@ -114,6 +115,7 @@ class EvalBroker:
         require_host(self.requester, op="EvalBroker")
         if self.evaluation_adapter is None and self.evaluation_backend is None:
             raise ValueError("evaluation requires a configured EvaluationBackend or EvaluationAdapter")
+        self.evaluation_target = freeze_json(self.evaluation_target)
         self.workroot = Path(self.workroot)
         self.workroot.mkdir(parents=True, exist_ok=True)
         if self._resume:
@@ -491,7 +493,7 @@ class EvalBroker:
             if payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path) != digest:
                 raise EvalBrokerError("bound reference content changed", "runtime")
             aid = "ref-" + uuid.uuid4().hex
-            target = dict(self.evaluation_target)
+            target = thaw_json(self.evaluation_target)
             target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest,
                                            "purpose": "reference", "reference_id": rid, "requester": requester.value}
             root = self._state_path.parent if self._state_path else self.workroot
@@ -620,7 +622,7 @@ class EvalBroker:
             )
             if self.evaluation_backend is not None:
                 root = self._state_path.parent if self._state_path is not None else self.workroot
-                target = dict(self.evaluation_target)
+                target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
@@ -632,7 +634,8 @@ class EvalBroker:
                 if not asynchronous and state["status"] != "completed":
                     raise EvalBrokerError("evaluation failed; evaluator diagnostics retained by Host", "runtime")
                 return {"attempt_id": aid, "accepted": True, "status": state["status"], "evaluation_handle": handle.agent_projection()}
-            dataset_scores = self._score_all(aid, answers, kind=kind, path=frozen_path)
+            dataset_scores = self._score_all(aid, answers, candidate_sha256=digest,
+                                             requester=requester, path=frozen_path)
             self._complete_record(record, dataset_scores)
         except EvalBrokerError as exc:
             self.monitor.note_gate(
@@ -685,14 +688,12 @@ class EvalBroker:
                             raise EvalBrokerError("completed evaluation has no receipt", "runtime")
                         expected_digest = (entry["candidate_sha256"] if entry.get("reference_id")
                                            else entry["record"].payload_sha256)
-                        if receipt.model_fingerprint != expected_digest:
-                            raise EvalBrokerError("evaluation receipt candidate digest differs", "runtime")
                         if entry.get("reference_id"):
-                            entry["metrics"] = self._adapter_metrics(receipt)["_adapter"]
+                            entry["metrics"] = self._adapter_metrics(receipt, candidate_sha256=expected_digest)["_adapter"]
                             self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])
                         else:
-                            self._complete_record(entry["record"], self._adapter_metrics(receipt))
+                            self._complete_record(entry["record"], self._adapter_metrics(receipt, candidate_sha256=expected_digest))
                     except EvalBrokerError as exc:
                         entry["error"] = str(exc)
                 entry["finalized"] = True
@@ -769,72 +770,6 @@ class EvalBroker:
             json.dumps(dict(artifact), sort_keys=True), destination=destination
         )
         return Path(restored)
-
-    def restore_completed_code_attempt(
-        self,
-        attempt_id: str,
-        path: Path,
-        dataset_scores: Mapping[str, Mapping[str, float]],
-        *,
-        provenance: str = "",
-    ) -> dict[str, Any]:
-        """Restore a prior Host code receipt without rerunning its scorer."""
-        aid = str(attempt_id).strip()
-        if not aid:
-            raise EvalBrokerError("restored code attempt_id is required", "policy")
-        if any(item.attempt_id == aid for item in self._history):
-            raise EvalBrokerError(f"duplicate restored attempt_id={aid!r}", "policy")
-        candidate = Path(path)
-        try:
-            candidate = resolve_workroot_path(self.workroot, str(candidate.relative_to(self.workroot))) or candidate
-        except (ValueError, PermissionError):
-            try:
-                candidate = resolve_workroot_path(self.workroot, str(path)) or candidate
-            except PermissionError as exc:
-                raise EvalBrokerError("restored code candidate must be under workroot", "policy") from exc
-        if not candidate.is_file():
-            raise EvalBrokerError("restored code candidate does not exist", "policy")
-        candidate_ref = None
-        if self.artifact_adapter is not None:
-            frozen = self.artifact_adapter.freeze(
-                candidate,
-                metadata={"attempt_id": aid, "kind": "code", "provenance": provenance},
-            )
-            candidate_ref = dict(frozen) if isinstance(frozen, Mapping) else {"value": str(frozen)}
-        frozen_path = self._frozen_candidate_path(aid, candidate, candidate_ref)
-        if isinstance(candidate_ref, dict) and frozen_path is not None:
-            candidate_ref["frozen_path"] = str(frozen_path)
-        digest = payload_digest(kind="code", answers={}, path=candidate)
-        audit = self.monitor.audit_attempt(digest=digest, prior=tuple(self._history))
-        if not audit.allow:
-            raise EvalBrokerError("monitor anti-cheat: " + "; ".join(audit.reasons), "policy")
-        record = SubmitRecord(
-            attempt_id=aid,
-            kind="code",
-            payload_sha256=digest,
-            saw_last_result=False,
-            rationale=provenance,
-            changed_surface="restored_receipt",
-            answers={},
-            candidate_ref=candidate_ref,
-            payload_path=str(candidate.relative_to(self.workroot)),
-        )
-        self._history.append(record)
-        evidence = self.monitor.audit_evidence(tuple(self._history))
-        projected = self._project_result(aid, dataset_scores, evidence)
-        self._last_result = projected
-        self._saw_last_result = False
-        self._persist_state()
-        self._publish_iteration_status(feedback_read=False)
-        self.monitor.note_gate(
-            "restore_completed_code_attempt",
-            ok=True,
-            attempt_id=aid,
-            evidence_ok=evidence.evidence_ok,
-            aggregate=projected.get("aggregate"),
-            provenance=provenance or None,
-        )
-        return {"attempt_id": aid, "accepted": True, "restored": True}
 
     def last_result(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._refresh_evaluations()
@@ -945,21 +880,19 @@ class EvalBroker:
         if req and "profile_path" in req:
             raise EvalBrokerError("agent may not pass profile_path", "policy")
 
-    def _adapter_metrics(self, receipt: Any) -> dict[str, dict[str, float]]:
+    def _adapter_metrics(self, receipt: Any, *, candidate_sha256: str) -> dict[str, dict[str, float]]:
+        from rsiplat.evaluation_backend import validate_evaluation_receipt, EvaluationExecutionError
         target = self.evaluation_target
+        try:
+            receipt = validate_evaluation_receipt(receipt, target, candidate_sha256=candidate_sha256)
+        except EvaluationExecutionError as error:
+            raise EvalBrokerError(str(error), "runtime") from error
         goals = target.get("metrics")
         if isinstance(goals, (list, tuple)):
             declared = [goal for goal in goals if isinstance(goal, Mapping) and goal.get("id")]
-            if any(str(goal["id"]) not in receipt.metrics for goal in declared):
-                raise EvalBrokerError("evaluator receipt missing configured metrics", "runtime")
             names = [str(goal["id"]) for goal in declared if goal.get("public", True)]
         else:
             names = list(receipt.metrics)
-        try:
-            if any(not math.isfinite(float(value)) for value in receipt.metrics.values()):
-                raise ValueError("non-finite metric")
-        except (TypeError, ValueError) as exc:
-            raise EvalBrokerError("evaluator receipt has invalid numeric metrics", "runtime") from exc
         mode = str(target.get("feedback") or "aggregate")
         if mode == "none":
             names = []
@@ -979,18 +912,25 @@ class EvalBroker:
         attempt_id: str,
         answers: Mapping[str, str],
         *,
-        kind: str = "answers",
+        candidate_sha256: str,
+        requester: Requester,
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
         if self.evaluation_adapter is not None:
             root = self._state_path.parent if self._state_path is not None else self.workroot
             run_dir = root / "evaluation_runs" / attempt_id
             run_dir.mkdir(parents=True, exist_ok=True)
-            target = dict(self.evaluation_target)
+            target = thaw_json(self.evaluation_target)
+            target["execution_context"] = {"attempt_id": attempt_id, "candidate_sha256": candidate_sha256,
+                                           "purpose": "candidate", "requester": requester.value}
             self.evaluation_adapter.prepare(target, run_dir=run_dir)
             candidate: object = path if path is not None else dict(answers)
-            receipt = self.evaluation_adapter.score(candidate, target, run_dir=run_dir)
-            return self._adapter_metrics(receipt)
+            from rsiplat.evaluation_backend import EvaluationExecutionError
+            try:
+                receipt = self.evaluation_adapter.score(candidate, target, run_dir=run_dir)
+            except EvaluationExecutionError as error:
+                raise EvalBrokerError("evaluation execution or receipt validation failed; diagnostics retained by Host", "runtime") from error
+            return self._adapter_metrics(receipt, candidate_sha256=candidate_sha256)
         raise EvalBrokerError('synchronous scoring requires an EvaluationAdapter', 'runtime')
 
     def _project_result(

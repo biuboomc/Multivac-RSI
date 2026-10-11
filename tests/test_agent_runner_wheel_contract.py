@@ -14,5 +14,6 @@ def test_wheel_has_current_runtime_without_retired_modules():
         'rsiplat/score_backends/legacy_policies.py'}
     with zipfile.ZipFile(wheel) as archive:
         assert not forbidden.intersection(archive.namelist())
-        for name in ['runner/main.py','runner/own_loop.py','run_resume.py','eval_broker.py','agent_cpu.py']:
+        for name in ['runner/main.py','runner/own_loop.py','run_resume.py','eval_broker.py','agent_cpu.py',
+                     'evaluation_backend.py','evaluation_runtime.py']:
             assert archive.read('rsiplat/'+name)==(ROOT/'src/rsiplat'/name).read_bytes()

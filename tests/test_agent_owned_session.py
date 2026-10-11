@@ -104,7 +104,7 @@ def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate
         def prepare(self, target, *, run_dir):
             return run_dir
         def score(self, value, target, *, run_dir):
-            return EvaluationReceipt('user-eval', 'protocol-v1', 'candidate', {'score': float(Path(value).read_text())})
+            return EvaluationReceipt('user-eval', 'protocol-v1', target['execution_context']['candidate_sha256'], {'score': float(Path(value).read_text())})
         def project_feedback(self, receipt, *, policy):
             return {'metrics': dict(receipt.metrics)}
     stop = IterationStop(mode='attempts', min_attempts=2, max_attempts=2)

@@ -52,11 +52,39 @@ rsiplat eval request-final --attempt-id <attempt-id>
 
 指标保留原始量纲。第一个公开声明指标为主指标；其他指标独立返回。`minimum_delta` 与 `direction` 控制主指标改善判定。当前不支持隐式组合指标或外部 adapter 的 bit/per_item 反馈。
 
+## 配置与回执的公共边界
+
+Broker深度冻结评测配置。同步scorer、异步backend与插件factory获得独立JSON
+副本，不能通过修改嵌套对象改动权威目标。每次候选或reference调用都带有Host
+生成的`execution_context`，包括attempt_id、candidate_sha256、purpose和requester。
+同步与异步采用同一候选身份，不以训练模型名或运行目录代替冻结摘要。
+
+公共`validate_evaluation_receipt`检查`EvaluationReceipt`类型、配置声明的
+evaluator fingerprint、冻结候选digest、全部声明指标、有限数值与JSON内容，并
+生成不可变副本。Broker对原生第三方后端重新核验，不依赖后端自称完成；恢复的
+未完成候选/reference在读取回执时经过同一验证。线程桥恢复已完成回执也检查其
+结构和数值，Host当前配置的身份仍由Broker核验。错误回执不产生可选择候选；
+原始异常留在Host，Agent仅收到固定失败分类。
+
+旧`restore_completed_code_attempt`已删除，不允许直接注入分数重建完成候选。
+当前恢复使用记录过的候选、评测句柄和实际回执，不新增旧格式迁移入口。
+
+插件返回的metrics必须是非空字符串键对应的Python int/float有限数值，不能用
+布尔、数字字符串或NaN代替。metadata为JSON对象。所有配置声明指标都须存在，
+包括私有指标；Broker随后按可见性过滤反馈。未声明身份的独立后端调用只能验证
+已知部分，不能作为固定协议验收证据。
+
+命令适配器可把原生库的metrics输出包装成平台回执：未提供的身份字段由受信任
+适配器绑定配置fingerprint和本次execution_context。若原生输出显式给出身份，
+空值、错误类型和不匹配值不能被默认值替换。失败调用清空适配器当前receipt，
+不返回上次成功回执。fingerprint是身份一致性检查，部署者仍需核验它对应的
+实际版本/环境，不能以随意填写字符串证明依赖已固定。
+
 ## 自有评测插件
 
 ### 失败分类
 
-异步状态可以提供 `EvaluationStatus.failure=EvaluationFailure(kind, retryable)`。`kind` 仅支持 `infrastructure`、`candidate`、`evaluator`、`provider`、`unknown`；`retryable` 必须为布尔值。旧后端未提供分类时，Broker 返回 `unknown/false`。分类不包含自由文本，原始报错留在控制侧。
+异步状态可以提供 `EvaluationStatus.failure=EvaluationFailure(kind, retryable)`。`kind` 仅支持 `infrastructure`、`candidate`、`evaluator`、`provider`、`unknown`；`retryable` 必须为布尔值。未声明分类时，Broker 返回 `unknown/false`。分类不包含自由文本，原始报错留在控制侧。
 
 同步库适配器通过共有异常显式声明语义，线程桥会将它持久化到原句柄：
 

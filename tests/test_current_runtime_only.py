@@ -8,6 +8,7 @@ from rsiplat.runner.main import select_loop_mode
 
 
 def test_runner_defaults_to_agent_and_rejects_host_control():
+    assert not hasattr(EvalBroker, 'restore_completed_code_attempt')
     assert select_loop_mode({}) == 'agent_owned'
     with pytest.raises(ValueError):
         select_loop_mode({}, configured_ownership='host_orchestrated')

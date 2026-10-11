@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
 import time
 import uuid
@@ -59,6 +60,55 @@ class EvaluationExecutionError(EvaluationBackendError):
 def _digest(value: object) -> str:
     blob = json.dumps(thaw_json(value), sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def validate_evaluation_receipt(receipt, target, *, candidate_sha256=None) -> EvaluationReceipt:
+    """One receipt contract for library bridges, native backends and Broker.
+
+    The caller supplies configured identities, never values derived from the
+    returned receipt. Candidate identity is required when an execution context
+    exists; a standalone backend without one only validates its declared target.
+    """
+    def reject(message):
+        raise EvaluationExecutionError(message, kind="evaluator")
+    if not isinstance(receipt, EvaluationReceipt):
+        reject("evaluation must return an EvaluationReceipt")
+    if not isinstance(receipt.adapter, str) or not receipt.adapter:
+        reject("evaluation receipt adapter identity is missing")
+    for identity in (receipt.evaluator_fingerprint, receipt.model_fingerprint):
+        if identity is not None and (not isinstance(identity, str) or not identity):
+            reject("evaluation receipt fingerprint must be a nonempty string or null")
+    runtime, context = target.get("evaluator_runtime", {}), target.get("execution_context", {})
+    if not isinstance(runtime, Mapping) or not isinstance(context, Mapping):
+        reject("evaluation target identity declarations must be objects")
+    expected = runtime.get("fingerprint")
+    if expected and receipt.evaluator_fingerprint != expected:
+        reject("evaluator fingerprint differs from configured target")
+    candidate = candidate_sha256 or context.get("candidate_sha256")
+    if candidate and receipt.model_fingerprint != candidate:
+        reject("evaluation receipt candidate digest differs")
+    if not isinstance(receipt.metrics, Mapping):
+        reject("evaluation receipt metrics must be an object")
+    goals = target.get("metrics", ())
+    if not isinstance(goals, (list, tuple)):
+        reject("configured evaluation metrics must be a list")
+    if any(str(goal["id"]) not in receipt.metrics for goal in goals
+           if isinstance(goal, Mapping) and goal.get("id")):
+        reject("evaluator receipt missing configured metrics")
+    try:
+        if (any(not isinstance(key, str) or not key for key in receipt.metrics)
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) for value in receipt.metrics.values())):
+            raise ValueError("non-finite metric")
+        if not isinstance(receipt.metadata, Mapping) or (receipt.artifact is not None and not isinstance(receipt.artifact, str)):
+            raise ValueError("invalid receipt metadata or artifact")
+        detached = replace(receipt, metrics=freeze_json(receipt.metrics), metadata=freeze_json(receipt.metadata))
+        _digest({"adapter": detached.adapter, "evaluator_fingerprint": detached.evaluator_fingerprint,
+                 "model_fingerprint": detached.model_fingerprint, "metrics": detached.metrics,
+                 "artifact": detached.artifact, "metadata": detached.metadata})
+    except (TypeError, ValueError, OverflowError):
+        reject("evaluator receipt has invalid numeric metrics or non-JSON content")
+    return detached
 
 
 @dataclass(frozen=True)
@@ -206,11 +256,7 @@ class ThreadedEvaluationBackend:
             target = thaw_json(entry.target)
             adapter = self._factory(target)
             receipt = adapter.score(candidate, target, run_dir=entry.status.handle.run_dir)
-            expected = target.get("evaluator_runtime", {}).get("fingerprint")
-            if expected and receipt.evaluator_fingerprint != expected:
-                raise EvaluationExecutionError("evaluator fingerprint differs from configured target", kind="evaluator")
-            # Ensure plugins return a serializable, detached receipt.
-            receipt = replace(receipt, metrics=freeze_json(receipt.metrics), metadata=freeze_json(receipt.metadata))
+            receipt = validate_evaluation_receipt(receipt, entry.target)
             with entry.lock:
                 entry.receipt = receipt
                 entry.status = replace(entry.status, state="completed", ended_at=time.time())
@@ -271,7 +317,7 @@ class ThreadedEvaluationBackend:
             if document["state"] != "completed":
                 raise EvaluationCapabilityError("only completed receipts can be restored by this bridge")
             receipt = EvaluationReceipt(**document["receipt"])
-            receipt = replace(receipt, metrics=freeze_json(receipt.metrics), metadata=freeze_json(receipt.metadata))
+            receipt = validate_evaluation_receipt(receipt, {})
             status = EvaluationStatus(handle, "completed", document["created_at"], document["started_at"], document["ended_at"])
             entry = _Evaluation(status, {}, receipt=receipt)
             with self._lock:

@@ -20,6 +20,7 @@ from typing import Mapping, Sequence
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.adapters import AdapterRegistry
 from rsiplat.adapters import ArtifactAdapter, ComputeAdapter, EnvironmentAdapter
+from rsiplat.config_snapshot import freeze_json, thaw_json
 
 
 class EvaluationRuntimeError(RuntimeError):
@@ -44,7 +45,7 @@ class EvaluationRuntimeContext:
 def _create_evaluation(registry, kind, name, target, runtime_context):
     registration = registry.describe(kind, name)
     parameters = inspect.signature(registration.factory).parameters
-    kwargs = {"target":target}
+    kwargs = {"target":thaw_json(freeze_json(target))}
     # Opt-in by a declared keyword, not by **kwargs: existing factories keep
     # their contract and cannot accidentally forward a Host object to a library.
     if "runtime_context" in parameters:
@@ -160,7 +161,7 @@ class CommandEvaluationAdapter:
         run = Path(run_dir)
         run.mkdir(parents=True, exist_ok=True)
         path = run / "evaluation_target.json"
-        path.write_text(json.dumps(dict(target), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        path.write_text(json.dumps(thaw_json(target), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
     def _argv(self, *, candidate: object, target_path: Path, receipt_path: Path,
@@ -182,6 +183,7 @@ class CommandEvaluationAdapter:
         return argv
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationReceipt:
+        self._last_receipt = None
         run = Path(run_dir)
         target_path = self.prepare(target, run_dir=run)
         receipt_path = run / "receipt.json"
@@ -211,13 +213,14 @@ class CommandEvaluationAdapter:
             raise EvaluationRuntimeError("receipt.metrics must be a non-empty object")
         receipt = EvaluationReceipt(
             adapter=self.name,
-            evaluator_fingerprint=str(raw.get("evaluator_fingerprint") or self.evaluator_fingerprint),
-            model_fingerprint=(str(raw["model_fingerprint"]) if raw.get("model_fingerprint") is not None
-                               else str(target.get("execution_context", {}).get("candidate_sha256") or "") or None),
+            evaluator_fingerprint=raw.get("evaluator_fingerprint", self.evaluator_fingerprint),
+            model_fingerprint=raw.get("model_fingerprint", target.get("execution_context", {}).get("candidate_sha256")),
             metrics={str(k): float(v) for k, v in metrics.items()},
             artifact=str(receipt_path),
             metadata={"returncode": proc.returncode},
         )
+        from rsiplat.evaluation_backend import validate_evaluation_receipt
+        receipt = validate_evaluation_receipt(receipt, target)
         self._last_receipt = receipt
         return receipt
 

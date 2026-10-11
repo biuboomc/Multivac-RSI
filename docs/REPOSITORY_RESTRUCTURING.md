@@ -171,6 +171,28 @@ continuation，允许反馈比较和最终选择，不生成Host提示或新增�
 当前完整本地回归1385 passed、69 skipped、1条既有tar解包弃用警告。wheel离线
 重建，diff检查通过。未运行训练、模型API、集群任务或部署镜像。
 
+## 第六批：统一评测回执边界（2026-10-12）
+
+公共validate_evaluation_receipt核验回执类型、声明的协议指纹、冻结候选摘要、
+全部声明指标、有限数值和JSON内容，返回不可变副本。同步Adapter和原生异步
+Backend在Broker中使用同一验证；线程桥执行及已完成回执恢复也检查其相应契约。
+原生后端声明completed不等于回执可接受。恢复的未完成候选/reference读取回执
+时重新经过当前配置验证。
+
+Broker深度冻结目标，向factory/评分器传递独立JSON副本；线程桥用执行前的
+不可变目标验证回执，避免插件修改自己的副本后同时修改验证依据。同步调用
+现在也具有Host生成的execution_context。命令包装器不替换显式给出的空/错误
+身份，失败后清空当前receipt。没有给任务或评测库增加Kernel分支。
+
+删除无人调用的restore_completed_code_attempt，关闭直接注入dataset_scores的
+旧路径；当前候选、句柄和回执恢复保留。更新插件接入说明和wheel源码一致性检查。
+新增17项边界用例，覆盖同步错误身份/类型/指标、原生候选和reference错误协议、
+恢复、插件修改配置、线程桥修改验证依据、命令显式错误身份和旧回执清空。
+最终完整回归1402 passed、69 skipped、1条既有tar解包弃用警告。没有实跑或部署。
+
+未声明身份的独立后端调用只验证已知部分，不作为固定协议验收证据。当前仍需
+核验五任务真实资产与环境、实际库接入、Agent实跑闭环、隔离、全量预算与多层RSI。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

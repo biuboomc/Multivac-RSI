@@ -36,7 +36,7 @@ def test_eval_broker_can_score_through_generic_evaluation_adapter(tmp_path: Path
             return EvaluationReceipt(
                 adapter=self.name,
                 evaluator_fingerprint="eval@sha256:test",
-                model_fingerprint="model@sha256:test",
+                model_fingerprint=target["execution_context"]["candidate_sha256"],
                 metrics={"score": 0.75},
             )
 
@@ -84,7 +84,7 @@ def test_generic_adapter_freezes_directory_candidates_before_scoring(tmp_path: P
             seen.append(Path(value))
             assert Path(value).name == "final_model"
             assert (Path(value) / "model.bin").read_bytes() == b"before"
-            return EvaluationReceipt("directory-evaluator", "eval@sha256:test", "model@sha256:test", {"accuracy": .8})
+            return EvaluationReceipt("directory-evaluator", "eval@sha256:test", target["execution_context"]["candidate_sha256"], {"accuracy": .8})
 
         def receipt(self):
             return None
@@ -127,7 +127,8 @@ def test_package_authority_exports_a_serializable_target_for_external_evaluators
     prepared = adapter.prepare(broker.evaluation_target, run_dir=tmp_path / "prepare")
     target = json.loads(prepared.read_text(encoding="utf-8"))
     assert target["metrics"][0]["direction"] == "maximize"
-    broker.evaluation_target["metrics"][0]["direction"] = "minimize"
+    with pytest.raises(TypeError):
+        broker.evaluation_target["metrics"][0]["direction"] = "minimize"
     assert package.host.run_intent.evaluation["metrics"][0]["direction"] == "maximize"
 
 
@@ -194,7 +195,7 @@ def test_configured_metrics_preserve_direction_and_exclude_private_scores(tmp_pa
             pass
         def score(self, candidate, target, *, run_dir):
             loss = 0.4 if Path(candidate).read_bytes() == b"one" else 0.2
-            return EvaluationReceipt(self.name, "eval@sha256:test", "model", {"loss": loss, "accuracy": 0.9, "private_probe": 123.0})
+            return EvaluationReceipt(self.name, "eval@sha256:test", target["execution_context"]["candidate_sha256"], {"loss": loss, "accuracy": 0.9, "private_probe": 123.0})
         def receipt(self):
             return None
         def project_feedback(self, receipt, *, policy):
@@ -229,7 +230,7 @@ def test_none_feedback_does_not_leak_adapter_metric(tmp_path):
         def prepare(self, target, *, run_dir):
             pass
         def score(self, candidate, target, *, run_dir):
-            return EvaluationReceipt(self.name, "eval", "model", {"score": 0.123})
+            return EvaluationReceipt(self.name, "eval", target["execution_context"]["candidate_sha256"], {"score": 0.123})
         def receipt(self):
             return None
         def project_feedback(self, receipt, *, policy):
@@ -292,7 +293,7 @@ def test_configured_evaluation_rejects_missing_or_invalid_metric_receipts(tmp_pa
     candidate = tmp_path / "solver.py"
     candidate.write_text("candidate", encoding="utf-8")
     broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
-    with pytest.raises(EvalBrokerError, match="metrics"):
+    with pytest.raises(EvalBrokerError, match="receipt"):
         broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "candidate", "changed_surface": "solver"})
     assert broker.iteration_status()["completed_attempts"] == 0
 
