@@ -73,6 +73,19 @@ class ComputeClient:
         """Run one command. Agent-supplied ``env`` cannot override policy-injected keys."""
         return self._gw.exec(lease, list(argv), timeout_s, env, requester=self._requester)
 
+    def begin_execution(self,lease,request_id,argv,timeout_s,env=None):
+        return self._gw.begin_execution(lease,request_id,list(argv),timeout_s,env,requester=self._requester)
+
+    def observe_execution(self,lease,request_id):
+        return self._gw.observe_execution(lease,request_id,requester=self._requester)
+
+    def cancel_execution(self,lease,request_id):
+        return self._gw.cancel_execution(lease,request_id,requester=self._requester)
+
+    def execution_checkpoint(self,lease):
+        """Trusted Host retention; never exposed through AgentGate."""
+        return self._gw.execution_checkpoint(lease,requester=self._requester)
+
     def logs(self, lease: LeaseId, since: float | None = None) -> Iterator[str]:
         return self._gw.logs(lease, since, requester=self._requester)
 

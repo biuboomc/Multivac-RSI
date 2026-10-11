@@ -575,6 +575,24 @@ Broker新增Host专用checkpoint绑定与静态提交身份核验，交接保存
 真实Agent、库/模型/镜像、物理隔离和五项科研验收仍未完成；本轮未实跑模型、
 申请GPU、安装库或部署远端。
 
+## 第二十四批：可选算力执行身份与原命令观察（2026-10-12）
+
+新增库/调度器无关的ExecutionRequest/Handle/Observation和
+ExecutionTrackingBackend契约。Capabilities显式声明tracked_executions；不支持
+的后端拒绝该接口，不用同步exec伪装。Gateway/ComputeClient沿用租约授权、
+策略env和超时，固定ID绑定输入，观察保留原执行身份；确认不明只lookup。
+未完成执行与新tracked命令/同步exec不能重叠，终态不能变回running。
+
+Host-only checkpoint不含命令/env，跟踪器可按同backend/resource重建只读观察。
+它还不是租约接回或正式执行中恢复；训练/推理未切换，原resume拒绝保持有效。
+下阶段需持久化申请和资源绑定、后端attach、原时钟与预算核验及服务结果收集。
+
+真实CPU子进程conformance通过计数文件核对确认丢失/新跟踪器观察时只执行
+一次，覆盖观察失败、输入/handle冲突、重叠拒绝、角色边界和checkpoint隐私。
+相关Backend/现有恢复路径40项通过；另一接口/配置组36项通过。干净源码重建
+wheel，完整回归1682 passed、71 skipped、1条既有tar解包弃用警告。
+本轮没有模型/GPU、环境安装或远端部署。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

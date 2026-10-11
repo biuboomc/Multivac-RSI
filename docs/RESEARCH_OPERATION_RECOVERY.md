@@ -101,7 +101,7 @@ Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协�
 | --- | --- | --- |
 | 原始输入、计划与授权 | 已接正式native启动预检查及恢复装配 | 真实环境与模型验收 |
 | 已完成候选和结果 | 已与native会话、配置factory和交接联合恢复 | 扩展真实后端/协议验证 |
-| 执行中的资源 | 现有Compute运行句柄在内存中 | 持久化申请/执行身份，声明后端attach/observe/get/release能力 |
+| 执行中的资源 | 已有可选tracked execution契约和原命令观察 | 持久化申请/资源绑定、后端attach及服务接回装配 |
 | 申请确认前中断 | 尚无提交事务与远端幂等握手 | 保留不确定状态，按原身份查询，不能直接重复provision |
 | 累计预算 | 有Ledger/Budget恢复机制 | 核对未结算租约和唯一charge身份，不重置或重复扣费 |
 | Agent会话 | native会话已联合终态研究操作恢复 | 受管Driver重建与真实Agent验证 |
@@ -111,6 +111,9 @@ Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协�
 外部API或已存在local serve的Driver沿用冻结配置。CPU检查不证明真实库、
 镜像、模型、物理隔离或五项复现通过。
 恢复只支持新的公共运行时，不增加旧Host循环或旧实验格式兼容。
+
+可选算力命令身份契约及证据边界见[Tracked Compute](TRACKED_COMPUTE_EXECUTIONS.md)。
+它已能按原执行ID查询，尚未实现完整的租约/训练/推理执行中恢复。
 
 ## 后续验收
 

@@ -170,6 +170,7 @@ class Capabilities:
     protected_runtime: bool = False  # Host-only immutable program installation
     offline_loopback: bool = False   # local TCP IPC inside an offline namespace
     retained_workspace_restore: bool = False  # recreate a runtime on an existing workspace; not live reattachment
+    tracked_executions: bool = False  # stable command identities and authoritative lookup/observation
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""

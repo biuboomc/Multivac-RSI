@@ -52,6 +52,7 @@ from rsiplat.compute.lease import (
 from rsiplat.compute.session import CommandDenied, Session
 from rsiplat.generation import GenerationRegistry
 from rsiplat.spec import RolePolicySpec, TaskSpec
+from rsiplat.compute.execution import ExecutionRequest,TrackedExecutions
 
 
 def lease_lookup_ids(lid: str) -> tuple[str, ...]:
@@ -88,6 +89,8 @@ class _Live:
     ready_deadline: float | None = None
     accounted: bool = False
     final_receipt: LeaseReceipt | None = None
+    execution_tracker: object | None = None
+    execution_requests: dict = field(default_factory=dict)
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -599,6 +602,10 @@ class PolicyGateway:
         live = self._live_of(lid)
         self._authorize(live, requester, op="exec")
         with live.lock:
+            if live.execution_tracker is not None:
+                for identifier in live.execution_requests:
+                    if not live.execution_tracker.observe(identifier).terminal:
+                        raise LeaseRejected('lease has an active tracked execution; observe it instead','state')
             h = self._require_ready(live)
             merged = self._merge_env(live.resolved.policy.env, env or {})
             if live.rec.state == LeaseState.READY:
@@ -612,6 +619,61 @@ class PolicyGateway:
             if live.rec.state == LeaseState.RUNNING:
                 live.rec.transition(LeaseState.READY)
             return res
+
+    def begin_execution(self,lid,request_id,argv,timeout_s,env=None,requester=Requester.HOST):
+        live=self._live_of(lid);self._authorize(live,requester,op='exec')
+        if not self._caps.tracked_executions:raise LeaseRejected('backend does not support tracked execution identities','capability')
+        with live.lock:
+            resource=self._require_ready(live)
+            merged=self._merge_env(live.resolved.policy.env,env or {})
+            requested=ExecutionRequest(request_id,tuple(argv),merged,timeout_s)
+            if live.execution_tracker is None:live.execution_tracker=TrackedExecutions(self.backend,resource)
+            original=live.execution_requests.get(request_id)
+            if original is not None:
+                if original['semantic_sha256']!=requested.sha256:raise LeaseRejected('execution identity binds different inputs','policy')
+                live.execution_tracker.begin(original['request'])
+            else:
+                for identifier in live.execution_requests:
+                    if not live.execution_tracker.observe(identifier).terminal:
+                        raise LeaseRejected('lease already has an active tracked execution','state')
+                effective=self._exec_timeout_s(live,timeout_s)
+                execution=ExecutionRequest(request_id,tuple(argv),merged,effective)
+                live.execution_requests[request_id]={'semantic_sha256':requested.sha256,'request':execution}
+                self.budget.ledger.record(LedgerKind.NOTE,ref=str(lid),charged=False,note='tracked execution requested',
+                    data={'request_id':request_id,'request_sha256':execution.sha256,'semantic_sha256':requested.sha256})
+                if live.rec.state==LeaseState.READY:live.rec.transition(LeaseState.RUNNING)
+                live.execution_tracker.begin(execution)
+            return {'lease_id':str(lid),'request_id':request_id,'binding_sha256':requested.sha256}
+
+    def observe_execution(self,lid,request_id,requester=Requester.HOST):
+        live=self._live_of(lid);self._authorize(live,requester,op='exec')
+        with live.lock:
+            self._enforce_timeout(live)
+            if live.rec.state.terminal:raise LeaseRejected('execution lease is terminal','state')
+            if live.execution_tracker is None or request_id not in live.execution_requests:
+                raise LeaseRejected('execution identity is not registered on this lease','state')
+            observation=live.execution_tracker.observe(request_id)
+            if observation.terminal and live.rec.state==LeaseState.RUNNING:live.rec.transition(LeaseState.READY)
+            return observation
+
+    def cancel_execution(self,lid,request_id,requester=Requester.HOST):
+        live=self._live_of(lid);self._authorize(live,requester,op='exec')
+        with live.lock:
+            self._enforce_timeout(live)
+            if live.rec.state.terminal:raise LeaseRejected('execution lease is terminal','state')
+            if live.execution_tracker is None or request_id not in live.execution_requests:
+                raise LeaseRejected('execution identity is not registered on this lease','state')
+            observation=live.execution_tracker.cancel(request_id)
+            if observation.terminal and live.rec.state==LeaseState.RUNNING:live.rec.transition(LeaseState.READY)
+            return observation
+
+    def execution_checkpoint(self,lid,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('execution checkpoint is Host-only','authz')
+        live=self._live_of(lid)
+        with live.lock:
+            if live.execution_tracker is None:raise LeaseRejected('lease has no tracked executions','state')
+            return {'tracker':live.execution_tracker.checkpoint(),
+                    'semantic_bindings':{identifier:entry['semantic_sha256'] for identifier,entry in live.execution_requests.items()}}
 
     @staticmethod
     def _merge_env(policy_env: Mapping[str, str], agent_env: Mapping[str, str]) -> dict[str, str]:
