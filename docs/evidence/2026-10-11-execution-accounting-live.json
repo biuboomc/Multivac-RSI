@@ -1,0 +1,17 @@
+{
+  "research_calls": 0,
+  "model_calls": 0,
+  "gpu_allocations": 0,
+  "source_commit": "191fc5db71f7303cbf7ba2eb59c713b11d737efe",
+  "ok": true,
+  "root_leases_remaining": 8,
+  "root_deadline_at_wall": 1791712742.8680325,
+  "private_lookup_refused": true,
+  "lease_ids": [
+    "lease-9ee2757a07e4",
+    "lease-041faa7bcc3c"
+  ],
+  "root_close_drained_both": true,
+  "resume_preserved_accounting": true,
+  "ended_at": 1791710398.274541
+}

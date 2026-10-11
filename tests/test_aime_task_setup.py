@@ -97,3 +97,36 @@ def test_installed_evaluator_identity_is_enforced(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="task source"): validate_runtime_identity(protocol)
     protocol["dependency_versions"]["inspect-ai"] = "different"
     with pytest.raises(ValueError, match="dependencies"): validate_runtime_identity(protocol)
+
+
+def test_private_evaluation_shares_budget_without_changing_public_driver_policy(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from fakes import FakeGpuBackend
+    from rsiplat.host import Host
+    from rsiplat.compute.lease import Role
+    plugin, package = prepared(tmp_path, monkeypatch)
+    roles = dict(package.task_spec.roles)
+    roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.OPEN)
+    package = replace(package, host=replace(package.host, task_spec=replace(package.task_spec, roles=roles)))
+    for name, value in [('config.json', {'architectures':['LlamaForCausalLM'],'model_type':'llama'}),
+                        ('tokenizer_config.json', {}), ('tokenizer.json', {})]:
+        (plugin.model_source/name).write_text(json.dumps(value))
+    package = plugin.prepare_package(package)
+    plugin.eval_backend = FakeGpuBackend()
+    class Runner:
+        def __init__(self, host, **kwargs): self.host = host
+        def __call__(self, *args, **kwargs): raise AssertionError('binding must not start scoring')
+    monkeypatch.setattr(setup, 'AimeLeaseRunner', Runner)
+    root = Host.from_task_package(package, FakeGpuBackend(), tmp_path/'run', defer_evaluation=True)
+    mount=root.run_dir/'public-agent';mount.mkdir()
+    compute=SimpleNamespace(host_mount_path=lambda lease:mount, agent_mount_path=lambda lease:'/custom/workspace')
+    try:
+        plugin.prepare_agent(root, package)
+        plugin.bind_worker(root, package, compute, 'existing-worker')
+        assert plugin.eval_host.budget is root.budget
+        assert plugin.eval_host.task.roles[Role.DEPLOY].network is NetworkMode.NONE
+        assert root.task.roles[Role.DEPLOY].network is NetworkMode.OPEN
+        assert plugin.eval_host.gateway is not root.gateway
+        assert b'private test fixture' not in b'\n'.join(p.read_bytes() for p in mount.rglob('*') if p.is_file())
+    finally:
+        root.close()

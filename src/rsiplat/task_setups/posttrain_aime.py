@@ -174,7 +174,12 @@ class AimeTaskSetup:
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
         mount,public=resolve_submission_workspace(host,compute,lease)
         publish_submission_workspace(host.run_dir/'agent_stage',public,legacy_prefix='/workspace/mount_space')
-        self.eval_host = Host.create(package.task_spec, self.eval_backend, host.run_dir / "evaluator_host")
+        from rsiplat.compute.lease import Role
+        roles = dict(package.task_spec.roles)
+        roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.NONE)
+        private_task = replace(package.task_spec, roles=roles)
+        self.eval_host = Host.create(private_task, self.eval_backend, host.run_dir / "evaluator_host",
+                                     accounting_host=host)
         self.runner = AimeLeaseRunner(self.eval_host, evaluator_source=self.frozen_evaluate, template=self.frozen_template,
             cache=self.frozen_cache, protocol=self.protocol, fingerprint=self.fingerprint,
             forbidden_agent_root=mount)
