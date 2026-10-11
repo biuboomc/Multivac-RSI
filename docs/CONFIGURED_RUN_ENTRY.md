@@ -3,6 +3,10 @@
 > 当前版本不保留旧Host研究循环或旧实验格式兼容。只绑定显式现代评测接口；
 > resume manifest和Broker状态使用v2。旧launcher、旧policy和历史collector已删除。
 
+RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认该值；
+旧Host模式和agent_source_loop_host_replay在读取配置时拒绝。Task Package未显式
+给出RunIntent时，编译器同样使用Agent ownership，不再先生成Host模式后等启动拒绝。
+
 `rsiplat-run <config.json>` 把已有 Task Package、算力后端、配置评测器、Monitor 和真实 Harness 进程装配起来。Host 初始化一次；样本、源码、执行请求、评测请求与后续研究 prompt 由 Agent 产生。
 
 入口支持显式 `local_process` 和 `compute_worker` transport。本地进程仅支持 `dev-open`，与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。Compute worker 的隔离、网络和挂载由所选后端与 TaskSpec 决定；选择这个 transport 本身不提供隔离保证。不会将未知 transport 降级成本地进程。

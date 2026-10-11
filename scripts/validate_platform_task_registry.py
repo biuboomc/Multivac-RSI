@@ -46,8 +46,8 @@ def validate(path: Path) -> list[str]:
         if not isinstance(monitor, dict) or monitor.get("required") is not True:
             errors.append(f"tasks[{i}] invalid monitor contract")
         ownership = task.get("ownership")
-        if not isinstance(ownership, str) or not ownership.strip():
-            errors.append(f"tasks[{i}] missing ownership classification")
+        if ownership != "agent_owned":
+            errors.append(f"tasks[{i}] current ownership must be agent_owned")
     return errors
 
 
@@ -58,7 +58,8 @@ def main() -> int:
         for error in errors:
             print(f"FAIL: {error}")
         return 1
-    print(json.dumps({"ok": True, "registry": str(path), "tasks": 5}))
+    count = len(json.loads(path.read_text(encoding='utf-8'))['tasks'])
+    print(json.dumps({"ok": True, "registry": str(path), "tasks": count}))
     return 0
 
 

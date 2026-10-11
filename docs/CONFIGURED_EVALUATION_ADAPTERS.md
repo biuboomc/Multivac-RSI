@@ -50,6 +50,20 @@ rsiplat eval request-final --attempt-id <attempt-id>
 
 版本化后端实现 `capabilities/evaluate/status/wait/cancel/resume/receipt/usage`，以 `evaluation_backend` 类别注册。内置线程桥支持异步执行、取消排队任务及恢复已完成回执；不支持中断已开始的 scorer 或 Host 重启后重接正在运行的评分任务。任务要求不支持的能力时，启动拒绝。GPU 和 token 用量未测量时返回 null。
 
+注册后端和直接绑定Broker的后端经过同一能力协商。能力标志必须是布尔值，
+模态/候选/反馈集合冻结为非空名称的frozenset，不能用字符串`"false"`或一个
+字符串代替集合。配置`execution_mode=async`本身就要求asynchronous能力，无需
+另加required_capabilities；Agent不能用`--async`绕过已协商的同步限制。
+
+required_capabilities是共享生命周期操作列表：asynchronous、cancel_pending、
+cancel_running、resume_running、resume_completed。列表中的未知名称、重复项、
+错误类型及不支持的API版本在构造插件前拒绝。仅绑定同步scorer不能满足生命周期
+声明；可用注册的EvaluationBackend或显式线程桥承载。Broker当前只投影aggregate
+或none反馈，不支持的反馈模式也在绑定时拒绝，避免评分后才发现不能返回。
+
+modality是用户可扩展的非空名称。llm/vlm/agent是常用标签，自定义物理/仿真
+评测可以声明其他名称；是否支持由后端capabilities判断，Kernel不添加领域枚举。
+
 指标保留原始量纲。第一个公开声明指标为主指标；其他指标独立返回。`minimum_delta` 与 `direction` 控制主指标改善判定。当前不支持隐式组合指标或外部 adapter 的 bit/per_item 反馈。
 
 ## 配置与回执的公共边界

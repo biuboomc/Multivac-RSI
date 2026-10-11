@@ -108,18 +108,15 @@ def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: Ad
 
 def evaluation_backend_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None,
                                    runtime_context: EvaluationRuntimeContext | None = None) -> object:
-    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
+    from rsiplat.evaluation_backend import evaluation_requirement_errors, negotiate_evaluation_backend, EvaluationCapabilityError
 
     registry = registry if registry is not None else default_evaluation_registry()
+    reasons = evaluation_requirement_errors(target)
+    if reasons:
+        raise EvaluationCapabilityError("; ".join(reasons))
     backend = _create_evaluation(registry,"evaluation_backend",str(target.get("adapter") or ""),target,runtime_context)
     try:
-        registry.validate("evaluation_backend", backend)
-        capabilities = backend.capabilities()
-        if not isinstance(capabilities, EvaluationCapabilities):
-            raise TypeError("evaluation backend must return EvaluationCapabilities")
-        reasons = capabilities.unsupported(target)
-        if reasons:
-            raise EvaluationCapabilityError("; ".join(reasons))
+        negotiate_evaluation_backend(backend, target)
         return backend
     except Exception:
         close = getattr(backend, "close", None)

@@ -21,6 +21,21 @@ from rsiplat.compute.backend import (
 from rsiplat.compute.lease import ExecResult, Usage
 
 
+class IdleEvaluationBackend:
+    """Declared backend for preflight tests that must never dispatch scoring."""
+    def capabilities(self):
+        from rsiplat.evaluation_backend import EvaluationCapabilities
+        return EvaluationCapabilities(name='preflight-fixture', modalities=frozenset({'*'}),
+                                      candidate_kinds=frozenset({'*'}))
+    def evaluate(self, *args, **kwargs): raise AssertionError('unexpected evaluation')
+    def status(self, *args, **kwargs): raise AssertionError('unexpected status')
+    def wait(self, *args, **kwargs): raise AssertionError('unexpected wait')
+    def cancel(self, *args, **kwargs): raise AssertionError('unexpected cancellation')
+    def resume(self, *args, **kwargs): raise AssertionError('unexpected resume')
+    def receipt(self, *args, **kwargs): raise AssertionError('unexpected receipt')
+    def usage(self, *args, **kwargs): raise AssertionError('unexpected usage')
+
+
 @dataclass
 class _Unit:
     req: ResolvedLease

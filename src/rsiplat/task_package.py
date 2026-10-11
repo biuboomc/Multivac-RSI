@@ -287,7 +287,7 @@ def _synthesize_run_intent(
             "feedback": task_spec.feedback.value,
             "metrics": [],
         }
-        ownership = "host_orchestrated"
+        ownership = "agent_owned"
         candidate_kind = str(evaluation["candidate_kind"])
         stop = dict(task_spec.extra.get("iteration_stop") or {"mode": "agent_decides"})
         evaluation_adapter = str(evaluation["adapter"])

@@ -18,5 +18,7 @@ def test_platform_task_registry_has_five_explicit_adaptations():
         assert task["evaluator"]["backend"]
         assert task["evaluation"]["adapter"]
         assert task["monitor"]["required"] is True
-        assert task["ownership"]
+        assert task["ownership"] == 'agent_owned'
+        assert task["historical_evidence_ownership"]
+        assert task["current_runtime_acceptance"] == 'pending'
         assert task["evidence"]

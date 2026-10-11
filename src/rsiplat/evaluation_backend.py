@@ -23,6 +23,7 @@ from rsiplat.adapters import EvaluationReceipt
 from rsiplat.config_snapshot import freeze_json, thaw_json
 
 API_VERSION = "rsiplat.evaluation_backend.v1"
+LIFECYCLE_CAPABILITIES = frozenset({"asynchronous", "cancel_pending", "cancel_running", "resume_running", "resume_completed"})
 _TERMINAL = frozenset({"completed", "failed", "cancelled"})
 
 
@@ -124,23 +125,73 @@ class EvaluationCapabilities:
     resume_running: bool = False
     resume_completed: bool = True
 
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("evaluation backend name is required")
+        if not isinstance(self.api_version, str) or not self.api_version.strip():
+            raise ValueError("evaluation backend API version is required")
+        for field_name in LIFECYCLE_CAPABILITIES:
+            if type(getattr(self, field_name)) is not bool:
+                raise ValueError("evaluation capability flags must be boolean")
+        for field_name in ("modalities", "candidate_kinds", "feedback_modes"):
+            names = getattr(self, field_name)
+            if (not isinstance(names, (set, frozenset, list, tuple))
+                    or any(not isinstance(name, str) or not name.strip() for name in names)):
+                raise ValueError("evaluation capability sets must contain nonempty names")
+            object.__setattr__(self, field_name, frozenset(names))
+
     def unsupported(self, target: Mapping[str, object]) -> list[str]:
-        reasons = []
-        version = target.get("backend_api_version", API_VERSION)
-        if self.api_version != API_VERSION or version != self.api_version:
+        reasons = evaluation_requirement_errors(target)
+        if not isinstance(target, Mapping):
+            return reasons
+        if self.api_version != API_VERSION:
             reasons.append("unsupported evaluation backend API version")
         for key, supported in (("modality", self.modalities), ("candidate_kind", self.candidate_kinds), ("feedback", self.feedback_modes)):
             value = str(target.get(key) or ("aggregate" if key == "feedback" else ""))
             if value and value not in supported and "*" not in supported:
                 reasons.append(f"unsupported {key}={value}")
-        required = target.get("required_capabilities", ())
-        if not isinstance(required, (list, tuple)):
-            reasons.append("required_capabilities must be a list")
-        else:
-            for capability in required:
-                if capability not in {"asynchronous", "cancel_pending", "cancel_running", "resume_running", "resume_completed"} or not getattr(self, str(capability), False):
+        if target.get("execution_mode") == "async" and not self.asynchronous:
+            reasons.append("async execution requires asynchronous capability")
+        if not reasons:
+            for capability in target.get("required_capabilities", ()):
+                if not getattr(self, capability):
                     reasons.append(f"unsupported capability {capability}")
         return reasons
+
+
+def evaluation_requirement_errors(target):
+    """Validate lifecycle requests without importing or constructing a plugin."""
+    reasons = []
+    if not isinstance(target, Mapping):
+        return ["evaluation target must be an object"]
+    mode = target.get("execution_mode", "sync")
+    if not isinstance(mode, str) or mode not in {"sync", "async"}:
+        reasons.append("evaluation execution_mode must be sync or async")
+    if target.get('backend_api_version', API_VERSION) != API_VERSION:
+        reasons.append('unsupported evaluation backend API version')
+    required = target.get("required_capabilities", ())
+    if (not isinstance(required, (list, tuple))
+            or any(not isinstance(name, str) or name not in LIFECYCLE_CAPABILITIES for name in required)):
+        reasons.append("required_capabilities must be a list of supported lifecycle names")
+    elif len(set(required)) != len(required):
+        reasons.append("required_capabilities contains duplicate names")
+    return reasons
+
+
+def negotiate_evaluation_backend(backend, target) -> EvaluationCapabilities:
+    """Validate the same contract for registered and directly bound backends."""
+    from rsiplat.adapters import AdapterRegistry
+    reasons = evaluation_requirement_errors(target)
+    if reasons:
+        raise EvaluationCapabilityError("; ".join(reasons))
+    AdapterRegistry().validate("evaluation_backend", backend)
+    capabilities = backend.capabilities()
+    if not isinstance(capabilities, EvaluationCapabilities):
+        raise TypeError("evaluation backend must return EvaluationCapabilities")
+    reasons = capabilities.unsupported(target)
+    if reasons:
+        raise EvaluationCapabilityError("; ".join(reasons))
+    return capabilities
 
 
 @dataclass(frozen=True)

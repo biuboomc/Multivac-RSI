@@ -193,6 +193,27 @@ Broker深度冻结目标，向factory/评分器传递独立JSON副本；线程�
 未声明身份的独立后端调用只验证已知部分，不作为固定协议验收证据。当前仍需
 核验五任务真实资产与环境、实际库接入、Agent实跑闭环、隔离、全量预算与多层RSI。
 
+## 第七批：启动能力协商与配置ownership（2026-10-12）
+
+修正配置层残留：EvaluationConfig、RunIntent只接受agent_owned，缺省值和
+TaskPackage编译缺省值也统一为Agent；旧Host及混合ownership在配置加载时拒绝。
+任务索引的ownership指向当前设计，旧证据分类保存在historical_evidence_ownership，
+当前五项验收均明确标为pending。索引检查器按实际行数报告，不写死五项。
+
+EvaluationBackend注册装配与Broker直接绑定共用能力协商，声明必须提供完整
+生命周期方法和类型正确、不可变的capabilities。配置错误的操作名称/重复要求/
+错误类型/API版本在构造插件前拒绝。async模式自动要求asynchronous，Agent的
+异步请求不能绕过同步声明；直接同步scorer不能满足生命周期要求。Broker不支持
+的反馈模式在绑定时拒绝。声明有效不代表实际环境能力已经得到独立验证。
+
+移除modality的三项固定枚举，接受用户非空标签，并由后端支持集合协商；新增
+simulation测试确认无需修改Kernel接入自定义领域，同时拒绝未声明支持的模态。
+没有增加任务、模型、库或集群名称分支，也没有新增旧模式兼容。
+
+新增34项能力/配置边界检查；最终完整本地回归1436 passed、69 skipped、1条既有
+tar解包弃用警告。六份启动示例通过结构与插件参数检查，任务索引检查通过。
+wheel从干净源码离线构建。实跑仍暂停，没有资源申请、模型请求或远端部署。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

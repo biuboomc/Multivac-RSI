@@ -19,14 +19,7 @@ from rsiplat.config_snapshot import freeze_json, thaw_json
 
 SCHEMA_VERSION = "rsiplat.run_intent.v1"
 _STOP_MODES = frozenset({"attempts", "wall_time", "agent_decides"})
-_OWNERSHIPS = frozenset({
-    "agent_owned",
-    "agent_source_loop_host_replay",
-    "host_orchestrated",
-    "host_orchestrated_model_loop",
-    "host_orchestrated_feedback_loop",
-    "host_orchestrated_gpu_adaptation",
-})
+_OWNERSHIPS = frozenset({"agent_owned"})
 _HOST_MARKERS = (
     "secret", "token", "password", "credential", "api_key", "gold",
     "heldout", "held_out", "profile_path", "dataset_path", "monitor_rules",
@@ -169,7 +162,7 @@ class RunIntent:
             schema_version=str(raw.get("schema_version") or SCHEMA_VERSION),
             run_id=str(raw.get("run_id") or raw.get("id") or "").strip(),
             task_id=str(raw.get("task_id") or "").strip(),
-            ownership=str(raw.get("ownership") or "host_orchestrated").strip(),
+            ownership=str(raw.get("ownership") or "agent_owned").strip(),
             candidate_kind=str(raw.get("candidate_kind") or evaluation.get("candidate_kind") or "").strip(),
             evaluation=evaluation,
             loop=_mapping(raw.get("loop"), label="loop"),

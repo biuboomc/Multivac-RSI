@@ -8,10 +8,11 @@ from rsiplat.evaluation_backend import EvaluationHandle,EvaluationStatus
 from rsiplat.eval_broker import EvalBroker,EvalBrokerError
 from rsiplat.monitor import Monitor
 from rsiplat.iteration_stop import IterationStop
+from fakes import IdleEvaluationBackend
 
 
 def broker():
-    return EvalBroker(profile=None,workroot=Path('.'),monitor=Monitor(),evaluation_backend=object(),
+    return EvalBroker(profile=None,workroot=Path('.'),monitor=Monitor(),evaluation_backend=IdleEvaluationBackend(),
                       iteration_stop=IterationStop())
 
 

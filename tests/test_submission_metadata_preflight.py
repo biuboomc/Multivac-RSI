@@ -3,11 +3,12 @@ import pytest
 from rsiplat.eval_broker import EvalBroker,EvalBrokerError
 from rsiplat.eval_contract import fixture_profile_path
 from rsiplat.monitor import Monitor,MonitorRuleSet,load_monitor_rules
+from fakes import IdleEvaluationBackend
 
 
 def broker(tmp_path,**kwargs):
     return EvalBroker.open(fixture_profile_path(),workroot=tmp_path/'workspace',run_dir=tmp_path/'heval',
-        evaluation_backend=object(),monitor=Monitor(rules=MonitorRuleSet(required_submission_fields=('rationale','changed_surface'))),**kwargs)
+        evaluation_backend=IdleEvaluationBackend(),monitor=Monitor(rules=MonitorRuleSet(required_submission_fields=('rationale','changed_surface'))),**kwargs)
 
 
 @pytest.mark.parametrize('metadata',[{}, {'rationale':'reason'}, {'rationale':'reason','changed_surface':' '},

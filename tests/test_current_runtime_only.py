@@ -5,6 +5,7 @@ import pytest
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.run_resume import RunResume
 from rsiplat.runner.main import select_loop_mode
+from fakes import IdleEvaluationBackend
 
 
 def test_runner_defaults_to_agent_and_rejects_host_control():
@@ -28,7 +29,7 @@ def test_old_resume_manifest_refused_before_loading_artifacts(tmp_path, schema, 
 def test_old_broker_state_is_rejected_without_rewriting_it(tmp_path):
     def open_broker(resume=False):
         return EvalBroker.open(None,workroot=tmp_path/'work',run_dir=tmp_path/'eval',
-            evaluation_backend=object(),evaluation_target={'candidate_kind':'code'},resume=resume)
+            evaluation_backend=IdleEvaluationBackend(),evaluation_target={'candidate_kind':'code'},resume=resume)
     broker=open_broker()
     broker._persist_state()
     path=tmp_path/'eval/broker_state.json'

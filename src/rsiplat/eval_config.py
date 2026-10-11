@@ -16,13 +16,8 @@ from typing import Any, Mapping
 
 
 SCHEMA_VERSION = "rsiplat.evaluation_config.v1"
-MODALITIES = frozenset({"llm", "vlm", "agent"})
 DIRECTIONS = frozenset({"maximize", "minimize"})
-OWNERSHIPS = frozenset({
-    "agent_owned", "agent_source_loop_host_replay", "host_orchestrated",
-    "host_orchestrated_model_loop", "host_orchestrated_feedback_loop",
-    "host_orchestrated_gpu_adaptation",
-})
+OWNERSHIPS = frozenset({"agent_owned"})
 
 
 @dataclass(frozen=True)
@@ -80,8 +75,8 @@ class EvaluationTarget:
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.suite.strip():
             raise ValueError("evaluation target id and suite are required")
-        if self.modality not in MODALITIES:
-            raise ValueError(f"invalid evaluation modality: {self.modality!r}")
+        if not isinstance(self.modality, str) or not self.modality.strip():
+            raise ValueError("evaluation modality must be a nonempty name")
         if not self.adapter.strip():
             raise ValueError("evaluation adapter is required")
         if not self.metrics:
@@ -90,8 +85,14 @@ class EvaluationTarget:
             raise ValueError("evaluation execution_mode must be sync or async")
         if self.phase not in {'iteration', 'final'}:
             raise ValueError('evaluation phase must be iteration or final')
-        if isinstance(self.required_capabilities, str) or not all(isinstance(name, str) for name in self.required_capabilities):
-            raise ValueError("required_capabilities must be a list of names")
+        from rsiplat.evaluation_backend import evaluation_requirement_errors
+        requirements = {'execution_mode': self.execution_mode, 'required_capabilities': self.required_capabilities}
+        if self.backend_api_version is not None:
+            requirements['backend_api_version'] = self.backend_api_version
+        errors = evaluation_requirement_errors(requirements)
+        if errors:
+            raise ValueError('; '.join(errors))
+        object.__setattr__(self, 'required_capabilities', tuple(self.required_capabilities))
 
     def agent_projection(self) -> dict[str, object]:
         """Safe initial goal; never includes evaluator paths or resource secrets."""
@@ -133,7 +134,7 @@ class UnifiedEvaluationConfig:
     benchmark: str
     targets: tuple[EvaluationTarget, ...]
     baseline: Mapping[str, object] = field(default_factory=dict)
-    ownership: str = "host_orchestrated"
+    ownership: str = "agent_owned"
     version: str = SCHEMA_VERSION
     source_path: str | None = None
     composition: Mapping[str, object] = field(default_factory=dict)
@@ -258,9 +259,12 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
         if not isinstance(metrics_raw, list):
             raise ValueError(f"targets[{index}].metrics must be a list")
         metrics = tuple(_metric(m) for m in metrics_raw if isinstance(m, Mapping))
+        modality = item.get('modality', '')
+        if not isinstance(modality, str):
+            raise ValueError('evaluation modality must be a name')
         targets.append(EvaluationTarget(
             id=str(item.get("id") or "").strip(),
-            modality=str(item.get("modality") or "").strip().lower(),
+            modality=modality.strip().lower(),
             adapter=str(item.get("adapter") or "").strip(),
             suite=str(item.get("suite") or "").strip(),
             split=str(item.get("split") or ""),
@@ -274,7 +278,7 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
             public=bool(item.get("public", True)),
             backend_api_version=None if item.get("backend_api_version") is None else str(item["backend_api_version"]),
             execution_mode=str(item.get("execution_mode") or "sync"),
-            required_capabilities=tuple(item.get("required_capabilities") or ()),
+            required_capabilities=item.get("required_capabilities", ()),
             phase=str(item.get('phase','iteration')),
         ))
     baseline = raw.get("baseline")
@@ -286,7 +290,7 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
         benchmark=str(raw.get("benchmark") or "").strip(),
         targets=tuple(targets),
         baseline=dict(baseline) if isinstance(baseline, Mapping) else {},
-        ownership=str(raw.get("ownership") or "host_orchestrated"),
+        ownership=str(raw.get("ownership") or "agent_owned"),
         version=version,
         source_path=source_path,
         composition=dict(composition),
@@ -342,14 +346,12 @@ def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names
 
 
 def validate_ownership_config(config: UnifiedEvaluationConfig, *, task_extra: Mapping[str, object]) -> list[str]:
-    """Validate startup requirements for an ownership mode.
+    """Validate startup requirements for the current Agent-owned runtime.
 
     ``agent_owned`` is a runtime claim, so the task package must also provide
     an explicit resumable stop policy. Evidence is still required at closing;
     this check only prevents an incomplete configuration from starting.
     """
-    if config.ownership != "agent_owned":
-        return []
     raw = task_extra.get("iteration_stop") if isinstance(task_extra, Mapping) else None
     if not isinstance(raw, Mapping):
         return ["agent_owned tasks require task_spec.extra.iteration_stop"]

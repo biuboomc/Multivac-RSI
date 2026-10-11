@@ -2,6 +2,8 @@
 
 这些配置是环境相关示例，不是开箱即可实跑的默认部署。需要替换新run目录、
 控制端可达地址和本机资产路径；模型、镜像和路由的声明不证明其当前可用。
+当前配置仅接受agent_owned，省略ownership默认Agent。任务索引中的ownership
+表示当前设计；historical_evidence_ownership描述旧证据，不能代表当前运行验收。
 检查命令是 `rsiplat-run <config.json> --check`，不导入插件、不创建worker或调用模型。
 显式 `--check-plugins` 会导入所选 task_setup/driver_service factory，通过 Python
 函数签名检查必填/未知参数，不调用构造器或Hook。它不验证资产内容、后端能力、

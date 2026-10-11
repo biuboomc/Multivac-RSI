@@ -26,6 +26,11 @@ class NativeBackend:
     """A native plugin bypassing the threaded bridge's own validation."""
     state = 'completed'
 
+    def capabilities(self):
+        return EvaluationCapabilities(name='user-eval', candidate_kinds=frozenset({'code'}), cancel_pending=False)
+    def cancel(self, handle): raise NotImplementedError
+    def usage(self, handle): return {'wall_s': None}
+
     def evaluate(self, candidate, target, *, run_dir):
         run_dir.mkdir(parents=True, exist_ok=True)
         self.target = target

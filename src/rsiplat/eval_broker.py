@@ -87,6 +87,7 @@ class EvalBroker:
     requester: Requester = Requester.HOST
     evaluation_adapter: Any = None
     evaluation_backend: Any = None
+    _evaluation_capabilities: Any = field(default=None, init=False, repr=False)
     evaluation_target: Mapping[str, object] = field(default_factory=dict)
     # Optional Host-owned object for artifact types whose scorer needs the
     # submitted path (for example PostTrainBench final_model).  Keeping the
@@ -116,6 +117,19 @@ class EvalBroker:
         if self.evaluation_adapter is None and self.evaluation_backend is None:
             raise ValueError("evaluation requires a configured EvaluationBackend or EvaluationAdapter")
         self.evaluation_target = freeze_json(self.evaluation_target)
+        from rsiplat.evaluation_backend import evaluation_requirement_errors, EvaluationCapabilityError
+        errors = evaluation_requirement_errors(self.evaluation_target)
+        if errors:
+            raise EvaluationCapabilityError('; '.join(errors))
+        if self.evaluation_target.get('feedback', 'aggregate') not in {'aggregate', 'none'}:
+            raise EvaluationCapabilityError('Broker supports aggregate or none feedback')
+        if self.evaluation_backend is not None:
+            from rsiplat.evaluation_backend import negotiate_evaluation_backend
+            self._evaluation_capabilities = negotiate_evaluation_backend(self.evaluation_backend, self.evaluation_target)
+        elif (self.evaluation_target.get('execution_mode') == 'async'
+              or self.evaluation_target.get('required_capabilities')
+              or self.evaluation_target.get('backend_api_version')):
+            raise EvaluationCapabilityError('declared lifecycle requirements require an EvaluationBackend')
         self.workroot = Path(self.workroot)
         self.workroot.mkdir(parents=True, exist_ok=True)
         if self._resume:
@@ -524,6 +538,8 @@ class EvalBroker:
             raise EvalBrokerError("async must be boolean", "policy")
         if asynchronous and self.evaluation_backend is None:
             raise EvalBrokerError("asynchronous submission requires an evaluation lifecycle backend", "policy")
+        if asynchronous and not self._evaluation_capabilities.asynchronous:
+            raise EvalBrokerError("evaluation backend does not support asynchronous submission", "policy")
         reserved = sum(not entry["finalized"] and not entry.get("reference_id") for entry in self._pending_evaluations.values())
         reason = self.iteration_stop.reject_submit(
             completed_attempts=len(self._history) + reserved,
