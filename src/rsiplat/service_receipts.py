@@ -15,6 +15,7 @@ class ReceiptCapture:
         with self._lock:
             if self.bindings is not None or self._receipts:raise ValueError('operation compute ownership is already bound')
             self.bindings=OperationComputeBindings(evidence,identifier,manifest_sha256,journal)
+            self.compute._compute=self.compute._compute.for_operation(evidence.kind,identifier,manifest_sha256,evidence.authority_sha256)
 
     def record(self,receipt):
         with self._lock:

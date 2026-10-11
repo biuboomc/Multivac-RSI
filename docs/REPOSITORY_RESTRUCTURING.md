@@ -657,6 +657,25 @@ Monitor只记录请求阶段及证据摘要；公开状态带路径无关的comp
 源码冻结后重建wheel，完整回归1737 passed、71 skipped、1条既有tar警告。
 归属记录不替代服务资源的操作授权，后续联合接回须一并落实该边界。
 
+## 第二十九批：服务资源操作授权（2026-10-12）
+
+训练/推理/环境服务使用Host签发的服务访问域；操作绑定委派独立域。
+Gateway拒绝通用Agent算力客户端操作服务资源、跨操作借用及借用原始Agent
+租约。Scope只限制现有角色权限，service_scopes.roles可按配置扩展用户服务。
+延迟上下文与适配器钩子保留；session每次命令验证访问域，新连接不复用旧授权。
+
+owner描述在provision前锚定Ledger并随checkpoint保留。恢复核对原owner和
+权限摘要，不能删除或改写归属后放给Agent；Host显式重绑才得到新的运行时
+访问对象，旧对象失效。公开描述和AgentGate的伪造字段不能充当访问凭据。
+未加入benchmark分支、Host研究循环或旧实验格式兼容。
+
+本批证明的是Gateway API授权；生产Backend控制器隔离、OS隔离和正式运行中
+联合恢复仍未完成。没有真实模型/API/GPU实验、库安装或远端部署。
+服务权限与session/Agent入口组69项通过，原资源与研究恢复组48项通过。
+更新一条故障恢复测试，分别验证通用Agent释放被拒绝、Host返回原收据且不
+重复计费；相关39项通过。源码保持冻结，运行包已同步，最终完整回归
+1765 passed、71 skipped、1条既有tar解包弃用警告。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

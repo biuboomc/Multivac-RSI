@@ -8,6 +8,7 @@ from rsiplat.compute.backend import ResolvedLease
 from rsiplat.compute.lease import LeaseRecord,LeaseSpec,LeaseState,Requester,Role,TRANSITIONS
 from rsiplat.config_snapshot import freeze_json,thaw_json
 from typing import Protocol
+from rsiplat.compute.service_scope import ServiceOwner
 
 
 def resolved_fingerprint(resolved):
@@ -44,18 +45,22 @@ def checkpoint_lease(live,backend_name,*,monotonic_now,wall_now):
         'run_id':live.resolved.run_id,'lease_id':str(rec.id),'requester':rec.requester.value,'spec':asdict(rec.spec),
         'handle':str(live.handle),'resolved_sha256':resolved_fingerprint(live.resolved),'exported_at_wall':wall_now,
         'history':[[state.value,monotonic_now-entered] for state,entered in rec.state_history],
+        'service_owner':None if live.service_owner is None else live.service_owner.to_dict(),
         'ready_remaining_s':None if live.ready_deadline is None else live.ready_deadline-monotonic_now}
     return thaw_json(freeze_json(body))
 
 
 def retained_record(snapshot,*,backend_name,task_id,run_id,monotonic_now,wall_now):
-    required={'schema_version','backend','task_id','run_id','lease_id','requester','spec','handle','resolved_sha256','exported_at_wall','history','ready_remaining_s'}
+    required={'schema_version','backend','task_id','run_id','lease_id','requester','spec','handle','resolved_sha256','exported_at_wall','history','ready_remaining_s','service_owner'}
     if (not isinstance(snapshot,dict) or set(snapshot)!=required or snapshot['schema_version']!='rsiplat.retained_lease.v1'
         or snapshot['backend']!=backend_name or snapshot['task_id']!=task_id or snapshot['run_id']!=run_id):
         raise ValueError('retained resource authority or backend differs')
     if not isinstance(snapshot['lease_id'],str) or not re.fullmatch(r'lease-[a-f0-9]{12}',snapshot['lease_id']):
         raise ValueError('retained lease identity differs')
     ResourceAttachment(snapshot['handle'],snapshot['resolved_sha256'])
+    if snapshot['service_owner'] is not None:
+        if not isinstance(snapshot['service_owner'],dict):raise ValueError('retained service owner differs')
+        ServiceOwner(**snapshot['service_owner'])
     exported=snapshot['exported_at_wall']
     if type(exported) not in (int,float) or not math.isfinite(exported) or wall_now<exported:
         raise ValueError('retained lease wall clock is invalid or moved backwards')

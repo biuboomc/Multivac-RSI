@@ -24,6 +24,9 @@ import json
 import hashlib
 import re
 import math
+import uuid
+from contextlib import contextmanager
+from rsiplat.compute.service_scope import CURRENT_SERVICE_ACCESS,ServiceOwner,ServiceAccess,ServiceComputeClient,configured_service_roles
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping
 
@@ -100,6 +103,7 @@ class _Live:
     untracked_active: bool = False
     retention_failed: bool = False
     retained_state_sha256: str | None = None
+    service_owner: ServiceOwner | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -130,6 +134,8 @@ class PolicyGateway:
         self._caps = backend.capabilities()
         self.retention_journal=retention_journal
         self._live: dict[LeaseId, _Live] = {}
+        self._service_roles=configured_service_roles(task)
+        self._service_accesses={}
         from rsiplat.compute.accounting import ComputeAccountingGroup
         self.accounting_group = accounting_group or ComputeAccountingGroup(budget)
         self._lock = self.accounting_group.lock
@@ -147,6 +153,42 @@ class PolicyGateway:
         self.add_path_sandbox_root(self._scratch)
 
     # ------------------------------------------------------------------ policy
+    def _valid_service_access(self,access):
+        return isinstance(access,ServiceAccess) and self._service_accesses.get(access.owner.scope_id) is access
+
+    def _mint_service_access(self,owner):
+        if (owner.service not in self._service_roles or tuple(owner.roles)!=tuple(role.value for role in self._service_roles[owner.service])):
+            raise LeaseRejected('service owner no longer matches configured roles','authz')
+        access=ServiceAccess(owner);self._service_accesses[owner.scope_id]=access;return access
+
+    def service_compute(self,name,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('service access factory is Host-only','authz')
+        with self._lock:
+            roles=self._service_roles.get(name)
+            if roles is None:raise ValueError('service scope is not configured')
+            owner=ServiceOwner(uuid.uuid4().hex,name,tuple(role.value for role in roles))
+            return ServiceComputeClient(self,self._mint_service_access(owner))
+
+    def delegate_service_access(self,parent,kind,identifier,manifest_sha256,authority_sha256):
+        with self._lock:
+            if not self._valid_service_access(parent):raise LeaseRejected('service delegation is not authorized','authz')
+            owner=ServiceOwner(uuid.uuid4().hex,parent.owner.service,parent.owner.roles,kind,identifier,manifest_sha256,authority_sha256)
+            return self._mint_service_access(owner)
+
+    @contextmanager
+    def service_access_context(self,access):
+        if not self._valid_service_access(access):raise LeaseRejected('service access is not registered','authz')
+        token=CURRENT_SERVICE_ACCESS.set(access)
+        try:yield
+        finally:CURRENT_SERVICE_ACCESS.reset(token)
+
+    def rebind_service_compute(self,lid,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('service access rebind is Host-only','authz')
+        live=self._live_of(lid)
+        with self._lock:
+            if live.service_owner is None:raise ValueError('lease is not service-owned')
+            return ServiceComputeClient(self,self._mint_service_access(live.service_owner))
+
     def _policy_for(self, role: Role) -> RolePolicySpec:
         return self.task.roles[role]
 
@@ -330,6 +372,9 @@ class PolicyGateway:
         lid = new_lease_id()
         rec = LeaseRecord(id=lid, spec=spec, requester=requester)
         with self._lock:
+            access=CURRENT_SERVICE_ACCESS.get()
+            if access is not None and (not self._valid_service_access(access) or spec.role.value not in access.owner.roles):
+                self._reject(rec,'service cannot request this role','authz')
             # 1. role gating
             if requester == Requester.AGENT and spec.role is Role.DEPLOY:
                 self._reject(rec, "agent may not request role deploy", "policy")
@@ -371,7 +416,11 @@ class PolicyGateway:
             if admission_observer is not None:
                 self._operation_compute_note(admission_observer,{'lease_id':str(lid),'role':spec.role.value,
                     'spec':asdict(spec),'requester':requester.value,'resolved_sha256':resolved_fingerprint(resolved)},'lease_request')
-            live = _Live(rec=rec, resolved=resolved)
+            owner=access.owner if access is not None else None
+            if owner is not None:
+                self.budget.ledger.record(LedgerKind.NOTE,ref=str(lid),charged=False,note='service resource ownership',
+                    data={'service_owner':owner.to_dict(),'resolved_sha256':resolved_fingerprint(resolved)})
+            live = _Live(rec=rec, resolved=resolved,service_owner=owner)
             self._live[lid] = live
             rec.transition(LeaseState.QUEUED)
         # 4. provision (outside the global lock)
@@ -454,6 +503,12 @@ class PolicyGateway:
         """
         if requester is Requester.HOST:
             return
+        access=CURRENT_SERVICE_ACCESS.get()
+        if live.service_owner is not None:
+            if not self._valid_service_access(access) or access.owner!=live.service_owner:
+                raise LeaseRejected(f'{op} requires the owning service access','authz')
+        elif access is not None:
+            raise LeaseRejected(f'{op} cannot use an unowned service resource','authz')
         if live.rec.requester is not Requester.AGENT:
             raise LeaseRejected(
                 f"agent may not {op} lease {live.rec.id} "
@@ -800,6 +855,17 @@ class PolicyGateway:
                 raise LeaseRejected('original Agent lease role is no longer authorized','policy')
             resolved=self._resolve(record.id,record.spec,record.requester)
             if resolved_fingerprint(resolved)!=body['resolved_sha256']:raise ValueError('retained resource permissions or inputs differ')
+            owner=ServiceOwner(**body['service_owner']) if body['service_owner'] is not None else None
+            anchors=[entry for entry in self.budget.ledger if entry.kind is LedgerKind.NOTE and entry.ref==str(record.id)
+                     and 'service_owner' in entry.data]
+            if owner is None:
+                if anchors:raise ValueError('retained resource lost service ownership')
+            elif (record.requester is not Requester.AGENT or record.spec.role.value not in owner.roles
+                  or owner.service not in self._service_roles
+                  or owner.roles!=tuple(role.value for role in self._service_roles[owner.service])
+                  or len(anchors)!=1 or anchors[0].charged
+                  or anchors[0].data!={'service_owner':owner.to_dict(),'resolved_sha256':body['resolved_sha256']}):
+                raise ValueError('retained service ownership differs from original admission')
             why=self._caps.unsupported(resolved)
             if why:raise LeaseRejected('retained resource capability differs: '+'; '.join(why),'capability')
             self._enforce_resource_limits(record,record.spec);self.accounting_group.admit(self,record,record.spec)
@@ -819,7 +885,7 @@ class PolicyGateway:
             if not isinstance(attached,ResourceAttachment) or attached.handle!=body['handle'] or attached.resolved_sha256!=body['resolved_sha256']:
                 raise BackendObservationError('backend could not corroborate original resource identity')
             live=_Live(record,resolved,handle=Handle(attached.handle),ready_deadline=deadline,
-                execution_tracker=tracker,execution_requests=requests,retention_sha256=digest)
+                execution_tracker=tracker,execution_requests=requests,retention_sha256=digest,service_owner=owner)
             self._live[record.id]=live
             self.budget.ledger.record(LedgerKind.NOTE,ref=str(record.id),charged=False,note='original resource reattached',
                 data={'checkpoint_sha256':digest,'resolved_sha256':body['resolved_sha256']})
@@ -935,6 +1001,15 @@ class PolicyGateway:
         return self.backend.logs(live.handle, since)
 
     # ---------------------------------------------------------------- session
+    def _service_session_guard(self,live):
+        if live.service_owner is None:return None
+        access=CURRENT_SERVICE_ACCESS.get()
+        def guard():
+            if not self._valid_service_access(access) or access.owner!=live.service_owner:
+                raise LeaseRejected('session requires current owning service access','authz')
+            with live.lock:self._require_ready(live)
+        return guard
+
     def open_session(
         self,
         lid: LeaseId,
@@ -948,13 +1023,15 @@ class PolicyGateway:
             if not live.resolved.policy.allow_session:
                 raise LeaseRejected(f"role {live.rec.spec.role.value} does not allow interactive sessions", "policy")
             if live.session and not live.session.closed:
-                return live.session
+                if live.service_owner is None or live.session.authorized_by(CURRENT_SERVICE_ACCESS.get()):return live.session
+                live.session.close()
             live.untracked_active=True
             self._persist_retained(live)
             ch = self.backend.open_channel(h)
             if live.rec.state == LeaseState.READY:
                 live.rec.transition(LeaseState.RUNNING)
-            live.session = Session(lid, ch, live.resolved.policy.command_denylist, self._on_session_cmd, default_timeout_s)
+            live.session = Session(lid, ch, live.resolved.policy.command_denylist, self._on_session_cmd, default_timeout_s,
+                                   before_command=self._service_session_guard(live),authority_key=CURRENT_SERVICE_ACCESS.get())
             return live.session
 
 
@@ -1070,6 +1147,8 @@ class PolicyGateway:
             if caps.sessions:
                 live.untracked_active=True
                 self._persist_retained(live)
+                if live.session is not None and live.service_owner is not None and not live.session.authorized_by(CURRENT_SERVICE_ACCESS.get()):
+                    live.session.close()
                 if live.session is None or live.session.closed:
                     ch = self.backend.open_channel(h)
                     live.session = Session(
@@ -1078,6 +1157,8 @@ class PolicyGateway:
                         live.resolved.policy.command_denylist,
                         self._on_session_cmd,
                         timeout_s,
+                        before_command=self._service_session_guard(live),
+                        authority_key=CURRENT_SERVICE_ACCESS.get(),
                     )
                 if live.rec.state == LeaseState.READY:
                     live.rec.transition(LeaseState.RUNNING)

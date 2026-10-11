@@ -37,12 +37,16 @@ class Session:
         denylist: Sequence[str],
         on_command: Callable[[LeaseId, str, ExecResult | None, str | None], None],
         default_timeout_s: int = 3600,
+        before_command: Callable[[], None] | None = None,
+        authority_key: object | None = None,
     ):
         self.lease = lease
         self._ch = channel
         self._deny = [re.compile(p) for p in denylist]
         self._on_command = on_command
         self._default_timeout_s = default_timeout_s
+        self._before_command=before_command
+        self._authority_key=authority_key
         self._closed = False
         self.last_activity = time.monotonic()
         self.command_count = 0
@@ -60,6 +64,7 @@ class Session:
     def run(self, cmd: str | Sequence[str], timeout_s: int | None = None) -> ExecResult:
         if self._closed:
             raise SessionClosed(str(self.lease))
+        if self._before_command is not None:self._before_command()
         argv = list(cmd) if not isinstance(cmd, str) else shlex.split(cmd, posix=True)
         cmdline = " ".join(shlex.quote(a) for a in argv)
         try:
@@ -76,6 +81,8 @@ class Session:
 
     def idle_s(self) -> float:
         return time.monotonic() - self.last_activity
+
+    def authorized_by(self,key):return self._authority_key is key
 
     @property
     def closed(self) -> bool:

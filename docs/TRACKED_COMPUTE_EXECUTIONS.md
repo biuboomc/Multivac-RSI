@@ -114,6 +114,32 @@ SFT/DPO训练计划及推理服务CPU fixture验证了单次执行、结果/权�
 训练/推理操作现已关联原资源和命令摘要，并在终态恢复中核对原始归属；
 绑定结构和仍缺的联合装配见 [研究操作恢复](RESEARCH_OPERATION_RECOVERY.md)。
 
+## 服务资源访问域
+
+Host为train/infer/env创建独立ServiceComputeClient；每个操作的ReceiptCapture
+委派一个独立访问域。通用Agent客户端不能exec、put/get、取消、释放、打开
+session或读取服务租约；服务也不能借用其他操作或原始Agent资源。
+控制面保留权限检查、超时、计费与监督释放，没有新增Host研究决策循环。
+
+通过TaskSpec.extra.service_scopes配置各服务可请求的角色，例如：
+
+```json
+{"service_scopes":{"train":{"roles":["train","infer"]},"custom-physics":{"roles":["env"]}}}
+```
+
+默认train/infer/env各自只有对应角色。可增加用户自定义服务名，但角色必须
+互不重复且属于任务Agent-requestable集合；配置不会扩大任务权限。插件在
+Host侧调用Gateway.service_compute(name)取得所声明的服务接口。
+
+访问对象不经AgentGate序列化，公开scope_id/owner字段无法构造有效对象。
+owner和原权限摘要在provision前锚定Ledger，checkpoint保留描述，恢复拒绝
+删除或替换原owner。Host-only rebind_service_compute重新授予访问并使旧
+对象失效；已开的session在每次命令前检查当前授权，新连接不会复用旧授权。
+延迟进入的lease/session上下文仍通过带域的接口操作。
+
+这是当前Gateway内的API授权，不是生产后端跨进程控制器隔离证明；物理隔离、
+后端持久化、申请/释放确认和正式运行中研究恢复仍待验收。
+
 ## 已验证与下一步
 
 conformance使用显式TrackingBackend fixture和真实CPU子进程。确认丢失后新

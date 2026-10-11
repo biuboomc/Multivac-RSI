@@ -123,6 +123,8 @@ class Host:
         accounting_root = bind_execution_accounting(run_dir, accounting_host, resume=resume, persist=False)
         # Detach role policies and nested extras from caller-owned dictionaries.
         task = TaskSpec.from_dict(task.to_dict())
+        from rsiplat.compute.service_scope import configured_service_roles
+        configured_service_roles(task)
         from rsiplat.service_execution import ServiceExecutionPolicy
         for role in ('train','infer'):
             policy=ServiceExecutionPolicy.from_task(task,role)
@@ -271,9 +273,9 @@ class Host:
                 artifacts=ArtifactClient(self.artifacts, self.workspace),
                 archive=ArchiveClient(self.archive, self.task.feedback),
                 verify=VerifyService(compute, self.artifacts, self.task, self.ledger),
-                train=TrainService(compute, self.artifacts, self.task),
-                infer=InferService(compute, self.task),
-                env=EnvService(compute, self.artifacts, self.task),
+                train=TrainService(self.gateway.service_compute('train'), self.artifacts, self.task),
+                infer=InferService(self.gateway.service_compute('infer'), self.task),
+                env=EnvService(self.gateway.service_compute('env'), self.artifacts, self.task),
                 feedback=self.feedback.view(),
                 budget=self.budget.view(),
                 workspace=self.workspace,

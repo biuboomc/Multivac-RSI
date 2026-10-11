@@ -132,7 +132,9 @@ def test_infrastructure_failure_restores_the_original_settlement(inference_entry
     assert result['state']=='failed' and result['resource_receipts'][0]['infra_failure'] is True
     receipt=next(iter(old.gateway._live.values())).final_receipt
     before=len(old.ledger)
-    assert old.agent_context().compute.release(receipt.lease)==receipt
+    from rsiplat.compute.lease import LeaseRejected
+    with pytest.raises(LeaseRejected):old.agent_context().compute.release(receipt.lease)
+    assert old.host_compute().release(receipt.lease)==receipt
     assert len(old.ledger)==before
     old.close();resumed=Host.create(old.task,old.backend,old.run_dir,resume=True)
     try:
