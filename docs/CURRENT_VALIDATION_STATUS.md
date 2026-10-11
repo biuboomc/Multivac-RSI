@@ -2,6 +2,14 @@
 
 ## 当前索引（2026-10-11）
 
+最新真实证据：`2fd179dfd9` 的省略镜像TRAIN请求已被Host获批，并成功wait READY，
+默认镜像修复已越过原拒绝点。但Agent随后在CPU worker直接调用训练、使用占位样本和
+不支持的dry-run；候选提交被拒，1 turn以`continuation_missing`结束，0候选。
+基线已排空、controller退出，四个作业均确认Stopped。723723 tokens包含启动probe。
+AIME新的本地Driver配置已完成真实资产/协议只读preflight（0模型/GPU/租约），尚未实跑。
+较大模型PID1941354仍live，前14/16分片完成校验；单卡推理能力仍待验证。
+详见 `progress/2026-10-11-real-train-default-and-aime-preflight.md`，不增加复现完成数。
+
 最新诊断纠正：`687ce51986` 的Agent按brief省略`--image`，CLI未获得TRAIN环境变量而
 补成Agent镜像；不能仅归因于小模型能力。已将省略镜像的解析交回Host冻结配置，
 新增通用 `extra.lease_images`，兼容已有`extra.train_image`，显式错误override仍拒绝。
