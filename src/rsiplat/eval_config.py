@@ -132,6 +132,7 @@ class UnifiedEvaluationConfig:
     ownership: str = "host_orchestrated"
     version: str = SCHEMA_VERSION
     source_path: str | None = None
+    composition: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.version != SCHEMA_VERSION:
@@ -153,6 +154,8 @@ class UnifiedEvaluationConfig:
     def execution_target(self) -> dict[str, object]:
         """Compile all goals into one lifecycle; single-target shape is unchanged."""
         if len(self.targets)==1:
+            if self.composition:
+                raise ValueError('composition configuration requires multiple evaluation targets')
             return self.primary.to_dict()
         from rsiplat.evaluators.group import group_fingerprint
         if len({t.candidate_kind for t in self.targets})!=1:
@@ -161,6 +164,17 @@ class UnifiedEvaluationConfig:
         if stops and any(s!=stops[0] for s in stops):
             raise ValueError('evaluation group requires one common iteration stop configuration')
         children=[t.to_dict() for t in self.targets]
+        adapter=str(self.composition.get('adapter') or 'evaluation_group').strip()
+        runtime=dict(self.composition.get('evaluator_runtime') or {})
+        if 'targets' in runtime:
+            raise ValueError('composition cannot override configured evaluation targets')
+        if adapter=='evaluation_group':
+            if runtime:
+                raise ValueError('default evaluation group has no additional runtime options; select a user compositor for other policies')
+            runtime['fingerprint']=group_fingerprint(children)
+        elif not isinstance(runtime.get('fingerprint'),str) or not runtime['fingerprint'].strip():
+            raise ValueError('user evaluation compositor requires a protocol fingerprint')
+        runtime['targets']=children
         metrics=[{**m.to_dict(),'id':t.id+'/'+m.id,
                   'public':t.public and m.public and t.feedback!='none'} for t in self.targets for m in t.metrics]
         if len({m['id'] for m in metrics})!=len(metrics):
@@ -171,14 +185,14 @@ class UnifiedEvaluationConfig:
             if len(matches)!=1:
                 raise ValueError('evaluation group baseline metric must name an unambiguous target/metric')
             baseline['metric']=matches[0]
-        return {'id':self.config_id,'adapter':'evaluation_group','modality':self.primary.modality,
+        return {'id':self.config_id,'adapter':adapter,'modality':self.primary.modality,
                 'suite':self.benchmark,'split':'','candidate_kind':self.primary.candidate_kind,
                 'feedback':'aggregate' if any(m['public'] for m in metrics) else 'none',
                 'metrics':metrics,'baseline':baseline,'stop':stops[0] if stops else {},
                 'resources':{},'input_contract':{},'execution_mode':'async',
                 'backend_api_version':'rsiplat.evaluation_backend.v1',
                 'required_capabilities':sorted({'asynchronous'} | {c for t in self.targets for c in t.required_capabilities}),
-                'evaluator_runtime':{'targets':children,'fingerprint':group_fingerprint(children)}}
+                'evaluator_runtime':runtime}
 
     def agent_projection(self) -> dict[str, object]:
         return {
@@ -200,6 +214,7 @@ class UnifiedEvaluationConfig:
             "ownership": self.ownership,
             "baseline": dict(self.baseline),
             "targets": [t.to_dict() for t in self.targets],
+            **({'composition':dict(self.composition)} if self.composition else {}),
         }
 
 
@@ -246,6 +261,9 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
             required_capabilities=tuple(item.get("required_capabilities") or ()),
         ))
     baseline = raw.get("baseline")
+    composition=raw.get('composition',{})
+    if not isinstance(composition,Mapping) or not isinstance(composition.get('evaluator_runtime',{}),Mapping):
+        raise ValueError('evaluation composition and its runtime must be objects')
     return UnifiedEvaluationConfig(
         config_id=str(raw.get("config_id") or raw.get("id") or "").strip(),
         benchmark=str(raw.get("benchmark") or "").strip(),
@@ -254,6 +272,7 @@ def from_mapping(raw: Mapping[str, Any], *, source_path: str | None = None) -> U
         ownership=str(raw.get("ownership") or "host_orchestrated"),
         version=version,
         source_path=source_path,
+        composition=dict(composition),
     )
 
 

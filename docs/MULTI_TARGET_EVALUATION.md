@@ -62,6 +62,33 @@ do not terminate/restart component jobs. A restored completed group does not
 dispatch components again. GPU/token usage remains unknown where a backend has
 not measured it; raw component usage is retained in the private receipt manifest.
 
+## Replace the composition policy
+
+The group is a default backend, not a fixed policy for every physical environment.
+Register a user `evaluation_backend` factory and select it at config top level:
+
+```json
+{
+  "composition": {
+    "adapter": "my_composition_backend",
+    "evaluator_runtime": {
+      "fingerprint": "REVIEWED-COMPOSITOR-PROTOCOL",
+      "policy": "my-configuration"
+    }
+  }
+}
+```
+
+This is an additional field alongside `targets`. The compiler supplies every
+declared child in `evaluator_runtime.targets` and the same namespaced metric
+contract. A compositor cannot override/drop the configured target list. Its
+factory uses the existing lifecycle/capability API; the author must implement and
+verify actual component execution, privacy, usage and recovery. Merely registering
+a custom name is not proof that its policy works. The selector is covered by
+configuration/registry tests; the installed default compositor is separately
+covered by actual execution. Default sequential policy accepts no extra options,
+so a requested but unsupported policy cannot silently be ignored.
+
 Host Compute/Artifact/Environment context is passed through the same registered
 factory API. Component libraries and physical environments do not appear in
 Kernel conditionals. Required context cannot be replaced with a missing context;

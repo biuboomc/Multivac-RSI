@@ -208,3 +208,31 @@ def test_component_receives_host_context_and_missing_context_refuses_start(tmp_p
         assert seen and all(value is context for value in seen)
         assert 'runtime_context' not in (tmp_path/'group/components/1/evaluation_target.json').read_text()
     finally:backend.close()
+
+
+def test_user_composition_factory_is_selected_by_configuration(tmp_path):
+    from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
+    from rsiplat.evaluators.group import GroupEvaluationAdapter
+    raw=config(tmp_path)
+    raw['composition']={'adapter':'user-composition','evaluator_runtime':{'fingerprint':'user-composition-protocol-v1','policy':'user-reviewed'}}
+    cfg=from_mapping(raw);pkg=package(tmp_path,raw)
+    target=pkg.host.run_intent.to_dict()['evaluation']
+    assert target['adapter']=='user-composition' and target['evaluator_runtime']['policy']=='user-reviewed'
+    assert cfg.to_dict()['composition']==raw['composition']
+    registry=default_evaluation_registry();seen=[]
+    def factory(target):
+        seen.append(target)
+        return ThreadedEvaluationBackend(lambda t:None,EvaluationCapabilities(name='user-composition',modalities=frozenset({'*'}),candidate_kinds=frozenset({'code'})))
+    registry.register('evaluation_backend','user-composition',factory)
+    backend=evaluation_backend_from_config(target,registry=registry)
+    try:
+        assert seen[0]['evaluator_runtime']['targets']==[t.to_dict() for t in cfg.targets]
+        assert [m['id'] for m in seen[0]['metrics']]==['quality/value','cost/value','private_control/value']
+    finally:backend.close()
+
+
+@pytest.mark.parametrize('composition',[{'adapter':'custom'},{'adapter':'evaluation_group','evaluator_runtime':{'workers':4}},
+                                      {'adapter':'custom','evaluator_runtime':{'fingerprint':'v1','targets':[]}}])
+def test_compositor_configuration_never_silently_ignores_options(tmp_path,composition):
+    raw=config(tmp_path);raw['composition']=composition
+    with pytest.raises(ValueError):from_mapping(raw).execution_target()
