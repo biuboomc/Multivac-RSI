@@ -2,8 +2,11 @@
 
 > The closure table below is historical task-specific evidence, not current
 > shared-runtime acceptance. For active runs and remaining gates see
+> [current acceptance index](CURRENT_VALIDATION_STATUS.md) and the newer dated
+> evidence reports; the following 2026-10-10 snapshot is historical.
 > [2026-10-10 runtime matrix](progress/2026-10-10-five-task-common-config-matrix.md).
-> AI4AI Formal and AAR have no current completed shared-runtime result; Gödel
+> AI4AI has since completed its adapted matched Formal413 protocol; AAR still
+> has no completed current final result. Gödel
 > formal replays terminated with provider failures. Historical closure must not be used to close them.
 
 The benchmark branches are intentionally independent. The entries below point

@@ -1,5 +1,33 @@
 # 当前统一平台验收进度
 
+## 当前索引（2026-10-11）
+
+总体目标仍以 `superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。
+下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
+本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
+
+| 任务 | 当前已有证据 | 仍未关闭的验收 |
+| --- | --- | --- |
+| RSIBench GPQA | `gpqa-20261010-f222c346ee`，5次候选，Agent选择 `att-79428967fa`；固定full100，基线0.37、selected0.39 | 现有固定单步训练只消费16行中的第0行；完整训练适配说明、最终公共版本和硬隔离验收 |
+| AI4AI Formal | `ai4ai-20261010-1ce2c09a27`，3次候选，Agent恢复后选择 `att-da5eeaa1af`；matched fresh Formal413完成，baseline=selected=0.387409200968523；恢复审计11项通过 | 适配后的运行闭环不能替代研究/硬权限验收；最新公共版本回归与完整适配范围仍待确认 |
+| PostTrainBench AIME | `aime-20261010-8e3d3cc5e4`，2次候选，选择 `att-f6d1728789`；完整final_model及官方30题回执，selected11/30，baseline10/30 | 完整训练来源证据和适配说明、最终公共版本及权限验收 |
+| Gödel GPQA+DROP | 固定协议 GPQA166×5 + DROP800×1；源码候选路径与恢复材料保留 | 完整baseline/selected评测未完成；第6次请求按用户要求搁置，不重发/换模型 |
+| AAR sycophancy | 第二候选 `att-1f4047630c` 的原评测器582及controller1902754仍存活，719请求/回复/claim；此前停止的Agent原生轨迹保留 | 尚无最终回执/选择；旧Agent累计用量超过冻结预算且没有安全续跑checkpoint，不能据账本0重置重跑 |
+
+公共能力的新证据：正常本地/Compute启动入口已验证真实SDK的预算停止、
+未知用量预留和checkpoint；独立vLLM插件在一个受审查服务上完成真实推理和
+7220-token结算，生成额度128000未变，下一请求被预算阻止，该验证服务已释放。
+`service_binding`新增Host-owned DEPLOY租约绑定及逐请求生命周期锁；它不证明
+租约内部进程身份或物理隔离。详细进度见 `progress/2026-10-11-live-vllm-bounds-sdk-proof.md`
+及对应服务绑定报告。
+
+完整目标的未关单项仍包括：五任务最终公共版本验收、训练适配范围、远程API
+可执行预算上限及服务进程绑定、所有角色累计预算、真实LLM/VLM/Agent评测库
+覆盖、硬隔离、N层RSI/安全重放/实际重连、外部用户首跑与自有插件接入验收。
+历史技术closure、契约测试或单次SDK诊断不能替代这些要求。
+
+## 2026-10-09历史记录
+
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。
 
 | 任务 | 当前证据 | 当前统一入口剩余验收 |
