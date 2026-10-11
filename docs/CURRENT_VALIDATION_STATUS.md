@@ -78,6 +78,13 @@ turn/step，可选客户端扩展已在实际SDK HTTP请求上生成ID。受控5
 扩展留在独立示例插件中，未修改Kernel或自动启用。详见
 `progress/2026-10-11-sdk-request-identity-prototype.md`。
 
+SDK与预算代理联合补充（2026-10-11）：受控转发层丢弃已结算响应后，真实SDK
+使用同ID/载荷重试，代理409拒绝且无新增上游调用/扣账；新独立请求正常完成。
+当前版本8项联合检查及安装版Linux467项检查通过，重复拒绝类型明确保留为
+driver_request_already_sent。上游模型/用量是脚本fixture，无付费调用/GPU，
+首次请求因响应缺失仍以error结束；尚未证明响应恢复、跨进程SDK重接或工具
+去重。详见 `progress/2026-10-11-sdk-proxy-combined-identity.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。

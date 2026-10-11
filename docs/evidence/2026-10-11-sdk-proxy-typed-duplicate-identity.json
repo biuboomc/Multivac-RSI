@@ -1,0 +1,41 @@
+{
+  "ok": true,
+  "run": "sdk-proxy-combined-20261011-e57f911366",
+  "paid_model_calls": 0,
+  "research_acceptance": false,
+  "duplicate_error_kind": "driver_request_already_sent",
+  "checks": {
+    "typed_duplicate_refusal": true,
+    "first_retry_refused": true,
+    "same_id_and_payload": true,
+    "new_request_succeeds": true,
+    "only_two_upstream_calls": true,
+    "only_two_charges": true,
+    "first_only_six_tokens": true,
+    "final_only_twelve_tokens": true
+  },
+  "first_finish": "error",
+  "second_finish": "completed",
+  "relay": [
+    {
+      "payload_sha256": "20ebca5eb6a2b99229f03827900699ddb24a4a0e8033f24d8309c87947f57d29",
+      "identity": "req-7e053154cce118635ae3495d7d1cf606bf1a7daed6a08e76e41fe667cb233952",
+      "proxy_status": 200
+    },
+    {
+      "payload_sha256": "20ebca5eb6a2b99229f03827900699ddb24a4a0e8033f24d8309c87947f57d29",
+      "identity": "req-7e053154cce118635ae3495d7d1cf606bf1a7daed6a08e76e41fe667cb233952",
+      "proxy_status": 409
+    },
+    {
+      "payload_sha256": "226662e23dcf895f31d7fc6b61d2672c0602531fc97c9e723defa799da19804b",
+      "identity": "req-b88dd4ce4a0b9fd7b2a80eff320af3fa9f1cd9ff87bb6e63b40ecea59935998e",
+      "proxy_status": 200
+    }
+  ],
+  "upstream": [
+    "20ebca5eb6a2b99229f03827900699ddb24a4a0e8033f24d8309c87947f57d29",
+    "226662e23dcf895f31d7fc6b61d2672c0602531fc97c9e723defa799da19804b"
+  ],
+  "identity_module_sha256": "3fb99b886d17064fe9a317a8fc456a90a763a3af72d206c02c922d071f674949"
+}

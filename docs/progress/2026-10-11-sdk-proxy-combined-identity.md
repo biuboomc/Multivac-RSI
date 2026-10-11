@@ -29,3 +29,12 @@ No existing research run was reset, resumed or silently configured. Cold restore
 completed response replay, tool-effect dedup, auxiliary/Responses/multisession
 acceptance and real provider request bounds remain required. The full goal stays
 active; these integration checks do not replace the five final reproductions.
+
+Current runtime521a9b6 repeated combined SDK/proxy verification in independent
+run `sdk-proxy-combined-20261011-e57f911366`: all8 checks passed, including actual
+SDK error decoded as driver_request_already_sent for the selected proxy scope.
+Installed Linux common/task checks passed467 in
+`process-identity-contracts-20261011-c6a79eb71e`. Runtime wheel SHA256:
+`4a248ded9021178c31cdf63803c90f4ea23b13c1a72288f11bebc1a33b3967d1`.
+Code and evidence synchronized to five task branches. The SDK client extension
+remains opt-in; existing research episodes were not patched or restarted.
