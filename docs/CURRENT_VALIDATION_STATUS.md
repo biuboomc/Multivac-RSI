@@ -56,6 +56,14 @@ Agent可以补齐后使用同一attempt_id重试。它只检查配置要求的�
 最终验收。详见 `MULTI_TARGET_EVALUATION.md` 和
 `progress/2026-10-11-multi-target-evaluation.md`。
 
+AIME训练证据补充（2026-10-11）：旧两个冻结final_model和原生归档摘要复核通过；
+原生两步smoke输出位于测试目录，不能证明所选第一轮的200步声明。第二轮有
+350步及完成记录，第一轮仍不能据Agent自报回执关单。starter现要求显式数据，
+取消内置样本和未经验证的数据排除断言，参数留在可替换训练helper中。
+当前安装版Linux460项检查通过，独立GPU两步输入/完整权重验证9项通过，
+worker已Stopped；未新增AIME评测或研究Agent运行。详见
+`progress/2026-10-11-aime-native-training-and-explicit-input.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。

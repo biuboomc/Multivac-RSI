@@ -34,3 +34,32 @@ Windows27 input/lifecycle/model identity checks passed. This validates rejection
 and snapshot semantics, not GPU optimization. New helper GPU execution and new
 Agent-owned AIME/common-version acceptance remain pending. Old episodes,
 receipts, first-round failure log and fixed evaluator results remain untouched.
+
+Installed current runtime993c0e8 passed460 Linux common/task checks in
+`process-identity-contracts-20261011-96947aaa72`; core installed modules were
+compared against the committed source. This includes the explicit input checks,
+not real helper optimization. Wheel SHA256:
+`304474c06413d81fa0b6acd13facea30d7556d1485644700622eed84852a6c90`.
+
+Independent GPU helper diagnostic `aime-explicit-input-proof-20261011-10727b064d`,
+controller1924769, uses the configured AIME train image/interpreter and original
+MiniCPM source, with explicit retained Agent-authored752-row data. It requests
+1GPU/8CPU/128GiB and verifies2 steps only; no full-dataset epoch, official score,
+research decision or new Agent loop is substituted. Observe the exact live
+handle until terminal and independently verify lease/scheduler release.
+
+Terminal helper diagnostic passed9 checks: CUDA, exact data snapshot, all752 rows
+retained in memory (not silently sliced), independently reconstructed optimizer
+input digest, consumed indices0/1, two completed steps, finite losses, saved full
+weights and no unsupported data-exclusion assertion. Losses0.6184197664 and
+0.8014853001; two merged safetensors shards totaled5,033,557,072 bytes and were
+hashed before release. Optimizer input SHA256
+`0be62406d47a97c540e43fc5b97c2c7d3362be7b44d8ee1308b93ef4161d0214`.
+Verification artifact SHA256
+`de1526a0dfbe093c01a631a6213d5791d1979f44864ea1a69e6c92764fcc1845`.
+Lease51c0124166ee released; scheduler job
+`aime-starter-proof-20261011-131801-6ea903-82402532` independently Stopped,
+replica f8vph. Receipts/logs retained; worker-local diagnostic weights were not
+promoted as a research candidate. No provider/evaluation call or research
+selection occurred. This does not retrospectively substantiate old round1's
+200 steps or prove a full epoch. New common-version Agent acceptance is open.
