@@ -16,12 +16,20 @@ def proxy_error_kind(failure, scope_id):
         return result
     decoder=json.JSONDecoder(object_pairs_hook=pairs)
     found=[]
-    for index,character in enumerate(message):
-        if character!='{':continue
-        try:value,_=decoder.raw_decode(message[index:])
-        except ValueError:continue
+    index=0
+    while index<len(message):
+        if message[index]!='{':
+            index+=1
+            continue
+        try:value,end=decoder.raw_decode(message[index:])
+        except ValueError:
+            index+=1
+            continue
+        index+=end
         if not isinstance(value,dict):continue
-        error=value.get('error')
+        # pi-ai unwraps the OpenAI error envelope in some SDK versions.
+        # Both forms retain the typed scope; never classify a plain message.
+        error=value if value.get('type')=='platform_driver_error' else value.get('error')
         if not isinstance(error,dict) or error.get('type')!='platform_driver_error' or error.get('scope_id')!=scope_id:continue
         code=error.get('code')
         if code in {'budget_exhausted','usage_unresolved'}:found.append(code)
