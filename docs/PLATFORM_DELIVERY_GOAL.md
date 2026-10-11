@@ -12,6 +12,8 @@
 | Agent Runtime / Driver | 工具会话、自主续轮、明确选择与停止 | 远程 API、本地 serve、提示词与工具环境 |
 | Compute / Environment | 能力协商、申请、执行、等待、释放和回执 | 用户物理环境、集群、容器、资源接口 |
 | Evaluation | 候选评测、异步状态、固定协议、反馈投影和回执 | 自定义评测，以及 LLM / VLM / Agent 开源评测库 |
+| Training | 训练请求、能力协商、作业状态、产物与用量回执 | 训练库、算法实现、数据格式和运行镜像；公共插件契约待实现 |
+| Inference / Serving | 批量推理或服务部署、健康检查、调用和释放 | 推理库、模型加载、解码与镜像；已有Serving桥，统一装配仍待完成 |
 | Artifact / Candidate | 冻结候选、摘要、父版本与来源 | 数据、solver、权重或其他研究产物 |
 | Boundary / Budget | 限制可读可写范围、操作与累计资源用量 | 用户授权范围与后端隔离能力 |
 | Monitor / Recovery | 记录轨迹、资源、反馈、版本链和当前状态恢复 | 可见字段、保留策略与重放权限 |
@@ -44,6 +46,40 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
 4. 补全权限隔离、异步恢复、累计预算及资源释放验收，扩展开源评测库的真实接入覆盖。
 5. 验证配置 N 层 RSI：每层独立 worker，Monitor 向上一层提供授权轨迹重放；不扩大子层权限或预算。
 6. 以外部用户首次使用验收文档、安装、示例和自定义插件接入。
+
+## 库选择与适配顺序（2026-10-12，用户要求）
+
+先完成当前检查整理，再把候选开源库、依赖/镜像、接入成本和能力差异交给用户
+选择；选定后才进行首批测试适配。不默认把所有候选接入，不自行选库后直接实跑。
+这个阶段顺序不恢复已暂停的实验。
+
+训练和推理也按配置选择插件，镜像作为不可变运行环境绑定。训练插件负责库
+入口、数据/recipe/模型契约、执行生命周期和checkpoint回执；推理插件负责批量
+推理或serve、模型/endpoint身份、解码、健康和释放。Agent在授权范围内决定研究
+修改与执行请求；Host负责配置装配、资源和边界。镜像本身不能代替这些契约。
+
+Agent可使用配置开放的训练、推理和公开自测环境；私有固定评测环境仍由Host
+持有，只提供允许的评测反馈。Agent无需持有rjob等集群管理工具或凭据。同一
+推理库可服务Driver或Target，两者身份、资源与预算必须分别绑定，不自动互换。
+
+首批测试适配依次验证镜像/版本、模型和数据兼容性、最小实际训练及权重产物、
+推理加载、固定评测回执，然后验证Agent自主重跑。先验证平台与协议，不把指标
+提升当作接口接入条件。当前训练仍主要由TaskSetup/TaskAction承载，不能宣称
+训练库公共插件已完成；已有Serving接口也不等于任意推理库已接入验证。
+
+预备候选（只读取官方仓库/README，未安装、构建或测试）：
+
+| 类别 | 候选 | 选择依据 |
+| --- | --- | --- |
+| SFT / DPO | [LlamaFactory](https://github.com/hiyouga/LlamaFactory)、[TRL](https://github.com/huggingface/trl) | 前者偏配置式训练，后者偏Python trainer组合与自定义研究 |
+| RL / rollout | [verl](https://github.com/verl-project/verl)、[ROLL](https://github.com/alibaba/ROLL) | 分布式RL训练/生成；接入依赖与资源编排更复杂 |
+| 推理 / serving | [vLLM](https://github.com/vllm-project/vllm)、[SGLang](https://github.com/sgl-project/sglang) | 服务与批量生成；具体模型及硬件支持需实测 |
+| LLM / 综合评测 | [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)、[EvalScope](https://github.com/modelscope/evalscope) | 文本benchmark或多类型评测/性能测试 |
+| Agent / VLM评测 | [Inspect AI](https://github.com/UKGovernmentBEIS/inspect_ai)、[VLMEvalKit](https://github.com/open-compass/VLMEvalKit) | 工具/多轮评测或专门的VLM benchmark |
+
+候选列表不是兼容认证。MiniCPM、目标数据格式、算法、硬件和精确镜像版本要在
+选定后核验。现有ROLL_0722镜像可作为环境候选，需检查内容与digest；不因已有
+镜像就把平台实现绑定到ROLL。
 
 ## 最终完成标准
 
