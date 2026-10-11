@@ -4,7 +4,11 @@ import json
 from pathlib import Path, PurePosixPath
 
 
-def evaluation_operations():
+def evaluation_operations(submission_fields=None):
+    fields=['rationale','changed_surface'] if submission_fields is None else submission_fields
+    if (not isinstance(fields,(list,tuple)) or any(not isinstance(f,str) or not f.strip() for f in fields)
+            or len(set(fields))!=len(fields) or set(fields)&{'op','gate_token','async','answers'}):
+        raise ValueError('invalid native submission field configuration')
     aid = {'type': 'string', 'description': 'Attempt identifier returned by submission.'}
     rows = [
         ('task_view', 'Read the configured evaluation task and submission requirements.', {}, []),
@@ -26,13 +30,20 @@ def evaluation_operations():
         ('last_result', 'Read permitted completed aggregate feedback before deciding the next research step.', {}, []),
         ('request_final', 'Choose a completed eligible candidate as your final result.', {'attempt_id': aid}, ['attempt_id']),
     ]
+    submit=next(row for row in rows if row[0]=='submit_attempt')
+    properties=submit[2]
+    for field in fields:
+        properties.setdefault(field,{'type':'string','minLength':1,'description':'Agent-authored metadata required by this task configuration.'})
+    rows=[(suffix,description,properties, list(dict.fromkeys(['kind',*fields])))
+          if suffix=='submit_attempt' else (suffix,description,props,required)
+          for suffix,description,props,required in rows]
     return [{'name': 'rsi_eval_'+suffix, 'op': 'eval.'+suffix, 'description': description,
              'parameters': {'type': 'object', 'properties': properties,
                             'required': required, 'additionalProperties': True}}
             for suffix, description, properties, required in rows]
 
 
-def native_gate_patch(profile, mode, endpoint):
+def native_gate_patch(profile, mode, endpoint, *, submission_fields=None):
     if mode == 'none':
         return None
     if mode != 'evaluation':
@@ -45,7 +56,7 @@ def native_gate_patch(profile, mode, endpoint):
     module = Path(__file__).with_name('native_gate_tools.mjs').resolve(strict=True)
     identity = hashlib.sha256(module.read_bytes()).hexdigest()
     rows = [{'insert': [{'id': 'rsiplat-gate-tools', 'name': str(module),
-             'config': {'operations': evaluation_operations(), 'module_sha256': identity}}]}]
+             'config': {'operations': evaluation_operations(submission_fields), 'module_sha256': identity}}]}]
     data = (json.dumps(rows, sort_keys=True)+'\n').encode()
     directory = Path(profile)/'runtime_patches'
     directory.mkdir(parents=True, exist_ok=True)

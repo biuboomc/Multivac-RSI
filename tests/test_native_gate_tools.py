@@ -7,6 +7,16 @@ import pytest
 from rsiplat.runner.native_gate_tools import native_gate_patch, evaluation_operations
 
 
+def test_task_config_controls_native_submission_fields():
+    custom=next(row for row in evaluation_operations(['hypothesis']) if row['op']=='eval.submit_attempt')
+    assert custom['parameters']['required']==['kind','hypothesis']
+    assert custom['parameters']['properties']['hypothesis']['type']=='string'
+    empty=next(row for row in evaluation_operations([]) if row['op']=='eval.submit_attempt')
+    assert empty['parameters']['required']==['kind']
+    for invalid in (['op'],['gate_token'],['async'],['hypothesis','hypothesis'],'hypothesis'):
+        with pytest.raises(ValueError):evaluation_operations(invalid)
+
+
 def test_bridge_has_no_embedded_identity_and_rejects_direct_transport(tmp_path):
     assert native_gate_patch(tmp_path, 'none', None) is None
     for mode, endpoint in [('other','unix:///tmp/gate.sock'),('evaluation','tcp://127.0.0.1:9000')]:

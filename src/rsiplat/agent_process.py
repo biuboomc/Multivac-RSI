@@ -96,6 +96,7 @@ def bind_agent_runtime_authority(host, environment):
     runtime = json.loads(environment["RSI_AGENT_RUNTIME_CONFIG"])
     runtime["loop_ownership"] = intent["ownership"]
     runtime["iteration_stop"] = dict(intent["stop"])
+    runtime['submission_fields']=list(intent.get('monitor',{}).get('required_submission_fields',[]))
     budget=getattr(host,'budget',None)
     if budget is None:
         raise ValueError('configured Agent authority requires persisted run timing')
