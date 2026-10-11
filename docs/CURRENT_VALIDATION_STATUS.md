@@ -37,6 +37,11 @@ shell 文件工具配置，准备新的不可变快照和独立运行；不把�
 公共raw推理响应及初始工具接口说明已准备；`baaa3d6` Linux570项通过。
 新运行 `gpqa-local-driver-20261011-ec92db2ab5`（PID1935400）已提交，仍在服务准备。
 详见 `progress/2026-10-11-thinking-driver-transition.md`；不把该新运行计为复现完成。
+Thinking运行成功执行task_view后，SDK reasoning文本重放被旧bound适配器拒绝（0候选）。
+已用真实SDK零付费fixture确认wire shape，并要求新服务实际验证reasoning/tool历史重放。
+AAR Judge现可通过judge_transport使用公共root预算；真实远程路线bounds及AAR验收仍待补。
+`d28a1b6` Linux575项通过；新Thinking运行 `gpqa-local-driver-20261011-0530db0a3b`
+（PID1936635）服务准备中。详见 `progress/2026-10-11-judge-metering-and-reasoning-replay.md`。
 部署和服务启动不等于研究闭环完成，也不改变下表的任务完成状态。
 下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
 本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
