@@ -11,6 +11,7 @@ from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
 from rsiplat.training import TrainingRecipePolicy, prepare_training_request
 from rsiplat.workspace_inputs import workspace_relative, snapshot_workspace_input
+from rsiplat.operation_evidence import OperationEvidence
 
 
 def _digest(value):
@@ -18,9 +19,9 @@ def _digest(value):
 
 
 class TrainingAction:
-    def __init__(self,*,adapter,service,artifacts,model,policy,workroot,run_dir,journal,
+    def __init__(self,*,adapter,service,artifacts,model,policy,workroot,run_dir,journal,startup_authority,
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
-                 max_request_bytes=65536,max_parallel=1,allow_model_evolution=False):
+                 max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304):
         if not isinstance(policy,TrainingRecipePolicy):raise ValueError('training requires a recipe policy')
         if type(allow_model_evolution) is not bool:raise ValueError('model evolution flag must be boolean')
         if any(type(value) is not int or value<1 for value in (max_data_bytes,max_request_bytes,max_parallel)):
@@ -38,6 +39,7 @@ class TrainingAction:
         self.allow_model_evolution=allow_model_evolution
         self.root=Path(run_dir);self.root.mkdir(parents=True,exist_ok=False)
         self.journal=journal
+        self.evidence=OperationEvidence(kind='training',root=self.root,authority=startup_authority,max_bytes=max_manifest_bytes)
         self._jobs={};self._lock=threading.RLock();self._closed=False
         self.evaluator=None;self._evaluation_requests={}
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix='agent-training')
@@ -113,6 +115,7 @@ class TrainingAction:
 
     def _project(self,entry):
         result={'job_id':entry['id'],'state':entry['state'],'plan_sha256':entry['plan'].sha256}
+        result['manifest_sha256']=entry['manifest_sha256']
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
         result['usage']=entry.get('usage')
         result['resource_receipts']=entry.get('resource_receipts',[])
@@ -156,8 +159,12 @@ class TrainingAction:
                 model=model,data=data,artifacts=self.artifacts)
             plan=replace(plan,inputs={**plan.input_refs(),**self.fixed_inputs})
             entry={'id':identifier,'state':'queued','plan':plan,'binding':binding,'candidate':None,'usage':None,'parent':parent}
+            entry['manifest_sha256']=self.evidence.commit(identifier,binding,
+                {'request':body,'plan':plan.to_dict(),'parent':parent.to_dict() if parent else None},
+                {'request':request,**{'plan.'+name:ref for name,ref in plan.input_refs().items()}})
             self._persist(entry);self._jobs[identifier]=entry
             self.journal.append('training_submitted',job_id=identifier,plan_sha256=plan.sha256,
+                                manifest_sha256=entry['manifest_sha256'],
                                 recipe_policy_sha256=self.policy.sha256,model_sha256=model.sha256,data_sha256=data.sha256,
                                 research_owner='agent')
             entry['future']=self._pool.submit(self._run,entry)

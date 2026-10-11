@@ -190,18 +190,34 @@ class ArtifactStore:
 
     def resolve(self, ref: ArtifactRef) -> Path:
         """Host-only. Verifies the hash on every access so a tampered store is detected."""
+        if type(ref.size_bytes) is not int or ref.size_bytes<0 or type(ref.is_dir) is not bool:
+            raise ValueError('artifact metadata is invalid')
         if not ref.id or ref.id in {'.','..'} or '/' in ref.id or '\\' in ref.id or Path(ref.id).is_absolute():
             raise ValueError("artifact id must be a single identifier")
         p = self._index.get(ref.id)
         if p is None:
-            cand = list((self.root / ref.id).iterdir()) if (self.root / ref.id).exists() else []
-            if len(cand) != 1:
-                raise KeyError(f"unknown artifact {ref.id}")
-            p = cand[0]
+            if ref.name:
+                label=Path(ref.name)
+                if label.is_absolute() or '..' in label.parts or label.name in {'','.','..'}:
+                    raise ValueError('artifact name must stay inside its storage directory')
+                p=self.root/ref.id/label
+                if not p.exists():raise KeyError(f'unknown artifact {ref.id}')
+            else:
+                cand = list((self.root / ref.id).iterdir()) if (self.root / ref.id).exists() else []
+                if len(cand) != 1:raise KeyError(f"unknown artifact {ref.id}")
+                p = cand[0]
             self._index[ref.id] = p
-        sha, _ = _hash_path(p)
+        if not p.resolve().is_relative_to(self.root.resolve()):raise ValueError('artifact escaped its store')
+        current=p
+        while current!=self.root:
+            if current.is_symlink() or getattr(current,'is_junction',lambda:False)():raise ValueError('artifact path contains links')
+            if current.parent==current:raise ValueError('artifact path escaped its root')
+            current=current.parent
+        _reject_links(p)
+        sha, size = _hash_path(p)
         if sha != ref.sha256:
             raise ValueError(f"artifact {ref.id} hash mismatch: expected {ref.sha256[:10]}, got {sha[:10]}")
+        if size!=ref.size_bytes or p.is_dir()!=ref.is_dir:raise ValueError('artifact size or type differs')
         return p
 
     def read_text(self, ref: ArtifactRef) -> str:

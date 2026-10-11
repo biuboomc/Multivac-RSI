@@ -26,7 +26,8 @@ def entry(prepared):
     policy=TrainingRecipePolicy({'stage':'sft','dataset':'train','finetuning_type':'full','learning_rate':1e-5},('/learning_rate',))
     action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,
         model=refs['model'],policy=policy,workroot=host.workspace,run_dir=host.run_dir/'control/training',
-        journal=host.trajectory_journal(),fixed_inputs={'fixture':refs['fixture']})
+        journal=host.trajectory_journal(),fixed_inputs={'fixture':refs['fixture']},
+        startup_authority={'run':host.authority.fingerprint,'fixture':'training-protocol'})
     host.bind_training_action(action)
     host.start_agent_gate(unix_socket=False,listen_tcp='tcp://127.0.0.1:0',token='training-test-token')
     gate=host._agent_gate
@@ -54,10 +55,14 @@ def test_cli_submits_observes_and_reuses_only_identical_request(entry):
     assert first['job_id']=='round1'
     finished=cli('wait','round1','--timeout','30')['result']
     assert finished['state']=='completed' and finished['candidate']['kind']=='weights'
+    manifest=action.evidence.load('round1',expected_sha256=finished['manifest_sha256'],artifacts=host.artifacts)
+    assert manifest['payload']['plan']['metadata']['requested_model_sha256']==action.model.sha256
+    assert manifest['payload']['request']['data_path']=='data/round1'
     duplicate=cli('submit','--path','request.json','--request-id','round1')['result']
     assert duplicate['plan_sha256']==finished['plan_sha256']
     assert len(host.gateway._live)==1
     (host.workspace/'data/round1/train.json').write_text('[{"instruction":"new","output":"new"}]')
+    assert action.evidence.load('round1',expected_sha256=finished['manifest_sha256'],artifacts=host.artifacts)==manifest
     cli('submit','--path','request.json','--request-id','round1',ok=False)
     second=cli('submit','--path','request.json','--request-id','round2')['result']
     assert cli('wait','round2','--timeout','30')['result']['state']=='completed'

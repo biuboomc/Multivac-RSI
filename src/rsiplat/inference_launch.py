@@ -11,7 +11,7 @@ from rsiplat.workspace_inputs import workspace_relative
 
 
 def parse_inference_launch(value,config_dir):
-    allowed={'adapter_config','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel'}
+    allowed={'adapter_config','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes'}
     if not isinstance(value,Mapping) or set(value)-allowed or not isinstance(value.get('adapter_config'),Mapping):
         raise ValueError('inference configuration fields are invalid')
     result=thaw_json(freeze_json(value));models=value.get('models',{})
@@ -29,7 +29,7 @@ def parse_inference_launch(value,config_dir):
     roots=value.get('input_roots',['queries'])
     if not isinstance(roots,(list,tuple)) or not roots:raise ValueError('inference input roots must be declared')
     result['input_roots']=[str(workspace_relative(root)) for root in roots]
-    for name,default in [('max_items_bytes',1048576),('max_request_bytes',65536),('max_result_bytes',4194304),('max_parallel',1)]:
+    for name,default in [('max_items_bytes',1048576),('max_request_bytes',65536),('max_result_bytes',4194304),('max_parallel',1),('max_manifest_bytes',4194304)]:
         amount=value.get(name,default)
         if type(amount) is not int or amount<1:raise ValueError('inference limits must be positive integers')
         result[name]=amount
@@ -54,7 +54,8 @@ def bind_configured_inference(host,configuration,registry):
     if broker is None:raise ValueError('inference requires the submission workspace')
     action=InferenceAction(adapter=adapter,service=host.agent_context().infer,artifacts=host.artifacts,
         catalog=CandidateCatalog(models,resolvers),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
-        journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel')})
+        startup_authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint},
+        journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes')})
     host.bind_inference_action(action)
     host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name)
     return action

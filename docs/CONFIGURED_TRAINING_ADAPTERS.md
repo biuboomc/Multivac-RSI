@@ -217,3 +217,8 @@ Agent状态包含usage和resource_receipts。没有已返回回执时为null和�
 
 插件输出校验抛错仍保留释放回执，失败不返回候选或私有异常文本。此机制只
 完善资源证据，不提供恢复、自动重跑或新的研究决策。Agent仍显式决定下一轮。
+
+训练请求在执行前保留不可覆盖的私有manifest，包含完整计划、请求、父候选、
+输入引用及启动授权摘要；Agent只看到manifest_sha256。max_manifest_bytes
+可配置，默认4194304，超限不创建执行。新读取器核验所有输入及授权；正式
+作业恢复仍未开放。见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。

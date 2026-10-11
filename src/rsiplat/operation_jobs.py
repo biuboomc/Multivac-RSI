@@ -10,14 +10,16 @@ from rsiplat.task_actions import TaskActionError
 
 
 class OperationJobs:
-    def __init__(self,*,kind,run_dir,journal,max_parallel=1):
+    def __init__(self,*,kind,run_dir,journal,max_parallel=1,evidence=None):
         if type(max_parallel) is not int or max_parallel<1:raise ValueError('operation concurrency must be positive')
         self.kind=kind;self.root=Path(run_dir);self.root.mkdir(parents=True,exist_ok=False)
         self.journal=journal;self._lock=threading.RLock();self._jobs={};self._closed=False
+        self.evidence=evidence
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix=kind)
 
     def _project(self,entry):
         result={'job_id':entry['id'],'state':entry['state'],'binding_sha256':entry['binding']}
+        if entry.get('manifest_sha256') is not None:result['manifest_sha256']=entry['manifest_sha256']
         if entry['result'] is not None:result.update(thaw_json(entry['result']))
         if entry['state']=='failed':result['failure']={'code':'operation_failed','retryable':False}
         return result
@@ -27,7 +29,7 @@ class OperationJobs:
         temporary=directory/'state.tmp';temporary.write_text(json.dumps(self._project(entry),indent=2,allow_nan=False),encoding='utf-8')
         temporary.replace(directory/'state.json')
 
-    def submit(self,identifier,binding,execute,*,failure_projection=None):
+    def submit(self,identifier,binding,execute,*,failure_projection=None,evidence_payload=None,input_refs=None):
         if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):raise TaskActionError('operation identity is invalid')
         with self._lock:
             if self._closed:raise TaskActionError('operation service is closed')
@@ -36,14 +38,17 @@ class OperationJobs:
                 if existing['binding']!=binding:raise TaskActionError('operation identity already binds different inputs')
                 return self._project(existing)
             entry={'id':identifier,'binding':binding,'state':'queued','result':None}
+            if self.evidence is not None:
+                entry['manifest_sha256']=self.evidence.commit(identifier,binding,evidence_payload,input_refs)
             self._persist(entry);self._jobs[identifier]=entry
-            self.journal.append(self.kind+'_submitted',job_id=identifier,binding_sha256=binding,research_owner='agent')
+            self.journal.append(self.kind+'_submitted',job_id=identifier,binding_sha256=binding,
+                manifest_sha256=entry.get('manifest_sha256'),research_owner='agent')
             entry['future']=self._pool.submit(self._run,entry,execute,failure_projection)
             return self._project(entry)
 
     @staticmethod
     def _result(output):
-        if not isinstance(output,Mapping) or {'job_id','state','binding_sha256','failure','observation_timed_out'}.intersection(output):
+        if not isinstance(output,Mapping) or {'job_id','state','binding_sha256','manifest_sha256','failure','observation_timed_out'}.intersection(output):
             raise ValueError('operation result must be an object without reserved observation fields')
         return freeze_json(output)
 

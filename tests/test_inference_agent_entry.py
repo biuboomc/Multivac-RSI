@@ -23,7 +23,8 @@ def inference_entry(batch):
     (root/'items.json').write_text(host.artifacts.read_text(items))
     action=InferenceAction(adapter=inference_adapter_from_config(configuration),service=host.agent_context().infer,
         artifacts=host.artifacts,catalog=CandidateCatalog({'initial':candidate}),workroot=host.workspace,
-        run_dir=host.run_dir/'control/inference',journal=host.trajectory_journal())
+        run_dir=host.run_dir/'control/inference',journal=host.trajectory_journal(),
+        startup_authority={'run':host.authority.fingerprint,'adapter':configuration})
     host.bind_inference_action(action)
     host.start_agent_gate(unix_socket=False,listen_tcp='tcp://127.0.0.1:0',token='infer-fixture-token')
     env={**os.environ,'RSI_AGENT_GATE':host._agent_gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'infer-fixture-token',
@@ -46,10 +47,13 @@ def test_agent_reads_outputs_and_duplicate_submission_does_not_generate_again(in
     assert result['state']=='completed'
     assert result['predictions']['predictions'][0]['outputs'][0]['text']=='HELLO'
     assert result['usage']['wall_s']>0
+    manifest=host._inference_action.jobs.evidence.load('query1',expected_sha256=result['manifest_sha256'],artifacts=host.artifacts)
+    assert manifest['payload']['request']['model_id']=='initial'
     assert cli('submit','--path','request.json','--request-id','query1')['result']['state']=='completed'
     assert len(host.gateway._live)==1 and host.agent_driver is None
     assert str(host.run_dir) not in json.dumps(result)
     (host.workspace/'queries/items.json').write_text('{"items":[{"id":"new","prompt":"new"}]}')
+    assert host._inference_action.jobs.evidence.load('query1',expected_sha256=result['manifest_sha256'],artifacts=host.artifacts)==manifest
     cli('submit','--path','request.json','--request-id','query1',ok=False)
     assert len(host.gateway._live)==1
 
@@ -92,7 +96,8 @@ def test_agent_infers_only_completed_owned_training_output(entry,batch):
     script.write_text(script.read_text().replace("b'base'","b'protocol-produced-weights'"))
     action=InferenceAction(adapter=inference_adapter_from_config(configuration),service=host.agent_context().infer,
         artifacts=host.artifacts,catalog=CandidateCatalog(resolvers={'training':training.candidate_for_job}),
-        workroot=host.workspace,run_dir=host.run_dir/'control/inference',journal=host.trajectory_journal())
+        workroot=host.workspace,run_dir=host.run_dir/'control/inference',journal=host.trajectory_journal(),
+        startup_authority={'run':host.authority.fingerprint,'adapter':configuration,'models':'training'})
     host.bind_inference_action(action)
     (host.workspace/'queries').mkdir()
     (host.workspace/'queries/items.json').write_text(host.artifacts.read_text(items))

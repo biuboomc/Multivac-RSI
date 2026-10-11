@@ -12,7 +12,7 @@ from rsiplat.workspace_inputs import workspace_relative
 
 def parse_training_launch(value,config_dir):
     allowed={'adapter_config','model','recipe','mutable_fields','data_roots','assets','max_parallel',
-             'max_data_bytes','max_request_bytes','allow_model_evolution'}
+             'max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes'}
     if not isinstance(value,Mapping) or set(value)-allowed:raise ValueError('unknown training launch fields')
     if not isinstance(value.get('adapter_config'),Mapping) or not isinstance(value['adapter_config'].get('adapter'),str):
         raise ValueError('training adapter_config must select an adapter')
@@ -34,7 +34,7 @@ def parse_training_launch(value,config_dir):
     roots=value.get('data_roots',['data'])
     if not isinstance(roots,(list,tuple)) or not roots or len(set(roots))!=len(roots):raise ValueError('training data_roots must be a distinct list')
     result['data_roots']=[str(workspace_relative(root)) for root in roots]
-    for name,default in [('max_parallel',1),('max_data_bytes',268435456),('max_request_bytes',65536)]:
+    for name,default in [('max_parallel',1),('max_data_bytes',268435456),('max_request_bytes',65536),('max_manifest_bytes',4194304)]:
         amount=value.get(name,default)
         if type(amount) is not int or amount<1:raise ValueError('training limits must be positive integers')
         result[name]=amount
@@ -64,7 +64,8 @@ def bind_configured_training(host,configuration,registry):
     action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,
         model=model,policy=TrainingRecipePolicy(configuration['recipe'],configuration['mutable_fields']),
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
-        fixed_inputs=fixed,**{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution')})
+        startup_authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint},
+        fixed_inputs=fixed,**{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)
     host.trajectory_journal().append('training_configured',recipe_policy_sha256=action.policy.sha256,

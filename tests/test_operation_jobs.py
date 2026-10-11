@@ -9,7 +9,7 @@ class Journal:
 
 
 @pytest.mark.parametrize('output',[[],{'state':'completed'},{'job_id':'forged'},
-    {'binding_sha256':'forged'},{'failure':None},{'observation_timed_out':True}])
+    {'binding_sha256':'forged'},{'manifest_sha256':'forged'},{'failure':None},{'observation_timed_out':True}])
 def test_plugin_cannot_replace_public_operation_state(tmp_path,output):
     jobs=OperationJobs(kind='test',run_dir=tmp_path/'jobs',journal=Journal())
     try:

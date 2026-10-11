@@ -4,13 +4,14 @@ import hashlib
 import json
 from pathlib import Path
 from rsiplat.operation_jobs import OperationJobs
+from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.task_actions import TaskActionError
 from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
 
 
 class InferenceAction:
-    def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,input_roots=('queries',),
-                 max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1):
+    def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,startup_authority,input_roots=('queries',),
+                 max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1,max_manifest_bytes=4194304):
         if any(type(value) is not int or value<1 for value in (max_items_bytes,max_request_bytes,max_result_bytes)):
             raise ValueError('inference input/result limits must be positive')
         self.adapter,self.service,self.artifacts,self.catalog=adapter,service,artifacts,catalog
@@ -18,6 +19,7 @@ class InferenceAction:
         if not self.input_roots:raise ValueError('inference input roots are required')
         self.limits=(max_items_bytes,max_request_bytes,max_result_bytes)
         self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel)
+        self.jobs.evidence=OperationEvidence(kind='inference',root=self.jobs.root,authority=startup_authority,max_bytes=max_manifest_bytes)
 
     def describe(self):
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
@@ -53,6 +55,8 @@ class InferenceAction:
                 return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
             finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
         return self.jobs.submit(payload['request_id'],binding,execute,
-            failure_projection=lambda:{**capture.project(),'model_id':body['model_id']})
+            failure_projection=lambda:{**capture.project(),'model_id':body['model_id']},
+            evidence_payload={'request':body,'candidate':candidate.to_dict()},
+            input_refs={'request':request,'items':items,**{'candidate.'+str(index):ref for index,ref in enumerate(candidate.artifacts)}})
 
     def close(self):self.jobs.close()
