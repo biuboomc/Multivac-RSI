@@ -9,6 +9,7 @@ receipt and feedback contracts.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -19,11 +20,76 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.adapters import EvaluationReceipt
+from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.monitor import payload_digest
 
 
 class LmEvalRuntimeError(RuntimeError):
     pass
+
+
+def _json_option(value, label):
+    if not isinstance(value, Mapping) or any(not isinstance(key, str) or not key for key in value):
+        raise LmEvalRuntimeError(label + ' must be an object with nonempty string keys')
+    try:
+        return json.dumps(thaw_json(freeze_json(value)), ensure_ascii=False, allow_nan=False)
+    except (ValueError, TypeError) as error:
+        raise LmEvalRuntimeError(label + ' must contain finite JSON values') from error
+
+
+def _native_options(runtime):
+    allowed = {'fingerprint','image','python','model','model_args','limit','batch_size','num_fewshot',
+        'seed','apply_chat_template','fewshot_as_multiturn','log_samples','timeout_s','env',
+        'version','dependencies','dependency_lock','command','samples','gen_kwargs',
+        'include_path','include_path_sha256','device','system_instruction'}
+    if set(runtime)-allowed:
+        raise LmEvalRuntimeError('unknown native lm-eval runtime fields')
+    for field in ('python','model','device','system_instruction'):
+        if field in runtime and (not isinstance(runtime[field], str) or not runtime[field].strip()):
+            raise LmEvalRuntimeError(field + ' must be a nonempty string')
+    for field in ('fewshot_as_multiturn','log_samples'):
+        if field in runtime and type(runtime[field]) is not bool:
+            raise LmEvalRuntimeError(field + ' must be boolean')
+    template=runtime.get('apply_chat_template')
+    if template is not None and type(template) is not bool and (not isinstance(template,str) or not template.strip()):
+        raise LmEvalRuntimeError('apply_chat_template must be boolean or a nonempty template name')
+    if runtime.get('fewshot_as_multiturn') and not template:
+        raise LmEvalRuntimeError('fewshot_as_multiturn requires apply_chat_template')
+    limit=runtime.get('limit')
+    if limit is not None and (type(limit) not in (int,float) or not math.isfinite(limit) or limit<=0
+                              or limit>=1 and int(limit)!=limit):
+        raise LmEvalRuntimeError('limit must be a positive integer count or a fraction between zero and one')
+    count=runtime.get('num_fewshot')
+    if count is not None and (type(count) is not int or count<0):
+        raise LmEvalRuntimeError('num_fewshot must be a nonnegative integer')
+    batch=runtime.get('batch_size')
+    if batch is not None and not (type(batch) is int and batch>0 or isinstance(batch,str)
+                                  and re.fullmatch(r'auto(?::[1-9][0-9]*)?',batch)):
+        raise LmEvalRuntimeError('batch_size must be a positive integer, auto or auto:<positive integer>')
+    seed=runtime.get('seed')
+    if seed is not None:
+        parts=str(seed).split(',')
+        if (type(seed) not in (int,str) or len(parts) not in (1,3,4)
+                or any(not re.fullmatch(r'-?[0-9]+|None',part.strip()) for part in parts)):
+            raise LmEvalRuntimeError('seed must be an integer or one, three or four integer/None seed values')
+    samples=runtime.get('samples')
+    if samples is not None:
+        if limit is not None:
+            raise LmEvalRuntimeError('samples and limit cannot both be configured')
+        if (not isinstance(samples,Mapping) or not samples
+                or any(not isinstance(task,str) or not task.strip() or not isinstance(ids,(list,tuple))
+                       or not ids or any(type(index) is not int or index<0 for index in ids)
+                       or len(set(ids))!=len(ids) for task,ids in samples.items())):
+            raise LmEvalRuntimeError('samples must map task names to unique nonnegative integer indices')
+    include=runtime.get('include_path')
+    digest=runtime.get('include_path_sha256')
+    if include is not None or digest is not None:
+        if (not isinstance(include,str) or not include.strip() or not isinstance(digest,str)
+                or not re.fullmatch(r'[a-f0-9]{64}',digest)):
+            raise LmEvalRuntimeError('include_path requires its configured include_path_sha256')
+    for field in ('model_args','gen_kwargs'):
+        if field in runtime:
+            _json_option(runtime[field],field)
 
 
 def _numeric_metrics(results: Mapping[str, object]) -> dict[str, float]:
@@ -69,6 +135,10 @@ class LmEvalHarnessAdapter:
     env: Mapping[str, str] = field(default_factory=dict)
     native_cli: bool = False
     expected_versions: Mapping[str, str] = field(default_factory=dict)
+    native_model_args: Mapping[str, object] = field(default_factory=dict)
+    selected_samples: Mapping[str, object] = field(default_factory=dict)
+    include_path: str | None = None
+    include_path_sha256: str | None = None
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -76,11 +146,18 @@ class LmEvalHarnessAdapter:
             raise ValueError("lm-eval evaluator_fingerprint must be digest-pinned")
         if not self.command:
             raise ValueError("lm-eval command is required")
+        if type(self.timeout_s) is not int or self.timeout_s<=0:
+            raise ValueError('lm-eval timeout_s must be a positive integer')
         if not isinstance(self.expected_versions, Mapping) or any(
             not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',name)
             or not isinstance(version,str) or not version.strip()
             for name,version in self.expected_versions.items()):
             raise ValueError('lm-eval dependency versions must be explicit package/version strings')
+        for name in ('native_model_args','selected_samples'):
+            object.__setattr__(self,name,freeze_json(getattr(self,name)))
+        _json_option(self.native_model_args,'model_args')
+        if 'pretrained' in self.native_model_args:
+            raise LmEvalRuntimeError('pretrained is bound to the submitted candidate')
 
     @classmethod
     def from_target(cls, target: Mapping[str, object]) -> "LmEvalHarnessAdapter":
@@ -89,19 +166,34 @@ class LmEvalHarnessAdapter:
             raise LmEvalRuntimeError("target.evaluator_runtime is required")
         command = runtime.get("command")
         native_cli = command is None
+        timeout=runtime.get('timeout_s',7200)
+        if type(timeout) is not int or timeout<=0:
+            raise LmEvalRuntimeError('timeout_s must be a positive integer')
+        environment=runtime.get('env',{})
+        if not isinstance(environment,Mapping) or any(not isinstance(key,str) or not key or
+                not isinstance(value,str) for key,value in environment.items()):
+            raise LmEvalRuntimeError('env must map nonempty names to strings')
         if command is None:
+            _native_options(runtime)
             model_args = dict(runtime.get("model_args") or {})
             if "pretrained" in model_args:
                 raise LmEvalRuntimeError("pretrained is bound to the submitted candidate")
-            arguments = ["pretrained={candidate}"] + [f"{key}={value}" for key, value in model_args.items()]
             command = [str(runtime.get("python") or sys.executable), "-m", "lm_eval", "--model", str(runtime.get("model") or "hf"),
-                       "--model_args", ",".join(arguments), "--tasks", "{suite}", "--output_path", "{results_dir}"]
+                       "--model_args", "{model_args}", "--tasks", "{suite}", "--output_path", "{results_dir}"]
             for option in ("limit", "batch_size", "num_fewshot", "seed"):
                 if runtime.get(option) is not None:
                     command.extend(["--" + option, str(runtime[option])])
-            for option in ("apply_chat_template", "fewshot_as_multiturn", "log_samples"):
+            for option in ("fewshot_as_multiturn", "log_samples"):
                 if runtime.get(option) is True:
                     command.append("--" + option)
+            template=runtime.get('apply_chat_template')
+            if template:
+                command.append('--apply_chat_template')
+                if isinstance(template,str):command.append(template)
+            for option in ('include_path','device','system_instruction'):
+                if runtime.get(option) is not None:command.extend(['--'+option,runtime[option]])
+            for option in ('samples','gen_kwargs'):
+                if runtime.get(option) is not None:command.extend(['--'+option,_json_option(runtime[option],option)])
         elif not isinstance(command, (list, tuple)) or not command:
             raise LmEvalRuntimeError("evaluator_runtime.command must be a non-empty list")
         fingerprint = str(runtime.get("fingerprint") or runtime.get("image") or "").strip()
@@ -121,11 +213,24 @@ class LmEvalHarnessAdapter:
         return cls(
             evaluator_fingerprint=fingerprint,
             command=tuple(str(x) for x in command),
-            timeout_s=int(runtime.get("timeout_s") or 7200),
-            env={str(k): str(v) for k, v in dict(runtime.get("env") or {}).items()},
+            timeout_s=timeout,
+            env=dict(environment),
             native_cli=native_cli,
             expected_versions=pins,
+            native_model_args=runtime.get('model_args',{}) if native_cli else {},
+            selected_samples=runtime.get('samples',{}) if native_cli else {},
+            include_path=runtime.get('include_path') if native_cli else None,
+            include_path_sha256=runtime.get('include_path_sha256') if native_cli else None,
         )
+
+    def _verify_task_source(self):
+        if self.include_path is None:return None
+        if not Path(self.include_path).is_dir():
+            raise LmEvalRuntimeError('lm-eval include_path must be a task directory')
+        digest=_candidate_digest(self.include_path,required=True)
+        if digest!=self.include_path_sha256:
+            raise LmEvalRuntimeError('lm-eval custom task source differs from configured identity')
+        return digest
 
     def _verify_versions(self, run, env):
         if not self.expected_versions:return {}
@@ -162,18 +267,28 @@ class LmEvalHarnessAdapter:
             "{run_dir}": str(run_dir),
             "{suite}": str(target.get("suite") or ""),
             "{split}": str(target.get("split") or ""),
+            "{model_args}": _json_option({'pretrained':str(candidate),**thaw_json(self.native_model_args)},'model_args'),
         }
         argv = []
-        for token in self.command:
-            value = token
-            for marker, replacement in replacements.items():
-                value = value.replace(marker, replacement)
-            argv.append(value)
+        official=self.native_cli and self.command[1:3]==('-m','lm_eval')
+        for index,token in enumerate(self.command):
+            if official:
+                # Only these generated option values are templates. User text,
+                # generation stops and directory names are literal JSON/argv.
+                previous=self.command[index-1] if index else None
+                marker={'--model_args':'{model_args}','--tasks':'{suite}',
+                        '--output_path':'{results_dir}'}.get(previous)
+                argv.append(replacements[marker] if marker==token else token)
+                continue
+            # Substitute only original markers; candidate paths can contain braces.
+            argv.append(re.sub(r'\{(?:candidate|target|results|results_dir|run_dir|suite|split|model_args)\}',
+                               lambda match: replacements[match.group()],token))
         return argv
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationReceipt:
         run = Path(run_dir)
         self._last_receipt = None
+        task_source_digest=self._verify_task_source()
         candidate_digest = _candidate_digest(candidate, required=self.native_cli)
         context = target.get("execution_context")
         if (candidate_digest is not None and isinstance(context, Mapping)
@@ -225,6 +340,7 @@ class LmEvalHarnessAdapter:
         metrics = _numeric_metrics(results)
         if not metrics:
             raise LmEvalRuntimeError("lm-eval results contain no numeric metrics")
+        if task_source_digest is not None:self._verify_task_source()
         if observed_versions and self._verify_versions(run,env)!=observed_versions:
             raise LmEvalRuntimeError('lm-eval dependency versions changed during scoring')
         # The official CLI chooses splits through task definitions, not a
@@ -244,6 +360,14 @@ class LmEvalHarnessAdapter:
         metadata = {"library": "lm-evaluation-harness", "returncode": proc.returncode,
                     "samples": raw.get("n-samples", {}), "task_versions": raw.get("versions", {}),
                     "actual_splits": actual_splits}
+        if self.selected_samples:
+            counts=raw.get('n-samples')
+            for task,indices in self.selected_samples.items():
+                count=counts.get(task) if isinstance(counts,Mapping) else None
+                if task not in results or not isinstance(count,Mapping) or type(count.get('effective')) is not int or count['effective']!=len(indices):
+                    raise LmEvalRuntimeError('lm-eval executed sample count differs from configured selection')
+            metadata['requested_samples']=thaw_json(self.selected_samples)
+        if task_source_digest is not None:metadata['custom_task_source_sha256']=task_source_digest
         if observed_versions:metadata['dependency_versions']=observed_versions
         receipt_path = run / "receipt.json"
         receipt_raw = {

@@ -35,6 +35,32 @@ Task Package 的 evaluation target 决定 evaluator。`Host.from_task_package()`
 
 这仍是配置片段，需填入已有任务包并替换实际环境路径和 fingerprint。已验证的环境为 lm-eval 0.4.9.2、Transformers 4.57.6、HF Hub 0.36.2；ROLL 原环境的 Transformers 5.2 不兼容此版本 lm-eval。ARC 两题仅证明接口执行，不是五类任务复现。任务名、split、prompt 和 metric 必须按实际库版本及研究协议核对。
 
+原生CLI配置已按官方`v0.4.9.2`接口补充以下能力（本轮为本地协议检查，未重新
+运行真实库）：
+
+- `model_args`使用JSON对象传递；`pretrained`绑定提交候选，不可覆盖。模型路径
+  中的逗号、引号或花括号不会改变参数语义。`model=vllm`可选择库内vLLM模型
+  后端，但不因此证明vLLM/MiniCPM已可加载。
+- `samples`是`{"task_name":[题目索引,...]}`对象，索引必须唯一且非负；不能同时
+  设置`limit`。回执检查对应任务实际effective题数，保存requested_samples。
+  请求索引和题数是执行证据的一部分，不是原始数据身份或逐题答案的独立认证。
+- `gen_kwargs`是生成参数JSON对象；`device/system_instruction`按原生CLI传入。
+  `apply_chat_template`可为布尔值或模板名；多轮fewshot要求启用模板。
+- `include_path`绑定可信自定义任务目录，必须给出`include_path_sha256`。摘要
+  使用平台`payload_digest(kind="final_model", answers={}, path=目录)`；评分前后
+  都核验源码，回执保留其摘要。目录可包含YAML和相关处理代码，不对任务名称
+  写Kernel分支。源码固定不等于外部数据已经固定；数据来源仍由任务协议绑定。
+
+原生runtime拒绝未知字段、错误参数类型和不合法的timeout/seed/采样组合。
+新增CLI能力不通过自动升级依赖获得；选定版本必须支持这些参数，版本声明可
+用`version/dependencies`绑定并由同一解释器检查。自有`command`仍是明确选择的
+独立包装协议，原生CLI选项不会自动补入它。
+
+`fingerprint/image`声明用于协议身份；当前这个适配器执行配置解释器中的子进程，
+不会仅凭image字段启动镜像或申请GPU。需要镜像执行时，调用方必须先在授权
+环境中装配解释器与路径。统一镜像执行装配和训练/推理插件仍待实现；不能把
+本地结果解析通过当作三库组合已经接通。
+
 ## 生命周期与 Agent 操作
 
 ```bash

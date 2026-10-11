@@ -53,6 +53,10 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
 选择；选定后才进行首批测试适配。不默认把所有候选接入，不自行选库后直接实跑。
 这个阶段顺序不恢复已暂停的实验。
 
+用户已选首批LlamaFactory + vLLM + lm-evaluation-harness。先完成插件与配置的
+测试适配；真实模型/资源实验仍暂停。本地lm-eval协议检查不能作为三库组合或
+五项复现验收。具体候选对比和适配次序见[候选文档](OPEN_SOURCE_ADAPTER_CANDIDATES.md)。
+
 训练和推理也按配置选择插件，镜像作为不可变运行环境绑定。训练插件负责库
 入口、数据/recipe/模型契约、执行生命周期和checkpoint回执；推理插件负责批量
 推理或serve、模型/endpoint身份、解码、健康和释放。Agent在授权范围内决定研究

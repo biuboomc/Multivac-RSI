@@ -230,6 +230,24 @@ fixture运行受控CPU子进程，验证取消、恢复与等待不重复评分�
 镜像与适配器的分工、环境冲突、选择阶段及验收顺序。训练公共插件尚未实现。
 接下来由用户选择首批库，然后测试适配；没有资源申请、实跑或远端部署。
 
+## 第九批：选定lm-eval插件的配置适配（2026-10-12）
+
+用户已选择LlamaFactory + vLLM + lm-evaluation-harness。核对官方v0.4.9.2
+CLI后，在lm-eval插件内补齐samples、gen_kwargs、include_path、模板、device与
+system_instruction。原生配置拒绝未知字段、非法类型和采样冲突；model_args
+使用官方JSON格式并绑定提交候选，只展开生成的占位符位置，保留路径和生成
+参数中的字面逗号、引号和花括号。自定义任务目录按配置摘要在评分前后核验，
+显式samples要求对应实际题数，回执记录请求索引。题数不作为数据身份认证。
+
+新增39项配置/身份边界检查及8项lm-eval原生结果格式的公共生命周期一致性
+检查；后者使用受控CPU子进程，不导入lm_eval或调用模型。wheel从干净源码
+重建，源码一致性检查增加lm-eval插件；完整回归1519 passed、69 skipped、
+1条既有tar解包弃用警告。所有库专属变化都在插件内，没有任务专属Kernel分支。
+
+这不是三库组合验收。当前image字段本身不启动容器，仍需配置解释器所在
+执行环境；统一镜像执行装配、TrainingAdapter与推理装配待继续实现。没有
+安装候选库、申请GPU、调用模型或部署；五项复现验收仍pending。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

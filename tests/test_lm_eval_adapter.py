@@ -65,7 +65,8 @@ def test_lm_eval_can_build_official_cli_from_task_configuration(tmp_path):
     adapter = LmEvalHarnessAdapter.from_target(target)
     argv = adapter._argv(candidate="/models/tiny", target_path=tmp_path / "target.json", results_path=tmp_path / "results.json", run_dir=tmp_path, target=target)
     assert argv[:3] == ["python-custom", "-m", "lm_eval"]
-    assert argv[argv.index("--model_args") + 1] == "pretrained=/models/tiny,device=cpu,dtype=float32"
+    assert json.loads(argv[argv.index("--model_args") + 1]) == {
+        'pretrained':'/models/tiny','device':'cpu','dtype':'float32'}
     assert argv[argv.index("--tasks") + 1] == "arc_easy"
     assert argv[argv.index("--limit") + 1] == "2"
 

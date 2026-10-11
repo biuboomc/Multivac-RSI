@@ -200,3 +200,46 @@ receipt.write_text(json.dumps({'metrics':{'score':float(candidate.read_text())}}
             lambda target: CommandEvaluationAdapter('controlled', (sys.executable,str(script),'{candidate}','{receipt}'),
                                                      'controlled-protocol', timeout_s=10),
             EvaluationCapabilities(name='controlled', modalities={'llm'}, candidate_kinds={'code'}), max_workers=1)
+
+
+class TestLmEvalHarnessBackend(EvaluationBackendConformance):
+    """Native-result protocol fixture; this does not execute lm_eval itself."""
+    @pytest.fixture
+    def evaluation_case(self, tmp_path):
+        candidate,failure=tmp_path/'model',tmp_path/'failure-model'
+        candidate.mkdir();failure.mkdir()
+        (candidate/'weights').write_text('.75');(failure/'weights').write_text('invalid metric')
+        def release(handle): (handle.run_dir/'release').touch()
+        def count(handle):
+            path=handle.run_dir/'starts'
+            return len(path.read_text().splitlines()) if path.exists() else 0
+        def started(handle):
+            deadline=time.monotonic()+5
+            while not count(handle):
+                if time.monotonic()>=deadline:pytest.fail('controlled native-result scorer did not start')
+                time.sleep(.01)
+        return {'candidate':candidate,'failure_candidate':failure,'release':release,
+            'fingerprint':lambda value:payload_digest(kind='final_model',answers={},path=value),
+            'started_count':count,'wait_started':started,'timeout_s':10,'observation_timeout_s':.01,
+            'unmeasured_usage':('gpu_s','tokens'),
+            'target':{'adapter':'lm_eval_harness','candidate_kind':'final_model','modality':'llm',
+                'suite':'demo','split':'test','metrics':[{'id':'demo.acc,none'}],
+                'evaluator_runtime':{'fingerprint':'lm-eval@sha256:'+'a'*64}}}
+
+    @pytest.fixture
+    def evaluation_backend_factory(self,tmp_path):
+        from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
+        script=tmp_path/'native_results.py'
+        script.write_text('''import json,pathlib,sys,time
+candidate,results=map(pathlib.Path,sys.argv[1:])
+run=results.parent
+with (run/'starts').open('a') as output: output.write('started\\n')
+while not (run/'release').exists(): time.sleep(.01)
+results.write_text(json.dumps({'results':{'demo':{'acc,none':float((candidate/'weights').read_text())}},
+    'configs':{'demo':{'test_split':'test'}}}))
+''')
+        return lambda:ThreadedEvaluationBackend(
+            lambda target:LmEvalHarnessAdapter('lm-eval@sha256:'+'a'*64,
+                (sys.executable,str(script),'{candidate}','{results}'),native_cli=True,timeout_s=10),
+            EvaluationCapabilities(name='lm_eval_harness',modalities={'llm'},candidate_kinds={'final_model'}),
+            max_workers=1)
