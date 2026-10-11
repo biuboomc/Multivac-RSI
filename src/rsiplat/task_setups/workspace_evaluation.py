@@ -35,11 +35,11 @@ class WorkspaceEvaluationTaskSetup:
     def finalize(self,host,package,report):
         if report.get('ok') is not True:
             return {'ok':False,'reason':'Agent session did not complete'}
-        broker=host._eval_broker
-        if broker is None or not broker._selected_attempt_id:
+        broker=host.evaluation_session()
+        if broker is None or not broker.selected_attempt_id:
             return {'ok':False,'reason':'Agent did not select a completed candidate'}
         broker.selected_payload_path()
-        return {'ok':True,'selected_attempt_id':broker._selected_attempt_id}
+        return {'ok':True,'selected_attempt_id':broker.selected_attempt_id}
 
     def close(self,host):
         pass

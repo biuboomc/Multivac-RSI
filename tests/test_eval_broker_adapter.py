@@ -100,10 +100,16 @@ def test_generic_adapter_freezes_directory_candidates_before_scoring(tmp_path: P
         evaluation_adapter=Adapter(),
         evaluation_target={"suite": "directory"},
     )
-    broker.submit_attempt({"kind": "final_model", "path": "final_model", "rationale": "candidate", "changed_surface": "weights"})
+    ack = broker.submit_attempt({"kind": "final_model", "path": "final_model", "rationale": "candidate", "changed_surface": "weights"})
     candidate.joinpath("model.bin").write_bytes(b"after")
     assert seen and seen[0].is_relative_to(tmp_path / "heval")
     assert (seen[0] / "model.bin").read_bytes() == b"before"
+    assert broker.selected_attempt_id is None
+    with pytest.raises(EvalBrokerError, match="no selected attempt"):
+        broker.selected_payload_path()
+    assert broker.selected_attempt_id is None
+    broker.request_final({"attempt_id": ack["attempt_id"]})
+    assert broker.selected_attempt_id == ack["attempt_id"]
     assert broker.selected_payload_path() == seen[0]
 
 

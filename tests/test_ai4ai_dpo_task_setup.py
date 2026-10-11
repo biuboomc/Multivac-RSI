@@ -271,7 +271,7 @@ def test_authoritative_package_config_selects_stop_without_python_overrides(tmp_
 @pytest.mark.parametrize("failed_agent,selected", [(True, True), (False, False)])
 def test_no_formal_replay_on_agent_failure_or_missing_selection(tmp_path, failed_agent, selected):
     plugin = setup(tmp_path)
-    plugin.broker = SimpleNamespace(_selected_attempt_id="chosen" if selected else None)
+    plugin.broker = SimpleNamespace(selected_attempt_id="chosen" if selected else None)
     class Runner:
         def run_baseline(self):
             raise AssertionError("must not train without successful Agent selection")
@@ -285,7 +285,7 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     selected = patch(tmp_path / "selected.patch", value=2)
     unselected = patch(tmp_path / "unselected.patch", value=99)
     digest = hashlib.sha256(selected.read_bytes()).hexdigest()
-    plugin.broker = SimpleNamespace(_selected_attempt_id="att-chosen", selected_payload_path=lambda: selected)
+    plugin.broker = SimpleNamespace(selected_attempt_id="att-chosen", selected_payload_path=lambda: selected)
     calls, events = [], []
     class Runner:
         def run_baseline(self):

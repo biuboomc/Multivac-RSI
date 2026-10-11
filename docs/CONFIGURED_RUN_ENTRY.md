@@ -96,6 +96,8 @@ my-task = "my_package.setup:setup_factory"
 
 插件可额外实现 `finalize(host, package, report)`，在 Agent 返回会话报告后执行启动前确定的固定收尾协议，返回含布尔 `ok` 的报告。它不能替 Agent 选择候选或编排下一轮研究。初始化或 transport 抛出异常时不会执行 finalize；`close` 仍负责清理。收尾失败使总报告失败，即使 Agent 本身正常退出。未实现该方法的现有插件保持原行为。
 
+受信任任务插件通过 `host.evaluation_session()` 读取已绑定的 Broker，未绑定时返回 `None`。`broker.selected_attempt_id` 是只读选择状态；`selected_payload_path()` 只返回 Agent 已经通过 `request_final` 选择的候选，没有选择时明确失败，不隐式选择最近一次评测。该 Host 服务不属于 Agent RPC 接口，不能把 Broker 或其私有信息投影给 Agent。
+
 这些是可信控制端插件，不是 Agent 可改脚本。插件只做固定环境准备和协议绑定，不主动评分或编排研究下一轮。GPQA 插件的公开模型复制、trainer、共享挂载和评分器绑定已从旧 launcher 迁出；旧脚本已删除。该插件当前要求 rjob 分配的共享 RSI 目录，换物理环境需替换/适配任务准备插件。其他远端任务也须确保 evaluator 使用同一冻结候选来源；默认 staging 并不会自动把远端写入同步回 Host workspace。
 
 本示例沿用 Gemini 3.8 Flash driver，与 MiniCPM target 分开。用户本地 serve 可以通过 `driver.kind/base_url/model` 替换，且无需改 worker 生命周期；可达性和实际工具调用能力仍需实跑验证。代理通过 `agent.env` 显式配置，不从 Host 的环境自动继承。示例没有实际调用模型，配置检查不证明五轮研究闭环。

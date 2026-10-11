@@ -300,12 +300,12 @@ class Ai4aiDpoTaskSetup:
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
         if report.get("ok") is not True:
             return {"ok": False, "reason": "Agent session did not complete; no Formal replay started"}
-        if self.broker is None or self.broker._selected_attempt_id is None:
+        if self.broker is None or self.broker.selected_attempt_id is None:
             return {"ok": False, "reason": "Agent did not select a completed source candidate"}
         selected = self.broker.selected_payload_path()
         selected_digest = validate_source_patch(selected)
         journal = host.trajectory_journal()
-        journal.append("task_fixed_final_protocol", attempt_id=self.broker._selected_attempt_id,
+        journal.append("task_fixed_final_protocol", attempt_id=self.broker.selected_attempt_id,
             candidate_sha256=selected_digest, initiator="configured_protocol", research_owner="agent")
         profile = package.host.eval_profiles[1]
         baseline = self.runner.run_baseline()
@@ -318,12 +318,12 @@ class Ai4aiDpoTaskSetup:
         target = {**thaw_json(package.host.run_intent.evaluation), "split": "hidden413",
                   "metrics": [{"id": profile.primary_metric, "public": True}],
                   "evaluator_runtime": {"fingerprint": fingerprint},
-                  "execution_context": {"attempt_id": self.broker._selected_attempt_id, "candidate_sha256": selected_digest,
+                  "execution_context": {"attempt_id": self.broker.selected_attempt_id, "candidate_sha256": selected_digest,
                                         "purpose": "selected_final", "requester": "host"}}
         backend = evaluation_backend_from_config(target, registry=registry)
         try:
             handle = backend.evaluate(selected, target, run_dir=root / "selected")
-            journal.append("task_final_evaluation_started", attempt_id=self.broker._selected_attempt_id,
+            journal.append("task_final_evaluation_started", attempt_id=self.broker.selected_attempt_id,
                            evaluation_handle=handle.id, candidate_sha256=selected_digest)
             state = backend.wait(handle)
             if state.state != "completed":
@@ -333,7 +333,7 @@ class Ai4aiDpoTaskSetup:
             from rsiplat.score_backends.ai4ai_dpo_provenance import audit_final_replays
             raw_selected = json.loads((root / "selected/private_replay_receipt.json").read_text())
             provenance = audit_final_replays(host.run_dir / "formal_host", selected_digest, baseline, raw_selected)
-            summary = {"ok": True, "attempt_id": self.broker._selected_attempt_id, "candidate_sha256": selected_digest,
+            summary = {"ok": True, "attempt_id": self.broker.selected_attempt_id, "candidate_sha256": selected_digest,
                        "evaluation_handle": handle.agent_projection(), "samples": 413, "baseline_score": baseline_score,
                        "score": score, "accuracy_gain": score - baseline_score, "receipt": str(root / "selected/receipt.json"),
                        "artifact_provenance": provenance}

@@ -438,6 +438,10 @@ class Host:
             return None
         return getattr(gate, "path", None)
 
+    def evaluation_session(self):
+        """Trusted task-plugin access; this service is not an Agent RPC capability."""
+        return self._eval_broker
+
     def bind_eval_session(self, *, broker):
         """Bind a configured Host evaluator; no profile/scorer compatibility."""
         from rsiplat.eval_broker import EvalBroker

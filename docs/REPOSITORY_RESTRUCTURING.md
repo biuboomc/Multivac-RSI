@@ -138,3 +138,16 @@ adapter目录只是明确边界，不能宣称历史兼容已清零。下一批�
 当前四份启动示例全部RunConfig.check通过。已新增旧resume manifest和旧Broker
 状态拒绝测试，以及wheel不存在退休模块/关键源码一致性测试。不据此宣称真实
 GPU或论文任务验收通过；实跑保持暂停。
+
+## 第三批：任务插件公开接口与总目标
+
+任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`
+读取选择结果，不再访问 Host/Broker 的这两个私有字段。未选择候选时，
+`selected_payload_path()` 明确失败，不让读取操作自动选择最后一项；选择仍由
+Agent 的 `request_final` 请求记录。没有新增任务名分支或旧接口兼容。
+
+补充 `PLATFORM_DELIVERY_GOAL.md`，明确公共模块、五项验证任务、当前状态与
+最终验收；原始计划的起点表明确标记为历史快照。配置示例补齐仍待后续工作。
+相关八个测试模块70项通过，随后完整本地回归通过（1441项收集，含已有跳过项），
+仅保留既有tar解包弃用警告。Docker构建输入wheel从干净源码离线重建，包契约
+检查包含在完整回归内。没有请求算力、调用模型或启动实验。

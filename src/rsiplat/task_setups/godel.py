@@ -165,12 +165,12 @@ class GodelTaskSetup:
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-        if not report.get("ok") or self.broker is None or self.broker._selected_attempt_id is None:
+        if not report.get("ok") or self.broker is None or self.broker.selected_attempt_id is None:
             return {"ok": False, "reason": "Agent did not finish and select a completed solver"}
         selected = self.broker.selected_payload_path()
         journal = host.trajectory_journal()
         journal.append("task_fixed_final_protocol", candidate_sha256=validate_solver_source(selected),
-            attempt_id=self.broker._selected_attempt_id, initiator="configured_protocol", research_owner="agent")
+            attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
         registry = default_evaluation_registry()
         register_godel_evaluation(registry, runner=self.runner, protocol=self.protocol)
         target = {**thaw_json(package.host.run_intent.evaluation), "split": "test", "feedback": "none"}
@@ -185,7 +185,7 @@ class GodelTaskSetup:
                 if state.state != "completed":
                     return {"ok": False, "reason": "fixed final solver evaluation failed", "phase": label}
                 results[label] = dict(backend.receipt(handle).metrics)
-            return {"ok": True, "selected_attempt_id": self.broker._selected_attempt_id,
+            return {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id,
                     "metrics": results, "test_repeats": self.protocol["test_repeats"],
                     "scope": "adapted solver-source improvement; not full unrestricted Godel recursion"}
         finally:

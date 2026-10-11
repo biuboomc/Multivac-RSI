@@ -205,12 +205,12 @@ class AimeTaskSetup:
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
         from rsiplat.score_backends.aime_evaluation import validate_model_directory
-        if not report.get("ok") or self.broker is None or self.broker._selected_attempt_id is None:
+        if not report.get("ok") or self.broker is None or self.broker.selected_attempt_id is None:
             return {"ok": False, "reason": "Agent did not complete and select a final_model"}
         selected = self.broker.selected_payload_path()
         digest, _ = validate_model_directory(selected)
         host.trajectory_journal().append("task_fixed_final_protocol", initiator="configured_protocol",
-            research_owner="agent", attempt_id=self.broker._selected_attempt_id, candidate_sha256=digest)
+            research_owner="agent", attempt_id=self.broker.selected_attempt_id, candidate_sha256=digest)
         registry = default_evaluation_registry()
         register_aime_evaluation(registry, runner=self.runner, protocol=self.protocol)
         target = {**thaw_json(package.host.run_intent.evaluation), "feedback": "none",
@@ -222,7 +222,7 @@ class AimeTaskSetup:
             if state.state != "completed":
                 return {"ok": False, "reason": "fixed selected-model official scoring failed"}
             receipt = backend.receipt(handle)
-            return {"ok": True, "selected_attempt_id": self.broker._selected_attempt_id,
+            return {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id,
                 "candidate_sha256": digest, "metrics": dict(receipt.metrics), "samples": 30,
                 "scope": "adapted MiniCPM post-training; original model/runtime replacements documented"}
         finally:

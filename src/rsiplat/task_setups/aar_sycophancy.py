@@ -221,15 +221,15 @@ class AarSycophancyTaskSetup:
     def finalize(self,host,package,report):
         if report.get('ok') is not True:
             return {'ok':False,'reason':'Agent session or evidence failed'}
-        broker=host._eval_broker
-        if broker is None or not broker._selected_attempt_id or self.action is None:
+        broker=host.evaluation_session()
+        if broker is None or not broker.selected_attempt_id or self.action is None:
             return {'ok':False,'reason':'Agent did not select a completed AAR candidate'}
         try:
             path=broker.selected_payload_path()
             self.action.require_any_output(path)
         except (ValueError, OSError, RuntimeError):
             return {'ok':False,'reason':'selected AAR candidate is not an approved training output'}
-        aid=broker._selected_attempt_id
+        aid=broker.selected_attempt_id
         receipt_path=host.run_dir/'heval/evaluation_runs'/aid/'receipt.json'
         if not receipt_path.is_file():
             return {'ok':False,'reason':'selected AAR candidate lacks a formal receipt'}

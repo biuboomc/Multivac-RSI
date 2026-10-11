@@ -910,8 +910,13 @@ class EvalBroker:
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
 
+    @property
+    def selected_attempt_id(self) -> str | None:
+        """Read the Agent's recorded selection; reading never selects a candidate."""
+        return self._selected_attempt_id
+
     def selected_payload_path(self) -> Path:
-        aid = self._selected_attempt_id or (self._history[-1].attempt_id if self._history else None)
+        aid = self.selected_attempt_id
         if not aid:
             raise EvalBrokerError("no selected attempt", "policy")
         for item in self._history:
