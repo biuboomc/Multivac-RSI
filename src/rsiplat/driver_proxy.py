@@ -9,6 +9,8 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+import hashlib
+import re
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
@@ -18,8 +20,18 @@ from rsiplat.driver_requests import DriverRequestAlreadySent,DriverUsageUnavaila
 from rsiplat.driver_service import DriverServiceUnavailable
 
 
+def validate_request_identity(header,namespace):
+    if header is None and namespace is None:return
+    if (not isinstance(header,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,63}',header)
+            or header.lower() in {'authorization','content-length','content-type','transfer-encoding','host','connection'}
+            or not isinstance(namespace,str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',namespace)):
+        raise ValueError('logical request identity requires a dedicated header and stable namespace')
+
+
 class DriverStreamProxy:
-    def __init__(self, driver, *, host='127.0.0.1',port=0,max_body_bytes=16777216):
+    def __init__(self, driver, *, host='127.0.0.1',port=0,max_body_bytes=16777216,
+                 request_identity_header=None,request_identity_namespace=None):
+        validate_request_identity(request_identity_header,request_identity_namespace)
         if driver.request_budget_owner is None:
             raise ValueError('driver proxy requires a metered upstream transport')
         if type(max_body_bytes) is not int or max_body_bytes<1:
@@ -60,11 +72,21 @@ class DriverStreamProxy:
                     self.error(400,'invalid_request_length');return
                 length=int(lengths[0])
                 if not 0<length<=max_body_bytes:self.error(413,'request_body_limit');return
+                identity=None
+                if request_identity_header is not None:
+                    ids=self.headers.get_all(request_identity_header,[])
+                    if len(ids)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ids[0]):
+                        self.error(400,'invalid_request_identity');return
+                    binding=[request_identity_namespace,owner.driver.spec.base_url,owner.driver.spec.model,
+                             owner.driver.spec.api_protocol,ids[0]]
+                    identity='driver-logical-'+hashlib.sha256(json.dumps(binding,separators=(',',':')).encode()).hexdigest()
                 stream=None;started=False
                 try:
                     payload=self.rfile.read(length)
                     if len(payload)!=length:raise ValueError('truncated request')
-                    stream=owner.driver.stream_request(payload,reject_unresolved=True)
+                    kwargs={'reject_unresolved':True}
+                    if identity is not None:kwargs['request_id']=identity
+                    stream=owner.driver.stream_request(payload,**kwargs)
                     first=next(stream)  # Admission/dispatch precede successful headers.
                     self.send_response(200);self.send_header('Content-Type','text/event-stream')
                     self.send_header('Connection','close');self.end_headers();started=True
@@ -77,7 +99,7 @@ class DriverStreamProxy:
                 except DriverServiceUnavailable:
                     if not started:self.error(409,'driver_service_unavailable')
                 except DriverRequestAlreadySent:
-                    if not started:self.error(400,'request_already_sent')
+                    if not started:self.error(409,'request_already_sent')
                 except (ValueError,DriverUsageUnavailable):
                     if not started:self.error(400,'driver_request_or_usage_invalid')
                 except Exception:

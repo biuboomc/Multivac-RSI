@@ -8,7 +8,7 @@ import os
 from urllib.parse import urlsplit
 
 from rsiplat.agent_driver import OpenAICompatibleDriver
-from rsiplat.driver_proxy import DriverStreamProxy
+from rsiplat.driver_proxy import DriverStreamProxy,validate_request_identity
 
 GROUP='rsiplat.driver_bounds'
 BOUND_VERSION='rsiplat.driver_bound.v1'
@@ -17,9 +17,10 @@ SCOPE_ENV='RSI_DRIVER_PROXY_SCOPE_ID'
 
 def validate_transport(value):
     if not value:return {}
-    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port','service_binding','service_identity'}:
+    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port','service_binding','service_identity','request_identity_header','request_identity_namespace'}:
         raise ValueError('invalid configured driver transport fields')
     result=dict(value)
+    validate_request_identity(result.get('request_identity_header'),result.get('request_identity_namespace'))
     if result.get('kind')!='budgeted_proxy' or not isinstance(result.get('bounds_plugin'),str) or not result['bounds_plugin']:
         raise ValueError('driver transport requires budgeted_proxy and an explicit bounds plugin')
     if not isinstance(result.get('options',{}),Mapping):raise ValueError('driver bounds options must be an object')
@@ -91,7 +92,8 @@ def configured_driver_transport(host,spec,*,worker=None):
         driver=OpenAICompatibleDriver(spec.driver,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
             request_context=guard.request if guard is not None else None)
         proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
-            port=config.get('port',0)).start()
+            port=config.get('port',0),request_identity_header=config.get('request_identity_header'),
+            request_identity_namespace=config.get('request_identity_namespace')).start()
         host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
         host_part='['+host_name+']' if ':' in host_name else host_name
         endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'

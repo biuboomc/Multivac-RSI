@@ -247,7 +247,7 @@ class OpenAICompatibleDriver:
             raise ValueError('nonfinite provider response JSON value')
         return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
 
-    def stream_request(self, payload: bytes, *, reject_unresolved: bool = False):
+    def stream_request(self, payload: bytes, *, reject_unresolved: bool = False, request_id: str | None = None):
         """Host transport for already serialized SSE requests.
 
         Requires the metered transport configuration. Streaming usage lives in
@@ -275,7 +275,7 @@ class OpenAICompatibleDriver:
             with self._request_context():
                 yield from self._request_budget.execute_stream(operation=path,payload=payload,
                     token_bound=self._request_token_bound(path,payload),protocol=self.spec.api_protocol,
-                    send=lambda:self._send_stream_request(path,payload),reject_unresolved=reject_unresolved)
+                    send=lambda:self._send_stream_request(path,payload),reject_unresolved=reject_unresolved,request_id=request_id)
         return guarded_stream()
 
     def _send_stream_request(self, path: str, payload: bytes):
