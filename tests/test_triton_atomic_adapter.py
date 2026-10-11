@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 import threading
 import types
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -18,6 +20,7 @@ def adapter(monkeypatch):
     return module
 
 
+@pytest.mark.skipif(os.name=='nt',reason='POSIX atomic replacement while readers hold files; real adapter targets Linux')
 def test_atomic_publication_never_exposes_partial_bytes(adapter,tmp_path):
     payloads=[bytes([n])*65536 for n in range(1,9)]
     adapter.publish(tmp_path,payloads[0],'kernel.bin')
@@ -27,9 +30,9 @@ def test_atomic_publication_never_exposes_partial_bytes(adapter,tmp_path):
             if (tmp_path/'kernel.bin').read_bytes() not in payloads:errors.append('partial cache content')
     reader=threading.Thread(target=read);reader.start()
     try:
-        workers=[threading.Thread(target=adapter.publish,args=(tmp_path,data,'kernel.bin')) for data in payloads]
-        for worker in workers:worker.start()
-        for worker in workers:worker.join()
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            futures=[workers.submit(adapter.publish,tmp_path,data,'kernel.bin') for data in payloads]
+            for future in futures:future.result()  # A failed writer must fail the test.
     finally:done.set();reader.join()
     assert not errors
     assert not list(tmp_path.glob('.rsiplat-tmp-*'))
