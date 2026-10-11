@@ -1,0 +1,93 @@
+"""Configured Host-owned driver transport and transient worker credentials."""
+from contextlib import contextmanager
+from dataclasses import dataclass,replace
+from importlib import metadata
+from collections.abc import Mapping
+import ipaddress
+import os
+from urllib.parse import urlsplit
+
+from rsiplat.agent_driver import OpenAICompatibleDriver
+from rsiplat.driver_proxy import DriverStreamProxy
+
+GROUP='rsiplat.driver_bounds'
+BOUND_VERSION='rsiplat.driver_bound.v1'
+SCOPE_ENV='RSI_DRIVER_PROXY_SCOPE_ID'
+
+
+def validate_transport(value):
+    if not value:return {}
+    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port'}:
+        raise ValueError('invalid configured driver transport fields')
+    result=dict(value)
+    if result.get('kind')!='budgeted_proxy' or not isinstance(result.get('bounds_plugin'),str) or not result['bounds_plugin']:
+        raise ValueError('driver transport requires budgeted_proxy and an explicit bounds plugin')
+    if not isinstance(result.get('options',{}),Mapping):raise ValueError('driver bounds options must be an object')
+    for name in ('listen_host','advertise_host'):
+        if name in result and (not isinstance(result[name],str) or not result[name] or any(c in result[name] for c in '/\\\r\n @?#')):
+            raise ValueError('invalid driver proxy address')
+        if name in result and ':' in result[name]:
+            try:ipaddress.IPv6Address(result[name])
+            except ValueError:raise ValueError('invalid driver proxy IPv6 address') from None
+    port=result.get('port',0)
+    if type(port) is not int or not 0<=port<=65535:raise ValueError('invalid driver proxy port')
+    return result
+
+
+def selected_bound_entry(name):
+    entries=metadata.entry_points()
+    found=list(entries.select(group=GROUP)) if hasattr(entries,'select') else list(entries.get(GROUP,[]))
+    chosen=[entry for entry in found if entry.name==name]
+    if len(chosen)!=1:raise ValueError('driver bound selection must identify exactly one installed plugin')
+    return chosen[0]
+
+
+@dataclass(frozen=True)
+class DriverTransportBinding:
+    spec: object
+    credential: str | None = None
+    upstream_key_env: str = ''
+
+
+@contextmanager
+def configured_driver_transport(host,spec,*,worker=None):
+    config=validate_transport(spec.driver_transport)
+    if not config:
+        yield DriverTransportBinding(spec)
+        return
+    if spec.harness!='dsh':raise ValueError('configured budget proxy currently requires the verified DSH harness')
+    if worker is None and host.task.isolation_label!='dev-open':
+        raise ValueError('local driver proxy assembly requires the local dev-open transport')
+    if worker is not None and not config.get('advertise_host'):
+        raise ValueError('Compute worker driver proxy requires an explicit advertise_host')
+    if worker is not None:
+        from rsiplat.compute.lease import Role
+        from rsiplat.compute.backend import NetworkMode
+        role=Role(worker.get('role','agent'))
+        if role not in {Role.AGENT,Role.WORKER} or host.gateway.task.roles[role].network is not NetworkMode.OPEN:
+            raise ValueError('driver proxy worker requires a connected runtime role')
+    bound=selected_bound_entry(config['bounds_plugin']).load()(driver=spec.driver,**dict(config.get('options',{})))
+    proxy=None
+    try:
+        caps=bound.capabilities()
+        protocols=caps.get('protocols') if isinstance(caps,Mapping) else None
+        if (not isinstance(caps,Mapping) or caps.get('version')!=BOUND_VERSION or caps.get('enforced_total_tokens') is not True
+                or not isinstance(protocols,(list,tuple)) or any(p not in {'responses','chat_completions'} for p in protocols)
+                or spec.driver.api_protocol not in protocols or not callable(getattr(bound,'bound_request',None))):
+            raise ValueError('driver bound plugin cannot satisfy enforced request metering')
+        key=os.environ.get(spec.driver.api_key_env) if spec.driver.api_key_env else None
+        if spec.driver.api_key_env and not key:raise ValueError('configured Agent credential environment variable is missing')
+        driver=OpenAICompatibleDriver(spec.driver,api_key=key,budget=host.budget,request_token_bound=bound.bound_request)
+        proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
+            port=config.get('port',0)).start()
+        host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
+        host_part='['+host_name+']' if ':' in host_name else host_name
+        endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'
+        from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
+        transient=replace(spec,driver=replace(spec.driver,base_url=endpoint,api_key_env=DRIVER_CREDENTIAL_ENV),
+            env={**dict(spec.env),SCOPE_ENV:proxy.scope_id},driver_transport={})
+        yield DriverTransportBinding(transient,proxy.api_key,spec.driver.api_key_env)
+    finally:
+        if proxy is not None:proxy.close()
+        close=getattr(bound,'close',None)
+        if close is not None:close()

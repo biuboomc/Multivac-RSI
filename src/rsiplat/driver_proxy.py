@@ -9,6 +9,7 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+from uuid import uuid4
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 
@@ -23,6 +24,7 @@ class DriverStreamProxy:
         if type(max_body_bytes) is not int or max_body_bytes<1:
             raise ValueError('driver proxy body limit must be positive')
         self.driver=driver;self.api_key=secrets.token_urlsafe(32)
+        self.scope_id=uuid4().hex
         self._worker=None;self._closed=False
         owner=self
         class Handler(BaseHTTPRequestHandler):
@@ -40,7 +42,8 @@ class DriverStreamProxy:
                 self.send_header('Content-Length',str(len(raw)));self.send_header('Connection','close')
                 self.end_headers();self.wfile.write(raw);self.close_connection=True
             def error(self,status,code):
-                self.reply(status,{'error':{'type':'platform_driver_error','code':code,'message':code}})
+                self.reply(status,{'error':{'type':'platform_driver_error','code':code,'message':code,
+                    'scope_id':owner.scope_id}})
             def do_GET(self):
                 if not self.authorized():self.error(401,'unauthorized');return
                 if self.path!='/v1/models':self.error(404,'unsupported_operation');return

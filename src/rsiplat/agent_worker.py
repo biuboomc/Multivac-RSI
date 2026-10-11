@@ -15,6 +15,13 @@ from rsiplat.compute.backend import NetworkMode
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,continuation=None):
+    from rsiplat.driver_transport import configured_driver_transport
+    with configured_driver_transport(host,spec,worker=worker) as binding:
+        return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
+            continuation=continuation,credential_override=binding.credential)
+
+
+def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,continuation=None,credential_override=None):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -23,7 +30,7 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
         raise ValueError("configured Agent runtime role must be agent or worker")
     if host.gateway.task.roles[lease_role].network is not NetworkMode.OPEN:
         raise ValueError("configured driver and TCP Gate require a connected runtime role")
-    env = configured_agent_env(spec)  # Missing keys fail before opening the port or allocating.
+    env = configured_agent_env(spec,credential_override=credential_override)
     bind_agent_runtime_authority(host, env)
     if continuation is not None:
         runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])

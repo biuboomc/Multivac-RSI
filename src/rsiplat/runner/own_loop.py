@@ -22,6 +22,11 @@ from typing import Callable, Mapping
 from rsiplat.iteration_stop import IterationStop
 
 
+def _failure_stop(result):
+    kind=getattr(result,'error_kind',None)
+    return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved'} else 'turn_error'
+
+
 def _text(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
@@ -173,7 +178,7 @@ def run_owned_session(
                 return {'stop':reason,'turns':turn,'completed_attempts':completed}
             if getattr(result, "status", None) != "ok":
                 return {
-                    "stop": "provider_refusal" if getattr(result,"error_kind",None)=="provider_refusal" else "turn_error",
+                    "stop": _failure_stop(result),
                     "turns": turn,
                     "completed_attempts": completed,
                     "error": getattr(result, "error", None),
@@ -181,7 +186,7 @@ def run_owned_session(
 
         if getattr(result, "status", None) != "ok":
             return {
-                "stop": "provider_refusal" if getattr(result,"error_kind",None)=="provider_refusal" else "turn_error",
+                "stop": _failure_stop(result),
                 "turns": turn,
                 "error": getattr(result, "error", None),
             }

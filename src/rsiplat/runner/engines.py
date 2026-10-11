@@ -411,6 +411,8 @@ class DshHarness(CliHarnessGlue):
                         break
                 err = str(failure.get("message") or text) if isinstance(failure, Mapping) else text
                 code = str(failure.get("code") or "").lower() if isinstance(failure, Mapping) else ""
+                from rsiplat.runner.driver_errors import proxy_error_kind
+                error_kind=proxy_error_kind(failure,engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID'))
                 if (str(finish).lower() in refusal_codes or code in refusal_codes
                     or err.strip().lower() in {"model stopped: " + reason for reason in refusal_codes}):
                     error_kind = "provider_refusal"

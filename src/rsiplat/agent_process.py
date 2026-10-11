@@ -33,6 +33,7 @@ class AgentProcessSpec:
     session_id: str = "agent"
     env: Mapping[str, str] = field(default_factory=dict)
     evidence: AgentEvidenceSpec = field(default_factory=AgentEvidenceSpec)
+    driver_transport: Mapping = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.harness.strip() or self.harness == "stub":
@@ -40,6 +41,8 @@ class AgentProcessSpec:
         if self.timeout_s < 1:
             raise ValueError("Agent process timeout_s must be positive")
         object.__setattr__(self, "env", freeze_json(self.env))
+        from rsiplat.driver_transport import validate_transport
+        object.__setattr__(self,'driver_transport',freeze_json(validate_transport(self.driver_transport)))
         if not isinstance(self.evidence, AgentEvidenceSpec):
             raise ValueError("Agent evidence must be an AgentEvidenceSpec")
 
@@ -54,10 +57,11 @@ class AgentProcessSpec:
                    timeout_s=int(raw.get("timeout_s", 7200)),
                    session_id=str(raw.get("session_id") or "agent"),
                    env=dict(raw.get("env") or {}),
-                   evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})))
+                   evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})),
+                   driver_transport=raw.get('driver_transport',{}))
 
 
-def configured_agent_env(spec: AgentProcessSpec) -> dict[str, str]:
+def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | None = None) -> dict[str, str]:
     """Only explicit Agent settings and the selected driver credential.
 
     Suitable for a remote worker; never copy the Host's ambient environment.
@@ -65,7 +69,7 @@ def configured_agent_env(spec: AgentProcessSpec) -> dict[str, str]:
     env = thaw_json(spec.env)
     runtime_driver = spec.driver.to_dict()
     if spec.driver.api_key_env:
-        key = os.environ.get(spec.driver.api_key_env)
+        key = credential_override if credential_override is not None else os.environ.get(spec.driver.api_key_env)
         if not key:
             raise ValueError("configured Agent credential environment variable is missing")
         env[DRIVER_CREDENTIAL_ENV] = key
@@ -121,6 +125,13 @@ def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: 
 
 
 def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
+    from rsiplat.driver_transport import configured_driver_transport
+    with configured_driver_transport(host,spec) as binding:
+        return _run_agent_process(host,binding.spec,credential_override=binding.credential,
+            upstream_key_env=binding.upstream_key_env)
+
+
+def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_override=None,upstream_key_env='') -> dict[str, object]:
     """Host launches one process; it does not supply follow-up research plans."""
     if host.task.isolation_label != "dev-open":
         raise ValueError("shared-filesystem Agent process supports dev-open tasks only")
@@ -135,7 +146,8 @@ def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]
         env.pop(name, None)
     if spec.driver.api_key_env:
         env.pop(spec.driver.api_key_env, None)
-    env.update(configured_agent_env(spec))
+    if upstream_key_env:env.pop(upstream_key_env,None)
+    env.update(configured_agent_env(spec,credential_override=credential_override))
     bind_agent_runtime_authority(host, env)
     # Linux Unix sockets have a short pathname limit; shared-storage run roots
     # commonly exceed it. This local transport uses a short ephemeral address.

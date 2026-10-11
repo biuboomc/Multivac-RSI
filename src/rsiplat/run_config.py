@@ -101,7 +101,7 @@ class RunConfig:
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")
-        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence"), "agent")
+        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport"), "agent")
         transport = agent.pop("transport", None)
         if transport not in {"local_process", "compute_worker"}:
             raise ValueError("agent.transport must select explicit local_process or compute_worker")
@@ -152,7 +152,7 @@ class RunConfig:
         secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", "RSI_AGENT_DRIVER_API_KEY", spec.driver.api_key_env}
         if secret_names & set(agent_env):
             raise ValueError("driver credentials must use driver.api_key_env, not literal agent.env values")
-        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG"} for key in agent_env):
+        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG", "RSI_DRIVER_PROXY_SCOPE_ID"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
         _fields(plugins, ("compute", "adapters"), "plugins")
@@ -182,6 +182,13 @@ class RunConfig:
         from rsiplat.compute.backends import available
         from rsiplat.task_package import load_task_package
         package = load_task_package(self.package)
+        spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
+        if spec.driver_transport:
+            from rsiplat.driver_transport import selected_bound_entry
+            selected_bound_entry(spec.driver_transport['bounds_plugin'])
+            if spec.harness!='dsh':raise ValueError('budget proxy requires verified DSH harness')
+            if self.transport=='compute_worker' and not spec.driver_transport.get('advertise_host'):
+                raise ValueError('Compute worker proxy requires explicit advertise_host')
         if self.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
             raise ValueError("local_process transport requires a dev-open task")
         if package.host.run_intent.ownership != "agent_owned":
