@@ -30,3 +30,18 @@ The DSH bridge decodes its wrapped PI_AI_ERROR only when a structured platform_d
 Selected Windows configuration/worker/process/recovery/stream/request/session tests passed172 checks with1 POSIX skip. Earlier positive binding fixtures used the strict default GPU Host; after adding the necessary local isolation refusal,3 fixture cases failed as expected at that earlier guard. The fixtures were corrected to declare local dev-open mode; the guard was not weakened, and the original failed check remains reported. Credential replacement, cleanup on capability failure, worker address refusal, runtime-only overrides and scoped-error classification are covered. These mocks do not prove the entire configured entry point on the actual SDK.
 
 Next: build/install the updated common runtime, exercise the configured local and Compute assembly with installed SDK and a correctly bounded scripted provider, then verify typed stop/report/native checkpoint/resource cleanup. Production enforced-bounds plugins and completed-response SDK retry identity remain open. Do not resume exhausted AAR or reissue Gödel request6. The complete five-task, library, hard isolation, recursive and external-user objective remains active.
+
+Common commitc3ec139 was synchronized to all five task branches and installed
+immutably as `platform-c3ec139-archive1-installed`. Wheel SHA256 is
+`02d4d1a9d59355db28ad6868e9d26937e221a776727cafe3b4e16b55e5b294e3`.
+Independent Linux run `driver-budget-contracts-20261011-a0f97c0a49` passed223
+selected contracts, including the POSIX cases unavailable on Windows. Seven
+installed modules were verified against committed LF source before execution.
+Recovery fixtures also exercise identical source; this is not a claim every
+subprocess import originates from the wheel. External model calls/GPU leases
+were zero. The ordinary configured SDK entry still needs real protocol
+verification; these installed tests include mocks for launch wiring.
+
+The latest actual AAR observation remained pending: controller1902754 and
+native evaluator582 live,332 replies/344 requests at the observation, with
+no final receipt/selection. Its old frozen runtime was not replaced.
