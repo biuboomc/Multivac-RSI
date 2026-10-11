@@ -3,9 +3,10 @@ from argparse import Namespace
 
 import pytest
 
+from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
+
 from rsiplat.agent_gate import AgentGateHandler
 from rsiplat.agent_cli import cmd_lease_request
-from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
 
 
 def handler(host):
@@ -13,7 +14,7 @@ def handler(host):
 
 
 def request():
-    return {'op':'lease.request','role':'train','image':AGENT_RUNNER_IMAGE,
+    return {'op':'lease.request','role':'train','image':TEST_RUNNER_IMAGE,
             'gpu':1,'cpu':8,'mem_gb':128,'timeout_s':7200}
 
 

@@ -1,0 +1,85 @@
+# 平台整理：职责、迁移清单与验收顺序
+
+本次工作只做仓库整理和本地验证，真实实验保持暂停。审计基线见
+[2026-10-11仓库审计](REPOSITORY_AUDIT_20261011.md)。不删除旧实验或冻结快照。
+
+## 设计约束
+
+- 主Agent决定修改内容、执行请求、根据反馈继续研究和最终选择。
+- Host负责配置装配、资源执行、权限、预算、固定评测和审计，不补写研究决策。
+- 共性机制不识别benchmark、模型名称、镜像registry或集群地址。
+- 配置选择实现与参数；领域实现由任务插件提供，物理差异由后端提供。
+- 不为每个任务增加一种循环，不把复杂代码换成更复杂的万能配置语言。
+- 先形成一个稳定公开执行路径，再扩大任务覆盖和递归能力。
+
+## 模块职责与依赖方向
+
+| 模块 | 保留的职责 | 应移出或停止新增的职责 |
+|---|---|---|
+| TaskSpec/RunIntent/RunConfig/TaskPackage | 任务意图、资源政策、插件选择、运行装配与冻结 | task专有流程、多个来源静默覆盖同一参数 |
+| runner/agent_worker/agent_process | 同一Agent会话、工具发布、执行/恢复和停止协议 | Host写下一轮研究提示、模型名称决定任务循环 |
+| ComputeBackend/PolicyGateway/AgentGate | 公共资源协议、政策准入、执行与回收 | 通用层写入PJLab镜像、把所有后端都当rjob |
+| EvaluationBackend/EvalBroker | 评测生命周期、候选冻结、反馈权限和终评 | task名称分支、库专有执行细节、Host选择候选 |
+| Monitor/Budget/Artifact | 审计事件、累计预算、制品身份和安全投影 | 代写理由、以字段/marker代替真实完成 |
+| task_setups/score_backends | 目前的任务实现，待迁移为独立任务插件 | 访问Host/Broker私有字段、重复发明资源/预算路径 |
+| drivers | 统一Driver描述、请求/计量、远端或本地实现 | 和target身份混用、任务名或模型名特例 |
+
+依赖应是：任务配置选择插件 → 装配层注入公共服务 → Agent发起请求 →
+公共服务调用后端 → 结果/反馈返回Agent。核心协议不反向导入领域任务实现。
+旧评测兼容catalog暂在bundled adapter层，仍随包发行；第一批移出分支并不等于已完成独立插件拆包。
+
+## 唯一正式路径
+
+`rsiplat-run` → 配置检查/冻结 → 插件准备公共环境并绑定评测 →
+Agent Runtime/Harness → Agent公共工具 → Compute/Evaluation/Monitor →
+Agent读取反馈并续轮/选择 → 声明的固定final协议 → 回收资源。
+
+`ThreeBlockKernel/InnerLoop`保留为组合/兼容API，不能另作为产品主路径。
+`iteration_session`、旧Host launcher和close-loop脚本需要逐项判定后标注legacy，
+退出默认产品入口。不要先搬文件后用大量导入shim掩盖依赖问题。
+
+## 迁移清单与顺序
+
+| 顺序 | 工作 | 状态 | 验收 |
+|---|---|---|---|
+| 1 | 通用技能去任务/模型/镜像/历史Session信息 | 第一批已修改 | skill只解释公共工具；任务要求来自task-view/inventory |
+| 1 | 公共worker取消集群镜像fallback | 第一批已修改 | 显式worker.image或operator环境；缺失在资源申请前拒绝 |
+| 1 | CLI不替换为Agent镜像；Gate按配置校验角色镜像 | 第一批已修改 | 省略由Host解析，显式错误镜像拒绝；自有后端可使用其支持的镜像标识 |
+| 1 | 旧评测policy的task分支移至adapter兼容catalog | 第一批已修改 | 旧反馈/权重准入契约保持；公共resolver无task名条件 |
+| 2 | 配置权威来源表与规范化 | 待做 | 同项重复声明冲突拒绝；brief由规范化任务视图生成 |
+| 2 | 评测收敛 | 待做 | 新插件只用EvaluationBackend；旧ScoreBackend明确兼容期限和入口 |
+| 2 | 任务插件与Host公共服务边界 | 待做 | 五任务不读写Host/Broker私有状态；公共预算一致 |
+| 3 | 通用执行操作封装、租约归属/复用/回收 | 待做 | Agent选择动作；平台完成运输细节；不靠扩大并发上限修复重复申请 |
+| 3 | Harness继续/停止协议收敛 | 待做 | 不以任务提示词补写协议；不由Host生成研究续轮 |
+| 4 | 一个任务的最小闭环 | 实跑暂停，尚未执行 | 独立验证训练/评测 → 公共入口验证 → Agent真实两轮反馈改进 |
+| 5 | 其余四任务迁移和统一验收 | 待做 | 同一runtime，仅配置/插件不同；各保留训练/执行与评分来源证据 |
+| 6 | 硬修改范围、真实库覆盖、递归/恢复、外部首跑 | 后置 | 按完整目标验收；不因第一任务通过而宣布平台完成 |
+
+## 第一批兼容变化
+
+- `agent_cpu.AGENT_RUNNER_IMAGE`和固定digest不再导出。部署使用已有的
+  `worker.image`或显式传入image；直接使用旧CPU helper时也可设置
+  `RSI_AGENT_RUNNER_IMAGE`。没有自动选择PJLab镜像。
+- Agent显式指定的image原样送到Host。省略image由Host的`lease_images`
+  解析；已有`extra.train_image`兼容规则保留，冲突仍拒绝。
+- 配置锁定角色镜像时，Agent只能使用相同引用或同一完整SHA256摘要。
+  未锁定的镜像语法由所选backend处理，不在Gate里按backend类名猜测。
+- 删除只服务旧registry/训练镜像假设的未使用helper，不建立另一组fallback。
+- 旧GPQA/AI4AI/Gödel policy绑定保留在adapter兼容catalog，未改评测数据、
+  得分公式或隐藏反馈权限。新旧评测生命周期尚未合并。
+
+## 验证边界
+
+本地测试不申请真实GPU、不调用模型API。Windows不能覆盖Unix socket与
+需要symlink权限的用例；历史wheel测试需要pip和已有wheel，不属于这次
+源码重构通过的证据。
+
+第一批源码回归：选定19个模块162 passed、23 skipped、2 deselected；
+另一个GPQA任务配置/CLI公开入口契约用例1 passed。跳过主要是Windows无
+Unix socket支持；主动排除的两个用例分别需要Windows symlink特权、以及
+本地环境未安装的pip（该用例验证历史wheel）。不因此声称Linux验证通过。
+`git diff --check`通过，通用技能中原有的任务/集群专有字符串扫描无匹配。
+没有构建新镜像、部署远端、请求资源或调用模型。
+
+每一批只报告：改了什么、去掉了哪些特例、保留了什么兼容、验证了什么、
+哪些仍未完成。实验结果、任务复现、平台可用性分别验收。

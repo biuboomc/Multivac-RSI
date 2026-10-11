@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from fakes import TEST_RUNNER_IMAGE
 from rsiplat.agent_cpu import agent_cpu_lease_spec, agent_cpu_argv
 from rsiplat.agent_driver import AgentDriverSpec
 from rsiplat.agent_process import AgentProcessSpec
@@ -11,7 +12,7 @@ from rsiplat.compute.lease import ExecResult, Role
 
 
 def test_worker_resource_and_interpreter_selection():
-    spec=agent_cpu_lease_spec(timeout_s=7200,cpu=8,mem_gb=128,disk_gb=40)
+    spec=agent_cpu_lease_spec(timeout_s=7200,image=TEST_RUNNER_IMAGE,cpu=8,mem_gb=128,disk_gb=40)
     assert (spec.role,spec.gpu,spec.cpu,spec.mem_gb,spec.disk_gb)==(Role.WORKER,0,8,128,40)
     argv=agent_cpu_argv(prompt='task',python='python',session_id='configured')
     assert argv[0]=='python'
@@ -92,7 +93,7 @@ def test_configured_driver_cannot_inherit_offline_research_worker(gpu_host,tmp_p
 
 
 def test_runtime_agent_role_retains_sealed_compute_ownership():
-    selected=agent_cpu_lease_spec(timeout_s=7200,lease_role=Role.AGENT)
+    selected=agent_cpu_lease_spec(timeout_s=7200,image=TEST_RUNNER_IMAGE,lease_role=Role.AGENT)
     assert selected.role is Role.AGENT and selected.gpu==0
     with pytest.raises(ValueError,match='runtime lease role'):
         agent_cpu_lease_spec(timeout_s=7200,lease_role=Role.INFER)
@@ -127,7 +128,7 @@ def test_live_evidence_failure_releases_worker_and_redacts_dump(gpu_host,tmp_pat
     def fail(*args,**kwargs): raise RuntimeError('missing live evidence')
     monkeypatch.setattr('rsiplat.agent_cpu._pull_worker_live_env',fail)
     with pytest.raises(RuntimeError,match='missing live evidence'):
-        run_agent_cpu_worker(compute,prompt='task',evidence_dir=tmp_path,
+        run_agent_cpu_worker(compute,prompt='task',image=TEST_RUNNER_IMAGE,evidence_dir=tmp_path,
                              env={'MY_CREDENTIAL':'custom-key','RSI_AGENT_API_KEY_ENV':'MY_CREDENTIAL',
                                   'RSI_AGENT_GATE_TOKEN':'gate-token'})
     assert 'custom-key' not in (tmp_path/'exec_stdout.txt').read_text()

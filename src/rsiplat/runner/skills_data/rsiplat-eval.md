@@ -5,7 +5,7 @@ inside the harness session. It is **not** mandatory every turn. Host does
 not call eval for you.
 
 Requires `RSI_AGENT_GATE`. Do **not** pass `profile_path` (Host binds an
-explicit eval profile / broker — there is no silent stub-GPQA default).
+explicit evaluator / broker; the Agent cannot select a hidden profile).
 Do **not** call `heval.*`, `eval.score`, or `eval.observe`.
 
 ```bash
@@ -21,7 +21,8 @@ rsiplat eval last-result
 rsiplat eval request-final --attempt-id <attempt-id>
 ```
 
-- `task-view` — hill-climb names only; no items, no sealed Host answers.
+- `task-view` — permitted goals, candidate kinds, references and submission fields.
+  Private data is omitted according to the configured visibility policy.
 - `submit-attempt` — kind is declared by the task (including `final_model`), path is workroot-relative.
   For weights, `path` is a checkpoint directory the Host can load.
 - `last-result` — projected aggregates + capability ok. No held answers, no stems.
@@ -35,3 +36,8 @@ Read projected feedback yourself before choosing the next experiment.
 
 Do **not** open HEVAL attempt dirs, sealed answer files, or other Host-only paths.
 Do not search the Host home or shared FS for scores.
+
+If the task requires a baseline reference, use `submit-reference <reference-id>`
+from the task view, and wait for that reference to complete. Do not repeatedly
+submit a dependent candidate while its prerequisite is pending. Use IDs returned
+by successful requests; a rejected submission does not return a valid attempt.

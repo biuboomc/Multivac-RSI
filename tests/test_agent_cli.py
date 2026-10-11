@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
+
 from rsiplat.agent_cli import main as cli_main
 from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate
 from rsiplat.compute.backends.local import LocalProcessBackend
@@ -18,7 +20,6 @@ from rsiplat.host import Host
 from rsiplat.targets import TargetDescriptor, TargetMode, TargetScope
 
 from conftest import make_task
-from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
 
 
 @pytest.fixture
@@ -40,7 +41,7 @@ def test_gate_ping_and_request_exec_release(gated_host, tmp_path):
 
     req = call_gate(
         sock,
-        {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60, "gpu": 0},
+        {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60, "gpu": 0},
     )
     assert req["ok"] is True
     lid = req["result"]["id"]
@@ -83,7 +84,7 @@ def test_gate_ping_and_request_exec_release(gated_host, tmp_path):
 
 def test_cli_roundtrip_via_main(gated_host, tmp_path, capsys):
     # request
-    rc = cli_main(["lease", "request", "--role", "env", "--image", AGENT_RUNNER_IMAGE, "--timeout", "60", "--json"])
+    rc = cli_main(["lease", "request", "--role", "env", "--image", TEST_RUNNER_IMAGE, "--timeout", "60", "--json"])
     assert rc == 0
     out = capsys.readouterr().out
     lid = json.loads(out)["id"]
@@ -106,7 +107,7 @@ def test_cli_subprocess_smoke(gated_host):
     )
     py = sys.executable
     r = subprocess.run(
-        [py, "-m", "rsiplat.agent_cli", "lease", "request", "--role", "env", "--image", AGENT_RUNNER_IMAGE, "--json"],
+        [py, "-m", "rsiplat.agent_cli", "lease", "request", "--role", "env", "--image", TEST_RUNNER_IMAGE, "--json"],
         capture_output=True, text=True, env=env, timeout=30,
     )
     assert r.returncode == 0, r.stderr
@@ -137,7 +138,7 @@ def test_heval_rejected_exit_code(gated_host, capsys):
 
 def test_rsi_agent_gate_injected_into_lease_env(gated_host):
     sock = gated_host.agent_gate_path
-    req = call_gate(sock, {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60})
+    req = call_gate(sock, {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60})
     lid = req["result"]["id"]
     call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
     ex = call_gate(
@@ -179,7 +180,7 @@ def test_mock_rjob_via_gate(tmp_path):
     host = Host.create(task, backend, tmp_path / "run")
     try:
         sock = host.start_agent_gate()
-        req = call_gate(sock, {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60})
+        req = call_gate(sock, {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60})
         assert req["ok"], req
         lid = req["result"]["id"]
         st = call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 15})
@@ -204,7 +205,7 @@ def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
     sock = gated_host.agent_gate_path
     req = call_gate(
         sock,
-        {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60, "gpu": 0},
+        {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60, "gpu": 0},
     )
     assert req["ok"], req
     lid = req["result"]["id"]
@@ -277,7 +278,7 @@ def test_mock_rjob_connect_entry(tmp_path):
     try:
         sock = host.start_agent_gate()
         req = call_gate(
-            sock, {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60}
+            sock, {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60}
         )
         assert req["ok"], req
         lid = req["result"]["id"]
@@ -307,24 +308,6 @@ def test_mock_rjob_connect_entry(tmp_path):
     finally:
         host.close()
 
-
-
-def test_train_request_without_image_uses_agent_runner() -> None:
-    from rsiplat.agent_cli import image_for_role
-    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
-    from rsiplat.compute.backends.rjob_rlaunch import DEFAULT_RJOB_IMAGE
-
-    assert image_for_role("train", "local:agent") == AGENT_RUNNER_IMAGE
-    assert image_for_role("train", "") == AGENT_RUNNER_IMAGE
-    assert "@sha256:" in AGENT_RUNNER_IMAGE
-    assert "rsiplat-agent-runner" in AGENT_RUNNER_IMAGE
-    assert "ROLL_0722" not in AGENT_RUNNER_IMAGE
-    assert AGENT_RUNNER_IMAGE != DEFAULT_RJOB_IMAGE
-    # env also rewrites local:agent → pin (gate rejects non-registry otherwise)
-    assert image_for_role("env", "local:agent") == AGENT_RUNNER_IMAGE
-    assert image_for_role("env", "") == AGENT_RUNNER_IMAGE
-    # explicit non-default still passed through CLI; gate fail-closes wrong pins
-    assert image_for_role("train", "registry.example/custom:tag") == "registry.example/custom:tag"
 
 
 def test_lease_lookup_accepts_a_bare_id() -> None:
@@ -377,7 +360,7 @@ def test_interactive_connect_requires_allow_session(gated_host, capsys):
     """ENV (allow_session=False) rejects interactive; one-shot still works."""
     sock = gated_host.agent_gate_path
     req = call_gate(
-        sock, {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60}
+        sock, {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60}
     )
     lid = req["result"]["id"]
     call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
@@ -413,7 +396,7 @@ def test_interactive_connect_session_mediated(gated_host, monkeypatch):
     monkeypatch.setenv(AGENT_GATE_ENV, str(sock))
     req = call_gate(
         sock,
-        {"op": "lease.request", "role": "worker", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60, "gpu": 0},
+        {"op": "lease.request", "role": "worker", "image": TEST_RUNNER_IMAGE, "timeout_s": 60, "gpu": 0},
     )
     assert req["ok"], req
     lid = req["result"]["id"]
@@ -471,7 +454,7 @@ def test_put_outside_sandbox_fails(gated_host, tmp_path):
     """Agent put must not read arbitrary Host paths (e.g. /etc/passwd)."""
     sock = gated_host.agent_gate_path
     req = call_gate(
-        sock, {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60}
+        sock, {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60}
     )
     lid = req["result"]["id"]
     call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})
@@ -500,7 +483,7 @@ def test_put_outside_sandbox_fails(gated_host, tmp_path):
 def test_get_out_outside_sandbox_fails(gated_host, tmp_path):
     sock = gated_host.agent_gate_path
     req = call_gate(
-        sock, {"op": "lease.request", "role": "env", "image": AGENT_RUNNER_IMAGE, "timeout_s": 60}
+        sock, {"op": "lease.request", "role": "env", "image": TEST_RUNNER_IMAGE, "timeout_s": 60}
     )
     lid = req["result"]["id"]
     call_gate(sock, {"op": "lease.wait", "id": lid, "until": "READY", "timeout_s": 10})

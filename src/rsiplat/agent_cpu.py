@@ -21,16 +21,7 @@ from typing import Any, Callable, Mapping
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
 
-# Host-inspected tip digest (7a38b08-r1). Floating :root_v2 alone can leave a
-# stale wheel on replica nodes (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0).
-AGENT_RUNNER_IMAGE_DIGEST = (
-    "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
-)
-AGENT_RUNNER_IMAGE = (
-    "registry.example/project-gpu/"
-    f"rsiplat-agent-runner@{AGENT_RUNNER_IMAGE_DIGEST}"
-)
-# Env override name (must still contain @sha256: — see assert_image_digest_pinned).
+# Deployment images belong to run configuration, never to the shared runtime.
 _AGENT_RUNNER_IMAGE_ENV = "RSI_AGENT_RUNNER_IMAGE"
 
 # Non-secret nails promoted into lease policy.env (same Host path as GATE).
@@ -49,85 +40,21 @@ def assert_image_digest_pinned(image: str) -> str:
     """Fail-closed: agent-cpu / nails path refuses floating tags without @sha256:."""
     img = (image or "").strip()
     if not img:
-        raise ValueError("agent runner image is required")
+        raise ValueError("agent runner image is required; configure worker.image or RSI_AGENT_RUNNER_IMAGE")
     if "@sha256:" not in img:
         raise ValueError(
-            "AGENT_RUNNER_IMAGE must be digest-pinned (@sha256:...); "
-            f"refusing floating tag {img!r}. Replica nodes may keep a stale "
-            ":root_v2 wheel (LIVE_ENV_MISSING / turn_timeout_s=1 under TIMEOUT=0). "
+            "agent runner image must be digest-pinned (@sha256:...); "
+            f"refusing floating tag {img!r}. "
             f"Set {_AGENT_RUNNER_IMAGE_ENV} or pass image=...@sha256:<digest>."
         )
     return img
 
 
 def resolve_agent_runner_image(image: str | None = None) -> str:
-    """Resolve image for LeaseSpec: explicit > env > default; always digest-pinned."""
+    """Resolve explicit image or operator environment; no deployment fallback."""
     env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
-    raw = (image or env_img or AGENT_RUNNER_IMAGE).strip()
+    raw = (image or env_img).strip()
     return assert_image_digest_pinned(raw)
-
-
-def image_sha256_digest(image: str) -> str | None:
-    """Return ``sha256:<hex>`` from a digest-pinned ref, else None."""
-    img = (image or "").strip()
-    marker = "@sha256:"
-    if marker not in img:
-        return None
-    hexpart = img.rsplit(marker, 1)[-1].strip()
-    hexpart = hexpart.split("/", 1)[0].split("@", 1)[0].split()[0]
-    if not hexpart:
-        return None
-    return f"sha256:{hexpart}"
-
-
-def assert_agent_train_lease_image(image: str, *, expected: str | None = None) -> str:
-    """Fail-closed: agent ``role=train`` image must match the task's TRAIN pin.
-
-    Rejects bare tags (``:root_v2``), stale digests (e.g. ``6a9742e9…``), and any
-    image whose digest differs from the configured task TRAIN image.
-    Accepts exact pin string or same ``@sha256:`` digest (tag@digest form OK).
-    """
-    img = assert_image_digest_pinned(image)
-    pinned = assert_image_digest_pinned(expected) if expected else resolve_agent_runner_image()
-    want = image_sha256_digest(pinned)
-    got = image_sha256_digest(img)
-    if img == pinned or (want is not None and got == want):
-        return img
-    raise ValueError(
-        "agent train lease image must match the configured TRAIN image pin "
-        f"({pinned}); refusing {img!r}"
-    )
-
-
-def assert_agent_registry_lease_image(image: str) -> str:
-    """Fail-closed: agent-visible lease image must be a registry ``@sha256:`` pin.
-
-    Rejects ``local:`` / ``mock:`` and other non-registry schemes (rjob refuses
-    them at provision; gate rejects earlier so gate_audit shows LeaseRejected).
-    Requires a registry-looking hostname and ``@sha256:`` digest.
-    """
-    img = (image or "").strip()
-    if not img:
-        raise ValueError("lease image is required")
-    lower = img.lower()
-    if lower.startswith("local:") or lower.startswith("mock:"):
-        raise ValueError(
-            f"agent lease refuses non-registry image {img!r}; "
-            "pass a registry image (registry..../...@sha256:...)"
-        )
-    # hostname = segment before first / (strip tag/digest for host check)
-    host = img.split("/", 1)[0]
-    if "@" in host:
-        host = host.split("@", 1)[0]
-    if ":" in host and not host.startswith("["):
-        # host:port — drop port; keep IPv6 bracket form as-is
-        host = host.rsplit(":", 1)[0]
-    if "." not in host and not host.lower().startswith("registry"):
-        raise ValueError(
-            f"agent lease refuses non-registry image {img!r}; "
-            "expected registry hostname (e.g. registry..../...@sha256:...)"
-        )
-    return assert_image_digest_pinned(img)
 
 
 def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None,
@@ -593,7 +520,7 @@ def run_agent_cpu_worker(
     ``gate_endpoint`` is copied into the container environment as ``tcp://``.
     Policy env is snapshotted when the lease is requested, so a host socket
     path already advertised by the gate is replaced for this lease only and
-    then restored. Pack1 nails ``RSI_TURN_TIMEOUT_S`` / ``RSI_CODEX_COMPUTE_HINT``
+    then restored. Runtime settings ``RSI_TURN_TIMEOUT_S`` / ``RSI_CODEX_COMPUTE_HINT``
     are promoted via the same ``set_extra_policy_env`` path as GATE (H2) so the
     worker process ``os.environ`` sees them for CodexHarness / cli_glue — not
     only as ``compute.exec(..., env=)`` merge. The host home directory is not

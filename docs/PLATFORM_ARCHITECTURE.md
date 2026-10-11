@@ -1,10 +1,14 @@
 # RSI 平台目标架构
 
-这张图区分了驱动 Agent 的模型和被训练/评测的 target model，并把 Agent 内循环、Host 外循环和 target generation 交接循环分开表示。
+> 2026-10-11：已纠正旧图中的Host研究外循环。下面是目标职责图，不代表所有
+> 能力已实现。当前执行路径和迁移顺序见
+> [平台整理方案](REPOSITORY_RESTRUCTURING.md)。
 
-这是平台的目标 ownership 形态。当前五个任务的实际 ownership 见
-`docs/AGENT_OWNERSHIP_AUDIT.md`；任务可以暂时使用 Host-orchestrated
-adaptation，但必须显式标注，不能把它写成 Agent 自主闭环。
+这张图区分了驱动 Agent 的模型和被训练/评测的 target model，并把 Agent 的单轮改进、跨轮研究决策和 target generation 交接分开表示。
+
+Agent拥有跨轮研究决策，Host提供资源、固定评测、权限、预算和审计。
+五任务的最新验收以 `CURRENT_VALIDATION_STATUS.md` 为入口，历史Host控制
+路径不作为正式Agent自主运行方式。
 
 ```mermaid
 flowchart LR
@@ -78,14 +82,16 @@ flowchart LR
     A --> EV
     EV --> EB --> PR --> O
 
-    subgraph OUTER[Host 外循环：跨轮控制]
+    subgraph OUTER[Agent 外循环：跨轮研究决策]
         Q{停止策略\n尝试次数 / 总时长 / Agent 决定}
-        N[选择候选、记录 receipt、恢复状态]
+        N[Agent读取反馈\n决定下一轮或最终候选]
         Q -->|继续| N --> O
-        Q -->|停止| Z[关闭 run\n保留审计和证据]
+        Q -->|停止| Z[提交最终选择]
     end
     EB --> N --> Q
-    M --> N
+    M -.允许的审计反馈.-> O
+    B -.强制预算与截止时间.-> Q
+    Z --> H
 
     subgraph HANDOVER[Target generation 交接循环]
         CP[copy weights into self/<generation>]
@@ -105,4 +111,4 @@ flowchart LR
 - **Target model** 经过 `TRAIN → candidate freeze → DEPLOY → EVAL`，其 `serve_url` 不会自动成为 Agent driver。
 - **Monitor** 横切整个 Host 控制面，检查方法、候选、证据和轨迹；它不把 hidden gold 或逐题秘密写入 Agent workspace。
 - **EvalBroker** 只在 Host 侧接触 evaluator 和 hidden 数据，再按 TaskSpec 的反馈粒度投影结果。
-- **内循环** 是 Agent 改进候选的循环；**外循环** 是 Host 根据反馈、预算和停止策略决定是否进入下一轮。
+- **内循环** 是 Agent 改进候选的循环；**外循环** 是 Agent 根据反馈决定继续研究或选择最终候选。Host强制配置的次数、预算和时间边界，并执行固定终评与回收。

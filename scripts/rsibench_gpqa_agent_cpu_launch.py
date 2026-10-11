@@ -268,7 +268,7 @@ def redact_env_for_plan(env: Mapping[str, str]) -> dict[str, Any]:
 
 def check_contracts(*, package: Path = PKG) -> list[str]:
     """Validate pack1 worker-resident + train-role contracts (no GPU / no rjob)."""
-    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, agent_cpu_argv, run_agent_cpu_worker
+    from rsiplat.agent_cpu import agent_cpu_argv, run_agent_cpu_worker
     from rsiplat.closing_sot import (
         VOIDED_HOST_ANSWERS_SESSIONS,
         close_loop_script_forbidden_as_closing_sot,
@@ -297,8 +297,6 @@ def check_contracts(*, package: Path = PKG) -> list[str]:
             "extra.agent_runner_image must be digest-pinned (@sha256:...); "
             "floating :root_v2 alone is refused"
         )
-    if "@sha256:" not in AGENT_RUNNER_IMAGE:
-        errors.append("AGENT_RUNNER_IMAGE must be digest-pinned (@sha256:...)")
     # Genealogy: tip family still named root_v2; digest pin is the hard gate.
     if "root_v2" not in img and "rsiplat-agent-runner" not in img:
         errors.append("extra.agent_runner_image must name rsiplat-agent-runner")

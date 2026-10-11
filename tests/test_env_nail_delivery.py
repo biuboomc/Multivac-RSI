@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
+
 from rsiplat.agent_cpu import (
-    AGENT_RUNNER_IMAGE,
     WORKER_POLICY_NAIL_KEYS,
     assert_image_digest_pinned,
     resolve_agent_runner_image,
@@ -323,18 +324,11 @@ def test_assert_image_digest_pinned_rejects_floating_tag():
 
 
 def test_assert_image_digest_pinned_accepts_digest():
-    pinned = assert_image_digest_pinned(AGENT_RUNNER_IMAGE)
-    assert pinned == AGENT_RUNNER_IMAGE
+    pinned = assert_image_digest_pinned(TEST_RUNNER_IMAGE)
+    assert pinned == TEST_RUNNER_IMAGE
     assert "@sha256:" in pinned
-    assert pinned.endswith(
-        "sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
-    )
-    # docker-compatible tag@digest also ok
-    tag_digest = (
-        "registry.example/project-gpu/"
-        "rsiplat-agent-runner:root_v2@sha256:"
-        "a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"
-    )
+    assert pinned.endswith(TEST_RUNNER_DIGEST)
+    tag_digest = "registry.example/agent:release@" + TEST_RUNNER_DIGEST
     assert assert_image_digest_pinned(tag_digest) == tag_digest
 
 
@@ -403,3 +397,8 @@ def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
         assert line.is_file()
         assert line.read_text(encoding="utf-8").startswith("WORKER_LIVE_ENV_JSON=")
 
+
+
+@pytest.fixture(autouse=True)
+def configured_test_runner_image(monkeypatch):
+    monkeypatch.setenv("RSI_AGENT_RUNNER_IMAGE", TEST_RUNNER_IMAGE)

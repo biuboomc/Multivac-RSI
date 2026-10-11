@@ -123,12 +123,7 @@ class AgentGateHandler:
         self._client = client
         self._resolve = artifacts_resolve
         self._describe_view = describe_view
-        # legacy default ``local:agent`` 会在真实 rjob 上被拒；钉到当前 worker pin。
-        if not default_image or default_image == "local:agent":
-            from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
-
-            default_image = AGENT_RUNNER_IMAGE
-        self._default_image = default_image
+        self._default_image = default_image or "local:agent"
         self._gateway = gateway
         self._eval_broker = eval_broker
         self._task_actions = task_actions
@@ -306,27 +301,12 @@ class AgentGateHandler:
         # (Scorer lives in rsiplat.heval; AgentGate never dispatches it.)
         role_images = self._gateway.role_images if self._gateway else {}
         image = str(req.get("image") or role_images.get(role.value) or self._default_image)
-        if not self._as_host:
-            from rsiplat.compute.backends.local import LocalProcessBackend
-
-            # Fail-closed at gate: agent cannot pick wrong / non-registry image.
-            # Evidence c5d16e0-r1: train used stale 6a9742e9; env used local:agent.
-            from rsiplat.agent_cpu import (
-                assert_agent_registry_lease_image,
-                assert_agent_train_lease_image,
-            )
-
-            # LocalProcessBackend is a no-registry development backend. Keep
-            # immutable image enforcement on every actual remote backend.
-            if not (self._gateway and isinstance(self._gateway.backend, LocalProcessBackend)):
-                try:
-                    if role is Role.TRAIN:
-                        train_pin = str(role_images.get('train') or '')
-                        image = assert_agent_train_lease_image(image, expected=train_pin or None)
-                    else:
-                        image = assert_agent_registry_lease_image(image)
-                except ValueError as e:
-                    raise LeaseRejected(str(e), "policy") from e
+        if not self._as_host and role.value in role_images:
+            from rsiplat.compute.role_images import matches_configured_image
+            if not matches_configured_image(image, role_images[role.value]):
+                raise LeaseRejected(f"lease image must match configured {role.value} image", "policy")
+        # Image transport/registry requirements belong to the selected backend.
+        # No shared gate branch assumes that every nonlocal backend is rjob.
         timeout_s = int(req.get("timeout_s", 300))
         spec = LeaseSpec(
             role=role,

@@ -42,18 +42,18 @@ def register_legacy_evaluation_policy(name: str, factory: Callable[..., object])
 
 
 def resolve_legacy_evaluation_policy(profile):
-    from rsiplat.legacy_eval_policy import LegacyEvaluationPolicy,SourceEvaluationPolicy
+    from rsiplat.legacy_eval_policy import LegacyEvaluationPolicy
     raw=getattr(profile,'raw',None) or {}
     explicit=raw.get('legacy_evaluation_policy')
     name=str(explicit or raw.get('score_backend') or getattr(profile,'score_backend','') or '').strip()
     factory=_PLUGIN_POLICIES.get(name)
+    if factory is None:
+        # Historical built-in profiles are registered by their adapter package.
+        # The resolver does not select privacy or candidate rules by task name.
+        from rsiplat.score_backends.legacy_policies import builtin_policy_factories
+        factory = builtin_policy_factories().get(name)
     if factory is not None:
         policy=factory(profile=profile)
-    elif name=='rsibench_gpqa_heval':
-        from rsiplat.score_backends.rsibench_gpqa_projection import GpqaLegacyEvaluationPolicy
-        policy=GpqaLegacyEvaluationPolicy()
-    elif name in {'ai4ai_dpo','godel_host_eval','godel_solver'}:
-        policy=SourceEvaluationPolicy()
     elif explicit:
         raise ValueError('configured legacy evaluation policy is not registered')
     else:

@@ -166,3 +166,7 @@ class FakeGpuBackend:
                 self.closed = True
 
         return _Ch()
+
+
+TEST_RUNNER_DIGEST = "sha256:" + "a" * 64
+TEST_RUNNER_IMAGE = "registry.example/agent@" + TEST_RUNNER_DIGEST

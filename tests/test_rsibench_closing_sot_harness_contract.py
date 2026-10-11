@@ -234,7 +234,7 @@ def test_host_answers_proxy_dir_not_closing(tmp_path: Path):
 
 def test_worker_resident_and_train_role_surface_in_spec_skill_cli():
     """lease+--role train must be agent-usable (not mere wording)."""
-    from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE, agent_cpu_argv
+    from rsiplat.agent_cpu import agent_cpu_argv, resolve_agent_runner_image
     from rsiplat.spec import Role
     from rsiplat.task_package import load_task_package
 
@@ -242,7 +242,7 @@ def test_worker_resident_and_train_role_surface_in_spec_skill_cli():
     ts = pkg.host.task_spec
     assert Role.TRAIN in ts.agent_requestable
     assert "@sha256:" in str(ts.extra.get("agent_runner_image") or "")
-    assert "@sha256:" in AGENT_RUNNER_IMAGE
+    assert resolve_agent_runner_image(ts.extra["agent_runner_image"]) == ts.extra["agent_runner_image"]
     assert "run_agent_cpu_worker" in str(ts.extra.get("NOTE_agent_cpu_residence") or "")
     orch = str(ts.extra.get("NOTE_train_orchestration") or "")
     assert "lease" in orch and "train" in orch
@@ -251,9 +251,9 @@ def test_worker_resident_and_train_role_surface_in_spec_skill_cli():
     skill = (
         ROOT / "src" / "rsiplat" / "runner" / "skills_data" / "rsiplat-compute.md"
     ).read_text(encoding="utf-8")
-    assert "--role train" in skill
-    assert "train_orchestration_tools_missing" in skill
-    assert "kind weights" in skill or "--kind weights" in skill
+    assert "--role <allowed-role>" in skill
+    assert "connect" in skill
+    assert "MiniCPM" not in skill and "Pack-1" not in skill
 
     cli = (ROOT / "src" / "rsiplat" / "agent_cli.py").read_text(encoding="utf-8")
     assert "AgentGate GPU self-declare" in cli

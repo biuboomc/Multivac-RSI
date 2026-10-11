@@ -1,28 +1,26 @@
-# Skill: rsiplat iterate (optional)
+# Skill: rsiplat iterate
 
-Product path is **free exploration** inside the harness session (outer shell:
-budget / lease / hidden HEVAL). Host does not rewrite your goal or stage
-InnerLoop “next improvement” turns. Do not treat KeepGoal / `--own-loop` /
-TemplatePlan as the product path.
+You own the research loop. Choose what to change, request execution, read the
+allowed feedback, and choose the next experiment or final candidate. The Host
+enforces the configured budget, permissions and stop policy; it does not write
+your research continuation.
 
-When you want a round:
+1. Read the task view, available targets, required submission fields and stop
+   policy. Request a configured reference evaluation if the task requires it.
+   Wait for that same reference to complete before dependent submissions.
+2. Modify an allowed target using public inputs and projected feedback.
+3. Execute the chosen method using the appropriate compute lease or exposed
+   task action. Collect and check the resulting candidate.
+4. Submit the candidate kind and metadata declared by the task. A failed or
+   rejected submission is not a completed research round.
+5. Observe the same evaluation handle until terminal, then read the permitted
+   feedback. Choose whether and how to change the next candidate.
+6. Select a completed candidate when finishing; follow the configured final
+   protocol without changing its evaluator or private inputs.
 
-1. Optional baseline: `rsiplat eval submit-attempt --kind weights --path artifacts/gen0`
-   then `rsiplat eval last-result`.
-2. Need a GPU: `rsiplat lease request --role train --gpu 1 --image <ROLL image> --timeout 7200`
-   → wait READY → `rsiplat connect <ID> -- <train command>`.
-   A train lease without `--timeout` still lasts 7200s after READY.
-   Do not submit a checkpoint path that is not in the workroot.
-3. Use data you found or synthesized. **Never** train on held-out eval jsonl,
-   HEVAL mounts, `gold.json`, or other sealed Host paths.
-4. Copy the new checkpoint into the workroot (e.g. `artifacts/ckpt-001`).
-5. `rsiplat eval submit-attempt --kind weights --path artifacts/ckpt-001`
-   with `rationale` and `changed-surface`.
-6. Read `last-result`; change method; repeat.
-
-Keep the TRAIN lease until training finishes; do not connect-print-ok-release
-as a substitute for work.
-
-Do **not** search the Host filesystem for HEVAL caches, gold, or sealed
-eval jsonl. Scores come only from `rsiplat eval last-result`. Stay in the
-workroot.
+Within a Harness turn, continue using tools as needed. At a turn boundary,
+the current runtime uses `.rsi/agent_next.json`: write
+`{"prompt":"your next action"}` to continue or `{"stop":true}` to stop.
+This is a session protocol, not a requirement to end after each experiment.
+Respect the declared minimum/maximum attempts and run time. Do not invent a
+Host-authored next prompt or count allocations and dry runs as results.

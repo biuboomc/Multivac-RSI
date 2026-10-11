@@ -204,28 +204,6 @@ def cmd_eval_request_final(args: argparse.Namespace) -> int:
     )
 
 
-def image_for_role(role: str, image: str) -> str:
-    """Agent-visible leases cannot use the local agent image on real rjob.
-
-    ``rsiplat lease request`` historically defaulted ``--image`` to
-    ``local:agent``. The rjob backend rejects that before the replica
-    exists (env lease FAILED); train must match the task's TRAIN pin.
-    Empty / ``local:agent`` → ``RSI_TRAIN_IMAGE`` for train, otherwise the
-    general ``AGENT_RUNNER_IMAGE`` digest pin.
-    Explicit wrong digests are still rejected at AgentGate (fail-closed).
-    """
-    img = str(image).strip()
-    if img in {"", "local:agent"}:
-        if str(role) == "train":
-            train_image = (os.environ.get("RSI_TRAIN_IMAGE") or "").strip()
-            if train_image:
-                return train_image
-        from rsiplat.agent_cpu import AGENT_RUNNER_IMAGE
-
-        return AGENT_RUNNER_IMAGE
-    return image
-
-
 def lease_timeout_s(role: str, timeout: int | None) -> int:
     """Seconds the lease may stay up after READY.
 
@@ -252,7 +230,7 @@ def cmd_lease_request(args: argparse.Namespace) -> int:
         "label": args.label or "",
     }
     if args.image is not None:
-        payload['image'] = image_for_role(args.role, args.image)
+        payload['image'] = args.image
     if args.gpu_mem is not None:
         payload["gpu_mem_gb"] = args.gpu_mem
     # Submit plus one status get. Must outlive those RPCs or the id is dropped.

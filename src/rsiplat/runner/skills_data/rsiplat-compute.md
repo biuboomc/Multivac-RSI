@@ -1,91 +1,48 @@
-# Skill: rsiplat compute (optional)
+# Skill: rsiplat compute
 
-Use this skill when you need a machine from inside the harness session.
-Product path is **free exploration** (model + harness under budget / lease /
-hidden HEVAL). Request compute yourself via the unified platform CLI; do
-**not** expect Host `ConnectCliExecutor` to do it.
-This flow is **optional** — skip it until you actually need a GPU/CPU unit.
+Use the configured platform tools to request resources and execute your work.
+You choose the operation, inputs and research method. The control plane applies
+permissions and budgets and delegates to the configured compute backend.
 
-## Train path (AgentGate — already exposed)
+## Discover resources
 
-**Training MiniCPM / GPU work IS this lease flow.** There is no separate
-TrainService feature to wait for.
+Read `.rsi/inventory.json` and the task view before requesting resources.
+Use only roles, images and operations exposed by the run. An omitted image is
+resolved by the Host's role configuration; never substitute the Agent worker
+image for a training image. Backend credentials and scheduler commands are
+not Agent tools.
 
-- `rsiplat lease request --role train --gpu 1 …` = AgentGate GPU self-declare
-- Then `lease wait` → `connect` (fixed trainer) → `lease release`
-- **Do not** write `.rsi/blocker.json` with `train_orchestration_tools_missing`
-  when `lease.*` + `--role train` are available — that is a false positive
+`RSI_AGENT_GATE` is injected by the platform. It may point to a local socket
+or a relay; do not invent an address or token.
 
-Pack-1 closing continues with `rsiplat eval submit-attempt --kind weights`
-(not Host `answers.json` farming).
-
-## Prerequisites
-
-- `RSI_AGENT_GATE` is set to the Host Unix JSON gate socket (injected when
-  the harness session starts). Never invent a socket path.
-- Keys / SSH private material stay on the Host. Machine `entry` has only
-  host/port/user/protocol/lease_id — never keys.
-- `rsiplat` / `python -m rsiplat` must be on PATH (image entry points).
-- You are running **inside** the `agent_cpu` / `root_v2` worker
-  (`python -m rsiplat.runner.main`), not on the Host driver.
-
-## Flow (when you need a machine)
-
-Call the CLI **step by step in this session** (separate tool/shell calls is
-fine). Do **not** depend on a bundled helper script. Do **not** lease only
-to print `ok` and release.
+## Execute on a lease
 
 ```bash
-# 1. Request a lease (role from Task Spec; image is a label for the backend)
-#    --role train = AgentGate GPU self-declare (pack1 train path)
-ID=$(rsiplat lease request --role train --gpu 1 --image "$TRAIN_IMAGE" --timeout 7200)
-# ID must be a non-empty string from the CLI — do not invent it
-
-# 2. Wait until READY; JSON includes "entry" (addressing only)
-rsiplat lease wait "$ID" --until READY --timeout 3600
-
-# 3a. One-shot command through the gate (your real work, not a probe)
-rsiplat connect "$ID" -- <training or eval command>
-
-# 3b. Interactive Session REPL (needs allow_session / worker role)
-# rsiplat connect "$ID"
-
-# 4. Release when the machine is no longer needed
-rsiplat lease release "$ID"
+rsiplat lease request --role <allowed-role> --gpu <count> --cpu <count> --mem <GiB>
+rsiplat lease wait <returned-lease-id> --until READY --timeout <seconds>
+rsiplat connect <returned-lease-id> -- <your-command-and-arguments>
+rsiplat lease release <returned-lease-id>
 ```
 
-Aliases: `rsiconnect <id> -- <cmd…>` for one-shot connect.
+The request returns the lease ID and resolved resource shape. Reuse that ID
+for status, execution and release. A READY lease is an allocated environment;
+it does not mean your command has run. Execute resource-dependent commands
+through `connect`, rather than in the Agent's own shell.
 
-Do not print `DONE` and stop just because a lease connected. Stay on the
-task goal (eval / train / iterate as you choose).
+A wait timeout only ends the observation. Inspect the same lease instead of
+allocating a replacement. A quota refusal does not imply the cluster lacks
+resources: inspect existing leases, reuse a suitable one or release a lease
+whose work has finished. Do not raise limits or change images to bypass policy.
 
-## Observability (after a real connect)
+Keep a lease until its command finishes and required outputs are collected.
+Use the published workspace/storage binding for inputs and outputs; shared
+mounts and file transfer capabilities depend on the backend. A successful
+allocation, connection or dry run is not proof of a trained or executed result.
 
-**Do not hand-write** `.rsi/last_connect.json` with an empty `lease_id`.
-That is not proof of connect.
+## Boundaries and evidence
 
-Successful `rsiplat connect … -- …` writes `.rsi/last_connect.json` with
-`initiated_from=model-via-rsiplat-cli` and a **non-empty** `lease_id`.
-That is the preferred audit. Host ConnectCli is a different path and must
-not be used here.
-
-If you must write the file yourself, copy the real `$ID` from `lease request`
-output — never leave `lease_id` empty.
-
-## Rules
-
-- Prefer **connect** over legacy `lease exec`.
-- Do not run Host `bash -i`, raw `ssh`, or ask for private keys.
-- Do not call `rjob` / `sandboxctl` — the gate maps roles to backends.
-- Do not ask the Host / outer scripts to proxy-submit GPU rjobs for you; self-request via this CLI (AgentGate) only.
-- HEVAL / JUDGE leases are not available through the agent gate.
-- Put/get paths must stay under the run sandbox (workspace / artifacts /
-  scratch / unit staging).
-- Surface self-mod under `harness/<id>/` remains visible on the next turn of
-  the same harness session.
-- Empty-`lease_id` `last_connect.json` without gate_audit traffic does **not**
-  count as model-initiated connect.
-- Do not search Host home / shared FS for HEVAL gold. Eval scores are
-  `rsiplat eval last-result` only.
-- Do not treat Host `answers.json` / Session `t2-fe-rjob-f6f8011b` /
-  `*_close_loop.py` as package-1 closing evidence.
+- Research continuation and candidate selection remain your decisions.
+- Hidden evaluators and their resources are control-plane owned.
+- Use platform feedback rather than accessing private evaluator files.
+- The platform records execution receipts; do not manufacture success markers.
+- Release resources when finished and report real execution failures.

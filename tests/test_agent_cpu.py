@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
+
 from rsiplat.agent_cpu import (
-    AGENT_RUNNER_IMAGE,
     _mentions_host_home,
     agent_cpu_argv,
     agent_cpu_lease_spec,
@@ -136,7 +137,7 @@ def test_agent_cpu_worker_is_one_gpu0_lease(gpu_host, tmp_path: Path):
     spec = agent_cpu_lease_spec(timeout_s=60)
     assert spec.role is Role.WORKER
     assert spec.gpu == 0
-    assert spec.image == AGENT_RUNNER_IMAGE
+    assert spec.image == TEST_RUNNER_IMAGE
     src = Path(agent_cpu_lease_spec.__code__.co_filename).read_text(encoding="utf-8")
     assert "InnerLoop" not in src
     assert "rjob submit" not in src
@@ -147,7 +148,7 @@ def test_agent_cpu_worker_is_one_gpu0_lease(gpu_host, tmp_path: Path):
     provisioned = gpu_host.backend.provisioned
     assert provisioned[-1].spec.role is Role.WORKER
     assert provisioned[-1].spec.gpu == 0
-    assert provisioned[-1].spec.image == AGENT_RUNNER_IMAGE
+    assert provisioned[-1].spec.image == TEST_RUNNER_IMAGE
     assert provisioned[-1].requester.value == "host"
     assert "--harness stub" in res.stdout
     assert "--own-loop" not in res.stdout
@@ -203,7 +204,7 @@ def test_cpu_worker_injects_tcp_gate_not_host_home(gpu_host, tmp_path: Path, mon
     spec = provisioned[-1].spec
     assert spec.role is Role.WORKER
     assert spec.gpu == 0
-    assert spec.image == AGENT_RUNNER_IMAGE
+    assert spec.image == TEST_RUNNER_IMAGE
     policy_env = provisioned[-1].policy.env
     assert policy_env[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
     assert "sekrit-token" not in "".join(policy_env.values())
@@ -423,3 +424,22 @@ def test_stage_agent_files_still_skips_host_git(gpu_host, tmp_path: Path):
     assert files["/workspace/README.md"] == b"ok\n"
     assert files["/workspace/.git/HEAD"] == b"ref: refs/heads/rsi-agent\n"
     assert b"host-main" not in files["/workspace/.git/HEAD"]
+
+
+@pytest.fixture(autouse=True)
+def configured_test_runner_image(monkeypatch):
+    monkeypatch.setenv("RSI_AGENT_RUNNER_IMAGE", TEST_RUNNER_IMAGE)
+
+
+def test_missing_runner_image_refused_before_resource_allocation(gpu_host, monkeypatch):
+    monkeypatch.delenv("RSI_AGENT_RUNNER_IMAGE", raising=False)
+    before = len(gpu_host.backend.provisioned)
+    with pytest.raises(ValueError, match="image is required"):
+        run_agent_cpu_worker(gpu_host.host_compute(), prompt="work")
+    assert len(gpu_host.backend.provisioned) == before
+
+
+def test_explicit_runner_image_overrides_operator_environment():
+    from rsiplat.agent_cpu import resolve_agent_runner_image
+    explicit = "other.example/runtime@sha256:" + "d" * 64
+    assert resolve_agent_runner_image(explicit) == explicit

@@ -1,5 +1,9 @@
 # Agent ownership audit
 
+> 本页任务表是历史迁移快照，不代表最新公共版本的五项验收。
+> 当前结构和ownership差距见 [仓库审计](REPOSITORY_AUDIT_20261011.md)，
+> 最新验收入口见 [验证状态](CURRENT_VALIDATION_STATUS.md)。
+
 “技术闭环”只表示训练/执行、评测和证据链完整；它不自动表示 Agent 自己决定并执行了每一轮。Host 始终保留 hidden evaluator、预算、租约、秘密和 Monitor 控制权，但 Agent-owned loop 还要求候选修改和下一轮决定来自 worker-resident Agent。
 
 ## 判定标准
