@@ -44,6 +44,7 @@
       "HTTPS_PROXY": "http://198.51.100.11:17890",
       "NO_PROXY": "localhost,127.0.0.1",
       "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_MAX_TOKENS": "128000"
     },
     "worker": {
