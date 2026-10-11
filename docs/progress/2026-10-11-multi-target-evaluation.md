@@ -53,6 +53,23 @@ before immutable installation; no global environment was modified.
 Plugin wheel SHA256:
 `13535510a2fc88c1cd3109785ac871e53bd466d1e272608c9cc03b878e4cabf8`.
 
+Current installed runtimef62df94 additionally passed446 Linux common/task checks
+in `process-identity-contracts-20261011-ca463e89c8`, including the changed-selector
+and Host-context tests. Native installed-plugin CLI was rerun against that
+snapshot in `installed-group-demo-20261011-61d31e187c`: all6 checks passed, two
+distinct metrics1.0 and1/3, zero model/GPU calls. The independent plugin wheel
+was unchanged and installed into this diagnostic's own directory. Runtime wheel
+SHA256 `40c71d51e07454ac5cc6b9cc108b01e7b108cb22be682c48e88c331edbe4e2fc`.
+Evidence copies include current tests, native entrypoint execution and retained
+empty-wheel failure. Implementation and selector were synchronized to all five
+task branches; existing frozen research/evaluation snapshots were not patched.
+
+Full goal remains active: actual five-task final-runtime acceptance, broad
+library/official protocol re-audit, complete training adaptation, remote-provider
+bound/SDK production gates, cumulative role budgets, hard isolation, recursive
+RSI/replay/reconnect and external-user Agent first run remain required. Group
+composition/custom-plugin diagnostics do not substitute for any of those items.
+
 Existing Inspect AI documentation records real tool/image inputs and a small
 Agent-owned loop. Those retained runs require direct receipt re-audit before
 updating the current acceptance index; old documentation alone is insufficient.

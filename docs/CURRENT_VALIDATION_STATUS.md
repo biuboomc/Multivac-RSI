@@ -47,6 +47,15 @@ Agent可以补齐后使用同一attempt_id重试。它只检查配置要求的�
 这仍是固定基础设施验证，不是新的SDK全启动或研究任务完成证据。
 详见 `progress/2026-10-11-managed-serve-cache-retry.md`。
 
+当前多目标评测补充（2026-10-11）：配置中的多个targets现在全部编译并执行，
+按target/metric保留独立指标；private目标不向Agent暴露指标名或数值。
+组合策略可通过composition.adapter选择用户注册后端，内置顺序后端明确拒绝
+不支持的选项/能力。已完成Windows55项、当前安装版Linux446项相关检查，
+独立安装插件的双目标CLI执行6项检查通过，无付费模型调用/GPU租约。
+这证明组合机制和自有插件安装路径，不能替代真实库、研究Agent闭环或五任务
+最终验收。详见 `MULTI_TARGET_EVALUATION.md` 和
+`progress/2026-10-11-multi-target-evaluation.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。

@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "run": "installed-group-demo-20261011-81dfb15ffe",
+  "model_calls": 0,
+  "gpu_leases": 0,
+  "research_acceptance": false,
+  "error_type": "FileNotFoundError",
+  "failure": "[Errno 2] No such file or directory: '/mnt/shared-storage-user/account/rsi/runs/installed-group-demo-20261011-81dfb15ffe/installed_user_plugin/json_accuracy.py'"
+}
