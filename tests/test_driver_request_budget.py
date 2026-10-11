@@ -215,6 +215,15 @@ def test_cache_and_reasoning_not_counted_twice(protocol,usage):
     assert openai_usage_tokens({'usage':usage},protocol=protocol)==25
 
 
+@pytest.mark.parametrize('protocol,input_name,output_name',[
+    ('responses','input_tokens','output_tokens'),('chat_completions','prompt_tokens','completion_tokens')])
+@pytest.mark.parametrize('details',[None,{'cached_tokens':None,'reasoning_tokens':None}])
+def test_nullable_optional_details_do_not_hide_known_total(protocol,input_name,output_name,details):
+    usage={input_name:20,output_name:5,'total_tokens':25,
+        input_name+'_details':details,output_name+'_details':details}
+    assert openai_usage_tokens({'usage':usage},protocol=protocol)==25
+
+
 @pytest.mark.parametrize('usage',[{}, {'input_tokens':True,'output_tokens':1},
     {'input_tokens':1,'output_tokens':2,'total_tokens':99},
     {'input_tokens':1,'output_tokens':2,'input_tokens_details':{'cached_tokens':3}}])

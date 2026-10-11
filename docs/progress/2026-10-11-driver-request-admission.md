@@ -28,6 +28,24 @@ A real standard-library loopback HTTP test used a fixed scripted provider: two r
 
 The first broadened test command named a nonexistent `test_godel_lease.py` and exited before collection. It was corrected to `test_godel_lease_contract.py`; the test suite itself was not changed to hide that command failure. Existing untracked `uv.lock` remains retained.
 
+Common commit8041ed6 was synchronized to all five task branches. An independent
+Linux installation `platform-8041ed6-archive1-installed` passed all144 selected
+checks, including both cases skipped on Windows. Wheel SHA256:
+`6e287caa146020fd479cba6443204a282d3617441887809a571880a4f0d35d55`.
+Run `driver-budget-contracts-20261011-9e7906e9f1` retains the report and logs.
+The four imported installed modules were independently compared byte-for-byte
+with the committed LF archive. Recovery subprocess fixtures also use identical
+committed source; this is not proof all fixture imports originate from the wheel.
+No GPU lease or external model call was made by these contracts.
+
+A subsequent compatibility correction accepts null optional cache/reasoning
+details without discarding known input/output totals. Null required counters
+and contradictory numeric details still refuse a receipt. The relevant Windows
+budget/client tests passed79 checks after that correction. Its source is newer
+than installed8041ed6; the older Linux result does not cover those four new
+nullable-detail cases. The next transport integration must build and validate
+the corrected source before a production driver run.
+
 ## Required next integration
 
 The bound callback must come from a transport that actually enforces or proves its declared bound; a number or tokenizer estimate is not a hard guarantee. No production bound is fabricated here. Existing clients without Budget retain their legacy behavior and must not be advertised as enforcing finite budgets.

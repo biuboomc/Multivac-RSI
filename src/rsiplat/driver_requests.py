@@ -39,11 +39,11 @@ def openai_usage_tokens(response: Mapping, *, protocol: str) -> int:
     # OpenAI cache/reasoning counters are subsets of input/output, not extra use.
     for key, field, upper in ((names[0]+'_details', 'cached_tokens', values[0]),
                              (names[1]+'_details', 'reasoning_tokens', values[1])):
-        if key in usage:
+        if key in usage and usage[key] is not None:
             detail = usage[key]
             if not isinstance(detail, Mapping):
                 raise DriverUsageUnavailable('provider token details are invalid')
-            if field in detail and (type(detail[field]) is not int or not 0 <= detail[field] <= upper):
+            if field in detail and detail[field] is not None and (type(detail[field]) is not int or not 0 <= detail[field] <= upper):
                 raise DriverUsageUnavailable('provider token subset exceeds its counter')
     return total
 
