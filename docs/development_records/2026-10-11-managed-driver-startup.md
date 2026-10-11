@@ -47,3 +47,14 @@ checks have passed apart from a test's overly broad no-directory assertion,
 which was corrected to verify no Host authority/ledger was created. Five phase
 checks pass; pending/Gate/GPQA/file-tool/phase regression passes with one Windows
 skip. Expanded fresh Linux regression is next. Preserve `uv.lock` and evidence.
+
+Follow-up: runtime `46570dd` installed with wheel digest
+`c2ebf5f7d41bc3b818a1cf2e64e59ede9a3759234d9fda9e99ec80a82a9e69be`.
+Fresh Linux run `platform-linux-contracts-20261010-00324383f8` passed 550 checks.
+Old baseline completed full100=0.37; Driver job
+`rsi-20261011-144029-4d29c8-30242016` independently observed Stopped.
+New independent run `gpqa-local-driver-20261011-d1601d73b3` submitted, PID
+1930284, using shell file tools and the repaired pending feedback protocol.
+The five task branches received common mechanisms; branches without the AI4AI
+plugin retain their existing intentional absence of that plugin, rather than
+silently importing a task implementation through conflict resolution.

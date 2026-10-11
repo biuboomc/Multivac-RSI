@@ -13,6 +13,10 @@ GPQA 仍为五轮完整输入训练及固定 full100；Driver/目标共享 Host 
 该版 Linux 扩展回归为509 passed、8 failed；失败均涉及 AI4AI 旧多目标配置把 proxy 与 Formal
 错误组合为同轮评测。通用评测阶段配置已通过相关 Windows 检查；修复等待状态并选择已有
 shell 文件工具配置，准备新的不可变快照和独立运行；不把旧版称为全平台验收通过。
+修正版 `46570dd` 已部署，Linux `platform-linux-contracts-20261010-00324383f8`
+550项通过。上一轮基线full100=0.37已排空，Driver作业已独立确认Stopped。
+新运行 `gpqa-local-driver-20261011-d1601d73b3`（controller 1930284）已提交，
+显式shell文件工具、128k生成额度、7200s请求超时；目前仍在启动，暂无训练候选。
 部署和服务启动不等于研究闭环完成，也不改变下表的任务完成状态。
 下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
 本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
