@@ -84,3 +84,29 @@ def test_remote_terminated_backend_refuses_active_local_lease(gpu_host,monkeypat
     monkeypatch.setattr(gpu_host.backend,'status',lambda *args:BackendState.GONE)
     with pytest.raises(DriverServiceUnavailable):
         with guard.request():pass
+
+
+def test_process_identity_required_and_replacement_refused(gpu_host):
+    compute,_,driver,_,_=service(gpu_host)
+    with pytest.raises(ValueError,match='no process identity'):
+        DriverServiceGuard(gpu_host,'controller-v1',driver,require_process_identity=True)
+    lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0));compute.wait(lease,'READY',timeout_s=10)
+    current=['a'*64]
+    register_driver_service(gpu_host,name='controller-v2',lease_id=lease,base_url=driver.base_url,
+        model=driver.model,identity_observer=lambda:current[0])
+    guard=DriverServiceGuard(gpu_host,'controller-v2',driver,require_process_identity=True)
+    with guard.request():pass
+    current[0]='b'*64
+    with pytest.raises(DriverServiceUnavailable,match='replaced'):
+        with guard.request():pass
+    assert not gpu_host.gateway._live[lease].rec.state.terminal
+
+
+@pytest.mark.parametrize('value',[None,True,'',{'pid':1},'not-a-digest'])
+def test_invalid_process_observation_never_creates_binding(gpu_host,value):
+    compute=gpu_host.host_compute();lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0))
+    compute.wait(lease,'READY',timeout_s=10)
+    with pytest.raises(DriverServiceUnavailable):
+        register_driver_service(gpu_host,name='invalid',lease_id=lease,base_url='http://service/v1',model='model',
+            identity_observer=lambda:value)
+    assert 'invalid' not in getattr(gpu_host,'_driver_service_bindings',{})

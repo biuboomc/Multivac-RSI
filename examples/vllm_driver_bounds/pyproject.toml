@@ -12,4 +12,4 @@ dependencies = ["rsiplat>=0.1.0"]
 vllm-reviewed-context = "vllm_driver_bounds:create"
 
 [tool.setuptools]
-py-modules = ["vllm_driver_bounds"]
+py-modules = ["vllm_driver_bounds", "linux_process_identity"]
