@@ -30,6 +30,14 @@ retains five-round full100 semantics, complete training input, 128000 output,
 reverified before launch; the Host did not author samples or a continuation.
 Real training/default-image acceptance remains pending.
 
+That episode failed before Host allocation because the new operator preparer
+placed package/preparation files in run_dir, correctly triggering the existing
+fresh-run boundary. Zero Agent/model/GPU calls. No guard was relaxed. Preparation
+now lives under configured `source/runtime/run_packages` and `run_preparations`,
+and the utility checks the startup boundary before spawning. Original failure
+is retained. New episode `gpqa-local-driver-20261011-2fd179dfd9`, PID1942891,
+has been launched with the corrected layout and the same frozen research task.
+
 The larger local Driver download remains independent and tracked by PID1941354.
 Its official revision and each completed shard are checked; it has not allocated
 a GPU or completed a research loop. A fresh 4B validation can test the corrected

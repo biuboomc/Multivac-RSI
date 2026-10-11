@@ -9,6 +9,9 @@
 修正版`b11462e`已部署，Linux `platform-linux-contracts-20261010-e8b68dac5d` 为612 passed、
 4项上游警告（包含CLI/Unix/TCP路径）。新4B运行`gpqa-local-driver-20261011-46a5eb4090`
 （PID1942639）已启动，等待真实训练请求验证；五轮仍未关单。
+该启动随后因准备文件位于run_dir而在分配前被保护机制拒绝（0模型/GPU调用）。已修正
+operator准备布局，未放宽Kernel保护；新独立运行`gpqa-local-driver-20261011-2fd179dfd9`
+（PID1942891）已启动。较大模型下载PID1941354仍live，前8/16分片已验证，不占GPU。
 详见 `progress/2026-10-11-host-image-defaults.md`。此前“错误TRAIN镜像”指被拒绝的实际
 镜像，并不证明Agent显式选择了它。
 
