@@ -14,6 +14,7 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--output-root',type=Path,required=True)
 parser.add_argument('--sdk-path',type=Path)
 parser.add_argument('--fault-mode',choices=['none','truncated'],default='none')
+parser.add_argument('--configured-entry',action='store_true',help='Use the normal Host local-process entry and a registered diagnostic bounds plugin')
 args=parser.parse_args()
 if args.sdk_path:sys.path.insert(0,str(args.sdk_path.resolve()))
 from deepseek_harness import DeepSeekHarness
@@ -61,6 +62,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider)
 threading.Thread(target=server.serve_forever,daemon=True).start()
+if args.configured_entry:
+    from probe_configured_driver_entry import run_configured_probe
+    try:
+        report=run_configured_probe(run,server,observed,args)
+    finally:
+        server.shutdown();server.server_close()
+    with (run/'report.json').open('x') as stream:json.dump(report,stream,indent=2);stream.write('\n')
+    print(json.dumps(report),flush=True)
+    raise SystemExit(0 if report['ok'] else 1)
 budget=Budget(BudgetSpec(wall_s=180,llm_tokens=128),Ledger(run/'ledger.jsonl'))
 driver=OpenAICompatibleDriver(AgentDriverSpec(kind='local_serve',base_url=f'http://127.0.0.1:{server.server_port}/v1',
     model='scripted-budget-provider',timeout_s=60),budget=budget,request_token_bound=lambda path,body:64)

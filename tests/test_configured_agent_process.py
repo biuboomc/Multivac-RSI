@@ -114,3 +114,29 @@ def test_dsh_records_actual_sdk_error_and_redacts_driver_key(tmp_path, monkeypat
     trace = (tmp_path / ".rsi/harness_trajectory.jsonl").read_text()
     assert "selected-secret" not in trace
     assert '"type": "turn/end"' in trace
+
+
+@pytest.mark.parametrize('code,expected',[('budget_exhausted','budget_exhausted'),('usage_unresolved','driver_usage_unresolved')])
+def test_scoped_max_tokens_driver_uses_adapter_that_preserves_error_envelope(tmp_path,monkeypatch,code,expected):
+    import types
+    from rsiplat.runner.engines import DshHarness
+    captured={}
+    body={'error':{'type':'platform_driver_error','scope_id':'scope-diagnostic','code':code}}
+    class SDK:
+        def __init__(self,**kwargs):captured.update(kwargs)
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def run(self,prompt,session_id=None):
+            return SimpleNamespace(final_response='',finish_reason='error',events=[
+                {'type':'turn/end','data':{'reason':{'error':{'code':'PI_AI_ERROR','message':json.dumps(body)}}}}])
+    module=types.ModuleType('deepseek_harness');module.DeepSeekHarness=SDK
+    monkeypatch.setitem(sys.modules,'deepseek_harness',module)
+    monkeypatch.setenv('RSI_DRIVER_PROXY_SCOPE_ID','scope-diagnostic')
+    monkeypatch.setenv('RSI_MAX_TOKENS','128000')
+    harness=DshHarness()
+    harness.start(workdir=tmp_path,config={'agent_driver':{'kind':'local_serve','base_url':'http://127.0.0.1:9999/v1',
+        'model':'selected-model','api_protocol':'chat_completions','output_limit_parameter':'max_tokens'}})
+    result=harness.run_turn('diagnostic')
+    assert captured['provider']=='rsiplat-compatible'
+    assert captured['max_tokens']==128000
+    assert result.error_kind==expected

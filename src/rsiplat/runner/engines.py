@@ -318,7 +318,10 @@ class DshHarness(CliHarnessGlue):
         protocol = engine_env.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
         if protocol not in {"chat_completions", "responses"}:
             return HarnessTurnResult(messages=(), status="error", error="unsupported driver API protocol")
-        if parameter == "max_completion_tokens" or protocol == "responses":
+        # The built-in DeepSeek adapter flattens HTTP error envelopes to the
+        # message string. Scoped proxy errors need the verified compatible
+        # adapter to retain scope and code, including the max_tokens dialect.
+        if parameter == "max_completion_tokens" or protocol == "responses" or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID'):
             try:
                 patch = _dsh_compatible_provider_patch(
                     self._surface.paths.profile, base_url=base_url,
