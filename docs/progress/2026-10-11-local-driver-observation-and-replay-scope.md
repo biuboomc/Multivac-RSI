@@ -47,3 +47,9 @@ Next: finish observing/releasing the existing fixed baseline, then start an
 independent GPQA episode with the richer status interface. The five task
 acceptance reports and complete goal scope remain open; Gödel request six stays
 shelved.
+
+At 07:12:48 UTC, the second baseline completed full100=0.37. Controller PID
+1930284 exited and Driver job `rsi-20261011-145810-847055-91261298` was confirmed
+Stopped. New independent episode `gpqa-local-driver-20261011-088c4184cb`, PID
+1932516, was submitted using runtime `dd09b05` and the richer status interface.
+It is preparing services; no candidate or completed round is yet observed.

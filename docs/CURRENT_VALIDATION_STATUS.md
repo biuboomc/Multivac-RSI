@@ -22,6 +22,9 @@ shell 文件工具配置，准备新的不可变快照和独立运行；不把�
 活跃评测、terminal、elapsed_s 和 configured_timeout_s；修正版 `dd09b05` 的Linux
 551项通过。AI4AI私有replay的断网策略也已与主Host部署策略分离，为本地Driver接入准备。
 详见 `progress/2026-10-11-local-driver-observation-and-replay-scope.md`；五项正式验收尚未完成。
+第二轮基线于07:12:48 UTC完成full100=0.37，控制进程退出、Driver确认Stopped。
+第三个独立配置运行 `gpqa-local-driver-20261011-088c4184cb`（PID1932516）已提交，
+使用 `dd09b05` 的完整生命周期状态接口；当前服务准备中，仍不能计为五轮闭环完成。
 部署和服务启动不等于研究闭环完成，也不改变下表的任务完成状态。
 下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
 本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
