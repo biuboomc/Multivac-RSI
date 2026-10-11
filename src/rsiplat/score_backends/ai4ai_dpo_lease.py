@@ -95,6 +95,19 @@ def replay_budget_spec(task, *, proxy_attempts: int = 0, formal_replays: int = 1
                    gpu_s=formal_gpu_s + proxy_gpu_s)
 
 
+def replay_task_spec(task, budget):
+    """Offline replay policy belongs to this private execution scope.
+
+    Do not overwrite the research Host's deployment role: its Driver may be a
+    connected managed service. Replay still requires an offline-capable backend.
+    """
+    from rsiplat.compute.backend import NetworkMode
+    from rsiplat.compute.lease import Role
+    roles = dict(task.roles)
+    roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.NONE)
+    return replace(task, budget=budget, roles=roles)
+
+
 def create_formal_host(
     package: TaskPackage, run_dir: Path, *, rsi_name: str | None = None,
     proxy_attempts: int = 0, backend=None, formal_replays: int = 1,
@@ -128,7 +141,7 @@ def create_formal_host(
             raise ValueError('named Formal RSI mount lacks Host-only staging marker')
         name=backend.ensure_platform_rsi_dir(rsi_name)
         assets=backend._rsi_host_root/name/'assets'
-    host = Host.create(replace(task, budget=budget), backend, Path(run_dir),resume=resume)
+    host = Host.create(replay_task_spec(task, budget), backend, Path(run_dir),resume=resume)
     return host, assets
 
 

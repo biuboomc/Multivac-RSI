@@ -123,10 +123,7 @@ class Ai4aiDpoTaskSetup:
                 "image": self.image, **self.timeouts}})
         intent = from_mapping(raw)
         formal_gpu_s = self.timeouts["train_timeout_s"] + 3 * self.timeouts["score_timeout_s"]
-        from rsiplat.compute.lease import Role
-        roles = dict(package.task_spec.roles)
-        roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.NONE)
-        task = replace(package.task_spec, roles=roles, extra={**package.task_spec.extra,
+        task = replace(package.task_spec, extra={**package.task_spec.extra,
             "formal_gpu_s": formal_gpu_s, "formal_wall_s": formal_gpu_s + 10800})
         self._lease_module.replay_budget_spec(task, proxy_attempts=self.proxy_attempts, formal_replays=2,
             proxy_train_timeout_s=self.timeouts["proxy_train_timeout_s"],
@@ -320,7 +317,7 @@ class Ai4aiDpoTaskSetup:
             if assets.parent==mount or assets.parent.is_relative_to(mount) or mount.is_relative_to(assets.parent):
                 raise ValueError('DPO retained Formal and Agent roots overlap')
             backend.ensure_platform_rsi_dir(assets.parent.name)
-            self.formal_host=Host.create(replace(package.task_spec,budget=budget),backend,host.run_dir/'formal_host',resume=True)
+            self.formal_host=Host.create(self._lease_module.replay_task_spec(package.task_spec,budget),backend,host.run_dir/'formal_host',resume=True)
             host.trajectory_journal().append('task_plugin_snapshot_bound',**self._snapshot_binding)
         if str(assets)!=binding['formal_assets']:
             raise ValueError('DPO retained Formal assets layout differs')

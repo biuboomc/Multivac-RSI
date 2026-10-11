@@ -61,6 +61,8 @@ def test_preparation_freezes_source_without_research_or_private_assets(tmp_path)
     assert package.host.run_intent.evaluation["execution_mode"] == "async"
     assert package.host.run_intent.candidate_kind == "source_patch"
     assert package.host.run_intent.evaluation["candidate_kind"] == "source_patch"
+    from rsiplat.compute.lease import Role
+    assert package.task_spec.roles[Role.DEPLOY] == load_task_package(PACKAGE).task_spec.roles[Role.DEPLOY]
     inventory = json.loads((stage / ".rsi/inventory.json").read_text())
     from rsiplat.runner.main import select_loop_mode
     assert select_loop_mode(inventory) == "agent_owned"
@@ -179,6 +181,9 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
     try:
         plugin.prepare_agent(host, package)
         plugin.bind_worker(host, package, compute, "existing-worker")
+        from rsiplat.compute.lease import Role
+        assert host.task.roles[Role.DEPLOY].network is NetworkMode.OPEN
+        assert plugin.formal_host.task.roles[Role.DEPLOY].network is NetworkMode.NONE
         assert calls == ["verify_only"]
         inventory=json.loads((host.run_dir/'agent_stage/.rsi/inventory.json').read_text())
         assert inventory['public_assets']=='/custom/agent-workspace/assets'
