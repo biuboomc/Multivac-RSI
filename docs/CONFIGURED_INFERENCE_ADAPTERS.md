@@ -1,12 +1,12 @@
 # 可配置Target批量推理
 
 状态：InferenceAdapter/InferenceCapabilities、注册装配和vLLM文本batch插件初版
-已实现，复用InferService。当前只有Host端API和CPU协议fixture检查；没有实际
-vLLM、模型、GPU、服务部署或五任务验收，也尚未接入Agent推理CLI。
+已实现，复用InferService，已接正式配置和Agent推理CLI。当前验证仅为CPU协议
+fixture；没有实际vLLM、模型、GPU、服务部署或五任务验收。
 
 ## 接口与分工
 
-公共接口是capabilities/run，按inference类别注册factory。能力声明输入类型、
+公共接口是capabilities/run/project_outputs，按inference类别注册factory。能力声明输入类型、
 异步和serving支持；当前batch装配拒绝未实现的异步/serving声明。用户插件不必
 修改Kernel，库命令与原生输出规则放在inferencers插件中。
 
@@ -65,5 +65,37 @@ token预算执行。未知资源用量保持null。
 硬件/驱动、实际镜像内容和采样语义仍须验证。LocalProcessBackend没有隔离，
 只用于真实CPU子进程协议检查，测试内的vLLM模块和版本元数据为显式fixture。
 
-接下来需要Agent权限与异步入口、真实vLLM加载、serving装配、恢复及统一
+接下来需要真实vLLM加载、serving装配、恢复及统一
 训练→推理→固定评测的模型证据。五项复现和多层RSI目标保持完整。
+
+## Agent入口和启动配置
+
+正式运行配置的inference字段包含adapter_config、models、training_outputs、
+input_roots以及max_items_bytes/max_request_bytes/max_result_bytes/max_parallel。
+models为名称到固定path/sha256的映射，相对路径以配置文件目录解释；
+training_outputs=true开放本次运行内已完成且制品可验证的训练输出，需要同时
+配置training。Agent用initial等固定名称或training/<job_id>选择模型，不能提供
+任意Host路径或原始ArtifactRef。Driver不会因此切换。
+
+```json
+{"model_id":"training/trial-001","items_path":"queries/items.json"}
+```
+
+上述请求文件由Agent放入工作区，使用以下命令：
+
+```sh
+rsiplat infer describe
+rsiplat infer submit --path request.json --request-id query-001
+rsiplat infer status query-001
+rsiplat infer wait query-001 --timeout 30
+```
+
+提交冻结请求与输入内容，输入必须位于配置开放的根目录；复制时累计内容字节
+受上限约束。固定ID绑定模型内容与输入语义，相同请求再次提交只观察原任务，
+不同输入复用ID失败。观察超时不终止也不重发执行。Host侧Gate拒绝研究操作。
+输出包含规范化预测、制品引用和成功执行的资源回执；失败任务当前只公开失败
+状态，资源记账仍在Gateway，尚未补齐失败回执投影。
+
+任务状态持久化供审计，但尚不支持恢复。配置训练或推理的运行在resume入口
+明确拒绝，避免未经恢复协议重新执行。结果字节上限在插件投影后检查，尚不是
+流式内存限制。关闭时等待当前请求排空；没有Host自动启动下一轮。

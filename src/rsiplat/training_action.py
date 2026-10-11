@@ -3,25 +3,18 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import asdict, replace
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import threading
 
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
 from rsiplat.training import TrainingRecipePolicy, prepare_training_request
+from rsiplat.workspace_inputs import workspace_relative, snapshot_workspace_input
 
 
 def _digest(value):
     return hashlib.sha256(json.dumps(thaw_json(value),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
-
-
-def _relative(value):
-    if (not isinstance(value,str) or not value or '\\' in value or ':' in value or '\0' in value
-            or PurePosixPath(value).is_absolute() or '..' in PurePosixPath(value).parts
-            or value!=PurePosixPath(value).as_posix() or value=='.'):
-        raise TaskActionError('training paths must be canonical workspace-relative paths')
-    return PurePosixPath(value)
 
 
 class TrainingAction:
@@ -36,7 +29,7 @@ class TrainingAction:
         self.model,self.policy=model,policy
         artifacts.resolve(model)
         self.workroot=Path(workroot).resolve(strict=True)
-        self.data_roots=tuple(_relative(value) for value in data_roots)
+        self.data_roots=tuple(workspace_relative(value) for value in data_roots)
         if not self.data_roots:raise ValueError('training data roots must be declared')
         self.fixed_inputs=dict(fixed_inputs or {})
         if {'model','data','recipe'}&set(self.fixed_inputs):raise ValueError('fixed input names cannot replace bound inputs')
@@ -114,15 +107,7 @@ class TrainingAction:
         return ack
 
     def _snapshot(self,value,limit):
-        relative=_relative(value)
-        path=self.workroot/str(relative)
-        current=self.workroot
-        for part in relative.parts:
-            current=current/part
-            if current.is_symlink():raise TaskActionError('training input cannot contain links')
-        if not path.exists() or not path.resolve().is_relative_to(self.workroot):
-            raise TaskActionError('training input is outside its workspace or missing')
-        ref=self.artifacts.add_path(path,source_root=self.workroot,max_bytes=limit)
+        ref=snapshot_workspace_input(self.artifacts,self.workroot,value,limit)
         if ref.size_bytes>limit:raise TaskActionError('training input exceeds configured size limit')
         return ref
 
@@ -149,7 +134,7 @@ class TrainingAction:
         body=json.loads(self.artifacts.read_text(request))
         if not isinstance(body,dict) or set(body)-{'data_path','changes','base_job_id'}:
             raise TaskActionError('training request may only select data, recipe changes and an authorized base job')
-        data_path=_relative(body.get('data_path'))
+        data_path=workspace_relative(body.get('data_path'))
         if not any(data_path==root or root in data_path.parents for root in self.data_roots):
             raise TaskActionError('training data is outside configured modification roots')
         data=self._snapshot(str(data_path),self.limits[0])
@@ -221,3 +206,13 @@ class TrainingAction:
     def close(self):
         with self._lock:self._closed=True
         self._pool.shutdown(wait=True)
+
+    def candidate_for_job(self,identifier):
+        """Trusted source resolver for completed, run-owned training outputs."""
+        with self._lock:
+            entry=self._jobs.get(identifier)
+            if entry is None or entry['state']!='completed' or entry['candidate'] is None:
+                raise TaskActionError('model source is not a completed owned training job')
+            candidate=entry['candidate']
+            for ref in candidate.artifacts:self.artifacts.resolve(ref)
+            return candidate

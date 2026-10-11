@@ -203,7 +203,7 @@ def cmd_training(args):
     if args.train_cmd=='wait':payload['timeout_s']=args.timeout
     if args.train_cmd=='evaluate':payload={'job_id':args.job_id,'attempt_id':args.attempt_id,
         'rationale':args.rationale,'changed_surface':args.changed_surface}
-    return _emit_response(_call('train.'+args.train_cmd,payload,timeout_s=float(args.timeout)+5),raw=args.raw)
+    return _emit_response(_call(getattr(args,'operation_namespace','train')+'.'+args.train_cmd,payload,timeout_s=float(args.timeout)+5),raw=args.raw)
 
 
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
@@ -652,6 +652,15 @@ def build_parser() -> argparse.ArgumentParser:
     final.add_argument("--timeout", type=float, default=120)
     final.set_defaults(func=cmd_eval_request_final)
 
+    infer=sub.add_parser('infer',help='configured Target batch inference')
+    infer_sub=infer.add_subparsers(dest='train_cmd',required=True)
+    for command in ('describe','submit','status','wait'):
+        operation=infer_sub.add_parser(command)
+        if command=='submit':
+            operation.add_argument('--path',required=True);operation.add_argument('--request-id',required=True)
+        if command in {'status','wait'}:operation.add_argument('job_id')
+        operation.add_argument('--timeout',type=float,default=30)
+        operation.set_defaults(func=cmd_training,operation_namespace='infer')
     train=sub.add_parser('train',help='configured Agent-requested training')
     train_sub=train.add_subparsers(dest='train_cmd',required=True)
     for command in ('describe','submit','status','wait','evaluate'):

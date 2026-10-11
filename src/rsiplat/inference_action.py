@@ -1,0 +1,55 @@
+"""Configured Agent inference over authorized run-owned candidates."""
+from dataclasses import asdict
+import hashlib
+import json
+from pathlib import Path
+from rsiplat.operation_jobs import OperationJobs
+from rsiplat.task_actions import TaskActionError
+from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
+
+
+class InferenceAction:
+    def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,input_roots=('queries',),
+                 max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1):
+        if any(type(value) is not int or value<1 for value in (max_items_bytes,max_request_bytes,max_result_bytes)):
+            raise ValueError('inference input/result limits must be positive')
+        self.adapter,self.service,self.artifacts,self.catalog=adapter,service,artifacts,catalog
+        self.workroot=Path(workroot).resolve(strict=True);self.input_roots=tuple(workspace_relative(value) for value in input_roots)
+        if not self.input_roots:raise ValueError('inference input roots are required')
+        self.limits=(max_items_bytes,max_request_bytes,max_result_bytes)
+        self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel)
+
+    def describe(self):
+        return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
+            'model_sources':self.catalog.describe(),'input_roots':[str(root) for root in self.input_roots],
+            'operations':['submit','status','wait'],'resume_running':False,'resume_terminal':False}
+
+    def call(self,operation,payload):
+        if operation=='describe':
+            if payload:raise TaskActionError('inference describe does not accept fields')
+            return self.describe()
+        if operation in {'status','wait'}:
+            if set(payload)-{'job_id','timeout_s'}:raise TaskActionError('unsupported inference observation fields')
+            return self.jobs.observe(payload.get('job_id'),payload.get('timeout_s',30) if operation=='wait' else None)
+        if operation!='submit' or set(payload)!={'path','request_id'}:raise TaskActionError('inference submit requires a scoped request and stable identity')
+        request=snapshot_workspace_input(self.artifacts,self.workroot,payload['path'],self.limits[1])
+        if request.is_dir:raise TaskActionError('inference request must be a JSON file')
+        body=json.loads(self.artifacts.read_text(request))
+        if not isinstance(body,dict) or set(body)!={'model_id','items_path'}:raise TaskActionError('inference request only selects a declared model and input path')
+        relative=workspace_relative(body['items_path'])
+        if not any(relative==root or root in relative.parents for root in self.input_roots):raise TaskActionError('inference inputs are outside configured roots')
+        candidate=self.catalog.resolve(body['model_id'])
+        items=snapshot_workspace_input(self.artifacts,self.workroot,str(relative),self.limits[0])
+        # Bind semantics, not newly generated ArtifactRef IDs.
+        binding=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
+            'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
+        def execute():
+            result=self.adapter.run(candidate,items,service=self.service,artifacts=self.artifacts)
+            if not result.ok:raise TaskActionError('inference did not produce accepted outputs')
+            public=self.adapter.project_outputs(result,artifacts=self.artifacts)
+            if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
+            return {'outputs':asdict(result.outputs),'predictions':public,
+                    'usage':asdict(result.receipt.usage) if result.receipt else None,'model_id':body['model_id']}
+        return self.jobs.submit(payload['request_id'],binding,execute)
+
+    def close(self):self.jobs.close()

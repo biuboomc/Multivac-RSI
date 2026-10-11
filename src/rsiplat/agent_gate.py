@@ -120,6 +120,7 @@ class AgentGateHandler:
         eval_broker: Any | None = None,
         task_actions: Any | None = None,
         training_action: Any | None = None,
+        inference_action: Any | None = None,
     ):
         self._client = client
         self._resolve = artifacts_resolve
@@ -129,6 +130,7 @@ class AgentGateHandler:
         self._eval_broker = eval_broker
         self._task_actions = task_actions
         self._training_action = training_action
+        self._inference_action = inference_action
         self._as_host = False
 
     def set_eval_broker(self, broker: Any | None) -> None:
@@ -139,6 +141,8 @@ class AgentGateHandler:
 
     def set_training_action(self, action) -> None:
         self._training_action=action
+
+    def set_inference_action(self,action):self._inference_action=action
 
     def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Host enters through this gate. Sealed roles such as HEVAL are allowed.
@@ -157,6 +161,7 @@ class AgentGateHandler:
             eval_broker=self._eval_broker,
             task_actions=self._task_actions,
             training_action=self._training_action,
+            inference_action=self._inference_action,
         )
         host._as_host = True
         return host._dispatch(req)
@@ -187,14 +192,15 @@ class AgentGateHandler:
                 code="policy",
             )
         try:
-            if op.startswith('train.'):
+            if op.startswith(('train.','infer.')):
                 from rsiplat.task_actions import TaskActionError
-                if self._as_host:raise PermissionError('research training requires an Agent request')
-                if self._training_action is None:raise TaskActionError('training is not configured')
-                try:return _ok(self._training_action.call(op.split('.',1)[1],{key:value for key,value in req.items() if key!='op'}))
+                if self._as_host:raise PermissionError('research operation requires an Agent request')
+                selected=self._training_action if op.startswith('train.') else self._inference_action
+                if selected is None:raise TaskActionError('research operation is not configured')
+                try:return _ok(selected.call(op.split('.',1)[1],{key:value for key,value in req.items() if key!='op'}))
                 except TaskActionError:raise
                 except Exception as error:
-                    raise TaskActionError('training operation failed; private diagnostics retained') from error
+                    raise TaskActionError('research operation failed; private diagnostics retained') from error
             if op.startswith("action."):
                 from rsiplat.task_actions import TaskActionError
                 if self._task_actions is None:
@@ -583,6 +589,8 @@ class AgentGateServer:
 
     def set_training_action(self, action) -> None:
         self._handler.set_training_action(action)
+
+    def set_inference_action(self,action):self._handler.set_inference_action(action)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

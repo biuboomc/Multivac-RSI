@@ -106,6 +106,7 @@ class Host:
     _eval_broker: object | None = field(default=None, repr=False)
     _task_actions: object | None = field(default=None, repr=False)
     _training_action: object | None = field(default=None, repr=False)
+    _inference_action: object | None = field(default=None, repr=False)
     _trajectory: object | None = field(default=None, repr=False)
 
     @classmethod
@@ -401,6 +402,7 @@ class Host:
             gate.set_task_actions(self._task_actions)
         if self._training_action is not None:
             gate.set_training_action(self._training_action)
+        if self._inference_action is not None:gate.set_inference_action(self._inference_action)
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
@@ -442,6 +444,14 @@ class Host:
             raise ValueError('training binding cannot change during a live run')
         self._training_action=action
         if self._agent_gate is not None:self._agent_gate.set_training_action(action)
+
+    def training_action(self):return self._training_action
+
+    def bind_inference_action(self,action):
+        if any(not callable(getattr(action,name,None)) for name in ('describe','call','close')):raise TypeError('inference action contract is incomplete')
+        if self._inference_action is not None and self._inference_action is not action:raise ValueError('inference binding cannot change')
+        self._inference_action=action
+        if self._agent_gate is not None:self._agent_gate.set_inference_action(action)
 
     @property
     def agent_gate_path(self) -> Path | None:
@@ -974,7 +984,10 @@ class Host:
         finally:
             try:
                 try:
-                    if self._training_action is not None:self._training_action.close()
+                    try:
+                        if self._inference_action is not None:self._inference_action.close()
+                    finally:
+                        if self._training_action is not None:self._training_action.close()
                 finally:
                     if self._task_actions is not None:self._task_actions.close()
             finally:

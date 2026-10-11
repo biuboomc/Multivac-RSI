@@ -1,0 +1,60 @@
+"""Startup binding of inference environment, model catalog and input roots."""
+from pathlib import Path
+from collections.abc import Mapping
+import re
+from rsiplat.config_snapshot import thaw_json,freeze_json
+from rsiplat.candidate import Candidate,CandidateKind
+from rsiplat.candidate_catalog import CandidateCatalog
+from rsiplat.inference_action import InferenceAction
+from rsiplat.inference_runtime import inference_adapter_from_config,default_inference_registry
+from rsiplat.workspace_inputs import workspace_relative
+
+
+def parse_inference_launch(value,config_dir):
+    allowed={'adapter_config','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel'}
+    if not isinstance(value,Mapping) or set(value)-allowed or not isinstance(value.get('adapter_config'),Mapping):
+        raise ValueError('inference configuration fields are invalid')
+    result=thaw_json(freeze_json(value));models=value.get('models',{})
+    if not isinstance(models,Mapping):raise ValueError('inference models must be declared names')
+    result['models']={}
+    for name,model in models.items():
+        if (not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',name)
+                or not isinstance(model,Mapping) or set(model)!={'path','sha256'} or not isinstance(model['path'],str)
+                or not model['path'].strip() or not isinstance(model['sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',model['sha256'])):
+            raise ValueError('inference model declarations require safe names, paths and sha256')
+        result['models'][name]={'path':str((Path(config_dir)/model['path']).resolve()),'sha256':model['sha256']}
+    enabled=value.get('training_outputs',False)
+    if type(enabled) is not bool or not (models or enabled):raise ValueError('inference must select authorized model sources')
+    result['training_outputs']=enabled
+    roots=value.get('input_roots',['queries'])
+    if not isinstance(roots,(list,tuple)) or not roots:raise ValueError('inference input roots must be declared')
+    result['input_roots']=[str(workspace_relative(root)) for root in roots]
+    for name,default in [('max_items_bytes',1048576),('max_request_bytes',65536),('max_result_bytes',4194304),('max_parallel',1)]:
+        amount=value.get(name,default)
+        if type(amount) is not int or amount<1:raise ValueError('inference limits must be positive integers')
+        result[name]=amount
+    return result
+
+
+def bind_configured_inference(host,configuration,registry):
+    config=configuration['adapter_config']
+    selected=registry if config['adapter'] in registry.names('inference') else default_inference_registry()
+    adapter=inference_adapter_from_config(config,registry=selected)
+    models={}
+    for name,source in configuration['models'].items():
+        ref=host.artifacts.add_path(source['path'])
+        if ref.sha256!=source['sha256']:raise ValueError('inference model identity differs')
+        models[name]=Candidate.new(CandidateKind.WEIGHTS,[ref])
+    resolvers={}
+    if configuration['training_outputs']:
+        training=host.training_action()
+        if training is None:raise ValueError('inference training model source requires configured training')
+        resolvers['training']=training.candidate_for_job
+    broker=host.evaluation_session()
+    if broker is None:raise ValueError('inference requires the submission workspace')
+    action=InferenceAction(adapter=adapter,service=host.agent_context().infer,artifacts=host.artifacts,
+        catalog=CandidateCatalog(models,resolvers),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
+        journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel')})
+    host.bind_inference_action(action)
+    host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name)
+    return action

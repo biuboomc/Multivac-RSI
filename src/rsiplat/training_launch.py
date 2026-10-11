@@ -6,7 +6,8 @@ import re
 from rsiplat.config_snapshot import thaw_json, freeze_json
 from rsiplat.training import TrainingRecipePolicy
 from rsiplat.training_runtime import training_adapter_from_config, default_training_registry
-from rsiplat.training_action import TrainingAction, _relative
+from rsiplat.training_action import TrainingAction
+from rsiplat.workspace_inputs import workspace_relative
 
 
 def parse_training_launch(value,config_dir):
@@ -32,7 +33,7 @@ def parse_training_launch(value,config_dir):
         result['assets'][name]=source(raw)
     roots=value.get('data_roots',['data'])
     if not isinstance(roots,(list,tuple)) or not roots or len(set(roots))!=len(roots):raise ValueError('training data_roots must be a distinct list')
-    result['data_roots']=[str(_relative(root)) for root in roots]
+    result['data_roots']=[str(workspace_relative(root)) for root in roots]
     for name,default in [('max_parallel',1),('max_data_bytes',268435456),('max_request_bytes',65536)]:
         amount=value.get(name,default)
         if type(amount) is not int or amount<1:raise ValueError('training limits must be positive integers')

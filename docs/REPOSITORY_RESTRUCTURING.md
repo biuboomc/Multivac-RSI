@@ -410,6 +410,29 @@ CONFIGURED_INFERENCE_ADAPTERS.md。
 
 Agent推理入口、serving、恢复、真实模型/镜像与五项复现仍待继续实现和验收。
 
+## 第十七批：配置化Agent推理请求与训练模型交接（2026-10-12）
+
+正式运行配置增加inference，绑定插件环境、固定模型名称/摘要、可选本次训练
+输出来源、输入目录和并行/字节限制。Agent经infer describe/submit/status/wait
+提交请求；只选择模型名称和输入文件，不能重绑镜像、引擎、资源或Driver。
+CandidateCatalog允许可信启动装配自定义来源解析器，公共机制不按库或任务
+决定模型选择；已完成训练模型来源由TrainingAction核验归属与制品。
+
+训练与推理共用workspace_inputs快照。OperationJobs提供固定ID、异步状态、
+Monitor、有限观察等待及关闭排空；同一绑定重复提交只观察原执行，观察超时
+不重发。插件结果必须为对象且不能覆盖公共状态/身份字段。没有Host自主续轮。
+
+CPU协议检查覆盖实际CLI/Gate、输入与环境边界、重复请求、公共状态不可伪造、
+启动绑定，以及Agent请求训练后选择完成权重进行推理的模型摘要交接。使用
+明确的LlamaFactory/vLLM替身，不声称真实模型兼容或科研效果。
+
+当前恢复明确拒绝配置训练/推理作业，尚无运行中或终态恢复；推理失败的用量
+记账在Gateway，但公共失败回执投影仍待补齐。结果字节上限在插件投影后检查，
+不是流式内存限制。serve、多模态、真实三库闭环、五项协议与N层RSI仍未验收。
+本轮没有申请GPU、安装库、调用模型或部署远端。干净源码重建wheel，扩展包
+源码契约；完整回归1625 passed、70 skipped、1条既有tar解包弃用警告。
+首次回归因运行期间编辑源码触发冻结摘要校验失败，固定源码后重跑全套通过。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

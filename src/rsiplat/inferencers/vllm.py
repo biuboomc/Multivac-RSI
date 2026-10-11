@@ -88,6 +88,10 @@ class VllmBatchAdapter:
 
     def capabilities(self):return InferenceCapabilities('vllm_batch',frozenset({'text'}))
 
+    def project_outputs(self,result,*,artifacts):
+        if not result.ok:raise ValueError('failed inference has no public output')
+        return json.loads((Path(artifacts.resolve(result.outputs))/'predictions.json').read_text(encoding='utf-8'))
+
     @property
     def protocol_sha256(self):
         body={'worker':_WORKER,'image':self.lease.image,'version':self.version,'engine_args':thaw_json(self.engine_args),

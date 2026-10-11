@@ -89,6 +89,7 @@ class RunConfig:
     source_path: Path | None = field(default=None, repr=False, compare=False)
     driver_service: Mapping = field(default_factory=dict)
     training: Mapping = field(default_factory=dict)
+    inference: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -97,12 +98,13 @@ class RunConfig:
         object.__setattr__(self, "task_setup_options", freeze_json(self.task_setup_options))
         object.__setattr__(self, "driver_service", freeze_json(self.driver_service))
         object.__setattr__(self, "training", freeze_json(self.training))
+        object.__setattr__(self, "inference", freeze_json(self.inference))
 
     @classmethod
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -193,10 +195,15 @@ class RunConfig:
         if 'training' in raw:
             from rsiplat.training_launch import parse_training_launch
             training=parse_training_launch(expand(raw['training']),source.parent)
+        inference={}
+        if 'inference' in raw:
+            from rsiplat.inference_launch import parse_inference_launch
+            inference=parse_inference_launch(expand(raw['inference']),source.parent)
+            if inference['training_outputs'] and not training:raise ValueError('inference training source requires configured training')
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -211,6 +218,7 @@ class RunConfig:
         if self.driver_service:
             raw["driver_service"] = thaw_json(self.driver_service)
         if self.training:raw['training']=thaw_json(self.training)
+        if self.inference:raw['inference']=thaw_json(self.inference)
         return raw
 
     def check(self):
@@ -289,8 +297,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     package = config.check()
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
-    if resume is not None and config.training:
-        raise ValueError('configured training job restoration is not implemented; do not recreate jobs implicitly')
+    if resume is not None and (config.training or config.inference):
+        raise ValueError('configured research job restoration is not implemented; do not recreate jobs implicitly')
     restored = resume.validate(config) if resume is not None else None
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
@@ -365,6 +373,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if config.training:
                 from rsiplat.training_launch import bind_configured_training
                 bind_configured_training(host,thaw_json(config.training),registry)
+            if config.inference:
+                from rsiplat.inference_launch import bind_configured_inference
+                bind_configured_inference(host,thaw_json(config.inference),registry)
             report = run_agent_process(host, spec)
         else:
             from rsiplat.agent_worker import run_configured_worker
@@ -380,6 +391,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if config.training:
                     from rsiplat.training_launch import bind_configured_training
                     bind_configured_training(host,thaw_json(config.training),registry)
+                if config.inference:
+                    from rsiplat.inference_launch import bind_configured_inference
+                    bind_configured_inference(host,thaw_json(config.inference),registry)
                 # Authority is frozen earlier; this distinct marker means the
                 # worker lease and selected evaluator were actually bound.
                 # It does not claim a model turn, candidate or completed run.
