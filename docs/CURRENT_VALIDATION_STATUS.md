@@ -71,6 +71,13 @@ Windows49项及安装版Linux466项相关检查通过，无模型调用/GPU租�
 未为已有研究运行静默启用。详见
 `progress/2026-10-11-driver-logical-request-identity.md`。
 
+原生SDK请求ID补充（2026-10-11）：安装版DSH0.1.5rc1公开钩子提供session/
+turn/step，可选客户端扩展已在实际SDK HTTP请求上生成ID。受控503重试复用
+同一ID和相同载荷，下一独立turn使用不同ID。上游是脚本化模型端点，无付费
+调用/GPU任务；不是SDK+预算代理联合验证，也不证明跨进程恢复或响应重放。
+扩展留在独立示例插件中，未修改Kernel或自动启用。详见
+`progress/2026-10-11-sdk-request-identity-prototype.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。
