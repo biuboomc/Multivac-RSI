@@ -18,8 +18,17 @@ No benchmark dispatch is added to the common mechanism.
 
 Focused checks: 43 passed, two Windows Unix-socket cases skipped. The regression
 checks the real CLI command shape, custom TRAIN pins, explicit wrong overrides,
-and invalid/conflicting defaults before allocation. Linux transport checks and
-a fresh real Agent run still need verification.
+and invalid/conflicting defaults before allocation. Immutable runtime `b11462e`
+deployed; Linux `platform-linux-contracts-20261010-e8b68dac5d` passed 612 checks
+including CLI/Unix-socket/TCP paths, with four upstream warnings and no model/GPU
+calls. The common change was synchronized to five task branches.
+
+Fresh 4B episode `gpqa-local-driver-20261011-46a5eb4090`, controller PID1942639,
+was launched through the operator's configuration-based assembly utility. It
+retains five-round full100 semantics, complete training input, 128000 output,
+262144 context, timeout7200s and explicit Driver GPU budget. Asset bytes were
+reverified before launch; the Host did not author samples or a continuation.
+Real training/default-image acceptance remains pending.
 
 The larger local Driver download remains independent and tracked by PID1941354.
 Its official revision and each completed shard are checked; it has not allocated

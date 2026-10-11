@@ -6,6 +6,9 @@
 补成Agent镜像；不能仅归因于小模型能力。已将省略镜像的解析交回Host冻结配置，
 新增通用 `extra.lease_images`，兼容已有`extra.train_image`，显式错误override仍拒绝。
 43项相关检查通过，2项Windows Unix-socket检查跳过；待Linux与真实Agent验证。
+修正版`b11462e`已部署，Linux `platform-linux-contracts-20261010-e8b68dac5d` 为612 passed、
+4项上游警告（包含CLI/Unix/TCP路径）。新4B运行`gpqa-local-driver-20261011-46a5eb4090`
+（PID1942639）已启动，等待真实训练请求验证；五轮仍未关单。
 详见 `progress/2026-10-11-host-image-defaults.md`。此前“错误TRAIN镜像”指被拒绝的实际
 镜像，并不证明Agent显式选择了它。
 
