@@ -56,7 +56,15 @@ Stopped. Runtimeab8fbe3 installed imports were compared against frozen source
 and passed376 Linux checks in `process-identity-contracts-20261011-fde0fad0c1`.
 Windows16 passed/2 Linux skips without cache warnings. New GPU inference/stop
 checks use independent run `managed-vllm-process-proof-20261011-6b8ec4d0b2`,
-controller1920445, explicit lifecycle profile; terminal result still pending.
+controller1920445, explicit lifecycle profile; terminal result ok=true. Actual
+inference settled12 tokens, identity stayed stable, and the request guard refused
+the stopped process. Service log was retained before release with SHA256
+`e944ca430bdabc972e06cd711dbd65fc0ca54670f6210036c80be753f1b3fcf7`.
+Lease released, scheduler job `managed-driver-proof-20261011-122410-690d6f-66526`
+independently Stopped (replicarqdsk). This fixed direct driver diagnostic does
+not prove fresh SDK startup integration, replacement endpoint authentication,
+production receipt bounds or an autonomous research run. Local copies of the
+terminal managed-worker/serve/common-contract reports are in docs/evidence.
 These limits cannot be hidden behind the identity hash.
 
 ## Historical observations

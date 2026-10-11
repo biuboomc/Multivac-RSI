@@ -34,8 +34,11 @@ Agent可以补齐后使用同一attempt_id重试。它只检查配置要求的�
 受管本地serve补充：Triton缓存适配器已在真实Landlock ABI1环境通过默认失败/
 显式选择/二进制和group验证，GPU vLLM随后完成模型加载、编译和HTTP200健康
 检查。身份检查因/proc/PID/exe权限被拒绝而失败，未派发推理；worker均已释放。
-新增显式lifecycle身份profile，默认完整profile仍失败关闭；真实推理和停止拒绝
-仍需验证。详见 `progress/2026-10-11-managed-serve-cache-retry.md`。
+新增显式lifecycle身份profile，默认完整profile仍失败关闭；独立运行
+`managed-vllm-process-proof-20261011-6b8ec4d0b2`随后完成真实推理（结算12tokens）、
+稳定身份、停止后拒绝及scheduler Stopped。共有Linux回归376项通过。
+这仍是固定基础设施验证，不是新的SDK全启动或研究任务完成证据。
+详见 `progress/2026-10-11-managed-serve-cache-retry.md`。
 
 ## 2026-10-09历史记录
 

@@ -1,0 +1,23 @@
+{
+  "ok": false,
+  "run": "managed-vllm-process-proof-20261011-f3bf64ab6c",
+  "paid_provider_calls": 0,
+  "research_acceptance": false,
+  "resources": {
+    "gpu": 1,
+    "cpu": 8,
+    "mem_gb": 128
+  },
+  "lease_id": "lease-914bd1830a6f",
+  "phase": "waiting_service",
+  "job_name": "managed-driver-proof-20261011-121421-9b71f8-1d8fa",
+  "platform_source_sha256": "8429123d4e65492f5db2d68e1699f6a88c8c455b91b002e6765c4434799294da",
+  "base_url": "http://198.51.100.13:8000/v1",
+  "error_type": "DriverServiceUnavailable",
+  "failure": "driver process observation unavailable",
+  "service_log_artifact": {
+    "id": "art-e51d9eb7e27e",
+    "sha256": "f9c0b378e68bf8e1b15340243887b245fb2ef63a85e057d46b74c87429472f16"
+  },
+  "lease_released": true
+}
