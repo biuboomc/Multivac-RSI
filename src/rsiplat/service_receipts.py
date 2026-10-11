@@ -7,7 +7,14 @@ from rsiplat.compute.lease import Usage
 class ReceiptCapture:
     def __init__(self,compute):
         self._receipts={};self._lock=threading.RLock()
+        self.bindings=None
         self.compute=_CapturingCompute(compute,self)
+
+    def bind_operation(self,evidence,identifier,manifest_sha256,journal):
+        from rsiplat.operation_compute import OperationComputeBindings
+        with self._lock:
+            if self.bindings is not None or self._receipts:raise ValueError('operation compute ownership is already bound')
+            self.bindings=OperationComputeBindings(evidence,identifier,manifest_sha256,journal)
 
     def record(self,receipt):
         with self._lock:
@@ -24,7 +31,9 @@ class ReceiptCapture:
                 values=[getattr(receipt.usage,field.name) for receipt in receipts]
                 usage[field.name]=(None if any(value is None for value in values) else
                     max(values) if field.name.startswith('peak_') else sum(values))
-        return {'usage':usage,'resource_receipts':[asdict(receipt) for receipt in receipts]}
+        result={'usage':usage,'resource_receipts':[asdict(receipt) for receipt in receipts]}
+        if self.bindings is not None:result['compute_bindings']=self.bindings.project()
+        return result
 
     def note(self,journal,kind,identifier):
         with self._lock:receipts=tuple(self._receipts.values())
@@ -38,6 +47,12 @@ class ReceiptCapture:
 class _CapturingCompute:
     def __init__(self,compute,capture):self._compute,self._capture=compute,capture
     def __getattr__(self,name):return getattr(self._compute,name)
+    def request(self,spec):
+        if self._capture.bindings is None:return self._compute.request(spec)
+        return self._compute.request_observed(spec,self._capture.bindings.lease_requested)
+    def begin_execution(self,lease,request_id,argv,timeout_s,env=None):
+        if self._capture.bindings is None:return self._compute.begin_execution(lease,request_id,argv,timeout_s,env=env)
+        return self._compute.begin_observed_execution(lease,request_id,argv,timeout_s,env,self._capture.bindings.execution_requested)
     def release(self,lease):
         receipt=self._compute.release(lease)
         self._capture.record(receipt)

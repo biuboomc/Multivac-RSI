@@ -62,6 +62,12 @@ class OperationJobs:
             raise ValueError('operation result must be an object without reserved observation fields')
         return freeze_json(output)
 
+    def manifest_identity(self,identifier):
+        with self._lock:
+            entry=self._jobs.get(identifier)
+            if entry is None or entry.get('manifest_sha256') is None:raise ValueError('operation manifest is not registered')
+            return entry['manifest_sha256']
+
     def _run(self,entry,execute,failure_projection,output_refs):
         try:
             with self._lock:entry['state']='running';self._persist(entry)

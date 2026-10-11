@@ -120,6 +120,31 @@ Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协�
 研究操作。训练/推理服务可按显式 service_execution 配置启动和观察原命令，
 但尚未把运行中操作和原租约联合接回，正式冷恢复仍不支持它们。
 
+## 操作与原算力请求的持久绑定
+
+训练和推理的每次操作通过同一 `OperationComputeBindings` 记录资源身份。
+`control/<service>/<job-id>/compute/<lease-id>/lease.json` 绑定操作 manifest、
+启动权限域、租约规格和原 resolved 摘要；tracked 命令另存
+`executions/<request-id>.json`，关联该资源记录及实际/语义请求摘要。
+它不保存 argv、env 或凭据，也不把租约路径暴露到 Agent 的状态输出。
+
+记录独占写入并 fsync 后，Gateway 锚定 Ledger NOTE，之后才 provision/begin。
+写入或锚定失败不能继续发命令；重复已知请求不会再次生成记录或执行。
+Monitor记录请求阶段和证据摘要，不将请求事件冒充已完成的资源分配。
+同一操作允许多个资源，命令 ID 在租约内唯一，没有依赖某个库或 benchmark。
+
+公开状态携带 `compute_bindings` 摘要引用；终态恢复核对原 manifest/权限域、
+完整文件和账本清单，再核对收据确实属于该操作请求的租约。
+有资源收据却没有原操作绑定时拒绝恢复，不猜测或转换旧实验格式。
+额外文件、缺失、篡改、错误归属、孤立写入和借用其他租约的收据均拒绝。
+
+这些记录是后续执行中接回的输入。正式入口尚未完成运行中操作、资源 attach
+与产物收集的联合装配；生产后端的身份保留、旧控制器隔离、申请/释放确认
+仍待实现。CPU协议检查不能证明真实ML库、算力或五项科研任务已验收。
+
+绑定记录提供归属证据，不是新的操作权限凭据。Gateway仍按requester/role
+授权；联合接回还需明确服务持有的算力与Agent原始算力操作之间的授权边界。
+
 ## 后续验收
 
 终态恢复后，Agent能读原结果、选择原训练模型或提交后续评测，且无新增执行。

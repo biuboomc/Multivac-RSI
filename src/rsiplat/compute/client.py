@@ -49,6 +49,13 @@ class ComputeClient:
         ``BackendError`` (infra). Never blocks on provisioning; call ``wait``."""
         return self._gw.request(spec, self._requester)
 
+    def request_observed(self,spec,observer):
+        """Trusted service evidence hook; never serialized as an Agent RPC."""
+        return self._gw.request(spec,self._requester,admission_observer=observer)
+
+    def begin_observed_execution(self,lease,request_id,argv,timeout_s,env,observer):
+        return self._gw.begin_execution(lease,request_id,argv,timeout_s,env,requester=self._requester,execution_observer=observer)
+
     def prepare_workspace_restore(self,workspace: Path,role: Role) -> None:
         """Host-only, one-shot retained workspace binding for the next runtime lease."""
         self._gw.prepare_workspace_restore(workspace,role,requester=self._requester)

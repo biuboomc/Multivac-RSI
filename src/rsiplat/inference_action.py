@@ -71,6 +71,7 @@ class InferenceAction:
         accepted_outputs=[]
         def execute():
             try:
+                capture.bind_operation(self.jobs.evidence,payload['request_id'],self.jobs.manifest_identity(payload['request_id']),self.jobs.journal)
                 result=self.adapter.run(candidate,items,service=scoped_service,artifacts=self.artifacts)
                 if not result.ok:raise TaskActionError('inference did not produce accepted outputs')
                 public=self.adapter.project_outputs(result,artifacts=self.artifacts)
@@ -79,7 +80,7 @@ class InferenceAction:
                 return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
             finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
         return self.jobs.submit(payload['request_id'],binding,execute,
-            failure_projection=lambda:{**capture.project(),'model_id':body['model_id']},
+            failure_projection=lambda:{'compute_bindings':[],**capture.project(),'model_id':body['model_id']},
             evidence_payload={'request':body,'candidate':candidate.to_dict()},
             input_refs={'request':request,'items':items,**{'candidate.'+str(index):ref for index,ref in enumerate(candidate.artifacts)}},
             output_refs=lambda:accepted_outputs)

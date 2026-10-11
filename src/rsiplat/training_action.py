@@ -85,7 +85,8 @@ class TrainingAction:
             restored[state['job_id']]={'id':state['job_id'],'state':state['state'],'plan':plan,'binding':manifest['binding_sha256'],
                 'manifest_sha256':state['manifest_sha256'],'terminal_sha256':state['terminal_sha256'],
                 'candidate':candidate,'parent':Candidate.from_dict(payload['parent']) if payload['parent'] else None,
-                'usage':state['usage'],'resource_receipts':state['resource_receipts'],'future':future,'request':payload['request']}
+                'usage':state['usage'],'resource_receipts':state['resource_receipts'],'compute_bindings':state['compute_bindings'],
+                'future':future,'request':payload['request']}
         for entry in restored.values():
             base=entry['request'].get('base_job_id')
             if base is not None:
@@ -164,6 +165,7 @@ class TrainingAction:
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
         result['usage']=entry.get('usage')
         result['resource_receipts']=entry.get('resource_receipts',[])
+        result['compute_bindings']=entry.get('compute_bindings',[])
         if entry['state']=='failed':result['failure']={'code':'training_failed','retryable':False}
         future=entry.get('future')
         if entry['state']=='running' and future is not None and future.done() and future.exception() is not None:
@@ -227,6 +229,7 @@ class TrainingAction:
         candidate=None;state='failed'
         try:
             with self._lock:entry['state']='running';self._persist(entry)
+            capture.bind_operation(self.evidence,entry['id'],entry['manifest_sha256'],self.journal)
             result=self.adapter.train(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'])
             candidate=result.candidate if result.ok else None
             state='completed' if result.ok else 'failed'

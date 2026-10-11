@@ -326,7 +326,7 @@ class PolicyGateway:
             )
 
     # ---------------------------------------------------------------- request
-    def request(self, spec: LeaseSpec, requester: Requester = Requester.AGENT) -> LeaseId:
+    def request(self, spec: LeaseSpec, requester: Requester = Requester.AGENT, *, admission_observer=None) -> LeaseId:
         lid = new_lease_id()
         rec = LeaseRecord(id=lid, spec=spec, requester=requester)
         with self._lock:
@@ -368,6 +368,9 @@ class PolicyGateway:
                 why.append(f"task pins gpu types {rp.gpu_types}, backend has {sorted(self._caps.gpu_types)}")
             if why:
                 self._reject(rec, "compute backend cannot honour lease: " + "; ".join(why), "capability")
+            if admission_observer is not None:
+                self._operation_compute_note(admission_observer,{'lease_id':str(lid),'role':spec.role.value,
+                    'spec':asdict(spec),'requester':requester.value,'resolved_sha256':resolved_fingerprint(resolved)},'lease_request')
             live = _Live(rec=rec, resolved=resolved)
             self._live[lid] = live
             rec.transition(LeaseState.QUEUED)
@@ -661,7 +664,16 @@ class PolicyGateway:
             if live.ready_deadline is None:raise LeaseRejected('execution lease is not ready','state')
             return max(0,min(requested,live.ready_deadline-time.monotonic()))
 
-    def begin_execution(self,lid,request_id,argv,timeout_s,env=None,requester=Requester.HOST):
+    def _operation_compute_note(self,observer,payload,phase):
+        from rsiplat.operation_compute import ComputeEvidenceLink
+        link=observer(payload)
+        if (not isinstance(link,ComputeEvidenceLink) or link.lease_id!=payload['lease_id']
+            or link.phase!=phase or link.request_id!=payload.get('request_id')):
+            raise ValueError('operation compute observer returned a different identity')
+        self.budget.ledger.record(LedgerKind.NOTE,ref=payload['lease_id'],charged=False,
+            note='operation compute binding',data={'operation_compute':link.to_dict()})
+
+    def begin_execution(self,lid,request_id,argv,timeout_s,env=None,requester=Requester.HOST,*,execution_observer=None):
         live=self._live_of(lid);self._authorize(live,requester,op='exec')
         if not self._caps.tracked_executions:raise LeaseRejected('backend does not support tracked execution identities','capability')
         with live.lock:
@@ -681,6 +693,12 @@ class PolicyGateway:
                 effective=self._exec_timeout_s(live,timeout_s)
                 execution=ExecutionRequest(request_id,tuple(argv),merged,effective)
                 live.execution_requests[request_id]={'semantic_sha256':requested.sha256,'request':execution}
+                if execution_observer is not None:
+                    try:self._operation_compute_note(execution_observer,{'lease_id':str(lid),'request_id':request_id,
+                        'semantic_sha256':requested.sha256,'request_sha256':execution.sha256},'execution_request')
+                    except Exception:
+                        live.retention_failed=True
+                        raise
                 self.budget.ledger.record(LedgerKind.NOTE,ref=str(lid),charged=False,note='tracked execution requested',
                     data={'request_id':request_id,'request_sha256':execution.sha256,'semantic_sha256':requested.sha256})
                 if live.rec.state==LeaseState.READY:live.rec.transition(LeaseState.RUNNING)

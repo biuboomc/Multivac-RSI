@@ -639,6 +639,24 @@ sync；未支持tracked的算力后端在Host启动/资源申请前拒绝，不�
 执行策略配置与实际CPU收集组11项通过。冻结源码后重建wheel，完整回归
 1727 passed、71 skipped、1条既有tar弃用警告。没有模型/API/GPU实跑或远端部署。
 
+## 第二十八批：操作与原租约/执行的持久关联（2026-10-12）
+
+新增通用OperationComputeBindings与typed链接，资源请求/命令发出前独占落盘
+并锚定Ledger NOTE；记录原操作manifest、权限域、租约规格、原resolved摘要
+和执行语义/实际摘要，不保存argv/env。训练和推理共享ReceiptCapture绑定，
+Monitor只记录请求阶段及证据摘要；公开状态带路径无关的compute_bindings。
+
+终态恢复不再仅凭收据自身校验：还核对完整原始绑定、账本清单和收据归属。
+缺失、篡改、孤立记录、错误归属、清单删除或借用其他租约收据拒绝。
+一个操作可有多个资源，同租约重复执行请求不再次写入或发命令。
+没有benchmark名称分支、Host研究循环或旧格式转换。
+
+正式运行中联合接回、生产Backend身份/隔离和申请/释放确认仍未完成。
+本批只做CPU协议开发与验证，没有真实模型/API/GPU实跑或远端部署。
+绑定/证据/收据组23项通过、1项跳过；Agent入口/既有恢复组50项通过、2项跳过。
+源码冻结后重建wheel，完整回归1737 passed、71 skipped、1条既有tar警告。
+归属记录不替代服务资源的操作授权，后续联合接回须一并落实该边界。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

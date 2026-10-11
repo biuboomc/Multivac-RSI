@@ -52,6 +52,10 @@ class OperationEvidence:
             stream.write(encoded);stream.flush();os.fsync(stream.fileno())
         return sha
 
+    def control_directory_for(self,identifier):
+        """Host-only canonical directory for evidence extensions."""
+        return self._path(identifier).parent
+
     def load(self,identifier,*,expected_sha256,artifacts):
         if not isinstance(expected_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_sha256):
             raise ValueError('operation manifest expected identity is required')
@@ -132,6 +136,14 @@ class OperationEvidence:
                 raise ValueError('terminal operation output declarations differ')
             for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
             self._verify_receipts(state,ledger)
+            if state.get('resource_receipts') and 'compute_bindings' not in state:
+                raise ValueError('resource receipts lack original operation compute bindings')
+            if 'compute_bindings' in state:
+                from rsiplat.operation_compute import OperationComputeBindings
+                records=OperationComputeBindings(self,folder.name,body['manifest_sha256']).load(state['compute_bindings'],ledger)
+                leases={record['lease_id']:record['payload']['role'] for record in records if record['phase']=='lease_request'}
+                if any(receipt['lease'] not in leases or leases[receipt['lease']]!=receipt['role'] for receipt in state['resource_receipts']):
+                    raise ValueError('terminal receipt differs from operation lease binding')
             snapshots.append({'manifest':manifest,'terminal':body,'state':state})
         return snapshots
 
