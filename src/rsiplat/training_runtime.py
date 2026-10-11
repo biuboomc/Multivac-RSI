@@ -28,6 +28,8 @@ def training_adapter_from_config(configuration,*,registry=None):
     capabilities=adapter.capabilities()
     if not isinstance(capabilities,TrainingCapabilities) or capabilities.name!=configured.get('adapter'):
         raise ValueError('training capability identity differs from configuration')
+    if capabilities.asynchronous or capabilities.resume_running:
+        raise ValueError('this training adapter contract does not implement async or running restoration')
     required=configured.get('required_algorithms',[])
     if (not isinstance(required,list) or any(not isinstance(name,str) or not name for name in required)
             or len(set(required))!=len(required) or not set(required)<=capabilities.algorithms):

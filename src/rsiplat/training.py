@@ -1,7 +1,7 @@
 """Library-independent, immutable training plans and adapter contracts."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
@@ -58,6 +58,10 @@ class TrainingPlan:
         for name,ref in self.inputs.items():
             if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',name) or not isinstance(ref,ArtifactRef):
                 raise ValueError('training inputs require safe names and typed references')
+            if (not isinstance(ref.id,str) or not ref.id or not isinstance(ref.sha256,str)
+                    or not re.fullmatch(r'[a-f0-9]{64}',ref.sha256) or type(ref.size_bytes) is not int
+                    or ref.size_bytes<0 or type(ref.is_dir) is not bool):
+                raise ValueError('training artifact reference fields are invalid')
         if isinstance(self.command,str) or not self.command or any(not isinstance(item,str) or not item for item in self.command):
             raise ValueError('training command must be a nonempty argv sequence')
         if isinstance(self.json_inputs,str) or len(set(self.json_inputs))!=len(self.json_inputs) or any(name not in self.inputs or self.inputs[name].is_dir for name in self.json_inputs):
@@ -71,6 +75,7 @@ class TrainingPlan:
         object.__setattr__(self,'inputs',MappingProxyType(dict(self.inputs)))
         object.__setattr__(self,'command',tuple(self.command))
         object.__setattr__(self,'json_inputs',tuple(self.json_inputs))
+        if not isinstance(self.metadata,Mapping):raise ValueError('training metadata must be an object')
         object.__setattr__(self,'metadata',freeze_json(self.metadata))
         object.__setattr__(self,'executor_sha256',hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest())
         json.dumps(self.to_dict(),allow_nan=False)
@@ -93,6 +98,69 @@ class TrainingAdapter(Protocol):
     def capabilities(self) -> TrainingCapabilities: ...
     def prepare(self, *, model: ArtifactRef, data: ArtifactRef, recipe: Mapping[str,object], artifacts: object) -> TrainingPlan: ...
     def train(self, plan: TrainingPlan, *, service: object, artifacts: object, parent: object | None = None) -> object: ...
+
+
+def _pointer(value):
+    if (not isinstance(value,str) or not value.startswith('/') or value=='/'
+            or re.search(r'~(?![01])',value) or any(not token for token in value[1:].split('/'))):
+        raise ValueError('recipe fields must use nonempty canonical JSON pointers')
+    return tuple(token.replace('~1','/').replace('~0','~') for token in value[1:].split('/'))
+
+
+@dataclass(frozen=True)
+class TrainingRecipePolicy:
+    """Startup authority, independent of the trainer's parameter vocabulary."""
+    base_recipe: Mapping[str,object]
+    mutable_fields: tuple[str,...] = ()
+
+    def __post_init__(self):
+        if not isinstance(self.base_recipe,Mapping):raise ValueError('base recipe must be an object')
+        if (not isinstance(self.mutable_fields,(list,tuple)) or any(not isinstance(item,str) for item in self.mutable_fields)
+                or len(set(self.mutable_fields))!=len(self.mutable_fields)):
+            raise ValueError('mutable recipe fields must be a distinct list')
+        for pointer in self.mutable_fields:_pointer(pointer)
+        object.__setattr__(self,'base_recipe',freeze_json(self.base_recipe))
+        object.__setattr__(self,'mutable_fields',tuple(self.mutable_fields))
+        json.dumps(thaw_json(self.base_recipe),allow_nan=False)
+
+    @property
+    def sha256(self):
+        body={'base_recipe':thaw_json(self.base_recipe),'mutable_fields':sorted(self.mutable_fields)}
+        return hashlib.sha256(json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+    def apply(self,changes):
+        if not isinstance(changes,Mapping):raise ValueError('recipe changes must map JSON pointers to values')
+        requested=[(_pointer(pointer),value) for pointer,value in changes.items()]
+        permitted=[_pointer(pointer) for pointer in self.mutable_fields]
+        for path,_ in requested:
+            if not any(path[:len(scope)]==scope for scope in permitted):
+                raise PermissionError('recipe field is outside configured modification scope')
+        paths=[path for path,_ in requested]
+        if any(left!=right and left[:len(right)]==right for left in paths for right in paths):
+            raise ValueError('recipe changes cannot replace both a parent and its child')
+        result=thaw_json(self.base_recipe)
+        for path,value in requested:
+            current=result
+            for key in path[:-1]:
+                if key not in current or not isinstance(current[key],dict):
+                    raise ValueError('recipe change parent must be an existing object')
+                current=current[key]
+            current[path[-1]]=thaw_json(freeze_json(value))
+        json.dumps(result,allow_nan=False)
+        return result
+
+
+def prepare_training_request(adapter,*,policy,changes,model,data,artifacts):
+    """Compile Agent changes against startup authority, not a replacement recipe."""
+    if not isinstance(policy,TrainingRecipePolicy):raise TypeError('training requires a typed recipe policy')
+    plan=adapter.prepare(model=model,data=data,recipe=policy.apply(changes),artifacts=artifacts)
+    if not isinstance(plan,TrainingPlan):raise TypeError('training adapter must return a typed plan')
+    capabilities=adapter.capabilities()
+    if not isinstance(capabilities,TrainingCapabilities) or plan.adapter!=capabilities.name or plan.algorithm not in capabilities.algorithms:
+        raise ValueError('prepared training plan differs from declared capabilities')
+    return replace(plan,metadata={**thaw_json(plan.metadata),'recipe_policy_sha256':policy.sha256,
+                                 'recipe_changes':thaw_json(freeze_json(changes)),
+                                 'requested_model_sha256':model.sha256,'requested_data_sha256':data.sha256})
 
 
 # The bootstrap is framework-independent. It checks artifact identities, binds

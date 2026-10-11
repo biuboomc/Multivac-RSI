@@ -49,7 +49,7 @@ class LlamaFactoryAdapter:
         managed={'model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'}
         if set(prepared)&managed:raise ValueError('model, data and output paths are bound by the adapter')
         algorithm=prepared.get('stage')
-        if algorithm not in self.capabilities().algorithms:raise ValueError('LlamaFactory algorithm is not declared')
+        if not isinstance(algorithm,str) or algorithm not in self.capabilities().algorithms:raise ValueError('LlamaFactory algorithm is not declared')
         if prepared.get('finetuning_type')!='full':raise ValueError('initial LlamaFactory adapter requires full weights; LoRA export is not implemented')
         names=prepared.get('dataset')
         if not isinstance(names,str) or not names.strip():raise ValueError('recipe dataset names are required')
@@ -73,12 +73,17 @@ class LlamaFactoryAdapter:
         if not {'model','data','recipe'}<=set(plan.inputs) or not plan.inputs['model'].is_dir or not plan.inputs['data'].is_dir:
             raise ValueError('training plan lacks its bound model, dataset or recipe')
         body=json.loads(artifacts.read_text(plan.inputs['recipe']))
+        if not isinstance(body,dict):raise ValueError('training recipe must be an object')
         expected={'model_name_or_path':'{input:model}','dataset_dir':'{input:data}',
                   'output_dir':'{output}','do_train':True,'overwrite_output_dir':False}
         if any(type(body.get(key)) is not type(value) or body.get(key)!=value for key,value in expected.items()):
             raise ValueError('training recipe managed paths or flags were rebound')
         if body.get('stage')!=plan.algorithm or body.get('finetuning_type')!='full':
             raise ValueError('training recipe differs from declared algorithm or output format')
+        registry=json.loads((Path(artifacts.resolve(plan.inputs['data']))/'dataset_info.json').read_text(encoding='utf-8'))
+        names=body.get('dataset')
+        if not isinstance(names,str) or not names.strip() or not isinstance(registry,dict) or any(name.strip() not in registry for name in names.split(',')):
+            raise ValueError('training recipe datasets differ from the frozen registry')
         result=service.run_plan(plan,parent=parent)
         if result.ok:
             path=Path(artifacts.resolve(result.candidate.artifacts[0]))

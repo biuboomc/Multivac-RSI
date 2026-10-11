@@ -150,3 +150,14 @@ def test_adapter_rejects_partial_lora_output_even_if_command_succeeds(prepared):
     with pytest.raises(ValueError,match='full model checkpoint'):
         adapter.train(plan_for(host,adapter,refs),service=host.agent_context().train,artifacts=host.artifacts)
     assert all(live.rec.state.terminal for live in host.gateway._live.values())
+
+
+def test_rewritten_recipe_dataset_is_rechecked_before_execution(prepared):
+    host,adapter,refs,_=prepared
+    plan=plan_for(host,adapter,refs)
+    body=json.loads(host.artifacts.read_text(plan.inputs['recipe']));body['dataset']='undeclared'
+    changed=host.artifacts.add_text(json.dumps(body),'modified_recipe.json')
+    plan=replace(plan,inputs={**plan.input_refs(),'recipe':changed})
+    with pytest.raises(ValueError,match='frozen registry'):
+        adapter.train(plan,service=host.agent_context().train,artifacts=host.artifacts)
+    assert not host.gateway._live

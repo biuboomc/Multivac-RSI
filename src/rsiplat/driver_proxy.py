@@ -72,18 +72,24 @@ class DriverStreamProxy:
                     self.error(400,'invalid_request_length');return
                 length=int(lengths[0])
                 if not 0<length<=max_body_bytes:self.error(413,'request_body_limit');return
-                identity=None
+                identity=None;invalid_identity=False
                 if request_identity_header is not None:
                     ids=self.headers.get_all(request_identity_header,[])
                     if len(ids)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ids[0]):
-                        self.error(400,'invalid_request_identity');return
-                    binding=[request_identity_namespace,owner.driver.spec.base_url,owner.driver.spec.model,
-                             owner.driver.spec.api_protocol,ids[0]]
-                    identity='driver-logical-'+hashlib.sha256(json.dumps(binding,separators=(',',':')).encode()).hexdigest()
+                        invalid_identity=True
+                    else:
+                        binding=[request_identity_namespace,owner.driver.spec.base_url,owner.driver.spec.model,
+                                 owner.driver.spec.api_protocol,ids[0]]
+                        identity='driver-logical-'+hashlib.sha256(json.dumps(binding,separators=(',',':')).encode()).hexdigest()
                 stream=None;started=False
                 try:
                     payload=self.rfile.read(length)
                     if len(payload)!=length:raise ValueError('truncated request')
+                    if invalid_identity:
+                        # Drain only the already authenticated, valid bounded
+                        # frame before closing, so unread body bytes cannot
+                        # reset the connection and hide the rejection response.
+                        self.error(400,'invalid_request_identity');return
                     kwargs={'reject_unresolved':True}
                     if identity is not None:kwargs['request_id']=identity
                     stream=owner.driver.stream_request(payload,**kwargs)

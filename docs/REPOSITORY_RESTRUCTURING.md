@@ -297,6 +297,28 @@ wheel从干净源码重建并增加新模块源码一致性检查；完整回归
 字段范围、异步状态/恢复和完整Monitor训练回执需后续实现。没有GPU、模型、
 候选库安装或远端部署；三库实际组合与五项复现验收保持pending。
 
+## 第十二批：配置化recipe修改权限（2026-10-12）
+
+新增公共TrainingRecipePolicy，冻结启动前base_recipe和mutable_fields。编译
+请求只接受JSON pointer改动，按解码的字段路径段授权；拒绝越权字段、父对象
+替换绕过叶权限、父/子冲突和非有限值，缺省无可改字段。计划绑定policy摘要、
+实际改动和请求的模型/数据身份，复核插件返回的计划与能力声明。不在Kernel
+枚举训练库参数名。完整Agent入口及模型/数据修改范围仍需后续装配。
+
+强化训练计划ArtifactRef/metadata形状；LlamaFactory执行时重新核验数据注册表，
+不能通过手工构造recipe绕过prepare。同步注册装配拒绝声明异步/运行恢复的
+插件，避免传递未实现的能力。新增11项公共权限检查及1项数据声明绕过检查。
+
+完整回归发现既有Driver身份拒绝测试出现Windows ConnectionAbortedError：
+代理尚未读完已认证、长度有效且有上界的正文即返回400并关闭。修正为先消费
+这个已验证frame再拒绝身份；不改变未授权/非法长度的早期拒绝，不转发上游。
+既有身份/重试/预算检查通过，没有新增模型调用。wheel从干净源码重建，并
+将driver_proxy加入源码一致性检查。最终完整回归1567 passed、69 skipped、
+1条既有tar解包弃用警告。没有GPU、模型、环境安装或远端部署。
+
+这仍是Host端公共编译与协议证据，未宣称Agent训练闭环、三库组合或五任务
+已经验收。下一步继续统一启动配置、Agent操作绑定及训练生命周期。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

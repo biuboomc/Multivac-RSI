@@ -63,6 +63,30 @@ model_ref与dataset_ref是已授权、冻结的目录ArtifactRef；Agent不接�
 model_name_or_path、dataset_dir、output_dir、do_train、overwrite_output_dir由
 插件绑定，prepare拒绝用户recipe覆盖，train再次检查，不能手工改计划绕过。
 其他科学参数仍传给库校验，后续Agent入口需按启动配置进一步限制可修改字段。
+现在公共TrainingRecipePolicy可冻结base_recipe和mutable_fields。Host使用
+prepare_training_request编译Agent提交的JSON pointer改动，不接收任意整份recipe
+替换。字段权限按路径段比较，允许配置一个子树或某个叶字段；父字段替换不能
+绕过叶字段权限，混合父/子替换请求会拒绝。缺省mutable_fields为空，即不可改。
+计划记录policy摘要、改动及原始模型/数据摘要。示例：
+
+```python
+from rsiplat.training import TrainingRecipePolicy, prepare_training_request
+
+policy = TrainingRecipePolicy(
+    {"stage": "sft", "dataset": "train", "finetuning_type": "full", "learning_rate": 1e-5},
+    ("/learning_rate",),
+)
+plan = prepare_training_request(
+    adapter, policy=policy, changes={"/learning_rate": 2e-5},
+    model=model_ref, data=dataset_ref, artifacts=host.artifacts,
+)
+```
+
+字段名来自用户配置，不是Kernel的训练参数白名单。上述接口仍是Host端装配，
+完整Agent入口、模型/数据的可修改范围和发布权限尚未落实，不据此宣称端到端
+授权已经完成。同步training注册装配拒绝声明异步或运行恢复的插件，避免把尚未
+实现的生命周期能力传给调用方。
+
 当前只声明sft/dpo与finetuning_type=full；LoRA导出未实现，不能把adapter权重
 当作完整模型。输出至少须有config.json和非空model*.safetensors或
 pytorch_model*.bin；这只是结构检查，不替代推理加载验证。
