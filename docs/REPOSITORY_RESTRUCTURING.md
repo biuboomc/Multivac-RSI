@@ -65,6 +65,11 @@ Agent读取反馈并续轮/选择 → 声明的固定final协议 → 回收资�
 - 配置锁定角色镜像时，Agent只能使用相同引用或同一完整SHA256摘要。
   未锁定的镜像语法由所选backend处理，不在Gate里按backend类名猜测。
 - 删除只服务旧registry/训练镜像假设的未使用helper，不建立另一组fallback。
+- 配置迁移已跟进：四个开放原始资源的任务包补齐显式`lease_images`；
+  三个既有远端示例保留显式`agent.worker.image`；AAR保持reviewed action。
+  配置位置、逐任务映射和缺失的标准示例见
+  [启动配置说明](../examples/run_configs/README.md)。五任务包及四份现有配置
+  静态检查通过，相关61项本地测试通过，未实跑。
 - 旧GPQA/AI4AI/Gödel policy绑定保留在adapter兼容catalog，未改评测数据、
   得分公式或隐藏反馈权限。新旧评测生命周期尚未合并。
 
@@ -83,3 +88,19 @@ Unix socket支持；主动排除的两个用例分别需要Windows symlink特权
 
 每一批只报告：改了什么、去掉了哪些特例、保留了什么兼容、验证了什么、
 哪些仍未完成。实验结果、任务复现、平台可用性分别验收。
+
+## 尚在承担的历史兼容成本
+
+| 路径 | 是否仍影响新运行 | 下一步 |
+|---|---|---|
+| `EvalBroker.__post_init__`无条件resolve旧policy | 是，当前现代评测也进入初始化兼容路径 | 现代EvaluationBackend直接承担候选与投影契约；旧profile明确走legacy桥，不自动识别 |
+| `runner.main.select_loop_mode`缺声明回退host_orchestrated | 配置产品入口强制agent_owned，但旧直接runner调用仍可进入 | 正式默认只用Agent路径；Host循环显式隔离成legacy入口 |
+| `extra.train_image`与`lease_images.train`并存 | 是，任务适配器仍读取旧字段 | 在装配边界规范化并查冲突，适配器读取同一公开角色配置 |
+| TaskSetup访问Host/Broker私有字段 | 是 | 补公开状态/服务接口，再迁移插件调用，不给每个任务增加新Host入口 |
+| 旧workspace/native checkpoint/snapshot恢复 | 仅显式恢复时进入，但代码仍在包内 | 保留旧证据，隔离迁移读取和当前runtime恢复；不承诺旧运行已通过新代码恢复验收 |
+| 老launcher、Host close-loop脚本 | 非`rsiplat-run`默认入口，但仍可直接执行 | 列清调用者和保留用途，标记legacy，逐步退出发行入口 |
+| 多任务分支cherry-pick公共代码 | 开发/发布负担，非Agent研究环节 | 平台只在公共分支整合，旧任务分支保留证据；不继续盲目同步旧迁移代码 |
+
+已经删除的镜像常量和CLI替换helper没有新增兼容alias。第一批将任务policy移到
+adapter目录只是明确边界，不能宣称历史兼容已清零。下一批优先收敛配置权威
+来源和正式会话入口，再消除现代评测对旧policy的依赖。

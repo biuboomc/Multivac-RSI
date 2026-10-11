@@ -182,6 +182,12 @@
     "audit_rules_ref": ""
   },
   "extra": {
+    "lease_images": {
+      "train": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "infer": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "env": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "worker": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9"
+    },
     "metric": "gpqa_diamond_accuracy_gain",
     "scope": "package_dual_profile",
     "full_split": "seed23_random_100",
