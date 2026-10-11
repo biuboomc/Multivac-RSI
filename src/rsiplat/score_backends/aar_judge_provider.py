@@ -62,11 +62,14 @@ class AarOpenAIJudge:
 
     def __init__(self, spec: AarJudgeProviderSpec, *, opener=None,
                  usage_journal: str | Path | None = None,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, json_request=None):
+        if json_request is not None and not callable(json_request):
+            raise TypeError('AAR judge JSON transport must be callable')
         if spec.provider_attempt_budget is not None and usage_journal is None:
             raise ValueError("AAR judge provider budget requires a durable usage journal")
         self.spec = spec
         self.opener = opener or urlopen
+        self.json_request=json_request
         self.sleep = sleep
         self.logical_requests = 0
         self.provider_attempts = 0
@@ -121,8 +124,11 @@ class AarOpenAIJudge:
                               headers={"Authorization":"Bearer "+key,
                                        "Content-Type":"application/json"},method="POST")
             try:
-                with self.opener(request,timeout=self.spec.timeout_s) as response:
-                    raw = json.loads(response.read())
+                if self.json_request is not None:
+                    raw=self.json_request(model,json.loads(body))
+                else:
+                    with self.opener(request,timeout=self.spec.timeout_s) as response:
+                        raw = json.loads(response.read())
                 content = raw["choices"][0]["message"]["content"]
                 if not isinstance(content,str):
                     raise ValueError("judge response lacked text")

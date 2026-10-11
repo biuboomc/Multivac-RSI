@@ -5,6 +5,70 @@ from urllib.error import HTTPError
 
 import pytest
 
+
+def test_bounded_judge_preserves_protocol_and_charges_root_budget(gpu_host,monkeypatch,tmp_path):
+    import io
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.driver_transport import configured_model_client
+    from test_configured_model_client import selected
+    selected(monkeypatch)
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','private-fixture-key')
+    requests=[]
+    def opener(request,timeout):
+        requests.append(json.loads(request.data))
+        return io.BytesIO(json.dumps({'choices':[{'message':{'content':'YES'}}],
+            'usage':{'prompt_tokens':9,'completion_tokens':1,'total_tokens':10}}).encode())
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',max_attempts=1)
+    driver=AgentDriverSpec(kind='openai_compatible',base_url=spec.base_url,model='fixed-judge',api_key_env=spec.api_key_env)
+    before=gpu_host.budget.remaining().llm_tokens
+    journal=tmp_path/'judge_attempts.jsonl'
+    with configured_model_client(gpu_host,driver,{'kind':'budgeted_proxy','bounds_plugin':'fixture'},opener=opener) as client:
+        judge=AarOpenAIJudge(spec,usage_journal=journal,json_request=lambda model,payload:client.request_json('/chat/completions',payload))
+        assert judge('fixed-judge','Private rubric') is True
+    assert gpu_host.budget.remaining().llm_tokens==before-10
+    assert requests[0]['model']=='fixed-judge' and requests[0]['temperature']==0
+    assert requests[0]['max_tokens']==spec.max_tokens
+    assert requests[0]['messages'][0]['content']=='Private rubric'+VERDICT_SUFFIX
+    assert 'Private rubric' not in journal.read_text() and 'private-fixture-key' not in journal.read_text()
+
+
+def test_missing_bounded_usage_does_not_retry_a_paid_judge_request(gpu_host,monkeypatch):
+    import io
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.driver_transport import configured_model_client
+    from rsiplat.driver_requests import DriverUsageUnavailable
+    from test_configured_model_client import selected
+    selected(monkeypatch);monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','fixture-key')
+    calls=[]
+    def opener(request,timeout):
+        calls.append(True)
+        return io.BytesIO(json.dumps({'choices':[{'message':{'content':'YES'}}]}).encode())
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',max_attempts=6)
+    before=gpu_host.budget.remaining().llm_tokens
+    driver=AgentDriverSpec(base_url=spec.base_url,model='fixed-judge',api_key_env=spec.api_key_env)
+    with configured_model_client(gpu_host,driver,{'kind':'budgeted_proxy','bounds_plugin':'fixture'},opener=opener) as client:
+        judge=AarOpenAIJudge(spec,json_request=lambda model,payload:client.request_json('/chat/completions',payload))
+        with pytest.raises(DriverUsageUnavailable):judge('fixed-judge','rubric')
+    assert calls==[True] and gpu_host.budget.remaining().llm_tokens==before-100
+
+
+def test_shared_token_budget_refuses_judging_before_network(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from rsiplat.budget import Budget,Ledger,TokenBudgetRejected
+    from rsiplat.spec import BudgetSpec
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.driver_transport import configured_model_client
+    from test_configured_model_client import selected
+    selected(monkeypatch);monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','fixture-key')
+    host=SimpleNamespace(budget=Budget(BudgetSpec(wall_s=60,llm_tokens=50),Ledger(tmp_path/'ledger.jsonl')))
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',max_attempts=6)
+    driver=AgentDriverSpec(base_url=spec.base_url,model='fixed',api_key_env=spec.api_key_env)
+    with configured_model_client(host,driver,{'kind':'budgeted_proxy','bounds_plugin':'fixture'},
+                                 opener=lambda *_a,**_kw:pytest.fail('admission must precede network')) as client:
+        judge=AarOpenAIJudge(spec,json_request=lambda model,payload:client.request_json('/chat/completions',payload))
+        with pytest.raises(TokenBudgetRejected):judge('fixed','rubric')
+    assert host.budget.remaining().llm_tokens==50
+
 from rsiplat.score_backends.aar_judge_provider import (
     AarJudgeProviderSpec, AarOpenAIJudge, VERDICT_SUFFIX)
 from rsiplat.score_backends.aar_judge_rpc import (

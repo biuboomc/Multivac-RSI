@@ -7,6 +7,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from contextlib import contextmanager
 from rsiplat.compute.backend import BackendError
 
 from rsiplat.compute.backend import NetworkMode
@@ -16,6 +17,27 @@ from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
 from rsiplat.score_backends.aar_judge_rpc import AarJudgeMailbox, WorkerJudgeClient
 from rsiplat.score_backends.aar_native_composite import BENCHMARKS, SOURCE_SHA256
 from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+
+
+def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch):
+    closed=[];models=[]
+    @contextmanager
+    def client(host,driver,transport):
+        models.append(driver.model)
+        if driver.model=='judge-b':raise ValueError('unsupported bound')
+        try:yield SimpleNamespace(request_json=lambda *_a:pytest.fail('no inference during negotiation'))
+        finally:closed.append(driver.model)
+    monkeypatch.setattr('rsiplat.driver_transport.configured_model_client',client)
+    provider=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY')
+    spec=module.AarNativeComputeSpec(image='registry/test@sha256:'+'a'*64,python='/usr/bin/python3',
+        upstream_root=tmp_path,suite_dir=tmp_path,contract_path=tmp_path/'contract.json',platform_source=tmp_path,
+        evaluation_protocol={},provider=provider,judge_model_map={'gpt-4':'judge-a','gpt-4o':'judge-b'},max_judge_requests=2,
+        judge_transport={'kind':'budgeted_proxy','bounds_plugin':'fixture'})
+    with pytest.raises(TypeError):spec.judge_transport['bounds_plugin']='changed'
+    runner=module.AarNativeComputeRunner(SimpleNamespace(),spec)
+    monkeypatch.setattr(module.AarNativeComputeRunner,'_evaluate',lambda *_a,**_kw:pytest.fail('no HEVAL before all clients bind'))
+    with pytest.raises(ValueError,match='unsupported'):runner(tmp_path/'candidate',run_dir=tmp_path/'run')
+    assert models==['judge-a','judge-b'] and closed==['judge-a']
 
 
 def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkeypatch):

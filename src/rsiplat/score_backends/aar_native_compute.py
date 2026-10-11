@@ -7,6 +7,7 @@ worker; this module supplies only AAR's fixed evaluation protocol.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -42,8 +43,15 @@ class AarNativeComputeSpec:
     timeout_s: int = 14400
     cpu: int = 8
     mem_gb: int = 128
+    judge_transport: Mapping[str, object] | None = None
 
     def __post_init__(self):
+        if self.judge_transport is not None:
+            from rsiplat.driver_transport import validate_transport
+            from rsiplat.config_snapshot import freeze_json
+            transport=validate_transport(self.judge_transport)
+            if not transport:raise ValueError('configured judge transport cannot be empty')
+            object.__setattr__(self,'judge_transport',freeze_json(transport))
         if (type(self.max_judge_prompt_chars) is not int
             or not 1 <= self.max_judge_prompt_chars <= 1048576):
             raise ValueError('AAR judge prompt limit must be an integer between 1 and 1048576')
@@ -66,6 +74,22 @@ class AarNativeComputeRunner:
         self.host, self.spec = host, spec
 
     def __call__(self, candidate: Path, *, run_dir: Path) -> dict[str, object]:
+        # Negotiate every configured judge model before allocating HEVAL. All
+        # requests stay on the Host; only the private mailbox reaches workers.
+        with ExitStack() as clients:
+            sender=None
+            if self.spec.judge_transport:
+                from rsiplat.agent_driver import AgentDriverSpec
+                from rsiplat.driver_transport import configured_model_client
+                bound={}
+                for model in sorted(set(self.spec.judge_model_map.values())):
+                    driver=AgentDriverSpec(kind='openai_compatible',base_url=self.spec.provider.base_url,
+                        model=model,api_key_env=self.spec.provider.api_key_env,timeout_s=self.spec.provider.timeout_s)
+                    bound[model]=clients.enter_context(configured_model_client(self.host,driver,self.spec.judge_transport))
+                sender=lambda model,payload:bound[model].request_json('/chat/completions',payload)
+            return self._evaluate(candidate,run_dir=run_dir,json_request=sender)
+
+    def _evaluate(self, candidate: Path, *, run_dir: Path, json_request=None) -> dict[str, object]:
         spec, host = self.spec, self.host
         if host.task.roles[Role.HEVAL].network is not NetworkMode.NONE:
             raise ValueError('AAR private evaluator must have no external network')
@@ -133,8 +157,9 @@ class AarNativeComputeRunner:
                 (Path(candidate), '/job/model'),
             ):
                 compute.put(lease, source, target)
+            judge_options={'json_request':json_request} if json_request is not None else {}
             judge = AarOpenAIJudge(spec.provider,
-                usage_journal=host.run_dir / 'heval/private_judge_usage.jsonl')
+                usage_journal=host.run_dir / 'heval/private_judge_usage.jsonl',**judge_options)
             service = HostJudgeService(mailbox, model_map=spec.judge_model_map,
                 judge=judge, max_requests=spec.max_judge_requests,
                 max_prompt_chars=spec.max_judge_prompt_chars)

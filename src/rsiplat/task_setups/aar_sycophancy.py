@@ -33,7 +33,7 @@ class AarSycophancyTaskSetup:
                  platform_source, train_image, eval_image, train_python, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
                  max_judge_requests, train_timeout_s=1800, train_queue_timeout_s=7200,
-                 eval_timeout_s=14400, max_judge_prompt_chars=20000, monitor_transport=None):
+                 eval_timeout_s=14400, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
@@ -57,6 +57,7 @@ class AarSycophancyTaskSetup:
         self._judge_provider_options=dict(judge_provider)
         from rsiplat.driver_transport import validate_transport
         self.monitor_transport=validate_transport(monitor_transport)
+        self.judge_transport=validate_transport(judge_transport)
         self._model_clients=ExitStack()
 
     def _symbol(self,module,name,current):
@@ -247,7 +248,8 @@ class AarSycophancyTaskSetup:
             evaluation_protocol=self.protocol,provider=self.judge_spec,
             judge_model_map=self.judge_model_map,max_judge_requests=self.max_judge_requests,
             max_judge_prompt_chars=self.max_judge_prompt_chars,
-            timeout_s=self.eval_timeout_s))
+            timeout_s=self.eval_timeout_s,
+            **({'judge_transport':self.judge_transport} if self.judge_transport else {})))
         registry=default_evaluation_registry()
         self._symbol('aar_evaluation','register_aar_evaluation',register_aar_evaluation)(registry,runner=native,protocol=self.protocol,
             baseline_path=host.run_dir/'heval/private_matched_baseline.json',
