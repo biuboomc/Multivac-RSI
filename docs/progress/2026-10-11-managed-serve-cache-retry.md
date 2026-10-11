@@ -1,5 +1,59 @@
 # Real managed serve: cache failure retained, independent retry
 
+## Current evidence (supersedes the historical waiting states below)
+
+All three GPU diagnostics are terminal and independently confirmed scheduler
+Stopped. The first controller deadline completed and released its lease. The
+second process exited during startup and released its lease; its root log was
+not captured before release, so no exact cause is claimed for that run.
+
+Triton3.6's default FileCacheManager publishes from a nested temporary directory.
+An actual zero-GPU worker with Landlock ABI1 reproduced errno18 EXDEV. Moving
+the cache root to /tmp alone does not remove that cross-directory operation.
+The opt-in `rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager`
+uses a temporary file in the destination's own parent, retaining atomic replace
+without granting filesystem permissions. The vendor TRITON_CACHE_MANAGER
+selector enables it; normal platform imports require no Triton dependency.
+
+Run `triton-atomic-proof-20261011-501ce4cd06` verified the original failure, actual
+vendor selection, binary get/put and group operations on ABI1/Triton3.6. Its
+proof artifact SHA256 is
+`1a749e4b98f132e7f34238d3b8cbba65b2df3208a282e8ea7a08f81d44e7e78a`.
+Lease released. Corrected tests produced Windows25 passed/1 POSIX skip and
+Linux4 passed without warnings (`atomic-cache-tests-20261011-f7551072b5`).
+Earlier threaded tests emitted writer failure warnings and are not counted as
+clean validation. Implementation15134cb and test correction63fc879 have been
+synchronized to all five task branches.
+
+Third GPU run `managed-vllm-process-proof-20261011-f3bf64ab6c` used immutable
+runtime15134cb and explicitly selected that adapter. Its preserved
+`private_service.log` shows actual weight loading, torch compilation, CUDA graph
+capture and HTTP200 /v1/models. It then failed closed during initial process
+identity observation (`DriverServiceUnavailable`). No inference was dispatched;
+successful startup is not a successful identity/usage/stop-refusal proof.
+Service log SHA256:
+`f9c0b378e68bf8e1b15340243887b245fb2ef63a85e057d46b74c87429472f16`.
+Lease914bd1830a6f released and exact scheduler job
+`managed-driver-proof-20261011-121421-9b71f8-1d8fa` independently Stopped.
+
+A separate zero-GPU diagnostic `process-observer-preflight-20261011-3463f291d5`
+uses the same Host background launch and actual Compute connect_exec observer
+to retain the precise probe stderr. It has no provider calls or research
+candidates. It reproduced PermissionError13 resolving /proc/PID/exe and
+independently confirmed its worker Stopped. The model startup failure hypothesis
+is therefore not the explanation for the third GPU run.
+
+The independent Linux observer now accepts an explicit `identity_profile`.
+Default `executable` retains the original requirement and fails closed without
+fallback. Opt-in `lifecycle` fingerprints profile, PID, start ticks, boot ID and
+command digest, with the existing second start/state check. It does not read or
+authenticate the executable pathname. Neither profile authenticates HTTP
+listeners or prevents in-place process mutation. Actual managed-worker
+replacement/exit and new GPU inference/stop checks remain to be verified with
+the explicit lifecycle profile; these limits cannot be hidden behind the hash.
+
+## Historical observations
+
 First process-identity deployment diagnostic
 `managed-vllm-process-proof-20261011-615b27b6f3` reached an actual Running
 Role.DEPLOY worker, staged Qwen and launched vLLM through Host.launch_vllm_serve.

@@ -31,6 +31,12 @@ Agent可以补齐后使用同一attempt_id重试。它只检查配置要求的�
 覆盖、硬隔离、N层RSI/安全重放/实际重连、外部用户首跑与自有插件接入验收。
 历史技术closure、契约测试或单次SDK诊断不能替代这些要求。
 
+受管本地serve补充：Triton缓存适配器已在真实Landlock ABI1环境通过默认失败/
+显式选择/二进制和group验证，GPU vLLM随后完成模型加载、编译和HTTP200健康
+检查。身份检查因/proc/PID/exe权限被拒绝而失败，未派发推理；worker均已释放。
+新增显式lifecycle身份profile，默认完整profile仍失败关闭；真实推理和停止拒绝
+仍需验证。详见 `progress/2026-10-11-managed-serve-cache-retry.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。
