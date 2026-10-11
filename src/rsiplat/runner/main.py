@@ -348,7 +348,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 session_id=args.session_id,
                 max_turns=cap,
             )
-            ok = report.get("stop") not in {"turn_error", "provider_refusal", "driver_usage_unresolved"}
+            ok = report.get("stop") not in {"turn_error", "provider_refusal", "driver_usage_unresolved", "driver_service_unavailable"}
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)

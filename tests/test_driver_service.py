@@ -1,0 +1,86 @@
+import json
+import threading
+from dataclasses import replace
+
+import pytest
+
+from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+from rsiplat.compute.backend import BackendState
+from rsiplat.compute.lease import LeaseSpec,Role
+from rsiplat.driver_service import register_driver_service,DriverServiceGuard,DriverServiceUnavailable
+
+
+def service(host):
+    compute=host.host_compute()
+    lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0))
+    compute.wait(lease,'READY',timeout_s=10)
+    driver=AgentDriverSpec(kind='local_serve',base_url='http://service/v1',model='model')
+    binding=register_driver_service(host,name='controller-v1',lease_id=lease,base_url=driver.base_url,model=driver.model)
+    return compute,lease,driver,DriverServiceGuard(host,'controller-v1',driver),binding
+
+
+def test_stopped_lease_refuses_without_reserving_or_sending(gpu_host):
+    compute,lease,spec,guard,_=service(gpu_host)
+    compute.release(lease)
+    driver=OpenAICompatibleDriver(spec,budget=gpu_host.budget,request_token_bound=lambda *args:64,
+        request_context=guard.request,opener=lambda *args,**kw:pytest.fail('must not send'))
+    before=gpu_host.budget.remaining().llm_tokens
+    with pytest.raises(DriverServiceUnavailable):driver.complete('diagnostic',max_tokens=1)
+    assert gpu_host.budget.remaining().llm_tokens==before
+
+
+def test_changed_handle_and_missing_or_mismatched_binding_refused(gpu_host):
+    _,lease,spec,guard,_=service(gpu_host)
+    with pytest.raises(ValueError):DriverServiceGuard(gpu_host,'missing',spec)
+    with pytest.raises(ValueError):DriverServiceGuard(gpu_host,'controller-v1',replace(spec,model='other'))
+    gpu_host.gateway._live[lease].handle='different-handle'
+    with pytest.raises(DriverServiceUnavailable):
+        with guard.request():pass
+
+
+def test_service_name_cannot_rebind_or_bind_research_lease(gpu_host):
+    compute,lease,spec,_,_=service(gpu_host)
+    with pytest.raises(ValueError,match='already bound'):
+        register_driver_service(gpu_host,name='controller-v1',lease_id=lease,base_url=spec.base_url,model=spec.model)
+    training=compute.request(LeaseSpec(Role.TRAIN,'image',60,gpu=0))
+    with pytest.raises(ValueError,match='Host-owned deployment'):
+        register_driver_service(gpu_host,name='research',lease_id=training,base_url=spec.base_url,model=spec.model)
+
+
+def test_observation_failure_is_refusal_not_lease_termination(gpu_host,monkeypatch):
+    _,lease,_,guard,_=service(gpu_host)
+    original=gpu_host.gateway._live[lease].rec.state
+    def fail(*args):raise TimeoutError('observation failed')
+    monkeypatch.setattr(gpu_host.backend,'status',fail)
+    with pytest.raises(DriverServiceUnavailable):
+        with guard.request():pass
+    assert gpu_host.gateway._live[lease].rec.state==original
+
+
+def test_release_waits_for_stream_to_finish_accounting(gpu_host,monkeypatch):
+    compute,lease,spec,guard,_=service(gpu_host)
+    driver=OpenAICompatibleDriver(spec,budget=gpu_host.budget,request_token_bound=lambda *args:64,
+        request_context=guard.request)
+    event={'id':'response','choices':[],'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}}
+    def upstream(*args):
+        yield ('data: '+json.dumps(event)+'\n\n').encode()
+        yield b'data: [DONE]\n\n'
+    monkeypatch.setattr(driver,'_send_stream_request',upstream)
+    stream=driver.stream_request(json.dumps({'model':'model','stream':True}).encode())
+    next(stream)
+    entered=threading.Event();released=threading.Event()
+    def release():entered.set();compute.release(lease);released.set()
+    thread=threading.Thread(target=release);thread.start()
+    assert entered.wait(2)
+    assert not released.wait(.05)
+    list(stream)
+    thread.join(2)
+    assert released.is_set()
+    assert gpu_host.budget.remaining().llm_tokens==gpu_host.task.budget.llm_tokens-2
+
+
+def test_remote_terminated_backend_refuses_active_local_lease(gpu_host,monkeypatch):
+    _,_,_,guard,_=service(gpu_host)
+    monkeypatch.setattr(gpu_host.backend,'status',lambda *args:BackendState.GONE)
+    with pytest.raises(DriverServiceUnavailable):
+        with guard.request():pass

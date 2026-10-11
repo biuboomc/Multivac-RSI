@@ -17,12 +17,14 @@ SCOPE_ENV='RSI_DRIVER_PROXY_SCOPE_ID'
 
 def validate_transport(value):
     if not value:return {}
-    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port'}:
+    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port','service_binding'}:
         raise ValueError('invalid configured driver transport fields')
     result=dict(value)
     if result.get('kind')!='budgeted_proxy' or not isinstance(result.get('bounds_plugin'),str) or not result['bounds_plugin']:
         raise ValueError('driver transport requires budgeted_proxy and an explicit bounds plugin')
     if not isinstance(result.get('options',{}),Mapping):raise ValueError('driver bounds options must be an object')
+    if 'service_binding' in result and (not isinstance(result['service_binding'],str) or not result['service_binding'].strip()):
+        raise ValueError('driver service_binding requires a configured service name')
     for name in ('listen_host','advertise_host'):
         if name in result and (not isinstance(result[name],str) or not result[name] or any(c in result[name] for c in '/\\\r\n @?#')):
             raise ValueError('invalid driver proxy address')
@@ -66,6 +68,11 @@ def configured_driver_transport(host,spec,*,worker=None):
         role=Role(worker.get('role','agent'))
         if role not in {Role.AGENT,Role.WORKER} or host.gateway.task.roles[role].network is not NetworkMode.OPEN:
             raise ValueError('driver proxy worker requires a connected runtime role')
+    guard=None
+    if config.get('service_binding'):
+        from rsiplat.driver_service import DriverServiceGuard
+        guard=DriverServiceGuard(host,config['service_binding'],spec.driver)
+        with guard.request():pass  # Refuse stale deployment before proxy/worker allocation.
     bound=selected_bound_entry(config['bounds_plugin']).load()(driver=spec.driver,**dict(config.get('options',{})))
     proxy=None
     try:
@@ -77,7 +84,8 @@ def configured_driver_transport(host,spec,*,worker=None):
             raise ValueError('driver bound plugin cannot satisfy enforced request metering')
         key=os.environ.get(spec.driver.api_key_env) if spec.driver.api_key_env else None
         if spec.driver.api_key_env and not key:raise ValueError('configured Agent credential environment variable is missing')
-        driver=OpenAICompatibleDriver(spec.driver,api_key=key,budget=host.budget,request_token_bound=bound.bound_request)
+        driver=OpenAICompatibleDriver(spec.driver,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
+            request_context=guard.request if guard is not None else None)
         proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
             port=config.get('port',0)).start()
         host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname

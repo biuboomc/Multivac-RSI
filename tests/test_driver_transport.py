@@ -91,7 +91,8 @@ def test_local_launch_strips_original_credential_environment(local_driver_host,m
     finally:gpu_host.close()
 
 
-@pytest.mark.parametrize('code,expected',[('budget_exhausted','budget_exhausted'),('usage_unresolved','driver_usage_unresolved')])
+@pytest.mark.parametrize('code,expected',[('budget_exhausted','budget_exhausted'),('usage_unresolved','driver_usage_unresolved'),
+    ('driver_service_unavailable','driver_service_unavailable')])
 def test_wrapped_sdk_error_requires_selected_scope(code,expected):
     body={'error':{'type':'platform_driver_error','scope_id':'scope-1','code':code}}
     failure={'code':'PI_AI_ERROR','message':'402 '+json.dumps(body)}
@@ -111,3 +112,49 @@ def test_wrapped_sdk_error_requires_selected_scope(code,expected):
 def test_ambiguous_error_receipt_does_not_set_stop_kind():
     value='{"error":{"type":"platform_driver_error","scope_id":"scope","code":"budget_exhausted","code":"usage_unresolved"}}'
     assert proxy_error_kind({'code':'PI_AI_ERROR','message':value},'scope') is None
+
+
+def test_missing_or_stopped_service_refuses_before_plugin_load(local_driver_host,monkeypatch):
+    from dataclasses import replace
+    from rsiplat.compute.lease import LeaseSpec,Role
+    from rsiplat.driver_service import register_driver_service,DriverServiceUnavailable
+    host=local_driver_host
+    original=spec()
+    configured=replace(original,driver_transport={**dict(original.driver_transport),'service_binding':'driver-v1'})
+    monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',lambda name:pytest.fail('must not load plugin'))
+    with pytest.raises(ValueError,match='not bound'):
+        with configured_driver_transport(host,configured):pass
+    compute=host.host_compute();lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0))
+    compute.wait(lease,'READY',timeout_s=10)
+    register_driver_service(host,name='driver-v1',lease_id=lease,base_url=original.driver.base_url,model=original.driver.model)
+    compute.release(lease)
+    with pytest.raises(DriverServiceUnavailable):
+        with configured_driver_transport(host,configured):pass
+
+
+def test_live_proxy_returns_scoped_service_stop_without_upstream_admission(local_driver_host,monkeypatch):
+    from dataclasses import replace
+    from urllib.request import Request,build_opener,ProxyHandler
+    from urllib.error import HTTPError
+    from rsiplat.compute.lease import LeaseSpec,Role
+    from rsiplat.driver_service import register_driver_service
+    from rsiplat.budget import LedgerKind
+    host=local_driver_host;original=spec();closed=selected(monkeypatch)
+    monkeypatch.setenv('UPSTREAM_KEY','unused-original-key')
+    compute=host.host_compute();lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0))
+    compute.wait(lease,'READY',timeout_s=10)
+    register_driver_service(host,name='driver-v1',lease_id=lease,base_url=original.driver.base_url,model=original.driver.model)
+    configured=replace(original,driver_transport={**dict(original.driver_transport),'service_binding':'driver-v1'})
+    with configured_driver_transport(host,configured) as binding:
+        compute.release(lease)
+        payload=json.dumps({'model':original.driver.model,'stream':True,'max_tokens':1}).encode()
+        request=Request(binding.spec.driver.base_url+'/chat/completions',data=payload,
+            headers={'Authorization':'Bearer '+binding.credential,'Content-Type':'application/json'})
+        with pytest.raises(HTTPError) as rejected:
+            build_opener(ProxyHandler({})).open(request,timeout=3)
+        assert rejected.value.code==409
+        body=json.loads(rejected.value.read())
+        assert body['error']['code']=='driver_service_unavailable'
+        assert body['error']['scope_id']==binding.spec.env[SCOPE_ENV]
+        assert not host.ledger.of_kind(LedgerKind.LLM_REQUEST)
+    assert closed==[True]

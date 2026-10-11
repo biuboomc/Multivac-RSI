@@ -34,6 +34,7 @@ def proxy_error_kind(failure, scope_id):
         error=value if value.get('type')=='platform_driver_error' else value.get('error')
         if not isinstance(error,dict) or error.get('type')!='platform_driver_error' or error.get('scope_id')!=scope_id:continue
         code=error.get('code')
-        if code in {'budget_exhausted','usage_unresolved'}:found.append(code)
+        if code in {'budget_exhausted','usage_unresolved','driver_service_unavailable'}:found.append(code)
     if len(found)!=1:return None
-    return {'budget_exhausted':'budget_exhausted','usage_unresolved':'driver_usage_unresolved'}[found[0]]
+    return {'budget_exhausted':'budget_exhausted','usage_unresolved':'driver_usage_unresolved',
+        'driver_service_unavailable':'driver_service_unavailable'}[found[0]]

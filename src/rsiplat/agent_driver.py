@@ -154,6 +154,7 @@ class OpenAICompatibleDriver:
         opener: Opener | None = None,
         budget=None,
         request_token_bound: Callable[[str, bytes], int] | None = None,
+        request_context=None,
     ) -> None:
         self.spec = spec
         self._api_key = api_key
@@ -165,6 +166,10 @@ class OpenAICompatibleDriver:
         from rsiplat.driver_requests import BudgetedDriverRequests
         self._request_budget = BudgetedDriverRequests(budget) if budget is not None else None
         self._request_token_bound = request_token_bound
+        if request_context is not None and budget is None:raise ValueError('driver request context requires metered admission')
+        if request_context is not None and not callable(request_context):raise ValueError('driver request context must be callable')
+        from contextlib import nullcontext
+        self._request_context=request_context or nullcontext
         self.usage = DriverUsage()
         self._model_fingerprint: str | None = None
 
@@ -211,10 +216,11 @@ class OpenAICompatibleDriver:
             from rsiplat.driver_requests import openai_usage_tokens
             if path not in {'/responses', '/chat/completions'}:
                 raise ValueError('unsupported metered driver operation')
-            return self._request_budget.execute(operation=path, payload=payload,
-                token_bound=self._request_token_bound(path, payload),
-                send=lambda: self._send_request(path, payload),
-                usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol))
+            with self._request_context():
+                return self._request_budget.execute(operation=path, payload=payload,
+                    token_bound=self._request_token_bound(path, payload),
+                    send=lambda: self._send_request(path, payload),
+                    usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol))
         return self._send_request(path, payload)
 
     def _send_request(self, path: str, payload: bytes | None = None) -> dict:
@@ -265,9 +271,12 @@ class OpenAICompatibleDriver:
         if not isinstance(body, dict) or body.get('stream') is not True or body.get('model') != self.spec.model:
             raise ValueError('streaming request must bind the selected driver model')
         path = '/responses' if self.spec.api_protocol == 'responses' else '/chat/completions'
-        return self._request_budget.execute_stream(operation=path, payload=payload,
-            token_bound=self._request_token_bound(path, payload), protocol=self.spec.api_protocol,
-            send=lambda: self._send_stream_request(path, payload),reject_unresolved=reject_unresolved)
+        def guarded_stream():
+            with self._request_context():
+                yield from self._request_budget.execute_stream(operation=path,payload=payload,
+                    token_bound=self._request_token_bound(path,payload),protocol=self.spec.api_protocol,
+                    send=lambda:self._send_stream_request(path,payload),reject_unresolved=reject_unresolved)
+        return guarded_stream()
 
     def _send_stream_request(self, path: str, payload: bytes):
         from rsiplat.driver_requests import DriverUsageUnavailable

@@ -15,6 +15,7 @@ from threading import Thread
 
 from rsiplat.budget import TokenBudgetRejected,TokenUsageUnresolved
 from rsiplat.driver_requests import DriverRequestAlreadySent,DriverUsageUnavailable
+from rsiplat.driver_service import DriverServiceUnavailable
 
 
 class DriverStreamProxy:
@@ -73,6 +74,8 @@ class DriverStreamProxy:
                     if not started:self.error(402,'budget_exhausted')
                 except TokenUsageUnresolved:
                     if not started:self.error(400,'usage_unresolved')
+                except DriverServiceUnavailable:
+                    if not started:self.error(409,'driver_service_unavailable')
                 except DriverRequestAlreadySent:
                     if not started:self.error(400,'request_already_sent')
                 except (ValueError,DriverUsageUnavailable):
