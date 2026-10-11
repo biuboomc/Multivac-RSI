@@ -59,27 +59,35 @@ def default_evaluation_registry() -> AdapterRegistry:
     """Built-in evaluators and user plugins use the same factory contract."""
     from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
     from rsiplat.evaluators.inspect_ai import InspectAiAdapter
+    from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
-    registry.register("evaluation", "command", lambda target: CommandEvaluationAdapter.from_target(target))
-    registry.register("evaluation", "lm_eval_harness", lambda target: LmEvalHarnessAdapter.from_target(target))
-    registry.register("evaluation", "inspect_ai", lambda target: InspectAiAdapter.from_target(target))
+    def command_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(CommandEvaluationAdapter.from_target,target,runtime_context)
+    def lm_eval_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(LmEvalHarnessAdapter.from_target,target,runtime_context)
+    def inspect_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(InspectAiAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "command", command_adapter)
+    registry.register("evaluation", "lm_eval_harness", lm_eval_adapter)
+    registry.register("evaluation", "inspect_ai", inspect_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
-    registry.register("evaluation_backend", "command", lambda target: ThreadedEvaluationBackend(
-        CommandEvaluationAdapter.from_target,
-        EvaluationCapabilities(name="command", modalities=frozenset({"*"}), candidate_kinds=frozenset({"*"})),
-    ))
-    def lm_eval_backend(target):
-        LmEvalHarnessAdapter.from_target(target)
-        return ThreadedEvaluationBackend(LmEvalHarnessAdapter.from_target,
+    def command_backend(target,runtime_context=None):
+        command_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:command_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="command",modalities=frozenset({"*"}),candidate_kinds=frozenset({"*"})))
+    registry.register("evaluation_backend", "command", command_backend)
+    def lm_eval_backend(target,runtime_context=None):
+        lm_eval_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:lm_eval_adapter(configured,runtime_context),
             EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}),
                 candidate_kinds=frozenset({"weights", "final_model"})))
     registry.register("evaluation_backend", "lm_eval_harness", lm_eval_backend)
-    def inspect_backend(target):
+    def inspect_backend(target,runtime_context=None):
         # Validate trusted task/protocol configuration before creating an
         # executor or accepting an asynchronous evaluation handle.
-        InspectAiAdapter.from_target(target)
-        return ThreadedEvaluationBackend(InspectAiAdapter.from_target,
+        inspect_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:inspect_adapter(configured,runtime_context),
             EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "vlm", "agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "inspect_ai", inspect_backend)

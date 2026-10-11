@@ -56,10 +56,11 @@ Task Package 的 evaluation target 决定 evaluator。`Host.from_task_package()`
 用`version/dependencies`绑定并由同一解释器检查。自有`command`仍是明确选择的
 独立包装协议，原生CLI选项不会自动补入它。
 
-`fingerprint/image`声明用于协议身份；当前这个适配器执行配置解释器中的子进程，
-不会仅凭image字段启动镜像或申请GPU。需要镜像执行时，调用方必须先在授权
-环境中装配解释器与路径。统一镜像执行装配和训练/推理插件仍待实现；不能把
-本地结果解析通过当作三库组合已经接通。
+`fingerprint/image`声明用于协议身份；仅填写它们时，适配器仍执行配置解释器中的
+本地子进程。现在可以通过`evaluator_runtime.execution.transport=compute`显式
+选择公共算力执行层，申请HEVAL环境、传入冻结输入并取回回执。具体资源、
+源码摘要和资产绑定见[配置算力评测执行](CONFIGURED_COMPUTE_EVALUATION.md)。
+训练/推理插件装配仍待实现；不能把本地协议通过当作三库组合已经接通。
 
 ## 生命周期与 Agent 操作
 

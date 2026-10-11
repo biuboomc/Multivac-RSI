@@ -248,6 +248,31 @@ system_instruction。原生配置拒绝未知字段、非法类型和采样冲�
 执行环境；统一镜像执行装配、TrainingAdapter与推理装配待继续实现。没有
 安装候选库、申请GPU、调用模型或部署；五项复现验收仍pending。
 
+## 第十批：配置化Compute评测执行（2026-10-12）
+
+新增公共ComputeEvaluationAdapter，显式execution配置把同步评分插件装配到
+Host注入的ComputeAdapter：申请HEVAL资源、等待、传输冻结候选/资产/平台
+源码、worker内装配评分器、取回回执与释放。command/lm-eval/Inspect使用同一
+装配 helper，用户同步评分插件也可复用；没有任务或调度器名称分支。worker
+仅得到配置和文件，不得到Host context。平台源码摘要必须由配置绑定；输入
+评分前后核验，自定义资产通过名称绑定worker路径，不沿用Host解释器路径。
+
+资源就绪观察超时/临时观察失败继续等待原租约，配置的总就绪期限耗尽才退出。
+已开始的评分不自动重提。释放失败不能发布分数。线程桥可保存评分器usage()
+的实际用量，包括失败评分已获得的用量，完成恢复保留原用量；未知仍为null。
+当前状态明确要求measured_usage字段，不加入旧格式兼容。
+
+新增23项配置与真实CPU端到端检查，涵盖command/lm-eval结果解析、受控原生
+CLI参数路径、完成恢复不重评分、评分失败、候选/资产修改、释放失败、缺少
+context、非法资源/角色/配置，以及就绪观察失败和配置期限。CLI是协议fixture，
+没有实际lm_eval模型调用。wheel从干净源码重建；完整回归1542 passed、
+69 skipped、1条既有tar解包弃用警告。添加CONFIGURED_COMPUTE_EVALUATION
+配置/边界文档。源码一致性检查包含新执行模块。
+
+LocalProcessBackend无隔离、忽略镜像标签；本轮不证明实际镜像或远端隔离。
+未申请GPU、安装候选库、调用模型或远端部署。TrainingAdapter、推理装配、
+三库真实组合和五项任务仍待验收，后续继续在公共接口与插件层实现。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

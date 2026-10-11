@@ -282,6 +282,7 @@ class _Evaluation:
     status: EvaluationStatus
     target: Mapping[str, object]
     receipt: EvaluationReceipt | None = None
+    measured_usage: Mapping[str, object] | None = None
     future: Future | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -322,6 +323,7 @@ class ThreadedEvaluationBackend:
             "created_at": status.created_at, "started_at": status.started_at, "ended_at": status.ended_at,
             "error": status.error, "target_sha256": _digest(entry.target), "receipt": receipt_data,
             "failure": status.failure.agent_projection() if status.failure is not None else None,
+            "measured_usage": thaw_json(entry.measured_usage) if entry.measured_usage is not None else None,
         }
         document["sha256"] = _digest(document)
         path = status.handle.run_dir / "backend_state.json"
@@ -351,6 +353,7 @@ class ThreadedEvaluationBackend:
         return handle
 
     def _run(self, entry: _Evaluation, candidate: object) -> None:
+        adapter=None
         try:
             with entry.lock:
                 entry.status = replace(entry.status, state="running", started_at=time.time())
@@ -359,13 +362,20 @@ class ThreadedEvaluationBackend:
             adapter = self._factory(target)
             receipt = adapter.score(candidate, target, run_dir=entry.status.handle.run_dir)
             receipt = validate_evaluation_receipt(receipt, entry.target)
+            usage=getattr(adapter,'usage',None)
+            measured=freeze_json(validate_evaluation_usage(usage())) if callable(usage) else None
             with entry.lock:
                 entry.receipt = receipt
+                entry.measured_usage=measured
                 entry.status = replace(entry.status, state="completed", ended_at=time.time())
                 self._persist(entry)
         except Exception as exc:
             with entry.lock:
                 entry.receipt = None
+                usage=getattr(adapter,'usage',None)
+                if callable(usage):
+                    try:entry.measured_usage=freeze_json(validate_evaluation_usage(usage()))
+                    except Exception:pass  # Preserve the failure; unknown is never reported as zero.
                 failure = exc.failure if isinstance(exc, EvaluationExecutionError) else EvaluationFailure("unknown")
                 entry.status = replace(entry.status, state="failed", ended_at=time.time(), error=str(exc), failure=failure)
                 try:
@@ -421,7 +431,9 @@ class ThreadedEvaluationBackend:
             receipt = EvaluationReceipt(**document["receipt"])
             receipt = validate_evaluation_receipt(receipt, {})
             status = EvaluationStatus(handle, "completed", document["created_at"], document["started_at"], document["ended_at"])
-            entry = _Evaluation(status, {}, receipt=receipt)
+            measured=document['measured_usage']
+            if measured is not None:measured=freeze_json(validate_evaluation_usage(measured))
+            entry = _Evaluation(status, {}, receipt=receipt,measured_usage=measured)
             with self._lock:
                 self._jobs[handle.id] = entry
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -434,6 +446,9 @@ class ThreadedEvaluationBackend:
             return entry.receipt if entry.status.state == "completed" else None
 
     def usage(self, handle: EvaluationHandle) -> Mapping[str, object]:
+        entry=self._entry(handle)
+        if entry.measured_usage is not None:
+            return {name:entry.measured_usage.get(name) for name in ('wall_s','gpu_s','tokens')}
         status = self.status(handle)
         started = status.started_at
         return {"wall_s": None if started is None else max(0.0, (status.ended_at or time.time()) - started), "gpu_s": None, "tokens": None}
