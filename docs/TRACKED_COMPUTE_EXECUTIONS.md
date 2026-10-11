@@ -36,6 +36,25 @@ Host专用execution_checkpoint返回资源、backend、执行请求/handle摘要
 核对backend/resource/请求/handle一致性；恢复不调用begin或执行原命令。
 此checkpoint本身尚未接入完整租约恢复/持久化事务，不声明跨进程运行恢复。
 
+## 原资源接回原语
+
+可选 `Capabilities.retained_resources=true` 要求实现
+`ResourceRetentionBackend.attach_resource(handle, resolved_sha256)`。
+插件须独立保存原申请身份、核对资源归属和权限、阻断旧控制器继续操作，
+并保证当前控制器重复 attach 幂等；不得 provision 替代资源。凭据由插件保管。
+当前没有生产后端声明该能力。
+
+Host-only `retained_lease_checkpoint` 导出原租约、状态历史、剩余期限和执行
+身份摘要；`restore_retained_lease` 核对同一任务/run/backend、当前权限摘要、
+资源配额和终态账本，再接回原 handle。中断时间从原期限扣除，时钟倒退拒绝。
+已结算资源、不同 checkpoint、非法历史、非有限资源数量和错误执行摘要拒绝。
+恢复不会启动命令；重复 begin 只能观察已有身份。接回本身不新增资源计费，
+最终释放沿用原租约的持有时间。
+
+这是显式 checkpoint 原语，还未自动持久化申请/状态事务或接入研究服务。
+CPU conformance 只证明同一后端服务保留进程时，新 Gateway 可观察原命令，
+不证明后端跨进程持久化、控制器 fencing 或实际调度器恢复。
+
 ## 已验证与下一步
 
 conformance使用显式TrackingBackend fixture和真实CPU子进程。确认丢失后新

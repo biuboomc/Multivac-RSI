@@ -593,6 +593,20 @@ Host-only checkpoint不含命令/env，跟踪器可按同backend/resource重建�
 wheel，完整回归1682 passed、71 skipped、1条既有tar解包弃用警告。
 本轮没有模型/GPU、环境安装或远端部署。
 
+## 第二十五批：原租约接回接口与约束（2026-10-12）
+
+新增可选 ResourceRetentionBackend 契约和 Host-only 租约 checkpoint/restore。
+按原任务、run、backend、资源 handle 和权限摘要接回；期限扣除中断时间，
+时钟倒退、已结算账本、冲突 checkpoint 和非法执行摘要拒绝。
+不新增任务名分支、Host研究循环或旧格式兼容。checkpoint不包含命令/env。
+
+CPU fixture 使用同一后端服务中的原子进程，核对新Gateway观察同一命令、
+执行计数为1、原期限和重复释放收据。它不证明生产后端的跨进程持久化或
+旧控制器隔离。自动保存申请/状态事务、训练/推理接回和正式运行中恢复仍待做。
+本批没有模型/GPU实验、环境安装或远端部署。
+源码冻结后从干净目录重建wheel，完整回归1702 passed、71 skipped；
+仅有既有tar解包弃用警告。保留用户已有uv.lock，不将其纳入本批提交。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

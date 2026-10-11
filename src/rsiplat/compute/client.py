@@ -86,6 +86,12 @@ class ComputeClient:
         """Trusted Host retention; never exposed through AgentGate."""
         return self._gw.execution_checkpoint(lease,requester=self._requester)
 
+    def retained_lease_checkpoint(self,lease):
+        return self._gw.retained_lease_checkpoint(lease,requester=self._requester)
+
+    def restore_retained_lease(self,snapshot):
+        return self._gw.restore_retained_lease(snapshot,requester=self._requester)
+
     def logs(self, lease: LeaseId, since: float | None = None) -> Iterator[str]:
         return self._gw.logs(lease, since, requester=self._requester)
 

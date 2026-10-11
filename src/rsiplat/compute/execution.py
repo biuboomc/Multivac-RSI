@@ -151,6 +151,11 @@ class TrackedExecutions:
         return observation
 
     @_locked
+    def request_ids(self):
+        """Immutable public inventory of retained execution identities."""
+        return frozenset(self._requests)
+
+    @_locked
     def checkpoint(self):
         return {'schema_version':'rsiplat.tracked_executions.v1','backend':self.backend.capabilities().name,
             'resource':str(self.resource),'executions':[{ 'request_id':identifier,'request_sha256':entry['request_sha256'],

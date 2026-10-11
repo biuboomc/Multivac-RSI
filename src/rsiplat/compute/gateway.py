@@ -20,6 +20,9 @@ import threading
 import time
 from itertools import chain
 from dataclasses import dataclass, field
+import json
+import hashlib
+import re
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping
 
@@ -53,6 +56,7 @@ from rsiplat.compute.session import CommandDenied, Session
 from rsiplat.generation import GenerationRegistry
 from rsiplat.spec import RolePolicySpec, TaskSpec
 from rsiplat.compute.execution import ExecutionRequest,TrackedExecutions
+from rsiplat.compute.retention import checkpoint_lease,retained_record,resolved_fingerprint,ResourceAttachment
 
 
 def lease_lookup_ids(lid: str) -> tuple[str, ...]:
@@ -91,6 +95,7 @@ class _Live:
     final_receipt: LeaseReceipt | None = None
     execution_tracker: object | None = None
     execution_requests: dict = field(default_factory=dict)
+    retention_sha256: str | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -631,7 +636,8 @@ class PolicyGateway:
             original=live.execution_requests.get(request_id)
             if original is not None:
                 if original['semantic_sha256']!=requested.sha256:raise LeaseRejected('execution identity binds different inputs','policy')
-                live.execution_tracker.begin(original['request'])
+                if original['request'] is None:live.execution_tracker.observe(request_id)
+                else:live.execution_tracker.begin(original['request'])
             else:
                 for identifier in live.execution_requests:
                     if not live.execution_tracker.observe(identifier).terminal:
@@ -674,6 +680,60 @@ class PolicyGateway:
             if live.execution_tracker is None:raise LeaseRejected('lease has no tracked executions','state')
             return {'tracker':live.execution_tracker.checkpoint(),
                     'semantic_bindings':{identifier:entry['semantic_sha256'] for identifier,entry in live.execution_requests.items()}}
+
+    def retained_lease_checkpoint(self,lid,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('lease retention checkpoint is Host-only','authz')
+        live=self._live_of(lid)
+        with live.lock:
+            body=checkpoint_lease(live,self._caps.name,monotonic_now=time.monotonic(),wall_now=time.time())
+            return {'lease':body,'executions':self.execution_checkpoint(lid) if live.execution_tracker is not None else None}
+
+    def restore_retained_lease(self,snapshot,requester=Requester.HOST):
+        if requester is not Requester.HOST:raise LeaseRejected('resource reattachment is Host-only','authz')
+        if self._caps.retained_resources is not True or not callable(getattr(self.backend,'attach_resource',None)):
+            raise LeaseRejected('backend cannot attach retained resources','capability')
+        if not isinstance(snapshot,dict) or set(snapshot)!={'lease','executions'}:raise ValueError('retained resource checkpoint fields differ')
+        body=snapshot['lease']
+        record,deadline=retained_record(body,backend_name=self._caps.name,task_id=self.task.task_id,run_id=self.task.run_id,
+            monotonic_now=time.monotonic(),wall_now=time.time())
+        digest=hashlib.sha256(json.dumps(snapshot,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+        with self._lock:
+            if any(entry.ref==str(record.id) and entry.kind in {LedgerKind.LEASE,LedgerKind.INFRA_FAILURE,LedgerKind.REJECTED}
+                   for entry in self.budget.ledger):
+                raise ValueError('retained lease already has terminal ledger evidence')
+            existing=self._live.get(record.id)
+            if existing is not None:
+                if existing.retention_sha256!=digest:raise ValueError('retained lease identity already binds another checkpoint')
+                return record.id
+            if record.requester is Requester.AGENT and record.spec.role not in self.task.agent_requestable:
+                raise LeaseRejected('original Agent lease role is no longer authorized','policy')
+            resolved=self._resolve(record.id,record.spec,record.requester)
+            if resolved_fingerprint(resolved)!=body['resolved_sha256']:raise ValueError('retained resource permissions or inputs differ')
+            why=self._caps.unsupported(resolved)
+            if why:raise LeaseRejected('retained resource capability differs: '+'; '.join(why),'capability')
+            self._enforce_resource_limits(record,record.spec);self.accounting_group.admit(self,record,record.spec)
+            if sum(not item.rec.state.terminal for item in self._live.values())>=self.task.budget.max_concurrent_leases:
+                raise LeaseRejected('retained resource exceeds current lease concurrency','quota')
+            tracker=None;requests={}
+            if snapshot['executions'] is not None:
+                executions=snapshot['executions']
+                if not isinstance(executions,dict) or set(executions)!={'tracker','semantic_bindings'}:raise ValueError('retained execution checkpoint differs')
+                tracker=TrackedExecutions.restore(self.backend,body['handle'],executions['tracker'])
+                bindings=executions['semantic_bindings']
+                if (not isinstance(bindings,dict) or set(bindings)!=tracker.request_ids()
+                    or any(not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha) for sha in bindings.values())):
+                    raise ValueError('retained execution semantic identities differ')
+                requests={identifier:{'semantic_sha256':sha,'request':None} for identifier,sha in executions['semantic_bindings'].items()}
+            attached=self.backend.attach_resource(body['handle'],body['resolved_sha256'])
+            if not isinstance(attached,ResourceAttachment) or attached.handle!=body['handle'] or attached.resolved_sha256!=body['resolved_sha256']:
+                raise BackendObservationError('backend could not corroborate original resource identity')
+            live=_Live(record,resolved,handle=Handle(attached.handle),ready_deadline=deadline,
+                execution_tracker=tracker,execution_requests=requests,retention_sha256=digest)
+            self._live[record.id]=live
+            self.budget.ledger.record(LedgerKind.NOTE,ref=str(record.id),charged=False,note='original resource reattached',
+                data={'checkpoint_sha256':digest,'resolved_sha256':body['resolved_sha256']})
+        with live.lock:self._enforce_timeout(live)
+        return record.id
 
     @staticmethod
     def _merge_env(policy_env: Mapping[str, str], agent_env: Mapping[str, str]) -> dict[str, str]:
