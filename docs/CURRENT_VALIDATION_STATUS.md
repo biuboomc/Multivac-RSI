@@ -85,6 +85,12 @@ driver_request_already_sent。上游模型/用量是脚本fixture，无付费调
 首次请求因响应缺失仍以error结束；尚未证明响应恢复、跨进程SDK重接或工具
 去重。详见 `progress/2026-10-11-sdk-proxy-combined-identity.md`。
 
+冷恢复补充（2026-10-11）：两个不同DSH进程在同一原生会话上完成前一turn及
+恢复后的新独立turn，9项实际检查通过。恢复使用agents.resume且未创建新会话，
+坐标从turn1/step1进入turn2/step1，旧结算保留；两个进程已退出。上游为脚本
+端点，无付费/GPU。这不证明中途断流、旧响应重放、工具去重或Host/worker重启。
+详见 `progress/2026-10-11-sdk-cold-restored-identity.md`。
+
 ## 2026-10-09历史记录
 
 更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。
