@@ -174,6 +174,30 @@ InferService.collect收集原产物并按原租约释放。它们不准备输入
 native会话、原收据与封存终态的联合装配，以及生产Backend持久化/fencing
 尚未完成；受管Driver重建与真实五任务验收也未完成。
 
+## 运行中操作注册表接口
+
+TrainingAction/InferenceAction可通过Host侧构造参数restore_running=true、
+recovery_host与原ledger装配保留的注册表；recovery_host必须是resume后的Host。
+先核对全部活动记录的状态/manifest、原模型来源、输入域、允许的recipe变化、
+资源规格和原执行绑定，再attach。终态记录仍走已有封存验证路径。
+queued或未确认的作业不会被当成可重发请求。
+
+恢复线程只调用Adapter.collect与原服务collect接口；公共注册表不判断库名或
+benchmark名。LlamaFactory的validate_plan/validate_authorized_recipe/validate_result
+与vLLM的validate_inputs/validate_retained_resource/validate_result分别复用其正常
+执行的校验。插件须实现相应收集和验证接口，不支持时在attach前拒绝。
+库特有的字段和托管路径解释留在Adapter中。
+
+原ReceiptCapture恢复compute_bindings引用，继续捕获原租约收据。结果校验通过
+后，注册表封存原job_id的终态和候选；Agent能用原status/wait读结果或选择原
+训练模型，同ID重复提交不启动第二次执行。校验失败不发布产物，仍清理原资源。
+Monitor记录原执行接回、结果和释放，权限域保持隔离。
+
+该接口已在同一Backend服务保留CPU进程时验证，ML库为明确协议替身。
+正式run_from_config/native Worker重建前预检查和就绪后绑定尚未接此模式，
+对Agent公布的resume_running仍为false；生产Backend、受管Driver及真实科研
+验收也未完成。没有增加旧Host循环或旧格式转换。
+
 ## 后续联合恢复验收
 
 终态恢复后，Agent能读原结果、选择原训练模型或提交后续评测，且无新增执行。

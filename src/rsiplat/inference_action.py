@@ -13,21 +13,72 @@ from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
 class InferenceAction:
     def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,startup_authority,input_roots=('queries',),
                  max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1,max_manifest_bytes=4194304,
-                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None):
+                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None):
         if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
+        if type(restore_running) is not bool or restore_running and (recovery_host is None or ledger is None):
+            raise ValueError('running restoration requires the original Host and ledger')
+        if restore_running and not recovery_host.resumed:raise ValueError('running restoration requires a resumed Host')
         if any(type(value) is not int or value<1 for value in (max_items_bytes,max_request_bytes,max_result_bytes)):
             raise ValueError('inference input/result limits must be positive')
         self.adapter,self.service,self.artifacts,self.catalog=adapter,service,artifacts,catalog
         self.workroot=Path(workroot).resolve(strict=True);self.input_roots=tuple(workspace_relative(value) for value in input_roots)
         if not self.input_roots:raise ValueError('inference input roots are required')
         self.limits=(max_items_bytes,max_request_bytes,max_result_bytes)
-        self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel,restore_directory=restore_terminal)
+        self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel,restore_directory=restore_terminal or restore_running)
         self.jobs.evidence=OperationEvidence(kind='inference',root=self.jobs.root,authority=startup_authority,
             max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
-        if restore_terminal:
+        if restore_running:
+            self._restore_running(recovery_host,ledger)
+        elif restore_terminal:
             if ledger is None:raise ValueError('restored inference requires the original ledger')
             self.jobs.restore_terminal(artifacts=artifacts,ledger=ledger,validate_result=lambda snapshot:
                 self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
+
+    def _restore_running(self,host,ledger):
+        from rsiplat.operation_execution_recovery import OperationExecutionRecovery
+        if any(not callable(getattr(self.adapter,name,None)) for name in ('collect','validate_inputs','validate_retained_resource')):
+            raise ValueError('inference adapter does not implement original collection validation')
+        inventory=self.jobs.evidence.state_inventory();terminal=[];active=[]
+        for identifier,state in inventory.items():
+            if state.get('state') in {'completed','failed'}:terminal.append(identifier);continue
+            snapshot=self.jobs.evidence.active_snapshot(identifier,artifacts=self.artifacts)
+            manifest=snapshot['manifest'];body=manifest['payload']['request'];candidate=Candidate.from_dict(manifest['payload']['candidate'])
+            if self.catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():raise ValueError('running inference model source differs')
+            relative=workspace_relative(body['items_path'])
+            if not any(relative==root or root in relative.parents for root in self.input_roots):raise ValueError('running inference inputs are outside configured roots')
+            items=ArtifactRef(**manifest['inputs']['items'])
+            self.adapter.validate_inputs(candidate,items,artifacts=self.artifacts)
+            expected=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
+                'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
+            if manifest['binding_sha256']!=expected:raise ValueError('running inference semantic binding differs')
+            recovered=OperationExecutionRecovery(evidence=self.jobs.evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
+                artifacts=self.artifacts,ledger=ledger,retention_journal=host.gateway.retention_journal)
+            if len(recovered.snapshots)!=1:raise ValueError('batch inference collection requires one original resource')
+            lid=next(iter(recovered.snapshots));request_id=recovered.command(lid)
+            from rsiplat.config_snapshot import thaw_json
+            self.adapter.validate_retained_resource(thaw_json(recovered.snapshots[lid]['lease']['spec']),candidate)
+            active.append((snapshot,candidate,items,recovered,lid,request_id))
+        self.jobs.restore_terminal(artifacts=self.artifacts,ledger=ledger,identifiers=terminal,validate_result=lambda snapshot:
+            self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
+        for snapshot,candidate,items,recovered,lid,request_id in active:
+            compute=recovered.attach(host)[lid]
+            service,capture=self.service.for_restored_compute(compute).with_receipt_capture()
+            capture.restore_operation(self.jobs.evidence,snapshot['state']['job_id'],snapshot['state']['manifest_sha256'],ledger)
+            outputs=[];body=snapshot['manifest']['payload']['request']
+            def collect(candidate=candidate,items=items,service=service,capture=capture,outputs=outputs,body=body,lid=lid,request_id=request_id,identifier=recovered.identifier):
+                try:
+                    result=self.adapter.collect(candidate,items,service=service,artifacts=self.artifacts,lease=lid,request_id=request_id)
+                    if not result.ok:raise TaskActionError('restored inference did not produce accepted outputs')
+                    public=self.adapter.project_outputs(result,artifacts=self.artifacts)
+                    if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('restored inference output exceeds configured limit')
+                    outputs.append(result.outputs)
+                    return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
+                finally:
+                    capture.compute.release(lid)
+                    capture.note(self.jobs.journal,'inference',identifier)
+            self.jobs.resume_running(snapshot,collect,
+                failure_projection=lambda capture=capture,body=body:{**capture.project(),'model_id':body['model_id']},
+                output_refs=lambda outputs=outputs:outputs)
 
     @staticmethod
     def validate_retained_snapshot(snapshot,*,catalog,adapter,artifacts):

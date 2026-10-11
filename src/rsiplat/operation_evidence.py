@@ -147,6 +147,31 @@ class OperationEvidence:
             snapshots.append({'manifest':manifest,'terminal':body,'state':state})
         return snapshots
 
+    def state_inventory(self):
+        """Bounded read-only state enumeration; never interpret a folder as a job."""
+        result={}
+        for folder in sorted(self.root.iterdir()):
+            if not folder.is_dir():raise ValueError('operation directory contains unexpected files')
+            path=self._path(folder.name).with_name('state.json')
+            if path.is_symlink() or not path.is_file():raise ValueError('operation state missing or linked')
+            with path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
+            if len(raw)>self.max_terminal_bytes:raise ValueError('operation state exceeds configured size limit')
+            state=json.loads(raw)
+            if not isinstance(state,dict) or state.get('job_id')!=folder.name:
+                raise ValueError('operation state identity differs')
+            result[folder.name]=state
+        return result
+
+    def active_snapshot(self,identifier,*,artifacts):
+        state=self.state_inventory().get(identifier)
+        if state is None or state.get('state')!='running' or 'terminal_sha256' in state:
+            raise ValueError('original operation is not an unfinished running request')
+        if self._path(identifier).with_name('terminal.json').exists():raise ValueError('unfinished state conflicts with terminal publication')
+        sha=state.get('manifest_sha256')
+        manifest=self.load(identifier,expected_sha256=sha,artifacts=artifacts)
+        if state.get('binding_sha256')!=manifest['binding_sha256']:raise ValueError('running operation input binding differs')
+        return {'manifest':manifest,'state':state}
+
     @staticmethod
     def _verify_receipts(state,ledger):
         from rsiplat.budget import LedgerKind

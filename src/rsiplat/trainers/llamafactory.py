@@ -64,7 +64,7 @@ class LlamaFactoryAdapter:
             json_inputs=('recipe',),python=self.python,env=self.env,dependencies=self.dependencies,
             metadata={'recipe_sha256':ref.sha256,'output_format':'hf-full-model'})
 
-    def train(self,plan,*,service,artifacts,parent=None):
+    def validate_plan(self,plan,*,artifacts):
         if not isinstance(plan,TrainingPlan) or plan.adapter!=self.capabilities().name or plan.algorithm not in self.capabilities().algorithms:
             raise ValueError('training plan differs from the selected LlamaFactory adapter')
         if (plan.lease!=self.lease or plan.command!=self.command or dict(plan.dependencies)!=dict(self.dependencies)
@@ -84,10 +84,24 @@ class LlamaFactoryAdapter:
         names=body.get('dataset')
         if not isinstance(names,str) or not names.strip() or not isinstance(registry,dict) or any(name.strip() not in registry for name in names.split(',')):
             raise ValueError('training recipe datasets differ from the frozen registry')
-        result=service.run_plan(plan,parent=parent)
+    def validate_result(self,result,*,artifacts):
         if result.ok:
             path=Path(artifacts.resolve(result.candidate.artifacts[0]))
             weights=[*path.glob('model*.safetensors'),*path.glob('pytorch_model*.bin')]
             if not (path/'config.json').is_file() or not any(item.is_file() and item.stat().st_size>0 for item in weights):
                 raise ValueError('LlamaFactory output is not a full model checkpoint')
         return result
+
+    def validate_authorized_recipe(self,plan,expected,*,artifacts):
+        recipe=json.loads(artifacts.read_text(plan.inputs['recipe']))
+        managed={'model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'}
+        if {key:value for key,value in recipe.items() if key not in managed}!=expected:
+            raise ValueError('running training recipe differs from authorized changes')
+
+    def train(self,plan,*,service,artifacts,parent=None):
+        self.validate_plan(plan,artifacts=artifacts)
+        return self.validate_result(service.run_plan(plan,parent=parent),artifacts=artifacts)
+
+    def collect(self,plan,*,service,artifacts,lease,request_id,parent=None):
+        self.validate_plan(plan,artifacts=artifacts)
+        return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),artifacts=artifacts)

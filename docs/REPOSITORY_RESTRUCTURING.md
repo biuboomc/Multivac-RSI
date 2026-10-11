@@ -692,6 +692,23 @@ CPU协议替身验证新Host收集原SFT/DPO和推理产物，资源/命令计�
 1777 passed、71 skipped、1条既有tar解包弃用警告。未进行真实模型/API/GPU
 实验、安装库或部署远端。
 
+## 第三十一批：运行中注册表与Adapter校验装配（2026-10-12）
+
+训练/推理注册表提供显式Host侧restore_running接口，先验证原状态、manifest、
+模型/输入域、允许的recipe变化、规格和执行绑定，再接回原资源并collect。
+公共代码依赖插件收集/验证接口，托管路径等库特有规则留在Adapter中。
+正常执行和恢复共用LlamaFactory/vLLM输入与输出校验，没有benchmark分支。
+
+收据上下文恢复原compute_bindings，注册表封存原job_id终态。Agent原status/
+wait和模型选择可读原结果，同ID重复请求不再执行；输出校验失败清理资源且
+不发布候选。CPU协议替身覆盖原计数、归属、封存及负面校验。
+
+正式run_from_config/native预检查与worker就绪装配仍未启用此模式，公开
+resume_running仍为false。生产Backend/Driver及五项实际科研验收未完成，
+本批没有模型/API/GPU实跑、库安装或远端部署。
+运行中注册表协议组6项通过，恢复/交接/权限相关组30项通过；源码冻结后
+重建wheel，完整回归1783 passed、71 skipped、1条既有tar解包弃用警告。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

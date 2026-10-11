@@ -88,6 +88,12 @@ class OperationComputeBindings:
             and all(entry.data['operation_compute'].get(key)==value for key,value in owner.items())]
         return refs,self.load(refs,ledger)
 
+    def restore_links(self,ledger):
+        refs,_=self.discover(ledger)
+        with self._lock:
+            if self._links:raise ValueError('operation links are already loaded')
+            self._links=[ComputeEvidenceLink(**ref) for ref in refs]
+
     def load(self,refs,ledger):
         if not isinstance(refs,list):raise ValueError('operation compute links must be a list')
         links=[ComputeEvidenceLink(**ref) for ref in refs];records=[];seen=set();resources={};paths=set()

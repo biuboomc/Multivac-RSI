@@ -88,6 +88,14 @@ class VllmBatchAdapter:
 
     def capabilities(self):return InferenceCapabilities('vllm_batch',frozenset({'text'}))
 
+    def validate_retained_resource(self,spec,candidate):
+        from dataclasses import asdict
+        configured=self.lease
+        expected=LeaseSpec(Role.INFER,configured.image,configured.timeout_s+120,gpu=configured.gpu,
+            gpu_mem_gb=configured.gpu_mem_gb,cpu=configured.cpu,mem_gb=configured.mem_gb,disk_gb=configured.disk_gb,label=f'infer:{candidate.id}')
+        if dict(spec)!={**asdict(expected),'role':Role.INFER.value}:
+            raise ValueError('running inference resource differs from its configured environment')
+
     def project_outputs(self,result,*,artifacts):
         if not result.ok:raise ValueError('failed inference has no public output')
         return self.project_artifact(result.outputs,artifacts=artifacts)
@@ -101,7 +109,7 @@ class VllmBatchAdapter:
               'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies),'python':self.python,'env':thaw_json(self.env)}
         return hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
-    def run(self,candidate,items,*,service,artifacts):
+    def validate_inputs(self,candidate,items,*,artifacts):
         if candidate.kind is not CandidateKind.WEIGHTS or len(candidate.artifacts)!=1 or not candidate.artifacts[0].is_dir:
             raise ValueError('vLLM requires one full checkpoint directory candidate')
         artifacts.resolve(candidate.artifacts[0])
@@ -114,11 +122,19 @@ class VllmBatchAdapter:
         config={'model_sha256':candidate.artifacts[0].sha256,'items_sha256':items.sha256,
                 'protocol_sha256':self.protocol_sha256,'engine_args':thaw_json(self.engine_args),
                 'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies)}
+        return config,rows
+
+    def run(self,candidate,items,*,service,artifacts):
+        config,rows=self.validate_inputs(candidate,items,artifacts=artifacts)
         source='import json\nCONFIG=json.loads('+repr(json.dumps(config,allow_nan=False))+')\n'+_WORKER
         runner=artifacts.add_text(source,'vllm_batch.py')
         result=service.run(candidate,items,runner=runner,gpu=self.lease.gpu,timeout_s=self.lease.timeout_s,
             image=self.lease.image,cpu=self.lease.cpu,mem_gb=self.lease.mem_gb,disk_gb=self.lease.disk_gb,
             python=self.python,env=thaw_json(self.env),gpu_mem_gb=self.lease.gpu_mem_gb)
+        return self.validate_result(result,candidate,items,artifacts=artifacts)
+
+    def validate_result(self,result,candidate,items,*,artifacts):
+        config,rows=self.validate_inputs(candidate,items,artifacts=artifacts)
         if result.ok:
             output=json.loads((Path(artifacts.resolve(result.outputs))/'predictions.json').read_text(encoding='utf-8'))
             if (output.get('schema_version')!='rsiplat.vllm_batch.v1' or output.get('model_sha256')!=config['model_sha256']
@@ -134,3 +150,7 @@ class VllmBatchAdapter:
                                or type(value.get('tokens')) is not int or value['tokens']<0 for value in values)):
                     raise ValueError('vLLM output text or measured token counts are invalid')
         return result
+
+    def collect(self,candidate,items,*,service,artifacts,lease,request_id):
+        self.validate_inputs(candidate,items,artifacts=artifacts)
+        return self.validate_result(service.collect(lease,request_id),candidate,items,artifacts=artifacts)

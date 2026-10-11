@@ -23,6 +23,14 @@ class ReceiptCapture:
             if prior is not None and prior!=receipt:raise ValueError('released receipt identity changed')
             self._receipts[receipt.lease]=receipt
 
+    def restore_operation(self,evidence,identifier,manifest_sha256,ledger):
+        from rsiplat.operation_compute import OperationComputeBindings
+        with self._lock:
+            if self.bindings is not None or self._receipts:raise ValueError('operation compute ownership is already bound')
+            bindings=OperationComputeBindings(evidence,identifier,manifest_sha256)
+            bindings.restore_links(ledger)
+            self.bindings=bindings
+
     def project(self):
         with self._lock:receipts=tuple(self._receipts.values())
         usage=None

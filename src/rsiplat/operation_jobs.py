@@ -68,6 +68,20 @@ class OperationJobs:
             if entry is None or entry.get('manifest_sha256') is None:raise ValueError('operation manifest is not registered')
             return entry['manifest_sha256']
 
+    def resume_running(self,snapshot,execute,*,failure_projection=None,output_refs=None):
+        """Install a validated original job; execute must be a collect-only closure."""
+        state=snapshot['state'];manifest=snapshot['manifest'];identifier=state['job_id']
+        if state.get('state')!='running' or manifest['request_id']!=identifier:
+            raise ValueError('resumed operation identity differs')
+        with self._lock:
+            if self._closed or identifier in self._jobs:raise ValueError('resumed operation is already registered or closed')
+            entry={'id':identifier,'binding':manifest['binding_sha256'],'manifest_sha256':state['manifest_sha256'],
+                'state':'running','result':None}
+            self._jobs[identifier]=entry
+            self.journal.append(self.kind+'_execution_resumed',job_id=identifier,manifest_sha256=entry['manifest_sha256'],research_owner='agent')
+            entry['future']=self._pool.submit(self._run,entry,execute,failure_projection,output_refs)
+            return self._project(entry)
+
     def _run(self,entry,execute,failure_projection,output_refs):
         try:
             with self._lock:entry['state']='running';self._persist(entry)
@@ -106,12 +120,12 @@ class OperationJobs:
         with self._lock:self._closed=True
         self._pool.shutdown(wait=True)
 
-    def restore_terminal(self,*,artifacts,ledger,validate_result):
+    def restore_terminal(self,*,artifacts,ledger,validate_result,identifiers=None):
         if self.evidence is None:raise ValueError('restoration requires retained operation evidence')
         with self._lock:
             if self._jobs or self._closed:raise ValueError('restoration requires an empty active registry')
             restored={}
-            for snapshot in self.evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
+            for snapshot in self.evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=identifiers):
                 validate_result(snapshot)
                 state=snapshot['state'];manifest=snapshot['manifest']
                 public={key:value for key,value in state.items() if key not in

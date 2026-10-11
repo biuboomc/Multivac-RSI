@@ -141,6 +141,8 @@ owner和原权限摘要在provision前锚定Ledger，checkpoint保留描述，�
 后端持久化、申请/释放确认和正式运行中研究恢复仍待验收。
 另有只读OperationExecutionRecovery预检查/原资源attach与服务collect接口，
 用于观察和收集原结果，不派发命令；尚未接正式运行中研究注册表和native会话。
+Host侧操作注册表现在可显式restore_running并调用Adapter原结果校验，继续
+封存原job_id终态；正式入口/native会话尚未装配该模式，参见研究恢复文档。
 
 ## 已验证与下一步
 
