@@ -12,7 +12,7 @@
 | AI4AI Formal | `ai4ai-20261010-1ce2c09a27`，3次候选，Agent恢复后选择 `att-da5eeaa1af`；matched fresh Formal413完成，baseline=selected=0.387409200968523；恢复审计11项通过 | 适配后的运行闭环不能替代研究/硬权限验收；最新公共版本回归与完整适配范围仍待确认 |
 | PostTrainBench AIME | `aime-20261010-8e3d3cc5e4`，2次候选，选择 `att-f6d1728789`；完整final_model及官方30题回执，selected11/30，baseline10/30 | 完整训练来源证据和适配说明、最终公共版本及权限验收 |
 | Gödel GPQA+DROP | 固定协议 GPQA166×5 + DROP800×1；源码候选路径与恢复材料保留 | 完整baseline/selected评测未完成；第6次请求按用户要求搁置，不重发/换模型 |
-| AAR sycophancy | 第二候选 `att-1f4047630c` 的原评测器582及controller1902754仍存活，719请求/回复/claim；此前停止的Agent原生轨迹保留 | 尚无最终回执/选择；旧Agent累计用量超过冻结预算且没有安全续跑checkpoint，不能据账本0重置重跑 |
+| AAR sycophancy | 第二候选 `att-1f4047630c` 原生七项子集评测完成，回执/模型身份重算校验通过，评测worker已Stopped；headline_pct=0、capability_pass=1；Monitor因缺少rationale/changed_surface拒绝有效迭代 | 尚无合法Agent最终选择；旧Agent累计用量超过冻结预算且没有安全续跑checkpoint，不能据账本0重置重跑或由Host补研究理由/代选 |
 
 公共能力的新证据：正常本地/Compute启动入口已验证真实SDK的预算停止、
 未知用量预留和checkpoint；独立vLLM插件在一个受审查服务上完成真实推理和
@@ -20,6 +20,11 @@
 `service_binding`新增Host-owned DEPLOY租约绑定及逐请求生命周期锁；它不证明
 租约内部进程身份或物理隔离。详细进度见 `progress/2026-10-11-live-vllm-bounds-sdk-proof.md`
 及对应服务绑定报告。
+
+五个新任务配置现已声明 `required_submission_fields`，并在提交前检查非空文本，
+向Agent的task_view显示要求。缺失字段会在候选冻结、attempt占用和评测调度前拒绝；
+Agent可以补齐后使用同一attempt_id重试。它只检查配置要求的字段存在，不证明
+理由真实性、实际研究修改或硬隔离，也没有修改已结束AAR的旧回执。
 
 完整目标的未关单项仍包括：五任务最终公共版本验收、训练适配范围、远程API
 可执行预算上限及服务进程绑定、所有角色累计预算、真实LLM/VLM/Agent评测库
