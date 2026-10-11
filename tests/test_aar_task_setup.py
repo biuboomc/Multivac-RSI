@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
@@ -12,7 +13,8 @@ from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.aar_sycophancy import AarSycophancyTaskSetup
 
 
-def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_path,monkeypatch):
+@pytest.mark.parametrize('metered',[False,True])
+def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_path,monkeypatch,metered):
     package=load_task_package(Path(__file__).parents[1]/'examples/task_packages/anthropic_aar_sycophancy')
     base=tmp_path/'base';base.mkdir()
     (base/'config.json').write_text('{"architectures":["LlamaForCausalLM"],"model_type":"llama"}')
@@ -34,6 +36,12 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     monkeypatch.setattr(AarSuiteAssets,'validate',lambda self,**kw:self.validate_files(kw['suite_dir']))
     monkeypatch.setenv('RSI_TEST_AAR_MONITOR_KEY','fixture-private-key')
     image='registry.example/aar@sha256:'+'a'*64
+    if metered:
+        from rsiplat.driver_transport import BOUND_VERSION
+        bound=SimpleNamespace(capabilities=lambda:{'version':BOUND_VERSION,'enforced_total_tokens':True,
+                              'protocols':['chat_completions']},bound_request=lambda p,b:100)
+        monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',
+                            lambda name:SimpleNamespace(load=lambda:lambda **kw:bound))
     setup=AarSycophancyTaskSetup(model_source=base,upstream_root=upstream,
         suite_dir=suite,contract_path=contract,
         platform_source=Path(__file__).parents[1]/'src',
@@ -44,7 +52,8 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         judge_provider={'base_url':'http://judge.example/v1',
             'api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
         judge_model_map={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'},max_judge_requests=20,
-        max_judge_prompt_chars=65536)
+        max_judge_prompt_chars=65536,
+        monitor_transport={'kind':'budgeted_proxy','bounds_plugin':'fixture'} if metered else None)
     prepared=setup.prepare_package(package)
     assert prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint'].startswith('aar@sha256:')
     assert {row['direction'] for row in prepared.host.run_intent.evaluation['metrics']}=={'maximize'}
@@ -69,11 +78,13 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         setup.bind_worker(host,prepared,Compute(),'agent-lease')
         assert host._eval_broker is not None
         assert host._task_actions.describe()['actions'][0]['name']=='reviewed_training'
+        assert (setup.action.reviewer.driver.request_budget_owner is host.budget) is metered
         assert (run/'heval/broker_state.json').is_file()
         assert 'base-minicpm' in json.loads((run/'heval/broker_state.json').read_text())['references']
         assert not (run/'heval/private_matched_baseline.json').exists()
     finally:
         host.close()
+        setup.close(host)
     # Rebinding retained services is distinct from launching another worker or
     # native Agent. It must not regenerate the Agent's research state.
     (mount/'methods/method.md').write_text('retained Agent method')
@@ -93,6 +104,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
             setup.restore_worker(resumed,prepared,Compute(),'wrong-lease')
     finally:
         resumed.close()
+        setup.close(resumed)
     # A distinct historical adapter version must bind its original bytes in
     # an isolated namespace, not replace public modules or the frozen target.
     import shutil

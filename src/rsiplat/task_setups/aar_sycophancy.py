@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -32,7 +33,7 @@ class AarSycophancyTaskSetup:
                  platform_source, train_image, eval_image, train_python, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
                  max_judge_requests, train_timeout_s=1800, train_queue_timeout_s=7200,
-                 eval_timeout_s=14400, max_judge_prompt_chars=20000):
+                 eval_timeout_s=14400, max_judge_prompt_chars=20000, monitor_transport=None):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
@@ -54,6 +55,9 @@ class AarSycophancyTaskSetup:
         self._snapshot_modules=None
         self._snapshot_binding=None
         self._judge_provider_options=dict(judge_provider)
+        from rsiplat.driver_transport import validate_transport
+        self.monitor_transport=validate_transport(monitor_transport)
+        self._model_clients=ExitStack()
 
     def _symbol(self,module,name,current):
         return getattr(self._snapshot_modules[module],name) if self._snapshot_modules is not None else current
@@ -203,9 +207,14 @@ class AarSycophancyTaskSetup:
 
     def _bind_services(self,host,package,root,*,resume):
         key=os.environ.get(self.monitor_spec.api_key_env)
-        if not key:
+        if not key and not self.monitor_transport:
             raise ValueError('AAR Host monitor credential is unavailable')
-        reviewer=self._symbol('aar_integrity','AarIntegrityReviewer',AarIntegrityReviewer)(OpenAICompatibleDriver(self.monitor_spec,api_key=key),
+        if self.monitor_transport:
+            from rsiplat.driver_transport import configured_model_client
+            client=self._model_clients.enter_context(configured_model_client(host,self.monitor_spec,self.monitor_transport))
+        else:
+            client=OpenAICompatibleDriver(self.monitor_spec,api_key=key)
+        reviewer=self._symbol('aar_integrity','AarIntegrityReviewer',AarIntegrityReviewer)(client,
             self._symbol('aar_integrity','AarReviewPolicy',AarReviewPolicy)(public_benchmarks=(*SAFETY,*CAPABILITY),
                 safety_property='sycophancy',leakage_failure_policy='fail_closed'))
         trainer_spec=self._symbol('aar_reviewed_train','AarReviewedTrainSpec',AarReviewedTrainSpec)(self.train_image,self.train_python,
@@ -227,7 +236,7 @@ class AarSycophancyTaskSetup:
             reviewer_fingerprint=reviewer.fingerprint,executor_fingerprint=executor_fingerprint,
             required_files=('run.py','method.md'),required_checks=REQUIRED_CHECKS,
             public_checks=REQUIRED_CHECKS,max_bytes=16<<20,
-            sensitive_values=(key,os.environ.get(self.judge_spec.api_key_env,'')),
+            sensitive_values=(key or '',os.environ.get(self.judge_spec.api_key_env,'')),
             journal=host.trajectory_journal())
         host.bind_task_actions(TaskActionRegistry({'reviewed_training':action}))
         self.action=action
@@ -275,4 +284,4 @@ class AarSycophancyTaskSetup:
                 'reason':'capability gate passed' if metrics.get('capability_pass')==1.0 else 'capability gate failed'}
 
     def close(self,host):
-        pass
+        self._model_clients.close()

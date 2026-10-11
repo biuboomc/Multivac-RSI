@@ -56,6 +56,39 @@ class DriverTransportBinding:
 
 
 @contextmanager
+def configured_model_client(host,driver_spec,transport,*,opener=None):
+    """Trusted clients and Agent proxies share admission, binding and settlement.
+
+    Caller owns the context lifetime. This does not relax worker isolation or
+    supply a bound for an unknown route. Credentials never leave the Host.
+    """
+    config=validate_transport(transport)
+    if not config:
+        raise ValueError('configured model client requires explicit request-bound transport')
+    guard=None
+    if config.get('service_binding'):
+        from rsiplat.driver_service import DriverServiceGuard
+        guard=DriverServiceGuard(host,config['service_binding'],driver_spec,
+            require_process_identity=config.get('service_identity','lease')=='process')
+        with guard.request():pass  # Refuse stale deployment before proxy/worker allocation.
+    bound=selected_bound_entry(config['bounds_plugin']).load()(driver=driver_spec,**dict(config.get('options',{})))
+    try:
+        caps=bound.capabilities()
+        protocols=caps.get('protocols') if isinstance(caps,Mapping) else None
+        if (not isinstance(caps,Mapping) or caps.get('version')!=BOUND_VERSION or caps.get('enforced_total_tokens') is not True
+                or not isinstance(protocols,(list,tuple)) or any(p not in {'responses','chat_completions'} for p in protocols)
+                or driver_spec.api_protocol not in protocols or not callable(getattr(bound,'bound_request',None))):
+            raise ValueError('driver bound plugin cannot satisfy enforced request metering')
+        key=os.environ.get(driver_spec.api_key_env) if driver_spec.api_key_env else None
+        if driver_spec.api_key_env and not key:raise ValueError('configured model credential environment variable is missing')
+        yield OpenAICompatibleDriver(driver_spec,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
+            request_context=guard.request if guard is not None else None,opener=opener)
+    finally:
+        close=getattr(bound,'close',None)
+        if close is not None:close()
+
+
+@contextmanager
 def configured_driver_transport(host,spec,*,worker=None):
     config=validate_transport(spec.driver_transport)
     if not config:
@@ -72,36 +105,18 @@ def configured_driver_transport(host,spec,*,worker=None):
         role=Role(worker.get('role','agent'))
         if role not in {Role.AGENT,Role.WORKER} or host.gateway.task.roles[role].network is not NetworkMode.OPEN:
             raise ValueError('driver proxy worker requires a connected runtime role')
-    guard=None
-    if config.get('service_binding'):
-        from rsiplat.driver_service import DriverServiceGuard
-        guard=DriverServiceGuard(host,config['service_binding'],spec.driver,
-            require_process_identity=config.get('service_identity','lease')=='process')
-        with guard.request():pass  # Refuse stale deployment before proxy/worker allocation.
-    bound=selected_bound_entry(config['bounds_plugin']).load()(driver=spec.driver,**dict(config.get('options',{})))
     proxy=None
-    try:
-        caps=bound.capabilities()
-        protocols=caps.get('protocols') if isinstance(caps,Mapping) else None
-        if (not isinstance(caps,Mapping) or caps.get('version')!=BOUND_VERSION or caps.get('enforced_total_tokens') is not True
-                or not isinstance(protocols,(list,tuple)) or any(p not in {'responses','chat_completions'} for p in protocols)
-                or spec.driver.api_protocol not in protocols or not callable(getattr(bound,'bound_request',None))):
-            raise ValueError('driver bound plugin cannot satisfy enforced request metering')
-        key=os.environ.get(spec.driver.api_key_env) if spec.driver.api_key_env else None
-        if spec.driver.api_key_env and not key:raise ValueError('configured Agent credential environment variable is missing')
-        driver=OpenAICompatibleDriver(spec.driver,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
-            request_context=guard.request if guard is not None else None)
-        proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
-            port=config.get('port',0),request_identity_header=config.get('request_identity_header'),
-            request_identity_namespace=config.get('request_identity_namespace')).start()
-        host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
-        host_part='['+host_name+']' if ':' in host_name else host_name
-        endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'
-        from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
-        transient=replace(spec,driver=replace(spec.driver,base_url=endpoint,api_key_env=DRIVER_CREDENTIAL_ENV),
-            env={**dict(spec.env),SCOPE_ENV:proxy.scope_id},driver_transport={})
-        yield DriverTransportBinding(transient,proxy.api_key,spec.driver.api_key_env)
-    finally:
-        if proxy is not None:proxy.close()
-        close=getattr(bound,'close',None)
-        if close is not None:close()
+    with configured_model_client(host,spec.driver,config) as driver:
+        try:
+            proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
+                port=config.get('port',0),request_identity_header=config.get('request_identity_header'),
+                request_identity_namespace=config.get('request_identity_namespace')).start()
+            host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
+            host_part='['+host_name+']' if ':' in host_name else host_name
+            endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'
+            from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
+            transient=replace(spec,driver=replace(spec.driver,base_url=endpoint,api_key_env=DRIVER_CREDENTIAL_ENV),
+                env={**dict(spec.env),SCOPE_ENV:proxy.scope_id},driver_transport={})
+            yield DriverTransportBinding(transient,proxy.api_key,spec.driver.api_key_env)
+        finally:
+            if proxy is not None:proxy.close()
