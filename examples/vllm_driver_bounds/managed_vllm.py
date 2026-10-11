@@ -101,7 +101,8 @@ class ManagedVllmService:
         guard=DriverServiceGuard(host,'configured-driver',live_driver,require_process_identity=True)
         measured=OpenAICompatibleDriver(live_driver,opener=opener.open,budget=host.budget,
             request_token_bound=lambda path,payload:self.context+1,request_context=guard.request)
-        measured.complete('Reply OK.',max_tokens=1)
+        measured.request_json('/chat/completions',{'model':driver.model,
+            'messages':[{'role':'user','content':'Reply OK.'}],'max_tokens':1})
         usage=measured.usage()
         short_usage={key:usage[key] for key in ('prompt_tokens','completion_tokens')}
         short_usage['total_tokens']=sum(short_usage.values())

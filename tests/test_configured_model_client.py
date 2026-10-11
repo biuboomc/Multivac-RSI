@@ -51,3 +51,21 @@ def test_direct_client_requires_bound_and_refuses_foreign_service(gpu_host):
         with configured_model_client(gpu_host,driver,{}):pass
     with pytest.raises(ValueError,match='not bound'):
         with configured_model_client(gpu_host,driver,{'kind':'budgeted_proxy','bounds_plugin':'fixture','service_binding':'foreign'}):pass
+
+
+def test_raw_inference_preserves_reasoning_and_request_parameters(gpu_host,monkeypatch):
+    selected(monkeypatch);requests=[]
+    def send(request,timeout):
+        requests.append(json.loads(request.data))
+        return io.BytesIO(json.dumps({'choices':[{'message':{'content':None,'reasoning_content':'thinking'}}],
+            'usage':{'prompt_tokens':4,'completion_tokens':1,'total_tokens':5,
+                     'completion_tokens_details':{'reasoning_tokens':1}}}).encode())
+    spec=AgentDriverSpec(base_url='http://local.invalid/v1',model='thinking')
+    with configured_model_client(gpu_host,spec,{'kind':'budgeted_proxy','bounds_plugin':'fixture'},opener=send) as client:
+        value=client.request_json('/chat/completions',{'model':'thinking','messages':[{'role':'user','content':'judge'}],
+                                                    'temperature':0,'max_tokens':1})
+        assert value['choices'][0]['message']['reasoning_content']=='thinking'
+        assert client.usage().get('completion_tokens')==1
+        for operation,payload in [('/models',{'model':'thinking'}),('/chat/completions',{'model':'other'})]:
+            with pytest.raises(ValueError):client.request_json(operation,payload)
+    assert len(requests)==1 and requests[0]['temperature']==0 and requests[0]['max_tokens']==1

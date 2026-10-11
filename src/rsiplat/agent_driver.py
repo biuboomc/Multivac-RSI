@@ -301,14 +301,8 @@ class OpenAICompatibleDriver:
         messages.append({"role": "user", "content": prompt})
         input_field = "input" if self.spec.api_protocol == "responses" else "messages"
         endpoint = "/responses" if self.spec.api_protocol == "responses" else "/chat/completions"
-        body = json.dumps({"model": self.spec.model, input_field: messages,
-                           self.spec.output_limit_parameter: int(max_tokens)}).encode("utf-8")
-        self.usage.requests += 1
-        try:
-            result = self._request(endpoint, body)
-        except Exception:
-            self.usage.failures += 1
-            raise
+        result = self.request_json(endpoint,{"model":self.spec.model,input_field:messages,
+                                           self.spec.output_limit_parameter:int(max_tokens)})
         if self.spec.api_protocol == "responses":
             blocks = [block for item in result.get("output", ()) if isinstance(item, dict)
                       and item.get("type") == "message" for block in item.get("content", ())
@@ -322,10 +316,28 @@ class OpenAICompatibleDriver:
             text = message.get("content") if isinstance(message, dict) else None
         if not isinstance(text, str):
             raise RuntimeError("agent driver returned no message content")
+        return text
+
+    def request_json(self, operation: str, payload: Mapping[str, object]) -> Mapping[str, object]:
+        """Exact configured inference dialect; original reasoning/tool fields survive.
+
+        Useful to trusted evaluators and deployment probes that must inspect
+        the original response rather than require final assistant text.
+        """
+        expected='/responses' if self.spec.api_protocol=='responses' else '/chat/completions'
+        if operation!=expected or not isinstance(payload,Mapping) or payload.get('model')!=self.spec.model:
+            raise ValueError('inference operation/model differs from configured client')
+        body=json.dumps(dict(payload)).encode('utf-8')
+        self.usage.requests += 1
+        try:
+            result = self._request(operation, body)
+        except Exception:
+            self.usage.failures += 1
+            raise
         usage = result.get("usage") or {}
         self.usage.prompt_tokens += int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
         self.usage.completion_tokens += int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-        return text
+        return result
 
     def health(self) -> bool:
         try:
