@@ -27,8 +27,24 @@ The derived binding source remains explicit_legacy_collector. The preflight made
 zero model calls, zero evaluations and zero leases. It did not claim a recovery
 episode or start an Agent. The earlier failed preflight remains separately retained.
 
-Next: deploy committed common runtime, verify retained services and cumulative
-budget/deadline, then launch a recreated worker under the original frozen AAR
-configuration. Agent must decide what to submit next; Host must reuse completed
+Common commit is 854b355, synchronized to all five task branches. Immutable runtime
+is platform-854b355-archive1-installed, wheel SHA256
+98cdacd9c6d36926688acf68457674d029f1d6a2746a7993d5fbdc947a9c76db.
+The selected recovery/budget/AAR setup tests passed all 60 cases on Linux, including
+the symlink refusal test skipped on Windows. This still does not prove model or
+OS isolation behavior beyond the explicit evidence checks.
+
+The actual retained-service preflight passed and preserved the original deadline,
+tokens and one completed candidate. It made zero new model calls/leases/evaluations.
+Evidence is operator_recovery/successor_services_preflight_854b355_20261011.json.
+The previously authorized key was provided through non-echoing stdin and retained
+in process environment only; no credential value was added to launch/config files.
+
+Controller1902754 was launched under the original frozen AAR configuration and
+claimed control/resumes/3c3d3f0642a6e16a9997199072fcdc24e8b55fdf04ca98401d99cff3aa363e2e.
+Live inspection confirmed the controller and actual worker readiness for
+lease-ed80cdc4d2c1. No new completed candidate or final choice is claimed yet.
+The original configuration/budget/evaluation records were not overwritten.
+Agent must decide what to submit next; Host must reuse completed
 scores and must not choose or synthesize a research candidate. This does not add
 live worker reconnection or close the full platform goal.
