@@ -101,6 +101,8 @@ def test_wrapped_sdk_error_requires_selected_scope(code,expected):
     unwrapped={'code':'PI_AI_ERROR','message':'402: '+json.dumps(body['error'])}
     assert proxy_error_kind(unwrapped,'scope-1')==expected
     assert proxy_error_kind(unwrapped,'other') is None
+    assert proxy_error_kind({**unwrapped,'code':'INVALID_REQUEST'},'scope-1')==expected
+    assert proxy_error_kind({'code':'INVALID_REQUEST','message':'usage_unresolved'},'scope-1') is None
     assert proxy_error_kind({'code':'PI_AI_ERROR','message':failure['message']+' '+unwrapped['message']},'scope-1') is None
     assert proxy_error_kind({'code':'other','message':failure['message']},'scope-1') is None
     assert proxy_error_kind({'code':'PI_AI_ERROR','message':'model mentions budget_exhausted'},'scope-1') is None

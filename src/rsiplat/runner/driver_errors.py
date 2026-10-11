@@ -5,7 +5,9 @@ from collections.abc import Mapping
 
 def proxy_error_kind(failure, scope_id):
     if not isinstance(scope_id,str) or not scope_id or not isinstance(failure,Mapping):return None
-    if str(failure.get('code','')).lower()!='pi_ai_error':return None
+    # pi-ai maps HTTP 400 to INVALID_REQUEST and other proxy failures to
+    # PI_AI_ERROR. The scoped envelope below remains the authority.
+    if str(failure.get('code','')).lower() not in {'pi_ai_error','invalid_request'}:return None
     message=failure.get('message')
     if not isinstance(message,str):return None
     def pairs(items):
