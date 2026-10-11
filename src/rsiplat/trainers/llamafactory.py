@@ -1,0 +1,88 @@
+"""LlamaFactory recipe adapter; dependencies belong in the selected image."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+from typing import Mapping
+
+from rsiplat.candidate import ArtifactRef
+from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.training import TrainingCapabilities, TrainingPlan
+
+
+@dataclass(frozen=True)
+class LlamaFactoryAdapter:
+    lease: LeaseSpec
+    version: str
+    dependencies: Mapping[str,str] = field(default_factory=dict)
+    python: str = 'python3'
+    command: tuple[str,...] | None = None
+    env: Mapping[str,str] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.version,str) or not self.version.strip():raise ValueError('LlamaFactory version must be pinned')
+        if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('LlamaFactory requires a TRAIN resource request')
+        pins=dict(self.dependencies)
+        if 'llamafactory' in pins and pins['llamafactory']!=self.version:raise ValueError('LlamaFactory version declarations conflict')
+        pins['llamafactory']=self.version
+        object.__setattr__(self,'dependencies',freeze_json(pins))
+        object.__setattr__(self,'env',freeze_json(self.env))
+        object.__setattr__(self,'command',tuple(self.command) if self.command is not None else
+                           (self.python,'-m','llamafactory.cli','train','{config:recipe}'))
+        if '{config:recipe}' not in self.command:raise ValueError('LlamaFactory command must bind the prepared recipe')
+
+    def capabilities(self):
+        # Initial implementation deliberately declares only validated full-weight
+        # paths. LoRA export and async restoration are not advertised.
+        return TrainingCapabilities('llamafactory',frozenset({'sft','dpo'}))
+
+    def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
+        if not isinstance(model,ArtifactRef) or not model.is_dir or not isinstance(data,ArtifactRef) or not data.is_dir:
+            raise ValueError('LlamaFactory requires model and dataset directory artifacts')
+        artifacts.resolve(model);dataset=Path(artifacts.resolve(data))
+        info=dataset/'dataset_info.json'
+        if not info.is_file():raise ValueError('LlamaFactory dataset must include dataset_info.json')
+        if not isinstance(recipe,Mapping):raise ValueError('LlamaFactory recipe must be an object')
+        prepared=thaw_json(freeze_json(recipe))
+        managed={'model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'}
+        if set(prepared)&managed:raise ValueError('model, data and output paths are bound by the adapter')
+        algorithm=prepared.get('stage')
+        if algorithm not in self.capabilities().algorithms:raise ValueError('LlamaFactory algorithm is not declared')
+        if prepared.get('finetuning_type')!='full':raise ValueError('initial LlamaFactory adapter requires full weights; LoRA export is not implemented')
+        names=prepared.get('dataset')
+        if not isinstance(names,str) or not names.strip():raise ValueError('recipe dataset names are required')
+        declared=json.loads(info.read_text(encoding='utf-8'))
+        if not isinstance(declared,dict) or any(name.strip() not in declared for name in names.split(',')):
+            raise ValueError('recipe datasets differ from the frozen dataset registry')
+        prepared.update({'model_name_or_path':'{input:model}','dataset_dir':'{input:data}',
+                         'output_dir':'{output}','do_train':True,'overwrite_output_dir':False})
+        document=json.dumps(prepared,ensure_ascii=False,allow_nan=False)
+        ref=artifacts.add_text(document,'llamafactory_recipe.json')
+        return TrainingPlan('llamafactory',algorithm,{'model':model,'data':data,'recipe':ref},self.command,self.lease,
+            json_inputs=('recipe',),python=self.python,env=self.env,dependencies=self.dependencies,
+            metadata={'recipe_sha256':ref.sha256,'output_format':'hf-full-model'})
+
+    def train(self,plan,*,service,artifacts,parent=None):
+        if not isinstance(plan,TrainingPlan) or plan.adapter!=self.capabilities().name or plan.algorithm not in self.capabilities().algorithms:
+            raise ValueError('training plan differs from the selected LlamaFactory adapter')
+        if (plan.lease!=self.lease or plan.command!=self.command or dict(plan.dependencies)!=dict(self.dependencies)
+                or plan.python!=self.python or dict(plan.env)!=dict(self.env) or plan.json_inputs!=('recipe',)):
+            raise ValueError('training execution differs from the selected environment')
+        if not {'model','data','recipe'}<=set(plan.inputs) or not plan.inputs['model'].is_dir or not plan.inputs['data'].is_dir:
+            raise ValueError('training plan lacks its bound model, dataset or recipe')
+        body=json.loads(artifacts.read_text(plan.inputs['recipe']))
+        expected={'model_name_or_path':'{input:model}','dataset_dir':'{input:data}',
+                  'output_dir':'{output}','do_train':True,'overwrite_output_dir':False}
+        if any(type(body.get(key)) is not type(value) or body.get(key)!=value for key,value in expected.items()):
+            raise ValueError('training recipe managed paths or flags were rebound')
+        if body.get('stage')!=plan.algorithm or body.get('finetuning_type')!='full':
+            raise ValueError('training recipe differs from declared algorithm or output format')
+        result=service.run_plan(plan,parent=parent)
+        if result.ok:
+            path=Path(artifacts.resolve(result.candidate.artifacts[0]))
+            weights=[*path.glob('model*.safetensors'),*path.glob('pytorch_model*.bin')]
+            if not (path/'config.json').is_file() or not any(item.is_file() and item.stat().st_size>0 for item in weights):
+                raise ValueError('LlamaFactory output is not a full model checkpoint')
+        return result

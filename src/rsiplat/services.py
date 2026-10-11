@@ -89,6 +89,44 @@ class TrainService:
     def mode(self) -> ComputeMode:
         return self._task.compute_mode
 
+    def run_plan(self, plan, *, parent: Candidate | None = None) -> TrainResult:
+        """Execute a frozen library plan; this method never chooses a recipe."""
+        from rsiplat.training import TrainingPlan, TRAINING_BOOTSTRAP
+        import hashlib
+        if not isinstance(plan,TrainingPlan):raise TypeError('training requires a typed TrainingPlan')
+        if plan.executor_sha256!=hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest():
+            raise ValueError('training executor differs from the frozen plan')
+        if self.mode==ComputeMode.FIXED_RECIPE:
+            raise PermissionError('fixed_recipe does not accept arbitrary library plans')
+        # Resolve all inputs before allocation; identities are checked by the
+        # artifact store again on transfer and by the worker around execution.
+        for ref in plan.input_refs().values():self._artifacts.resolve(ref)
+        request=self._artifacts.add_text(json.dumps(plan.to_dict(),ensure_ascii=False,allow_nan=False),'training_request.json')
+        lease=self._compute.request(plan.lease)
+        candidate=None
+        try:
+            from rsiplat.compute.readiness import wait_compute_ready
+            wait_compute_ready(self._compute,lease,plan.lease.timeout_s)
+            root='/job/training'
+            for name,ref in plan.input_refs().items():self._compute.put(lease,ref,root+'/inputs/'+name)
+            self._compute.put(lease,request,root+'/request.json')
+            result=self._compute.exec(lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
+                                      timeout_s=plan.lease.timeout_s,env=dict(plan.env))
+            if result.ok:
+                try:
+                    output=self._compute.get(lease,root+'/output')
+                    path=self._artifacts.resolve(output)
+                    if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):
+                        raise ValueError('training output must be a nonempty directory')
+                    candidate=Candidate.new(CandidateKind.WEIGHTS,[output],parent_ids=(parent.id,) if parent else (),
+                        base_ref=plan.inputs['model'].sha256 if 'model' in plan.inputs else None,
+                        meta={'training_plan_sha256':plan.sha256,'adapter':plan.adapter,'algorithm':plan.algorithm})
+                except FileNotFoundError:pass
+            tail='\n'.join(list(self._compute.logs(lease))[-40:])
+        finally:
+            receipt=self._compute.release(lease)
+        return TrainResult(candidate,result,receipt,tail)
+
     def train(self, data: ArtifactRef, base_ref: str, config: Mapping | None = None, *,
               gpu: int | None = None, timeout_s: int = 3600, parent: Candidate | None = None,
               image: str | None = None) -> TrainResult:

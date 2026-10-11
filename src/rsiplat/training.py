@@ -1,0 +1,146 @@
+"""Library-independent, immutable training plans and adapter contracts."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import hashlib
+import json
+import math
+from typing import Mapping, Protocol
+import re
+from types import MappingProxyType
+
+from rsiplat.candidate import ArtifactRef
+from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.config_snapshot import freeze_json, thaw_json
+
+
+@dataclass(frozen=True)
+class TrainingCapabilities:
+    name: str
+    algorithms: frozenset[str]
+    asynchronous: bool = False
+    resume_running: bool = False
+
+    def __post_init__(self):
+        if not isinstance(self.name,str) or not self.name.strip():raise ValueError('training adapter name is required')
+        if isinstance(self.algorithms,str) or not self.algorithms or any(not isinstance(name,str) or not name.strip() for name in self.algorithms):
+            raise ValueError('training algorithms must be a nonempty collection of names')
+        object.__setattr__(self,'algorithms',frozenset(self.algorithms))
+        if type(self.asynchronous) is not bool or type(self.resume_running) is not bool:
+            raise ValueError('training lifecycle flags must be boolean')
+
+
+@dataclass(frozen=True)
+class TrainingPlan:
+    adapter: str
+    algorithm: str
+    inputs: Mapping[str,ArtifactRef]
+    command: tuple[str,...]
+    lease: LeaseSpec
+    json_inputs: tuple[str,...] = ()
+    python: str = 'python3'
+    env: Mapping[str,str] = field(default_factory=dict)
+    dependencies: Mapping[str,str] = field(default_factory=dict)
+    metadata: Mapping[str,object] = field(default_factory=dict)
+    executor_sha256: str = field(init=False)
+
+    def __post_init__(self):
+        for name in ('adapter','algorithm','python'):
+            if not isinstance(getattr(self,name),str) or not getattr(self,name).strip():raise ValueError(name+' is required')
+        if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:
+            raise ValueError('training plan must use a typed TRAIN lease')
+        if (any(type(getattr(self.lease,name)) is not int for name in ('timeout_s','gpu','mem_gb','disk_gb'))
+                or type(self.lease.cpu) not in (int,float) or not math.isfinite(self.lease.cpu)
+                or not isinstance(self.lease.image,str) or not self.lease.image.strip()):
+            raise ValueError('training resources must have valid numeric types')
+        if not isinstance(self.inputs,Mapping) or not self.inputs:
+            raise ValueError('training inputs must be named artifact references')
+        for name,ref in self.inputs.items():
+            if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',name) or not isinstance(ref,ArtifactRef):
+                raise ValueError('training inputs require safe names and typed references')
+        if isinstance(self.command,str) or not self.command or any(not isinstance(item,str) or not item for item in self.command):
+            raise ValueError('training command must be a nonempty argv sequence')
+        if isinstance(self.json_inputs,str) or len(set(self.json_inputs))!=len(self.json_inputs) or any(name not in self.inputs or self.inputs[name].is_dir for name in self.json_inputs):
+            raise ValueError('json_inputs must select distinct file inputs')
+        for name in ('env','dependencies'):
+            value=getattr(self,name)
+            if not isinstance(value,Mapping) or any(not isinstance(key,str) or not key.strip() or not isinstance(item,str)
+                    or name=='dependencies' and not item.strip() for key,item in value.items()):
+                raise ValueError(name+' must map names to explicit strings')
+            object.__setattr__(self,name,freeze_json(value))
+        object.__setattr__(self,'inputs',MappingProxyType(dict(self.inputs)))
+        object.__setattr__(self,'command',tuple(self.command))
+        object.__setattr__(self,'json_inputs',tuple(self.json_inputs))
+        object.__setattr__(self,'metadata',freeze_json(self.metadata))
+        object.__setattr__(self,'executor_sha256',hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest())
+        json.dumps(self.to_dict(),allow_nan=False)
+
+    def input_refs(self):return dict(self.inputs)
+
+    def to_dict(self):
+        lease=asdict(self.lease);lease['role']=self.lease.role.value
+        return {'schema_version':'rsiplat.training_plan.v1','adapter':self.adapter,'algorithm':self.algorithm,
+            'inputs':{key:asdict(value) for key,value in self.inputs.items()},'command':list(self.command),'lease':lease,'json_inputs':list(self.json_inputs),
+            'python':self.python,'env':thaw_json(self.env),'dependencies':thaw_json(self.dependencies),
+            'metadata':thaw_json(self.metadata),'executor_sha256':self.executor_sha256}
+
+    @property
+    def sha256(self):
+        return hashlib.sha256(json.dumps(self.to_dict(),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+class TrainingAdapter(Protocol):
+    def capabilities(self) -> TrainingCapabilities: ...
+    def prepare(self, *, model: ArtifactRef, data: ArtifactRef, recipe: Mapping[str,object], artifacts: object) -> TrainingPlan: ...
+    def train(self, plan: TrainingPlan, *, service: object, artifacts: object, parent: object | None = None) -> object: ...
+
+
+# The bootstrap is framework-independent. It checks artifact identities, binds
+# logical paths inside the unit and launches one configured training command.
+TRAINING_BOOTSTRAP='''import hashlib,json,os,pathlib,re,subprocess,sys
+request=pathlib.Path(sys.argv[1]).resolve();root=request.parent
+plan=json.loads(request.read_text(encoding='utf-8'))
+def identity(path):
+    h=hashlib.sha256()
+    files=sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
+    for file in files:
+        if file.is_symlink():raise RuntimeError('training input link')
+        if path.is_dir():
+            relative=file.relative_to(path).as_posix().encode();h.update(len(relative).to_bytes(4,'big')+relative)
+        with file.open('rb') as stream:
+            for chunk in iter(lambda:stream.read(1048576),b''):h.update(chunk)
+    return h.hexdigest()
+def verify():
+    for name,ref in plan['inputs'].items():
+        path=root/'inputs'/name
+        if any(p.is_symlink() for p in [path,*path.rglob('*')]):raise RuntimeError('training input link')
+        if identity(path)!=ref['sha256']:raise RuntimeError('training input identity differs')
+verify()
+bindings={'{output}':str(root/'output')}
+for name in plan['inputs']:bindings['{input:'+name+'}']=str(root/'inputs'/name)
+for name in plan['json_inputs']:bindings['{config:'+name+'}']=str(root/'config'/(name+'.json'))
+def expand(value):
+    if isinstance(value,str):
+        if value in bindings:return bindings[value]
+        if value.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
+        return value
+    if isinstance(value,list):return [expand(v) for v in value]
+    if isinstance(value,dict):return {k:expand(v) for k,v in value.items()}
+    return value
+(root/'config').mkdir(exist_ok=True)
+for name in plan['json_inputs']:
+    value=json.loads((root/'inputs'/name).read_text(encoding='utf-8'))
+    (root/'config'/(name+'.json')).write_text(json.dumps(expand(value),ensure_ascii=False,allow_nan=False),encoding='utf-8')
+env=os.environ.copy();env.update(expand(plan['env']));env['PYTHONDONTWRITEBYTECODE']='1'
+probe='import json,sys;from importlib.metadata import version;print(json.dumps({name:version(name) for name in json.loads(sys.argv[1])}))'
+def versions():
+    result=subprocess.run([plan['python'],'-c',probe,json.dumps(list(plan['dependencies']))],cwd=root,env=env,capture_output=True,text=True,check=False)
+    if result.returncode:raise RuntimeError('training dependency probe failed')
+    return json.loads(result.stdout)
+observed=versions()
+if observed!=plan['dependencies']:raise RuntimeError('training dependency version differs')
+result=subprocess.run(expand(plan['command']),cwd=root,env=env,check=False)
+if result.returncode:sys.exit(result.returncode)
+verify()
+if versions()!=observed:raise RuntimeError('training dependency version changed')
+'''

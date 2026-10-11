@@ -11,14 +11,13 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-import time
 import uuid
 
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.candidate import ArtifactRef
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.compute.lease import LeaseSpec, Role
-from rsiplat.compute.backend import BackendObservationError
+from rsiplat.compute.readiness import wait_compute_ready, ResourceReadinessError
 from rsiplat.evaluation_backend import EvaluationExecutionError, validate_evaluation_receipt, validate_evaluation_usage
 from rsiplat.monitor import payload_digest
 
@@ -131,23 +130,6 @@ def _expand_bindings(value,paths):
     return value
 
 
-def _wait_ready(compute,handle,deadline_s):
-    deadline=time.monotonic()+deadline_s
-    while True:
-        remaining=deadline-time.monotonic()
-        if remaining<=0:
-            raise EvaluationExecutionError('configured resource readiness deadline exceeded',kind='infrastructure')
-        try:
-            observed=compute.wait(handle,'READY',min(30,remaining))
-        except (TimeoutError,BackendObservationError):
-            # This observation does not end the allocation or create a new one.
-            time.sleep(min(.05,max(0,deadline-time.monotonic())))
-            continue
-        if getattr(observed,'value',observed)!='READY':
-            raise EvaluationExecutionError('evaluation resource did not reach READY',kind='infrastructure')
-        return observed
-
-
 def run_worker_evaluation(body,root):
     """Called only inside the leased environment; has no scheduler/Host object."""
     from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_adapter_from_config
@@ -236,7 +218,9 @@ class ComputeEvaluationAdapter:
         receipt=None
         try:
             handle=context.compute.lease(thaw_json(self.execution['lease']))
-            _wait_ready(context.compute,handle,self.execution['ready_timeout_s'])
+            try:wait_compute_ready(context.compute,handle,self.execution['ready_timeout_s'])
+            except ResourceReadinessError as error:
+                raise EvaluationExecutionError(str(error),kind='infrastructure') from error
             root='/job/evaluation'
             context.compute.put(handle,str(stage/'runtime'),root+'/runtime')
             context.compute.put(handle,str(candidate),root+'/candidate')

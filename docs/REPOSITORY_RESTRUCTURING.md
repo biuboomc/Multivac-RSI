@@ -273,6 +273,30 @@ LocalProcessBackend无隔离、忽略镜像标签；本轮不证明实际镜像�
 未申请GPU、安装候选库、调用模型或远端部署。TrainingAdapter、推理装配、
 三库真实组合和五项任务仍待验收，后续继续在公共接口与插件层实现。
 
+## 第十一批：公共训练计划与LlamaFactory初版（2026-10-12）
+
+新增TrainingCapabilities/TrainingAdapter/TrainingPlan及training注册装配。
+不可变计划绑定ArtifactRef、recipe、命令、环境、依赖、TRAIN资源与执行器摘要；
+TrainService.run_plan复用原有ComputeClient、Gateway、预算和ArtifactStore。
+worker校验输入与依赖版本，绑定实际路径、执行并收集输出，候选保存来源与
+计划摘要。资源等待抽为Compute公共readiness函数，训练和评测共用观察/期限
+语义，不增加调度器或研究循环。env仍经过Gateway，不能绕过策略注入变量。
+
+LlamaFactory插件核对官方CLI的模块入口和JSON文件参数，只声明SFT/DPO全参。
+模型/数据/输出路径与训练开关由插件绑定，train再次核验，拒绝手工重绑计划；
+检查数据注册表和完整权重文件结构，不把LoRA adapter文件作为完整模型。
+源码、CLI与结果规则留在插件，Kernel无模型、任务或训练库研究分支。
+
+新增13项真实CPU进程的协议检查，包括两种recipe请求、输入冻结、非法recipe、
+执行失败释放、fixed_recipe拒绝任意计划、手工重绑拒绝、观察超时复用资源以及
+部分LoRA输出拒绝。fixture元数据和文件只供测试，不代表真实LlamaFactory训练。
+wheel从干净源码重建并增加新模块源码一致性检查；完整回归1555 passed、
+69 skipped、1条既有tar解包弃用警告。配置/契约见CONFIGURED_TRAINING_ADAPTERS。
+
+本版仍为同步Host装配API，尚未接入统一启动配置或Agent CLI；可修改recipe
+字段范围、异步状态/恢复和完整Monitor训练回执需后续实现。没有GPU、模型、
+候选库安装或远端部署；三库实际组合与五项复现验收保持pending。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

@@ -1,0 +1,35 @@
+"""Host assembly of explicitly configured training plugins."""
+from collections.abc import Mapping
+from rsiplat.adapters import AdapterRegistry
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.training import TrainingCapabilities
+
+
+def default_training_registry():
+    from rsiplat.trainers.llamafactory import LlamaFactoryAdapter
+    from rsiplat.compute.lease import LeaseSpec, Role
+    registry=AdapterRegistry()
+    def factory(configuration):
+        allowed={'adapter','lease','version','dependencies','python','command','env','required_algorithms'}
+        if set(configuration)-allowed:raise ValueError('unknown LlamaFactory configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('training lease contains resource fields; role is fixed')
+        kwargs={name:configuration[name] for name in ('dependencies','python','command','env') if name in configuration}
+        return LlamaFactoryAdapter(LeaseSpec(role=Role.TRAIN,**lease),configuration['version'],**kwargs)
+    registry.register('training','llamafactory',factory)
+    return registry
+
+
+def training_adapter_from_config(configuration,*,registry=None):
+    if not isinstance(configuration,Mapping):raise ValueError('training configuration must be an object')
+    registry=registry if registry is not None else default_training_registry()
+    configured=thaw_json(freeze_json(configuration))
+    adapter=registry.validate('training',registry.create('training',configured.get('adapter',''),configuration=configured))
+    capabilities=adapter.capabilities()
+    if not isinstance(capabilities,TrainingCapabilities) or capabilities.name!=configured.get('adapter'):
+        raise ValueError('training capability identity differs from configuration')
+    required=configured.get('required_algorithms',[])
+    if (not isinstance(required,list) or any(not isinstance(name,str) or not name for name in required)
+            or len(set(required))!=len(required) or not set(required)<=capabilities.algorithms):
+        raise ValueError('requested training algorithms are not supported')
+    return adapter
