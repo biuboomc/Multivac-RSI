@@ -44,6 +44,10 @@ controlled-service evidence are unsupported by this adapter.
 
 The capability declaration means the reviewed deployment's bound is selected;
 it is not a blanket guarantee about all vLLM versions or third-party endpoints.
-This example has passed request/receipt contracts only. Do not activate it for
-paid production runs before live service/SDK acceptance and lifecycle review.
+This example passed request/receipt contracts and actual SDK/real-inference
+acceptance for one reviewed pinned deployment. See
+`../../docs/progress/2026-10-11-live-vllm-bounds-sdk-proof.md`. That verification
+service was stopped after proof; its receipt does not attest any replacement.
+Do not activate it for paid production runs without fresh deployment evidence
+and managed-service lifecycle review.
 Responses, VLM and remote API providers need their own verified adapters.
