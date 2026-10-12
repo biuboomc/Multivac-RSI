@@ -10,6 +10,11 @@ Chat 工具调用/结果回传短探测，下一次首选 Gemini；未因此证�
 随后补齐训练/推理的外层 submit_schema，并禁止把 --request 缩写成 --request-id；
 55 项针对检查通过。新的 run 20（源码3c963af）已使用 Gemini Chat 启动，Agent lease READY，
 控制进程PID2004110在最近核对时存活，训练/推理接口已绑定，尚无完成评测。
+后续观察：Agent 已有效提交 train-round1；LlamaFactory SFT 完成并释放 GPU 资源，
+Agent 自主发起 attempt-1 的 lm-eval 评测并读取反馈，分数为 0.0。
+Monitor evidence_ok=False 的原因是要求至少两次提交核验改进轮次，不是评测执行失败。
+推理、反馈后的第二轮和最终选择仍未完成验收；部分证据见
+[run20 首轮快照](evidence/2026-10-13-minimal-agent-loop-20-partial.json)。
 这不是闭环通过；先复查原进程和原句柄，不新开重复运行。
 接手开发先读 [开发交接](DEVELOPER_HANDOFF.md)。
 前面的 GPU 两轮训练/评测证据成立，尚未完成同一 Agent 会话下的三框架完整验收。

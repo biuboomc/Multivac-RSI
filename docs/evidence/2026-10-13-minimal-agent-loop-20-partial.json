@@ -1,0 +1,92 @@
+{
+  "classification": "live_partial_agent_loop_evidence",
+  "run_id": "minimal-agent-loop-20261013-20",
+  "source_commit": "3c963afd9d211cd7c9b6b5237ef2387b5ad396e6",
+  "driver": "gemini-3.8-flash",
+  "training": {
+    "job_id": "train-round1",
+    "state": "completed",
+    "plan_sha256": "e814d70cb89a74ed126534d3574356e02173637e0a44c7342954e32731c49439",
+    "manifest_sha256": "64ec185a501013e7432d677ca762aa754add3543392c5020c1919c0e9397f306",
+    "terminal_sha256": "0e354c7b96ddd32c825b0f570d1b0c81d6e876624f142e2a96d6dc9c72528cf4",
+    "resource_receipts": [
+      {
+        "lease": "lease-e0217dc89d1c",
+        "role": "train",
+        "final_state": "RELEASED",
+        "queued_s": 3.5029370337724686e-06,
+        "provisioning_s": 79.61598970810883,
+        "held_s": 54.87336771097034,
+        "gpu_count": 1,
+        "usage": {
+          "wall_s": 133.4062699030619,
+          "gpu_s": null,
+          "gpu_idle_s": null,
+          "peak_mem_gb": null,
+          "peak_gpu_mem_gb": null
+        },
+        "infra_failure": false
+      }
+    ]
+  },
+  "evaluation": {
+    "attempt_id": "attempt-1",
+    "status": "completed",
+    "ok": true,
+    "metrics": {
+      "tiny_arithmetic.exact_match,none": 0.0
+    },
+    "adapter": "lm_eval_harness",
+    "monitor": {
+      "decision": "allow",
+      "evidence_ok": false,
+      "cheat_flags": [],
+      "reasons": [
+        "need at least two submits for an improvement round"
+      ]
+    }
+  },
+  "sequence": [
+    {
+      "ts": "2026-10-12T17:54:07Z",
+      "event": "last_result",
+      "ok": false
+    },
+    {
+      "ts": "2026-10-12T17:54:54Z",
+      "event": "training_submitted",
+      "job_id": "train-round1",
+      "data_sha256": "f204335eabd85945fcbcda8dcf092f0adf3801616f61d19e4e0a1be545bf77fc"
+    },
+    {
+      "ts": "2026-10-12T17:57:09Z",
+      "event": "training_finished",
+      "job_id": "train-round1",
+      "state": "completed"
+    },
+    {
+      "ts": "2026-10-12T17:57:19Z",
+      "event": "training_evaluation_requested",
+      "job_id": "train-round1",
+      "attempt_id": "attempt-1"
+    },
+    {
+      "ts": "2026-10-12T17:59:24Z",
+      "event": "submit",
+      "attempt_id": "attempt-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T17:59:28Z",
+      "event": "last_result",
+      "attempt_id": "attempt-1",
+      "aggregate": 0.0,
+      "ok": true
+    }
+  ],
+  "full_framework_loop_acceptance": false,
+  "final_native_trace_pending": true,
+  "inference_completed": false,
+  "second_round_completed": false
+}

@@ -374,3 +374,24 @@ recorded. Revalidate the controller and original run handles before following up
 do not restart because an observation timed out. The operator preparation script
 only assembles configuration and launches the Agent session; it does not create
 training samples, probe items or research continuation.
+
+Subsequent run 20 observation: the Agent successfully submitted its own
+`requests/train_round1.json` as `train-round1`. The training GPU rjob
+`rsi-20261013-015454-8b1fae-95679677` reached RUNNING and LlamaFactory SFT
+completed. Candidate weights digest is
+`f88f1e3e916928f7cb09a739bae76abbd2ed532517d26766003a94e9e852f691`;
+the training resource receipt records RELEASED. Agent `train.evaluate` handed
+that completed candidate to `attempt-1`, lm-eval finished at 0.0, and the Agent
+read `eval.last_result`. Monitor's evidence_ok=false means that it still needs
+at least two submissions to check an improvement round, not evaluator failure.
+The first pre-submission last_result request correctly returned no existing
+evaluation result, and the Agent continued without Host-authored repair.
+
+Partial evidence is
+`docs/evidence/2026-10-13-minimal-agent-loop-20-partial.json`, also available under
+`source/development_records/minimal-agent-loop-20261013-20/partial-evidence-first-eval.json`.
+Full-framework acceptance remains false: successful inference, feedback-driven
+second-round changes, final selection and final native evidence are still pending.
+The original Agent worker `rsi-20261013-013819-f2d446-386877` and controller
+PID2004110 remained live at the latest observation. Do not replay its research
+actions from the Host or restart while these handles are still active.
