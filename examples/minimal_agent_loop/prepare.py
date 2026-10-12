@@ -29,6 +29,10 @@ def main():
     parser.add_argument("--runner-image", required=True)
     parser.add_argument("--driver-model", required=True)
     parser.add_argument("--driver-base-url", required=True)
+    parser.add_argument("--driver-api-protocol", choices=("responses", "chat_completions"), default="responses")
+    parser.add_argument("--driver-output-limit-parameter", choices=("max_output_tokens", "max_tokens", "max_completion_tokens"))
+    parser.add_argument("--driver-reasoning-effort", choices=("off", "minimal", "low", "medium", "high", "xhigh"))
+    parser.add_argument("--driver-reasoning-levels", type=Path)
     parser.add_argument("--max-tokens", type=int, required=True)
     parser.add_argument("--worker-proxy-url")
     parser.add_argument("--infer-vllm-no-multiprocessing", action="store_true")
@@ -44,6 +48,24 @@ def main():
         parser.error("--operation-timeout-s must be positive")
     if args.queue_timeout_s < 1:
         parser.error("--queue-timeout-s must be positive")
+    output_parameter = args.driver_output_limit_parameter or (
+        "max_output_tokens" if args.driver_api_protocol == "responses" else "max_tokens")
+    if (args.driver_api_protocol == "responses") != (output_parameter == "max_output_tokens"):
+        parser.error("output limit parameter must match the selected Driver protocol")
+    if bool(args.driver_reasoning_effort) != bool(args.driver_reasoning_levels):
+        parser.error("reasoning selection and supported wire levels must be supplied together")
+    reasoning_levels = None
+    if args.driver_reasoning_levels:
+        reasoning_levels = json.loads(args.driver_reasoning_levels.read_text(encoding="utf-8"))
+        from rsiplat.runner.engines import _dsh_compatible_provider_patch
+        # Validate through the same public SDK dialect before creating a run.
+        import tempfile
+        with tempfile.TemporaryDirectory() as validation:
+            _dsh_compatible_provider_patch(Path(validation), base_url=args.driver_base_url,
+                model=args.driver_model, max_tokens=args.max_tokens, timeout_s=7200,
+                output_limit_parameter=output_parameter,
+                api="openai-responses" if args.driver_api_protocol == "responses" else "openai-completions",
+                reasoning_effort=args.driver_reasoning_effort, reasoning_levels=reasoning_levels)
     root = args.storage_root.resolve()
     run = root / "runs" / args.run_id
     package = root / "source" / "runtime" / "minimal_agent_loop" / args.run_id
@@ -173,9 +195,11 @@ def main():
             "evidence": {"native_trace": "required", "native_checkpoint": "required", "max_bytes": 67108864},
             "driver": {"kind": "openai_compatible", "base_url": args.driver_base_url,
                 "model": args.driver_model, "api_key_env": "RSI_DRIVER_KEY", "timeout_s": 7200,
-                "api_protocol": "responses", "output_limit_parameter": "max_output_tokens"},
+                "api_protocol": args.driver_api_protocol, "output_limit_parameter": output_parameter},
             "env": {"DSH_PERMISSION_MODE": "danger-full-access", "RSI_DSH_FILE_TOOLS": "shell",
                     "RSI_MAX_TOKENS": str(args.max_tokens),
+                    **({"RSI_DSH_REASONING_EFFORT": args.driver_reasoning_effort} if args.driver_reasoning_effort else {}),
+                    **({"RSI_DSH_REASONING_LEVELS": json.dumps(reasoning_levels)} if reasoning_levels is not None else {}),
                     "NO_PROXY": "localhost,127.0.0.1",
                     **({"HTTP_PROXY": args.worker_proxy_url,
                         "HTTPS_PROXY": args.worker_proxy_url} if args.worker_proxy_url else {})},
@@ -199,6 +223,7 @@ def main():
             "mutable_fields": ["/learning_rate", "/max_steps"], "data_roots": ["data"],
             "allow_model_evolution": True},
         "inference": {"adapter_config": {"adapter": "vllm_batch", "version": infer["packages"]["vllm"],
+            "dependencies": infer["packages"],
             "python": infer["python"], "lease": {"image": infer["image"],
                 "timeout_s": args.operation_timeout_s, "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40},
             "env": {"VLLM_ENABLE_V1_MULTIPROCESSING": "0"} if args.infer_vllm_no_multiprocessing else {},

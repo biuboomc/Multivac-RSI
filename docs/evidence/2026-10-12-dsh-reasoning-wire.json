@@ -1,0 +1,15 @@
+{
+  "classification": "offline_native_sdk_wire_fixture",
+  "agent_loop_acceptance": false,
+  "ok": true,
+  "native_sdk_requests": 1,
+  "upstream_api_requests": 0,
+  "reasoning_sdk_level": "off",
+  "reasoning_wire_value": "none",
+  "max_completion_tokens": 128000,
+  "tool_schemas_present": true,
+  "runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+  "probe_sha256": "e3d25e87f51376811784de5d744bee30260cf5c403c9783101064ad21228c4d4",
+  "runner_engines_sha256": "bb4defd6373368b92e854eb163fe8c481d2569a5253f4930d761d5e2820833c2",
+  "probe_source": "/mnt/shared-storage-user/account/rsi/source/runtime/dsh_wire_probe_20261012.py"
+}

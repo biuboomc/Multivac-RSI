@@ -122,3 +122,65 @@ inference failure, rather than repeating the known failing inference settings.
 Linux service/training/inference tests passed, including simulated queue waits
 beyond two hours, configured queue expiration, unchanged request identity, and
 unchanged execution limits.
+
+## Controlled vLLM diagnosis and retry
+
+Trusted diagnostic 04 used run 10's actual trained checkpoint and Agent-authored
+probe inputs through the same inference service staging and process boundary.
+The model loaded, but Triton failed publishing `cuda_utils` with errno 18
+(`Invalid cross-device link`) from a nested temporary directory to its parent.
+The stderr remains in diagnostic 04's Host-only control directory. This establishes
+the failure mechanism without mistaking the earlier unstaged diagnostic for it.
+
+The existing optional `rsiplat.runtime_adapters.triton_atomic` adapter was baked
+into a derived vLLM image through the ordinary framework image builder, offline
+hash-locked wheel installation, version/import probes, push, and digest probes.
+Its source and wheel provenance are retained under
+`source/runtime/framework_images/20261012/vllm-controlled-cache/`. It is selected
+using Triton's `TRITON_CACHE_MANAGER` environment setting; no inference/kernel
+special case or filesystem permission change was added.
+
+Trusted diagnostic 05 then completed with exit code 0 and four predictions over
+the exact same checkpoint/input hashes. Its worker is stopped. The compact
+result and complete image preparation receipt are respectively
+[`2026-10-12-vllm-controlled-diagnostic-05.json`](../evidence/2026-10-12-vllm-controlled-diagnostic-05.json)
+and [`2026-10-12-vllm-controlled-framework-images.json`](../evidence/2026-10-12-vllm-controlled-framework-images.json).
+These prove environment compatibility, not Agent-owned RSI acceptance.
+
+Run 12 was prepared separately with the verified image receipt, the explicit
+cache-manager configuration and 48-hour queue limits. It passed configuration
+checks and started on Gemini 3.8 Flash at 22:14 local time (14:14 UTC). The Agent
+owns the next datasets, probes, training/evaluation requests and final selection.
+The brief asks it to use its own bounded shell polling over the original request
+for long queues, avoiding a Driver call per unchanged status. GPU two-round
+acceptance remains pending. The existing atomic-cache and image tests passed
+(13 tests); one initial test failure was a missing evidence fixture in the
+uploaded source subset, which was supplied before that test passed.
+
+Run 12 then ended at 22:16 local time with the same upstream
+`Response incomplete: content_filter`, before any training submission. Its
+zero-attempt record is retained in
+[`2026-10-12-minimal-agent-loop-12.json`](../evidence/2026-10-12-minimal-agent-loop-12.json).
+On the user's existing fallback authorization, run 13 selects GPT-6-luna using
+`chat_completions` and `max_completion_tokens=128000`, preserving the verified
+inference image, Target, evaluator and queue limits. It started at 22:19 local
+time and is pending. The example's Driver protocol/output-parameter switches
+are explicit configuration, without a model-name branch in the platform.
+
+Run 13 was refused before training because the upstream Chat Completions route
+requires reasoning disabled for function tools. The selected DSH SDK uses its
+own selectable effort names and an explicit `reasoningEfforts` wire map. The
+configured harness now accepts `RSI_DSH_REASONING_EFFORT` and
+`RSI_DSH_REASONING_LEVELS`, mapped by the vendor adapter with no model-name
+condition. A real DSH SDK against an offline local HTTP fixture verified tools,
+`reasoning_effort=none` and `max_completion_tokens=128000` together; this is
+wire-contract evidence, not an upstream or Agent-loop success claim. The
+compact proof is
+[`2026-10-12-dsh-reasoning-wire.json`](../evidence/2026-10-12-dsh-reasoning-wire.json).
+47 related harness/Driver tests passed on Linux.
+
+Run 14 started at 22:42 local time (14:42 UTC) with GPT-6-luna, explicit SDK
+`off` mapped to upstream `none`, and the same verified Target/framework images,
+fixed evaluator and 48-hour readiness configuration. Its real Agent loop is
+pending. Previously stopped sessions are retained and are not resumed or
+presented as successful runs.

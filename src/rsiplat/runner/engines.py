@@ -80,7 +80,9 @@ def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
 def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
                                    max_tokens: int, timeout_s: float,
                                    output_limit_parameter: str,
-                                   api: str = "openai-completions") -> Path:
+                                   api: str = "openai-completions",
+                                   reasoning_effort: str | None = None,
+                                   reasoning_levels: Mapping[str, str | None] | None = None) -> Path:
     """Use the SDK's supported gateway adapter for a declared wire dialect.
 
     No model-name heuristics or custom credential proxy. The installed pi-ai
@@ -94,15 +96,28 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
         raise ValueError("DSH provider timeout must fit a positive timer delay")
     if not base_url or not model or type(max_tokens) is not int or max_tokens < 1:
         raise ValueError("configured DSH gateway requires endpoint, model and allowance")
+    levels = {"off", "minimal", "low", "medium", "high", "xhigh"}
+    if reasoning_effort is not None:
+        if (reasoning_effort not in levels or not isinstance(reasoning_levels, Mapping)
+                or reasoning_effort not in reasoning_levels or set(reasoning_levels) - levels
+                or not set(reasoning_levels) - {"off"}
+                or any(not isinstance(value, str) or not value for key, value in reasoning_levels.items()
+                       if not (key == "off" and value is None))):
+            raise ValueError("configured DSH reasoning selection requires explicit supported wire levels")
+    elif reasoning_levels is not None:
+        raise ValueError("reasoning levels require an explicit reasoning selection")
     compat = ({"supportsMaxOutputTokens": True} if api == "openai-responses" else
-              {"maxTokensField": output_limit_parameter, "supportsReasoningEffort": False})
+              {"maxTokensField": output_limit_parameter, "supportsReasoningEffort": reasoning_effort is not None})
+    model_config = {"id": model, "maxTokens": max_tokens}
+    if reasoning_effort is not None:
+        model_config["reasoningEfforts"] = dict(reasoning_levels)
     config = [{"id": "llm-pi-ai", "name": "@deepseek-ai/dsh-llm-pi-ai",
         "config": {"providers": {"rsiplat-compatible": {
             "apiKeyEnv": "DEEPSEEK_API_KEY", "api": api,
             "baseURL": base_url, "streamIdleTimeoutMs": timeout_ms,
             "timeoutMs": timeout_ms,
             "compat": compat,
-            "models": [{"id": model, "maxTokens": max_tokens}],
+            "models": [model_config],
         }}}}]
     data = (json.dumps(config, sort_keys=True) + "\n").encode()
     directory = Path(profile) / "runtime_patches"
@@ -316,12 +331,22 @@ class DshHarness(CliHarnessGlue):
         )
         parameter = engine_env.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
         protocol = engine_env.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
+        reasoning_effort = engine_env.get("RSI_DSH_REASONING_EFFORT")
+        reasoning_levels = None
+        if reasoning_effort is not None:
+            if reasoning_effort not in {"off", "minimal", "low", "medium", "high", "xhigh"}:
+                return HarnessTurnResult(messages=(), status="error", error="unsupported configured reasoning effort")
+            try:
+                reasoning_levels = json.loads(engine_env.get("RSI_DSH_REASONING_LEVELS", "null"))
+            except ValueError:
+                return HarnessTurnResult(messages=(), status="error", error="invalid configured reasoning levels")
+            kwargs["reasoning_effort"] = reasoning_effort
         if protocol not in {"chat_completions", "responses"}:
             return HarnessTurnResult(messages=(), status="error", error="unsupported driver API protocol")
         # The built-in DeepSeek adapter flattens HTTP error envelopes to the
         # message string. Scoped proxy errors need the verified compatible
         # adapter to retain scope and code, including the max_tokens dialect.
-        if parameter == "max_completion_tokens" or protocol == "responses" or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID'):
+        if parameter == "max_completion_tokens" or protocol == "responses" or reasoning_effort is not None or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID'):
             try:
                 patch = _dsh_compatible_provider_patch(
                     self._surface.paths.profile, base_url=base_url,
@@ -330,6 +355,8 @@ class DshHarness(CliHarnessGlue):
                     timeout_s=float(kwargs["request_timeout_seconds"]),
                     output_limit_parameter=parameter,
                     api="openai-responses" if protocol == "responses" else "openai-completions",
+                    reasoning_effort=reasoning_effort,
+                    reasoning_levels=reasoning_levels,
                 )
             except (OSError, ValueError):
                 return HarnessTurnResult(messages=(), status="error", error="DSH gateway configuration is invalid or changed")

@@ -267,7 +267,8 @@ def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.parametrize("parameter", ["max_tokens", "max_completion_tokens", "max_output_tokens"])
-def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, parameter):
+@pytest.mark.parametrize("reasoning_effort", [None, "off", "high"])
+def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, parameter, reasoning_effort):
     import sys
     import types
     from rsiplat.runner.engines import DshHarness
@@ -297,6 +298,11 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
     monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", parameter)
     monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "responses" if parameter == "max_output_tokens" else "chat_completions")
     monkeypatch.delenv("DSH_PROVIDER", raising=False)
+    monkeypatch.delenv("RSI_DSH_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("RSI_DSH_REASONING_LEVELS", raising=False)
+    if reasoning_effort is not None:
+        monkeypatch.setenv("RSI_DSH_REASONING_EFFORT", reasoning_effort)
+        monkeypatch.setenv("RSI_DSH_REASONING_LEVELS", '{"off":"none","high":"high"}')
     h = DshHarness()
     h.start(workdir=tmp_path, config={})
     r = h.run_turn("hi")
@@ -305,6 +311,7 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
     assert captured.get("api_key") == "sk-test"
     assert captured.get("max_tokens") == 128_000
     assert captured.get("model") == "gemini-3.8-flash"
+    assert captured.get("reasoning_effort") == reasoning_effort
     # SDK request_timeout_seconds is a JSON-RPC deadline. Provider stream
     # reads need their own configured deadline; otherwise SDK defaults to 5m.
     assert captured.get("request_timeout_seconds") == 7200
@@ -312,7 +319,7 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
     assert patches and len(patches) == 1
     body = Path(patches[0]).read_text(encoding="utf-8")
     import json
-    if parameter == "max_tokens":
+    if parameter == "max_tokens" and reasoning_effort is None:
         assert json.loads(body) == [{"id": "llm-deepseek", "name": "@deepseek-ai/dsh-llm-deepseek",
                                    "config": {"streamIdleTimeoutMs": 7200000}}]
         assert "example.test" not in body
@@ -325,9 +332,13 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
             assert route["api"] == "openai-responses"
             assert route["compat"] == {"supportsMaxOutputTokens": True}
         else:
-            assert route["compat"]["maxTokensField"] == "max_completion_tokens"
+            assert route["compat"]["maxTokensField"] == parameter
+            assert route["compat"]["supportsReasoningEffort"] == (reasoning_effort is not None)
         assert route["streamIdleTimeoutMs"] == route["timeoutMs"] == 7200000
-        assert route["models"] == [{"id": "gemini-3.8-flash", "maxTokens": 128000}]
+        expected = {"id": "gemini-3.8-flash", "maxTokens": 128000}
+        if reasoning_effort is not None:
+            expected["reasoningEfforts"] = {"off":"none","high":"high"}
+        assert route["models"] == [expected]
     assert "sk-test" not in body
 
 
@@ -339,6 +350,16 @@ def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
     r = h.run_turn("hi")
     assert r.status == "error"
     assert "deepseek-official" in (r.error or "")
+
+
+@pytest.mark.parametrize("levels", [{"off":"none"}, {"off":"none","high":42},
+    {"off":"none","invalid":"high"}, None])
+def test_dsh_reasoning_map_refuses_unsupported_selection(tmp_path, levels):
+    from rsiplat.runner.engines import _dsh_compatible_provider_patch
+    with pytest.raises(ValueError):
+        _dsh_compatible_provider_patch(tmp_path,base_url="http://example.test/v1",model="configured",
+            max_tokens=128000,timeout_s=7200,output_limit_parameter="max_completion_tokens",
+            reasoning_effort="off",reasoning_levels=levels)
 
 
 

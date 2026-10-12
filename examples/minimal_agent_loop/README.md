@@ -17,14 +17,30 @@ Pass `--inference-settings tiny_vllm_runtime.json` to select eager float16
 inference and cache locations inside the worker's writable directory. These are
 example environment choices; the platform adapter consumes the configuration
 without changing its model source or adding benchmark-specific behavior.
+The selected image must also contain `rsiplat.runtime_adapters.triton_atomic`:
+the example opts into Triton's cache-manager hook for same-directory atomic
+publication under Landlock ABI1. Prepare a derived, pinned inference image with
+the platform wheel installed through the ordinary image requirements lock. The
+inference dependency check uses the selected image receipt's package versions.
 `--queue-timeout-s` controls allocation readiness (default 172800, 48 hours).
 `--operation-timeout-s` controls execution after allocation (default 7200).
 The generated Agent and task wall limits allow five sequential allocations,
 each with its own queue and execution window. Queue time does not extend GPU
 execution time or the Driver's per-request timeout.
 
-Validate the generated `launch.json` with `rsiplat-run launch.json --check-plugins`,
-then supply the Driver credential in the control process's `RSI_DRIVER_KEY`
+When preparing the run, select `--driver-api-protocol` and
+`--driver-output-limit-parameter` to match the chosen Driver endpoint. These
+choices are independent of the Target and all framework images. Select the
+Driver endpoint's reasoning option with `--driver-reasoning-effort` and an
+explicit `--driver-reasoning-levels` JSON map when it requires a value. DSH uses
+SDK level names, such as `off`; the map supplies their wire spellings, such as
+`none`. The map must match the chosen endpoint's capabilities. For endpoints
+that require reasoning disabled with tools, select `off`; output allowance
+remains a separate setting. DSH requires at least one thinking level in a
+declared reasoning model; the sample map declares `off` and `high` without
+automatically selecting `high`.
+Validate the generated `launch.json` with `rsiplat-run launch.json --check-plugins`, then
+supply the Driver credential in the control process's `RSI_DRIVER_KEY`
 environment and run `rsiplat-run launch.json`. Scheduler credentials stay with
 the compute backend. The Agent sees the platform's train, infer, and eval tools.
 

@@ -1,0 +1,69 @@
+{
+  "builder_sha256": "b22796fc5c25b760917afec253a571d8dd96eb4befe8612ef53f3c10cb1d384a",
+  "configuration_sha256": "b9498bd7acc5985b483e1dd1b31f544789ba542a8dc7232bd5dfba1c90e01df1",
+  "images": [
+    {
+      "adapter": "llamafactory",
+      "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca",
+      "packages": {
+        "llamafactory": "0.9.3",
+        "peft": "0.15.2",
+        "torch": "2.10.0+cu130",
+        "transformers": "4.52.4"
+      },
+      "python": "/usr/bin/python3",
+      "role": "train",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-m",
+        "llamafactory.cli",
+        "train",
+        "-h"
+      ],
+      "source": "prebuilt_verified",
+      "version_package": "llamafactory"
+    },
+    {
+      "adapter": "vllm_batch",
+      "base_image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+      "image": "registry.example/project-gpu/account_images@sha256:34d478fc46445cd661d8613529599c24f8a03623cbce103c3323baa8783b41c7",
+      "packages": {
+        "rsiplat": "0.1.0",
+        "vllm": "0.16.0rc2.dev502+gade81f17f.cu130"
+      },
+      "python": "/usr/bin/python3",
+      "removed_packages": [],
+      "requirements_sha256": "fb8fd8dec439989c7294ddb81f9828744773e6c97b93fe34966f605ce67aedca",
+      "role": "infer",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import os,tempfile,pathlib; os.environ['TRITON_CACHE_MANAGER']='rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager'; os.environ['TRITON_CACHE_DIR']=tempfile.mkdtemp(); from triton.runtime.cache import get_cache_manager; c=get_cache_manager('00'*32); p=c.put(b'cache-proof','proof.bin'); assert pathlib.Path(p).read_bytes()==b'cache-proof'; assert type(c).__name__=='SameDirectoryFileCacheManager'; import vllm"
+      ],
+      "version_package": "vllm",
+      "wheel_sha256": {
+        "rsiplat-0.1.0-py3-none-any.whl": "748cbb86f469262d73aed7bbf8e6b0ecd444ef665988632b12cf6743303a94b5"
+      }
+    },
+    {
+      "adapter": "lm_eval_harness",
+      "image": "registry.example/project-gpu/account_images@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b",
+      "packages": {
+        "lm-eval": "0.4.13",
+        "torch": "2.10.0+cu130",
+        "transformers": "5.2.0"
+      },
+      "python": "/usr/bin/python3",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-m",
+        "lm_eval",
+        "--help"
+      ],
+      "source": "prebuilt_verified",
+      "version_package": "lm-eval"
+    }
+  ],
+  "schema_version": 1
+}
