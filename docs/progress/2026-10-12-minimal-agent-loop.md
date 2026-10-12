@@ -42,7 +42,7 @@ Pilot evidence so far:
 | `minimal-agent-loop-20261012-05` | Agent generated data; GPU training saved `model.safetensors`, but a post-training Agent log query used an obsolete rjob CLI form and marked the training operation failed. |
 | `minimal-agent-loop-20261012-06` | Luna Responses continuation received upstream `invalid_encrypted_content`. |
 | `minimal-agent-loop-20261012-07` | Diagnostic-only run stopped before training after the rjob log CLI cause was identified. |
-| `minimal-agent-loop-20261012-08` | GPU run: first Agent-owned train and fixed evaluation completed; Agent read score 0.0 and submitted a second training request. Optional vLLM inference failed and is separate from the training/evaluation loop. Final acceptance pending. |
+| `minimal-agent-loop-20261012-08` | GPU supplemental run: first Agent-owned train and fixed evaluation completed; Agent read score 0.0 and submitted a second training request. Optional vLLM inference failed. The second GPU training job remained `STARTING/Unschedulable` for about 30 minutes, so the run and pending rjob were stopped. GPU two-round acceptance is **not** claimed. |
 | `minimal-agent-loop-20261012-09` | **CPU two-round loop accepted.** The Agent generated distinct data, completed two LlamaFactory full-weight training jobs, requested two fixed lm-eval evaluations, read both aggregate scores (0.0, 0.0), selected `eval-round-2` through `eval.request_final`, and the session ended `ok=true`, `completed_attempts=2`, `stop=attempts`. The second rationale records an expanded 1500-example dataset and changed allowed recipe values. No accuracy gain is claimed. |
 
 The compact, non-secret acceptance evidence for run 09 is
@@ -60,3 +60,4 @@ network route for this pilot; it is not an Agent tool or a research controller.
 The CPU run's stop came from the configured two-attempt limit after the Agent
 selected its final candidate. Its native trace also shows the Agent writing a
 stop intent, though the retained report is the authoritative accepted outcome.
+The temporary relay was stopped after the supplemental GPU run ended.
