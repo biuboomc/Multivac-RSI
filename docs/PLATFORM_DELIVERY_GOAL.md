@@ -23,6 +23,10 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
 
 公共机制中不按 GPQA、MiniCPM、ROLL、rjob 或服务商名称决定研究行为。第三方库命令、环境与结果解析属于插件。算力与评测提供可比较的配置、能力、生命周期和回执契约。
 
+需要强制使用受控服务的资源角色可通过TaskSpec.extra.service_only_roles限制
+直接Agent申请；它与已有服务资源访问隔离配合，不替代物理隔离。五任务当前
+执行路径与公共接口迁移差距见[FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md](FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md)。
+
 ## 五项验证任务
 
 | 任务 | 验证路径 |

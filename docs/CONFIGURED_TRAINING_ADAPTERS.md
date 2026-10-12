@@ -19,7 +19,7 @@ factory，选择已安装entry point时仍需显式加载。公共服务不包�
 不自动申请替代资源。成功或失败均执行释放；释放失败不返回成功结果。
 
 库适配器接口仍是同步调用；公共TrainingAction已在其外提供Agent异步提交、
-状态查询和观察等待，并接入统一启动配置。它不支持运行或终态恢复，也不宣称
+状态查询和观察等待，并接入统一启动配置。已接入终态和显式tracked恢复，不宣称
 五项任务已迁移到新接口。fixed_recipe模式明确拒绝任意run_plan，
 其现有固定命令入口保留；后续须根据任务允许的修改范围绑定插件入口，不能
 靠调用新接口绕过已有模式约束。这不是旧Host循环或旧实验格式兼容。
@@ -221,7 +221,36 @@ Agent状态包含usage和resource_receipts。没有已返回回执时为null和�
 训练请求在执行前保留不可覆盖的私有manifest，包含完整计划、请求、父候选、
 输入引用及启动授权摘要；Agent只看到manifest_sha256。max_manifest_bytes
 可配置，默认4194304，超限不创建执行。新读取器核验所有输入及授权；正式
-已有封存终态的作业可正式恢复；执行中仍拒绝。见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
+已有封存终态的作业可正式恢复；运行中恢复需显式tracked模式和支持原资源接回的后端。见[研究作业恢复契约](RESEARCH_OPERATION_RECOVERY.md)。
+
+## 将资源入口限定为授权服务
+
+仅配置training.recipe/mutable_fields并不能阻止Agent另行申请TRAIN执行任意
+命令。需要强制通过受控接口的任务，应在TaskSpec.extra中配置：
+
+```json
+{
+  "service_only_roles": ["train", "infer"],
+  "service_scopes": {
+    "train": {"roles": ["train"]},
+    "infer": {"roles": ["infer"]}
+  }
+}
+```
+
+可复用片段见examples/config_fragments/research_service_routes.json。配置在启动
+前进入TaskSpec及RunAuthority；不是运行中开关。原始AgentGate lease.request或
+ComputeClient.request会在Backend provision前拒绝这些角色；授权训练/推理服务
+仍以Agent requester请求资源，继续受原角色权限、配方权限、预算和资源上限约束。
+describe.request_routes显示direct与可用service名称，不暴露访问凭据。Host仍能
+按明确的Host权限执行监督和固定协议；该配置不会让Host决定研究迭代。
+
+自定义服务可以按service_scopes声明自己的角色；service_only_roles只能选择
+已经Agent-requestable、且至少有一个服务覆盖的角色。不配置时保留直接申请
+能力，适用于授权Agent研究任意代码的任务。API入口约束不能替代物理隔离，
+也不能防止Agent使用另外获授权的算力角色，任务需要同时约束其余资源权限。
+尚使用直接lease命令的五任务示例未开启此配置，须先迁移其Agent操作说明
+与执行接口，避免宣称受控实际无法启动。
 
 终态另封存在terminal.json，并以terminal_sha256关联state及Monitor。
 max_terminal_bytes默认8388608，可配置。可信Host可显式restore_terminal=True

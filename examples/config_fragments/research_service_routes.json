@@ -1,0 +1,7 @@
+{
+  "service_only_roles": ["train", "infer"],
+  "service_scopes": {
+    "train": {"roles": ["train"]},
+    "infer": {"roles": ["infer"]}
+  }
+}

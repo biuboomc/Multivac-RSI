@@ -17,10 +17,11 @@ from rsiplat.training_runtime import training_adapter_from_config
 
 
 @pytest.fixture
-def prepared(tmp_path):
+def prepared(tmp_path,request):
     task=TaskSpec(task_id='training-protocol',run_id='training-protocol',goal='Validate a training request',
         domain='training-protocol',feedback=FeedbackGranularity.AGGREGATE,budget=BudgetSpec(wall_s=300,gpu_s=0,llm_tokens=0),
-        compute_mode=ComputeMode.INTERACTIVE_WORKER,roles=dev_open_role_table(train_gpu=0),isolation_label='dev-open')
+        compute_mode=ComputeMode.INTERACTIVE_WORKER,roles=dev_open_role_table(train_gpu=0),isolation_label='dev-open',
+        extra=getattr(request,'param',{}))
     host=Host.create(task,LocalProcessBackend(tmp_path/'units'),tmp_path/'run')
     model=tmp_path/'model';model.mkdir();(model/'config.json').write_text('{}');(model/'model.safetensors').write_bytes(b'base')
     data=tmp_path/'data';data.mkdir();(data/'dataset_info.json').write_text(json.dumps({'train':{'file_name':'train.json'}}))

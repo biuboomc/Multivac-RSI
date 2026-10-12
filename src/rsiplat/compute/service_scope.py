@@ -26,6 +26,18 @@ def configured_service_roles(task):
     return result
 
 
+def configured_service_only_roles(task,services):
+    """Roles whose Agent admissions must pass through a Host-issued service."""
+    raw=task.extra.get('service_only_roles',[])
+    if not isinstance(raw,(list,tuple)) or any(not isinstance(value,str) for value in raw):
+        raise ValueError('service_only_roles must be a list of role names')
+    roles=tuple(Role(value) for value in raw)
+    available={role for permitted in services.values() for role in permitted}
+    if len(set(roles))!=len(roles) or not set(roles)<=set(task.agent_requestable) or not set(roles)<=available:
+        raise ValueError('service_only_roles must be distinct Agent-requestable roles with configured services')
+    return frozenset(roles)
+
+
 @dataclass(frozen=True)
 class ServiceOwner:
     scope_id: str

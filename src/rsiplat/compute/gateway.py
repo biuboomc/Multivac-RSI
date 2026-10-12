@@ -26,7 +26,7 @@ import re
 import math
 import uuid
 from contextlib import contextmanager
-from rsiplat.compute.service_scope import CURRENT_SERVICE_ACCESS,ServiceOwner,ServiceAccess,ServiceComputeClient,configured_service_roles
+from rsiplat.compute.service_scope import CURRENT_SERVICE_ACCESS,ServiceOwner,ServiceAccess,ServiceComputeClient,configured_service_roles,configured_service_only_roles
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping
 
@@ -135,6 +135,7 @@ class PolicyGateway:
         self.retention_journal=retention_journal
         self._live: dict[LeaseId, _Live] = {}
         self._service_roles=configured_service_roles(task)
+        self._service_only_roles=configured_service_only_roles(task,self._service_roles)
         self._service_accesses={}
         from rsiplat.compute.accounting import ComputeAccountingGroup
         self.accounting_group = accounting_group or ComputeAccountingGroup(budget)
@@ -168,6 +169,11 @@ class PolicyGateway:
             if roles is None:raise ValueError('service scope is not configured')
             owner=ServiceOwner(uuid.uuid4().hex,name,tuple(role.value for role in roles))
             return ServiceComputeClient(self,self._mint_service_access(owner))
+
+    def agent_request_routes(self):
+        return {role.value:{'direct':role not in self._service_only_roles,
+            'services':sorted(name for name,roles in self._service_roles.items() if role in roles)}
+            for role in sorted(self.task.agent_requestable,key=lambda role:role.value)}
 
     def delegate_service_access(self,parent,kind,identifier,manifest_sha256,authority_sha256):
         with self._lock:
@@ -380,6 +386,8 @@ class PolicyGateway:
                 self._reject(rec, "agent may not request role deploy", "policy")
             if requester == Requester.AGENT and spec.role not in self.task.agent_requestable:
                 self._reject(rec, f"agent may not request role {spec.role.value}", "policy")
+            if requester == Requester.AGENT and spec.role in self._service_only_roles and access is None:
+                self._reject(rec,f"role {spec.role.value} requires an authorized service request",'authz')
             rp = self._policy_for(spec.role)
             if spec.gpu > rp.max_gpu:
                 self._reject(rec, f"role {spec.role.value} allows at most {rp.max_gpu} GPU, asked {spec.gpu}", "policy")
@@ -853,6 +861,9 @@ class PolicyGateway:
                 return record.id
             if record.requester is Requester.AGENT and record.spec.role not in self.task.agent_requestable:
                 raise LeaseRejected('original Agent lease role is no longer authorized','policy')
+            if (record.requester is Requester.AGENT and record.spec.role in self._service_only_roles
+                and body['service_owner'] is None):
+                raise LeaseRejected('retained resource requires original service ownership','authz')
             resolved=self._resolve(record.id,record.spec,record.requester)
             if resolved_fingerprint(resolved)!=body['resolved_sha256']:raise ValueError('retained resource permissions or inputs differ')
             owner=ServiceOwner(**body['service_owner']) if body['service_owner'] is not None else None

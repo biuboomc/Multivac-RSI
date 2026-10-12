@@ -39,8 +39,13 @@ def evaluate(cli,job,attempt,ok=True):
                '--changed-surface','training_data',ok=ok)
 
 
+@pytest.mark.parametrize('prepared',[{}, {'service_only_roles':['train']}],indirect=True)
 def test_cli_training_feedback_second_submission_and_explicit_final_selection(connected):
     host,action,cli,write,broker=connected
+    if host.task.extra.get('service_only_roles'):
+        from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
+        with pytest.raises(LeaseRejected):host.agent_context().compute.request(LeaseSpec(Role.TRAIN,'cpu-label',30,gpu=0))
+        assert not host.gateway._live
     assert cli('describe')['result']['evaluation_handoff']['enabled']
     write('request.json');cli('submit','--path','request.json','--request-id','first')
     cli('wait','first')

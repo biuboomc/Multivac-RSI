@@ -48,6 +48,7 @@ def interrupted_training(prepared,tmp_path,monkeypatch):
     finally:backend.pool.shutdown(wait=True);action.close();host.close()
 
 
+@pytest.mark.parametrize('prepared',[{}, {'service_only_roles':['train']}],indirect=True)
 def test_training_registry_collects_validates_and_seals_original(interrupted_training):
     old,backend,action,refs,policy,authority=interrupted_training
     old.gateway._live.clear();resumed=Host.create(old.task,backend,old.run_dir,resume=True);restored=None

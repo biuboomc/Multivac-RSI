@@ -298,7 +298,9 @@ class AgentGateHandler:
         view = self._describe_view()
         if view is None:
             return _ok(None)
-        return _ok(_compat_view_dict(view))
+        public=_compat_view_dict(view)
+        if self._gateway is not None:public['request_routes']=self._gateway.agent_request_routes()
+        return _ok(public)
 
     def _op_request(self, req: Mapping[str, Any]) -> dict[str, Any]:
         allowed = {

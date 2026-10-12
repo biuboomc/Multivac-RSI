@@ -728,6 +728,26 @@ CPU联合协议覆盖原训练、原推理到Agent反馈及最终选择：原请
 源码冻结后重建运行包，完整回归通过（1864项收集，包含环境跳过项），
 仅保留既有tar解包弃用警告。
 
+## 第三十三批：配置化服务资源入口与五任务迁移核对（2026-10-12）
+
+仅限制已创建服务租约的使用不能阻止Agent申请另一租约绕过受控训练或审核。
+新增TaskSpec.extra.service_only_roles，按角色配置只允许Host签发的服务上下文
+进行Agent申请，在Backend provision前拒绝直接ComputeClient或AgentGate请求。
+配置服务仍使用Agent requester，保持原角色权限、资源上限和累计预算；公开
+所有者元数据不能伪造访问能力。原租约接回也要求保留服务归属。
+
+Agent describe给出request_routes；配置片段在examples/config_fragments。
+自定义服务和worker角色亦通过同一规则验证，没有任务名或训练库分支。
+训练两轮及评测交接、原作业恢复均在开启该限制后通过CPU协议检查；相关
+Gateway、服务权限和CLI检查通过，运行包重建且wheel契约检查通过。
+本批相关检查合计82 passed、2 skipped；未重复整个仓库回归。
+
+FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md依据当前源码逐项记录五任务入口、
+评测路径及迁移差距。现有五项run配置未绑定公共训练/推理库；未修改其
+直接lease操作说明或开启会使当前任务无法运行的限制。下一步先迁移GPQA，
+再用PostTrain验证任意授权训练方法，并保留Formal replay与AAR审核语义。
+本批没有真实模型/API/GPU实验、库安装或远端部署，不宣称五项完成。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`
