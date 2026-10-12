@@ -88,3 +88,37 @@ remains unaccepted; the collector intentionally requires a finished-run report.
 
 The requested real-time Monitor web page across all active RSI runs is deferred
 until this minimal acceptance path is complete.
+
+## 48-hour queue configuration and run 10 outcome
+
+Run 10 eventually acquired a GPU after approximately 6256 seconds of provisioning.
+Its first training completed, and the fixed lm-eval worker ran with return code 0
+and score 0.0. Its Agent-created inference failed. The Driver then returned
+`Response incomplete: content_filter`; the Agent session stopped with one
+completed attempt and no final selection. GPU two-round acceptance remains
+incomplete. The compact record is
+[`2026-10-12-minimal-agent-loop-10.json`](../evidence/2026-10-12-minimal-agent-loop-10.json).
+
+The separate vLLM diagnostic passed both unconfined runtime settings, but its
+boundary phase failed reading the model under the original shared-storage path.
+That diagnostic did not stage its model under `/job` as the real inference
+service does, so its boundary failure does not identify the cause of the real
+Agent inference failure.
+
+On the user's request, the new pilot defaults to a 172800-second allocation
+readiness window. Training and inference select it through
+`TaskSpec.extra.service_execution.<role>.ready_timeout_s`; fixed evaluation
+selects it through `execution.ready_timeout_s`. Execution limits remain 7200
+seconds after allocation. The common service policy implements the separation
+without benchmark-specific conditions. The pilot's Agent wall limit covers five
+sequential queue/execution windows plus one hour (903600 seconds), and the task
+wall limit adds another hour (907200 seconds). These are outer ceilings, not
+requests to execute on GPU for that duration.
+
+Run 11's immutable configuration was prepared in a new run/package directory and
+passed `--check-plugins`, with asserted 48-hour readiness and two-hour execution
+limits. It has not been launched: the next investigation is the retained real
+inference failure, rather than repeating the known failing inference settings.
+Linux service/training/inference tests passed, including simulated queue waits
+beyond two hours, configured queue expiration, unchanged request identity, and
+unchanged execution limits.

@@ -17,7 +17,11 @@ Pass `--inference-settings tiny_vllm_runtime.json` to select eager float16
 inference and cache locations inside the worker's writable directory. These are
 example environment choices; the platform adapter consumes the configuration
 without changing its model source or adding benchmark-specific behavior.
-`--operation-timeout-s` controls operation and readiness limits (default 7200).
+`--queue-timeout-s` controls allocation readiness (default 172800, 48 hours).
+`--operation-timeout-s` controls execution after allocation (default 7200).
+The generated Agent and task wall limits allow five sequential allocations,
+each with its own queue and execution window. Queue time does not extend GPU
+execution time or the Driver's per-request timeout.
 
 Validate the generated `launch.json` with `rsiplat-run launch.json --check-plugins`,
 then supply the Driver credential in the control process's `RSI_DRIVER_KEY`

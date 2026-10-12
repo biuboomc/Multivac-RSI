@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--infer-vllm-no-multiprocessing", action="store_true")
     parser.add_argument("--inference-settings", type=Path)
     parser.add_argument("--operation-timeout-s", type=int, default=7200)
+    parser.add_argument("--queue-timeout-s", type=int, default=172800)
     parser.add_argument("--train-gpu", type=int, choices=(0, 1), default=1)
     parser.add_argument("--no-infer", action="store_true")
     args = parser.parse_args()
@@ -41,6 +42,8 @@ def main():
         parser.error("--max-tokens must be positive")
     if args.operation_timeout_s < 1:
         parser.error("--operation-timeout-s must be positive")
+    if args.queue_timeout_s < 1:
+        parser.error("--queue-timeout-s must be positive")
     root = args.storage_root.resolve()
     run = root / "runs" / args.run_id
     package = root / "source" / "runtime" / "minimal_agent_loop" / args.run_id
@@ -58,13 +61,20 @@ def main():
     spec.update(task_id=args.run_id, run_id=args.run_id,
                 goal="Improve a tiny text model through two Agent-owned training/evaluation attempts.",
                 isolation_label="strict", default_image=train["image"])
-    spec["budget"].update(wall_s=21600, gpu_s=36000, llm_tokens=300000,
+    # A run can need two training, one inference and two evaluator allocations.
+    # Each has its own queue deadline; execution limits stay independent.
+    agent_timeout_s = 5 * (args.queue_timeout_s + args.operation_timeout_s) + 3600
+    spec["budget"].update(wall_s=agent_timeout_s + 3600, gpu_s=36000, llm_tokens=300000,
                           lease_count=8, max_concurrent_leases=3,
                           max_gpu_per_lease=1, max_concurrent_gpus=1)
     for role in ("train", "infer", "heval"):
         spec["roles"][role]["max_gpu"] = 1
         spec["roles"][role]["gpu_pool"] = args.charged_group
     spec["agent_requestable"] = ["train", "worker"] if args.no_infer else ["train", "infer", "worker"]
+    extra = spec.setdefault("extra", {})
+    policies = extra.setdefault("service_execution", {})
+    for role in ("train", "infer"):
+        policies.setdefault(role, {})["ready_timeout_s"] = args.queue_timeout_s
     package.mkdir(parents=True)
     run.mkdir()
     save(package / "task_spec.json", spec)
@@ -112,7 +122,7 @@ def main():
                 "env": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
                 "execution": {
                     "transport": "compute", "python": heval["python"],
-                    "ready_timeout_s": args.operation_timeout_s,
+                    "ready_timeout_s": args.queue_timeout_s,
                     "lease": {"image": heval["image"], "timeout_s": args.operation_timeout_s + 120,
                               "gpu": 0, "cpu": 4, "mem_gb": 16, "disk_gb": 20},
                     "assets": {"task": {"source": str(task_dir), "sha256": digest}},
@@ -143,6 +153,11 @@ def main():
         "as {\"stop\": true}, and report the actual metrics and decisions. "
         "When using the shell tool, omit sandbox_permissions because the current "
         "session already has permission; redundant escalation is rejected. "
+        f"Allocation may remain queued for up to {args.queue_timeout_s} seconds. "
+        "Keep observing the original request; do not submit duplicates just because "
+        "it is queued. For long waits, use your own bounded shell polling with "
+        "train/infer wait observations (at most 120 seconds each), rather than "
+        "asking the Driver for another decision after each unchanged status. "
         "Use new request IDs for distinct work. Do not claim improvement without evidence.\n",
         encoding="utf-8")
     model = {"path": str(args.model), "sha256": path_identity(args.model)["sha256"]}
@@ -152,9 +167,9 @@ def main():
             "charged_group": args.charged_group, "automount_service_account_token": False,
             "control_python": "/usr/bin/python3", "workspace_mode": 511,
             "proc_runtime_writes": True, "rsi_host_root": "{run_dir}",
-            "transfer_temp_root": "{run_dir}/transfer_temp", "ready_timeout_s": 7200}},
+            "transfer_temp_root": "{run_dir}/transfer_temp", "ready_timeout_s": args.queue_timeout_s}},
         "agent": {"transport": "compute_worker", "harness": "dsh", "python": "python3",
-            "timeout_s": 18000, "session_id": args.run_id,
+            "timeout_s": agent_timeout_s, "session_id": args.run_id,
             "evidence": {"native_trace": "required", "native_checkpoint": "required", "max_bytes": 67108864},
             "driver": {"kind": "openai_compatible", "base_url": args.driver_base_url,
                 "model": args.driver_model, "api_key_env": "RSI_DRIVER_KEY", "timeout_s": 7200,

@@ -19,12 +19,15 @@ class ServiceExecutionFailed(BackendError):
 class ServiceExecutionPolicy:
     mode: str = 'sync'
     poll_interval_s: float = 1.0
+    ready_timeout_s: int | None = None
 
     def __post_init__(self):
         if not isinstance(self.mode,str) or self.mode not in {'sync','tracked'}:
             raise ValueError('service execution mode must be sync or tracked')
         if type(self.poll_interval_s) not in (int,float) or not math.isfinite(self.poll_interval_s) or self.poll_interval_s<=0:
             raise ValueError('service execution poll interval must be finite and positive')
+        if self.ready_timeout_s is not None and (type(self.ready_timeout_s) is not int or self.ready_timeout_s<1):
+            raise ValueError('service readiness timeout must be a positive integer')
 
     @classmethod
     def from_task(cls,task,role):
@@ -34,10 +37,15 @@ class ServiceExecutionPolicy:
             raise ValueError('service_execution contains only train and infer policies')
         policies={}
         for key,body in configured.items():
-            if not isinstance(body,Mapping) or set(body)-{'mode','poll_interval_s'}:
+            if not isinstance(body,Mapping) or set(body)-{'mode','poll_interval_s','ready_timeout_s'}:
                 raise ValueError('unknown service execution policy fields')
             policies[key]=cls(**thaw_json(freeze_json(body)))
         return policies.get(role,cls())
+
+    def wait_ready(self,compute,lease,execution_timeout_s):
+        from rsiplat.compute.readiness import wait_compute_ready
+        return wait_compute_ready(compute,lease,
+            self.ready_timeout_s if self.ready_timeout_s is not None else execution_timeout_s)
 
     def preflight(self,compute):
         if self.mode=='tracked':compute.require_tracked_execution()

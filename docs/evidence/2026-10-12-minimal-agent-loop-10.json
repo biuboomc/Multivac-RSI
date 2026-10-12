@@ -1,0 +1,125 @@
+{
+  "run_id": "minimal-agent-loop-20261012-10",
+  "monitor_sha256": "d3bb808bd495429981a388df653f43861fd9c8c491557492b0e9700633a7d4f3",
+  "source": "/mnt/shared-storage-user/account/rsi/source/code/platform-train-logs-20261012",
+  "framework_images": [
+    {
+      "role": "train",
+      "adapter": "llamafactory",
+      "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca"
+    },
+    {
+      "role": "infer",
+      "adapter": "vllm_batch",
+      "image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31"
+    },
+    {
+      "role": "heval",
+      "adapter": "lm_eval_harness",
+      "image": "registry.example/project-gpu/account_images@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b"
+    }
+  ],
+  "driver_model": "gemini-3.8-flash",
+  "native_trace_sha256": "b958f4a5a969fdc7355064d282dfdc3f7b7d9f71e1e6c0eee174ba7c1e5614ee",
+  "native_checkpoint_sha256": "2f908ed22a4f512439b9746f8b98d213f32e77b95b2cb8f94015a0a829d64460",
+  "training": [
+    {
+      "job_id": "train-round-1",
+      "state": "completed",
+      "plan_sha256": "6cae000074eecd5f96f2f2ba1c210f9ad6a88d2513f51ade57ae51443dbdd51d",
+      "usage": {
+        "wall_s": 6311.092815347016,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    }
+  ],
+  "inference": [
+    {
+      "job_id": "infer-probe-1",
+      "state": "failed",
+      "model_id": "training/train-round-1",
+      "usage": {
+        "wall_s": 173.79985843598843,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "attempt_id": "eval-1",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    }
+  ],
+  "selected_attempt_id": null,
+  "agent_report": {
+    "ok": false,
+    "stop": "turn_error",
+    "completed_attempts": 1,
+    "turns": 1,
+    "task_finalization": null
+  },
+  "sequence": [
+    {
+      "ts": "2026-10-12T09:51:59Z",
+      "event": "training_submitted",
+      "job_id": "train-round-1",
+      "data_sha256": "4b7b2b3d644be259a956d75552e88e5b2214c56368dcc47f34bb26a52b22b9e4",
+      "plan_sha256": "6cae000074eecd5f96f2f2ba1c210f9ad6a88d2513f51ade57ae51443dbdd51d"
+    },
+    {
+      "ts": "2026-10-12T11:37:12Z",
+      "event": "training_finished",
+      "job_id": "train-round-1",
+      "state": "completed",
+      "plan_sha256": "6cae000074eecd5f96f2f2ba1c210f9ad6a88d2513f51ade57ae51443dbdd51d"
+    },
+    {
+      "ts": "2026-10-12T11:37:37Z",
+      "event": "training_evaluation_requested",
+      "job_id": "train-round-1",
+      "attempt_id": "eval-1"
+    },
+    {
+      "ts": "2026-10-12T11:37:54Z",
+      "event": "inference_submitted",
+      "job_id": "infer-probe-1"
+    },
+    {
+      "ts": "2026-10-12T11:39:04Z",
+      "event": "submit",
+      "attempt_id": "eval-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T11:40:33Z",
+      "event": "last_result",
+      "attempt_id": "eval-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T11:40:51Z",
+      "event": "inference_finished",
+      "job_id": "infer-probe-1",
+      "state": "failed"
+    },
+    {
+      "ts": "2026-10-12T11:42:07Z",
+      "event": "agent_session_end",
+      "ok": false,
+      "stop_reason": "turn_error"
+    }
+  ]
+}

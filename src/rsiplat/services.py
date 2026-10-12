@@ -120,8 +120,7 @@ class TrainService:
         lease=self._compute.request(plan.lease)
         candidate=None
         try:
-            from rsiplat.compute.readiness import wait_compute_ready
-            wait_compute_ready(self._compute,lease,plan.lease.timeout_s)
+            self._execution.wait_ready(self._compute,lease,plan.lease.timeout_s)
             root='/job/training'
             for name,ref in plan.input_refs().items():self._compute.put(lease,ref,root+'/inputs/'+name)
             self._compute.put(lease,request,root+'/request.json')
@@ -199,9 +198,7 @@ class TrainService:
         self._execution.preflight(self._compute)
         lid = self._compute.request(spec)
         try:
-            st = self._compute.wait(lid, "READY", timeout_s)
-            if st.terminal:
-                raise RuntimeError(f"train lease {lid} ended in {st.value} before READY")
+            self._execution.wait_ready(self._compute,lid,timeout_s)
             if data is not None:
                 self._compute.put(lid, data, subst["data"])
             if script is not None:
@@ -291,8 +288,7 @@ class InferService:
         self._execution.preflight(self._compute)
         lid = self._compute.request(spec)
         try:
-            from rsiplat.compute.readiness import wait_compute_ready
-            wait_compute_ready(self._compute,lid,timeout_s)
+            self._execution.wait_ready(self._compute,lid,timeout_s)
             self._compute.put(lid, items, subst["items"])
             for a in candidate.artifacts:
                 self._compute.put(lid, a, f"/job/candidate/{a.name}")

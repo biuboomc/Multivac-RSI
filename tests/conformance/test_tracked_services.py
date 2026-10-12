@@ -70,10 +70,49 @@ def test_unsupported_tracked_configuration_is_refused_before_run_directory(tmp_p
 
 
 @pytest.mark.parametrize('configuration',[{'other':{}},{'train':{'mode':'auto'}},{'train':{'poll_interval_s':0}},
-    {'infer':{'poll_interval_s':True}},{'train':{'unknown':'field'}},{'train':{'poll_interval_s':float('inf')}}])
+    {'infer':{'poll_interval_s':True}},{'train':{'unknown':'field'}},{'train':{'poll_interval_s':float('inf')}},
+    {'train':{'ready_timeout_s':0}},{'infer':{'ready_timeout_s':True}},
+    {'train':{'ready_timeout_s':float('inf')}},{'train':{'ready_timeout_s':1.5}}])
 def test_invalid_execution_policy_is_refused(configuration):
     from types import SimpleNamespace
     with pytest.raises(ValueError):ServiceExecutionPolicy.from_task(SimpleNamespace(extra={'service_execution':configuration}),'train')
+
+
+def test_long_queue_window_does_not_extend_execution_timeout(monkeypatch):
+    from types import SimpleNamespace
+    import rsiplat.compute.readiness as readiness
+    now=[0.0]
+    monkeypatch.setattr(readiness.time,'monotonic',lambda:now[0])
+    monkeypatch.setattr(readiness.time,'sleep',lambda seconds:now.__setitem__(0,now[0]+seconds))
+    class QueuedCompute:
+        def wait(self,lease,state,timeout_s):
+            assert lease=='original' and state=='READY'
+            now[0]+=timeout_s
+            if now[0]<7300:raise TimeoutError('still queued')
+            return 'READY'
+        def exec(self,lease,argv,timeout_s,env):
+            assert lease=='original' and timeout_s==7200
+            return 'executed'
+    task=SimpleNamespace(extra={'service_execution':{'train':{'ready_timeout_s':172800}}})
+    policy=ServiceExecutionPolicy.from_task(task,'train')
+    compute=QueuedCompute()
+    assert policy.wait_ready(compute,'original',7200)=='READY'
+    assert now[0]>7200
+    assert policy.execute(compute,'original',['train'],7200)=='executed'
+
+
+def test_queue_window_expires_without_replacement_request(monkeypatch):
+    import rsiplat.compute.readiness as readiness
+    now=[0.0];observed=[]
+    monkeypatch.setattr(readiness.time,'monotonic',lambda:now[0])
+    monkeypatch.setattr(readiness.time,'sleep',lambda seconds:now.__setitem__(0,now[0]+seconds))
+    class QueuedCompute:
+        def wait(self,lease,state,timeout_s):
+            observed.append(lease);now[0]+=timeout_s
+            raise TimeoutError('still queued')
+    with pytest.raises(readiness.ResourceReadinessError):
+        ServiceExecutionPolicy(ready_timeout_s=172800).wait_ready(QueuedCompute(),'original',7200)
+    assert now[0]>=172800 and set(observed)=={'original'}
 
 
 def test_poll_delay_obeys_original_lease_deadline_and_ownership(tmp_path):
