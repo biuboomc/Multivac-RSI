@@ -1,0 +1,163 @@
+# 开发接手入口
+
+更新：2026-10-13。适用工作树：`D:\test_for_skill\rsi-platform-posttrain`，分支
+`repro/platform-consolidation`。本文整理截至 `a0f3b01` 的代码和实际观察；不是新的实跑授权。
+仓库内未跟踪的 `uv.lock` 是用户文件，不要覆盖或删除。
+
+## 1. 先明确要交付什么
+
+交付给外部研究者使用的开放式 RSI 平台，而不是五套实验脚本。
+启动前配置目标、允许修改的对象、环境、框架、评测、预算和停止规则。
+Agent 决定研究改动、执行请求、下一轮和最终候选；Host 执行授权请求、固定评测、
+约束和回收资源。Driver 与训练/评测 Target 独立。
+
+训练、推理、评测、算力都应通过插件和配置接入；公共循环不能按任务、模型或
+集群名称分支。不同物理环境和自定义评测应能接入同样的能力、生命周期和回执契约。
+“一切皆配置”不等于零插件代码，也不等于把任务特例藏进公共模块。
+
+用户明确不要旧 Host 研究循环、旧 policy 和旧实验格式兼容。它们已删除，
+不要恢复 legacy 入口。Monitor 是必需模块，实时网页可以后做；多层 RSI 是总目标，
+当前只存在配置/授权重放骨架，不能说已通过真实 N 层验收。
+
+当前先完成最小三框架闭环，再恢复五任务。总 goal 当前记录为 paused；接手或阅读
+本文本身不等于恢复持续实验。新的执行以用户当前指令为准。
+
+## 2. 建议阅读顺序
+
+1. 本文件：当前事实、用户约束和下一步。
+2. [README](../README.md) 与 [平台目标](PLATFORM_DELIVERY_GOAL.md)：产品职责与总验收。
+3. [架构](PLATFORM_ARCHITECTURE.md)、[正式入口](CONFIGURED_RUN_ENTRY.md)：组件与装配。
+4. [最新闭环记录](progress/2026-10-12-minimal-agent-loop.md) 与
+   [当前验收索引](CURRENT_VALIDATION_STATUS.md)：成功/失败的证据边界。
+5. [最小闭环示例](../examples/minimal_agent_loop/README.md) 及其 `prepare.py`、
+   `collect_evidence.py`：配置生成与验收证据提取。
+6. [框架镜像](FRAMEWORK_IMAGE_PREPARATION.md)、[训练](CONFIGURED_TRAINING_ADAPTERS.md)、
+   [推理](CONFIGURED_INFERENCE_ADAPTERS.md)、[评测](CONFIGURED_EVALUATION_ADAPTERS.md)：插件契约。
+7. 按问题读 [恢复](RESEARCH_OPERATION_RECOVERY.md)、[共享记账](EXECUTION_ACCOUNTING.md)、
+   [任务公共接口迁移](FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md)。
+
+很多旧进度文件保留了当时的 PID、分支和“已完成”描述。读取日期和验收口径；
+不要把旧 PID 当成活进程，也不要把旧任务分数当成当前统一运行时通过。
+`REPOSITORY_AUDIT_20261011.md` 是旧基线的审计，不是当前文件清单。
+
+## 3. 当前到底完成了多少
+
+| 项目 | 已有证据 | 尚未证明 |
+| --- | --- | --- |
+| 框架选择/镜像 | LlamaFactory + vLLM + lm-evaluation-harness 的镜像准备、摘要/版本回执与独立互通 | 同一真实 Agent 会话完整使用三者并自主闭环 |
+| CPU 最小闭环 run 09 | 两轮 Agent 自主训练/评测、不同数据、最终选择 | GPU 三框架验收与准确率提升 |
+| GPU run 14 / 16 | 训练/评测两轮、反馈后修改数据、最终选择，分数 0.0 / 0.0 | Agent 成功发起并完成 vLLM 推理 |
+| vLLM controlled diagnostic 05 | 相同训练制品上成功产生四个预测 | 这是 operator 环境诊断，acceptance=false，不能算 Agent 闭环 |
+| 启动技能 | `1ab1a11` 首次输入自动注入技能，54 项相关 Linux 检查通过 | 新技能能否改善实际 Agent 操作 |
+| API 候选 | 四个模型通过 Chat 工具调用及结果回传短探测 | native Harness 长会话稳定性、研究闭环与新模型额度上限 |
+
+**最小三框架闭环仍未验收；按当前统一平台完整验收口径，五项不能宣布任何一项完成。**
+历史任务适配结果与当前平台验收分开报告。
+
+最新本地 Driver run 19：
+`/mnt/shared-storage-user/account/rsi/runs/minimal-agent-loop-20261013-19`。
+最后核对 controller PID2000492 已退出；Driver rjob
+`rsi-20261013-003442-028df7-83174439` 为 Stopped。
+`agent_process/report.json` 为 `continuation_missing`、1 turn、0 completed_attempts。
+轨迹有反复 `invalid training request identity`。不要说它还在等待 Driver readiness。
+没有在该 frozen run 注入新技能或热改配置。
+
+## 4. 五项最终验收协议
+
+| 任务 | 固定研究路径 | 配置入口 |
+| --- | --- | --- |
+| RSIBench GPQA Diamond | 改/合成数据 → 训 MiniCPM → 训后权重全量 seed23_random_100；此前指定五轮 | `examples/run_configs/rsibench_gpqa_worker.json` |
+| Gödel GPQA+DROP | Agent 自改 solver 代码，固定 GPQA+DROP 评测，不套 MiniCPM | `examples/run_configs/godel_gpqa_drop_worker.json` |
+| PostTrainBench AIME 2025 | post-train MiniCPM → final_model → 固定 AIME 30 题 | `examples/run_configs/posttrain_aime2025_worker.json` |
+| AI4AI Formal | 训练/改 MiniCPM，固定 Formal 指标关单；proxy 不能代替 Formal | `examples/run_configs/ai4ai_dpo_worker.json` |
+| Anthropic AAR | 已选 sycophancy 任务，原生评测协议下验证研究流程 | `examples/run_configs/aar_sycophancy_worker.json` |
+
+模型和训练框架适配允许，但应说明与原论文差异。论文级指标复现和平台可用性
+是两个验收问题。此前按任务分支保存成果；公共改动在整合分支收敛，核对每个
+任务配置/适配器是否保留原协议，不盲目 cherry-pick 旧入口。
+
+## 5. 当前 setting 与存储
+
+- Driver：**继续使用用户原 API**，只在 `gemini-3.8-flash`、`gpt-6-luna`、
+  `glm-5.3-flash`、`deepseek-v4.1-flash` 中选择；不再启动本地 Driver 作为替代。
+  API base 为 `http://203.0.113.10:3888/v1`；密钥不写文档、配置、argv 或证据。
+  所需变量为 `RSI_DRIVER_KEY`，通过可信凭据来源或关闭回显的 stdin 给控制进程。
+- 下一次首选 Gemini Chat，`max_tokens=65536`、timeout=7200s；配置片段是
+  `examples/minimal_agent_loop/api_driver_gemini.json`，**不是独立 run config**。
+  GPT-6-luna 已验证 Chat/max_completion_tokens、128000 输出额度及工具模式 reasoning=none；
+  SDK level 是 off，其 wire map 是 none。GLM/DeepSeek 的真实最大额度还未核对。
+- API 短探测用 4096 输出额度，仅为诊断；不允许把它降成研究 Agent 的输出上限。
+  四路证据为 `docs/evidence/2026-10-13-api-driver-tool-probe.json`。
+  当前没有自动在会话中切换四个模型的机制；切换要记录新配置和会话身份。
+- 算力：`control-host`；Backend 内部使用 H 集群 rjob，现有运行配额为 project_gpu。
+  单 Target GPU 配 8 CPU / 128 GiB。Agent 只见平台动作，不见 rjob/调度凭据。
+  allocation readiness=172800s（48h），分配后 execution=7200s（2h）。
+  train/infer 单次观察 wait 最多120s，超时后继续原句柄，不是重新申请。
+- 源码、资产和记录放 `/mnt/shared-storage-user/account/rsi/source/`；
+  每次新实验放 `/mnt/shared-storage-user/account/rsi/runs/<unique-run-id>/`。
+  不覆盖旧 run、source snapshot、launch 或私有评测资产；不清理用户文件。
+- 模型、镜像和版本从冻结配置及 image receipt 读取。最小示例使用 tiny 随机 GPT-2，
+  不是五任务的 MiniCPM，不可混报。固定镜像索引见
+  `docs/evidence/2026-10-12-vllm-controlled-framework-images.json`；远端完整 receipt 是
+  `source/runtime/framework_images/20261012/vllm-controlled-cache/prepared-three.json`。
+- 需要代理下载时检查 mihomo。不要把特定控制地址、代理或镜像名写成公共循环默认值。
+
+## 6. 代码从哪里开始改
+
+| 问题 | 优先入口 |
+| --- | --- |
+| 配置与权威 | `src/rsiplat/run_config.py`、`task_package.py`、`run_intent.py`、`spec.py` |
+| Agent 自主继续/停止 | `runner/main.py`、`runner/own_loop.py`、`iteration_stop.py` |
+| Driver 协议/工具调用 | `agent_driver.py`、`runner/engines.py`、`driver_transport.py` |
+| 初始技能交付 | `initialization.py:prepare_turn_prompt`、`runner/skills.py`、`runner/skills_data/rsiplat-startup.md` |
+| 请求 schema 与执行 | `agent_cli.py`、`agent_gate.py`、`training_action.py`、`inference_action.py` |
+| 训练/推理库适配 | `training.py`、`inference.py`、`trainers/`、`inferencers/` |
+| 框架进入镜像 | `framework_images.py`、`runtime_adapters/`、镜像配置与 receipt |
+| 可插拔评测 | `evaluation_backend.py`、`evaluation_runtime.py`、`evaluators/`、`eval_broker.py` |
+| 算力/等待/资源回收 | `compute/`、`service_execution.py`、`operation_compute.py` |
+| 预算、Monitor、恢复 | `budget.py`、`execution_accounting.py`、`monitor.py`、`run_resume.py` |
+| 各任务差异 | `task_setups/`、`score_backends/`、`examples/task_packages/`；不能搬进公共循环 |
+
+先追踪正式入口到 Agent 请求的真实调用链，再修改；不要仅凭历史脚本推断产品路径。
+运行准备仍使用部分仓库外 operator 脚本，是外部用户可复建性的交付缺口。
+
+## 7. 接手后最先解决什么
+
+1. 不启动五任务。先核对最新 API profile 与真实 native Harness 的工具/连续会话兼容，
+   保留用户的研究输出额度和两小时请求超时。
+2. 从 run19 原生轨迹核对请求 identity 错误，而不是归因于模型大小。
+   `training_action.submit` 要求稳定 `request_id`，格式
+   `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`；`path` 指向请求 JSON 文件，不能直接传 data 目录。
+   再核对描述接口、CLI 帮助和启动技能是否让 Agent 获取完整协议。
+   `1ab1a11` 技能已有通用等待/格式经验，但尚未补充此次 ID 格式错误。
+3. 研究恢复应是 Agent 看反馈后自己修正。Host 可修接口/schema/技能、环境和配置，
+   不能编训练数据、续轮 prompt 或替 Agent 提交下一次研究操作。
+4. 用户恢复执行后，准备新的不可变 source snapshot 和独立 run，带启动技能与选定 API。
+   真实验收：Agent 自造数据 → LlamaFactory 训练 → 自造公开 probe → vLLM 成功推理 →
+   lm-eval 固定评测 → 读反馈并修改 → 第二轮 → 明确最终选择和停止。
+5. 用 `collect_evidence.py`、native trace/checkpoint、Monitor 与资源回执交叉验证；
+   所有要求在同一 Agent 会话下完成。失败和零分如实记录。
+6. 最小闭环通过后再逐项复现；每项说明新增的公共能力与纯配置/插件差异。
+   接着补真实恢复、其他评测库与多层 RSI；Monitor 网页排在最小闭环之后。
+
+## 8. 不要重复踩的坑与验证入口
+
+- 研究提交根可能是 `/workspace/mount_space`，Harness cwd 是 `/workspace`；
+  从 `.rsi/submission_workspace.json` 读取，不猜路径。
+- `train.submit` 的 JSON 有 data_path/changes；changes 用授权 JSON Pointer。
+  `infer.submit` 的 JSON 有 model_id/items_path；probe items 是另外一个文件。
+  模型来源是声明的 `training/<completed-job-id>`，不是 colon/candidate/path 自造格式。
+- pending、wait timeout、provider 502、validation rejection 是不同状态。
+  注册成功后观察原句柄，注册前拒绝则修正，不等待虚构作业。
+- `.rsi/agent_next.json` 要是 `{"prompt":"自己的下一步"}` 或 `{"stop":true}`；
+  prose/native goal/decision-reason 对象不能代替。
+- vLLM 的 Triton EXDEV 来自实际隔离边界下的缓存发布。已用 opt-in
+  `SameDirectoryFileCacheManager` 和固定派生镜像修正，不能通过放宽隔离来绕过。
+- Windows 到 Linux 用字节可靠传输/UTF-8 LF 及 hash 验证，不用文本管道拼 SSH。
+  本地 Python 缺 pytest 时用独立 Linux 验证目录；不要污染 live run。
+- 接手建议先跑相关测试：`tests/test_opening_brief.py`、
+  `test_harness_gate_skills.py`、`test_harness_surface.py`、`test_runner_harness.py`。
+  最近54项 Linux 通过；测试和工具短探测不代替研究验收。
+
+向用户汇报时同时写：实现了什么、真实验收了什么、还缺什么。不要用测试数量、
+旧分数或一张 GPU 已分配替代完成标准。

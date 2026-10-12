@@ -2,8 +2,12 @@
 
 ## 当前优先级（2026-10-12）
 
-2026-10-13 更新：API 推理路由预检仍返回 502；按此前授权启动临时本地
-Qwen3-4B-Thinking Driver 的 run 19，等待新服务身份、上下文上限和实际闭环验证。
+2026-10-13 更新：run 19 已结束，1 turn、0 completed_attempts，
+stop=continuation_missing；本地 Driver 作业已 Stopped。用户要求后续继续使用原 API，
+不再切本地 Driver。Gemini、GPT-6-luna、GLM、DeepSeek 四个指定路由已通过新的
+Chat 工具调用/结果回传短探测，下一次首选 Gemini；未因此证明 native Harness 长会话或闭环通过。
+启动操作技能已在首次输入自动提供，54 项相关 Linux 检查通过，尚未进行带新技能的研究验收。
+接手开发先读 [开发交接](DEVELOPER_HANDOFF.md)。
 前面的 GPU 两轮训练/评测证据成立，尚未完成同一 Agent 会话下的三框架完整验收。
 总复现完成数不因此增加。
 

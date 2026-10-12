@@ -24,6 +24,7 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 - [架构职责图](docs/PLATFORM_ARCHITECTURE.md)
 - [整理清单](docs/REPOSITORY_RESTRUCTURING.md)
 - [研究验收状态](docs/CURRENT_VALIDATION_STATUS.md)
+- [开发接手入口](docs/DEVELOPER_HANDOFF.md)
 
 ## 当前执行路径
 
