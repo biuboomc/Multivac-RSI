@@ -42,6 +42,11 @@ def inference_entry(batch):
 def test_agent_reads_outputs_and_duplicate_submission_does_not_generate_again(inference_entry):
     host,_,cli,write=inference_entry
     assert cli('describe')['result']['model_sources']['models']==['initial']
+    description=cli('describe')['result']
+    assert description['request_schema']['required']==['model_id','items_path']
+    schema=description['input_contract']['schema']
+    assert schema['required']==['items']
+    assert schema['properties']['items']['items']['required']==['id','prompt']
     write();cli('submit','--path','request.json','--request-id','query1')
     result=cli('wait','query1')['result']
     assert result['state']=='completed'

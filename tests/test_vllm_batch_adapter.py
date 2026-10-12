@@ -72,6 +72,25 @@ def test_duplicate_input_ids_are_refused_before_allocation(batch):
     assert not host.gateway._live
 
 
+@pytest.mark.parametrize('payload',[[{'text':'public probe'}],
+    {'items':[{'id':'one','prompt':'public probe'}],'unknown':'field'}])
+def test_undeclared_items_format_never_allocates(batch,payload):
+    host,candidate,_,config,_=batch
+    items=host.artifacts.add_text(json.dumps(payload),'invalid-format.json')
+    with pytest.raises(ValueError):
+        inference_adapter_from_config(config).run(candidate,items,service=host.agent_context().infer,artifacts=host.artifacts)
+    assert not host.gateway._live
+
+
+def test_plugin_input_contract_detaches_from_caller():
+    from rsiplat.inference import InferenceCapabilities
+    contract={'format':'json','schema':{'required':['items']}}
+    caps=InferenceCapabilities('custom',frozenset({'custom'}),input_contract=contract)
+    contract['schema']['required'].append('secret')
+    assert list(caps.input_contract['schema']['required'])==['items']
+    with pytest.raises(TypeError):caps.input_contract['schema']['type']='object'
+
+
 def test_model_mutation_during_generation_cannot_publish_outputs(batch):
     host,candidate,items,config,package=batch
     script=package/'vllm/__init__.py'

@@ -86,7 +86,14 @@ class VllmBatchAdapter:
         if type(count) is not int or count<1:raise ValueError('sampling n must be a positive integer')
         json.dumps({'engine_args':thaw_json(self.engine_args),'sampling':thaw_json(self.sampling)},allow_nan=False)
 
-    def capabilities(self):return InferenceCapabilities('vllm_batch',frozenset({'text'}))
+    def capabilities(self):
+        return InferenceCapabilities('vllm_batch',frozenset({'text'}),input_contract={
+            'format':'json',
+            'schema':{'type':'object','required':['items'],'additionalProperties':False,
+                'properties':{'items':{'type':'array','minItems':1,
+                    'items':{'type':'object','required':['id','prompt'],'additionalProperties':False,
+                        'properties':{'id':{'type':'string','minLength':1},'prompt':{'type':'string'}}}}}},
+            'constraints':['All item IDs must be distinct.']})
 
     def validate_retained_resource(self,spec,candidate):
         from dataclasses import asdict
@@ -115,7 +122,7 @@ class VllmBatchAdapter:
         artifacts.resolve(candidate.artifacts[0])
         payload=json.loads(artifacts.read_text(items))
         rows=payload.get('items') if isinstance(payload,dict) else None
-        if (not isinstance(rows,list) or not rows or any(not isinstance(row,dict) or set(row)!={'id','prompt'}
+        if (not isinstance(payload,dict) or set(payload)!={'items'} or not isinstance(rows,list) or not rows or any(not isinstance(row,dict) or set(row)!={'id','prompt'}
                 or not isinstance(row['id'],str) or not row['id'] or not isinstance(row['prompt'],str) for row in rows)
                 or len({row['id'] for row in rows})!=len(rows)):
             raise ValueError('inference items require distinct IDs and text prompts')

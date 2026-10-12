@@ -184,3 +184,26 @@ Run 14 started at 22:42 local time (14:42 UTC) with GPT-6-luna, explicit SDK
 fixed evaluator and 48-hour readiness configuration. Its real Agent loop is
 pending. Previously stopped sessions are retained and are not resumed or
 presented as successful runs.
+
+Run 14 completed two Agent-owned GPU LlamaFactory training jobs and two fixed
+lm-eval evaluations (scores 0.0 and 0.0). The first feedback was read at 14:56:59
+UTC, and the Agent submitted a different data digest and evolved parent model
+at 14:57:16. It selected `arithmetic-eval-2` at 14:59:53 and stopped with
+`ok=true`, `completed_attempts=2`. The result is
+[`2026-10-12-minimal-agent-loop-14.json`](../evidence/2026-10-12-minimal-agent-loop-14.json).
+This proves the GPU training/evaluation iteration path without claiming model
+improvement. It does **not** pass the full three-framework gate: the Agent's
+inference input was a list of `text` objects, while the selected adapter requires
+an `items` object containing string `id` and `prompt` fields. No inference GPU
+was allocated for the malformed input.
+
+The interface gap was that `infer.describe` exposed input modality and model
+sources but no actual input schema. Inference adapters now declare an immutable
+`input_contract`, just as training adapters do. The common action publishes it
+and its own request schema; vLLM declares its JSON shape and distinct-ID rule.
+No benchmark or model-name logic was added to the common action. 39 related
+inference/resume tests passed, including descriptor discovery through the Agent
+CLI, rejecting the observed malformed input before allocation, and contract
+immutability. Run 15 started with this discoverable contract and otherwise the
+same Driver/Target/images/evaluator/48-hour queue configuration. Full
+three-framework acceptance remains pending.
