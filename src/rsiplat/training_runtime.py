@@ -20,7 +20,7 @@ def default_training_registry():
     def method_factory(configuration):
         from rsiplat.trainers.python_method import PythonMethodAdapter
         allowed={'adapter','lease','algorithm','entrypoint','output_subdir','required_output_files',
-            'nonempty_output_globs','python','dependencies','env','arguments','required_algorithms'}
+            'nonempty_output_globs','python','dependencies','env','arguments','input_paths','output_path','output_type','required_algorithms'}
         if set(configuration)-allowed:raise ValueError('unknown Python method configuration fields')
         lease=configuration.get('lease')
         if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('method training lease role is fixed')

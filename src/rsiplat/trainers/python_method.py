@@ -49,6 +49,9 @@ class PythonMethodAdapter:
     dependencies: Mapping[str,str] = field(default_factory=dict)
     env: Mapping[str,str] = field(default_factory=dict)
     arguments: tuple[str,...] = ('--model','{model}','--recipe','{recipe}','--output','{output}')
+    input_paths: Mapping[str,str] = field(default_factory=dict)
+    output_path: str = '/job/training/output'
+    output_type: str = 'directory'
 
     def __post_init__(self):
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('method training requires a TRAIN lease')
@@ -64,6 +67,16 @@ class PythonMethodAdapter:
         if not {'{model}','{output}'}<=set(self.arguments):
             raise ValueError('method arguments must bind the model and output')
         object.__setattr__(self,'arguments',tuple(self.arguments))
+        if not isinstance(self.input_paths,Mapping) or not set(self.input_paths)<={'model','data','recipe'}:
+            raise ValueError('method input paths must select model, data or recipe')
+        from rsiplat.training import _training_path
+        for value in self.input_paths.values():_training_path(value)
+        _training_path(self.output_path)
+        if not isinstance(self.output_type,str) or self.output_type not in {'directory','file'}:
+            raise ValueError('method output type must be directory or file')
+        if self.output_type=='file' and (self.required_output_files or self.nonempty_output_globs):
+            raise ValueError('file method outputs cannot declare directory members')
+        object.__setattr__(self,'input_paths',freeze_json(self.input_paths))
         if self.output_subdir:_relative(self.output_subdir)
         elif not isinstance(self.output_subdir,str):raise ValueError('method output_subdir must be a string')
         for field_name in ('required_output_files','nonempty_output_globs'):
@@ -88,7 +101,8 @@ class PythonMethodAdapter:
                 'arguments':list(self.arguments),'argument_bindings':['{model}','{recipe}','{output}','{bundle}'],
                 'bundle_env':'RSI_TRAINING_BUNDLE',
                 'output':{'subdirectory':self.output_subdir,'required_files':list(self.required_output_files),
-                    'nonempty_globs':list(self.nonempty_output_globs)}})
+                    'nonempty_globs':list(self.nonempty_output_globs),'path':self.output_path,'type':self.output_type},
+                'input_paths':thaw_json(self.input_paths)})
 
     def prepare(self,*,model,data,recipe,artifacts):
         if not isinstance(model,ArtifactRef) or not isinstance(data,ArtifactRef) or not data.is_dir:
@@ -99,12 +113,13 @@ class PythonMethodAdapter:
         ref=artifacts.add_text(json.dumps(thaw_json(freeze_json(recipe)),allow_nan=False),'method_recipe.json')
         return TrainingPlan('python_method',self.algorithm,{'model':model,'data':data,'recipe':ref},self.command,self.lease,
             json_inputs=('recipe',),python=self.python,env=self.env,dependencies=self.dependencies,
-            output_subdir=self.output_subdir)
+            output_subdir=self.output_subdir,input_paths=self.input_paths,output_path=self.output_path,output_type=self.output_type)
 
     def validate_plan(self,plan,*,artifacts):
         if (not isinstance(plan,TrainingPlan) or plan.adapter!='python_method' or plan.algorithm!=self.algorithm
             or plan.lease!=self.lease or plan.command!=self.command or plan.json_inputs!=('recipe',)
             or plan.python!=self.python or plan.output_subdir!=self.output_subdir
+            or dict(plan.input_paths)!=dict(self.input_paths) or plan.output_path!=self.output_path or plan.output_type!=self.output_type
             or dict(plan.env)!=dict(self.env) or dict(plan.dependencies)!=dict(self.dependencies)):
             raise ValueError('method plan differs from configured execution')
         if not {'model','data','recipe'}<=set(plan.inputs) or not plan.inputs['data'].is_dir:raise ValueError('method plan inputs differ')
@@ -116,7 +131,7 @@ class PythonMethodAdapter:
         if json.loads(artifacts.read_text(plan.inputs['recipe']))!=expected:raise ValueError('method recipe differs from authorized changes')
 
     def validate_result(self,result,*,artifacts):
-        if result.ok:
+        if result.ok and self.output_type=='directory':
             root=Path(artifacts.resolve(result.candidate.artifacts[0]))
             if any(not (root/name).is_file() for name in self.required_output_files):raise ValueError('method output lacks required files')
             for pattern in self.nonempty_output_globs:

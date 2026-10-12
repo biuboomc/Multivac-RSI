@@ -200,6 +200,10 @@ MiniCPM加载与原生模板CPU检查已通过，见
    AI4AI旧runtime=None目录/命令分支和legacy_ref制品格式已删除：必须有冻结
    protected runtime与Agent工作区边界，checkpoint与评分证据使用ArtifactRef。
    134项Linux检查通过；裸checkpoint在评分申请前拒绝，不加载旧实验格式。
+   公共TrainingPlan现为v3，支持冻结的input_paths/output_path/output_type及文件
+   制品，python_method可配置原生布局；输入/输出与执行器控制文件不得覆盖。
+   CPU实际执行、文件/目录收集、篡改拒绝及权限/恢复检查已验证，详情见
+   docs/evidence/2026-10-13-training-plan-native-layout.json。AI4AI自身还未改用它。
    接着完成AI4AI计划/资源/回执迁移，并完善ReviewedMethodAction原运行接回/取消；目前仍
    是终态恢复，不能把共享服务的tracked模式当成整个审核Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，

@@ -1,0 +1,30 @@
+{
+  "date":"2026-10-13",
+  "base_commit":"be6c920b709706edf9998b29f09593da7e74b774",
+  "validation_directory":"/mnt/shared-storage-user/account/rsi/source/runtime/training-layout-validation-20261013",
+  "tests":[
+    {"passed":82,"failed":0,"exit_code":0,"junit":"training-layout-results-v2.xml","scope":"native paths/file outputs, Python method, LlamaFactory protocol, AIME, AAR and tracked service"},
+    {"passed":100,"failed":1,"exit_code":1,"junit":"training-layout-authority-results.xml","scope":"updated layout tests, recipe/Agent entry, evaluation handoff and operation authority/recovery"},
+    {"passed":22,"failed":0,"exit_code":0,"junit":"training-layout-final-results.xml","scope":"final updated layout and operation compute binding tests after correcting Linux path fixture"}
+  ],
+  "failure_resolution":"Conformance fixture passed a host absolute counter path into a worker then read the host path. Corrected to a unit path and Compute.get on the same lease; backend namespace mapping was not weakened.",
+  "initial_cli_error":"One guessed training test filename did not exist; no tests ran. Corrected using actual file inventory.",
+  "verified":[
+    "TrainingPlan v3 binds input paths, output path and directory/file output type",
+    "Configured native paths reach real CPU method processes without changing method argv contract",
+    "Frozen input path configuration resists mutation after initialization",
+    "Layout changes affect plan digest and adapter validation rejects replacement",
+    "File outputs are collected as ArtifactRef; empty files reject with resource release",
+    "Paths cannot escape /job, overlap each other or executor request/config files",
+    "Native input identity remains checked after execution; input mutation rejects candidate",
+    "Existing AIME/AAR/library protocol paths remain passing",
+    "Operation-to-lease links are recorded before dispatch and lost acknowledgement causes one execution",
+    "Prior plan schemas are explicitly rejected, with no conversion path"
+  ],
+  "limitations":[
+    "CPU protocol outputs are not real model training or benchmark results",
+    "No GPU allocation or paid API request",
+    "AI4AI native runner has not yet migrated to these shared plans",
+    "Full task running reattachment and five real protocol acceptance remain incomplete"
+  ]
+}

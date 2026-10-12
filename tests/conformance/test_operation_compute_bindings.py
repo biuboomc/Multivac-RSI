@@ -42,10 +42,11 @@ def test_links_are_ledger_bound_before_provision_and_execution(owned,monkeypatch
     monkeypatch.setattr(backend,'provision',allocate);monkeypatch.setattr(backend,'begin_execution',execute)
     compute=capture.compute;lease=compute.request(LeaseSpec(Role.TRAIN,'cpu-label',60,gpu=0))
     compute.wait(lease,'READY',2);backend.lose_ack=True
-    counter=tmp_path/'counter'
+    counter='/job/counter.txt'
     script="from pathlib import Path\nimport sys\np=Path(sys.argv[1]);p.write_text(str(int(p.read_text())+1) if p.exists() else '1')\nprint('original')"
-    result=ServiceExecutionPolicy('tracked',.01).execute(compute,lease,[sys.executable,'-c',script,str(counter)],30,env={'TEST_SECRET':'private-marker'})
-    assert result.stdout.strip()=='original' and backend.starts==1 and counter.read_text()=='1'
+    result=ServiceExecutionPolicy('tracked',.01).execute(compute,lease,[sys.executable,'-c',script,counter],30,env={'TEST_SECRET':'private-marker'})
+    assert result.stdout.strip()=='original' and backend.starts==1
+    assert host.artifacts.resolve(compute.get(lease,counter)).read_text()=='1'
     compute.release(lease)
     refs=capture.project()['compute_bindings']
     records=OperationComputeBindings(evidence,'job',sha).load(refs,host.ledger)

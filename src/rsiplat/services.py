@@ -136,7 +136,7 @@ class TrainService:
         try:
             self._execution.wait_ready(self._compute,lease,plan.lease.timeout_s)
             root='/job/training'
-            for name,ref in plan.input_refs().items():self._compute.put(lease,ref,root+'/inputs/'+name)
+            for name,ref in plan.input_refs().items():self._compute.put(lease,ref,plan.input_path(name))
             self._compute.put(lease,request,root+'/request.json')
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
@@ -149,12 +149,15 @@ class TrainService:
 
     def _collect_plan_output(self,plan,lease,result,parent):
         if not result.ok:return None
-        output_path='/job/training/output'+('/'+plan.output_subdir if plan.output_subdir else '')
+        output_path=plan.output_artifact_path
         try:output=self._compute.get(lease,output_path)
         except FileNotFoundError:return None
         path=self._artifacts.resolve(output)
-        if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):
-            raise ValueError('training output must be a nonempty directory')
+        if plan.output_type=='directory':
+            if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):
+                raise ValueError('training output must be a nonempty directory')
+        elif output.is_dir or not path.is_file() or path.stat().st_size==0:
+            raise ValueError('training output must be a nonempty file')
         return Candidate.new(CandidateKind.WEIGHTS,[output],parent_ids=(parent.id,) if parent else (),
             base_ref=plan.inputs['model'].sha256 if 'model' in plan.inputs else None,
             meta={'training_plan_sha256':plan.sha256,'adapter':plan.adapter,'algorithm':plan.algorithm})

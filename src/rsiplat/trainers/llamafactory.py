@@ -74,7 +74,8 @@ class LlamaFactoryAdapter:
         if not isinstance(plan,TrainingPlan) or plan.adapter!=self.capabilities().name or plan.algorithm not in self.capabilities().algorithms:
             raise ValueError('training plan differs from the selected LlamaFactory adapter')
         if (plan.lease!=self.lease or plan.command!=self.command or dict(plan.dependencies)!=dict(self.dependencies)
-                or plan.python!=self.python or dict(plan.env)!=dict(self.env) or plan.json_inputs!=('recipe',) or plan.output_subdir):
+                or plan.python!=self.python or dict(plan.env)!=dict(self.env) or plan.json_inputs!=('recipe',) or plan.output_subdir
+                or plan.input_paths or plan.output_path!='/job/training/output' or plan.output_type!='directory'):
             raise ValueError('training execution differs from the selected environment')
         if not {'model','data','recipe'}<=set(plan.inputs) or not plan.inputs['model'].is_dir or not plan.inputs['data'].is_dir:
             raise ValueError('training plan lacks its bound model, dataset or recipe')

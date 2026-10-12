@@ -7,11 +7,21 @@ import json
 import math
 from typing import Mapping, Protocol
 import re
+from pathlib import PurePosixPath
 from types import MappingProxyType
 
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.lease import LeaseSpec, Role
 from rsiplat.config_snapshot import freeze_json, thaw_json
+
+
+def _training_path(value):
+    if not isinstance(value,str) or any(char in value for char in ('\\','\x00','\n','\r')):
+        raise ValueError('training paths must be canonical directories inside /job')
+    path=PurePosixPath(value)
+    if not value.startswith('/job/') or str(path)!=value or '..' in path.parts:
+        raise ValueError('training paths must be canonical paths inside /job')
+    return path
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,9 @@ class TrainingPlan:
     dependencies: Mapping[str,str] = field(default_factory=dict)
     metadata: Mapping[str,object] = field(default_factory=dict)
     output_subdir: str = ''
+    input_paths: Mapping[str,str] = field(default_factory=dict)
+    output_path: str = '/job/training/output'
+    output_type: str = 'directory'
     executor_sha256: str = field(init=False)
 
     def __post_init__(self):
@@ -75,6 +88,18 @@ class TrainingPlan:
                     or not re.fullmatch(r'[a-f0-9]{64}',ref.sha256) or type(ref.size_bytes) is not int
                     or ref.size_bytes<0 or type(ref.is_dir) is not bool):
                 raise ValueError('training artifact reference fields are invalid')
+        if not isinstance(self.input_paths,Mapping) or not set(self.input_paths)<=set(self.inputs):
+            raise ValueError('training input paths must select declared inputs')
+        if not isinstance(self.output_type,str) or self.output_type not in {'directory','file'}:
+            raise ValueError('training output type must be directory or file')
+        paths=[_training_path(self.input_paths.get(name,'/job/training/inputs/'+name)) for name in self.inputs]
+        paths.append(_training_path(self.output_path))
+        reserved=[PurePosixPath('/job/training/request.json'),PurePosixPath('/job/training/config')]
+        def overlaps(first,second):return first==second or first in second.parents or second in first.parents
+        if (any(overlaps(first,second) for index,first in enumerate(paths) for second in paths[index+1:])
+            or any(overlaps(path,guard) for path in paths for guard in reserved)):
+            raise ValueError('training input/output paths overlap each other or executor control files')
+        object.__setattr__(self,'input_paths',freeze_json(self.input_paths))
         if isinstance(self.command,str) or not self.command or any(not isinstance(item,str) or not item for item in self.command):
             raise ValueError('training command must be a nonempty argv sequence')
         if isinstance(self.json_inputs,str) or len(set(self.json_inputs))!=len(self.json_inputs) or any(name not in self.inputs or self.inputs[name].is_dir for name in self.json_inputs):
@@ -95,12 +120,18 @@ class TrainingPlan:
 
     def input_refs(self):return dict(self.inputs)
 
+    def input_path(self,name):return self.input_paths.get(name,'/job/training/inputs/'+name)
+
+    @property
+    def output_artifact_path(self):return self.output_path+('/'+self.output_subdir if self.output_subdir else '')
+
     def to_dict(self):
         lease=asdict(self.lease);lease['role']=self.lease.role.value
-        return {'schema_version':'rsiplat.training_plan.v2','adapter':self.adapter,'algorithm':self.algorithm,
+        return {'schema_version':'rsiplat.training_plan.v3','adapter':self.adapter,'algorithm':self.algorithm,
             'inputs':{key:asdict(value) for key,value in self.inputs.items()},'command':list(self.command),'lease':lease,'json_inputs':list(self.json_inputs),
             'python':self.python,'env':thaw_json(self.env),'dependencies':thaw_json(self.dependencies),
-            'metadata':thaw_json(self.metadata),'output_subdir':self.output_subdir,'executor_sha256':self.executor_sha256}
+            'metadata':thaw_json(self.metadata),'output_subdir':self.output_subdir,'executor_sha256':self.executor_sha256,
+            'input_paths':thaw_json(self.input_paths),'output_path':self.output_path,'output_type':self.output_type}
 
     @property
     def sha256(self):
@@ -108,14 +139,15 @@ class TrainingPlan:
 
     @classmethod
     def from_dict(cls,value):
-        required={'schema_version','adapter','algorithm','inputs','command','lease','json_inputs','python','env','dependencies','metadata','output_subdir','executor_sha256'}
-        if not isinstance(value,Mapping) or set(value)!=required or value['schema_version']!='rsiplat.training_plan.v2':
+        required={'schema_version','adapter','algorithm','inputs','command','lease','json_inputs','python','env','dependencies','metadata','output_subdir','executor_sha256','input_paths','output_path','output_type'}
+        if not isinstance(value,Mapping) or set(value)!=required or value['schema_version']!='rsiplat.training_plan.v3':
             raise ValueError('retained training plan schema differs')
         lease=dict(value['lease']);lease['role']=Role(lease['role'])
         plan=cls(adapter=value['adapter'],algorithm=value['algorithm'],
             inputs={name:ArtifactRef(**ref) for name,ref in value['inputs'].items()},command=tuple(value['command']),
             lease=LeaseSpec(**lease),json_inputs=tuple(value['json_inputs']),python=value['python'],env=value['env'],
-            dependencies=value['dependencies'],metadata=value['metadata'],output_subdir=value['output_subdir'])
+            dependencies=value['dependencies'],metadata=value['metadata'],output_subdir=value['output_subdir'],
+            input_paths=value['input_paths'],output_path=value['output_path'],output_type=value['output_type'])
         if plan.executor_sha256!=value['executor_sha256']:raise ValueError('retained training executor differs')
         return plan
 
@@ -194,7 +226,9 @@ def prepare_training_request(adapter,*,policy,changes,model,data,artifacts):
 TRAINING_BOOTSTRAP='''import hashlib,json,os,pathlib,re,subprocess,sys
 request=pathlib.Path(sys.argv[1]).resolve();root=request.parent
 plan=json.loads(request.read_text(encoding='utf-8'))
-if plan.get('schema_version')!='rsiplat.training_plan.v2':raise RuntimeError('training plan schema differs')
+if plan.get('schema_version')!='rsiplat.training_plan.v3':raise RuntimeError('training plan schema differs')
+def bound_path(logical):return root.parent/pathlib.PurePosixPath(logical).relative_to('/job')
+def input_path(name):return bound_path(plan['input_paths'].get(name,'/job/training/inputs/'+name))
 def identity(path):
     h=hashlib.sha256()
     files=sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
@@ -207,12 +241,15 @@ def identity(path):
     return h.hexdigest()
 def verify():
     for name,ref in plan['inputs'].items():
-        path=root/'inputs'/name
+        path=input_path(name)
+        for parent in path.parents:
+            if parent==root.parent:break
+            if parent.is_symlink():raise RuntimeError('training input parent link')
         if any(p.is_symlink() for p in [path,*path.rglob('*')]):raise RuntimeError('training input link')
         if identity(path)!=ref['sha256']:raise RuntimeError('training input identity differs')
 verify()
-bindings={'{output}':str(root/'output')}
-for name in plan['inputs']:bindings['{input:'+name+'}']=str(root/'inputs'/name)
+bindings={'{output}':str(bound_path(plan['output_path']))}
+for name in plan['inputs']:bindings['{input:'+name+'}']=str(input_path(name))
 for name in plan['json_inputs']:bindings['{config:'+name+'}']=str(root/'config'/(name+'.json'))
 def expand(value):
     if isinstance(value,str):
@@ -224,7 +261,7 @@ def expand(value):
     return value
 (root/'config').mkdir(exist_ok=True)
 for name in plan['json_inputs']:
-    value=json.loads((root/'inputs'/name).read_text(encoding='utf-8'))
+    value=json.loads(input_path(name).read_text(encoding='utf-8'))
     (root/'config'/(name+'.json')).write_text(json.dumps(expand(value),ensure_ascii=False,allow_nan=False),encoding='utf-8')
 env=os.environ.copy();env.update(expand(plan['env']));env['PYTHONDONTWRITEBYTECODE']='1'
 probe='import json,sys;from importlib.metadata import version;print(json.dumps({name:version(name) for name in json.loads(sys.argv[1])}))'

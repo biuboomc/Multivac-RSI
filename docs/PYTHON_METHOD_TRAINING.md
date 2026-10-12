@@ -30,10 +30,14 @@ output，recipe可省略但仍作为冻结输入保留。未知/部分绑定、�
 
 ## 执行与产物
 
-TrainingPlan.v2增加显式output_subdir：空字符串收集output根，非空时仅收集其
-下声明的相对目录。该字段进入计划摘要和恢复校验，公共服务不判断目录名。
-例如任务可选择final_model，另一插件可选择exports/model。未选取的日志或
-方法源码不会进入模型候选。v1清单不转换或兼容。
+TrainingPlan.v3绑定input_paths、output_path、output_type及output_subdir。
+input_paths把声明的制品输入放到逻辑/job内的原生位置；未指定的输入使用默认
+inputs布局。output_type为directory或file，空文件拒绝。output_subdir为空时收集
+output_path，非空时只收集其下声明的相对路径；公共服务不判断目录或文件名称。
+路径必须规范，不能相互覆盖或覆盖执行器request/config。路径/类型进入摘要、
+能力描述、库Adapter校验和原执行收集；Agent不能通过提交替换启动合同。
+例如任务可选择final_model，另一插件可选择exports/model或导出归档文件。
+未选取的日志或方法源码不会进入模型候选。v1/v2清单不转换或兼容。
 
 输入内容和依赖版本在执行前后核验。入口、环境、依赖和产物要求由启动配置
 绑定；正常执行和原执行收集共用校验。输出缺失或合同失败不向作业目录发布
