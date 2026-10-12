@@ -1,0 +1,27 @@
+{
+  "date": "2026-10-13",
+  "base_commit": "8a60d3d15bbe357246f6e4b878d9a1708c119c29",
+  "validation_directory": "/mnt/shared-storage-user/account/rsi/source/runtime/method-contract-validation-20261013",
+  "initial_run": {"failed": 8, "passed": 33, "junit": "method-contract-results.xml", "cause": "LocalProcessBackend remapped the configured host Python absolute path into a nonexistent unit file"},
+  "corrected_run": {
+    "passed": 58,
+    "failed": 0,
+    "exit_code": 0,
+    "junit": "method-contract-results-v2.xml",
+    "files": ["tests/test_python_method_training.py", "tests/test_aime_task_setup.py", "tests/test_configured_training.py", "tests/conformance/test_tracked_services.py"]
+  },
+  "verified": [
+    "Configured --base/--out entrypoint executes through shared TrainingPlan and TrainService",
+    "Model, output and bundle binding reach the original method via actual CPU subprocess",
+    "Arguments are copied at initialization and included in capabilities and plan digest",
+    "Alternate argument contract changes plan identity; validation rejects replacement",
+    "Unknown or partial bindings, missing model/output, NUL and invalid argv reject before allocation",
+    "Default method contract, AIME code-feedback-final flow and original execution collection remain passing"
+  ],
+  "limitations": [
+    "CPU protocol files are not real ML weights or benchmark results",
+    "AAR executor still uses its previous manual compute lifecycle; this enables the upcoming migration",
+    "No new GPU allocation or API generation",
+    "LocalProcessBackend is a development backend without physical isolation"
+  ]
+}

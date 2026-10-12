@@ -150,9 +150,13 @@ class LocalProcessBackend:
         return out
 
     def _run(self, u: _Unit, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
-        argv = self._rewrite_argv(u, list(argv))
-        if argv and argv[0] in ("python", "python3"):
-            argv[0] = self._python
+        argv = list(argv)
+        # The configured host interpreter is not an in-unit file. Other
+        # absolute executable paths retain the ordinary unit translation.
+        if argv and argv[0] in ("python", "python3", self._python):
+            argv = [self._python, *self._rewrite_argv(u, argv[1:])]
+        else:
+            argv = self._rewrite_argv(u, argv)
         t0 = time.monotonic()
         timed_out = False
         try:

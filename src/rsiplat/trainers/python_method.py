@@ -11,7 +11,7 @@ from rsiplat.workspace_inputs import workspace_relative
 from rsiplat.task_actions import TaskActionError
 
 
-METHOD_RUNNER='''import os,pathlib,runpy,sys
+METHOD_RUNNER='''import json,os,pathlib,runpy,sys
 bundle,model,recipe,output=map(pathlib.Path,sys.argv[1:5])
 entrypoint=pathlib.Path(sys.argv[5]);subdir=sys.argv[6]
 entry=(bundle/entrypoint).resolve()
@@ -20,7 +20,9 @@ destination=output/subdir if subdir else output
 destination.parent.mkdir(parents=True,exist_ok=True)
 os.environ['RSI_TRAINING_BUNDLE']=str(bundle)
 sys.path.insert(0,str(bundle))
-sys.argv=[str(entry),'--model',str(model),'--recipe',str(recipe),'--output',str(destination)]
+bindings={'{model}':str(model),'{recipe}':str(recipe),'{output}':str(destination),'{bundle}':str(bundle)}
+arguments=json.loads(sys.argv[7])
+sys.argv=[str(entry),*[bindings.get(value,value) for value in arguments]]
 runpy.run_path(str(entry),run_name='__main__')
 '''
 
@@ -46,12 +48,22 @@ class PythonMethodAdapter:
     python: str = 'python3'
     dependencies: Mapping[str,str] = field(default_factory=dict)
     env: Mapping[str,str] = field(default_factory=dict)
+    arguments: tuple[str,...] = ('--model','{model}','--recipe','{recipe}','--output','{output}')
 
     def __post_init__(self):
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('method training requires a TRAIN lease')
         if not isinstance(self.algorithm,str) or not self.algorithm.strip():raise ValueError('method algorithm must be declared')
         if not isinstance(self.python,str) or not self.python.strip():raise ValueError('method interpreter must be declared')
         _relative(self.entrypoint)
+        if (not isinstance(self.arguments,(list,tuple)) or not self.arguments
+            or any(not isinstance(value,str) or not value or '\x00' in value for value in self.arguments)):
+            raise ValueError('method arguments must be a nonempty argv list')
+        bindings={'{model}','{recipe}','{output}','{bundle}'}
+        if any(('{' in value or '}' in value) and value not in bindings for value in self.arguments):
+            raise ValueError('method arguments contain an unknown or partial path binding')
+        if not {'{model}','{output}'}<=set(self.arguments):
+            raise ValueError('method arguments must bind the model and output')
+        object.__setattr__(self,'arguments',tuple(self.arguments))
         if self.output_subdir:_relative(self.output_subdir)
         elif not isinstance(self.output_subdir,str):raise ValueError('method output_subdir must be a string')
         for field_name in ('required_output_files','nonempty_output_globs'):
@@ -67,13 +79,14 @@ class PythonMethodAdapter:
 
     @property
     def command(self):
-        return (self.python,'-c',METHOD_RUNNER,'{input:data}','{input:model}','{config:recipe}','{output}',self.entrypoint,self.output_subdir or '.')
+        return (self.python,'-c',METHOD_RUNNER,'{input:data}','{input:model}','{config:recipe}','{output}',self.entrypoint,self.output_subdir or '.',json.dumps(list(self.arguments)))
 
     def capabilities(self):
         return TrainingCapabilities('python_method',frozenset({self.algorithm}),candidate_kinds=frozenset({'weights','final_model'}),
             input_contract={'model':{'type':'artifact'},'data':{'type':'directory','entrypoint':self.entrypoint,
                 'editable':'code and auxiliary data inside the declared bundle root'},
-                'arguments':['--model','--recipe','--output'],'bundle_env':'RSI_TRAINING_BUNDLE',
+                'arguments':list(self.arguments),'argument_bindings':['{model}','{recipe}','{output}','{bundle}'],
+                'bundle_env':'RSI_TRAINING_BUNDLE',
                 'output':{'subdirectory':self.output_subdir,'required_files':list(self.required_output_files),
                     'nonempty_globs':list(self.nonempty_output_globs)}})
 

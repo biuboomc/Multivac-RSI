@@ -15,7 +15,12 @@ Agent通过原data_path字段选择允许根目录内的整个方法bundle：它
 的run.py、辅助数据和本地模块。入口必须是声明的相对文件，不能跳出bundle。
 插件向Agent公开input_contract，不把方法范围缩成某个训练库的参数集合。
 
-方法入口获得三个参数：`--model`、`--recipe`、`--output`；RSI_TRAINING_BUNDLE指向
+方法入口的默认参数为`--model`、`--recipe`、`--output`。启动配置可声明`arguments`
+argv列表，例如`["--base","{model}","--out","{output}"]`，无需为不同方法再写执行器。
+完整token支持`{model}`、`{recipe}`、`{output}`、`{bundle}`路径绑定；必须包含model和
+output，recipe可省略但仍作为冻结输入保留。未知/部分绑定、空argv和非字符串拒绝。
+参数进入能力描述、冻结计划摘要和收集校验；Agent提交不允许替换启动参数。
+这是argv，不经过shell；RSI_TRAINING_BUNDLE指向
 冻结bundle。方法自行选择算法、读取其数据和配方，并将声明格式的模型写入输出。
 运行镜像提供所需库；平台不会自动安装、下载、补充数据或改变研究方法。
 

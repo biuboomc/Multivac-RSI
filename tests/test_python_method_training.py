@@ -53,6 +53,40 @@ def test_selected_output_is_frozen_and_unselected_siblings_are_excluded(method_t
     assert result.receipt.lease and all(live.rec.state.terminal for live in host.gateway._live.values())
 
 
+def test_configured_method_arguments_execute_original_entrypoint_contract(method_task):
+    host,model,bundle,cfg=method_task
+    source=METHOD.replace("p.add_argument('--model');p.add_argument('--recipe');p.add_argument('--output');a=p.parse_args()",
+        "p.add_argument('--base',dest='model');p.add_argument('--out',dest='output');p.add_argument('--bundle');a=p.parse_args()")
+    source=source.replace("cfg=json.loads(pathlib.Path(a.recipe).read_text());value=cfg['steps']+int((bundle/'aux.txt').read_text())",
+        "assert pathlib.Path(a.bundle)==bundle;value=int((bundle/'aux.txt').read_text())")
+    (bundle/'run.py').write_text(source)
+    arguments=['--base','{model}','--out','{output}','--bundle','{bundle}']
+    adapter=training_adapter_from_config({**cfg,'arguments':arguments})
+    data=host.artifacts.add_path(bundle)
+    plan=adapter.prepare(model=model,data=data,recipe={},artifacts=host.artifacts)
+    default=training_adapter_from_config(cfg).prepare(model=model,data=data,recipe={},artifacts=host.artifacts)
+    assert plan.sha256!=default.sha256 and TrainingPlan.from_dict(plan.to_dict())==plan
+    arguments[1]='replaced-after-startup'
+    assert adapter.arguments[1]=='{model}'
+    assert adapter.capabilities().input_contract['arguments'][1]=='{model}'
+    with pytest.raises(ValueError,match='configured execution'):
+        adapter.validate_plan(default,artifacts=host.artifacts)
+    result=adapter.train(plan,service=host.agent_context().train,artifacts=host.artifacts)
+    assert result.ok and result.receipt.lease
+    assert (host.artifacts.resolve(result.candidate.artifacts[0])/'model.safetensors').read_text()=='1'
+
+
+@pytest.mark.parametrize('arguments',['--base',[],['--base','{model}'],
+    ['--base','{model}','--out','{output}','{private}'],
+    ['--base={model}','--out','{output}'],['{model}','{output}',None],
+    ['{model}','{output}','bad\x00arg']])
+def test_invalid_method_argument_contract_rejects_before_allocation(method_task,arguments):
+    host,_,_,cfg=method_task
+    with pytest.raises(ValueError,match='method arguments'):
+        training_adapter_from_config({**cfg,'arguments':arguments})
+    assert not host.gateway._live
+
+
 def test_agent_can_revise_code_and_data_without_replacing_authorized_command(method_task):
     host,model,bundle,cfg=method_task;adapter=training_adapter_from_config(cfg)
     action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,model=model,

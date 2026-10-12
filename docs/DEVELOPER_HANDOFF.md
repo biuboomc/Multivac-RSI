@@ -186,6 +186,9 @@ MiniCPM加载与原生模板CPU检查已通过，见
    更新后的2项配置指纹检查通过；未进行真实GPU/API验收。
 4. 将 AAR审核后的执行、AI4AI固定replay接到公共计划/作业/回执生命周期。
    保留审核和固定重训语义；原生运行接回与取消仍待实现和验收。
+   公共python_method已支持启动arguments合同及model/recipe/output/bundle绑定，
+   --base/--out真实CPU入口、冻结身份与AIME回归共58项通过；可直接作为AAR迁移基础。
+   AAR手工compute执行器尚未替换，不能称审核训练迁移已经完成。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。
 6. 五项真实验收后继续恢复负例、其他评测库、多层RSI和外部用户可复建性。
