@@ -11,6 +11,7 @@ import pytest
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from rsiplat.service_execution import ServiceExecutionPolicy
+from rsiplat.artifacts import ArtifactStore
 
 
 @pytest.mark.skipif(os.name == 'nt' or shutil.which('bash') is None, reason='Linux collection shell contract')
@@ -27,6 +28,7 @@ printf 'fixture\n' > "$OUTPUT_DIR/checkpoints/checkpoint-1/manifest.txt"
 printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.json"
 ''')
     archive = tmp_path/'checkpoint.tar.gz'
+    store=ArtifactStore(tmp_path/'artifacts')
     released = []
     class Compute:
         def exec(self, lease, argv, timeout_s,env=None):
@@ -36,7 +38,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
                 stdout=result.stdout, stderr=result.stderr, timed_out=False)
         def get(self, lease, path):
             assert path == '/job/checkpoint.tar.gz' and archive.is_file()
-            return archive
+            return store.add_path(archive)
         def release(self, lease): released.append(lease)
     compute = Compute()
     runner = object.__new__(Ai4aiDpoLeaseRunner)
@@ -49,7 +51,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
         (str(work), str(tmp_path/'assets'), str(output), '/unused-harness', '', '-c'))
     if phase == 'formal':
         proxy, artifact, summary = runner._train(None, tmp_path/'source.tar.gz', phase, 'fixture')
-        assert proxy is None and artifact == archive
+        assert proxy is None and store.resolve(artifact).read_bytes()==archive.read_bytes()
         assert summary == {'offline': True, 'steps_completed': 1}
         assert not (output/'checkpoint').exists()
     else:

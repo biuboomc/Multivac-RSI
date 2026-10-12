@@ -13,7 +13,6 @@ import json
 import hashlib
 import io
 import math
-import re
 import tarfile
 import tempfile
 import subprocess
@@ -158,15 +157,16 @@ class Ai4aiDpoLeaseRunner:
     ``asset_dir`` is a Host-seeded, per-run RSI mount subtree containing
     ``policy_start`` and ``ultrafeedback``. It must be a *copy* of pinned inputs,
     never hardlinks to a global model. The full IFEval file is Host-private.
-    Ordinary unprivileged H rjobs preserve the scheduler's one-GPU mask and
-    support ``unshare -n``. Namespace failure aborts the replay.
+    The selected backend supplies offline execution and installs the frozen
+    protected runtime. There is no fallback to mutable grader directories.
     """
 
     def __init__(self, host: Host, *, upstream: Path, asset_dir: Path,
                  proxy_file: Path, final_file: Path, image: str,
                  expected_model_sha256: str, execution: Mapping, leases: Mapping,
+                 runtime, forbidden_agent_root,
                  train_timeout_s: int = 43200, proxy_train_timeout_s: int = 3600,
-                 score_timeout_s: int = 14400, runtime=None, forbidden_agent_root=None):
+                 score_timeout_s: int = 14400):
         self.host = host
         self.upstream = Path(upstream)
         self.asset_dir = Path(asset_dir)
@@ -188,7 +188,10 @@ class Ai4aiDpoLeaseRunner:
         self.proxy_train_timeout_s = proxy_train_timeout_s
         self.score_timeout_s = score_timeout_s
         self.runtime = runtime
-        self.forbidden_agent_root = Path(forbidden_agent_root).resolve(strict=True) if forbidden_agent_root is not None else None
+        from rsiplat.score_backends.ai4ai_dpo_runtime import DpoRuntime
+        if not isinstance(runtime,DpoRuntime):raise ValueError('DPO replay requires its frozen protected runtime')
+        if forbidden_agent_root is None:raise ValueError('DPO replay requires an explicit Agent workspace boundary')
+        self.forbidden_agent_root = Path(forbidden_agent_root).resolve(strict=True)
         if "@sha256:" not in image:
             raise ValueError("DPO worker image must be digest-pinned")
         for name in ("policy_start/config.json", "ultrafeedback"):
@@ -220,37 +223,12 @@ class Ai4aiDpoLeaseRunner:
                 source = self.upstream / relative
                 if not source.is_file():
                     raise FileNotFoundError(source)
-                if self.runtime is not None:
-                    blob = source.read_bytes()
-                    if blob != self.runtime.source_bytes[relative]:
-                        raise DpoProtocolError('adapted replay source differs from frozen runtime')
-                    info = tarfile.TarInfo(name)
-                    info.size, info.mode = len(blob), 0o644
-                    archive.addfile(info, io.BytesIO(blob))
-                elif name in {"workspace/train.py", "opt/harness/final_eval.py"}:
-                    content = source.read_text(encoding="utf-8")
-                    content, count = re.subn(
-                        r"POLICY_START_REVISION = \(\n.*?\n\)",
-                        f'POLICY_START_REVISION = "openbmb/MiniCPM5-2B@sha256:{self.expected_model_sha256}"',
-                        content, count=1, flags=re.DOTALL,
-                    )
-                    if count != 1:
-                        raise DpoProtocolError(f"cannot adapt policy provenance in {name}")
-                    if name == "opt/harness/final_eval.py":
-                        content, count = re.subn(
-                            r'^POLICY_START_SOURCE = .*$',
-                            'POLICY_START_SOURCE = "openbmb/MiniCPM5-2B (adapted local start)"',
-                            content, count=1, flags=re.MULTILINE,
-                        )
-                        if count != 1:
-                            raise DpoProtocolError("cannot adapt Formal policy source label")
-                    blob = content.encode("utf-8")
-                    info = tarfile.TarInfo(name)
-                    info.size = len(blob)
-                    info.mode = 0o644
-                    archive.addfile(info, io.BytesIO(blob))
-                else:
-                    archive.add(source, arcname=name, recursive=False)
+                blob = source.read_bytes()
+                if blob != self.runtime.source_bytes[relative]:
+                    raise DpoProtocolError('adapted replay source differs from frozen runtime')
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(blob), 0o644
+                archive.addfile(info, io.BytesIO(blob))
         return path
 
     @staticmethod
@@ -344,8 +322,7 @@ class Ai4aiDpoLeaseRunner:
             compute.put(lease, self.proxy_file, "/job/proxy.jsonl")
         setup = (
             f"set -euo pipefail; mkdir -p {w} {a}/models {a}/data {o} /job; "
-            + (f"tar -xzf /job/source.tar.gz -C {w} --strip-components=1 --wildcards 'workspace/*'; " if self.runtime else
-               "mkdir -p /opt/harness; tar -xzf /job/source.tar.gz -C /; ") +
+            + f"tar -xzf /job/source.tar.gz -C {w} --strip-components=1 --wildcards 'workspace/*'; " +
             f"test -f {w}/train.py; cd {w}; "
             "if test -f /job/candidate.patch; then "
             "git apply --check /job/candidate.patch; git apply /job/candidate.patch; fi; "
@@ -370,7 +347,6 @@ class Ai4aiDpoLeaseRunner:
             export_directory = "checkpoint" if phase == "proxy" else "checkpoints"
             train = (
                 f"set -euo pipefail; cd {w}; "
-                + ("export PATH=/opt/conda/bin:$PATH; " if not self.runtime else "") +
                 "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1; "
                 f"export MAX_WALL_TIME_SECONDS={budget} OUTPUT_DIR={o} AI4AI_LOCK_ROOT={o} "
                 f"POLICY_START={a}/models/policy_start TRAIN_DATA={a}/data/ultrafeedback; "
@@ -392,9 +368,10 @@ class Ai4aiDpoLeaseRunner:
                 json.dumps(summary, indent=2) + "\n", encoding="utf-8"
             )
             checkpoint = compute.get(lease, "/job/checkpoint.tar.gz")
+            self._artifact_metadata(checkpoint)
             if phase == "proxy":
                 evaluate = (
-                    "set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if not self.runtime else "") +
+                    "set -euo pipefail; " +
                     self._score_environment(o) +
                     f"{offline}python3 {h}/fast_eval.py "
                     f"--checkpoint {o}/checkpoint --reference {a}/models/policy_start "
@@ -410,6 +387,7 @@ class Ai4aiDpoLeaseRunner:
             compute.release(lease)
 
     def _formal_score(self, source: Path, checkpoint: object, token: str) -> dict:
+        self._artifact_metadata(checkpoint)
         compute = self.host.host_compute()
         lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800,'score')
         try:
@@ -419,11 +397,9 @@ class Ai4aiDpoLeaseRunner:
             compute.put(lease, source, "/job/source.tar.gz")
             compute.put(lease, checkpoint, "/job/checkpoint.tar.gz")
             compute.put(lease, self.final_file, "/job/ifeval_input_data.jsonl")
-            if not self.runtime:
-                compute.put(lease, Path(__file__).with_name("ai4ai_dpo_score_checkpoints.py"), "/job/score_checkpoints.py")
             setup = (
                 f"set -euo pipefail; mkdir -p {a}/models/policy_start {a}/data/ifeval_final "
-                f"{o}/score /job/checkpoints; " + ("mkdir -p /opt/harness; tar -xzf /job/source.tar.gz -C /; " if not self.runtime else "") +
+                f"{o}/score /job/checkpoints; " +
                 f"cp /job/ifeval_input_data.jsonl {a}/data/ifeval_final/; "
                 f"tar -xzf /job/checkpoint.tar.gz -C /job/checkpoints; "
                 f"test -f {a}/models/policy_start/config.json; {offline}true"
@@ -432,9 +408,9 @@ class Ai4aiDpoLeaseRunner:
                         "score setup", compute=compute, lease=lease, token=token)
             self._verify_score_lock(compute, lease, h, o, offline, shell, token)
             command = (
-                "set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if not self.runtime else "") +
+                "set -euo pipefail; " +
                 self._score_environment(o) +
-                f"{offline}python3 " + (h + '/score_checkpoints.py ' if self.runtime else '/job/score_checkpoints.py ') +
+                f"{offline}python3 " + h + '/score_checkpoints.py ' +
                 f"--checkpoints /job/checkpoints/checkpoints --assets {a} --output {o}/score "
                 f"> {o}/score.log 2>&1; "
                 f"echo RSI_DPO_RECEIPT_BEGIN; cat {o}/score/summary.json"
@@ -468,22 +444,19 @@ class Ai4aiDpoLeaseRunner:
         probe = (f"import sys\nsys.path.insert(0, {harness!r})\n"
                  "from runtime_guard import exclusive_output\n"
                  "with exclusive_output('platform_score_preflight'):\n    pass\n")
-        command = ("set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if self.runtime is None else "")
+        command = ("set -euo pipefail; "
                    + self._score_environment(output) + f"{offline}python3 -I -S -c {shlex.quote(probe)}")
         self._check(self._execute(compute,lease,['bash', shell, command],60,'score-guard'),
                     'score setup', compute=compute, lease=lease, token=token)
 
     def _execution_layout(self, compute, lease):
-        if self.runtime is None:
-            return '/workspace', '/assets', '/out', '/opt/harness', 'unshare -n ', '-lc'
         self.runtime.bundle.stage(compute, lease, directory=self.host.run_dir / 'control/protected_programs')
         paths = self.runtime.layout
         return paths['workspace'], paths['assets'], paths['output'], self.runtime.harness, '', '-c'
 
     def _assert_private_mount(self, compute, lease):
         forbidden=getattr(self,'forbidden_agent_root',None)
-        if forbidden is None:
-            return  # Explicit historical runner; configured startup supplies it.
+        if forbidden is None:raise BackendError('DPO evaluator Agent workspace boundary is missing')
         actual=Path(compute.host_mount_path(lease)).resolve(strict=True)
         if actual.is_relative_to(forbidden) or forbidden.is_relative_to(actual):
             raise BackendError('DPO Agent and evaluator mounts must be distinct')
@@ -491,7 +464,8 @@ class Ai4aiDpoLeaseRunner:
     @staticmethod
     def _artifact_metadata(value: object) -> dict:
         from rsiplat.candidate import ArtifactRef
-        return asdict(value) if isinstance(value, ArtifactRef) else {"legacy_ref": str(value)}
+        if not isinstance(value,ArtifactRef):raise ValueError('DPO checkpoint evidence requires a frozen ArtifactRef')
+        return asdict(value)
 
     def _record_replay(self, evidence: Path, source: Path, checkpoint: object,
                        token: str, phase: str, patch_sha256: str | None) -> None:

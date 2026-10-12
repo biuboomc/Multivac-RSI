@@ -6,6 +6,7 @@ import pytest
 
 from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from rsiplat.candidate import ArtifactRef
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.task_package import load_task_package
 from test_ai4ai_dpo_task_setup import setup
@@ -22,6 +23,7 @@ def test_adapted_agent_source_is_the_exact_patch_and_replay_baseline(tmp_path):
     stage = plugin.prepare_agent(host, package)
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    runner.forbidden_agent_root=tmp_path/'agent-boundary'
     runner.runtime, runner.upstream = plugin.runtime, plugin.frozen_upstream
     archive_dir = tmp_path / 'archive'
     archive_dir.mkdir()
@@ -95,8 +97,10 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
     from types import SimpleNamespace
     scripts = []
     class Compute:
+        def host_mount_path(self,*args):
+            mount=tmp_path/'sealed-worker';mount.mkdir(exist_ok=True);return mount
         def put(self, *args): pass
-        def get(self, *args): return 'fixture-artifact'
+        def get(self, *args): return ArtifactRef('fixture-artifact','a'*64,1,'archive.tar.gz')
         def release(self, *args): pass
         def exec(self, lease, argv, timeout_s,env=None):
             command = argv[-1]
@@ -109,6 +113,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
     compute = Compute()
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    runner.forbidden_agent_root=tmp_path/'agent-boundary'
     runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: compute)
     runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
@@ -122,7 +127,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
         runner._train(None, tmp_path / 'source.tar.gz', 'proxy', 'fixture')
         command = next(text for text in scripts if '/fast_eval.py ' in text)
     else:
-        runner._formal_score(tmp_path / 'source.tar.gz', 'checkpoint-artifact', 'fixture')
+        runner._formal_score(tmp_path / 'source.tar.gz', ArtifactRef('checkpoint','a'*64,1,'checkpoint.tar.gz'), 'fixture')
         command = next(text for text in scripts if '/score_checkpoints.py ' in text)
     # Grader CLI paths alone do not override runtime_guard's legacy /out root.
     # Both phases must carry the declared layout to every grader subprocess.
@@ -137,6 +142,8 @@ def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, mon
     from rsiplat.compute.lease import ExecResult
     calls = []
     class Compute:
+        def host_mount_path(self,*args):
+            mount=tmp_path/'sealed-worker';mount.mkdir(exist_ok=True);return mount
         def put(self, *args): pass
         def exec(self, lease, argv, timeout_s,env=None):
             calls.append(argv[-1])
@@ -146,6 +153,7 @@ def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, mon
         def release(self, *args): pass
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    runner.forbidden_agent_root=tmp_path/'agent-boundary'
     runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
     runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: Compute())
     runner.proxy_file = tmp_path / 'proxy.jsonl'
@@ -165,8 +173,10 @@ def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_pat
     from types import SimpleNamespace
     transfers=[];commands=[]
     class Compute:
+        def host_mount_path(self,*args):
+            mount=tmp_path/'sealed-worker';mount.mkdir(exist_ok=True);return mount
         def put(self,lease,source,destination):transfers.append((source,destination))
-        def get(self,*args):return 'fixture-artifact'
+        def get(self,*args):return ArtifactRef('fixture-artifact','a'*64,1,'archive.tar.gz')
         def release(self,*args):pass
         def exec(self,lease,argv,timeout_s,env=None):
             commands.append(argv[-1])
@@ -174,6 +184,7 @@ def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_pat
     compute=Compute()
     runner=object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    runner.forbidden_agent_root=tmp_path/'agent-boundary'
     runner.runtime=SimpleNamespace(harness='/opt/pinned-grader')
     runner.host=SimpleNamespace(run_dir=tmp_path,host_compute=lambda:compute)
     runner.asset_dir=tmp_path/'private-stage/assets'
@@ -190,7 +201,7 @@ def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_pat
         assert (runner.proxy_file,'/job/proxy.jsonl') in transfers
         assert all(source!=runner.final_file for source,_destination in transfers)
     else:
-        runner._formal_score(tmp_path/'source.tar.gz','checkpoint-artifact','fixture')
+        runner._formal_score(tmp_path/'source.tar.gz',ArtifactRef('checkpoint','a'*64,1,'checkpoint.tar.gz'),'fixture')
         assert (runner.final_file,'/job/ifeval_input_data.jsonl') in transfers
         assert all(source!=runner.asset_dir/'ultrafeedback' for source,_destination in transfers)
     assert (runner.asset_dir/'policy_start','/job/inputs/models/policy_start') in transfers
@@ -213,6 +224,7 @@ def test_evaluator_alias_is_rejected_before_input_transfer(tmp_path,alias,phase)
     compute=Compute()
     runner=object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    runner.forbidden_agent_root=tmp_path/'agent-boundary'
     runner.host=SimpleNamespace(host_compute=lambda:compute)
     runner.forbidden_agent_root=agent
     runner.score_timeout_s=60
@@ -221,5 +233,5 @@ def test_evaluator_alias_is_rejected_before_input_transfer(tmp_path,alias,phase)
         if phase=='proxy':
             runner._prepare_training(compute,'evaluator-lease',tmp_path/'source',None,phase,'fixture')
         else:
-            runner._formal_score(tmp_path/'source','checkpoint','fixture')
+            runner._formal_score(tmp_path/'source',ArtifactRef('checkpoint','a'*64,1,'checkpoint.tar.gz'),'fixture')
     if phase=='formal':assert released==[True]

@@ -95,6 +95,29 @@ def test_formal_host_never_selects_an_implicit_scheduler(tmp_path):
     assert not (tmp_path/'run').exists()
 
 
+@pytest.mark.parametrize('value',['legacy-checkpoint',None])
+def test_checkpoint_evidence_requires_frozen_artifact_before_allocation(tmp_path,value):
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner._lease=lambda *args:pytest.fail('untyped checkpoint cannot allocate scoring')
+    with pytest.raises(ValueError,match='frozen ArtifactRef'):
+        runner._formal_score(tmp_path/'source.tar.gz',value,'operation')
+    with pytest.raises(ValueError,match='frozen ArtifactRef'):
+        runner._artifact_metadata(tmp_path/'checkpoint.tar.gz')
+
+
+@pytest.mark.parametrize('missing',['runtime','agent_boundary'])
+def test_missing_protected_runtime_or_agent_boundary_is_not_a_legacy_mode(tmp_path,missing):
+    plugin=setup(tmp_path);plugin.prepare_package(load_task_package(PACKAGE))
+    image=plugin.image
+    leases={kind:replace(spec,image=image) for kind,spec in leases_for().items()}
+    with pytest.raises(ValueError,match='protected runtime' if missing=='runtime' else 'Agent workspace boundary'):
+        Ai4aiDpoLeaseRunner(SimpleNamespace(),upstream=tmp_path,asset_dir=tmp_path,
+            proxy_file=tmp_path/'proxy',final_file=tmp_path/'private',image=image,
+            expected_model_sha256='a'*64,execution={'ready_timeout_s':172800},leases=leases,
+            runtime=None if missing=='runtime' else plugin.runtime,
+            forbidden_agent_root=tmp_path if missing=='runtime' else None)
+
+
 def test_replay_execution_policy_changes_frozen_evaluator_fingerprint(tmp_path):
     plugin=setup(tmp_path);package=load_task_package(PACKAGE)
     first=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']

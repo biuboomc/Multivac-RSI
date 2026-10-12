@@ -110,6 +110,10 @@ def test_patch_preflight_uses_frozen_source_without_running_it(tmp_path: Path, b
 
 
 def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkeypatch):
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime
+    store=ArtifactStore(tmp_path/'artifacts')
+    agent=tmp_path/'agent';agent.mkdir()
     class Compute:
         def __init__(self):
             self.puts = []
@@ -118,17 +122,20 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
             self.puts.append((lease, str(src), dst))
         def wait(self,*args):return 'READY'
         def request(self,spec):return spec.label
+        def host_mount_path(self,lease):
+            mount=tmp_path/'sealed-workers'/lease;mount.mkdir(parents=True,exist_ok=True);return mount
+        def install_platform_runtime(self,*args):return SimpleNamespace(exit_code=0)
         def exec(self, lease, argv, timeout_s,env=None):
             script = argv[-1]
-            if "cat /out/train_summary.json" in script:
+            if "cat /job/out/train_summary.json" in script:
                 payload = {"offline": True, "steps_completed": 1}
-            elif "cat /out/score/summary.json" in script:
+            elif "cat /job/out/score/summary.json" in script:
                 payload = _receipt("ifeval_strict_accuracy_hidden413", 413)
             else:
                 return SimpleNamespace(ok=True, stdout="")
             return SimpleNamespace(ok=True, stdout="RSI_DPO_RECEIPT_BEGIN\n" + json.dumps(payload))
         def get(self, lease, src):
-            return "checkpoint-artifact-ref"
+            return store.add_bytes(b'controlled archive fixture',Path(src).name)
         def release(self, lease):
             self.releases.append(lease)
 
@@ -167,11 +174,16 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_SOURCE_SHA256", hashlib.sha256(final.read_bytes()).hexdigest())
     monkeypatch.setattr(ai4ai_dpo_lease, "ULTRAFEEDBACK_TRAIN_SHA256", hashlib.sha256(train_shard.read_bytes()).hexdigest())
     monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_PROXY_SHA256", hashlib.sha256(proxy.read_bytes()).hexdigest())
+    runtime=build_dpo_runtime(upstream,_SOURCE_FILES,hashlib.sha256(weight.read_bytes()).hexdigest())
+    frozen_upstream=tmp_path/'frozen-upstream'
+    for name,blob in runtime.source_bytes.items():
+        path=frozen_upstream/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(blob)
     runner = Ai4aiDpoLeaseRunner(
-        Host(), upstream=upstream, asset_dir=assets, proxy_file=proxy,
+        Host(), upstream=frozen_upstream, asset_dir=assets, proxy_file=proxy,
         final_file=final, image="registry.example/ai4ai@sha256:"+'a'*64,
         expected_model_sha256=hashlib.sha256(weight.read_bytes()).hexdigest(),
         execution={'mode':'sync','ready_timeout_s':172800},
+        runtime=runtime,forbidden_agent_root=agent,
         leases=ai4ai_dpo_lease.replay_lease_specs({kind:{'role':role,
             'image':'registry.example/ai4ai@sha256:'+'a'*64,'gpu':1,'cpu':8,'mem_gb':128}
             for kind,role in (('train','train'),('score','heval'))}),

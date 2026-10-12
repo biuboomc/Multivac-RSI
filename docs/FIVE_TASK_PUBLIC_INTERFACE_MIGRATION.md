@@ -63,4 +63,7 @@ replay执行策略进入评测指纹；实际root共有预算必须覆盖replay�
 内存和磁盘，使用公共LeaseSpec.from_config验证；不再借用DEPLOY角色。固定源
 补丁/重训/私有评分逻辑保留，完整TrainingPlan迁移、operation回执和原运行接回
 仍待完成，不把命令tracked当完整恢复。
+AI4AI已删除未提供protected runtime时的旧目录/命令执行分支及legacy_ref格式。
+固定runtime和Agent工作区边界现在必需；训练/评分制品必须是ArtifactRef。历史
+证据保留，但没有旧格式加载器或自动转换。任务来源适配只由冻结DpoRuntime提供。
 尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。

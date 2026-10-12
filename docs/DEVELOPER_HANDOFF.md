@@ -197,6 +197,9 @@ MiniCPM加载与原生模板CPU检查已通过，见
    为HEVAL，分别声明镜像/GPU/CPU/内存/磁盘；不再借用DEPLOY申请。公共
    LeaseSpec.from_config拒绝权限字段与非法数值。111项资源流程及93项补充边界
    检查通过；DEPLOY策略独立保留。仍未进行真实GPU实验。
+   AI4AI旧runtime=None目录/命令分支和legacy_ref制品格式已删除：必须有冻结
+   protected runtime与Agent工作区边界，checkpoint与评分证据使用ArtifactRef。
+   134项Linux检查通过；裸checkpoint在评分申请前拒绝，不加载旧实验格式。
    接着完成AI4AI计划/资源/回执迁移，并完善ReviewedMethodAction原运行接回/取消；目前仍
    是终态恢复，不能把共享服务的tracked模式当成整个审核Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
