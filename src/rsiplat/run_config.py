@@ -293,7 +293,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.host import Host
-    from rsiplat.task_setup import DefaultTaskSetup, validate_setup
+    from rsiplat.task_setup import DefaultTaskSetup, validate_setup,validate_research_bindings
     package = config.check()
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
@@ -313,10 +313,11 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise TypeError("compute plugin must provide a backend factory")
         factories[entry.name] = factory
     resolver = ComputeBackendResolver(factories)
-    backend = resolver.create({"backend": config.backend, "options": config.backend_options})
     setup = DefaultTaskSetup()
     if config.task_setup:
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
+    validate_research_bindings(setup,config)
+    backend = resolver.create({"backend": config.backend, "options": config.backend_options})
     host = None
     service = None
     episode = None

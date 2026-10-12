@@ -63,4 +63,17 @@ def validate_setup(setup):
     for method in ("restore_package", "restore_agent", "restore_worker"):
         if hasattr(setup, method) and not callable(getattr(setup, method)):
             raise TypeError("task setup " + method + " must be callable")
+    required=getattr(setup,'required_research_services',())
+    if (not isinstance(required,(list,tuple)) or any(not isinstance(name,str) or name not in {'training','inference'} for name in required)
+        or len(set(required))!=len(required)):
+        raise ValueError('required_research_services must declare distinct training/inference services')
+    if hasattr(setup,'validate_research_configuration') and not callable(setup.validate_research_configuration):
+        raise TypeError('task setup validate_research_configuration must be callable')
     return setup
+
+
+def validate_research_bindings(setup,configuration):
+    for name in getattr(setup,'required_research_services',()):
+        if not getattr(configuration,name):raise ValueError('task setup requires configured '+name)
+    validator=getattr(setup,'validate_research_configuration',None)
+    if validator is not None:validator(configuration)

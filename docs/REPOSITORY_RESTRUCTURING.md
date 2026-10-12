@@ -748,6 +748,31 @@ FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md依据当前源码逐项记录五任务�
 再用PostTrain验证任意授权训练方法，并保留Formal replay与AAR审核语义。
 本批没有真实模型/API/GPU实验、库安装或远端部署，不宣称五项完成。
 
+## 第三十四批：GPQA迁移到公共训练接口（2026-10-12）
+
+GPQA不再给Agent固定trainer或直接TRAIN租约命令。任务要求配置training，
+通过train.describe/submit/wait/evaluate生成数据、训练及交接权重；资源申请
+仍由Agent研究请求驱动。TaskSetup以required_research_services声明依赖，
+公共启动在Backend构造前验证，额外配置关系留在插件内。公共代码未增加
+GPQA或LlamaFactory名称分支。Adapter声明input_contract并投影给Agent。
+
+GPQA核对training与baseline同一起点路径，并将实际baseline副本树摘要与
+声明训练模型摘要比较。path_identity复用ArtifactStore摘要及链接检查，
+只读且不复制额外模型。任务开启TRAIN/INFER服务入口限制，原固定trainer、
+对应孤立测试与旧租约brief移除，task_spec历史操作便笺清除。
+
+样例training选择LlamaFactory全参SFT、1 epoch、seed23、单卡8 CPU/128 GiB，
+Agent仅改数据并可沿已完成训练模型演进。这是对旧LoRA recipe的显式适配。
+模型树摘要、实际库版本、模型模板、训练镜像等保留明确待填项，样例尚不可
+直接实跑；没有编造库或资产身份。当前任务README说明准备要求。
+
+正式入口CPU用例通过baseline+5轮训练/100题协议评测及Agent最终选择，
+也验证缺失服务/模型关系错误在Backend前拒绝、baseline摘要错误在训练
+绑定前拒绝。ML库和推理均为明确替身，这不是科研复现证据。生产环境、
+真实Driver/模型及其余四项迁移仍待验收；本批没有安装或实跑。
+源码冻结并重建运行包后，完整回归通过（1877项收集，包含环境跳过项），
+仅保留既有tar解包弃用警告。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

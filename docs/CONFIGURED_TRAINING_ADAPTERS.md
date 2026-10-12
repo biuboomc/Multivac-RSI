@@ -249,8 +249,12 @@ describe.request_routes显示direct与可用service名称，不暴露访问凭�
 已经Agent-requestable、且至少有一个服务覆盖的角色。不配置时保留直接申请
 能力，适用于授权Agent研究任意代码的任务。API入口约束不能替代物理隔离，
 也不能防止Agent使用另外获授权的算力角色，任务需要同时约束其余资源权限。
-尚使用直接lease命令的五任务示例未开启此配置，须先迁移其Agent操作说明
+GPQA已迁移并开启该限制。尚使用直接lease命令的任务须先迁移其Agent操作说明
 与执行接口，避免宣称受控实际无法启动。
+
+TrainingCapabilities.input_contract由Adapter声明数据格式和受管字段，并经
+train describe投影给Agent；公共TrainingAction不判断库名。TaskSetup可声明
+required_research_services并验证配置关系，缺失服务在Backend构造前拒绝。
 
 终态另封存在terminal.json，并以terminal_sha256关联state及Monitor。
 max_terminal_bytes默认8388608，可配置。可信Host可显式restore_terminal=True

@@ -168,6 +168,7 @@ class TrainingAction:
         evaluation={'enabled':available,
                     'operation':'train.evaluate','requires_completed_job':True}
         return {**caps.agent_projection(),'evaluation_handoff':evaluation,'adapter':self.adapter.capabilities().name,
+            'input_contract':thaw_json(self.adapter.capabilities().input_contract),
             'algorithms':sorted(self.adapter.capabilities().algorithms),
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,

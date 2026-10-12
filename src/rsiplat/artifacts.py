@@ -127,6 +127,13 @@ def _hash_path(p: Path) -> tuple[str, int]:
     return h.hexdigest(), size
 
 
+def path_identity(path: str | Path) -> dict:
+    """Read a source identity using the same link checks and digest as snapshots."""
+    source=Path(path)
+    sha,size=_hash_path(source)
+    return {'sha256':sha,'size_bytes':size,'is_dir':source.is_dir()}
+
+
 class ArtifactStore:
     def __init__(self, root: str | Path):
         self.root = Path(root)

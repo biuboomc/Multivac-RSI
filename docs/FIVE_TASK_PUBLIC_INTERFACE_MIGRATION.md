@@ -8,15 +8,15 @@
 
 | 任务 | 当前研究对象与请求路径 | 当前评测 | 公共接口迁移要求 |
 | --- | --- | --- | --- |
-| RSIBench GPQA | Agent合成JSONL，直接申请TRAIN运行固定trainer | GPQA权重Evaluator经EvalBroker异步提交，固定seed23_random_100 | 将训练声明为启动training配置，数据格式由选定训练插件处理；通过train.submit/wait/evaluate交接原权重，开启TRAIN服务入口限制 |
+| RSIBench GPQA | 已迁移为配置化训练Adapter，Agent通过train.submit/wait/evaluate修改数据及交接权重 | GPQA权重Evaluator经EvalBroker异步提交，固定seed23_random_100 | 已开启TRAIN服务入口限制、初始模型与baseline摘要核验；需填写实际库/模型/镜像配置并做真实验收 |
 | Gödel GPQA+DROP | Agent修改solver.py，提交source_solver | 固定solver评测插件，独立调用模型及DROP grader | 保留代码候选，不人为加入MiniCPM训练；收敛插件参数、原调用身份与评测回执 |
 | PostTrainBench AIME | Agent改训练代码/数据，直接申请TRAIN，提交final_model | 固定官方30题及模板，最终仅评测Agent选定模型 | 训练插件须支持任务授权的代码/方法修改范围；不能为了复用SFT接口把研究范围缩成若干超参数 |
 | AI4AI Formal | Agent提交训练源码patch；proxy和Formal按固定协议重训同一起点 | 自定义评测插件在固定协议中执行训练及Formal评分 | 保留源码研究与固定replay语义，把资源/训练执行、回执和恢复收敛到公共机制；固定重训不是Host选择下一轮方法 |
 | AAR sycophancy | ReviewedMethodAction审核方法并执行训练，生成批准候选 | 原生AAR安全/能力评测及judge | 将审核作为配置化操作前置条件，复用训练计划/作业与候选来源；禁止绕过审核的直接训练路径 |
 
 依据为src/rsiplat/task_setups中的五个插件及examples/run_configs的五项示例。
-当前示例没有顶层training/inference库配置；选定库的公共接口已另有CPU检查，
-因此“三库接口存在”不等于“五任务已经走这些接口”。
+GPQA样例已加入顶层training配置，仍有明确待填写的真实身份；其他四项尚未
+迁移到公共训练/推理库配置。因此“三库接口存在”不等于“五任务已经走这些接口”。
 
 ## 公共层与任务层的边界
 
@@ -36,8 +36,8 @@ TrainingAction或InferenceAction中增加benchmark名称分支。
 examples/config_fragments/research_service_routes.json。它限制API入口，不
 替代后端物理隔离，也不会自动改变现有任务执行路径。
 
-1. 先迁移RSIBench的训练请求与Agent说明，配套LlamaFactory所需的数据
-   布局和冻结输入；说明全参训练与原固定LoRA recipe的协议适配差异。
+1. RSIBench的公共训练请求、Agent说明和冻结输入交接已迁移；继续核验
+   真实LlamaFactory/MiniCPM/镜像及数据布局，记录全参SFT替代旧LoRA的差异。
 2. 用PostTrainBench验证公共训练插件能支持授权代码与方法修改，而不是
    将公共平台限定为SFT/DPO参数调优。推理与固定评测保持独立配置。
 3. 将AI4AI的固定replay执行及AAR的审核前置条件接入同一操作生命周期，

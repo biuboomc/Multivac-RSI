@@ -36,7 +36,13 @@ class LlamaFactoryAdapter:
     def capabilities(self):
         # Initial implementation deliberately declares only validated full-weight
         # paths. LoRA export and async restoration are not advertised.
-        return TrainingCapabilities('llamafactory',frozenset({'sft','dpo'}),candidate_kinds=frozenset({'weights','final_model'}))
+        return TrainingCapabilities('llamafactory',frozenset({'sft','dpo'}),candidate_kinds=frozenset({'weights','final_model'}),
+            input_contract={'model':{'type':'directory','format':'huggingface-full-model'},
+                'data':{'type':'directory','required_files':['dataset_info.json'],
+                    'registry':'recipe.dataset names must exist in dataset_info.json',
+                    'documentation':'https://llamafactory.readthedocs.io/en/latest/getting_started/data_preparation.html'},
+                'managed_recipe_fields':['model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'],
+                'output':{'format':'huggingface-full-model','finetuning_type':'full'}})
 
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
         if not isinstance(model,ArtifactRef) or not model.is_dir or not isinstance(data,ArtifactRef) or not data.is_dir:

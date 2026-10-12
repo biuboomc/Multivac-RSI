@@ -21,8 +21,11 @@ class TrainingCapabilities:
     asynchronous: bool = False
     resume_running: bool = False
     candidate_kinds: frozenset[str] = frozenset({'weights'})
+    input_contract: Mapping[str,object] = field(default_factory=dict)
 
     def __post_init__(self):
+        if not isinstance(self.input_contract,Mapping):raise ValueError('training input contract must be an object')
+        object.__setattr__(self,'input_contract',freeze_json(self.input_contract))
         if not isinstance(self.name,str) or not self.name.strip():raise ValueError('training adapter name is required')
         if isinstance(self.algorithms,str) or not self.algorithms or any(not isinstance(name,str) or not name.strip() for name in self.algorithms):
             raise ValueError('training algorithms must be a nonempty collection of names')
