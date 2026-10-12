@@ -34,6 +34,18 @@ def setup_config(tmp_path):
     return path, raw
 
 
+def test_prepared_framework_receipt_is_frozen_into_run_configuration(tmp_path):
+    path, raw = setup_config(tmp_path)
+    receipt = {'schema_version': 1, 'images': []}
+    (tmp_path / 'framework-images.json').write_text(json.dumps(receipt), encoding='utf-8')
+    raw['framework_images'] = 'framework-images.json'
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.to_dict()['framework_images'] == receipt
+    (tmp_path / 'framework-images.json').write_text('{}', encoding='utf-8')
+    assert config.to_dict()['framework_images'] == receipt
+
+
 @pytest.mark.parametrize('options', [{}, {'asset': 'asset-path', 'asste': 'private-value'}])
 def test_invalid_task_options_fail_before_backend_construction(tmp_path, monkeypatch, options):
     path, raw = setup_config(tmp_path)

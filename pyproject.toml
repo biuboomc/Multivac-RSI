@@ -16,6 +16,7 @@ dependencies = ["tzdata; sys_platform == 'win32'"]
 rsiplat = "rsiplat.agent_cli:main"
 rsiconnect = "rsiplat.agent_cli:rsiconnect_main"
 rsiplat-run = "rsiplat.run_config:main"
+rsiplat-images = "rsiplat.framework_images:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

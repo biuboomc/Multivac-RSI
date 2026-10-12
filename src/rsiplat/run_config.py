@@ -90,6 +90,7 @@ class RunConfig:
     driver_service: Mapping = field(default_factory=dict)
     training: Mapping = field(default_factory=dict)
     inference: Mapping = field(default_factory=dict)
+    framework_images: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -99,12 +100,13 @@ class RunConfig:
         object.__setattr__(self, "driver_service", freeze_json(self.driver_service))
         object.__setattr__(self, "training", freeze_json(self.training))
         object.__setattr__(self, "inference", freeze_json(self.inference))
+        object.__setattr__(self, "framework_images", freeze_json(self.framework_images))
 
     @classmethod
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -200,10 +202,14 @@ class RunConfig:
             from rsiplat.inference_launch import parse_inference_launch
             inference=parse_inference_launch(expand(raw['inference']),source.parent)
             if inference['training_outputs'] and not training:raise ValueError('inference training source requires configured training')
+        framework_images = raw.get("framework_images", {})
+        if isinstance(framework_images, str):
+            framework_images = json.loads((source.parent / framework_images).read_text(encoding="utf-8"))
+        framework_images = _object(framework_images, "framework_images")
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -219,6 +225,7 @@ class RunConfig:
             raw["driver_service"] = thaw_json(self.driver_service)
         if self.training:raw['training']=thaw_json(self.training)
         if self.inference:raw['inference']=thaw_json(self.inference)
+        if self.framework_images:raw['framework_images']=thaw_json(self.framework_images)
         return raw
 
     def check(self):
@@ -344,6 +351,10 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             package=restore_package(package,config.run_dir) if callable(restore_package) else setup.prepare_package(package)
         else:
             package = setup.prepare_package(package)
+        if config.framework_images:
+            from rsiplat.framework_images import verify_run_images
+            verify_run_images(thaw_json(config.framework_images), training=thaw_json(config.training),
+                              inference=thaw_json(config.inference), evaluation=package.host.evaluation_config)
         if package.host.evaluation_config and package.host.evaluation_config.final_targets and (
                 'final' not in getattr(setup,'finalization_phases',()) or not callable(getattr(setup,'finalize',None))):
             raise ValueError('final evaluation targets require a selected finalization plugin')

@@ -1,8 +1,9 @@
 # 开源库候选与首批适配选择（2026-10-12）
 
-状态：用户已选定首批LlamaFactory + vLLM + lm-evaluation-harness；尚未安装、
-构建镜像或验证真实模型。训练/评测公共接口与CPU协议适配已有初版，模型/资源
-实跑继续暂停；三库实际组合尚未验收。
+状态：用户已选定首批LlamaFactory + vLLM + lm-evaluation-harness；三类环境的
+固定镜像和依赖回执已通过远端镜像准备与CLI检查，但尚未验证目标模型，也尚未
+完成训练→推理→评测组合。训练/评测公共接口与CPU协议适配已有初版，五任务
+研究实跑继续暂停；镜像证据见 FRAMEWORK_IMAGE_PREPARATION.md。
 读取官方仓库、README与依赖声明；下面接入成本是根据接口形态的工程判断，
 不是实测。检查的main/master快照不作为建议安装版本；选定后选择稳定版本并锁定
 提交和镜像digest。没有认证当前MiniCPM checkpoint或集群驱动的兼容性。
@@ -25,9 +26,11 @@ Agent决定改什么、何时训练/推理、如何根据反馈继续以及选�
 执行前校验，不能静默忽略无法支持的参数。恢复、取消等能力需声明和测试，不能
 假设每个库支持。
 
-当前评测已有公共生命周期与一致性测试；训练仍主要在TaskSetup/TaskAction中，
-统一TrainingAdapter尚未实现；Serving已有接口，尚无任意库接入的验收证据。
-以下是下一阶段设计，不是已能执行的配置功能。
+当前评测已有公共生命周期与一致性测试；公共TrainingAdapter及其LlamaFactory插件
+已实现并做CPU协议检查，五任务训练执行仍有TaskSetup/TaskAction路径待收敛。
+Serving已有接口，尚无完整库接入验收。Host侧离线镜像准备与摘要回执校验已实现，
+尚未实际构建首批三库镜像或通过三库组合验收，见
+[FRAMEWORK_IMAGE_PREPARATION.md](FRAMEWORK_IMAGE_PREPARATION.md)。
 
 ## 训练候选
 
@@ -85,7 +88,9 @@ LlamaFactory与当前TRL快照对Datasets的约束存在冲突：前者<=4.0，�
 5. 验证Agent根据反馈自主修改并再次提交，Host不生成研究决策。
 6. 在五项任务中验证配置/任务插件差异，报告协议通过与分数变化各自的证据。
 
-此次没有执行这些适配步骤。模型/资源实跑恢复须遵守当前暂停状态。
+截至2026-10-12已完成前三库的镜像准备和独立小模型联通；尚未通过统一配置的
+Agent自主运行、生产Backend恢复及五任务固定协议验收。后续研究实跑保持暂停，
+验收证据和门槛见[镜像准备记录](FRAMEWORK_IMAGE_PREPARATION.md)。
 
 ## 调研证据
 

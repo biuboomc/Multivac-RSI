@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "infer",
+      "adapter": "vllm_batch",
+      "image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+      "python": "/usr/bin/python3",
+      "version_package": "vllm",
+      "smoke_command": ["/usr/bin/python3", "-c", "import vllm"],
+      "packages": {
+        "vllm": "0.16.0rc2.dev502+gade81f17f.cu130"
+      }
+    }
+  ]
+}

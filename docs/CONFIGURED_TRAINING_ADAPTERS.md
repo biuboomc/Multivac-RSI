@@ -26,7 +26,9 @@ factory，选择已安装entry point时仍需显式加载。公共服务不包�
 
 ## LlamaFactory配置与调用
 
-下面是Host端Python装配示例；环境、版本及数据准备需填真实值，没有自动安装。
+下面是Host端Python装配示例；环境、版本及数据准备需填真实值。框架依赖可在
+启动前由 `rsiplat-images resolve/prepare` 按配置装入固定镜像并生成回执，
+见[镜像准备记录](FRAMEWORK_IMAGE_PREPARATION.md)；训练Adapter本身不修改镜像。
 
 ```python
 from rsiplat.training_runtime import training_adapter_from_config

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "lm_eval_harness",
+      "base_image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+      "tag": "registry.example/project-gpu/account_images:rsiplat-lmeval-hf-0413-20261012",
+      "requirements": "requirements.lock",
+      "wheelhouse": "wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "lm-eval",
+      "smoke_command": ["/usr/bin/python3", "-m", "lm_eval", "--help"],
+      "packages": {
+        "lm-eval": "0.4.13",
+        "transformers": "5.2.0",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

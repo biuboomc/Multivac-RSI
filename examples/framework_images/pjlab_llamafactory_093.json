@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "llamafactory",
+      "base_image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+      "tag": "registry.example/project-gpu/account_images:rsiplat-llamafactory-093-isolated-20261012",
+      "requirements": "requirements.lock",
+      "wheelhouse": "wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "llamafactory",
+      "remove_packages": ["apex", "vllm"],
+      "smoke_command": ["/usr/bin/python3", "-m", "llamafactory.cli", "train", "-h"],
+      "packages": {
+        "llamafactory": "0.9.3",
+        "transformers": "4.52.4",
+        "peft": "0.15.2",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

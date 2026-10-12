@@ -49,7 +49,8 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
    评测现可显式配置Compute执行：冻结输入/源码传输、worker评分、回执验证、
    释放及用量恢复已通过本地CPU检查。实际镜像和远端隔离仍未验收，训练和
    推理的真实库/模型验收仍需继续实现。训练现已有公共同步计划执行与LlamaFactory
-   SFT/DPO全参插件的CPU协议检查；尚未运行真实库/模型。
+   SFT/DPO全参插件的CPU协议检查；2026-10-12新增独立三库小模型实跑，尚未通过
+   平台Agent配置入口和五任务协议验收。
    TrainingRecipePolicy已把默认recipe与可修改字段绑定为可执行权限，按字段路径
    编译改动并记入计划。Agent现可通过train CLI提交、观察训练，启动配置绑定
    模型来源、数据目录和recipe修改权限；可显式选择已完成训练产物发起固定
@@ -78,9 +79,10 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
 选择；选定后才进行首批测试适配。不默认把所有候选接入，不自行选库后直接实跑。
 这个阶段顺序不恢复已暂停的实验。
 
-用户已选首批LlamaFactory + vLLM + lm-evaluation-harness。先完成插件与配置的
-测试适配；真实模型/资源实验仍暂停。本地lm-eval协议检查不能作为三库组合或
-五项复现验收。具体候选对比和适配次序见[候选文档](OPEN_SOURCE_ADAPTER_CANDIDATES.md)。
+用户已选首批LlamaFactory + vLLM + lm-evaluation-harness。三类环境的固定镜像
+已在control-host上按配置准备并取得回执；训练/推理/评测模型联通尚未验收，五项
+复现继续暂停。本地lm-eval协议检查和镜像CLI检查均不能作为三库组合或五项复现
+验收。具体证据与剩余门槛见[镜像准备记录](FRAMEWORK_IMAGE_PREPARATION.md)。
 
 训练和推理也按配置选择插件，镜像作为不可变运行环境绑定。训练插件负责库
 入口、数据/recipe/模型契约、执行生命周期和checkpoint回执；推理插件负责批量

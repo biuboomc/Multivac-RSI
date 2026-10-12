@@ -60,7 +60,9 @@ Task Package 的 evaluation target 决定 evaluator。`Host.from_task_package()`
 本地子进程。现在可以通过`evaluator_runtime.execution.transport=compute`显式
 选择公共算力执行层，申请HEVAL环境、传入冻结输入并取回回执。具体资源、
 源码摘要和资产绑定见[配置算力评测执行](CONFIGURED_COMPUTE_EVALUATION.md)。
-训练/推理插件装配仍待实现；不能把本地协议通过当作三库组合已经接通。
+训练/推理插件装配已有初版；独立三库小模型smoke已验证训练权重、vLLM生成和
+lm-evaluation-harness HF评分。该smoke未经过同一个Agent配置运行，仍不能作为
+公共Agent闭环或五任务复现验收，见[镜像准备记录](FRAMEWORK_IMAGE_PREPARATION.md)。
 
 ## 生命周期与 Agent 操作
 

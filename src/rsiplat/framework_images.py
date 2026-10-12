@@ -1,0 +1,470 @@
+"""Host-side preparation of immutable framework runtime images.
+
+The framework name is data: the kernel neither installs a named library nor
+chooses a training, inference, or evaluation framework for a task.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from email.parser import Parser
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping, Sequence
+
+
+_DIGEST_IMAGE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
+_PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_LOCK_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*==[A-Za-z0-9][A-Za-z0-9_.+!-]*(?:[ \t]+--hash=sha256:[0-9a-f]{64})+$")
+
+
+def _smoke_command(raw: object, python: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if (not isinstance(raw, list) or not raw or raw[0] != python
+            or any(not isinstance(part, str) or not part or "\x00" in part for part in raw)):
+        raise ValueError("smoke_command must be an argv list using the configured interpreter")
+    return tuple(raw)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def lock_wheelhouse(wheelhouse: Path, output: Path) -> dict[str, str]:
+    """Write a hash-complete lock for an already resolved wheel set."""
+    if not wheelhouse.is_dir() or not any(wheelhouse.iterdir()):
+        raise ValueError("wheelhouse is missing or empty")
+    entries: dict[str, tuple[str, set[str]]] = {}
+    for wheel in sorted(wheelhouse.iterdir()):
+        if wheel.is_symlink() or not wheel.is_file() or wheel.suffix != ".whl":
+            raise ValueError("wheelhouse must contain regular wheel files only")
+        with zipfile.ZipFile(wheel) as archive:
+            metadata_names = [name for name in archive.namelist()
+                              if name.endswith(".dist-info/METADATA") and name.count("/") == 1]
+            if len(metadata_names) != 1:
+                raise ValueError("wheel has no unique distribution metadata: " + wheel.name)
+            metadata = Parser().parsestr(archive.read(metadata_names[0]).decode("utf-8"))
+        name, version = metadata.get("Name"), metadata.get("Version")
+        if not isinstance(name, str) or not _PACKAGE.fullmatch(name) or not isinstance(version, str) or not version:
+            raise ValueError("wheel distribution identity is invalid")
+        key = re.sub(r"[-_.]+", "-", name).lower()
+        prior = entries.get(key)
+        if prior and prior[0] != version:
+            raise ValueError("wheelhouse contains two versions of one distribution")
+        hashes = prior[1] if prior else set()
+        hashes.add(_sha256(wheel))
+        entries[key] = (version, hashes)
+    lines = [f"{name}=={version} " + " ".join(f"--hash=sha256:{value}" for value in sorted(hashes))
+             for name, (version, hashes) in sorted(entries.items())]
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {name: version for name, (version, _) in entries.items()}
+
+
+def pins_from_pip_report(report: Path, output: Path) -> dict[str, str]:
+    """Extract exact install set after pip resolved against a pinned base image."""
+    body = json.loads(report.read_text(encoding="utf-8"))
+    items = body.get("install") if isinstance(body, Mapping) else None
+    if not isinstance(items, list) or not items:
+        raise ValueError("pip dry-run report has no install set")
+    packages: dict[str, str] = {}
+    for item in items:
+        metadata = item.get("metadata") if isinstance(item, Mapping) else None
+        name, version = (metadata.get("name"), metadata.get("version")) if isinstance(metadata, Mapping) else (None, None)
+        if not isinstance(name, str) or not _PACKAGE.fullmatch(name) or not isinstance(version, str) or not version:
+            raise ValueError("pip report package identity is invalid")
+        key = re.sub(r"[-_.]+", "-", name).lower()
+        if key in packages and packages[key] != version:
+            raise ValueError("pip report contains conflicting distribution versions")
+        packages[key] = version
+    output.write_text("".join(f"{name}=={version}\n" for name, version in sorted(packages.items())), encoding="utf-8")
+    return packages
+
+
+@dataclass(frozen=True)
+class FrameworkImageSpec:
+    role: str
+    adapter: str
+    base_image: str
+    tag: str
+    requirements: Path
+    wheelhouse: Path
+    python: str
+    version_package: str
+    packages: Mapping[str, str]
+    remove_packages: tuple[str, ...] = ()
+    smoke_command: tuple[str, ...] = ()
+
+    @classmethod
+    def from_config(cls, raw: Mapping[str, object], *, root: Path) -> "FrameworkImageSpec":
+        required = {"role", "adapter", "base_image", "tag", "requirements", "wheelhouse", "python", "version_package", "packages"}
+        if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (required | {"remove_packages", "smoke_command"}):
+            raise ValueError("framework image configuration fields are incomplete or unknown")
+        role, adapter, base, tag, python = (raw[key] for key in ("role", "adapter", "base_image", "tag", "python"))
+        if role not in {"train", "infer", "heval"} or not isinstance(adapter, str) or not _PACKAGE.fullmatch(adapter):
+            raise ValueError("framework image role or adapter is invalid")
+        if not isinstance(base, str) or not _DIGEST_IMAGE.fullmatch(base):
+            raise ValueError("framework base image must be digest-pinned")
+        if (not isinstance(tag, str) or not _TAG.fullmatch(tag) or "@" in tag
+                or "/" not in tag or ":" not in tag.rsplit("/", 1)[-1]):
+            raise ValueError("framework output tag is invalid")
+        if not isinstance(python, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", python):
+            raise ValueError("framework python must be an absolute interpreter path")
+        packages = raw["packages"]
+        if not isinstance(packages, Mapping) or not packages or any(
+            not isinstance(name, str) or not _PACKAGE.fullmatch(name)
+            or not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+!-]*", version)
+            for name, version in packages.items()
+        ):
+            raise ValueError("framework packages must have explicit distribution versions")
+        version_package = raw["version_package"]
+        if not isinstance(version_package, str) or version_package not in packages:
+            raise ValueError("version_package must name a probed distribution")
+        remove = raw.get("remove_packages", [])
+        if (not isinstance(remove, list) or len(set(remove)) != len(remove)
+                or any(not isinstance(name, str) or not _PACKAGE.fullmatch(name) or name in packages for name in remove)):
+            raise ValueError("remove_packages must name distinct distributions outside packages")
+        paths = []
+        for key in ("requirements", "wheelhouse"):
+            value = raw[key]
+            if not isinstance(value, str) or not value or Path(value).is_absolute():
+                raise ValueError(key + " must be a relative path inside the configuration directory")
+            path = (root / value).resolve()
+            if not path.is_relative_to(root.resolve()) or path.is_symlink():
+                raise ValueError(key + " escapes the configuration directory")
+            paths.append(path)
+        requirements, wheelhouse = paths
+        if not requirements.is_file() or not wheelhouse.is_dir():
+            raise ValueError("requirements file or wheelhouse is missing")
+        if any(item.is_symlink() or not item.is_file() or item.suffix != ".whl" for item in wheelhouse.iterdir()):
+            raise ValueError("wheelhouse must contain regular wheel files only")
+        if not any(wheelhouse.iterdir()):
+            raise ValueError("wheelhouse is empty")
+        lock = requirements.read_text(encoding="utf-8")
+        if not lock.strip() or any(not _LOCK_LINE.fullmatch(line.strip()) for line in lock.splitlines()):
+            raise ValueError("every requirements line must pin a version and sha256 wheel hash")
+        return cls(role, adapter, base, tag, requirements, wheelhouse, python, version_package,
+                   dict(packages), tuple(remove), _smoke_command(raw.get("smoke_command"), python))
+
+
+@dataclass(frozen=True)
+class ExistingFrameworkImageSpec:
+    role: str
+    adapter: str
+    image: str
+    python: str
+    version_package: str
+    packages: Mapping[str, str]
+    smoke_command: tuple[str, ...] = ()
+
+    @classmethod
+    def from_config(cls, raw: Mapping[str, object]) -> "ExistingFrameworkImageSpec":
+        required = {"kind", "role", "adapter", "image", "python", "version_package", "packages"}
+        if not required <= set(raw) or set(raw) - (required | {"smoke_command"}) or raw["kind"] != "prebuilt":
+            raise ValueError("prebuilt framework image configuration fields are invalid")
+        role, adapter, image, python = (raw[key] for key in ("role", "adapter", "image", "python"))
+        packages = raw["packages"]
+        if (role not in {"train", "infer", "heval"} or not isinstance(adapter, str) or not _PACKAGE.fullmatch(adapter)
+                or not isinstance(image, str) or not _DIGEST_IMAGE.fullmatch(image)
+                or not isinstance(python, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", python)
+                or not isinstance(packages, Mapping) or not packages
+                or any(not isinstance(name, str) or not _PACKAGE.fullmatch(name) or not isinstance(version, str)
+                       or not version for name, version in packages.items())
+                or raw["version_package"] not in packages):
+            raise ValueError("prebuilt framework image identity or package pins are invalid")
+        return cls(role, adapter, image, python, raw["version_package"], dict(packages),
+                   _smoke_command(raw.get("smoke_command"), python))
+
+
+@dataclass(frozen=True)
+class WheelResolutionSpec:
+    base_image: str
+    python: str
+    packages: Mapping[str, str]
+    index_url: str
+    trusted_hosts: tuple[str, ...]
+    output_dir: Path
+
+    @classmethod
+    def from_config(cls, raw: Mapping[str, object], *, root: Path) -> "WheelResolutionSpec":
+        required = {"base_image", "python", "packages", "index_url", "output_dir"}
+        if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (required | {"trusted_hosts"}):
+            raise ValueError("wheel resolution configuration fields are incomplete or unknown")
+        base, python, packages, index_url = (raw[key] for key in ("base_image", "python", "packages", "index_url"))
+        if not isinstance(base, str) or not _DIGEST_IMAGE.fullmatch(base):
+            raise ValueError("wheel resolution base image must be digest-pinned")
+        if not isinstance(python, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", python):
+            raise ValueError("wheel resolution python must be an absolute interpreter path")
+        if (not isinstance(packages, Mapping) or not packages
+                or any(not isinstance(name, str) or not _PACKAGE.fullmatch(name)
+                       or not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+!-]*", version)
+                       for name, version in packages.items())):
+            raise ValueError("wheel resolution packages must be explicit versions")
+        if not isinstance(index_url, str) or not re.fullmatch(r"https?://[^\s]+", index_url):
+            raise ValueError("wheel resolution index_url must be HTTP(S)")
+        trusted = raw.get("trusted_hosts", [])
+        if not isinstance(trusted, list) or any(not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", host) for host in trusted):
+            raise ValueError("wheel resolution trusted_hosts must be hostnames")
+        output = raw["output_dir"]
+        if not isinstance(output, str) or not output or Path(output).is_absolute():
+            raise ValueError("wheel resolution output_dir must be relative to the configuration")
+        path = (root / output).resolve()
+        if not path.is_relative_to(root.resolve()) or path.is_symlink():
+            raise ValueError("wheel resolution output_dir escapes the configuration directory")
+        return cls(base, python, dict(packages), index_url, tuple(trusted), path)
+
+
+class DockerImageBuilder:
+    """Build offline, push, then probe the exact registry digest before use."""
+
+    def __init__(self, run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+                 docker_command: Sequence[str] = ("docker",)):
+        if not docker_command or any(not isinstance(part, str) or not part for part in docker_command):
+            raise ValueError("docker command must be a nonempty argv prefix")
+        self._run = run
+        self._docker_command = tuple(docker_command)
+
+    def _command(self, argv: Sequence[str], *, timeout_s: int = 3600) -> str:
+        result = self._run(list(argv), text=True, capture_output=True, check=False, timeout=timeout_s)
+        if result.returncode:
+            raise RuntimeError("image operation failed: " + " ".join(argv[:3]) + ": "
+                               + (result.stderr + "\n" + result.stdout)[-1500:])
+        return result.stdout.strip()
+
+    def _probe(self, image: str, python: str, packages: Mapping[str, str]) -> None:
+        probe = ("import json,importlib.metadata as m; "
+                 "print(json.dumps({name:m.version(name) for name in " + repr(list(packages)) + "}))")
+        actual = json.loads(self._command((*self._docker_command, "run", "--rm", "--network=none",
+                                           "--entrypoint", python, image, "-c", probe)))
+        if actual != dict(packages):
+            raise RuntimeError("image dependency versions differ from configured packages")
+
+    def _smoke(self, image: str, command: tuple[str, ...]) -> None:
+        if command:
+            self._command((*self._docker_command, "run", "--rm", "--network=none",
+                           "--entrypoint", command[0], image, *command[1:]), timeout_s=300)
+
+    def prepare(self, spec: FrameworkImageSpec) -> dict[str, object]:
+        with tempfile.TemporaryDirectory(prefix="rsiplat-framework-") as temporary:
+            context = Path(temporary)
+            shutil.copy2(spec.requirements, context / "requirements.lock")
+            shutil.copytree(spec.wheelhouse, context / "wheels")
+            uninstall = (f"RUN {spec.python} -m pip uninstall -y {' '.join(spec.remove_packages)}\n"
+                         if spec.remove_packages else "")
+            dockerfile = (
+                f"FROM {spec.base_image}\n"
+                "COPY wheels /opt/rsiplat/wheels\n"
+                "COPY requirements.lock /opt/rsiplat/requirements.lock\n"
+                + uninstall
+                +
+                f"RUN {spec.python} -m pip install --no-index --find-links=/opt/rsiplat/wheels "
+                "--require-hashes -r /opt/rsiplat/requirements.lock\n"
+            )
+            (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+            docker = self._docker_command
+            self._command((*docker, "build", "--network=none", "--pull=false", "-t", spec.tag, str(context)))
+            self._probe(spec.tag, spec.python, spec.packages)
+            self._smoke(spec.tag, spec.smoke_command)
+            self._command((*docker, "push", spec.tag))
+            digests = json.loads(self._command((*docker, "image", "inspect", spec.tag,
+                                                "--format", "{{json .RepoDigests}}")))
+            repository = spec.tag.rsplit(":", 1)[0]
+            matches = [value for value in digests if isinstance(value, str) and value.startswith(repository + "@")]
+            if len(matches) != 1 or not _DIGEST_IMAGE.fullmatch(matches[0]):
+                raise RuntimeError("pushed image has no immutable registry digest")
+            digest = matches[0]
+            self._probe(digest, spec.python, spec.packages)
+            self._smoke(digest, spec.smoke_command)
+            wheels = {item.name: _sha256(item) for item in sorted(spec.wheelhouse.iterdir())}
+            return {"role": spec.role, "adapter": spec.adapter, "image": digest,
+                    "base_image": spec.base_image, "python": spec.python,
+                    "version_package": spec.version_package,
+                    "packages": dict(spec.packages), "requirements_sha256": _sha256(spec.requirements),
+                    "removed_packages": list(spec.remove_packages),
+                    "smoke_command": list(spec.smoke_command),
+                    "wheel_sha256": wheels}
+
+    def verify_existing(self, spec: ExistingFrameworkImageSpec) -> dict[str, object]:
+        self._probe(spec.image, spec.python, spec.packages)
+        self._smoke(spec.image, spec.smoke_command)
+        return {"role": spec.role, "adapter": spec.adapter, "image": spec.image,
+                "python": spec.python, "version_package": spec.version_package,
+                "packages": dict(spec.packages), "smoke_command": list(spec.smoke_command),
+                "source": "prebuilt_verified"}
+
+
+class DockerWheelResolver(DockerImageBuilder):
+    """Resolve against a pinned base, then produce an offline hash-locked set."""
+
+    def resolve(self, spec: WheelResolutionSpec) -> dict[str, object]:
+        output = spec.output_dir
+        if output.exists() and any(output.iterdir()):
+            raise ValueError("wheel resolution output_dir must be empty")
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "wheels").mkdir()
+        user = ("--user", f"{os.getuid()}:{os.getgid()}") if hasattr(os, "getuid") else ()
+        prefix = (*self._docker_command, "run", "--rm", *user,
+                  "-e", "PIP_INDEX_URL=" + spec.index_url,
+                  "-e", "PIP_TRUSTED_HOST=" + " ".join(spec.trusted_hosts),
+                  "-e", "PIP_DEFAULT_TIMEOUT=60", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+                  "-e", "HOME=/w", "-v", str(output) + ":/w",
+                  "--entrypoint", spec.python, spec.base_image)
+        requested = [f"{name}=={version}" for name, version in sorted(spec.packages.items())]
+        self._command((*prefix, "-m", "pip", "install", "--dry-run", "--no-input",
+                       "--report", "/w/report.json", *requested))
+        pins = pins_from_pip_report(output / "report.json", output / "pins.txt")
+        self._command((*prefix, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "/w/wheels",
+                       "-r", "/w/pins.txt"))
+        locked = lock_wheelhouse(output / "wheels", output / "requirements.lock")
+        if locked != pins:
+            raise RuntimeError("resolved wheelhouse differs from pip dry-run install set")
+        result = {"base_image": spec.base_image, "python": spec.python,
+                  "requested_packages": dict(spec.packages), "resolved_packages": pins,
+                  "requirements_sha256": _sha256(output / "requirements.lock")}
+        (output / "resolution.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return result
+
+
+def prepare_from_config(path: Path, output: Path, *, builder: DockerImageBuilder | None = None) -> dict[str, object]:
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict) or set(config) != {"schema_version", "images"} or config["schema_version"] != 1:
+        raise ValueError("framework image configuration schema_version must be 1")
+    images = config["images"]
+    if not isinstance(images, list) or not images:
+        raise ValueError("framework images must be a nonempty list")
+    specs = [ExistingFrameworkImageSpec.from_config(item) if isinstance(item, Mapping) and item.get("kind") == "prebuilt"
+             else FrameworkImageSpec.from_config(item, root=path.parent) for item in images]
+    identities = [(spec.role, spec.adapter) for spec in specs]
+    if len(set(identities)) != len(identities):
+        raise ValueError("duplicate role and adapter image selection")
+    configuration_sha256 = _sha256(path)
+    if output.exists():
+        prior = json.loads(output.read_text(encoding="utf-8"))
+        if not isinstance(prior, Mapping) or prior.get("configuration_sha256") != configuration_sha256:
+            raise ValueError("prepared output belongs to a different image configuration")
+    builder = builder or DockerImageBuilder()
+    receipts = [builder.verify_existing(spec) if isinstance(spec, ExistingFrameworkImageSpec) else builder.prepare(spec)
+                for spec in specs]
+    result = {"schema_version": 1, "configuration_sha256": configuration_sha256,
+              "builder_sha256": _sha256(Path(__file__)), "images": receipts}
+    temporary = output.with_name(output.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        temporary.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return result
+
+
+def verify_run_images(receipt: Mapping[str, object], *, training: Mapping[str, object],
+                      inference: Mapping[str, object], evaluation: object) -> None:
+    """Reject a run whose selected adapter image differs from its probed image."""
+    if (not isinstance(receipt, Mapping) or not {"schema_version", "images"} <= set(receipt)
+            or set(receipt) - {"schema_version", "images", "configuration_sha256", "builder_sha256"}
+            or receipt["schema_version"] != 1):
+        raise ValueError("framework image receipt schema is invalid")
+    images = receipt["images"]
+    if not isinstance(images, list):
+        raise ValueError("framework image receipt must contain images")
+    selected = {}
+    for item in images:
+        if not isinstance(item, Mapping) or any(key not in item for key in ("role", "adapter", "image", "packages", "version_package")):
+            raise ValueError("framework image receipt entry is incomplete")
+        key = (item["role"], item["adapter"])
+        if key in selected or not isinstance(item["image"], str) or not _DIGEST_IMAGE.fullmatch(item["image"]):
+            raise ValueError("framework image receipt identity is invalid or duplicated")
+        if (not isinstance(item["packages"], Mapping) or not isinstance(item["version_package"], str)
+                or item["version_package"] not in item["packages"]):
+            raise ValueError("framework image receipt package identity is invalid")
+        selected[key] = item
+
+    used = set()
+    for role, launch in (("train", training), ("infer", inference)):
+        if not launch:
+            continue
+        adapter_config = launch["adapter_config"]
+        key = (role, adapter_config["adapter"])
+        if key not in selected:
+            continue
+        item = selected[key]
+        if adapter_config["lease"]["image"] != item["image"]:
+            raise ValueError("configured " + role + " image differs from prepared framework image")
+        if adapter_config.get("python") != item["python"]:
+            raise ValueError("configured " + role + " interpreter differs from prepared framework image")
+        declared = dict(adapter_config.get("dependencies", {}))
+        if "version" in adapter_config:
+            declared[item["version_package"]] = adapter_config["version"]
+        if any(declared.get(name) != version for name, version in item["packages"].items()):
+            raise ValueError("configured " + role + " dependency versions differ from prepared image")
+        used.add(key)
+
+    if evaluation is not None:
+        for target in evaluation.targets:
+            key = ("heval", target.adapter)
+            if key not in selected:
+                continue
+            item = selected[key]
+            if target.evaluator_runtime.get("image") != item["image"]:
+                raise ValueError("configured evaluator image differs from prepared framework image")
+            if target.evaluator_runtime.get("python") != item["python"]:
+                raise ValueError("configured evaluator interpreter differs from prepared framework image")
+            execution = target.evaluator_runtime.get("execution")
+            if not isinstance(execution, Mapping) or not isinstance(execution.get("lease"), Mapping):
+                raise ValueError("prepared evaluator requires configured compute execution")
+            if execution["lease"].get("image") != item["image"] or execution.get("python") != item["python"]:
+                raise ValueError("evaluator compute execution differs from prepared framework image")
+            version = target.evaluator_runtime.get("version")
+            if version is not None and version != item["packages"].get(item["version_package"]):
+                raise ValueError("configured evaluator version differs from prepared image")
+            used.add(key)
+    if set(selected) != used:
+        raise ValueError("prepared framework image has no matching selected adapter in this run")
+
+
+def main() -> None:
+    import argparse
+    import shlex
+    parser = argparse.ArgumentParser(description="Prepare configured framework images offline")
+    commands = parser.add_subparsers(dest="command", required=True)
+    lock = commands.add_parser("lock", help="hash every wheel in a resolved wheelhouse")
+    lock.add_argument("wheelhouse", type=Path)
+    lock.add_argument("output", type=Path)
+    report = commands.add_parser("report", help="extract pinned install set from a pip dry-run JSON report")
+    report.add_argument("report", type=Path)
+    report.add_argument("output", type=Path)
+    resolve = commands.add_parser("resolve", help="resolve selected packages against a pinned base and build a locked wheelhouse")
+    resolve.add_argument("config", type=Path)
+    resolve.add_argument("--docker-command", default="docker")
+    prepare = commands.add_parser("prepare", help="build, push and probe configured images")
+    prepare.add_argument("config", type=Path)
+    prepare.add_argument("output", type=Path)
+    prepare.add_argument("--docker-command", default="docker", help="Docker argv prefix, for example 'sudo -n docker'")
+    args = parser.parse_args()
+    if args.command == "lock":
+        lock_wheelhouse(args.wheelhouse, args.output)
+    elif args.command == "report":
+        pins_from_pip_report(args.report, args.output)
+    elif args.command == "resolve":
+        raw = json.loads(args.config.read_text(encoding="utf-8"))
+        spec = WheelResolutionSpec.from_config(raw, root=args.config.parent)
+        DockerWheelResolver(docker_command=shlex.split(args.docker_command)).resolve(spec)
+    else:
+        prepare_from_config(args.config, args.output,
+                            builder=DockerImageBuilder(docker_command=shlex.split(args.docker_command)))
+
+
+if __name__ == "__main__":
+    main()

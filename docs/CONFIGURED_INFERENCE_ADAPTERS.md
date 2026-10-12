@@ -2,7 +2,8 @@
 
 状态：InferenceAdapter/InferenceCapabilities、注册装配和vLLM文本batch插件初版
 已实现，复用InferService，已接正式配置和Agent推理CLI。当前验证仅为CPU协议
-fixture；没有实际vLLM、模型、GPU、服务部署或五任务验收。
+fixture；2026-10-12独立三库smoke已在H200上用真实vLLM加载LlamaFactory训练后
+的小模型权重并生成输出。平台配置入口、serve部署和五任务验收仍未完成。
 
 ## 接口与分工
 
@@ -12,8 +13,9 @@ fixture；没有实际vLLM、模型、GPU、服务部署或五任务验收。
 
 InferService统一申请INFER角色、传输候选与输入、执行runner、收集制品、释放
 和资源回执。资源观察失败继续等待原租约至配置期限；不因此创建第二个任务。
-env仍经过Gateway，不能替换策略注入变量。库依赖由所选镜像提供，平台不会
-安装vLLM或改变Driver绑定。这个batch接口与ModelServingAdapter的长生命周期
+env仍经过Gateway，不能替换策略注入变量。库依赖由所选镜像提供；启动前的
+`rsiplat-images resolve/prepare`可按配置构建或验证镜像，推理Adapter不会在
+运行中安装vLLM或改变Driver绑定。这个batch接口与ModelServingAdapter的长生命周期
 deploy/health/infer/handover/stop是不同能力，后者仍需配置化接入和实际验证。
 
 ## vLLM配置示例
