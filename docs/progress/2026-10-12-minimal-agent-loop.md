@@ -305,3 +305,33 @@ behavior. Full train/infer/eval acceptance remains pending. Validation used the
 isolated runtime directory `source/runtime/startup-skill-validation-20261013` and
 source archive SHA256
 `2f77c0afb876d230e6e60bdc043de64e0dbed7610085dc39b9f453d86b0da915`.
+
+## User-selected API Drivers (2026-10-13)
+
+The user superseded temporary local-Driver selection: subsequent runs must use
+the original API with one of `gemini-3.8-flash`, `gpt-6-luna`, `glm-5.3-flash`,
+or `deepseek-v4.1-flash`. Run 19 has already exited with zero completed attempts
+and `continuation_missing`; its managed Driver job is stopped. Do not launch
+another local Driver as a fallback.
+
+All four listed routes passed a fresh Chat two-request tool handshake, including
+valid tool arguments, tool-result replay and final response. Evidence is in
+`docs/evidence/2026-10-13-api-driver-tool-probe.json`; this is a transport check,
+not native-harness or RSI acceptance. The probe's 4096 output allowance applies
+only to short diagnostics and must not replace production Agent limits.
+
+Next selected Driver is Gemini through Chat with max_tokens 65536 and a 7200s
+request timeout. `examples/minimal_agent_loop/api_driver_gemini.json` contains
+the selected `agent.driver` and environment fragment. Merge the environment
+with the run's existing settings; remove prior model-specific reasoning
+overrides and any managed local Driver service/transport configuration when
+preparing a fresh API run. This fragment is not a standalone run config and
+does not implement automatic mid-session model switching. Preserve the
+configured credential/network and accounting boundary of the API run.
+
+The other three are authorized alternatives if the chosen route proves unusable.
+GPT-6-luna's probe used max_completion_tokens and reasoning_effort=none; Gemini,
+GLM and DeepSeek used max_tokens without an explicit reasoning override. Actual
+Agent output allowances for new GLM/DeepSeek routes still need validation; do not
+infer their maximum from the short handshake. Credentials were supplied via
+echo-disabled stdin and are absent from files and evidence.

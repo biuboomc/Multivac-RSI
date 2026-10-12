@@ -1,0 +1,240 @@
+{
+  "classification": "api_tool_transport_probe",
+  "api_base_url": "http://203.0.113.10:3888/v1",
+  "models": [
+    {
+      "model": "gemini-3.8-flash",
+      "listed": true,
+      "protocol": "chat_completions",
+      "first_status": 200,
+      "probe_output_allowance": 4096,
+      "agent_loop_acceptance": false,
+      "first_usage": {
+        "prompt_tokens": 75,
+        "completion_tokens": 84,
+        "total_tokens": 159,
+        "billing_usage": {
+          "source": "gemini_chat",
+          "semantic": "gemini",
+          "gemini_usage_metadata": {
+            "promptTokenCount": 75,
+            "toolUsePromptTokenCount": 0,
+            "candidatesTokenCount": 18,
+            "totalTokenCount": 159,
+            "thoughtsTokenCount": 66,
+            "cachedContentTokenCount": 0,
+            "promptTokensDetails": [
+              {
+                "modality": "TEXT",
+                "tokenCount": 75
+              }
+            ],
+            "toolUsePromptTokensDetails": [],
+            "candidatesTokensDetails": []
+          }
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 75,
+          "audio_tokens": 0,
+          "image_tokens": 0
+        },
+        "completion_tokens_details": {
+          "text_tokens": 0,
+          "audio_tokens": 0,
+          "image_tokens": 0,
+          "reasoning_tokens": 66
+        },
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "input_tokens_details": null,
+        "claude_cache_creation_5_m_tokens": 0,
+        "claude_cache_creation_1_h_tokens": 0
+      },
+      "second_status": 200,
+      "second_usage": {
+        "prompt_tokens": 53,
+        "completion_tokens": 4,
+        "total_tokens": 57,
+        "billing_usage": {
+          "source": "gemini_chat",
+          "semantic": "gemini",
+          "gemini_usage_metadata": {
+            "promptTokenCount": 53,
+            "toolUsePromptTokenCount": 0,
+            "candidatesTokenCount": 4,
+            "totalTokenCount": 57,
+            "thoughtsTokenCount": 0,
+            "cachedContentTokenCount": 0,
+            "promptTokensDetails": [
+              {
+                "modality": "TEXT",
+                "tokenCount": 53
+              }
+            ],
+            "toolUsePromptTokensDetails": [],
+            "candidatesTokensDetails": [
+              {
+                "modality": "TEXT",
+                "tokenCount": 4
+              }
+            ]
+          }
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 53,
+          "audio_tokens": 0,
+          "image_tokens": 0
+        },
+        "completion_tokens_details": {
+          "text_tokens": 4,
+          "audio_tokens": 0,
+          "image_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "input_tokens_details": null,
+        "claude_cache_creation_5_m_tokens": 0,
+        "claude_cache_creation_1_h_tokens": 0
+      },
+      "ok": true,
+      "error": null,
+      "elapsed_s": 6.92
+    },
+    {
+      "model": "gpt-6-luna",
+      "listed": true,
+      "protocol": "chat_completions",
+      "first_status": 200,
+      "probe_output_allowance": 4096,
+      "agent_loop_acceptance": false,
+      "first_usage": {
+        "completion_tokens": 18,
+        "completion_tokens_details": {
+          "accepted_prediction_tokens": 0,
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "rejected_prediction_tokens": 0
+        },
+        "latency_checkpoint": {
+          "engine_tbt_ms": 5,
+          "engine_ttft_ms": 65,
+          "engine_ttlt_ms": 157,
+          "pre_inference_ms": 111,
+          "service_tbt_ms": 2,
+          "service_ttft_ms": 470,
+          "service_ttlt_ms": 502,
+          "user_visible_ttft_ms": 359
+        },
+        "prompt_tokens": 152,
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cache_write_tokens": 0,
+          "cached_tokens": 0
+        },
+        "total_tokens": 170
+      },
+      "second_status": 200,
+      "second_usage": {
+        "completion_tokens": 6,
+        "completion_tokens_details": {
+          "accepted_prediction_tokens": 0,
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "rejected_prediction_tokens": 0
+        },
+        "latency_checkpoint": {
+          "engine_tbt_ms": 5,
+          "engine_ttft_ms": 84,
+          "engine_ttlt_ms": 122,
+          "pre_inference_ms": 115,
+          "service_tbt_ms": 8,
+          "service_ttft_ms": 346,
+          "service_ttlt_ms": 392,
+          "user_visible_ttft_ms": 231
+        },
+        "prompt_tokens": 183,
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cache_write_tokens": 0,
+          "cached_tokens": 0
+        },
+        "total_tokens": 189
+      },
+      "ok": true,
+      "error": null,
+      "elapsed_s": 2.56
+    },
+    {
+      "model": "glm-5.3-flash",
+      "listed": true,
+      "protocol": "chat_completions",
+      "first_status": 200,
+      "probe_output_allowance": 4096,
+      "agent_loop_acceptance": false,
+      "first_usage": {
+        "completion_tokens": 43,
+        "completion_tokens_details": {
+          "reasoning_tokens": 30
+        },
+        "prompt_tokens": 182,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 225
+      },
+      "second_status": 200,
+      "second_usage": {
+        "completion_tokens": 23,
+        "completion_tokens_details": {
+          "reasoning_tokens": 18
+        },
+        "prompt_tokens": 201,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 224
+      },
+      "ok": true,
+      "error": null,
+      "elapsed_s": 8.73
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "listed": true,
+      "protocol": "chat_completions",
+      "first_status": 200,
+      "probe_output_allowance": 4096,
+      "agent_loop_acceptance": false,
+      "first_usage": {
+        "completion_tokens": 99,
+        "prompt_tokens": 323,
+        "total_tokens": 422,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 57
+        }
+      },
+      "second_status": 200,
+      "second_usage": {
+        "completion_tokens": 41,
+        "prompt_tokens": 121,
+        "total_tokens": 162,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 36
+        }
+      },
+      "ok": true,
+      "error": null,
+      "elapsed_s": 23.27
+    }
+  ],
+  "agent_loop_acceptance": false
+}
