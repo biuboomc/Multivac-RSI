@@ -10,6 +10,7 @@ from fakes import FakeGpuBackend
 from rsiplat.host import Host
 from rsiplat.spec import BudgetSpec
 from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
+from rsiplat.compute.backend import BackendState
 from rsiplat.run_authority import RunAuthorityError
 
 
@@ -29,6 +30,23 @@ def lease(host, gpu=1):
     lid = compute.request(LeaseSpec(Role.TRAIN, 'fixture', timeout_s=60, gpu=gpu))
     compute.wait(lid, timeout_s=5)
     return lid
+
+
+def test_short_ready_observation_timeout_keeps_original_lease(tmp_path):
+    class QueuedBackend(FakeGpuBackend):
+        def status(self, handle):
+            return BackendState.PENDING
+
+    task = make_task(strict=False, train_gpu=1)
+    host = Host.create(task, QueuedBackend(), tmp_path / 'queued')
+    try:
+        compute = host.host_compute()
+        lid = compute.request(LeaseSpec(Role.TRAIN, 'fixture', timeout_s=60, gpu=1))
+        with pytest.raises(TimeoutError, match='wait until=READY timed out'):
+            compute.wait(lid, 'READY', timeout_s=0.02)
+        assert compute.state(lid).value == 'PROVISIONING'
+    finally:
+        host.close()
 
 
 def test_shared_receipts_tokens_deadline_and_private_lease_lookup(tmp_path):

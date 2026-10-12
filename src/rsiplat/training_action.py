@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import threading
+import traceback
 
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
@@ -307,7 +308,10 @@ class TrainingAction:
             state='completed' if result.ok else 'failed'
         except Exception as error:
             with self._lock:
-                (self.root/entry['id']/'diagnostic.json').write_text(json.dumps({'error_type':type(error).__name__}),encoding='utf-8')
+                frames=[{'module':Path(frame.filename).name,'function':frame.name,'line':frame.lineno}
+                        for frame in traceback.extract_tb(error.__traceback__)[-12:]]
+                (self.root/entry['id']/'diagnostic.json').write_text(
+                    json.dumps({'error_type':type(error).__name__,'frames':frames}),encoding='utf-8')
         finally:
             with self._lock:
                 terminal={**entry,**capture.project(),'state':state,'candidate':candidate}

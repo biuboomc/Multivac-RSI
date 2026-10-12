@@ -626,7 +626,7 @@ class PolicyGateway:
                 st = live.rec.state
                 if last_observation_error is not None:
                     raise BackendObservationError("wait deadline reached without observing lease status; same lease retained") from last_observation_error
-                raise RuntimeError(
+                raise TimeoutError(
                     f"lease {lid} wait until={until} timed out after {timeout_s:g}s "
                     f"(state={st.value})"
                 )

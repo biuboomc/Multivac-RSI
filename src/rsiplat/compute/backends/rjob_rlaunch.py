@@ -1096,7 +1096,7 @@ class RjobRlaunchBackend:
         with job.lock:
             lines.extend(line for ts, line in job.log_lines if since is None or ts >= since)
         try:
-            out, _ = self._run_rjob(["logs", job.job_name, "--tail", "100"], timeout_s=60)
+            out, _ = self._run_rjob(["logs", "job", job.job_name, "--tail", "100"], timeout_s=60)
             lines.extend((out or "").splitlines())
         except BackendError:
             pass
@@ -1113,7 +1113,7 @@ class RjobRlaunchBackend:
     def agent_logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
         """Worker output only; submit commands and adapter diagnostics are private."""
         job = self._job(h)
-        output, _ = self._run_rjob(["logs", job.job_name, "--tail", "100"], timeout_s=60)
+        output, _ = self._run_rjob(["logs", "job", job.job_name, "--tail", "100"], timeout_s=60)
         return iter((output or "").splitlines())
 
 

@@ -1,0 +1,157 @@
+{
+  "run_id": "minimal-agent-loop-20261012-09",
+  "monitor_sha256": "7ee8742668cd46607f439bca01880062cf5559a2c13c631517577b100dda4af2",
+  "source": "/mnt/shared-storage-user/account/rsi/source/code/platform-train-logs-20261012",
+  "framework_images": [
+    {
+      "role": "train",
+      "adapter": "llamafactory",
+      "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca"
+    },
+    {
+      "role": "heval",
+      "adapter": "lm_eval_harness",
+      "image": "registry.example/project-gpu/account_images@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b"
+    }
+  ],
+  "driver_model": "gemini-3.8-flash",
+  "native_trace_sha256": "167359fd42aa9b24db419d5f5b08d4b70f1a074600f51289b59031ea419759e4",
+  "native_checkpoint_sha256": "6911ea45e765948da533610ce2cda651c93024606fd116b0a3cd696cfa9b598e",
+  "training": [
+    {
+      "job_id": "train-round-1",
+      "state": "completed",
+      "plan_sha256": "5d90dad38e7abc2f6d6f97fb3fdad5610425bc60187d3772380d10f61c43d14e",
+      "usage": {
+        "wall_s": 75.62080836598761,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    },
+    {
+      "job_id": "train-round-2",
+      "state": "completed",
+      "plan_sha256": "2f92890c526520d5b405ce613d417ab876ce5e8aaf31e9c44c27570c77d75be7",
+      "usage": {
+        "wall_s": 80.1634016991593,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    }
+  ],
+  "evaluations": [
+    {
+      "attempt_id": "eval-round-1",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    },
+    {
+      "attempt_id": "eval-round-2",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    }
+  ],
+  "selected_attempt_id": "eval-round-2",
+  "agent_report": {
+    "ok": true,
+    "stop": "attempts",
+    "completed_attempts": 2,
+    "turns": 1,
+    "task_finalization": null
+  },
+  "sequence": [
+    {
+      "ts": "2026-10-12T08:12:16Z",
+      "event": "training_submitted",
+      "job_id": "train-round-1",
+      "data_sha256": "1222b0f737d0ce4203d467a85184782684c0dcfe4413467184a2fc5609f13626",
+      "plan_sha256": "5d90dad38e7abc2f6d6f97fb3fdad5610425bc60187d3772380d10f61c43d14e"
+    },
+    {
+      "ts": "2026-10-12T08:13:33Z",
+      "event": "training_finished",
+      "job_id": "train-round-1",
+      "state": "completed",
+      "plan_sha256": "5d90dad38e7abc2f6d6f97fb3fdad5610425bc60187d3772380d10f61c43d14e"
+    },
+    {
+      "ts": "2026-10-12T08:14:02Z",
+      "event": "training_evaluation_requested",
+      "job_id": "train-round-1",
+      "attempt_id": "eval-round-1"
+    },
+    {
+      "ts": "2026-10-12T08:15:04Z",
+      "event": "submit",
+      "attempt_id": "eval-round-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T08:15:10Z",
+      "event": "last_result",
+      "attempt_id": "eval-round-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T08:15:33Z",
+      "event": "training_submitted",
+      "job_id": "train-round-2",
+      "data_sha256": "d1382e79124dc1343e0788399b21a3b48815d2e4f9a8c9056bb86e6e7a9122e2",
+      "plan_sha256": "2f92890c526520d5b405ce613d417ab876ce5e8aaf31e9c44c27570c77d75be7"
+    },
+    {
+      "ts": "2026-10-12T08:16:55Z",
+      "event": "training_finished",
+      "job_id": "train-round-2",
+      "state": "completed",
+      "plan_sha256": "2f92890c526520d5b405ce613d417ab876ce5e8aaf31e9c44c27570c77d75be7"
+    },
+    {
+      "ts": "2026-10-12T08:17:14Z",
+      "event": "training_evaluation_requested",
+      "job_id": "train-round-2",
+      "attempt_id": "eval-round-2"
+    },
+    {
+      "ts": "2026-10-12T08:23:25Z",
+      "event": "submit",
+      "attempt_id": "eval-round-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T08:23:31Z",
+      "event": "last_result",
+      "attempt_id": "eval-round-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T08:23:43Z",
+      "event": "request_final",
+      "attempt_id": "eval-round-2",
+      "selected": true,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T08:24:18Z",
+      "event": "agent_session_end",
+      "ok": true,
+      "stop_reason": "attempts"
+    }
+  ]
+}

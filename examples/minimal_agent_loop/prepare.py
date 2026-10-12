@@ -1,0 +1,193 @@
+"""Prepare an isolated two-attempt Agent pilot from pinned framework images.
+
+This creates task configuration, never research samples or a training plan. Run
+it on the control host with the platform source on PYTHONPATH.
+"""
+import argparse
+import json
+from pathlib import Path
+
+from rsiplat.artifacts import path_identity
+from rsiplat.evaluation_execution import runtime_source_identity
+from rsiplat.monitor import payload_digest
+
+
+def save(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--storage-root", type=Path, required=True)
+    parser.add_argument("--policy-template", type=Path, required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--control-host", required=True)
+    parser.add_argument("--charged-group", required=True)
+    parser.add_argument("--runner-image", required=True)
+    parser.add_argument("--driver-model", required=True)
+    parser.add_argument("--driver-base-url", required=True)
+    parser.add_argument("--max-tokens", type=int, required=True)
+    parser.add_argument("--worker-proxy-url")
+    parser.add_argument("--infer-vllm-no-multiprocessing", action="store_true")
+    parser.add_argument("--train-gpu", type=int, choices=(0, 1), default=1)
+    parser.add_argument("--no-infer", action="store_true")
+    args = parser.parse_args()
+    if args.max_tokens < 1:
+        parser.error("--max-tokens must be positive")
+    root = args.storage_root.resolve()
+    run = root / "runs" / args.run_id
+    package = root / "source" / "runtime" / "minimal_agent_loop" / args.run_id
+    if run.exists() or package.exists():
+        raise SystemExit("run or task package already exists")
+    receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+    images = {(item["role"], item["adapter"]): item for item in receipt["images"]}
+    train = images["train", "llamafactory"]
+    infer = images["infer", "vllm_batch"]
+    heval = images["heval", "lm_eval_harness"]
+    if args.no_infer:
+        receipt = {"schema_version": 1,
+                   "images": [item for item in receipt["images"] if item["role"] != "infer"]}
+    spec = json.loads(args.policy_template.read_text(encoding="utf-8"))
+    spec.update(task_id=args.run_id, run_id=args.run_id,
+                goal="Improve a tiny text model through two Agent-owned training/evaluation attempts.",
+                isolation_label="strict", default_image=train["image"])
+    spec["budget"].update(wall_s=21600, gpu_s=36000, llm_tokens=300000,
+                          lease_count=8, max_concurrent_leases=3,
+                          max_gpu_per_lease=1, max_concurrent_gpus=1)
+    for role in ("train", "infer", "heval"):
+        spec["roles"][role]["max_gpu"] = 1
+        spec["roles"][role]["gpu_pool"] = args.charged_group
+    spec["agent_requestable"] = ["train", "worker"] if args.no_infer else ["train", "infer", "worker"]
+    package.mkdir(parents=True)
+    run.mkdir()
+    save(package / "task_spec.json", spec)
+    task_dir = package / "eval_tasks"
+    task_dir.mkdir()
+    (task_dir / "tiny_eval.jsonl").write_text(
+        '{"question":"What is 1 + 1 ?","answer":"2"}\n'
+        '{"question":"What is 1 + 2 ?","answer":"3"}\n', encoding="utf-8")
+    (task_dir / "tiny_arithmetic.yaml").write_text(
+        "task: tiny_arithmetic\n"
+        "dataset_path: json\n"
+        "dataset_kwargs:\n"
+        "  data_files:\n"
+        "    test: /job/evaluation/assets/task/tiny_eval.jsonl\n"
+        "test_split: test\n"
+        "output_type: generate_until\n"
+        'doc_to_text: "{{question}}"\n'
+        'doc_to_target: "{{answer}}"\n'
+        "generation_kwargs:\n"
+        "  until: [\"<eos>\"]\n"
+        "  max_gen_toks: 8\n"
+        "metric_list:\n"
+        "  - metric: exact_match\n"
+        "    aggregation: mean\n"
+        "    higher_is_better: true\n", encoding="utf-8")
+    digest = payload_digest(kind="code", answers={}, path=task_dir)
+    evaluation = {
+        "schema_version": "rsiplat.evaluation_config.v1", "config_id": args.run_id,
+        "benchmark": "tiny arithmetic holdout", "ownership": "agent_owned",
+        "baseline": {"required": False},
+        "targets": [{
+            "id": "tiny-arithmetic", "adapter": "lm_eval_harness",
+            "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "execution_mode": "async", "required_capabilities": ["asynchronous"],
+            "modality": "llm", "suite": "tiny_arithmetic", "split": "test",
+            "candidate_kind": "final_model", "feedback": "aggregate",
+            "metrics": [{"id": "tiny_arithmetic.exact_match,none", "direction": "maximize", "minimum_delta": 0.0}],
+            "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 2},
+            "evaluator_runtime": {
+                "fingerprint": heval["image"], "image": heval["image"],
+                "python": heval["python"], "version": heval["packages"]["lm-eval"],
+                "model": "hf", "model_args": {"dtype": "float32"}, "device": "cpu",
+                "include_path": "{asset:task}", "include_path_sha256": digest,
+                "batch_size": 1, "num_fewshot": 0, "seed": 23, "timeout_s": 3600,
+                "env": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
+                "execution": {
+                    "transport": "compute", "python": heval["python"],
+                    "ready_timeout_s": 3600,
+                    "lease": {"image": heval["image"], "timeout_s": 3900,
+                              "gpu": 0, "cpu": 4, "mem_gb": 16, "disk_gb": 20},
+                    "assets": {"task": {"source": str(task_dir), "sha256": digest}},
+                    "plugins": [], "runtime_source_sha256": runtime_source_identity()
+                }
+            }
+        }]
+    }
+    save(package / "manifest.json", {"schema_version": "1.0.0", "package_id": args.run_id,
+                                      "task_spec": "task_spec.json", "opening_brief": "opening_brief.md",
+                                      "evaluation_config": evaluation})
+    (package / "opening_brief.md").write_text(
+        "You own this two-round model-improvement study. Read .rsi/inventory.json, "
+        ".rsi/run_intent.json, and the platform train and eval skills. "
+        "The starting model is a tiny random GPT-2 checkpoint. Create your own "
+        "LlamaFactory dataset under data/ with dataset_info.json and training examples; "
+        "never inspect or train on the private evaluation assets. Write a JSON request "
+        "with data_path and changes, then call rsiplat train submit/wait/evaluate. "
+        "After the first aggregate evaluation feedback, explain your observation, "
+        "change your training data or authorized recipe, and do a second train and "
+        "evaluation. "
+        "The configured limit is exactly two evaluation attempts. Select an eligible "
+        "completed attempt with rsiplat eval request-final, write .rsi/agent_next.json "
+        "as {\"stop\": true}, and report the actual metrics and decisions. "
+        "When using the shell tool, omit sandbox_permissions because the current "
+        "session already has permission; redundant escalation is rejected. "
+        "Use new request IDs for distinct work. Do not claim improvement without evidence.\n",
+        encoding="utf-8")
+    model = {"path": str(args.model), "sha256": path_identity(args.model)["sha256"]}
+    config = {
+        "schema_version": "rsiplat.run_config.v1", "package": str(package), "run_dir": str(run),
+        "compute": {"backend": "rjob", "options": {
+            "charged_group": args.charged_group, "automount_service_account_token": False,
+            "control_python": "/usr/bin/python3", "workspace_mode": 511,
+            "proc_runtime_writes": True, "rsi_host_root": "{run_dir}",
+            "transfer_temp_root": "{run_dir}/transfer_temp", "ready_timeout_s": 7200}},
+        "agent": {"transport": "compute_worker", "harness": "dsh", "python": "python3",
+            "timeout_s": 18000, "session_id": args.run_id,
+            "evidence": {"native_trace": "required", "native_checkpoint": "required", "max_bytes": 67108864},
+            "driver": {"kind": "openai_compatible", "base_url": args.driver_base_url,
+                "model": args.driver_model, "api_key_env": "RSI_DRIVER_KEY", "timeout_s": 7200,
+                "api_protocol": "responses", "output_limit_parameter": "max_output_tokens"},
+            "env": {"DSH_PERMISSION_MODE": "danger-full-access", "RSI_DSH_FILE_TOOLS": "shell",
+                    "RSI_MAX_TOKENS": str(args.max_tokens),
+                    "NO_PROXY": "localhost,127.0.0.1",
+                    **({"HTTP_PROXY": args.worker_proxy_url,
+                        "HTTPS_PROXY": args.worker_proxy_url} if args.worker_proxy_url else {})},
+            "worker": {"image": args.runner_image,
+                "resources": {"cpu": 2, "mem_gb": 8, "disk_gb": 20}, "workdir": "/workspace",
+                "tool_gate_transport": "unix_relay", "runtime_source_root": str(args.source),
+                "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": args.control_host}}},
+        "task_setup": {"plugin": "workspace-evaluation", "options": {}},
+        "framework_images": receipt,
+        "training": {"adapter_config": {"adapter": "llamafactory", "version": "0.9.3",
+            "dependencies": train["packages"], "python": train["python"],
+            "lease": {"image": train["image"], "timeout_s": 3600, "gpu": args.train_gpu,
+                      "cpu": 8, "mem_gb": 128, "disk_gb": 40}},
+            "model": model,
+            "recipe": {"stage": "sft", "finetuning_type": "full", "dataset": "train",
+                "template": "default", "cutoff_len": 128, "max_samples": 4,
+                "max_steps": 1, "per_device_train_batch_size": 1,
+                "gradient_accumulation_steps": 1, "learning_rate": 0.0001,
+                "save_steps": 1, "logging_steps": 1, "dataloader_num_workers": 0,
+                "report_to": "none", "plot_loss": False, "fp16": False, "bf16": False},
+            "mutable_fields": ["/learning_rate", "/max_steps"], "data_roots": ["data"],
+            "allow_model_evolution": True},
+        "inference": {"adapter_config": {"adapter": "vllm_batch", "version": infer["packages"]["vllm"],
+            "python": infer["python"], "lease": {"image": infer["image"],
+                "timeout_s": 3600, "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40},
+            "env": {"VLLM_ENABLE_V1_MULTIPROCESSING": "0"} if args.infer_vllm_no_multiprocessing else {},
+            "engine_args": {"gpu_memory_utilization": 0.3, "max_model_len": 128},
+            "sampling": {"max_tokens": 8, "temperature": 0.0}},
+            "models": {}, "training_outputs": True, "input_roots": ["queries"]}
+    }
+    if args.no_infer:
+        config.pop("inference")
+    save(run / "launch.json", config)
+    print(run / "launch.json")
+
+
+if __name__ == "__main__":
+    main()

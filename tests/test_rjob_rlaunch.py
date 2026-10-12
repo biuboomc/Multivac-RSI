@@ -53,6 +53,19 @@ def test_rjob_env_is_sent_via_ssh_stdin(monkeypatch):
     assert seen["closed"] is True
 
 
+def test_rjob_log_queries_use_installed_cli_target(backend):
+    adapter, transport = backend
+    handle = adapter.provision(_req())
+    try:
+        assert "line1" in list(adapter.logs(handle))
+        assert list(adapter.agent_logs(handle)) == ["line1"]
+        queries = [call for call in transport.calls if call[1] == "logs"]
+        assert len(queries) == 2
+        assert all(call[2:4] == ["job", str(handle)] for call in queries)
+    finally:
+        adapter.destroy(handle)
+
+
 def test_run_scoped_rsi_host_root_maps_to_matching_gpfs_mount(tmp_path, monkeypatch):
     shared = tmp_path / "shared"
     run = shared / "rsi" / "runs" / "configured-gpqa-001"
