@@ -28,6 +28,7 @@ def main():
     parser.add_argument("--charged-group", required=True)
     parser.add_argument("--runner-image", required=True)
     parser.add_argument("--driver-model", required=True)
+    parser.add_argument("--driver-kind", choices=("openai_compatible", "local_serve"), default="openai_compatible")
     parser.add_argument("--driver-base-url", required=True)
     parser.add_argument("--driver-api-protocol", choices=("responses", "chat_completions"), default="responses")
     parser.add_argument("--driver-output-limit-parameter", choices=("max_output_tokens", "max_tokens", "max_completion_tokens"))
@@ -193,7 +194,7 @@ def main():
         "agent": {"transport": "compute_worker", "harness": "dsh", "python": "python3",
             "timeout_s": agent_timeout_s, "session_id": args.run_id,
             "evidence": {"native_trace": "required", "native_checkpoint": "required", "max_bytes": 67108864},
-            "driver": {"kind": "openai_compatible", "base_url": args.driver_base_url,
+            "driver": {"kind": args.driver_kind, "base_url": args.driver_base_url,
                 "model": args.driver_model, "api_key_env": "RSI_DRIVER_KEY", "timeout_s": 7200,
                 "api_protocol": args.driver_api_protocol, "output_limit_parameter": output_parameter},
             "env": {"DSH_PERMISSION_MODE": "danger-full-access", "RSI_DSH_FILE_TOOLS": "shell",

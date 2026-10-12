@@ -50,7 +50,8 @@ class ManagedVllmService:
             raise ValueError('this service supports a credential-free local chat Driver')
         self.compute=host.host_compute()
         self.lease=self.compute.request(LeaseSpec(Role.DEPLOY,self.image,self.ttl,gpu=1,cpu=self.cpu,mem_gb=self.mem,label='configured-driver'))
-        self.compute.wait(self.lease,'READY',timeout_s=self.ready_timeout)
+        from rsiplat.compute.readiness import wait_compute_ready
+        wait_compute_ready(self.compute,self.lease,self.ready_timeout)
         self.compute.put(self.lease,self.model_source,'/job/model')
         env=stage_platform_runtime(self.compute,self.lease,self.runtime)
         address=self.compute.connect_exec(self.lease,['python3','-c','import socket;print(socket.gethostbyname(socket.gethostname()))'],timeout_s=30)

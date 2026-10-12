@@ -247,3 +247,39 @@ unchanged. 36 inference/continuation/terminal-recovery tests passed, including
 instantiating the discovered template to infer over a completed owned checkpoint.
 Run 17 was prepared separately, passed configuration checks, and started only
 after run 16's controller had exited. The full acceptance path remains pending.
+
+## Local thinking Driver verification (2026-10-13)
+
+Run 17 ended with zero completed evaluations and `continuation_missing`. It
+passed a probe-items file to `infer.submit --path`, where a separate request
+object containing `model_id` and `items_path` is required. Its record is
+[`2026-10-12-minimal-agent-loop-17.json`](../evidence/2026-10-12-minimal-agent-loop-17.json).
+The already verified descriptors and authorizations are retained; no file-format
+guessing aliases or task-specific repair controller was added.
+
+Two isolated native SDK transport probes (no training or task acceptance) tried
+GPT-6-luna Responses/high and Gemini Chat/high. Both received upstream HTTP 502
+before successful two-turn continuation. Their source remains in
+`source/runtime/reasoned_driver_probe_20261013.py` and
+`source/runtime/gemini_chat_probe_20261013.py`. A usable reasoning-enabled API
+route is not claimed.
+
+Following the user's existing temporary-local-Driver authorization, run 19
+selects the existing Qwen3-4B-Thinking-2507 assets through the managed-vLLM
+deployment and context-bound plugins. The Target model and fixed evaluation
+remain unchanged. The Driver reserves one GPU; training or inference can reserve
+one additional GPU, with total concurrency limited to two and four leases.
+Its configuration records context 262144, output allowance 128000, a 4-million
+token accounting ceiling, and GPU/wall ceilings covering the configured
+48-hour readiness windows. These are ceilings; resources are released on run
+termination. No provider credential is required for this run.
+
+The local plugin was built/installed separately with wheel SHA256
+`9d4f4373243089d8f08ec18f92c04864339dbeeaa2232a8ca5c7b6629954f0ee`.
+It uses the shared readiness observer and fresh process/context-bound verification,
+without reusing a former service's evidence. 36 relevant deployment/bounds/guard
+tests passed. An initial run 18 was refused before allocation because its
+inherited DEPLOY role allowed zero GPUs; run 19 declares the Host-only deployment
+GPU explicitly. Agent permissions were not widened. The run 19 controller
+(PID2000492) and deployment rjob `rsi-20261013-003442-028df7-83174439` are live;
+Driver readiness/bounds and Agent-owned acceptance are pending.

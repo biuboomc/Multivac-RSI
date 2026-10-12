@@ -1,0 +1,102 @@
+{
+  "run_id": "minimal-agent-loop-20261012-17",
+  "monitor_sha256": "2127e0269837c8b908fc0e549105e3a62621b876c3178b62743cdbce9b0a9c79",
+  "source": "/mnt/shared-storage-user/account/rsi/source/code/platform-model-selectors-20261012",
+  "framework_images": [
+    {
+      "role": "train",
+      "adapter": "llamafactory",
+      "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca"
+    },
+    {
+      "role": "infer",
+      "adapter": "vllm_batch",
+      "image": "registry.example/project-gpu/account_images@sha256:34d478fc46445cd661d8613529599c24f8a03623cbce103c3323baa8783b41c7"
+    },
+    {
+      "role": "heval",
+      "adapter": "lm_eval_harness",
+      "image": "registry.example/project-gpu/account_images@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b"
+    }
+  ],
+  "driver_model": "gpt-6-luna",
+  "native_trace_sha256": "b3d4abd79005ee3d2fbdcc70db97096a2ff90dbf58a390bb2c2cac693c2689cd",
+  "native_checkpoint_sha256": "f8d47aade6fdf3ac457c808965f0ce4b348a053ea8a983fd933f00332202bf2c",
+  "training": [
+    {
+      "job_id": "arithmetic-round-1",
+      "state": "failed",
+      "plan_sha256": "95837985d2804cde401b5d8f9591a172c8440aadfe015c31667ee547e1ad6dcf",
+      "usage": {
+        "wall_s": 114.87127493880689,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    },
+    {
+      "job_id": "arithmetic-round-1b",
+      "state": "failed",
+      "plan_sha256": "30dd2ff37bf5c4ee598ab87cbd23670eb968760b2a6f80415cfa7444a386811e",
+      "usage": {
+        "wall_s": 68.93033562693745,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    }
+  ],
+  "inference": [],
+  "evaluations": [],
+  "selected_attempt_id": null,
+  "agent_report": {
+    "ok": false,
+    "stop": "continuation_missing",
+    "completed_attempts": 0,
+    "turns": 1,
+    "task_finalization": null
+  },
+  "sequence": [
+    {
+      "ts": "2026-10-12T16:00:53Z",
+      "event": "training_submitted",
+      "job_id": "arithmetic-round-1",
+      "data_sha256": "61fa1d5ed608d6cdd165d1d37af95e0a6ea4c2d38fbf868a05a6129439155c21",
+      "plan_sha256": "95837985d2804cde401b5d8f9591a172c8440aadfe015c31667ee547e1ad6dcf"
+    },
+    {
+      "ts": "2026-10-12T16:02:49Z",
+      "event": "training_finished",
+      "job_id": "arithmetic-round-1",
+      "state": "failed",
+      "plan_sha256": "95837985d2804cde401b5d8f9591a172c8440aadfe015c31667ee547e1ad6dcf"
+    },
+    {
+      "ts": "2026-10-12T16:03:28Z",
+      "event": "last_result",
+      "ok": false
+    },
+    {
+      "ts": "2026-10-12T16:03:43Z",
+      "event": "training_submitted",
+      "job_id": "arithmetic-round-1b",
+      "data_sha256": "61fa1d5ed608d6cdd165d1d37af95e0a6ea4c2d38fbf868a05a6129439155c21",
+      "plan_sha256": "30dd2ff37bf5c4ee598ab87cbd23670eb968760b2a6f80415cfa7444a386811e"
+    },
+    {
+      "ts": "2026-10-12T16:04:53Z",
+      "event": "training_finished",
+      "job_id": "arithmetic-round-1b",
+      "state": "failed",
+      "plan_sha256": "30dd2ff37bf5c4ee598ab87cbd23670eb968760b2a6f80415cfa7444a386811e"
+    },
+    {
+      "ts": "2026-10-12T16:05:28Z",
+      "event": "agent_session_end",
+      "ok": false,
+      "stop_reason": "continuation_missing"
+    }
+  ]
+}
