@@ -236,8 +236,15 @@ MiniCPM加载与原生模板CPU检查已通过，见
    repair_terminal_state覆盖seal已写但state未更新窗口；与普通终态恢复复用同一
    核验器，插件先验证产物再显式修复，不改seal/账本或发新执行。58项检查通过，
    包括seal后真实CPU控制进程强制退出/新进程修复，以及修复前篡改拒绝。
-   下一步推进运行中生产后端恢复和AI4AI外层状态机，不把已有CPU证据等同rjob
-   或五项协议验收。最新证据见docs/evidence/2026-10-13-sealed-state-recovery.json；
+   AI4AI现已抽取共用训练计划编译函数，collection/seal保留原训练摘要及proxy回执，
+   restore_training比较完整计划与输入后复用原checkpoint/反馈完成收尾，不重新
+   训练/评分或计费。真实runner在外层评测目录先写replay_execution绑定原token、
+   冻结patch和评测指纹，再执行；重复目录拒绝。72项Linux检查通过，训练恢复
+   为实际CPU结算+计划/归档协议替身。外层backend仍resume_running=false。
+   下一步用该绑定连接外层handle恢复，补运行中多命令阶段、独立Formal评分和
+   baseline绑定，以及生产后端验证；不把CPU证据等同rjob或五项验收。最新证据见
+   docs/evidence/2026-10-13-ai4ai-settled-training-recovery.json；封存状态证据见
+   docs/evidence/2026-10-13-sealed-state-recovery.json；
    收集检查点证据见docs/evidence/2026-10-13-collected-output-recovery.json；此前证据见
    docs/evidence/2026-10-13-aar-original-execution-recovery.json。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，

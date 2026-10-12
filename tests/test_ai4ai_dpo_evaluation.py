@@ -68,6 +68,33 @@ def test_compute_failure_is_infrastructure_without_automatic_replay(tmp_path):
         backend.close()
 
 
+def test_outer_evaluation_binds_frozen_patch_and_replay_token_before_runner(tmp_path):
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    profile=load_task_package(PACKAGE).primary_profile
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.host=SimpleNamespace(artifacts=ArtifactStore(tmp_path/'artifacts'),authority=SimpleNamespace(fingerprint='a'*64))
+    runner.runtime=SimpleNamespace(bundle=SimpleNamespace(sha256='b'*64))
+    runner.forbidden_agent_root=tmp_path/'agent';runner.forbidden_agent_root.mkdir()
+    candidate=patch(tmp_path/'candidate.patch');run=tmp_path/'evaluation';run.mkdir()
+    calls=[]
+    def replay(frozen,phase,bound_profile,token):
+        document=json.loads((run/'replay_execution.json').read_text())
+        assert document['binding']['token']==token and document['binding']['phase']==phase
+        assert frozen!=candidate and frozen.read_bytes()==candidate.read_bytes()
+        assert document['binding']['run_authority_sha256']=='a'*64
+        assert document['binding']['protected_runtime_sha256']=='b'*64
+        calls.append(token)
+        return receipt(bound_profile,phase)
+    runner._run_replay=replay
+    registry,target=configured(profile,runner)
+    adapter=registry.create('evaluation',NAME,target=target)
+    assert adapter.score(candidate,target,run_dir=run).metrics[profile.primary_metric]==.4
+    assert json.loads((run/'replay_execution.json').read_text())['binding']['evaluator_fingerprint']==target['evaluator_runtime']['fingerprint']
+    with pytest.raises(FileExistsError):adapter.score(candidate,target,run_dir=run)
+    assert len(calls)==1
+
+
 @pytest.mark.parametrize('label', ['setup', 'score setup'])
 def test_fixed_setup_failure_projects_infrastructure_without_rescoring(tmp_path, label):
     from rsiplat.compute.lease import ExecResult

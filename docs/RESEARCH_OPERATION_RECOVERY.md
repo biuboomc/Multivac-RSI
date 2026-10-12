@@ -335,3 +335,27 @@ AAR 在这一路径上要求 completed、唯一原输出和原权重发布回执
 不会修复状态。58项Linux检查通过，包括成功/失败终态、重复修复、修复前篡改
 拒绝，以及独立控制进程在seal后os._exit、新进程零申请/零启动/零接回完成修复。
 这仍不是运行中rjob跨进程fencing或完整科学任务验收。
+
+## AI4AI 原训练收尾与外层身份
+
+AI4AI 将原生训练计划编译抽为 _training_plan，普通训练和恢复使用相同的冻结
+source/patch/model/data/proxy、命令、资源、期限及 protected runtime 绑定。正常
+训练通过共享 collection observer 在release前保存原Candidate、训练摘要与proxy
+回执；完成操作的sealed result也保留摘要/反馈，避免恢复时重新训练或评分来重建。
+
+Ai4aiDpoLeaseRunner.restore_training 仅恢复有原结算的collection或有效terminal seal。
+它重新编译并比较原完整计划/输入/阶段，验证checkpoint制品与offline/steps摘要，
+proxy回执必须满足原128题协议，Formal训练不能携带proxy反馈。核验后复用共享
+restore_collected/restore_sealed完成收尾；不申请训练或评分租约、不改账本，重复
+收尾复用相同checkpoint。运行中尚未结算的作业不会被当作可重新训练。
+
+真实runner的score接口在产生训练副作用前，向外层评测目录排他写入
+replay_execution.json，保存冻结patch引用/摘要、评测指纹、profile/phase、原Host
+权威、protected runtime及原replay token。外层评测目录不能再次启动replay。
+这为后续原handle接回提供索引；ThreadedEvaluationBackend尚未装配运行中恢复
+回调，resume_running仍为false。baseline/独立Formal评分的操作绑定也仍待完成。
+
+72项Linux检查通过。训练恢复使用实际CPU结算与明确的计划/归档协议替身，
+检查collected/sealed两种窗口、proxy/Formal、重复恢复和计划/摘要/反馈篡改拒绝；
+外层绑定检查确认记录先于runner调用且重复调用不执行。不是MiniCPM实训或
+完整AI4AI Formal验收。

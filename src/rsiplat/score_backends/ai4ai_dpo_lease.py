@@ -18,6 +18,7 @@ import tempfile
 import subprocess
 import shlex
 import uuid
+import os
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -340,7 +341,7 @@ class Ai4aiDpoLeaseRunner:
         self._verify_score_lock(compute, lease, h, o, offline, shell, token)
         return w, a, o, h, offline, shell
 
-    def _train(self, patch: Path | None, source: Path, phase: str, token: str):
+    def _training_plan(self, patch: Path | None, source: Path, phase: str, token: str):
         if phase not in {'proxy','formal'}:raise ValueError('unknown DPO training phase')
         host=self.host
         budget = self.proxy_train_timeout_s if phase == "proxy" else self.train_timeout_s
@@ -382,12 +383,18 @@ class Ai4aiDpoLeaseRunner:
             input_paths=paths,output_path='/job/checkpoint.tar.gz',output_type='file',
             metadata={'phase':phase,'fixed_model_sha256':self.expected_model_sha256,
                 'protected_runtime_sha256':self.runtime.bundle.sha256})
+        return plan
+
+    def _train(self, patch: Path | None, source: Path, phase: str, token: str):
+        host=self.host
+        plan=self._training_plan(patch,source,phase,token)
+        o=self.runtime.layout['output']
         training_evidence=host.run_dir/'ai4ai_dpo_training'/token
         training_evidence.mkdir(parents=True,exist_ok=True)
         (training_evidence/'training_plan.json').write_text(json.dumps(plan.to_dict(),indent=2)+'\n',encoding='utf-8')
         journal=host.trajectory_journal()
         journal.append('replay_training_plan_prepared',job_id=token,training_plan_sha256=plan.sha256,
-            phase=phase,source_archive_sha256=inputs['source'].sha256,research_owner='agent')
+            phase=phase,source_archive_sha256=plan.inputs['source'].sha256,research_owner='agent')
         summary=None;proxy=None
         def prepare(*,plan,lease,compute):
             self._prepare_training(compute,lease,source,patch,phase,token,stage_inputs=False)
@@ -407,15 +414,18 @@ class Ai4aiDpoLeaseRunner:
         service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(self.execution)
         service=service.with_plan_preparation(prepare).with_execution_observer(observe)
         service,capture=service.with_receipt_capture()
-        operation_root=host.run_dir/'control/replay_training_operations'
-        operation_root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        evidence=OperationEvidence(kind='source_replay_training',root=operation_root,
-            authority={'run_authority_sha256':host.authority.fingerprint,
-                'execution':asdict(self.execution),'protected_runtime_sha256':self.runtime.bundle.sha256})
+        evidence=self._training_operations()
         operation=OperationRecord(evidence=evidence,identifier=token,binding=plan.sha256,
             payload={'plan':plan.to_dict(),'phase':phase},inputs=plan.input_refs(),
             artifacts=host.artifacts,journal=journal)
         operation.bind_capture(capture)
+        def retain_collection(*,plan,lease,result,candidate):
+            if not result.ok or candidate is None:return
+            operation.record_collection(capture,lease_id=str(lease),
+                request_id='service-command' if self.execution.mode=='tracked' else None,
+                payload={'training_plan_sha256':plan.sha256,'candidate':candidate.to_dict(),
+                    'train_summary':summary,'proxy_receipt':proxy},outputs=candidate.artifacts)
+        service=service.with_collection_observer(retain_collection)
         completed=False
         checkpoint=None
         try:
@@ -433,9 +443,60 @@ class Ai4aiDpoLeaseRunner:
             capture.note(journal,'replay_training',token)
             operation.finish(capture,state='completed' if completed else 'failed',
                 outputs=[checkpoint] if completed else [],fields={'phase':phase,
-                    'training_plan_sha256':plan.sha256})
+                    'training_plan_sha256':plan.sha256,'train_summary':summary if completed else None,
+                    'proxy_receipt':proxy if completed else None})
             journal.append('replay_training_finished',job_id=token,training_plan_sha256=plan.sha256,
                 completed=completed,research_owner='agent')
+
+    def _training_operations(self,*,restore=False):
+        root=self.host.run_dir/'control/replay_training_operations'
+        if restore:
+            if root.is_symlink() or not root.is_dir():raise ValueError('DPO retained training operations missing or linked')
+        else:root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        return OperationEvidence(kind='source_replay_training',root=root,
+            authority={'run_authority_sha256':self.host.authority.fingerprint,
+                'execution':asdict(self.execution),'protected_runtime_sha256':self.runtime.bundle.sha256})
+
+    def restore_training(self,patch,source,phase,token,profile):
+        """Recover original settled training; no new training or scoring."""
+        from rsiplat.candidate import ArtifactRef,Candidate
+        from rsiplat.score_backends.ai4ai_dpo import validate_receipt
+        host=self.host
+        if not host.resumed:raise ValueError('DPO training restoration requires a resumed Host')
+        self._verify_assets()
+        expected=self._training_plan(patch,source,phase,token)
+        evidence=self._training_operations(restore=True)
+        terminal_path=evidence.control_directory_for(token)/'terminal.json'
+        if terminal_path.exists() or terminal_path.is_symlink():
+            operation,snapshot=OperationRecord.restore_sealed(evidence=evidence,identifier=token,host=host)
+            result=snapshot['state'];outputs=snapshot['terminal']['outputs'];capture=None
+            if result['state']!='completed' or result.get('phase')!=phase:
+                raise ValueError('DPO original training was not completed in the requested phase')
+        else:
+            operation,capture,snapshot=OperationRecord.restore_collected(evidence=evidence,identifier=token,host=host)
+            collection=snapshot['collection'];result=collection['payload'];outputs=collection['outputs']
+            candidate=Candidate.from_dict(result['candidate'])
+            if (candidate.meta.get('training_plan_sha256')!=expected.sha256
+                or candidate.base_ref!=expected.inputs['model'].sha256
+                or outputs!=[asdict(ref) for ref in candidate.artifacts]):
+                raise ValueError('DPO collected candidate differs from original plan')
+        manifest=snapshot['manifest']
+        if (manifest['binding_sha256']!=expected.sha256 or manifest['payload']!={'plan':expected.to_dict(),'phase':phase}
+            or manifest['inputs']!={name:asdict(ref) for name,ref in expected.input_refs().items()}
+            or result.get('training_plan_sha256')!=expected.sha256 or len(outputs)!=1):
+            raise ValueError('DPO retained training differs from frozen replay configuration')
+        checkpoint=ArtifactRef(**outputs[0]);path=host.artifacts.resolve(checkpoint)
+        if checkpoint.is_dir or not path.is_file() or path.stat().st_size==0:
+            raise ValueError('DPO retained checkpoint archive is missing or empty')
+        summary=result.get('train_summary');proxy=result.get('proxy_receipt')
+        if not isinstance(summary,dict) or summary.get('offline') is not True or summary.get('steps_completed',0)<1:
+            raise DpoProtocolError('DPO retained training lacks a real offline checkpoint summary')
+        if phase=='proxy':validate_receipt(proxy,expected_metric=profile.primary_metric,expected_rows=128)
+        elif proxy is not None:raise DpoProtocolError('Formal training cannot restore proxy feedback')
+        if capture is None:operation.repair_terminal_state()
+        else:operation.finish(capture,state='completed',outputs=[checkpoint],fields={
+            'phase':phase,'training_plan_sha256':expected.sha256,'train_summary':summary,'proxy_receipt':proxy})
+        return proxy,checkpoint,summary
 
     def _proxy_score(self,compute,lease,token):
         a,o=(self.runtime.layout[key] for key in ('assets','output'))
@@ -539,9 +600,31 @@ class Ai4aiDpoLeaseRunner:
             "source_files": {name: _sha256_file(self.upstream / name) for name in _SOURCE_FILES}}
         (evidence / "replay_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
+    def score(self,patch,phase,profile,*,run_dir,evaluator_fingerprint):
+        """Bind this outer evaluation to its replay token before side effects."""
+        root=Path(run_dir).resolve(strict=True)
+        if root.is_relative_to(self.forbidden_agent_root):raise ValueError('DPO execution binding must be Host-private')
+        if phase not in {'proxy','formal'} or profile.raw.get('ai4ai_phase')!=phase:
+            raise ValueError('DPO execution binding phase differs from fixed profile')
+        digest=validate_source_patch(patch)
+        token=uuid.uuid4().hex[:10]
+        frozen=self.host.artifacts.add_path(patch)
+        binding={'schema_version':'rsiplat.ai4ai_evaluation_execution.v1','token':token,'phase':phase,
+            'patch':asdict(frozen),'patch_sha256':digest,'evaluator_fingerprint':evaluator_fingerprint,
+            'profile':dict(profile.raw),'run_authority_sha256':self.host.authority.fingerprint,
+            'protected_runtime_sha256':self.runtime.bundle.sha256}
+        from rsiplat.operation_compute import encoded
+        document={'binding':binding,'sha256':hashlib.sha256(encoded(binding)).hexdigest()}
+        path=root/'replay_execution.json'
+        with path.open('xb') as stream:
+            stream.write(encoded(document));stream.flush();os.fsync(stream.fileno())
+        return self._run_replay(self.host.artifacts.resolve(frozen),phase,profile,token)
+
     def __call__(self, patch: Path, phase: str, _profile: object) -> dict:
+        return self._run_replay(patch,phase,_profile,uuid.uuid4().hex[:10])
+
+    def _run_replay(self,patch,phase,_profile,token):
         digest = validate_source_patch(patch)
-        token = uuid.uuid4().hex[:10]
         evidence = self.host.run_dir / "ai4ai_dpo_replay" / f"{digest[:16]}-{token}"
         evidence.mkdir(parents=True, exist_ok=False)
         source = self._source_archive(evidence)

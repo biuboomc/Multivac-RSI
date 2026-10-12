@@ -339,3 +339,10 @@ AAR 已提供显式 train_recovery=terminal/tracked 配置，默认 terminal。t
 后的新进程修复。详见`evidence/2026-10-13-sealed-state-recovery.json`。
 缺失检查点/结算、失败命令收尾、生产运行中fencing仍待完成。没有新增 GPU/API 实跑，
 五任务完成状态不因此改变。
+
+AI4AI后续72项Linux检查通过：普通执行与恢复复用同一训练计划编译，release前
+collection及terminal seal保存原摘要/proxy回执；restore_training对照原完整计划
+和输入后复用原checkpoint收尾。真实runner在训练前将外层评测与原token、冻结
+patch、评测指纹绑定，重复目录拒绝启动。训练恢复采用CPU结算/协议替身；外层
+backend仍resume_running=false，运行中多命令、baseline/独立Formal评分和完整
+任务验收未完成。见`evidence/2026-10-13-ai4ai-settled-training-recovery.json`。

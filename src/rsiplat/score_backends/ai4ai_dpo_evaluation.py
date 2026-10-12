@@ -75,7 +75,9 @@ class Ai4aiDpoEvaluationAdapter:
             raise DpoProtocolError("DPO candidate differs from the submitted frozen source")
         # Frozen source is the only candidate passed across the private boundary.
         try:
-            raw = dict(self.runner(path, self.phase, self.profile))
+            score=getattr(self.runner,'score',None)
+            raw = dict(score(path,self.phase,self.profile,run_dir=run_dir,evaluator_fingerprint=self.fingerprint)
+                if callable(score) else self.runner(path, self.phase, self.profile))
         except BackendError as error:
             # Compute startup/transport failures are not evidence that a source
             # method underperforms. Keep private diagnostics out of feedback.
