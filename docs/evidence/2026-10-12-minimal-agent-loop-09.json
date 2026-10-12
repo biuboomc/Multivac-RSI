@@ -43,6 +43,7 @@
       }
     }
   ],
+  "inference": [],
   "evaluations": [
     {
       "attempt_id": "eval-round-1",

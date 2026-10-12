@@ -24,12 +24,26 @@ def main():
     for state_path in sorted((run / "control/training").glob("*/state.json")):
         state = load(state_path)
         training.append({key: state.get(key) for key in ("job_id", "state", "plan_sha256", "usage")})
+    inference = []
+    for state_path in sorted((run / "control/inference").glob("*/state.json")):
+        state = load(state_path)
+        item = {key: state.get(key) for key in ("job_id", "state", "model_id", "usage")}
+        predictions = state.get("predictions")
+        if isinstance(predictions, dict):
+            item.update({key: predictions.get(key) for key in
+                         ("schema_version", "model_sha256", "items_sha256", "protocol_sha256")})
+            item["prediction_count"] = len(predictions.get("predictions", []))
+        outputs = state.get("outputs")
+        if isinstance(outputs, dict):
+            item["outputs_sha256"] = outputs.get("sha256")
+        inference.append(item)
     evaluations = []
     for receipt in sorted((run / "heval/evaluation_runs").glob("*/compute_output/worker_receipt.json")):
         item = load(receipt)
         evaluations.append({"attempt_id": receipt.parents[1].name,
                             "adapter": item.get("adapter"), "metrics": item.get("metrics")})
     relevant = {"training_submitted", "training_finished", "training_evaluation_requested",
+                "inference_submitted", "inference_finished",
                 "submit", "last_result", "request_final", "agent_session_end"}
     sequence = []
     for event in events:
@@ -45,7 +59,7 @@ def main():
               "driver_model": launch["agent"]["driver"]["model"],
               "native_trace_sha256": report.get("native_evidence", {}).get("archive_sha256"),
               "native_checkpoint_sha256": report.get("native_checkpoint", {}).get("archive_sha256"),
-              "training": training, "evaluations": evaluations,
+              "training": training, "inference": inference, "evaluations": evaluations,
               "selected_attempt_id": broker.get("selected_attempt_id"),
               "agent_report": {key: report.get(key) for key in
                                ("ok", "stop", "completed_attempts", "turns", "task_finalization")},

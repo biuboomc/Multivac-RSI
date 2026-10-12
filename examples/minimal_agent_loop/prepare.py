@@ -32,11 +32,15 @@ def main():
     parser.add_argument("--max-tokens", type=int, required=True)
     parser.add_argument("--worker-proxy-url")
     parser.add_argument("--infer-vllm-no-multiprocessing", action="store_true")
+    parser.add_argument("--inference-settings", type=Path)
+    parser.add_argument("--operation-timeout-s", type=int, default=7200)
     parser.add_argument("--train-gpu", type=int, choices=(0, 1), default=1)
     parser.add_argument("--no-infer", action="store_true")
     args = parser.parse_args()
     if args.max_tokens < 1:
         parser.error("--max-tokens must be positive")
+    if args.operation_timeout_s < 1:
+        parser.error("--operation-timeout-s must be positive")
     root = args.storage_root.resolve()
     run = root / "runs" / args.run_id
     package = root / "source" / "runtime" / "minimal_agent_loop" / args.run_id
@@ -104,12 +108,12 @@ def main():
                 "python": heval["python"], "version": heval["packages"]["lm-eval"],
                 "model": "hf", "model_args": {"dtype": "float32"}, "device": "cpu",
                 "include_path": "{asset:task}", "include_path_sha256": digest,
-                "batch_size": 1, "num_fewshot": 0, "seed": 23, "timeout_s": 3600,
+                "batch_size": 1, "num_fewshot": 0, "seed": 23, "timeout_s": args.operation_timeout_s,
                 "env": {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
                 "execution": {
                     "transport": "compute", "python": heval["python"],
-                    "ready_timeout_s": 3600,
-                    "lease": {"image": heval["image"], "timeout_s": 3900,
+                    "ready_timeout_s": args.operation_timeout_s,
+                    "lease": {"image": heval["image"], "timeout_s": args.operation_timeout_s + 120,
                               "gpu": 0, "cpu": 4, "mem_gb": 16, "disk_gb": 20},
                     "assets": {"task": {"source": str(task_dir), "sha256": digest}},
                     "plugins": [], "runtime_source_sha256": runtime_source_identity()
@@ -130,7 +134,11 @@ def main():
         "After the first aggregate evaluation feedback, explain your observation, "
         "change your training data or authorized recipe, and do a second train and "
         "evaluation. "
-        "The configured limit is exactly two evaluation attempts. Select an eligible "
+        + ("Also use rsiplat infer for a public probe you create, over a completed "
+           "training checkpoint. Read infer.describe for the model source ID and "
+           "request schema, wait for successful predictions, and report them. "
+           if not args.no_infer else "")
+        + "The configured limit is exactly two evaluation attempts. Select an eligible "
         "completed attempt with rsiplat eval request-final, write .rsi/agent_next.json "
         "as {\"stop\": true}, and report the actual metrics and decisions. "
         "When using the shell tool, omit sandbox_permissions because the current "
@@ -164,7 +172,7 @@ def main():
         "framework_images": receipt,
         "training": {"adapter_config": {"adapter": "llamafactory", "version": "0.9.3",
             "dependencies": train["packages"], "python": train["python"],
-            "lease": {"image": train["image"], "timeout_s": 3600, "gpu": args.train_gpu,
+            "lease": {"image": train["image"], "timeout_s": args.operation_timeout_s, "gpu": args.train_gpu,
                       "cpu": 8, "mem_gb": 128, "disk_gb": 40}},
             "model": model,
             "recipe": {"stage": "sft", "finetuning_type": "full", "dataset": "train",
@@ -177,7 +185,7 @@ def main():
             "allow_model_evolution": True},
         "inference": {"adapter_config": {"adapter": "vllm_batch", "version": infer["packages"]["vllm"],
             "python": infer["python"], "lease": {"image": infer["image"],
-                "timeout_s": 3600, "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40},
+                "timeout_s": args.operation_timeout_s, "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40},
             "env": {"VLLM_ENABLE_V1_MULTIPROCESSING": "0"} if args.infer_vllm_no_multiprocessing else {},
             "engine_args": {"gpu_memory_utilization": 0.3, "max_model_len": 128},
             "sampling": {"max_tokens": 8, "temperature": 0.0}},
@@ -185,6 +193,11 @@ def main():
     }
     if args.no_infer:
         config.pop("inference")
+    elif args.inference_settings:
+        settings = json.loads(args.inference_settings.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict) or set(settings) - {"engine_args", "sampling", "env"}:
+            parser.error("inference settings only contain engine_args, sampling, and env")
+        config["inference"]["adapter_config"].update(settings)
     save(run / "launch.json", config)
     print(run / "launch.json")
 

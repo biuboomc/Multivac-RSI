@@ -61,3 +61,30 @@ The CPU run's stop came from the configured two-attempt limit after the Agent
 selected its final candidate. Its native trace also shows the Agent writing a
 stop intent, though the retained report is the authoritative accepted outcome.
 The temporary relay was stopped after the supplemental GPU run ended.
+
+The follow-up acceptance run `minimal-agent-loop-20261012-10` uses the same
+common interfaces, explicit two-hour operation timeouts, and configured eager
+float16 inference with caches in the worker's writable `/job` directory. It
+requires a successful Agent-created inference probe as well as the two-round
+training/evaluation loop. A separate `minimal-vllm-diagnostic-20261012-02`
+compares inference runtime settings and the controlled process boundary on the
+previous trained checkpoint; it is diagnostic evidence, not Agent-loop
+acceptance. Its 4-CPU/32-GB request replaces the stopped 8-CPU/128-GB diagnostic
+request. The diagnostic and Agent's first training job are currently queued.
+
+At 18:36 local cluster time, both replicas remained `STARTING/Unschedulable`.
+The user confirmed that no resource alternative is available and requested
+waiting in the existing queue. The Agent continues observing its original
+training request within the configured two-hour readiness limit; no replacement
+research request has been submitted by the Host.
+
+The example evidence collector now includes inference states, model/input/output
+identities, prediction counts, and inference submission/completion ordering,
+without copying prompts or predictions. A local fixture verified successful and
+failed inference projections and content exclusion. Recollection of the accepted
+CPU run confirms its inference list is empty, so it cannot be mistaken for GPU
+three-framework acceptance. Interrupted run 08 has no final Agent report and
+remains unaccepted; the collector intentionally requires a finished-run report.
+
+The requested real-time Monitor web page across all active RSI runs is deferred
+until this minimal acceptance path is complete.

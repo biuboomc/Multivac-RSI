@@ -1,0 +1,23 @@
+{
+  "engine_args": {
+    "dtype": "float16",
+    "enforce_eager": true,
+    "gpu_memory_utilization": 0.2,
+    "max_model_len": 128
+  },
+  "sampling": {
+    "max_tokens": 8,
+    "temperature": 0.0
+  },
+  "env": {
+    "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    "XDG_CACHE_HOME": "/job/cache",
+    "HF_HOME": "/job/hf-cache",
+    "VLLM_CACHE_ROOT": "/job/vllm-cache",
+    "TRITON_CACHE_DIR": "/job/triton-cache",
+    "TORCHINDUCTOR_CACHE_DIR": "/job/torch-cache",
+    "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+  }
+}

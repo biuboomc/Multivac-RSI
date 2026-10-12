@@ -1,0 +1,30 @@
+# Agent-owned two-round pilot
+
+This example validates configured operations with a tiny public model. The
+Agent creates the research data and probe prompts. The task package contains
+fixed Host-only arithmetic evaluation assets, a two-attempt limit, and an
+explicit configuration of allowed recipe changes. It does not claim useful
+model accuracy or benchmark reproduction.
+
+`prepare.py` requires explicit site inputs: source and storage roots, a TaskSpec
+policy template, model path, prepared-image receipt, compute group, Agent image,
+Driver route, output limit, and control address. It creates a new immutable
+launch configuration and refuses existing run/package paths. `--no-infer` and
+`--train-gpu 0` select the smaller CPU training/evaluation pilot. Otherwise the
+brief also asks the Agent to obtain successful configured inference predictions.
+
+Pass `--inference-settings tiny_vllm_runtime.json` to select eager float16
+inference and cache locations inside the worker's writable directory. These are
+example environment choices; the platform adapter consumes the configuration
+without changing its model source or adding benchmark-specific behavior.
+`--operation-timeout-s` controls operation and readiness limits (default 7200).
+
+Validate the generated `launch.json` with `rsiplat-run launch.json --check-plugins`,
+then supply the Driver credential in the control process's `RSI_DRIVER_KEY`
+environment and run `rsiplat-run launch.json`. Scheduler credentials stay with
+the compute backend. The Agent sees the platform's train, infer, and eval tools.
+
+After completion, `collect_evidence.py RUN_DIR OUTPUT_JSON` extracts a compact
+summary of image digests, distinct data submissions, training/evaluation results,
+feedback order, final selection, and native trace hashes. It excludes prompts,
+training examples, and credentials. Native evidence remains in the run directory.
