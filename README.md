@@ -13,6 +13,12 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 
 `--check` 只检查配置，不调用模型或创建资源。实际运行需要配置好 Driver、环境、评测依赖和资产。示例中的模型、镜像和地址都是环境配置，平台不自动选择集群镜像。
 
+训练、推理和评测库可通过 `rsiplat-images resolve/prepare` 按配置准备独立镜像，
+生成含镜像摘要、依赖版本与启动探针的回执，再由运行配置的 `framework_images`
+绑定。首批 LlamaFactory＋vLLM＋lm-evaluation-harness 已通过镜像准备和独立
+小模型制品互通；正式 Agent 配置运行和五项复现仍待验收。详见
+[框架镜像准备](docs/FRAMEWORK_IMAGE_PREPARATION.md)。
+
 - [配置说明](examples/run_configs/README.md)
 - [启动与插件接口](docs/CONFIGURED_RUN_ENTRY.md)
 - [架构职责图](docs/PLATFORM_ARCHITECTURE.md)
