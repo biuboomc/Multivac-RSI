@@ -28,11 +28,13 @@ class OperationExecutionRecovery:
             snapshot=retained['payload'];lease=snapshot['lease'];payload=request['payload']
             if (lease['lease_id']!=lid or any(lease[key]!=payload[key] for key in ('spec','requester','resolved_sha256'))):
                 raise ValueError('original resource checkpoint differs from operation admission')
-            if lease['service_owner'] is None:raise ValueError('operation resource lacks protected service ownership')
-            owner=ServiceOwner(**lease['service_owner'])
-            if (owner.operation_kind!=evidence.kind or owner.job_id!=identifier or owner.manifest_sha256!=manifest_sha256
-                or owner.authority_sha256!=evidence.authority_sha256 or payload['role'] not in owner.roles):
-                raise ValueError('original resource service owner differs from operation')
+            if lease['service_owner'] is None:
+                if payload['requester']!='host':raise ValueError('Agent operation resource lacks protected service ownership')
+            else:
+                owner=ServiceOwner(**lease['service_owner'])
+                if (owner.operation_kind!=evidence.kind or owner.job_id!=identifier or owner.manifest_sha256!=manifest_sha256
+                    or owner.authority_sha256!=evidence.authority_sha256 or payload['role'] not in owner.roles):
+                    raise ValueError('original resource service owner differs from operation')
             execution=snapshot['executions']
             if not isinstance(execution,dict) or set(execution)!={'tracker','semantic_bindings'}:
                 raise ValueError('original resource has no tracked execution evidence')
@@ -77,7 +79,8 @@ class OperationExecutionRecovery:
             try:
                 for lid,snapshot in self.snapshots.items():
                     host.host_compute().restore_retained_lease(thaw_json(snapshot))
-                    self._attached[lid]=host.gateway.rebind_service_compute(lid)
+                    self._attached[lid]=(host.host_compute() if snapshot['lease']['service_owner'] is None
+                        else host.gateway.rebind_service_compute(lid))
                     host.trajectory_journal().append('operation_execution_attached',operation_kind=self.evidence.kind,job_id=self.identifier,
                         lease_id=lid,manifest_sha256=self.manifest_sha256,research_owner='agent')
             except BaseException:

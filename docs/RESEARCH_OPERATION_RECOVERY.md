@@ -252,3 +252,11 @@ OperationRecord接入：manifest和running状态在申请前写入，资源/命�
 终态封存关联到Monitor。所有已记录租约必须有释放回执才能封存，未释放资源
 保持running；没有自动重申请或重训。同步执行只具有资源绑定和终态记录，
 tracked执行另有原命令身份。任务级原资源接回/取消仍待接入和实际验证。
+
+OperationRecord.restore只读取原running状态和manifest，不创建新请求；通过
+OperationExecutionRecovery核对原角色、Requester、资源配置、执行清单、语义摘要
+和共有账本。Host请求可以接回原Host租约；Agent请求仍必须有原受保护service owner。
+attach_original/capture_original返回原客户端和回执capture；cancel_original只针对
+已绑定的明确命令身份，返回实际观测状态，running不能当成取消成功。实际CPU
+子进程在新Host对象中保持一次分配/一次启动的检查通过。尚不是生产控制进程
+崩溃、跨进程fencing或完整AAR/AI4AI任务状态机恢复验收。

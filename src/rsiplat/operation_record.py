@@ -31,6 +31,48 @@ class OperationRecord:
         self.evidence.load(self.identifier,expected_sha256=self.manifest_sha256,artifacts=self.artifacts)
         capture.bind_operation(self.evidence,self.identifier,self.manifest_sha256,self.journal)
 
+    @classmethod
+    def restore(cls,*,evidence,identifier,host):
+        """Load original intent only; no manifest creation or dispatch."""
+        from rsiplat.operation_execution_recovery import OperationExecutionRecovery
+        if not host.resumed:raise ValueError('operation restoration requires a resumed Host')
+        snapshot=evidence.active_snapshot(identifier,artifacts=host.artifacts)
+        state=snapshot['state']
+        record=object.__new__(cls)
+        record.evidence,record.identifier,record.binding=evidence,identifier,state['binding_sha256']
+        record.artifacts,record.journal=host.artifacts,host.trajectory_journal()
+        record.manifest_sha256=state['manifest_sha256'];record._finished=False
+        record._recovery=OperationExecutionRecovery(evidence=evidence,identifier=identifier,
+            manifest_sha256=record.manifest_sha256,artifacts=host.artifacts,
+            ledger=host.budget.ledger,retention_journal=host.gateway.retention_journal)
+        return record
+
+    def attach_original(self,host):
+        if not hasattr(self,'_recovery'):raise ValueError('operation has not been restored')
+        return self._recovery.attach(host)
+
+    def capture_original(self,host,lease_id):
+        from rsiplat.service_receipts import ReceiptCapture
+        if not hasattr(self,'_recovery') or lease_id not in self._recovery.snapshots:
+            raise ValueError('lease is not bound to the original operation')
+        clients=self.attach_original(host)
+        if lease_id not in clients:raise ValueError('lease is not bound to the original operation')
+        capture=ReceiptCapture(clients[lease_id])
+        capture.restore_operation(self.evidence,self.identifier,self.manifest_sha256,host.budget.ledger)
+        return capture
+
+    def cancel_original(self,host,lease_id,request_id):
+        if not hasattr(self,'_recovery') or lease_id not in self._recovery.snapshots:
+            raise ValueError('lease is not bound to the original operation')
+        identifier=self._recovery.command(lease_id,request_id)
+        clients=self.attach_original(host)
+        if lease_id not in clients:raise ValueError('lease is not bound to the original operation')
+        observation=clients[lease_id].cancel_execution(lease_id,identifier)
+        self.journal.append(self.evidence.kind+'_cancel_observed',job_id=self.identifier,
+            lease_id=lease_id,request_id=identifier,execution_state=observation.state,
+            manifest_sha256=self.manifest_sha256,research_owner='agent')
+        return observation
+
     def finish(self,capture,*,state,outputs=(),fields=None):
         if self._finished:raise ValueError('operation is already terminal')
         if state not in {'completed','failed'}:raise ValueError('operation terminal state must be completed or failed')

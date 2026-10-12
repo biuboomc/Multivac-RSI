@@ -93,13 +93,14 @@ def test_original_inference_output_collected_with_same_usage_identity(original_i
     finally:resumed.close()
 
 
-@pytest.mark.parametrize('corruption',['scope','semantic','request','spec','untracked'])
+@pytest.mark.parametrize('corruption',['scope','missing_agent_scope','semantic','request','spec','untracked'])
 def test_preflight_rejects_mismatched_retained_operation_before_attach(original_inference,monkeypatch,corruption):
     old,backend,lease,evidence,sha=original_inference
     journal=old.gateway.retention_journal;original=journal.load
     def altered(lid):
         data=original(lid);snapshot=data['payload']
         if corruption=='scope':snapshot['lease']['service_owner']['job_id']='other'
+        elif corruption=='missing_agent_scope':snapshot['lease']['service_owner']=None
         elif corruption=='semantic':snapshot['executions']['semantic_bindings']['service-command']='f'*64
         elif corruption=='request':snapshot['executions']['tracker']['executions'][0]['request_sha256']='f'*64
         elif corruption=='spec':snapshot['lease']['spec']['image']='other'

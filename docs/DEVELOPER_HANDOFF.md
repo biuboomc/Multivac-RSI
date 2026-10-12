@@ -216,6 +216,10 @@ MiniCPM加载与原生模板CPU检查已通过，见
    AI4AI proxy亦使用原绑定compute。未释放租约不允许伪造终态，原记录保留running。
    105项任务接入、后续63项终态及33项指纹检查通过，两份配置可加载。尚未做
    控制进程重启后的真实原作业接回；同步模式不宣称具备tracked命令恢复能力。
+   公共OperationRecord已有restore/attach_original/capture_original/cancel_original，
+   从原running记录核对原Host或受保护service资源；取消返回实际观测，不伪造终态。
+   32项相关检查及后续5项身份检查通过，CPU子进程在新Host对象中保持一次分配/
+   一次启动。AAR/AI4AI外层状态机还未连接这条恢复路径；生产崩溃/fencing未验收。
    接着补AI4AI操作权威/运行接回，并完善ReviewedMethodAction原运行接回/取消。
    审核Action目前仍是终态恢复，不能把共享服务tracked模式当成整个Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
