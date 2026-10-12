@@ -1,0 +1,201 @@
+{
+  "run_id": "minimal-agent-loop-20261013-20",
+  "monitor_sha256": "31aa08a7ed6202464780395965ac305bdb34f59eeb72cb518b298350f2950e3c",
+  "source": "/mnt/shared-storage-user/account/rsi/source/code/platform-submit-envelope-20261013",
+  "framework_images": [
+    {
+      "role": "train",
+      "adapter": "llamafactory",
+      "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca"
+    },
+    {
+      "role": "infer",
+      "adapter": "vllm_batch",
+      "image": "registry.example/project-gpu/account_images@sha256:34d478fc46445cd661d8613529599c24f8a03623cbce103c3323baa8783b41c7"
+    },
+    {
+      "role": "heval",
+      "adapter": "lm_eval_harness",
+      "image": "registry.example/project-gpu/account_images@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b"
+    }
+  ],
+  "driver_model": "gemini-3.8-flash",
+  "native_trace_sha256": "86d78025b5293f2876da1110ba5c7ba4173a2e6691f7982b68c1580a9c13f3cb",
+  "native_checkpoint_sha256": "cd3de3d77b4f56627f94fc31d60527d8ffb187a1838c796aafbaf8cbde6653cf",
+  "training": [
+    {
+      "job_id": "train-round1",
+      "state": "completed",
+      "plan_sha256": "e814d70cb89a74ed126534d3574356e02173637e0a44c7342954e32731c49439",
+      "usage": {
+        "wall_s": 133.4062699030619,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    },
+    {
+      "job_id": "train-round2",
+      "state": "completed",
+      "plan_sha256": "c867221f4edc15a265cbc764bc7e07d3affeb461410e8e0a537a5cab89b403ab",
+      "usage": {
+        "wall_s": 148.71708618011326,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    }
+  ],
+  "inference": [
+    {
+      "job_id": "infer-round2",
+      "state": "completed",
+      "model_id": "training/train-round2",
+      "usage": {
+        "wall_s": 86.199980329955,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      },
+      "schema_version": "rsiplat.vllm_batch.v1",
+      "model_sha256": "d5d55da282acd6982fa2eb77ab2b935bd8367e7a4d172e9d8594f9d0b27391c7",
+      "items_sha256": "17061ebf315857719cbe7744113563d5aef0941eb5fd886da9b28d7059c0e3db",
+      "protocol_sha256": "04a8f62a7047462e41393c055bc0ae7519d57c6ff8dae18c7cdf2f7c85dc971e",
+      "prediction_count": 4,
+      "output_count": 4,
+      "nonempty_text_output_count": 0,
+      "generated_tokens": 4,
+      "outputs_sha256": "edf2415afddc0a2fd382d8149bc8d8fc1f8e8d7fb54c7cdff84edb0a335f3bcc"
+    }
+  ],
+  "evaluations": [
+    {
+      "attempt_id": "attempt-1",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    },
+    {
+      "attempt_id": "attempt-2",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    }
+  ],
+  "selected_attempt_id": "attempt-2",
+  "agent_report": {
+    "ok": true,
+    "stop": "attempts",
+    "completed_attempts": 2,
+    "turns": 1,
+    "task_finalization": null
+  },
+  "sequence": [
+    {
+      "ts": "2026-10-12T17:54:07Z",
+      "event": "last_result",
+      "ok": false
+    },
+    {
+      "ts": "2026-10-12T17:54:54Z",
+      "event": "training_submitted",
+      "job_id": "train-round1",
+      "data_sha256": "f204335eabd85945fcbcda8dcf092f0adf3801616f61d19e4e0a1be545bf77fc",
+      "plan_sha256": "e814d70cb89a74ed126534d3574356e02173637e0a44c7342954e32731c49439"
+    },
+    {
+      "ts": "2026-10-12T17:57:09Z",
+      "event": "training_finished",
+      "job_id": "train-round1",
+      "state": "completed",
+      "plan_sha256": "e814d70cb89a74ed126534d3574356e02173637e0a44c7342954e32731c49439"
+    },
+    {
+      "ts": "2026-10-12T17:57:19Z",
+      "event": "training_evaluation_requested",
+      "job_id": "train-round1",
+      "attempt_id": "attempt-1"
+    },
+    {
+      "ts": "2026-10-12T17:59:24Z",
+      "event": "submit",
+      "attempt_id": "attempt-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T17:59:28Z",
+      "event": "last_result",
+      "attempt_id": "attempt-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T18:07:09Z",
+      "event": "training_submitted",
+      "job_id": "train-round2",
+      "data_sha256": "10227e0d920a484efdfc076b7e8a035707953dc3d1a02a3ecb64845ad618862b",
+      "plan_sha256": "c867221f4edc15a265cbc764bc7e07d3affeb461410e8e0a537a5cab89b403ab"
+    },
+    {
+      "ts": "2026-10-12T18:09:42Z",
+      "event": "training_finished",
+      "job_id": "train-round2",
+      "state": "completed",
+      "plan_sha256": "c867221f4edc15a265cbc764bc7e07d3affeb461410e8e0a537a5cab89b403ab"
+    },
+    {
+      "ts": "2026-10-12T18:10:10Z",
+      "event": "training_evaluation_requested",
+      "job_id": "train-round2",
+      "attempt_id": "attempt-2"
+    },
+    {
+      "ts": "2026-10-12T18:11:18Z",
+      "event": "submit",
+      "attempt_id": "attempt-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T18:16:38Z",
+      "event": "last_result",
+      "attempt_id": "attempt-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T18:16:58Z",
+      "event": "inference_submitted",
+      "job_id": "infer-round2"
+    },
+    {
+      "ts": "2026-10-12T18:18:30Z",
+      "event": "inference_finished",
+      "job_id": "infer-round2",
+      "state": "completed"
+    },
+    {
+      "ts": "2026-10-12T18:18:41Z",
+      "event": "request_final",
+      "attempt_id": "attempt-2",
+      "selected": true,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T18:19:15Z",
+      "event": "agent_session_end",
+      "ok": true,
+      "stop_reason": "attempts"
+    }
+  ]
+}

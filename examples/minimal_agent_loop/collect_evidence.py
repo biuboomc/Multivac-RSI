@@ -9,6 +9,26 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def inference_summary(state):
+    item = {key: state.get(key) for key in ("job_id", "state", "model_id", "usage")}
+    predictions = state.get("predictions")
+    if isinstance(predictions, dict):
+        item.update({key: predictions.get(key) for key in
+                     ("schema_version", "model_sha256", "items_sha256", "protocol_sha256")})
+        rows = predictions.get("predictions", [])
+        item["prediction_count"] = len(rows)
+        emissions = [output for row in rows for output in row.get("outputs", [])]
+        item["output_count"] = len(emissions)
+        item["nonempty_text_output_count"] = sum(
+            isinstance(output.get("text"), str) and bool(output["text"].strip())
+            for output in emissions)
+        item["generated_tokens"] = sum(output.get("tokens", 0) for output in emissions)
+    outputs = state.get("outputs")
+    if isinstance(outputs, dict):
+        item["outputs_sha256"] = outputs.get("sha256")
+    return item
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("run", type=Path)
@@ -27,16 +47,7 @@ def main():
     inference = []
     for state_path in sorted((run / "control/inference").glob("*/state.json")):
         state = load(state_path)
-        item = {key: state.get(key) for key in ("job_id", "state", "model_id", "usage")}
-        predictions = state.get("predictions")
-        if isinstance(predictions, dict):
-            item.update({key: predictions.get(key) for key in
-                         ("schema_version", "model_sha256", "items_sha256", "protocol_sha256")})
-            item["prediction_count"] = len(predictions.get("predictions", []))
-        outputs = state.get("outputs")
-        if isinstance(outputs, dict):
-            item["outputs_sha256"] = outputs.get("sha256")
-        inference.append(item)
+        inference.append(inference_summary(state))
     evaluations = []
     for receipt in sorted((run / "heval/evaluation_runs").glob("*/compute_output/worker_receipt.json")):
         item = load(receipt)

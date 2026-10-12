@@ -1,0 +1,58 @@
+{
+  "classification": "model_metadata_read_only_probe",
+  "generation_requests": 0,
+  "rows": [
+    {
+      "path": "/v1/models",
+      "http_status": 200,
+      "response_sha256": "a5953c9fc07954f34490bdb8b38c15ef6fcce6cd6e7ed851be87b94a43d84096",
+      "top_level_keys": [
+        "data",
+        "object",
+        "success"
+      ],
+      "numeric_limit_fields": {}
+    },
+    {
+      "path": "/v1/models/gemini-3.8-flash",
+      "http_status": 200,
+      "response_sha256": "f167cb58f4dd558f6c1d6b1ab9104d643c7e55025dc8127a37e21284e746ad4c",
+      "top_level_keys": [
+        "error"
+      ],
+      "numeric_limit_fields": {}
+    },
+    {
+      "path": "/v1/models/gpt-6-luna",
+      "http_status": 200,
+      "response_sha256": "42a233a88f44a3109a8e8dcf2c99b4d4d39f2cacb3c3484ddfd403cc51e42f39",
+      "top_level_keys": [
+        "error"
+      ],
+      "numeric_limit_fields": {}
+    },
+    {
+      "path": "/v1/models/glm-5.3-flash",
+      "http_status": 200,
+      "response_sha256": "f686a847fcf915889eb87dac3099ed98cae26f4f233b8de5e26300ddf735b464",
+      "top_level_keys": [
+        "error"
+      ],
+      "numeric_limit_fields": {}
+    },
+    {
+      "path": "/v1/models/deepseek-v4.1-flash",
+      "http_status": 200,
+      "response_sha256": "87b482aff4402bd6b42435ec2de6edacea872d7de6610eb2ef50dfd929faf264",
+      "top_level_keys": [
+        "error"
+      ],
+      "numeric_limit_fields": {}
+    },
+    {
+      "path": "/v1beta/models/gemini-3.8-flash",
+      "http_status": 404,
+      "numeric_limit_fields": {}
+    }
+  ]
+}

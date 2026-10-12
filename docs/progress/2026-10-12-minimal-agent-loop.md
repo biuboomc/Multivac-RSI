@@ -395,3 +395,43 @@ second-round changes, final selection and final native evidence are still pendin
 The original Agent worker `rsi-20261013-013819-f2d446-386877` and controller
 PID2004110 remained live at the latest observation. Do not replay its research
 actions from the Host or restart while these handles are still active.
+
+## Run 20 ended: functional three-framework loop (2026-10-13)
+
+The controller has exited and all six identified jobs (Agent, two TRAIN, two
+HEVAL, one INFER) were confirmed Stopped. Agent selected attempt-2, wrote its
+stop marker and retained native evidence. Both training data hashes differ;
+the second submission follows first completed-feedback read and evolves from
+the first owned checkpoint. vLLM's model digest matches the selected second
+candidate. The read-only audit checked native archive/member/checkpoint hashes,
+Gate Agent origins, native CLI mentions, feedback order, completed operations,
+persisted candidate_selection and resource receipts. It uses the selection
+artifact/event, not the earlier scoring feedback's stale selected=false field.
+
+Full operation-loop evidence is `docs/evidence/2026-10-13-minimal-agent-loop-20.json`
+and `2026-10-13-minimal-agent-loop-20-audit.json`. The former now reports
+nonempty_text_output_count separately: inference completed with four rows, four
+generated tokens, and zero nonempty text outputs. Scores remain 0.0/0.0; no
+accuracy improvement is claimed. Native execution has 68 steps inside one
+Harness turn; two research rounds do not require two outer harness invocations.
+The archive also records 27 retry events, so one completed run does not establish
+stable API availability. Scope is operation-loop validation, not full platform,
+API hard-budget enforcement, production recovery or five-paper completion.
+
+MiniCPM environment preflight used the exact prepared training image, offline,
+read-only model assets, CPU only, 4 CPU / 16GB limits and no training/generation.
+The first diagnostic failed because the image's Python entrypoint interpreted
+the supplied interpreter binary as a script; it never reached model loading.
+The second explicitly selected the pinned interpreter as entrypoint and loaded
+MiniCPM5-2B in bf16, parameter count 2516756480. LlamaFactory's existing template
+parser (template=null) preserved the native Jinja template and matched its token
+sequence for a neutral format fixture, avoiding a model-name branch or a custom
+template implementation. GPU training compatibility remains unverified.
+Receipt: `docs/evidence/2026-10-13-minicpm-llamafactory-compatibility.json`.
+
+Ordinary model metadata probes made zero generation requests. The model list
+exposes no numeric limits, single-model endpoints return JSON error envelopes
+with HTTP200, and native Gemini model retrieval returns404. Record:
+`docs/evidence/2026-10-13-api-model-metadata.json`. Do not interpret HTTP200 alone
+as a usable model-cap contract or substitute assumed alias limits for reviewed
+request bounds. The original API/model selection remains unchanged.

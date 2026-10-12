@@ -1,0 +1,24 @@
+{
+  "classification": "offline_model_framework_compatibility",
+  "acceptance": false,
+  "model_type": "llama",
+  "model_class": "LlamaForCausalLM",
+  "parameter_count": 2516756480,
+  "dtype": "torch.bfloat16",
+  "device": "cpu",
+  "dependencies": {
+    "llamafactory": "0.9.3",
+    "transformers": "4.52.4",
+    "torch": "2.10.0+cu130",
+    "peft": "0.15.2"
+  },
+  "template_selection": null,
+  "template_class": "ReasoningTemplate",
+  "native_chat_template_preserved": true,
+  "training_sequence_matches_native": true,
+  "training_sequence_tokens": 19,
+  "native_sequence_tokens": 19,
+  "training_performed": false,
+  "inference_performed": false,
+  "benchmark_evaluation_performed": false
+}

@@ -1,6 +1,30 @@
 # 当前统一平台验收进度
 
-## 当前优先级（2026-10-12）
+## 当前优先级（2026-10-13）
+
+run 20 已结束并通过三框架的 Agent 自主操作闭环核对：两轮 LlamaFactory 训练/
+lm-eval 评测，反馈后的不同数据，vLLM 加载选定的第二轮权重，Agent 最终选择
+attempt-2 并写停止声明。原生 trace/checkpoint 已留存并校验摘要，六个相关作业
+均确认 Stopped。证据：[完整记录](evidence/2026-10-13-minimal-agent-loop-20.json)、
+[跨日志核对](evidence/2026-10-13-minimal-agent-loop-20-audit.json)。
+
+验收范围是操作链路，不是模型性能或平台总目标：两轮分数均为 0.0；四条
+公开推理输出都是空文本、各生成1 token。Collector 已分别报告执行状态、输出
+数量和非空文本数量，2项相关检查通过。一次 Harness turn 内含68个 SDK step；
+研究迭代数是两轮，不能用外层 turn=1 否定实际反馈闭环。
+
+接下来准备五项真实协议，先核对 MiniCPM 与所选库/镜像。离线 CPU 加载已确认
+MiniCPM5-2B（LlamaForCausalLM，2,516,756,480参数）可在 LlamaFactory0.9.3 /
+Transformers4.52.4 中加载；template=null 自动解析原生模板，探测序列与原生
+tokenizer一致。这不是 GPU训练、生成或论文验收。接口上下文/总输出上限没有
+从当前 API 模型元数据端点返回；API 请求前的硬预算仍缺可信路由依据，已询问
+用户，未编造 cap，也未启动新的五任务 API运行。生产恢复、物理负向边界、多层
+RSI和外部用户首次接入仍需验证。Monitor网页继续排在这些前置闭环之后。
+
+当前总目标未完成，五项最新统一平台协议验收完成数仍不增加。
+接手先读 [开发交接](DEVELOPER_HANDOFF.md)。下文是逐阶段历史观察，PID不是活进程证明。
+
+## 历史观察：run 20 进行中及此前运行
 
 2026-10-13 更新：run 19 已结束，1 turn、0 completed_attempts，
 stop=continuation_missing；本地 Driver 作业已 Stopped。用户要求后续继续使用原 API，

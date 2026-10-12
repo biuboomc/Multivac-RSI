@@ -1,0 +1,77 @@
+{
+  "scope": "Agent-owned training/inference/evaluation operation loop; not overall platform or benchmark completion",
+  "run_id": "minimal-agent-loop-20261013-20",
+  "functional_loop_verified": true,
+  "checks": {
+    "agent_report_success": true,
+    "native_archive_hash": true,
+    "checkpoint_archive_hash": true,
+    "native_manifest_identity": true,
+    "native_file_hashes": true,
+    "research_requests_agent_origin": true,
+    "all_required_operations": true,
+    "native_research_tool_calls": true,
+    "agent_authored_stop_marker": true,
+    "changed_data_after_feedback": true,
+    "completed_training": true,
+    "final_selection": true,
+    "inference_on_selected_weights": true,
+    "training_inference_resources_released": true,
+    "two_library_evaluations": true
+  },
+  "native_bash_call_count": 58,
+  "native_cli_command_mentions": {
+    "rsiplat train submit": 3,
+    "rsiplat train evaluate": 3,
+    "rsiplat infer submit": 2,
+    "rsiplat eval request-final": 2
+  },
+  "agent_gate_counts": {
+    "train.submit": 2,
+    "train.evaluate": 2,
+    "infer.submit": 1,
+    "eval.request_final": 1
+  },
+  "native_event_types": {
+    "agent/inbox/spliced": 2,
+    "turn/start": 1,
+    "step/start": 68,
+    "system/message": 1,
+    "user/message": 2,
+    "request/header": 1,
+    "request/context": 1,
+    "session/title": 1,
+    "assistant/attempt": 27,
+    "llm/retry": 27,
+    "llm/retry-started": 27,
+    "assistant/message": 68,
+    "tool/call": 67,
+    "todo/write": 8,
+    "tool/result": 67,
+    "step/end": 68,
+    "turn/end": 1
+  },
+  "selected_attempt_id": "attempt-2",
+  "selected_model_sha256": "d5d55da282acd6982fa2eb77ab2b935bd8367e7a4d172e9d8594f9d0b27391c7",
+  "metrics": [
+    {
+      "tiny_arithmetic.sample_len": 2.0,
+      "tiny_arithmetic.exact_match,none": 0.0,
+      "tiny_arithmetic.exact_match_stderr,none": 0.0
+    },
+    {
+      "tiny_arithmetic.sample_len": 2.0,
+      "tiny_arithmetic.exact_match,none": 0.0,
+      "tiny_arithmetic.exact_match_stderr,none": 0.0
+    }
+  ],
+  "quality_improvement_claimed": false,
+  "remaining_unverified": [
+    "physical negative-boundary tests",
+    "API request budget enforcement",
+    "production recovery",
+    "five task protocols",
+    "N-layer RSI",
+    "external-user onboarding"
+  ]
+}
