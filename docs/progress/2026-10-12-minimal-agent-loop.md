@@ -207,3 +207,26 @@ CLI, rejecting the observed malformed input before allocation, and contract
 immutability. Run 15 started with this discoverable contract and otherwise the
 same Driver/Target/images/evaluator/48-hour queue configuration. Full
 three-framework acceptance remains pending.
+
+Run 15 ended with `continuation_missing` and zero training jobs. Its three
+retained request snapshots used plain recipe keys (`dataset`, `learning_rate`,
+`max_steps`) instead of authorized JSON pointers. A generic exception projection
+hid the correctable recipe syntax/scope error. The record is
+[`2026-10-12-minimal-agent-loop-15.json`](../evidence/2026-10-12-minimal-agent-loop-15.json).
+
+Training discovery now includes its request schema and documents `changes` as
+an authorized JSON Pointer map. Recipe syntax/scope validation happens before
+data snapshot or resource allocation and returns a fixed public explanation
+referencing `mutable_fields`, without copying values or private error messages.
+The same unchanged policy is applied again when compiling the plan; permissions
+are not relaxed. 36 related Agent-entry/recipe/evaluation-handoff tests passed,
+including correcting a rejected request under the original request ID and
+allocating only once. Seven initial setup errors came from an omitted
+`demo_control` test fixture in the uploaded source subset; supplying that fixture
+made all seven affected tests pass.
+
+Run 16 was prepared with this training interface and the inference contract,
+passed plugin validation, and started independently. It retains the verified
+framework image digests, GPT-6-luna Chat configuration, two-hour execution
+limits and 48-hour allocation readiness. Acceptance is pending; Host operator
+work has not supplied research data or submitted research operations.

@@ -169,6 +169,12 @@ class TrainingAction:
         evaluation={'enabled':available,
                     'operation':'train.evaluate','requires_completed_job':True}
         return {**caps.agent_projection(),'evaluation_handoff':evaluation,'adapter':self.adapter.capabilities().name,
+            'request_schema':{'type':'object','required':['data_path'],'additionalProperties':False,
+                'properties':{'data_path':{'type':'string','minLength':1},
+                    'changes':{'type':'object','propertyNames':{'pattern':'^/'},
+                        'description':'Keys are canonical JSON pointers within mutable_fields. Omit fixed recipe fields; an empty object uses the base recipe.'},
+                    'base_job_id':{'type':'string','minLength':1,
+                        'description':'A completed owned training job, only when allow_model_evolution is true.'}}},
             'input_contract':thaw_json(self.adapter.capabilities().input_contract),
             'algorithms':sorted(self.adapter.capabilities().algorithms),
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
@@ -260,6 +266,9 @@ class TrainingAction:
         body=json.loads(self.artifacts.read_text(request))
         if not isinstance(body,dict) or set(body)-{'data_path','changes','base_job_id'}:
             raise TaskActionError('training request may only select data, recipe changes and an authorized base job')
+        try:self.policy.apply(body.get('changes',{}))
+        except (ValueError,PermissionError):
+            raise TaskActionError('changes must map allowed canonical JSON pointers to values; use mutable_fields from train.describe and omit fixed recipe fields') from None
         data_path=workspace_relative(body.get('data_path'))
         if not any(data_path==root or root in data_path.parents for root in self.data_roots):
             raise TaskActionError('training data is outside configured modification roots')

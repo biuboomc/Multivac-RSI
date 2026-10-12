@@ -49,6 +49,7 @@ def test_cli_submits_observes_and_reuses_only_identical_request(entry):
     host,action,cli,write=entry
     description=cli('describe')['result']
     assert description['mutable_fields']==['/learning_rate']
+    assert description['request_schema']['properties']['changes']['propertyNames']['pattern']=='^/'
     assert str(host.run_dir) not in json.dumps(description)
     write('request.json')
     first=cli('submit','--path','request.json','--request-id','round1')['result']
@@ -82,6 +83,21 @@ def test_agent_cannot_override_execution_scope_or_model_source(entry,body):
     result=cli('submit','--path','denied.json','--request-id','denied',ok=False)
     assert not result['ok'] and not host.gateway._live
     assert str(host.run_dir) not in json.dumps(result)
+
+
+@pytest.mark.parametrize('changes',[{'learning_rate':2e-5},{'/dataset':'private sentinel'}])
+def test_recipe_rejection_guides_correction_without_exposing_values(entry,changes):
+    host,_,cli,write=entry
+    write('request.json',changes=changes)
+    rejected=cli('submit','--path','request.json','--request-id','correctable',ok=False)
+    projected=json.dumps(rejected)
+    assert 'canonical JSON pointers' in projected and 'mutable_fields' in projected
+    assert 'private sentinel' not in projected and str(host.run_dir) not in projected
+    assert not host.gateway._live
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','correctable')
+    assert cli('wait','correctable')['result']['state']=='completed'
+    assert len(host.gateway._live)==1
 
 
 def test_host_side_research_submission_is_rejected(entry):
