@@ -346,3 +346,8 @@ collection及terminal seal保存原摘要/proxy回执；restore_training对照�
 patch、评测指纹绑定，重复目录拒绝启动。训练恢复采用CPU结算/协议替身；外层
 backend仍resume_running=false，运行中多命令、baseline/独立Formal评分和完整
 任务验收未完成。见`evidence/2026-10-13-ai4ai-settled-training-recovery.json`。
+
+共享评测桥后续84项Linux检查通过：显式resume_callback与resume_running一起
+选择，状态v2保存冻结target，重复原handle只收集一次；失败保留running，不能
+通过取消本地收集回调伪造原评分取消。AI4AI尚未装配实际回调，其现有backend
+仍resume_running=false。见`evidence/2026-10-13-evaluation-running-recovery.json`。

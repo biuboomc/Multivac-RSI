@@ -359,3 +359,23 @@ replay_execution.json，保存冻结patch引用/摘要、评测指纹、profile/
 检查collected/sealed两种窗口、proxy/Formal、重复恢复和计划/摘要/反馈篡改拒绝；
 外层绑定检查确认记录先于runner调用且重复调用不执行。不是MiniCPM实训或
 完整AI4AI Formal验收。
+
+## 共享评测桥的显式运行恢复
+
+ThreadedEvaluationBackend 可由可信插件装配 resume_callback(handle, frozen_target)，
+并显式声明 resume_running=true；两者必须一起选择。默认仍只恢复完成回执，
+不能取消运行中的评分。新私有状态使用 rsiplat.threaded_evaluation_state.v2，
+包含完整冻结target与其摘要；外部生命周期API仍为v1。没有旧状态转换或缺字段
+回退。运行中恢复前核验原handle、状态/目标摘要、时间与能力要求，不调用普通
+factory或score。回调负责验证原资源/候选并收集，公共桥再核验原评测目标/候选的
+回执身份后提交completed。
+
+同handle重复resume只调度一次。回调观察失败、回执身份不匹配或状态提交失败，
+保持原running身份；status/wait报告EvaluationObservationError，不写failed或
+自动重评测。回调尚在本地队列不意味着远端评分未运行，不能通过cancel_pending
+把这种原running操作标为cancelled。实际取消能力仍未提供。
+
+84项Linux检查通过，覆盖显式选择/default拒绝、目标或旧格式拒绝、同handle
+去重、恢复观察/回执失败不改变原running、排队的收集回调不能取消原运行，
+并回归Broker观察边界、共享评测契约和AI4AI adapter。恢复场景是受控状态/回调
+测试，尚未装配AI4AI的实际原replay收集回调，也不是生产控制进程重启验收。

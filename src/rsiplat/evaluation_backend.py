@@ -1,8 +1,8 @@
 """Versioned evaluation lifecycle, independent of library and compute vendor.
 
 The threaded bridge runs existing synchronous library adapters asynchronously.
-It can cancel queued work and restore completed receipts, but cannot interrupt
-an already-running scorer or reconnect to a live scorer after Host restart.
+It can cancel queued work and restore completed receipts. Running restoration
+requires an explicitly selected trusted callback; running cancellation is unsupported.
 Native backends implement the same contract with their actual capabilities.
 """
 
@@ -23,6 +23,7 @@ from rsiplat.adapters import EvaluationReceipt
 from rsiplat.config_snapshot import freeze_json, thaw_json
 
 API_VERSION = "rsiplat.evaluation_backend.v1"
+STATE_VERSION = 'rsiplat.threaded_evaluation_state.v2'
 LIFECYCLE_CAPABILITIES = frozenset({"asynchronous", "cancel_pending", "cancel_running", "resume_running", "resume_completed"})
 _TERMINAL = frozenset({"completed", "failed", "cancelled"})
 
@@ -288,11 +289,13 @@ class _Evaluation:
 
 
 class ThreadedEvaluationBackend:
-    def __init__(self, factory: Callable[[Mapping[str, object]], object], capabilities: EvaluationCapabilities, *, max_workers: int = 1):
+    def __init__(self, factory: Callable[[Mapping[str, object]], object], capabilities: EvaluationCapabilities, *, max_workers: int = 1, resume_callback=None):
         if not capabilities.asynchronous:
             raise EvaluationCapabilityError("threaded bridge must declare asynchronous execution")
-        if capabilities.cancel_running or capabilities.resume_running:
+        if capabilities.cancel_running or capabilities.resume_running != (resume_callback is not None):
             raise EvaluationCapabilityError("synchronous bridge cannot provide running cancellation or live resume")
+        if resume_callback is not None and not callable(resume_callback):raise TypeError('evaluation recovery must be callable')
+        self._resume_callback=resume_callback
         self._factory = factory
         self._capabilities = capabilities
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="rsiplat-eval")
@@ -318,10 +321,10 @@ class ThreadedEvaluationBackend:
             "artifact": receipt.artifact, "metadata": thaw_json(receipt.metadata),
         }
         document = {
-            "schema_version": API_VERSION, "id": status.handle.id, "backend": status.handle.backend,
+            "schema_version": API_VERSION, "state_schema_version":STATE_VERSION, "id": status.handle.id, "backend": status.handle.backend,
             "run_dir": str(status.handle.run_dir), "state": status.state,
             "created_at": status.created_at, "started_at": status.started_at, "ended_at": status.ended_at,
-            "error": status.error, "target_sha256": _digest(entry.target), "receipt": receipt_data,
+            "error": status.error, "target_sha256": _digest(entry.target), "target":thaw_json(entry.target), "receipt": receipt_data,
             "failure": status.failure.agent_projection() if status.failure is not None else None,
             "measured_usage": thaw_json(entry.measured_usage) if entry.measured_usage is not None else None,
         }
@@ -386,6 +389,8 @@ class ThreadedEvaluationBackend:
     def status(self, handle: EvaluationHandle) -> EvaluationStatus:
         entry = self._entry(handle)
         with entry.lock:
+            if entry.status.state=='running' and entry.future is not None and entry.future.done() and entry.future.exception() is not None:
+                raise EvaluationObservationError('evaluation recovery unresolved; original handle retained')
             return entry.status
 
     def wait(self, handle: EvaluationHandle, *, timeout_s: float | None = None) -> EvaluationStatus:
@@ -394,9 +399,13 @@ class ThreadedEvaluationBackend:
             try:
                 entry.future.result(timeout=timeout_s)
             except FutureWaitTimeout as exc:
+                if entry.future.done() and entry.future.exception() is not None:
+                    raise EvaluationObservationError('evaluation recovery unresolved; original handle retained') from exc
                 # Python 3.10's Future timeout is not the built-in exception.
                 # Keep one public observation contract across runtime versions.
                 raise TimeoutError("evaluation observation timed out; original handle remains live") from exc
+            except Exception as exc:
+                raise EvaluationObservationError('evaluation recovery unresolved; original handle retained') from exc
         return self.status(handle)
 
     def cancel(self, handle: EvaluationHandle) -> EvaluationStatus:
@@ -404,6 +413,8 @@ class ThreadedEvaluationBackend:
         with entry.lock:
             if entry.status.state in _TERMINAL:
                 return entry.status
+            if entry.status.state=='running':
+                raise EvaluationCapabilityError('running cancellation is not supported by this evaluation bridge')
             if not self._capabilities.cancel_pending:
                 raise EvaluationCapabilityError("queued cancellation is disabled for this evaluation backend")
             if entry.future is not None and entry.future.cancel():
@@ -413,9 +424,13 @@ class ThreadedEvaluationBackend:
         raise EvaluationCapabilityError("running cancellation is not supported by this evaluation bridge")
 
     def resume(self, handle: EvaluationHandle) -> EvaluationHandle:
-        if not self._capabilities.resume_completed:
+        with self._lock:return self._resume_locked(handle)
+
+    def _resume_locked(self,handle):
+        if not self._capabilities.resume_completed and not self._capabilities.resume_running:
             raise EvaluationCapabilityError("completed receipt restoration is disabled for this evaluation backend")
         if handle.id in self._jobs:
+            if self._capabilities.resume_running and self._jobs[handle.id].status.state=='running':return handle
             if self.status(handle).state != "completed":
                 raise EvaluationCapabilityError("live resume is not supported by this evaluation bridge")
             return handle
@@ -424,21 +439,52 @@ class ThreadedEvaluationBackend:
             digest = document.pop("sha256")
             if digest != _digest(document):
                 raise EvaluationBackendError("evaluation state integrity mismatch")
+            if document.get('state_schema_version')!=STATE_VERSION:raise EvaluationBackendError('unsupported evaluation state schema')
             if (document["schema_version"], document["id"], document["backend"], document["run_dir"]) != (API_VERSION, handle.id, self._capabilities.name, str(handle.run_dir)):
                 raise EvaluationBackendError("evaluation handle identity mismatch")
+            target=freeze_json(document['target'])
+            if document['target_sha256']!=_digest(target):raise EvaluationBackendError('retained evaluation target differs')
+            if document['state']=='running' and self._capabilities.resume_running:
+                if document['receipt'] is not None or document['failure'] is not None or document['ended_at'] is not None:
+                    raise EvaluationBackendError('running evaluation conflicts with terminal evidence')
+                status=EvaluationStatus(handle,'running',document['created_at'],document['started_at'])
+                validate_evaluation_status(status,handle)
+                reasons=self._capabilities.unsupported(target)
+                if reasons:raise EvaluationCapabilityError('; '.join(reasons))
+                measured=document['measured_usage']
+                if measured is not None:measured=freeze_json(validate_evaluation_usage(measured))
+                entry=_Evaluation(status,target,measured_usage=measured)
+                self._jobs[handle.id]=entry
+                entry.future=self._pool.submit(self._recover,entry)
+                return handle
             if document["state"] != "completed":
                 raise EvaluationCapabilityError("only completed receipts can be restored by this bridge")
+            if not self._capabilities.resume_completed:raise EvaluationCapabilityError('completed receipt restoration is disabled')
             receipt = EvaluationReceipt(**document["receipt"])
-            receipt = validate_evaluation_receipt(receipt, {})
+            receipt = validate_evaluation_receipt(receipt, target)
             status = EvaluationStatus(handle, "completed", document["created_at"], document["started_at"], document["ended_at"])
             measured=document['measured_usage']
             if measured is not None:measured=freeze_json(validate_evaluation_usage(measured))
-            entry = _Evaluation(status, {}, receipt=receipt,measured_usage=measured)
+            entry = _Evaluation(status, target, receipt=receipt,measured_usage=measured)
             with self._lock:
                 self._jobs[handle.id] = entry
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise EvaluationBackendError(f"cannot restore evaluation receipt: {exc}") from exc
         return handle
+
+    def _recover(self,entry):
+        # Failure to observe original work is not proof it stopped. Do not
+        # overwrite its persisted running identity or call ordinary score.
+        receipt=self._resume_callback(entry.status.handle,entry.target)
+        receipt=validate_evaluation_receipt(receipt,entry.target)
+        with entry.lock:
+            original_status=entry.status
+            entry.receipt=receipt
+            entry.status=replace(entry.status,state='completed',ended_at=time.time())
+            try:self._persist(entry)
+            except Exception:
+                entry.status=original_status;entry.receipt=None
+                raise
 
     def receipt(self, handle: EvaluationHandle) -> EvaluationReceipt | None:
         entry = self._entry(handle)
