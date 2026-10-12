@@ -1,0 +1,13 @@
+{
+  "scope": "Output checkpoint before release and original settled-operation finalization",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "checks": [
+    {"junit": "collected-controller-restart-results.xml", "passed": 1, "kind": "actual fresh-process CPU controller restart"},
+    {"junit": "collected-output-recovery-final-results.xml", "passed": 109, "failures": 0, "errors": 0, "includes_restart_test": true}
+  ],
+  "restart_counts": {"original_provisions": 1, "original_starts": 1, "restored_provisions": 0, "restored_starts": 0, "restored_attachments": 0},
+  "interfaces": ["TrainService.with_collection_observer", "OperationRecord.record_collection", "OperationEvidence.collection_snapshot", "OperationRecord.restore_collected"],
+  "limits": ["actual process test covers settled CPU operation, not live rjob fencing", "AAR task publication/finalization tested with explicit protocol fixtures", "full scientific protocols unverified", "missing collection or settlement remains unresolved", "terminal-publication/state-update interruption not covered", "failed command finalization not covered"],
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

@@ -330,5 +330,10 @@ AAR 已提供显式 train_recovery=terminal/tracked 配置，默认 terminal。t
 活动操作只收集原命令。83项相关检查及后续36项检查通过，详见
 `evidence/2026-10-13-aar-original-execution-recovery.json`。
 
-任务收集为受控协议测试；生产重启/fencing、已release未封存窗口、完整 AAR
-研究协议尚未验收。没有新增 GPU/API 实跑，五任务完成状态不因此改变。
+任务收集为受控协议测试；生产重启/fencing、完整 AAR 研究协议尚未验收。
+后续109项Linux检查通过：共享服务在release前记录输出检查点，释放后可凭原
+账本结算恢复收尾。独立CPU控制进程强制退出后由新进程完成封存，恢复零申请/
+零启动/零接回。AAR发布中断通过临时目录与排他回执发布处理。详情见
+`evidence/2026-10-13-collected-output-recovery.json`。缺失检查点/结算、失败命令
+收尾、terminal已写但state未更新等窗口仍待完成。没有新增 GPU/API 实跑，
+五任务完成状态不因此改变。

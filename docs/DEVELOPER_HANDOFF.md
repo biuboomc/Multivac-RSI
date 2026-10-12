@@ -228,7 +228,12 @@ MiniCPM加载与原生模板CPU检查已通过，见
    示例仍显式terminal，不假装具备生产恢复。公共original_execution核对单资源/
    命令，不按任务分支。83项相关检查及后续36项检查通过，任务收集使用协议替身，
    公共原命令接回另有CPU进程检查。下一步补释放后未封存窗口的阶段证据和完整
-   AAR/AI4AI状态机验收，不能自动重训。证据见
+   AAR/AI4AI状态机验收，不能自动重训。随后公共TrainService增加释放前输出回调，
+   OperationRecord/Evidence保存并核验collection检查点；有原账本结算时可恢复
+   收尾而不attach/申请/重训。独立CPU控制进程os._exit后由新进程完成封存已通过，
+   AAR接入该路径并以staging rename/排他回执发布处理发布中断。生产rjob、完整
+   AAR协议及其余中断窗口未验收。最新证据见
+   docs/evidence/2026-10-13-collected-output-recovery.json；此前证据见
    docs/evidence/2026-10-13-aar-original-execution-recovery.json。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。

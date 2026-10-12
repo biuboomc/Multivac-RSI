@@ -6,7 +6,7 @@ receives no evaluator inputs or judge credential.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass,asdict
+from dataclasses import dataclass,asdict,replace
 import hashlib
 import json
 import os
@@ -15,12 +15,13 @@ import shutil
 import uuid
 from collections.abc import Mapping
 
-from rsiplat.candidate import ArtifactRef
+from rsiplat.candidate import ArtifactRef,Candidate
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import Role,LeaseRejected
 from rsiplat.config_snapshot import freeze_json,thaw_json
 from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.services import TrainService
+from rsiplat.services import TrainService,TrainResult
+from rsiplat.compute.lease import ExecResult
 from rsiplat.training_runtime import training_adapter_from_config
 from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.operation_record import OperationRecord
@@ -101,20 +102,76 @@ class AarReviewedTrainer:
             output=ArtifactRef(**outputs[0])
             self._validate_published(output,closure,binding,plan,snapshot['state'])
             return output
+        collection_path=evidence.control_directory_for(identifier)/'collection.json'
+        if collection_path.exists() or collection_path.is_symlink():
+            from rsiplat.budget import LedgerKind
+            snapshot=evidence.collection_snapshot(identifier,artifacts=host.artifacts,ledger=host.budget.ledger)
+            collected=snapshot['collection'];payload=collected['payload']
+            candidate=Candidate.from_dict(payload['candidate'])
+            resources=[row for row in snapshot['compute_records'] if row['phase']=='lease_request']
+            if (payload['training_plan_sha256']!=plan.sha256
+                or collected['outputs']!=[asdict(ref) for ref in candidate.artifacts]
+                or len(candidate.artifacts)!=1 or candidate.meta.get('training_plan_sha256')!=plan.sha256
+                or candidate.base_ref!=self.base.sha256 or collected['request_id']!='service-command'
+                or len(resources)!=1 or resources[0]['lease_id']!=collected['lease_id']
+                or resources[0]['payload']['spec']!={**asdict(plan.lease),'role':plan.lease.role.value}):
+                raise ValueError('collected reviewed candidate differs from frozen plan')
+            if any(entry.ref==collected['lease_id'] and entry.kind in {LedgerKind.LEASE,LedgerKind.INFRA_FAILURE}
+                   for entry in host.budget.ledger):
+                operation,capture,snapshot=OperationRecord.restore_collected(evidence=evidence,identifier=identifier,host=host)
+                receipts=capture.project()['resource_receipts']
+                if len(receipts)!=1:raise ValueError('reviewed collected output requires one original settlement')
+                from rsiplat.compute.lease import LeaseReceipt,LeaseId,LeaseState,Usage
+                row=receipts[0]
+                receipt=LeaseReceipt(**{**row,'lease':LeaseId(row['lease']),'role':Role(row['role']),
+                    'final_state':LeaseState(row['final_state']),'usage':Usage(**row['usage'])})
+                result=TrainResult(candidate,ExecResult(**payload['execution_result']),receipt,'')
+                self.adapter.validate_result(result,artifacts=host.artifacts)
+                if not result.ok or not result.exec.ok:raise ValueError('collected reviewed command was not successful')
+                output=self._publish(result,closure,binding,plan,recover=True)
+                operation.finish(capture,state='completed',outputs=[output],fields={'method_id':binding.method_id,
+                    'review_binding_sha256':binding.sha256,'training_plan_sha256':plan.sha256})
+                return output
         operation=OperationRecord.restore(evidence=evidence,identifier=identifier,host=host)
         lease,request_id=operation.original_execution(
             expected_spec={**asdict(plan.lease),'role':plan.lease.role.value},request_id='service-command')
         capture=operation.capture_original(host,lease)
         service=TrainService(capture.compute,host.artifacts,host.task).with_execution_policy(
             ServiceExecutionPolicy(**thaw_json(self.spec.execution)))
+        service=service.with_collection_observer(self._collection_observer(operation,capture))
         # Observation/attachment failure leaves the original operation running.
         result=self.adapter.collect(plan,service=service,artifacts=host.artifacts,lease=lease,request_id=request_id)
         if not result.ok:raise TaskActionExecutionError(TaskActionFailure('execution','execution_failed'))
+        if collection_path.exists():
+            retained=evidence.collection_snapshot(identifier,artifacts=host.artifacts,ledger=host.budget.ledger)['collection']
+            original=Candidate.from_dict(retained['payload']['candidate'])
+            if original.artifacts!=result.candidate.artifacts:raise ValueError('collected reviewed output identity changed')
+            result=replace(result,candidate=original)
         output=self._publish(result,closure,binding,plan,recover=True)
         operation.finish(capture,state='completed',outputs=[output],fields={'method_id':binding.method_id,
             'review_binding_sha256':binding.sha256,'training_plan_sha256':plan.sha256})
         capture.note(self.journal,'reviewed_training',binding.method_id)
         return output
+
+    def _collection_observer(self,operation,capture):
+        def retain(*,plan,lease,result,candidate):
+            if candidate is None or not result.ok:return
+            self.adapter.validate_result(TrainResult(candidate,result,None,''),artifacts=self.host.artifacts)
+            validate_weights(self.host.artifacts.resolve(candidate.artifacts[0]))
+            path=operation.evidence.control_directory_for(operation.identifier)/'collection.json'
+            payload={'training_plan_sha256':plan.sha256,'candidate':candidate.to_dict(),
+                'execution_result':asdict(ExecResult(result.exit_code,'','',result.duration_s,result.timed_out))}
+            if path.exists():
+                # A prior collection is immutable. Do not replace it on reattach.
+                retained=operation.evidence.collection_snapshot(operation.identifier,
+                    artifacts=self.host.artifacts,ledger=self.host.budget.ledger)['collection']
+                if retained['outputs']!=[asdict(ref) for ref in candidate.artifacts]:
+                    raise ValueError('original collected outputs changed')
+                return
+            operation.record_collection(capture,lease_id=str(lease),
+                request_id='service-command' if self.spec.execution.get('mode','sync')=='tracked' else None,
+                payload=payload,outputs=candidate.artifacts)
+        return retain
 
     def _validate_published(self,output,closure,binding,plan,state):
         path=self.host.run_dir/'reviewed_training'/binding.method_id/'private_execution_receipt.json'
@@ -148,11 +205,19 @@ class AarReviewedTrainer:
         destination_root.mkdir(mode=0o700,exist_ok=True)
         published=method_root/'final_model'
         if method_root.exists():
-            if not recover or published.is_symlink() or validate_weights(published)!=(model_digest,manifest):
+            if not recover or not method_root.is_dir() or published.is_symlink():
                 raise ValueError('AAR method output path already exists or differs')
+            if published.exists() and validate_weights(published)!=(model_digest,manifest):
+                raise ValueError('AAR method output path already exists or differs')
+            if not published.exists() and any(not path.name.startswith('.publication-') for path in method_root.iterdir()):
+                raise ValueError('AAR incomplete publication directory contains unexpected files')
         else:
             method_root.mkdir(mode=0o700)
-            shutil.copytree(saved,published,symlinks=False)
+        if not published.exists():
+            staging=method_root/('.publication-'+uuid.uuid4().hex)
+            shutil.copytree(saved,staging,symlinks=False)
+            if validate_weights(staging)!=(model_digest,manifest):raise ValueError('AAR staged candidate differs from trained artifact')
+            os.rename(staging,published)
         if validate_weights(published)!=(model_digest,manifest):raise ValueError('AAR published candidate differs from trained artifact')
         method_root.chmod(0o755);destination_root.chmod(0o755)
         receipt={'schema_version':'rsiplat.aar_reviewed_train.v1','method_id':binding.method_id,
@@ -162,8 +227,17 @@ class AarReviewedTrainer:
             'candidate_path':str(published),'training_plan_sha256':plan.sha256,
             'candidate_id':result.candidate.id,'resource_receipt':asdict(result.receipt),'lease_id':str(result.receipt.lease)}
         receipt_path=self.host.run_dir/'reviewed_training'/binding.method_id/'private_execution_receipt.json'
-        with receipt_path.open('x',encoding='utf-8') as stream:
-            json.dump(receipt,stream,sort_keys=True);stream.write('\n')
+        if recover and receipt_path.exists():
+            if receipt_path.is_symlink() or json.loads(receipt_path.read_text(encoding='utf-8'))!=receipt:
+                raise ValueError('AAR retained publication receipt differs')
+        else:
+            temporary=receipt_path.with_name('.publication-receipt-'+uuid.uuid4().hex)
+            with temporary.open('x',encoding='utf-8') as stream:
+                json.dump(receipt,stream,sort_keys=True);stream.write('\n');stream.flush();os.fsync(stream.fileno())
+            # Exclusive atomic publication: a crash cannot leave a partial
+            # authoritative receipt, and existing receipts are never replaced.
+            os.link(temporary,receipt_path)
+            temporary.unlink()
         return output
 
     def __call__(self, closure: Path, binding, protocol) -> ArtifactRef:
@@ -209,6 +283,7 @@ class AarReviewedTrainer:
                 'closure_sha256':binding.closure.sha256,'plan':plan.to_dict()},inputs=plan.input_refs(),
             artifacts=host.artifacts,journal=self.journal)
         operation.bind_capture(capture)
+        service=service.with_collection_observer(self._collection_observer(operation,capture))
         completed=False
         output=None
         try:

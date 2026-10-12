@@ -289,5 +289,31 @@ OperationRecord.original_execution 校验单资源规格及明确命令身份，
 任务收集测试采用明确的协议替身；公共 original_execution 规格拒绝与接回另有
 实际 CPU 子进程检查。83 项相关 Linux 检查通过，随后加入启动前拒绝和规格核验
 后 36 项相关检查通过。尚未证明生产控制进程崩溃/fencing、完整 AAR 训练/评测
-恢复，或已释放资源但尚未封存/发布的中断窗口。已释放但未封存的操作仍拒绝
-重新执行；需要继续设计可验证的收集/发布阶段证据，而不是自动重训。
+恢复。后续已新增下述收集检查点，覆盖已收集输出且有原结算证据的释放后收尾；
+没有输出检查点或结算证据时仍拒绝重新执行。
+
+## 已收集输出的释放后恢复
+
+TrainService.with_collection_observer 是可信装配者的可选回调，在输出制品收集后、
+资源释放前运行，正常执行与原命令收集使用相同接口。回调不决定研究修改或续轮。
+OperationRecord.record_collection 提交独立不可变 collection.json，绑定原 manifest、
+原租约/命令和 ComputeEvidenceLink，以及输出制品引用和插件声明的收集结果。
+它是运行中的阶段证据，不是 completed 或最终候选选择。
+
+OperationEvidence.collection_snapshot 校验摘要、原输入、制品字节、原计算绑定与
+共有账本。OperationRecord.restore_collected 只在 resumed Host 上核对全部原租约
+的唯一结算，将账本保留的 role/state、GPU规格、held/queue/provisioning/usage
+还原成回执，并复用完整回执核验。它不 attach、不申请、不执行、不再次计费；
+缺少或冲突的结算仍拒绝收尾。插件再验证自己的输出语义后才 finish 原操作。
+
+AAR 在训练服务回调中验证完整权重并保存 Candidate 与结果摘要；收尾核对原计划、
+固定 base、单资源规格和 service-command，再复用原发布与封存。重新收集时保留
+已记录 Candidate 身份。目录先复制到同目录私有 staging，校验后 rename 为
+final_model；回执先写入临时文件并 fsync，再以排他 hardlink 发布。复制或回执发布
+中断可以从原制品继续，不替换已有不一致输出/回执，不清理旧实验。
+
+新检查包括独立进程 os._exit 后由新进程凭原收集/结算完成封存，原进程一次 CPU
+申请/一次启动，恢复进程零申请/零启动/零接回。它验证释放后的控制进程中断窗口；
+不是生产 rjob 或运行中跨进程 fencing 验收。AAR 发布和任务收尾采用协议替身，
+完整训练/评测、缺失收集证据、失败命令收尾、终态文件已写但 state 未更新等窗口
+仍需继续验收。

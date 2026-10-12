@@ -1,0 +1,59 @@
+"""Abrupt controller exit after CPU release; fresh process finalizes evidence."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def test_collected_output_finalizes_in_fresh_process_after_abrupt_exit(tmp_path):
+    repository=Path(__file__).parents[2]
+    script=r'''
+import json,os,sys
+from pathlib import Path
+sys.path.insert(0,str(Path(sys.argv[1])/'tests'))
+from conftest import make_task
+from conformance.test_durable_compute_retention import RetainingFixture
+from rsiplat.host import Host
+from rsiplat.operation_evidence import OperationEvidence
+from rsiplat.operation_record import OperationRecord
+from rsiplat.service_receipts import ReceiptCapture
+from rsiplat.service_execution import ServiceExecutionPolicy
+from rsiplat.compute.lease import LeaseSpec,Role
+from rsiplat.candidate import ArtifactRef
+root=Path(sys.argv[2]);phase=sys.argv[3]
+backend=RetainingFixture(root/'units')
+host=Host.create(make_task(strict=False,train_gpu=0),backend,root/'run',resume=phase=='restore')
+folder=host.run_dir/'control/operation'
+if phase=='start':folder.mkdir()
+evidence=OperationEvidence(kind='custom-output',root=folder,authority={'run':host.authority.fingerprint})
+if phase=='start':
+    source=host.artifacts.add_text('original input','input.txt')
+    record=OperationRecord(evidence=evidence,identifier='original',binding='a'*64,
+        payload={'request':'Agent-owned fixture'},inputs={'input':source},artifacts=host.artifacts,journal=host.trajectory_journal())
+    capture=ReceiptCapture(host.host_compute());record.bind_capture(capture)
+    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    result=ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c',"print('original output')"],10)
+    output=host.artifacts.add_text(result.stdout,'output.txt')
+    record.record_collection(capture,lease_id=lease,request_id='service-command',payload={'exit_code':0},outputs=[output])
+    capture.compute.release(lease)
+    (root/'original-counts.json').write_text(json.dumps({'starts':backend.starts,'provisions':backend.provisions}))
+    os._exit(17) # no Host.close or graceful task finalization
+record,capture,snapshot=OperationRecord.restore_collected(evidence=evidence,identifier='original',host=host)
+output=ArtifactRef(**snapshot['collection']['outputs'][0])
+assert host.artifacts.read_text(output).strip()=='original output'
+record.finish(capture,state='completed',outputs=[output],fields={'recovered_after_release':True})
+state=evidence.terminal_snapshots(artifacts=host.artifacts,ledger=host.ledger)[0]['state']
+(root/'restored-counts.json').write_text(json.dumps({'starts':backend.starts,'provisions':backend.provisions,
+    'attachments':backend.attachments,'state':state['state'],'receipts':len(state['resource_receipts'])}))
+backend.pool.shutdown(wait=True);host.close()
+'''
+    env={**os.environ,'PYTHONPATH':str(repository/'src')+os.pathsep+os.environ.get('PYTHONPATH','')}
+    args=[sys.executable,'-c',script,str(repository),str(tmp_path)]
+    started=subprocess.run([*args,'start'],cwd=repository,env=env,capture_output=True,text=True,timeout=30)
+    assert started.returncode==17,started.stderr
+    restored=subprocess.run([*args,'restore'],cwd=repository,env=env,capture_output=True,text=True,timeout=30)
+    assert restored.returncode==0,restored.stderr
+    assert json.loads((tmp_path/'original-counts.json').read_text())=={'starts':1,'provisions':1}
+    assert json.loads((tmp_path/'restored-counts.json').read_text())=={
+        'starts':0,'provisions':0,'attachments':0,'state':'completed','receipts':1}

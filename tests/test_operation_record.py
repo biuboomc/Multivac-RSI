@@ -60,3 +60,45 @@ def test_live_resource_cannot_be_sealed_as_terminal(operation):
     capture.compute.release(lease)
     record.finish(capture,state='failed')
     assert evidence.terminal_snapshots(artifacts=host.artifacts,ledger=host.ledger)[0]['state']['state']=='failed'
+
+
+def test_collected_output_survives_release_before_terminal_commit(operation):
+    host,backend,evidence,record,capture=operation
+    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0))
+    capture.compute.wait(lease,'READY',2)
+    result=ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c',"print('original')"],10)
+    output=host.artifacts.add_text('collected weights fixture','output.txt')
+    record.record_collection(capture,lease_id=lease,request_id='service-command',
+        payload={'exit_code':result.exit_code},outputs=[output])
+    with pytest.raises(ValueError,match='settlement'):
+        OperationRecord.restore_collected(evidence=evidence,identifier='one',host=type('Resumed',(),{
+            'resumed':True,'artifacts':host.artifacts,'budget':host.budget})())
+    capture.compute.release(lease)
+    resumed=Host.create(host.task,backend,host.run_dir,resume=True)
+    try:
+        restored,original,snapshot=OperationRecord.restore_collected(evidence=evidence,identifier='one',host=resumed)
+        assert snapshot['collection']['outputs'][0]['sha256']==output.sha256
+        assert original.project()==capture.project()
+        restored.finish(original,state='completed',outputs=[output],fields={'collected_recovery':True})
+        assert evidence.terminal_snapshots(artifacts=resumed.artifacts,ledger=resumed.ledger)[0]['state']['collected_recovery'] is True
+        assert backend.starts==1
+    finally:resumed.close()
+
+
+@pytest.mark.parametrize('tamper',['digest','output','command'])
+def test_collected_checkpoint_rejects_tampering(operation,tamper):
+    import json
+    host,_,evidence,record,capture=operation
+    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c','pass'],10)
+    output=host.artifacts.add_text('original','output.txt')
+    record.record_collection(capture,lease_id=lease,request_id='service-command',payload={},outputs=[output])
+    path=evidence.control_directory_for('one')/'collection.json'
+    body=json.loads(path.read_text())
+    if tamper=='digest':body['collection_sha256']='a'*64
+    elif tamper=='output':body['collection']['outputs'][0]['sha256']='b'*64
+    else:body['collection']['request_id']='different'
+    path.write_text(json.dumps(body))
+    with pytest.raises(ValueError,match='identity or digest'):
+        evidence.collection_snapshot('one',artifacts=host.artifacts,ledger=host.ledger)
+    capture.compute.release(lease)

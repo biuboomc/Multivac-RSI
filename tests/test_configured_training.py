@@ -67,6 +67,21 @@ def plan_for(host,adapter,refs,stage='sft',direct=False):
     return replace(plan,inputs={**plan.input_refs(),'fixture':refs['fixture']})
 
 
+def test_collection_observer_runs_after_artifact_collection_before_release(prepared):
+    from rsiplat.services import TrainService
+    from rsiplat.budget import LedgerKind
+    host,adapter,refs,_=prepared
+    plan=plan_for(host,adapter,refs)
+    observed=[]
+    def checkpoint(**kw):
+        assert kw['plan'].sha256==plan.sha256 and kw['result'].ok
+        assert host.artifacts.resolve(kw['candidate'].artifacts[0]).is_dir()
+        assert not any(entry.ref==str(kw['lease']) and entry.kind in {LedgerKind.LEASE,LedgerKind.INFRA_FAILURE} for entry in host.ledger)
+        observed.append(str(kw['lease']))
+    result=adapter.train(plan,service=TrainService(host.host_compute(),host.artifacts,host.task).with_collection_observer(checkpoint),artifacts=host.artifacts)
+    assert result.ok and observed==[str(result.receipt.lease)]
+
+
 @pytest.mark.parametrize('stage',['sft','dpo'])
 def test_frozen_plan_executes_actual_cpu_process_and_collects_artifact(prepared,stage):
     host,adapter,refs,_=prepared

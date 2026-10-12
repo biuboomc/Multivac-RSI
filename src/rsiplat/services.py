@@ -87,6 +87,7 @@ class TrainService:
         from rsiplat.service_execution import ServiceExecutionPolicy
         self._execution=ServiceExecutionPolicy.from_task(task,'train')
         self._execution_observer=None
+        self._collection_observer=None
         self._plan_preparation=None
 
     def with_plan_preparation(self,preparation):
@@ -107,6 +108,12 @@ class TrainService:
         from copy import copy
         if not callable(observer):raise TypeError('execution observer must be callable')
         service=copy(self);service._execution_observer=observer;return service
+
+    def with_collection_observer(self,observer):
+        """Trusted output checkpoint after collection, before resource release."""
+        from copy import copy
+        if not callable(observer):raise TypeError('collection observer must be callable')
+        service=copy(self);service._collection_observer=observer;return service
 
     @property
     def mode(self) -> ComputeMode:
@@ -150,6 +157,8 @@ class TrainService:
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
+            if self._collection_observer is not None:
+                self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:
             receipt=self._compute.release(lease)
@@ -185,6 +194,8 @@ class TrainService:
         try:
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
+            if self._collection_observer is not None:
+                self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:receipt=self._compute.release(lease)
         return TrainResult(candidate,result,receipt,tail)

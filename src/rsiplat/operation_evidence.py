@@ -181,6 +181,36 @@ class OperationEvidence:
         if state.get('binding_sha256')!=manifest['binding_sha256']:raise ValueError('running operation input binding differs')
         return {'manifest':manifest,'state':state}
 
+    def collection_snapshot(self,identifier,*,artifacts,ledger):
+        """Verify retained output checkpoint; do not accept or replay execution."""
+        from rsiplat.operation_compute import OperationComputeBindings
+        active=self.active_snapshot(identifier,artifacts=artifacts)
+        path=self.control_directory_for(identifier)/'collection.json'
+        if path.is_symlink() or not path.is_file():raise ValueError('operation collection missing or linked')
+        with path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
+        if len(raw)>self.max_terminal_bytes:raise ValueError('collection evidence exceeds configured size limit')
+        envelope=json.loads(raw)
+        body=envelope.get('collection') if isinstance(envelope,dict) else None
+        if (not isinstance(envelope,dict) or set(envelope)!={'collection','collection_sha256'}
+            or not isinstance(body,dict) or set(body)!={'schema_version','job_id','manifest_sha256',
+                'binding_sha256','lease_id','request_id','compute_bindings','payload','outputs'}
+            or body['schema_version']!='rsiplat.operation_collection.v1' or body['job_id']!=identifier
+            or body['manifest_sha256']!=active['state']['manifest_sha256']
+            or body['binding_sha256']!=active['manifest']['binding_sha256']
+            or _digest(body)!=envelope['collection_sha256'] or not isinstance(body['payload'],dict)
+            or not isinstance(body['outputs'],list)):
+            raise ValueError('operation collection identity or digest differs')
+        bindings=OperationComputeBindings(self,identifier,body['manifest_sha256'])
+        records=bindings.load(body['compute_bindings'],ledger)
+        leases=[row for row in records if row['phase']=='lease_request' and row['lease_id']==body['lease_id']]
+        commands=[row for row in records if row['phase']=='execution_request' and row['lease_id']==body['lease_id']
+            and row['request_id']==body['request_id']]
+        if len(leases)!=1 or body['request_id'] is not None and len(commands)!=1:
+            raise ValueError('collection lacks its original resource or command binding')
+        for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
+        return {'manifest':active['manifest'],'state':active['state'],'collection':body,
+            'collection_sha256':envelope['collection_sha256'],'compute_records':records}
+
     @staticmethod
     def _verify_receipts(state,ledger):
         from rsiplat.budget import LedgerKind

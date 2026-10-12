@@ -99,3 +99,52 @@ def test_changed_base_or_ambiguous_operation_rejected_before_attachment(recovery
         payload={'method_id':'one','review_binding_sha256':r.binding.sha256,'closure_sha256':r.binding.closure.sha256,
             'plan':r.plan.to_dict()},inputs=r.plan.input_refs(),artifacts=r.host.artifacts,journal=journal_for())
     with pytest.raises(ValueError,match='unambiguous'):r.trainer.restore_execution(r.closure,r.binding,{})
+
+
+@pytest.mark.parametrize('published',[False,True])
+def test_settled_collection_finalizes_without_reattachment_or_retraining(recovery,monkeypatch,published):
+    from rsiplat.budget import LedgerKind
+    r=recovery
+    candidate=Candidate.new(CandidateKind.WEIGHTS,[r.output],base_ref=r.trainer.base.sha256,
+        meta={'training_plan_sha256':r.plan.sha256})
+    r.result=TrainResult(candidate,r.result.exec,r.result.receipt,'')
+    collected={'lease_id':str(r.result.receipt.lease),'request_id':'service-command',
+        'outputs':[asdict(r.output)],'payload':{'training_plan_sha256':r.plan.sha256,
+            'candidate':candidate.to_dict(),'execution_result':asdict(r.result.exec)}}
+    snapshot={'collection':collected,'compute_records':[{'phase':'lease_request','lease_id':collected['lease_id'],
+        'payload':{'spec':{**asdict(r.plan.lease),'role':'train'}}}]}
+    (r.evidence.control_directory_for('original')/'collection.json').write_text('controlled checkpoint')
+    r.host.budget.ledger=[SimpleNamespace(ref=collected['lease_id'],kind=LedgerKind.LEASE)]
+    monkeypatch.setattr(module.OperationEvidence,'collection_snapshot',lambda *a,**kw:snapshot)
+    calls=[]
+    capture=SimpleNamespace(project=lambda:{'resource_receipts':[asdict(r.result.receipt)]})
+    operation=SimpleNamespace(finish=lambda cap,**kw:calls.append(kw))
+    monkeypatch.setattr(OperationRecord,'restore_collected',lambda **kw:(operation,capture,snapshot))
+    monkeypatch.setattr(OperationRecord,'restore',lambda **kw:pytest.fail('settled command cannot attach'))
+    monkeypatch.setattr(type(r.trainer.adapter),'collect',lambda *a,**kw:pytest.fail('settled command cannot recollect'))
+    if published:r.trainer._publish(r.result,r.closure,r.binding,r.plan)
+    assert r.trainer.restore_execution(r.closure,r.binding,{})==r.output
+    assert calls[0]['state']=='completed' and calls[0]['outputs']==[r.output]
+
+
+@pytest.mark.parametrize('phase',['copy','receipt'])
+def test_interrupted_publication_reuses_stored_weights_without_partial_final(recovery,monkeypatch,phase):
+    r=recovery
+    function=module.shutil.copytree if phase=='copy' else module.os.link
+    calls=[]
+    def interrupted(source,destination,**kwargs):
+        calls.append(True)
+        if len(calls)==1:
+            if phase=='copy':
+                destination.mkdir();(destination/'partial.txt').write_text('interrupted private stage')
+            raise OSError('publication interrupted')
+        return function(source,destination,**kwargs)
+    monkeypatch.setattr(module.shutil if phase=='copy' else module.os,'copytree' if phase=='copy' else 'link',interrupted)
+    with pytest.raises(OSError,match='publication interrupted'):r.trainer._publish(r.result,r.closure,r.binding,r.plan)
+    receipt=r.host.run_dir/'reviewed_training/one/private_execution_receipt.json'
+    assert not receipt.exists()
+    published=r.trainer.agent_mount_root/'self/one/final_model'
+    if phase=='copy':assert not published.exists()
+    assert r.trainer._publish(r.result,r.closure,r.binding,r.plan,recover=True)==r.output
+    assert (published/'model.safetensors').read_bytes()==b'weights'
+    assert json.loads(receipt.read_text())['artifact_sha256']==r.output.sha256
