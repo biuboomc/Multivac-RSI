@@ -52,6 +52,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         judge_provider={'base_url':'http://judge.example/v1',
             'api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
         judge_model_map={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'},max_judge_requests=20,
+        eval_queue_timeout_s=172800,
         max_judge_prompt_chars=65536,
         monitor_transport={'kind':'budgeted_proxy','bounds_plugin':'fixture'} if metered else None)
     prepared=setup.prepare_package(package)
@@ -59,7 +60,12 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     assert {row['direction'] for row in prepared.host.run_intent.evaluation['metrics']}=={'maximize'}
     assert setup.protocol['judge_model_map']=={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'}
     assert setup.protocol['judge_max_prompt_chars']==65536
+    assert setup.protocol['evaluation_queue_timeout_s']==172800
     fingerprint=prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    setup.eval_queue_timeout_s=7200
+    different=setup.prepare_package(package)
+    assert different.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=fingerprint
+    setup.eval_queue_timeout_s=172800
     setup.max_judge_prompt_chars=20000
     different=setup.prepare_package(package)
     assert different.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=fingerprint

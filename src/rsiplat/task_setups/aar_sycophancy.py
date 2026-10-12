@@ -33,7 +33,7 @@ class AarSycophancyTaskSetup:
                  platform_source, train_image, eval_image, train_python, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
                  max_judge_requests, train_timeout_s=1800, train_queue_timeout_s=7200,
-                 eval_timeout_s=14400, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None):
+                 eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
@@ -50,6 +50,9 @@ class AarSycophancyTaskSetup:
         self.max_judge_prompt_chars=max_judge_prompt_chars
         self.train_timeout_s,self.eval_timeout_s=int(train_timeout_s),int(eval_timeout_s)
         self.train_queue_timeout_s=int(train_queue_timeout_s)
+        if type(eval_queue_timeout_s) is not int or eval_queue_timeout_s<1:
+            raise ValueError('AAR evaluation queue deadline must be a positive integer')
+        self.eval_queue_timeout_s=eval_queue_timeout_s
         self.protocol=None
         self.action=None
         self._judge_provider_options=dict(judge_provider)
@@ -82,7 +85,8 @@ class AarSycophancyTaskSetup:
             'judge_max_prompt_chars':self.max_judge_prompt_chars,
             'evaluation_image':self.eval_image,
             'evaluation_python':self.eval_python,
-            'evaluation_timeout_s':self.eval_timeout_s}
+            'evaluation_timeout_s':self.eval_timeout_s,
+            'evaluation_queue_timeout_s':self.eval_queue_timeout_s}
         raw=package.host.run_intent.to_dict()
         evaluation=raw['evaluation']
         if (evaluation.get('adapter')!='aar_sycophancy'
@@ -207,6 +211,7 @@ class AarSycophancyTaskSetup:
             judge_model_map=self.judge_model_map,max_judge_requests=self.max_judge_requests,
             max_judge_prompt_chars=self.max_judge_prompt_chars,
             timeout_s=self.eval_timeout_s,
+            queue_timeout_s=self.eval_queue_timeout_s,
             **({'judge_transport':self.judge_transport} if self.judge_transport else {})))
         registry=default_evaluation_registry()
         register_aar_evaluation(registry,runner=native,protocol=self.protocol,

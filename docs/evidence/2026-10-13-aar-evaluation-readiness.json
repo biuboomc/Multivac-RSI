@@ -1,0 +1,35 @@
+{
+  "date": "2026-10-13",
+  "base_commit": "085346760189e449a93cf3bcf86c29b9be24d910",
+  "validation_directory": "/mnt/shared-storage-user/account/rsi/source/runtime/aar-eval-readiness-validation-20261013",
+  "tests": {
+    "files": ["tests/test_aar_native_compute.py", "tests/test_aar_evaluation_lifecycle.py", "tests/test_aar_task_setup.py", "tests/test_aar_reviewed_train.py", "tests/test_reviewed_task_actions.py"],
+    "passed": 47,
+    "exit_code": 0,
+    "junit": "aar-readiness-results.xml",
+    "final_setup_fingerprint_check": {"passed": 2, "exit_code": 0, "junit": "aar-setup-results.xml"},
+    "initial_invocation_error": "Two guessed test filenames did not exist; no tests ran. Corrected using actual file inventory."
+  },
+  "plugin_configuration_check": {"ok": true, "exit_code": 0},
+  "source_sha256_lf": {
+    "src/rsiplat/score_backends/aar_native_compute.py": "5136d8ab468e7c3b5d134d764341b5c471bbaba17577a954b31d92a7de99408d",
+    "src/rsiplat/task_setups/aar_sycophancy.py": "67d5802575575900dd94e0d67756b44e5af9e05884b5d1d9396c9d4c55a5cf76",
+    "tests/test_aar_native_compute.py": "38d618d5ec633606ddbbb36f505efe1fff10e87c5b0201be983f963068fd2b71",
+    "tests/test_aar_task_setup.py": "a134f1095222a9c4d8bef3e5e186d5945d71a4d23d10454d80792e2d1f204b8c"
+  },
+  "verified": [
+    "One original HEVAL lease survives TimeoutError and BackendObservationError",
+    "No mount mailbox, transfer, or execution before READY",
+    "Terminal resource state and readiness deadline release without evaluation",
+    "Execution timeout remains 14400 independent of 172800 queue deadline",
+    "Queue deadline participates in protected protocol and evaluator fingerprint",
+    "Mismatched protocol is rejected before allocating HEVAL",
+    "Host-only judge and separate sealed HEVAL mount remain intact"
+  ],
+  "limitations": [
+    "No real GPU evaluation or paid API request",
+    "AAR and AI4AI still require shared tracked operation lifecycle migration",
+    "Running callback reattachment and cancellation remain unverified",
+    "Five full task protocols remain unaccepted"
+  ]
+}

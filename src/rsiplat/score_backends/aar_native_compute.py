@@ -17,6 +17,7 @@ from typing import Mapping
 
 from rsiplat.compute.backend import BackendError, NetworkMode
 from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.compute.readiness import wait_compute_ready
 from rsiplat.score_backends.aar_evaluation import evaluator_fingerprint, validate_raw, validate_weights
 from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec, AarOpenAIJudge
 from rsiplat.score_backends.aar_judge_rpc import AarJudgeMailbox, HostJudgePump, HostJudgeService
@@ -41,6 +42,7 @@ class AarNativeComputeSpec:
     max_judge_requests: int
     max_judge_prompt_chars: int = 20000
     timeout_s: int = 14400
+    queue_timeout_s: int = 7200
     cpu: int = 8
     mem_gb: int = 128
     judge_transport: Mapping[str, object] | None = None
@@ -59,6 +61,7 @@ class AarNativeComputeSpec:
             raise ValueError('AAR HEVAL requires a pinned image and absolute Python path')
         if (type(self.max_judge_requests) is not int or self.max_judge_requests < 1
             or type(self.timeout_s) is not int or self.timeout_s < 1
+            or type(self.queue_timeout_s) is not int or self.queue_timeout_s < 1
             or type(self.cpu) is not int or self.cpu < 1
             or type(self.mem_gb) is not int or self.mem_gb < 1):
             raise ValueError('AAR HEVAL resources and judge budget must be positive')
@@ -116,6 +119,7 @@ class AarNativeComputeRunner:
             or protocol.get('evaluation_image') != spec.image
             or protocol.get('evaluation_python') != spec.python
             or protocol.get('evaluation_timeout_s') != spec.timeout_s
+            or protocol.get('evaluation_queue_timeout_s') != spec.queue_timeout_s
             or protocol.get('sample_counts') != {
                 name: row['declared_subset_size'] for name, row in assets.entries.items()}):
             raise ValueError('AAR evaluator protocol differs from protected suite')
@@ -139,10 +143,10 @@ class AarNativeComputeRunner:
 
         compute = host.host_compute()
         lease = compute.request(LeaseSpec(role=Role.HEVAL, image=spec.image,
-            timeout_s=spec.timeout_s, gpu=1, cpu=spec.cpu, mem_gb=spec.mem_gb,
+            timeout_s=spec.timeout_s+spec.queue_timeout_s+1200, gpu=1, cpu=spec.cpu, mem_gb=spec.mem_gb,
             label='aar-native-heval'))
         try:
-            compute.wait(lease, 'READY', spec.timeout_s)
+            wait_compute_ready(compute, lease, spec.queue_timeout_s)
             mount = compute.host_mount_path(lease).resolve(strict=True)
             if not mount.is_relative_to(host.run_dir.resolve()) or mount == host.run_dir.resolve():
                 raise ValueError('AAR evaluator mount must be a separate run child')

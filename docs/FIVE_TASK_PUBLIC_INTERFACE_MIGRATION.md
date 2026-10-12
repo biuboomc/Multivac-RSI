@@ -50,5 +50,6 @@ examples/config_fragments/research_service_routes.json。它限制API入口，�
 两轮评分0.0，四条推理文本为空；不证明性能提升或MiniCPM训练成功。
 AAR训练等待现复用公共readiness helper：观察超时/查询失败复用原申请，
 READY前不传输或执行，队列期限/失败状态回收资源。样例训练队列48h，
-总wall预算扩大；30分钟训练协议保留。私有评测等待仍待迁移。
+总wall预算扩大；30分钟训练协议保留。私有HEVAL也复用同一helper，独立配置
+48h队列与4h执行；队列期限参与固定协议及评测指纹，实际GPU验收仍待完成。
 尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。

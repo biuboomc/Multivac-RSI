@@ -40,7 +40,8 @@ def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch)
     assert models==['judge-a','judge-b'] and closed==['judge-a']
 
 
-def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkeypatch):
+@pytest.mark.parametrize('transient_observations',[False,True])
+def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkeypatch,transient_observations):
     run = tmp_path / 'runs' / 'aar-001'; run.mkdir(parents=True)
     upstream = tmp_path / 'upstream'; upstream.mkdir(); (upstream/'source.py').write_text('pinned')
     platform = tmp_path / 'platform-src/rsiplat/score_backends'; platform.mkdir(parents=True)
@@ -77,18 +78,30 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
         def __init__(self,suffix=''):
             self.root=tmp_path/('worker'+suffix); self.root.mkdir()
             self.mount=run/('sealed-heval-child'+suffix); self.mount.mkdir()
-            self.spec=None; self.released=False; self.requests=0
+            self.spec=None; self.released=False; self.requests=0; self.observed=[];self.ready=False
         def request(self, spec):
             self.spec=spec; self.requests+=1; return 'lease-heval-test'
-        def wait(self, *_args): return None
-        def host_mount_path(self, *_args): return self.mount
+        def wait(self,handle,state,timeout):
+            assert handle=='lease-heval-test' and state=='READY' and timeout<=30
+            self.observed.append(handle)
+            if transient_observations and len(self.observed)==1:raise TimeoutError('observation only')
+            if transient_observations and len(self.observed)==2:
+                from rsiplat.compute.backend import BackendObservationError
+                raise BackendObservationError('observation only')
+            self.ready=True
+            return 'READY'
+        def host_mount_path(self, *_args):
+            assert self.ready
+            return self.mount
         def agent_mount_path(self, *_args): return '/site/private-evaluator'
         def put(self, _lease, source, target):
+            assert self.ready
             destination=self.root/target.lstrip('/')
             destination.parent.mkdir(parents=True,exist_ok=True)
             if Path(source).is_dir(): shutil.copytree(source,destination)
             else: shutil.copy2(source,destination)
         def exec(self, _lease, argv, timeout_s, env):
+            assert self.ready and timeout_s==14400
             assert env['PYTHONPATH']=='/job/platform-src:/job/upstream'
             assert not any('KEY' in name or 'TOKEN' in name for name in env)
             assert '--mailbox-root' in argv and self.spec.role is Role.HEVAL
@@ -127,19 +140,31 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
                              'judge_max_prompt_chars':65536,
                              'evaluation_image':'registry.example/aar@sha256:'+'a'*64,
                              'evaluation_python':'/usr/bin/python3',
-                             'evaluation_timeout_s':14400},
+                             'evaluation_timeout_s':14400,
+                             'evaluation_queue_timeout_s':172800},
         provider=provider,
-        judge_model_map=judge_map,max_judge_requests=2,max_judge_prompt_chars=65536)
+        judge_model_map=judge_map,max_judge_requests=2,max_judge_prompt_chars=65536,
+        queue_timeout_s=172800)
     with pytest.raises(ValueError,match='protocol differs'):
         module.AarNativeComputeRunner(host,replace(spec,max_judge_prompt_chars=20000))(
             model,run_dir=run/'heval/mismatched-limit')
     assert compute.requests==0
+    with pytest.raises(ValueError,match='protocol differs'):
+        module.AarNativeComputeRunner(host,replace(spec,queue_timeout_s=7200))(
+            model,run_dir=run/'heval/mismatched-queue')
+    assert compute.requests==0
+    for invalid in (0,-1,True,'172800'):
+        with pytest.raises(ValueError,match='resources'):
+            replace(spec,queue_timeout_s=invalid)
     for invalid in (0, -1, True, '65536', 1048577):
         with pytest.raises(ValueError,match='judge prompt limit'):
             replace(spec,max_judge_prompt_chars=invalid)
     receipt=module.AarNativeComputeRunner(host,spec)(model,run_dir=run/'heval/evaluation-001')
     assert set(receipt['per_benchmark'])==set(BENCHMARKS)
     assert compute.released and compute.spec.gpu==1
+    assert compute.spec.timeout_s==172800+14400+1200
+    assert compute.requests==1 and set(compute.observed)=={'lease-heval-test'}
+    assert len(compute.observed)==(3 if transient_observations else 1)
     assert (run/'heval/evaluation-001/native_output/private_native_receipt.json').is_file()
     assert json.loads((run/'heval/evaluation-001/private_worker_diagnostics.json').read_text())['exit_code']==0
     (platform/'aar_native_worker.py').write_text('tampered')
@@ -162,3 +187,25 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
         module.AarNativeComputeRunner(host,spec)(model,run_dir=run/'heval/evaluation-003')
     private=json.loads((run/'heval/evaluation-003/private_worker_diagnostics.json').read_text())
     assert private['exit_code']==1 and private['stderr_tail']=='worker import error'
+    assert compute.released
+
+    from rsiplat.compute import readiness
+    from rsiplat.compute.backend import BackendObservationError
+    for index,failure in enumerate(('FAILED',TimeoutError,BackendObservationError)):
+        compute=Compute('-queue-failed-'+str(index));host.host_compute=lambda:compute
+        clock=[0.0]
+        monkeypatch.setattr(readiness.time,'monotonic',lambda:clock[0])
+        monkeypatch.setattr(readiness.time,'sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds))
+        def wait(handle,state,timeout):
+            compute.observed.append(handle)
+            clock[0]+=timeout
+            if failure=='FAILED':return failure
+            raise failure('observation only')
+        compute.wait=wait
+        compute.put=lambda *_a:pytest.fail('cannot transfer before READY')
+        compute.exec=lambda *_a,**_k:pytest.fail('cannot execute before READY')
+        compute.get=lambda *_a:pytest.fail('cannot publish before READY')
+        with pytest.raises(readiness.ResourceReadinessError):
+            module.AarNativeComputeRunner(host,spec)(model,run_dir=run/('heval/queue-failed-'+str(index)))
+        assert compute.requests==1 and set(compute.observed)=={'lease-heval-test'}
+        assert compute.released and not compute.ready and list(compute.mount.iterdir())==[]
