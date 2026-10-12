@@ -9,6 +9,7 @@ from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import Role,ExecResult,LeaseReceipt,LeaseState,Usage
 from rsiplat.spec import ComputeMode
 from rsiplat.score_backends import aar_reviewed_train as module
+from host_operation_compute_fixture import ObservedHostComputeFixture
 
 
 def spec_for(base,queue=172800,mode='sync'):
@@ -54,7 +55,7 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
         def request(self,spec):
             assert spec.role is Role.TRAIN and spec.gpu==1
             self.requests+=1
-            return 'lease-reviewed'
+            return 'lease-111111111111'
         def wait(self,handle,state,timeout):
             self.observed.append(handle)
             assert state=='READY' and timeout<=30
@@ -103,7 +104,8 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
 
     compute=Compute()
     events=[]
-    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:compute,
+    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:ObservedHostComputeFixture(compute,lambda spec:'lease-111111111111'),
+        authority=SimpleNamespace(fingerprint='a'*64),
         task=task_for(),trajectory_journal=lambda:journal_for(events))
     monkeypatch.setattr(module,'validate_weights',lambda path:('model-digest',{'model.safetensors':'hash'}))
     spec=spec_for(base,mode=mode)
@@ -116,10 +118,10 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
     assert compute.requests==0
     result=trainer(frozen,binding,{})
     assert result.is_dir and compute.released
-    assert compute.requests==1 and set(compute.observed)=={'lease-reviewed'}
+    assert compute.requests==1 and set(compute.observed)=={'lease-111111111111'}
     assert len(compute.observed)==(3 if transient_observations else 1)
     if mode=='tracked':
-        assert compute.starts==1 and compute.execution_queries==[('lease-reviewed','service-command')]*2
+        assert compute.starts==1 and compute.execution_queries==[('lease-111111111111','service-command')]*2
     assert store.resolve(result).joinpath('model.safetensors').read_bytes()==b'trained'
     assert (agent_root/'self/method-1/final_model/model.safetensors').read_bytes()==b'trained'
     assert (run/'reviewed_training/method-1/private_execution_receipt.json').is_file()
@@ -128,7 +130,13 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
     assert receipt['resource_receipt']['role']=='train' and receipt['resource_receipt']['gpu_count']==1
     assert receipt['resource_receipt']['final_state']=='RELEASED'
     assert len(receipt['training_plan_sha256'])==64
-    assert [event for event,_ in events]==['reviewed_training_plan_prepared','reviewed_training_resource_released','reviewed_training_execution_finished']
+    assert 'reviewed_training_resource_released' in [event for event,_ in events]
+    assert 'reviewed_training_execution_finished'==events[-1][0]
+    states=list((run/'control/reviewed_training_operations').glob('*/state.json'))
+    assert len(states)==1
+    state=json.loads(states[0].read_text())
+    assert state['state']=='completed' and len(state['terminal_sha256'])==64
+    assert len(state['compute_bindings'])==(2 if mode=='tracked' else 1)
 
     from rsiplat.compute.lease import LeaseRejected
     from rsiplat.task_actions import TaskActionPreExecutionError
@@ -159,7 +167,7 @@ def test_failed_training_retains_private_diagnostics_before_release(tmp_path,exi
     binding=SimpleNamespace(method_id='failed-method',closure=frozen,sha256='binding-fixture')
     released=[]
     class Compute:
-        def request(self,spec):return 'failure-lease'
+        def request(self,spec):return 'lease-222222222222'
         def wait(self,*args):return 'READY'
         def put(self,*args):pass
         def exec(self,*args,**kwargs):
@@ -170,10 +178,11 @@ def test_failed_training_retains_private_diagnostics_before_release(tmp_path,exi
             assert len(paths)==1
             assert (paths[0]/'stderr.log').read_text()=='private fixture diagnostic'
             released.append(True)
-            return receipt_for('failure-lease')
+            return receipt_for('lease-222222222222')
         def logs(self,*args):return []
     compute=Compute()
-    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:compute,
+    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:ObservedHostComputeFixture(compute,lambda spec:'lease-222222222222'),
+        authority=SimpleNamespace(fingerprint='a'*64),
         task=task_for(),trajectory_journal=lambda:journal_for())
     agent=run/'agent';agent.mkdir()
     spec=spec_for(base)
@@ -205,7 +214,7 @@ def test_readiness_failure_releases_without_transferring_or_executing(tmp_path,m
     class Compute:
         def request(self,spec):
             requests.append(spec)
-            return 'original-lease'
+            return 'lease-333333333333'
         def wait(self,handle,state,timeout):
             observed.append(handle)
             if observation=='timeout':raise TimeoutError('observation only')
@@ -219,11 +228,12 @@ def test_readiness_failure_releases_without_transferring_or_executing(tmp_path,m
             return receipt_for(handle)
     store=ArtifactStore(run/'artifacts');frozen=store.add_path(closure)
     binding=SimpleNamespace(method_id='waiting-method',closure=frozen,sha256='fixture-binding')
-    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:Compute(),task=task_for(),
+    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:ObservedHostComputeFixture(Compute(),lambda spec:'lease-333333333333'),task=task_for(),
+        authority=SimpleNamespace(fingerprint='a'*64),
         trajectory_journal=lambda:journal_for())
     agent=run/'agent';agent.mkdir()
     spec=spec_for(base,queue=1)
     with pytest.raises(readiness.ResourceReadinessError):
         module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(store.resolve(frozen),binding,{})
-    assert len(requests)==1 and set(observed)=={'original-lease'}
-    assert released==['original-lease'] and list(agent.iterdir())==[]
+    assert len(requests)==1 and set(observed)=={'lease-333333333333'}
+    assert released==['lease-333333333333'] and list(agent.iterdir())==[]

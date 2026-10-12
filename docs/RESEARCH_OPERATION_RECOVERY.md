@@ -247,5 +247,8 @@ manifest/authority关联写入共有账本；Agent不能操作这些Host租约�
 bind_operation和restore_operation必须先验证已提交manifest的请求身份、摘要、
 启动权威及输入引用结构，绑定记录load时再次核验。实际输入字节仍由ArtifactStore
 和执行服务校验，不能把manifest结构核验当作制品内容核验。
-这项公共能力已通过实际CPU tracked命令检查。AAR/AI4AI的任务级操作绑定与原
-资源接回仍待接入；单有公共能力不代表它们已支持完整恢复或取消。
+这项公共能力已通过实际CPU tracked命令检查。AAR/AI4AI训练操作已通过共同
+OperationRecord接入：manifest和running状态在申请前写入，资源/命令绑定与
+终态封存关联到Monitor。所有已记录租约必须有释放回执才能封存，未释放资源
+保持running；没有自动重申请或重训。同步执行只具有资源绑定和终态记录，
+tracked执行另有原命令身份。任务级原资源接回/取消仍待接入和实际验证。

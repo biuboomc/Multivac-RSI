@@ -22,6 +22,8 @@ from rsiplat.config_snapshot import freeze_json,thaw_json
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.services import TrainService
 from rsiplat.training_runtime import training_adapter_from_config
+from rsiplat.operation_evidence import OperationEvidence
+from rsiplat.operation_record import OperationRecord
 from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 from rsiplat.score_backends.aar_evaluation import validate_weights
 
@@ -93,7 +95,18 @@ class AarReviewedTrainer:
         service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(
             ServiceExecutionPolicy(**thaw_json(spec.execution))).with_execution_observer(retain)
         service,capture=service.with_receipt_capture()
+        operation_root=host.run_dir/'control/reviewed_training_operations'
+        operation_root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        evidence=OperationEvidence(kind='reviewed_training_execution',root=operation_root,
+            authority={'run_authority_sha256':host.authority.fingerprint,
+                'adapter_config':thaw_json(spec.adapter_config),'execution':thaw_json(spec.execution)})
+        operation=OperationRecord(evidence=evidence,identifier=diagnostics.name,binding=plan.sha256,
+            payload={'method_id':binding.method_id,'review_binding_sha256':binding.sha256,
+                'closure_sha256':binding.closure.sha256,'plan':plan.to_dict()},inputs=plan.input_refs(),
+            artifacts=host.artifacts,journal=self.journal)
+        operation.bind_capture(capture)
         completed=False
+        output=None
         try:
             result=self.adapter.train(plan,service=service,artifacts=host.artifacts)
             if not result.ok:
@@ -142,5 +155,8 @@ class AarReviewedTrainer:
         finally:
             (diagnostics/'resource_receipts.json').write_text(json.dumps(capture.project(),sort_keys=True)+'\n',encoding='utf-8')
             capture.note(self.journal,'reviewed_training',binding.method_id)
+            operation.finish(capture,state='completed' if completed else 'failed',
+                outputs=[output] if completed else [],fields={'method_id':binding.method_id,
+                    'review_binding_sha256':binding.sha256,'training_plan_sha256':plan.sha256})
             self.journal.append('reviewed_training_execution_finished',job_id=binding.method_id,
                 training_plan_sha256=plan.sha256,completed=completed,research_owner='agent')

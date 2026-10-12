@@ -66,7 +66,10 @@ replay执行策略进入评测指纹；实际root共有预算必须覆盖replay�
 proxy输入及原生路径冻结，初始模型/数据快照再核验固定协议摘要。可信preparation
 只负责protected runtime与冻结补丁准备；proxy仍同一TRAIN租约，Formal评分独立
 HEVAL。计划/候选/资源回执与Monitor关联，公共执行器与服务源码进入评测指纹。
-operation持久权威与原运行接回仍待完成，不把命令tracked当完整恢复。
+两项训练都已通过共同OperationRecord提交不可变操作manifest并绑定原资源/
+tracked命令，收尾封存终态及输出；所有绑定资源须有释放回执。AI4AI proxy命令
+亦进入原操作绑定。AAR审核流程/固定AI4AI重训语义未改变；原运行接回与取消仍待
+完成，不把命令tracked或终态封存当完整恢复。
 AI4AI已删除未提供protected runtime时的旧目录/命令执行分支及legacy_ref格式。
 固定runtime和Agent工作区边界现在必需；训练/评分制品必须是ArtifactRef。历史
 证据保留，但没有旧格式加载器或自动转换。任务来源适配只由冻结DpoRuntime提供。

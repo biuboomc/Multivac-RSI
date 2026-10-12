@@ -28,6 +28,8 @@ from rsiplat.compute.lease import LeaseSpec,Role
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.services import TrainService
 from rsiplat.training import TrainingPlan
+from rsiplat.operation_evidence import OperationEvidence
+from rsiplat.operation_record import OperationRecord
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
 
 if TYPE_CHECKING:
@@ -391,7 +393,7 @@ class Ai4aiDpoLeaseRunner:
             self._prepare_training(compute,lease,source,patch,phase,token,stage_inputs=False)
         def observe(*,plan,lease,result):
             nonlocal summary,proxy
-            compute=host.host_compute()
+            compute=capture.compute
             self._check(result, "train", compute=compute, lease=lease,
                         token=token, log_path=o + "/train.log")
             summary = json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
@@ -405,7 +407,17 @@ class Ai4aiDpoLeaseRunner:
         service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(self.execution)
         service=service.with_plan_preparation(prepare).with_execution_observer(observe)
         service,capture=service.with_receipt_capture()
+        operation_root=host.run_dir/'control/replay_training_operations'
+        operation_root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        evidence=OperationEvidence(kind='source_replay_training',root=operation_root,
+            authority={'run_authority_sha256':host.authority.fingerprint,
+                'execution':asdict(self.execution),'protected_runtime_sha256':self.runtime.bundle.sha256})
+        operation=OperationRecord(evidence=evidence,identifier=token,binding=plan.sha256,
+            payload={'plan':plan.to_dict(),'phase':phase},inputs=plan.input_refs(),
+            artifacts=host.artifacts,journal=journal)
+        operation.bind_capture(capture)
         completed=False
+        checkpoint=None
         try:
             result=service.run_plan(plan)
             if not result.ok:raise DpoProtocolError('DPO training produced no declared checkpoint archive')
@@ -419,6 +431,9 @@ class Ai4aiDpoLeaseRunner:
         finally:
             (training_evidence/'resource_receipts.json').write_text(json.dumps(capture.project(),indent=2)+'\n',encoding='utf-8')
             capture.note(journal,'replay_training',token)
+            operation.finish(capture,state='completed' if completed else 'failed',
+                outputs=[checkpoint] if completed else [],fields={'phase':phase,
+                    'training_plan_sha256':plan.sha256})
             journal.append('replay_training_finished',job_id=token,training_plan_sha256=plan.sha256,
                 completed=completed,research_owner='agent')
 

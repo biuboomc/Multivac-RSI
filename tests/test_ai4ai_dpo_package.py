@@ -110,6 +110,8 @@ def test_patch_preflight_uses_frozen_source_without_running_it(tmp_path: Path, b
 
 
 def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkeypatch):
+    from host_operation_compute_fixture import ObservedHostComputeFixture
+    from rsiplat.compute.lease import Role
     from rsiplat.artifacts import ArtifactStore
     from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime
     store=ArtifactStore(tmp_path/'artifacts')
@@ -124,7 +126,9 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
             from rsiplat.candidate import ArtifactRef
             self.presents[(lease,dst)]=store.resolve(src) if isinstance(src,ArtifactRef) else Path(src)
         def wait(self,*args):return 'READY'
-        def request(self,spec):self.roles[spec.label]=spec.role;return spec.label
+        def request(self,spec):
+            lease='lease-111111111111' if spec.role is Role.TRAIN else 'lease-222222222222'
+            self.roles[lease]=spec.role;return lease
         def host_mount_path(self,lease):
             mount=tmp_path/'sealed-workers'/lease;mount.mkdir(parents=True,exist_ok=True);return mount
         def install_platform_runtime(self,*args):return SimpleNamespace(exit_code=0)
@@ -159,9 +163,10 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         workspace = tmp_path / "agent"
         artifacts=store
         task=SimpleNamespace(compute_mode=ComputeMode.INTERACTIVE_WORKER,extra={})
+        authority=SimpleNamespace(fingerprint='a'*64)
         def trajectory_journal(self):return SimpleNamespace(append=lambda *args,**kwargs:None)
         def host_compute(self):
-            return compute
+            return ObservedHostComputeFixture(compute,lambda spec:'lease-111111111111' if spec.role is Role.TRAIN else 'lease-222222222222')
 
     upstream = tmp_path / "upstream"
     for relative in _SOURCE_FILES:

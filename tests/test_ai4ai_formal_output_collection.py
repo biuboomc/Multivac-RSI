@@ -15,6 +15,7 @@ from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.compute.lease import LeaseSpec,Role,ExecResult,LeaseReceipt,LeaseState,Usage
 from rsiplat.spec import ComputeMode
+from host_operation_compute_fixture import ObservedHostComputeFixture
 
 
 @pytest.mark.skipif(os.name == 'nt' or shutil.which('bash') is None, reason='Linux collection shell contract')
@@ -42,7 +43,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
     released = []
     class Compute:
         def __init__(self):self.presents={}
-        def request(self,spec):return 'fixture-lease'
+        def request(self,spec):return 'lease-444444444444'
         def wait(self,*args):return 'READY'
         def put(self,lease,ref,path):self.presents[path]=store.resolve(ref)
         def exec(self, lease, argv, timeout_s,env=None):
@@ -63,7 +64,8 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
     compute = Compute()
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
-    runner.host = SimpleNamespace(run_dir=tmp_path/'host', host_compute=lambda: compute,artifacts=store,
+    runner.host = SimpleNamespace(run_dir=tmp_path/'host', host_compute=lambda: ObservedHostComputeFixture(compute,lambda spec:'lease-444444444444'),artifacts=store,
+        authority=SimpleNamespace(fingerprint='a'*64),
         task=SimpleNamespace(compute_mode=ComputeMode.INTERACTIVE_WORKER,extra={}),
         trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
     runner.runtime = SimpleNamespace(layout={'workspace':'/job/workspace','assets':'/job/assets','output':'/job/out'},
@@ -83,4 +85,4 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
     else:
         with pytest.raises(DpoProtocolError, match='train phase failed'):
             runner._train(None, source, phase, 'fixture')
-    assert released == ['fixture-lease']
+    assert released == ['lease-444444444444']

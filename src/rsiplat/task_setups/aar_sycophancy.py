@@ -189,6 +189,8 @@ class AarSycophancyTaskSetup:
             'command':list(trainer.adapter.command),
             'shared_service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest(),
             'training_contract_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'training.py').read_bytes()).hexdigest(),
+            'operation_sources':{name:hashlib.sha256((Path(__file__).parents[1]/name).read_bytes()).hexdigest()
+                for name in ('operation_record.py','operation_evidence.py','operation_compute.py','service_receipts.py')},
             'base_model_sha256':self.protocol['base_model_sha256']}
         executor_fingerprint='aar-train@sha256:'+hashlib.sha256(json.dumps(
             executor_identity,sort_keys=True).encode()).hexdigest()

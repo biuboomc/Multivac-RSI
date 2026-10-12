@@ -149,6 +149,8 @@ class OperationEvidence:
                 from rsiplat.operation_compute import OperationComputeBindings
                 records=OperationComputeBindings(self,folder.name,body['manifest_sha256']).load(state['compute_bindings'],ledger)
                 leases={record['lease_id']:record['payload']['role'] for record in records if record['phase']=='lease_request'}
+                if set(leases)!={receipt['lease'] for receipt in state['resource_receipts']}:
+                    raise ValueError('operation lease binding retains unresolved release receipts')
                 if any(receipt['lease'] not in leases or leases[receipt['lease']]!=receipt['role'] for receipt in state['resource_receipts']):
                     raise ValueError('terminal receipt differs from operation lease binding')
             snapshots.append({'manifest':manifest,'terminal':body,'state':state})

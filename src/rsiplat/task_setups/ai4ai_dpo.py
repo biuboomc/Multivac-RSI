@@ -121,7 +121,9 @@ class Ai4aiDpoTaskSetup:
                              "formal_checkpoint_series": "checkpoints/checkpoint-<numeric-progress>"},
                          'training_runtime':{'schema':'rsiplat.training_plan.v3',
                              'executor_sha256':hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest(),
-                             'service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest()},
+                             'service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest(),
+                             'operation_sources':{name:hashlib.sha256((Path(__file__).parents[1]/name).read_bytes()).hexdigest()
+                                 for name in ('operation_record.py','operation_evidence.py','operation_compute.py','service_receipts.py')}},
                          'replay_execution':self.replay_execution,
                          'replay_leases':{name:{**asdict(spec),'role':spec.role.value} for name,spec in self.replay_leases.items()},**self.timeouts}
         stop = IterationStop.from_mapping(package.host.run_intent.stop)
