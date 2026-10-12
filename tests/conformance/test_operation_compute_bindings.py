@@ -61,6 +61,51 @@ def test_links_are_ledger_bound_before_provision_and_execution(owned,monkeypatch
 def root_path(evidence):return evidence.control_directory_for('job')
 
 
+def test_host_owned_operation_records_original_ids_without_opening_agent_route(owned,monkeypatch):
+    host,backend,_,evidence,sha=owned
+    from rsiplat.compute.lease import LeaseRejected,Requester
+    capture=ReceiptCapture(host.host_compute())
+    ref=host.artifacts.add_text('host operation input','host-input.txt')
+    sha=evidence.commit('host-job','a'*64,{'purpose':'Host-owned CPU conformance'},{'input':ref})
+    capture.bind_operation(evidence,'host-job',sha,host.trajectory_journal())
+    seen=[];provision=backend.provision;begin=backend.begin_execution
+    def allocate(resolved):
+        links=capture.bindings.project()
+        assert resolved.requester is Requester.HOST
+        assert len(links)==1 and any(entry.data.get('operation_compute')==links[0] for entry in host.ledger)
+        seen.append(resolved.id)
+        return provision(resolved)
+    def execute(resource,request):
+        link=capture.bindings.project()[-1]
+        assert link['request_id']==request.request_id and link['phase']=='execution_request'
+        assert any(entry.data.get('operation_compute')==link for entry in host.ledger)
+        return begin(resource,request)
+    monkeypatch.setattr(backend,'provision',allocate);monkeypatch.setattr(backend,'begin_execution',execute)
+    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu-label',60,gpu=0))
+    capture.compute.wait(lease,'READY',2);backend.lose_ack=True
+    result=ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,[sys.executable,'-c',"print('host protocol command')"],30)
+    assert result.stdout.strip()=='host protocol command' and backend.starts==1 and len(seen)==1
+    with pytest.raises(LeaseRejected):host.agent_context().compute.state(lease)
+    with pytest.raises(LeaseRejected):host.agent_context().compute.for_operation('custom','forged','a'*64,'b'*64)
+    capture.compute.release(lease)
+    refs=capture.project()['compute_bindings']
+    records=OperationComputeBindings(evidence,'host-job',sha).load(refs,host.ledger)
+    assert len(records)==2 and records[0]['payload']['requester']=='host'
+    assert records[1]['resource_binding_sha256']==refs[0]['sha256']
+
+
+@pytest.mark.parametrize('failure',['missing','tampered','wrong_digest'])
+def test_unverified_manifest_cannot_bind_compute_or_admit_resources(owned,failure):
+    host,backend,_,evidence,sha=owned
+    path=root_path(evidence)/'manifest.json'
+    if failure=='missing':path.unlink()
+    if failure=='tampered':path.write_text('{}')
+    if failure=='wrong_digest':sha='b'*64
+    capture=ReceiptCapture(host.host_compute())
+    with pytest.raises(ValueError):capture.bind_operation(evidence,'job',sha,host.trajectory_journal())
+    assert capture.bindings is None and not backend._units and not host.gateway._live
+
+
 @pytest.mark.parametrize('mutation',['tamper','missing','orphan','owner','inventory'])
 def test_corrupt_or_unanchored_bindings_cannot_load(owned,mutation):
     host,_,capture,evidence,sha=owned

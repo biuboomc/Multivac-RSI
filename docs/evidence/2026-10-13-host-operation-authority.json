@@ -1,0 +1,26 @@
+{
+  "date":"2026-10-13",
+  "base_commit":"dc8388425dba6d731641099c9f8c6c27bb75a946",
+  "validation_directory":"/mnt/shared-storage-user/account/rsi/source/runtime/host-operation-binding-validation-20261013",
+  "tests":[
+    {"passed":44,"exit_code":0,"junit":"host-operation-binding-results.xml","scope":"initial Host binding, gateway authorization and operation execution recovery"},
+    {"passed":82,"exit_code":0,"junit":"host-binding-authority-results.xml","scope":"final committed-manifest validation, binding negative cases, operation/terminal recovery, training entry and evaluation handoff"}
+  ],
+  "verified":[
+    "Host requester participates in existing operation resource/command observer mechanism",
+    "Operation links are ledger-anchored before actual CPU provision and execution",
+    "Lost acknowledgement queries original command with one backend start",
+    "Agent cannot query Host lease or mint Host operation binding",
+    "Missing/tampered/wrong-digest manifest rejects before compute binding or allocation",
+    "Manifest request identity, startup authority and input-reference structure are verified before binding",
+    "Operation binding load rechecks manifest authority",
+    "Failed binding does not leave capture partially installed"
+  ],
+  "limitations":[
+    "Manifest validation is not artifact-byte validation; ArtifactStore/plan execution retains that responsibility",
+    "No GPU allocation or API generation",
+    "AAR/AI4AI task operations have not yet adopted this Host binding mechanism",
+    "Full task running reattachment and cancellation remain incomplete",
+    "Five complete task protocols remain unaccepted"
+  ]
+}

@@ -95,6 +95,7 @@ class OperationComputeBindings:
             self._links=[ComputeEvidenceLink(**ref) for ref in refs]
 
     def load(self,refs,ledger):
+        self.evidence.validate_binding(self.identifier,expected_sha256=self.manifest_sha256)
         if not isinstance(refs,list):raise ValueError('operation compute links must be a list')
         links=[ComputeEvidenceLink(**ref) for ref in refs];records=[];seen=set();resources={};paths=set()
         for link in links:

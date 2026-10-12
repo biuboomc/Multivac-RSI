@@ -53,6 +53,18 @@ class ComputeClient:
         """Trusted service evidence hook; never serialized as an Agent RPC."""
         return self._gw.request(spec,self._requester,admission_observer=observer)
 
+    def for_operation(self,kind,identifier,manifest_sha256,authority_sha256):
+        """Trusted Host evidence binding; does not mint Agent service access.
+
+        Host resources already use Host authorization. Their operation owner
+        is recorded by the admission/execution observer in the shared ledger.
+        Agent service clients delegate their opaque scope in ServiceComputeClient.
+        """
+        from rsiplat.compute.lease import LeaseRejected
+        if self._requester is not Requester.HOST:
+            raise LeaseRejected('Host operation evidence binding is Host-only','authz')
+        return self
+
     def begin_observed_execution(self,lease,request_id,argv,timeout_s,env,observer):
         return self._gw.begin_execution(lease,request_id,argv,timeout_s,env,requester=self._requester,execution_observer=observer)
 

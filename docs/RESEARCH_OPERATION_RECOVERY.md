@@ -239,3 +239,13 @@ CPU测试覆盖预检查无资源调用、账本和控制记录不变，以及�
 运行中恢复观察同一远端身份；观察超时或失败保持该身份，不生成替代任务。
 输入、授权、模型/结果身份不一致时拒绝恢复；未确认的操作保持不确定状态。
 跨进程累计用量连续、资源最终释放，Monitor能串联恢复前后轨迹。
+## Host固定执行的操作绑定
+
+ReceiptCapture可以为可信Host ComputeClient绑定OperationEvidence，不创建或扩大
+Agent service access。资源/命令observer在实际provision/begin之前，把原身份与
+manifest/authority关联写入共有账本；Agent不能操作这些Host租约。
+bind_operation和restore_operation必须先验证已提交manifest的请求身份、摘要、
+启动权威及输入引用结构，绑定记录load时再次核验。实际输入字节仍由ArtifactStore
+和执行服务校验，不能把manifest结构核验当作制品内容核验。
+这项公共能力已通过实际CPU tracked命令检查。AAR/AI4AI的任务级操作绑定与原
+资源接回仍待接入；单有公共能力不代表它们已支持完整恢复或取消。

@@ -56,7 +56,8 @@ class OperationEvidence:
         """Host-only canonical directory for evidence extensions."""
         return self._path(identifier).parent
 
-    def load(self,identifier,*,expected_sha256,artifacts):
+    def validate_binding(self,identifier,*,expected_sha256):
+        """Verify committed authority before admitting operation resources."""
         if not isinstance(expected_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_sha256):
             raise ValueError('operation manifest expected identity is required')
         path=self._path(identifier)
@@ -80,9 +81,15 @@ class OperationEvidence:
             if (not isinstance(ref.sha256,str) or not re.fullmatch('[a-f0-9]{64}',ref.sha256)
                 or type(ref.size_bytes) is not int or ref.size_bytes<0 or type(ref.is_dir) is not bool):
                 raise ValueError('retained input reference differs')
+        return thaw_json(freeze_json(body))
+
+    def load(self,identifier,*,expected_sha256,artifacts):
+        body=self.validate_binding(identifier,expected_sha256=expected_sha256)
+        for raw_ref in body['inputs'].values():
+            ref=ArtifactRef(**raw_ref)
             path=artifacts.resolve(ref)
             if path.is_dir()!=ref.is_dir:raise ValueError('retained input type differs')
-        return thaw_json(freeze_json(body))
+        return body
 
     def seal_terminal(self,identifier,manifest_sha256,result,outputs):
         if not isinstance(result,Mapping) or result.get('state') not in {'completed','failed'}:

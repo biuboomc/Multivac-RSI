@@ -209,8 +209,11 @@ MiniCPM加载与原生模板CPU检查已通过，见
    Formal仍独立HEVAL。训练计划、候选、回执与Monitor关联保留，公共执行器/服务
    摘要进入评测指纹。最终136项Linux检查及配置加载通过；固定镜像内timeout8.32
    以断网/不拉取镜像/无GPU方式核对。尚未真实GPU实跑或完整任务验收。
-   接着补AI4AI操作权威/运行接回，并完善ReviewedMethodAction原运行接回/取消；目前仍
-   是终态恢复，不能把共享服务的tracked模式当成整个审核Action的重启恢复。
+   公共ReceiptCapture现支持Host客户端的操作绑定，且绑定/恢复必须先核验已提交
+   manifest身份、摘要及启动权威；资源/命令关联在副作用前记账，Agent不能操作
+   Host租约。82项权限/证据/恢复检查通过。AAR/AI4AI自身尚未接入此操作权威能力。
+   接着补AI4AI操作权威/运行接回，并完善ReviewedMethodAction原运行接回/取消。
+   审核Action目前仍是终态恢复，不能把共享服务tracked模式当成整个Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。
 6. 五项真实验收后继续恢复负例、其他评测库、多层RSI和外部用户可复建性。
