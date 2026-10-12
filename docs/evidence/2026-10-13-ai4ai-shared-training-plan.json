@@ -1,0 +1,38 @@
+{
+  "date":"2026-10-13",
+  "base_commit":"ae44ba860975785b239e5e71c9ad4030946f0a03",
+  "validation_directory":"/mnt/shared-storage-user/account/rsi/source/runtime/ai4ai-training-plan-validation-20261013",
+  "tests":[
+    {"passed":136,"failed":1,"exit_code":1,"junit":"ai4ai-training-plan-results.xml","failure":"Proxy shell fixture lacked its declared proxy input; updated fixture, no product fallback added"},
+    {"passed":67,"failed":0,"exit_code":0,"junit":"ai4ai-training-plan-final-results.xml","scope":"collection/source package, new preparation hook, provenance and configured audit"},
+    {"passed":136,"failed":0,"exit_code":0,"junit":"ai4ai-training-plan-binding-results.xml","scope":"final executor/setup/runtime, source package, preparation, evaluator and configured audit"}
+  ],
+  "plugin_configuration_check":{"ok":true,"exit_code":0},
+  "image_diagnostic":{
+    "image":"registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+    "timeout_version":"GNU coreutils 8.32",
+    "gpu":0,"network":"none","pull":"never","exit_code":0,
+    "initial_failure":"Current SSH user could not access Docker socket; used existing sudo -n Docker access after normal host initialization"
+  },
+  "verified":[
+    "AI4AI freezes model/data/source/patch/proxy artifacts before training resource allocation",
+    "Frozen model and training data digests match fixed scientific protocol",
+    "Shared TrainingPlan v3 binds native paths, command and checkpoint archive output",
+    "TrainService handles resource wait, transfers, execution, file collection and release",
+    "Trusted preparation installs frozen protected runtime and applies frozen patch without duplicate input transfers",
+    "Preparation failure releases original resource; normal service instance is not mutated",
+    "Training command keeps original budget+1200 timeout via configured immutable timeout argv",
+    "Proxy scoring remains on the same TRAIN lease; Formal scoring is a separate HEVAL lease",
+    "Training plan/candidate/resource receipts and Monitor links retained",
+    "Shared bootstrap and service source identities enter evaluator fingerprint",
+    "Linux fixture still collects numbered Formal archives and refuses missing proxy checkpoint directory"
+  ],
+  "limitations":[
+    "AI4AI Compute fixtures simulate bootstrap execution; Linux collection executes the translated frozen shell command, not actual model training",
+    "Shared preparation/layout tests include real CPU subprocesses; no GPU training or API generation",
+    "Fixed image diagnostic only checks timeout executable availability, not CUDA or end-to-end model compatibility",
+    "Durable operation-to-lease authority, original resource reattachment and cancellation remain incomplete",
+    "AI4AI fixed scoring remains task-plugin logic",
+    "Five complete task protocols remain unaccepted"
+  ]
+}

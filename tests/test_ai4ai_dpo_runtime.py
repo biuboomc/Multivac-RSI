@@ -115,7 +115,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.forbidden_agent_root=tmp_path/'agent-boundary'
     runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: compute)
-    runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
+    runner.runtime = SimpleNamespace(harness='/opt/fixed-grader',layout={'workspace':'/job/research','assets':'/job/inputs','output':'/job/results'})
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
     runner.final_file = tmp_path / 'private.jsonl'
     runner.asset_dir = tmp_path/'public-assets'
@@ -124,7 +124,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
     monkeypatch.setattr(runner, '_execution_layout', lambda *args: layout)
     monkeypatch.setattr(runner, '_prepare_training', lambda *args: layout)
     if phase == 'proxy':
-        runner._train(None, tmp_path / 'source.tar.gz', 'proxy', 'fixture')
+        runner._proxy_score(compute,'fixed-lease','fixture')
         command = next(text for text in scripts if '/fast_eval.py ' in text)
     else:
         runner._formal_score(tmp_path / 'source.tar.gz', ArtifactRef('checkpoint','a'*64,1,'checkpoint.tar.gz'), 'fixture')

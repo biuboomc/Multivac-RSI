@@ -118,31 +118,48 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         def __init__(self):
             self.puts = []
             self.releases = []
+            self.presents={};self.roles={}
         def put(self, lease, src, dst):
             self.puts.append((lease, str(src), dst))
+            from rsiplat.candidate import ArtifactRef
+            self.presents[(lease,dst)]=store.resolve(src) if isinstance(src,ArtifactRef) else Path(src)
         def wait(self,*args):return 'READY'
-        def request(self,spec):return spec.label
+        def request(self,spec):self.roles[spec.label]=spec.role;return spec.label
         def host_mount_path(self,lease):
             mount=tmp_path/'sealed-workers'/lease;mount.mkdir(parents=True,exist_ok=True);return mount
         def install_platform_runtime(self,*args):return SimpleNamespace(exit_code=0)
         def exec(self, lease, argv, timeout_s,env=None):
             script = argv[-1]
+            from rsiplat.training import TRAINING_BOOTSTRAP
+            if len(argv)>2 and argv[2]==TRAINING_BOOTSTRAP:
+                plan=json.loads(self.presents[(lease,argv[-1])].read_text())
+                script=plan['command'][-1]
+                assert plan['output_type']=='file' and plan['input_paths']['model']=='/job/assets/models/policy_start'
             if "cat /job/out/train_summary.json" in script:
                 payload = {"offline": True, "steps_completed": 1}
             elif "cat /job/out/score/summary.json" in script:
                 payload = _receipt("ifeval_strict_accuracy_hidden413", 413)
             else:
-                return SimpleNamespace(ok=True, stdout="")
-            return SimpleNamespace(ok=True, stdout="RSI_DPO_RECEIPT_BEGIN\n" + json.dumps(payload))
+                from rsiplat.compute.lease import ExecResult
+                return ExecResult(0,'','',0)
+            from rsiplat.compute.lease import ExecResult
+            return ExecResult(0,"RSI_DPO_RECEIPT_BEGIN\n" + json.dumps(payload),'',0)
         def get(self, lease, src):
             return store.add_bytes(b'controlled archive fixture',Path(src).name)
         def release(self, lease):
             self.releases.append(lease)
+            from rsiplat.compute.lease import LeaseReceipt,LeaseState,Usage
+            return LeaseReceipt(lease,self.roles[lease],LeaseState.RELEASED,0,0,1,1,Usage(wall_s=1),False)
+        def logs(self,*args):return []
 
     compute = Compute()
+    from rsiplat.spec import ComputeMode
     class Host:
         run_dir = tmp_path / "host"
         workspace = tmp_path / "agent"
+        artifacts=store
+        task=SimpleNamespace(compute_mode=ComputeMode.INTERACTIVE_WORKER,extra={})
+        def trajectory_journal(self):return SimpleNamespace(append=lambda *args,**kwargs:None)
         def host_compute(self):
             return compute
 

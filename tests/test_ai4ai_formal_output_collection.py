@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,8 @@ from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.artifacts import ArtifactStore
+from rsiplat.compute.lease import LeaseSpec,Role,ExecResult,LeaseReceipt,LeaseState,Usage
+from rsiplat.spec import ComputeMode
 
 
 @pytest.mark.skipif(os.name == 'nt' or shutil.which('bash') is None, reason='Linux collection shell contract')
@@ -29,32 +32,55 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
 ''')
     archive = tmp_path/'checkpoint.tar.gz'
     store=ArtifactStore(tmp_path/'artifacts')
+    assets=tmp_path/'assets'
+    (assets/'policy_start').mkdir(parents=True);(assets/'policy_start/config.json').write_text('{}')
+    (assets/'policy_start/model.safetensors').write_bytes(b'fixture weights')
+    (assets/'ultrafeedback/data').mkdir(parents=True)
+    (assets/'ultrafeedback/data/train_prefs.parquet').write_bytes(b'fixture pairs')
+    monkeypatch.setattr('rsiplat.score_backends.ai4ai_dpo_lease.ULTRAFEEDBACK_TRAIN_SHA256',hashlib.sha256(b'fixture pairs').hexdigest())
+    source=tmp_path/'source.tar.gz';source.write_bytes(b'source transport fixture')
     released = []
     class Compute:
+        def __init__(self):self.presents={}
+        def request(self,spec):return 'fixture-lease'
+        def wait(self,*args):return 'READY'
+        def put(self,lease,ref,path):self.presents[path]=store.resolve(ref)
         def exec(self, lease, argv, timeout_s,env=None):
+            from rsiplat.training import TRAINING_BOOTSTRAP
+            if len(argv)>2 and argv[2]==TRAINING_BOOTSTRAP:
+                command=json.loads(self.presents[argv[-1]].read_text())['command']
+                argv=[*command[:-1],command[-1].replace('/job/workspace',str(work)).replace('/job/out',str(output))]
             translated = [str(value).replace('/job/checkpoint.tar.gz', str(archive)) for value in argv]
             result = subprocess.run(translated, capture_output=True, text=True, timeout=timeout_s)
-            return SimpleNamespace(ok=result.returncode == 0, exit_code=result.returncode,
-                stdout=result.stdout, stderr=result.stderr, timed_out=False)
+            return ExecResult(result.returncode,result.stdout,result.stderr,0)
         def get(self, lease, path):
             assert path == '/job/checkpoint.tar.gz' and archive.is_file()
             return store.add_path(archive)
-        def release(self, lease): released.append(lease)
+        def release(self, lease):
+            released.append(lease)
+            return LeaseReceipt(lease,Role.TRAIN,LeaseState.RELEASED,0,0,1,0,Usage(wall_s=1),False)
+        def logs(self,*args):return []
     compute = Compute()
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
-    runner.host = SimpleNamespace(run_dir=tmp_path/'host', host_compute=lambda: compute)
-    runner.runtime = object()
+    runner.host = SimpleNamespace(run_dir=tmp_path/'host', host_compute=lambda: compute,artifacts=store,
+        task=SimpleNamespace(compute_mode=ComputeMode.INTERACTIVE_WORKER,extra={}),
+        trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
+    runner.runtime = SimpleNamespace(layout={'workspace':'/job/workspace','assets':'/job/assets','output':'/job/out'},
+        harness='/unused-harness',bundle=SimpleNamespace(sha256='a'*64))
+    runner.asset_dir=assets;runner.expected_model_sha256=hashlib.sha256(b'fixture weights').hexdigest()
+    runner.proxy_file=tmp_path/'proxy.jsonl';runner.proxy_file.write_text('fixture\n')
+    runner.leases={'train':LeaseSpec(Role.TRAIN,'cpu-fixture',1,gpu=0)}
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
     monkeypatch.setattr(runner, '_lease', lambda *args: 'fixture-lease')
-    monkeypatch.setattr(runner, '_prepare_training', lambda *args:
+    monkeypatch.setattr(runner, '_prepare_training', lambda *args,**kwargs:
         (str(work), str(tmp_path/'assets'), str(output), '/unused-harness', '', '-c'))
     if phase == 'formal':
-        proxy, artifact, summary = runner._train(None, tmp_path/'source.tar.gz', phase, 'fixture')
+        proxy, artifact, summary = runner._train(None, source, phase, 'fixture')
         assert proxy is None and store.resolve(artifact).read_bytes()==archive.read_bytes()
         assert summary == {'offline': True, 'steps_completed': 1}
         assert not (output/'checkpoint').exists()
     else:
         with pytest.raises(DpoProtocolError, match='train phase failed'):
-            runner._train(None, tmp_path/'source.tar.gz', phase, 'fixture')
+            runner._train(None, source, phase, 'fixture')
     assert released == ['fixture-lease']

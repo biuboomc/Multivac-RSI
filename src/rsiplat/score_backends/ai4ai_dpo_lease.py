@@ -26,6 +26,8 @@ from collections.abc import Mapping
 from rsiplat.compute.backend import BackendError
 from rsiplat.compute.lease import LeaseSpec,Role
 from rsiplat.service_execution import ServiceExecutionPolicy
+from rsiplat.services import TrainService
+from rsiplat.training import TrainingPlan
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
 
 if TYPE_CHECKING:
@@ -310,16 +312,15 @@ class Ai4aiDpoLeaseRunner:
     def _execute(self,compute,lease,argv,timeout_s,request_id):
         return self.execution.execute(compute,lease,argv,timeout_s,request_id=request_id)
 
-    def _prepare_training(self, compute, lease, source, patch, phase, token):
+    def _prepare_training(self, compute, lease, source, patch, phase, token,*,stage_inputs=True):
         self._assert_private_mount(compute,lease)
         w, a, o, h, offline, shell = self._execution_layout(compute, lease)
-        compute.put(lease, source, "/job/source.tar.gz")
-        compute.put(lease, self.asset_dir/'policy_start', a+'/models/policy_start')
-        compute.put(lease, self.asset_dir/'ultrafeedback', a+'/data/ultrafeedback')
-        if patch is not None:
-            compute.put(lease, patch, "/job/candidate.patch")
-        if phase == "proxy":
-            compute.put(lease, self.proxy_file, "/job/proxy.jsonl")
+        if stage_inputs:
+            compute.put(lease, source, "/job/source.tar.gz")
+            compute.put(lease, self.asset_dir/'policy_start', a+'/models/policy_start')
+            compute.put(lease, self.asset_dir/'ultrafeedback', a+'/data/ultrafeedback')
+            if patch is not None:compute.put(lease, patch, "/job/candidate.patch")
+            if phase == "proxy":compute.put(lease, self.proxy_file, "/job/proxy.jsonl")
         setup = (
             f"set -euo pipefail; mkdir -p {w} {a}/models {a}/data {o} /job; "
             + f"tar -xzf /job/source.tar.gz -C {w} --strip-components=1 --wildcards 'workspace/*'; " +
@@ -338,14 +339,14 @@ class Ai4aiDpoLeaseRunner:
         return w, a, o, h, offline, shell
 
     def _train(self, patch: Path | None, source: Path, phase: str, token: str):
-        compute = self.host.host_compute()
+        if phase not in {'proxy','formal'}:raise ValueError('unknown DPO training phase')
+        host=self.host
         budget = self.proxy_train_timeout_s if phase == "proxy" else self.train_timeout_s
         lease_wall = budget + 1800 + (self.score_timeout_s if phase == "proxy" else 0)
-        lease = self._lease(f"dpo-train-{token}", lease_wall,'train')
-        try:
-            w, a, o, h, offline, shell = self._prepare_training(compute, lease, source, patch, phase, token)
-            export_directory = "checkpoint" if phase == "proxy" else "checkpoints"
-            train = (
+        w,a,o=(self.runtime.layout[key] for key in ('workspace','assets','output'))
+        h,offline,shell=self.runtime.harness,'','-c'
+        export_directory = "checkpoint" if phase == "proxy" else "checkpoints"
+        train = (
                 f"set -euo pipefail; cd {w}; "
                 "export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1; "
                 f"export MAX_WALL_TIME_SECONDS={budget} OUTPUT_DIR={o} AI4AI_LOCK_ROOT={o} "
@@ -356,35 +357,81 @@ class Ai4aiDpoLeaseRunner:
                 f"tar -czf /job/checkpoint.tar.gz -C {o} {export_directory}; "
                 f"echo RSI_DPO_RECEIPT_BEGIN; cat {o}/train_summary.json"
             )
-            res = self._execute(compute,lease,["bash", shell, train],budget+1200,'training-command')
-            self._check(res, "train", compute=compute, lease=lease,
+        fixed=getattr(self,'_fixed_training_refs',None)
+        if fixed is None:
+            fixed={'model':host.artifacts.add_path(self.asset_dir/'policy_start'),
+                'data':host.artifacts.add_path(self.asset_dir/'ultrafeedback')}
+            weights=list(host.artifacts.resolve(fixed['model']).glob('*.safetensors'))
+            shards=list(host.artifacts.resolve(fixed['data']).glob('data/train_prefs*.parquet'))
+            if len(weights)!=1 or _sha256_file(weights[0])!=self.expected_model_sha256:
+                raise DpoProtocolError('frozen training model differs from fixed protocol')
+            if len(shards)!=1 or _sha256_file(shards[0])!=ULTRAFEEDBACK_TRAIN_SHA256:
+                raise DpoProtocolError('frozen training data differs from fixed protocol')
+            self._fixed_training_refs=fixed
+        inputs={**fixed,'source':host.artifacts.add_path(source)}
+        paths={'model':a+'/models/policy_start','data':a+'/data/ultrafeedback','source':'/job/source.tar.gz'}
+        if patch is not None:
+            inputs['patch']=host.artifacts.add_path(patch);paths['patch']='/job/candidate.patch'
+        if phase=='proxy':
+            inputs['proxy']=host.artifacts.add_path(self.proxy_file);paths['proxy']='/job/proxy.jsonl'
+        plan=TrainingPlan('native_source_replay','dpo',inputs,
+            ('timeout','--signal=TERM','--kill-after=30',str(budget+1200),'bash',shell,train),
+            replace(self.leases['train'],timeout_s=lease_wall,label=f'dpo-train-{token}'),
+            input_paths=paths,output_path='/job/checkpoint.tar.gz',output_type='file',
+            metadata={'phase':phase,'fixed_model_sha256':self.expected_model_sha256,
+                'protected_runtime_sha256':self.runtime.bundle.sha256})
+        training_evidence=host.run_dir/'ai4ai_dpo_training'/token
+        training_evidence.mkdir(parents=True,exist_ok=True)
+        (training_evidence/'training_plan.json').write_text(json.dumps(plan.to_dict(),indent=2)+'\n',encoding='utf-8')
+        journal=host.trajectory_journal()
+        journal.append('replay_training_plan_prepared',job_id=token,training_plan_sha256=plan.sha256,
+            phase=phase,source_archive_sha256=inputs['source'].sha256,research_owner='agent')
+        summary=None;proxy=None
+        def prepare(*,plan,lease,compute):
+            self._prepare_training(compute,lease,source,patch,phase,token,stage_inputs=False)
+        def observe(*,plan,lease,result):
+            nonlocal summary,proxy
+            compute=host.host_compute()
+            self._check(result, "train", compute=compute, lease=lease,
                         token=token, log_path=o + "/train.log")
-            summary = json.loads(res.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
+            summary = json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
             if summary.get("offline") is not True or summary.get("steps_completed", 0) < 1:
                 raise DpoProtocolError("DPO train did not produce a real offline checkpoint")
-            training_evidence = self.host.run_dir / "ai4ai_dpo_training" / token
-            training_evidence.mkdir(parents=True, exist_ok=True)
             (training_evidence / "train_summary.json").write_text(
                 json.dumps(summary, indent=2) + "\n", encoding="utf-8"
             )
-            checkpoint = compute.get(lease, "/job/checkpoint.tar.gz")
-            self._artifact_metadata(checkpoint)
             if phase == "proxy":
-                evaluate = (
-                    "set -euo pipefail; " +
-                    self._score_environment(o) +
-                    f"{offline}python3 {h}/fast_eval.py "
-                    f"--checkpoint {o}/checkpoint --reference {a}/models/policy_start "
-                    f"--data {a}/data/ifeval_proxy --out {o}/proxy.json --gpus 1 "
-                    f"> {o}/proxy.log 2>&1; echo RSI_DPO_RECEIPT_BEGIN; cat {o}/proxy.json"
-                )
-                scored = self._execute(compute,lease,["bash", shell, evaluate],self.score_timeout_s,'proxy-score')
-                self._check(scored, "proxy score", compute=compute, lease=lease,
-                            token=token, log_path=o + "/proxy.log")
-                return json.loads(scored.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1]), checkpoint, summary
-            return None, checkpoint, summary
+                proxy=self._proxy_score(compute,lease,token)
+        service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(self.execution)
+        service=service.with_plan_preparation(prepare).with_execution_observer(observe)
+        service,capture=service.with_receipt_capture()
+        completed=False
+        try:
+            result=service.run_plan(plan)
+            if not result.ok:raise DpoProtocolError('DPO training produced no declared checkpoint archive')
+            checkpoint=result.candidate.artifacts[0]
+            self._artifact_metadata(checkpoint)
+            (training_evidence/'trained_candidate.json').write_text(json.dumps({
+                'candidate_id':result.candidate.id,'training_plan_sha256':plan.sha256,
+                'checkpoint_artifact':asdict(checkpoint)},indent=2)+'\n',encoding='utf-8')
+            completed=True
+            return proxy,checkpoint,summary
         finally:
-            compute.release(lease)
+            (training_evidence/'resource_receipts.json').write_text(json.dumps(capture.project(),indent=2)+'\n',encoding='utf-8')
+            capture.note(journal,'replay_training',token)
+            journal.append('replay_training_finished',job_id=token,training_plan_sha256=plan.sha256,
+                completed=completed,research_owner='agent')
+
+    def _proxy_score(self,compute,lease,token):
+        a,o=(self.runtime.layout[key] for key in ('assets','output'))
+        evaluate=("set -euo pipefail; "+self._score_environment(o)+
+            f"python3 {self.runtime.harness}/fast_eval.py "
+            f"--checkpoint {o}/checkpoint --reference {a}/models/policy_start "
+            f"--data {a}/data/ifeval_proxy --out {o}/proxy.json --gpus 1 "
+            f"> {o}/proxy.log 2>&1; echo RSI_DPO_RECEIPT_BEGIN; cat {o}/proxy.json")
+        scored=self._execute(compute,lease,['bash','-c',evaluate],self.score_timeout_s,'proxy-score')
+        self._check(scored,'proxy score',compute=compute,lease=lease,token=token,log_path=o+'/proxy.log')
+        return json.loads(scored.stdout.split('RSI_DPO_RECEIPT_BEGIN\n')[-1])
 
     def _formal_score(self, source: Path, checkpoint: object, token: str) -> dict:
         self._artifact_metadata(checkpoint)

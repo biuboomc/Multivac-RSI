@@ -109,6 +109,7 @@ class Ai4aiDpoTaskSetup:
         capabilities = self._formal_backend().capabilities()
         if not capabilities.protected_runtime or NetworkMode.NONE not in capabilities.network_modes:
             raise ValueError('DPO configured replay requires protected runtime installation and offline execution')
+        from rsiplat.training import TRAINING_BOOTSTRAP
         self.protocol = {"source_files": self.source_manifest, "original_source_files": original_manifest,
                          "instruction_sha256": self.instruction_sha256,
                          "protected_runtime": self.runtime.protocol(), "model_sha256": self.expected_model_sha256,
@@ -118,6 +119,9 @@ class Ai4aiDpoTaskSetup:
                              "summary_required": {"offline": True, "steps_completed_min": 1},
                              "proxy_checkpoint": "checkpoint",
                              "formal_checkpoint_series": "checkpoints/checkpoint-<numeric-progress>"},
+                         'training_runtime':{'schema':'rsiplat.training_plan.v3',
+                             'executor_sha256':hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest(),
+                             'service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest()},
                          'replay_execution':self.replay_execution,
                          'replay_leases':{name:{**asdict(spec),'role':spec.role.value} for name,spec in self.replay_leases.items()},**self.timeouts}
         stop = IterationStop.from_mapping(package.host.run_intent.stop)

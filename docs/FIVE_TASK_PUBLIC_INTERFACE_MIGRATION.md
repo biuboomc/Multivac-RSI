@@ -61,8 +61,12 @@ ServiceExecutionPolicy，支持配置tracked身份与独立48h队列；不再隐
 replay执行策略进入评测指纹；实际root共有预算必须覆盖replay描述，样例总GPU
 预算300000秒。资源参数现由replay_leases分别声明TRAIN/HEVAL的镜像、GPU、CPU、
 内存和磁盘，使用公共LeaseSpec.from_config验证；不再借用DEPLOY角色。固定源
-补丁/重训/私有评分逻辑保留，完整TrainingPlan迁移、operation回执和原运行接回
-仍待完成，不把命令tracked当完整恢复。
+补丁/重训/私有评分逻辑保留。训练已编译为TrainingPlan v3并复用TrainService
+等待、制品传输、执行、归档收集、释放与ReceiptCapture；模型/数据/源归档/补丁/
+proxy输入及原生路径冻结，初始模型/数据快照再核验固定协议摘要。可信preparation
+只负责protected runtime与冻结补丁准备；proxy仍同一TRAIN租约，Formal评分独立
+HEVAL。计划/候选/资源回执与Monitor关联，公共执行器与服务源码进入评测指纹。
+operation持久权威与原运行接回仍待完成，不把命令tracked当完整恢复。
 AI4AI已删除未提供protected runtime时的旧目录/命令执行分支及legacy_ref格式。
 固定runtime和Agent工作区边界现在必需；训练/评分制品必须是ArtifactRef。历史
 证据保留，但没有旧格式加载器或自动转换。任务来源适配只由冻结DpoRuntime提供。

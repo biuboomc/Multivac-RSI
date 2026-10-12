@@ -44,6 +44,9 @@ output_path，非空时只收集其下声明的相对路径；公共服务不判
 候选，仍保留资源回执。方法源码和数据分别变化都会改变冻结bundle及计划摘要。
 
 可信任务装配可通过TrainService.with_execution_policy选择独立的类型化执行策略，
+with_plan_preparation在输入/请求制品传输后、执行前收到plan/lease/compute，供
+控制侧安装必须的受保护运行时或准备物理环境；失败仍释放资源。此钩子不在原
+执行collect时重跑，避免重新应用补丁或替换已运行的环境；运行接回需绑定原资源。
 无需改写TaskSpec；with_execution_observer在命令返回后、候选收集和资源释放前
 接收plan/lease/result，供控制侧保留私有诊断。observer失败仍释放资源。正常运行
 和原执行收集都支持此钩子；它不是Agent可调用的Gate接口。

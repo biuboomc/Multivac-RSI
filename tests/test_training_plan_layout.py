@@ -75,3 +75,26 @@ out=pathlib.Path(a.output);out.mkdir();(out/'config.json').write_text('{}');(out
     result=adapter.train(plan,service=host.agent_context().train,artifacts=host.artifacts)
     assert not result.ok and 'training input identity differs' in result.exec.stderr
     assert result.receipt.lease and all(live.rec.state.terminal for live in host.gateway._live.values())
+
+
+@pytest.mark.parametrize('setup_fails',[False,True])
+def test_trusted_preparation_has_staged_inputs_and_failure_releases(method_task,setup_fails):
+    host,model,bundle,cfg=method_task
+    adapter=training_adapter_from_config(cfg)
+    plan=adapter.prepare(model=model,data=host.artifacts.add_path(bundle),recipe={'steps':1},artifacts=host.artifacts)
+    seen=[]
+    def prepare(*,plan,lease,compute):
+        staged=host.artifacts.resolve(compute.get(lease,plan.input_path('model')))
+        assert (staged/'model.safetensors').read_bytes()==b'initial'
+        assert not host.gateway._live[lease].rec.state.terminal
+        seen.append(plan.sha256)
+        if setup_fails:raise RuntimeError('required protected preparation failed')
+    original=host.agent_context().train
+    service=original.with_plan_preparation(prepare)
+    assert original._plan_preparation is None
+    if setup_fails:
+        with pytest.raises(RuntimeError,match='protected preparation'):
+            adapter.train(plan,service=service,artifacts=host.artifacts)
+    else:
+        assert adapter.train(plan,service=service,artifacts=host.artifacts).ok
+    assert seen==[plan.sha256] and all(live.rec.state.terminal for live in host.gateway._live.values())

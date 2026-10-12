@@ -87,6 +87,13 @@ class TrainService:
         from rsiplat.service_execution import ServiceExecutionPolicy
         self._execution=ServiceExecutionPolicy.from_task(task,'train')
         self._execution_observer=None
+        self._plan_preparation=None
+
+    def with_plan_preparation(self,preparation):
+        """Trusted environment setup after frozen inputs, before execution."""
+        from copy import copy
+        if not callable(preparation):raise TypeError('plan preparation must be callable')
+        service=copy(self);service._plan_preparation=preparation;return service
 
     def with_execution_policy(self,policy):
         """Trusted assembly override, without mutating the task authority."""
@@ -138,6 +145,7 @@ class TrainService:
             root='/job/training'
             for name,ref in plan.input_refs().items():self._compute.put(lease,ref,plan.input_path(name))
             self._compute.put(lease,request,root+'/request.json')
+            if self._plan_preparation is not None:self._plan_preparation(plan=plan,lease=lease,compute=self._compute)
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
