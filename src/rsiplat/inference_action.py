@@ -4,7 +4,7 @@ from rsiplat.candidate import ArtifactRef,Candidate
 import hashlib
 import json
 from pathlib import Path
-from rsiplat.operation_jobs import OperationJobs
+from rsiplat.operation_jobs import OperationJobs, operation_submit_schema
 from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.task_actions import TaskActionError
 from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
@@ -107,6 +107,7 @@ class InferenceAction:
     def describe(self):
         from rsiplat.config_snapshot import thaw_json
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
+            'submit_schema':operation_submit_schema(),
             'input_contract':thaw_json(self.adapter.capabilities().input_contract),
             'request_schema':{'type':'object','required':['model_id','items_path'],'additionalProperties':False,
                 'properties':{'model_id':{'type':'string','minLength':1,

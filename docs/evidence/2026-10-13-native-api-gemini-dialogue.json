@@ -1,0 +1,22 @@
+{
+  "classification": "native_harness_api_transport_smoke",
+  "model": "gemini-3.8-flash",
+  "protocol": "chat_completions",
+  "max_tokens": 65536,
+  "turns": [
+    {
+      "status": "ok",
+      "error": null,
+      "expected_reply": true,
+      "message_count": 2
+    },
+    {
+      "status": "ok",
+      "error": null,
+      "expected_reply": true,
+      "message_count": 2
+    }
+  ],
+  "ok": true,
+  "agent_loop_acceptance": false
+}

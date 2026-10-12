@@ -9,6 +9,20 @@ from rsiplat.config_snapshot import freeze_json,thaw_json
 from rsiplat.task_actions import TaskActionError
 
 
+OPERATION_ID_PATTERN = r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}'
+
+
+def operation_submit_schema():
+    """Public envelope; the JSON file at path has a separate adapter schema."""
+    return {'type':'object','required':['path','request_id'],'additionalProperties':False,
+        'properties':{
+            'path':{'type':'string','minLength':1,
+                'description':'Path to the request JSON file, relative to the submission workspace; not the data directory or inline JSON.'},
+            'request_id':{'type':'string','minLength':1,'maxLength':128,
+                'pattern':'^'+OPERATION_ID_PATTERN+'$',
+                'description':'Stable identity for these exact inputs. Use letters, digits, underscore, dot or hyphen, starting with a letter or digit. Never put request JSON here.'}}}
+
+
 class OperationJobs:
     def __init__(self,*,kind,run_dir,journal,max_parallel=1,evidence=None,restore_directory=False):
         if type(restore_directory) is not bool:raise ValueError('operation directory restoration must be boolean')
@@ -40,7 +54,8 @@ class OperationJobs:
         temporary.replace(directory/'state.json')
 
     def submit(self,identifier,binding,execute,*,failure_projection=None,evidence_payload=None,input_refs=None,output_refs=None):
-        if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):raise TaskActionError('operation identity is invalid')
+        if not isinstance(identifier,str) or not re.fullmatch(OPERATION_ID_PATTERN,identifier):
+            raise TaskActionError('operation identity is invalid; use request_id from submit_schema: 1-128 letters/digits/underscore/dot/hyphen, starting with a letter or digit')
         with self._lock:
             if self._closed:raise TaskActionError('operation service is closed')
             if identifier in self._jobs:

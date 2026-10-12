@@ -17,6 +17,16 @@ from rsiplat.compute.lease import Requester
 from test_configured_training import prepared
 
 
+@pytest.mark.parametrize('namespace',['train','infer'])
+def test_submit_does_not_treat_invented_request_flag_as_request_id(namespace):
+    from rsiplat.agent_cli import build_parser
+    parser=build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args([namespace,'submit','--path','request.json','--request','{"data_path":"data"}'])
+    parsed=parser.parse_args([namespace,'submit','--path','request.json','--request-id','round-1'])
+    assert parsed.path=='request.json' and parsed.request_id=='round-1'
+
+
 @pytest.fixture
 def entry(prepared):
     host,adapter,refs,_=prepared
@@ -98,6 +108,22 @@ def test_recipe_rejection_guides_correction_without_exposing_values(entry,change
     cli('submit','--path','request.json','--request-id','correctable')
     assert cli('wait','correctable')['result']['state']=='completed'
     assert len(host.gateway._live)==1
+
+
+@pytest.mark.parametrize('identifier',['{"data_path":"private sentinel"}','bad/id','-bad','x'*129])
+def test_submit_envelope_guides_correctable_identity_without_registration(entry,identifier):
+    host,action,cli,write=entry
+    schema=cli('describe')['result']['submit_schema']
+    assert schema['required']==['path','request_id']
+    import re
+    assert re.fullmatch(schema['properties']['request_id']['pattern'],identifier) is None
+    write('request.json')
+    rejected=cli('submit','--path','request.json','--request-id='+identifier,ok=False)
+    text=json.dumps(rejected)
+    assert 'submit_schema' in text and '1-128' in text
+    assert 'private sentinel' not in text and not action._jobs and not host.gateway._live
+    cli('submit','--path','request.json','--request-id','corrected-1')
+    assert cli('wait','corrected-1')['result']['state']=='completed'
 
 
 def test_host_side_research_submission_is_rejected(entry):

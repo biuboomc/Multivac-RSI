@@ -335,3 +335,27 @@ GLM and DeepSeek used max_tokens without an explicit reasoning override. Actual
 Agent output allowances for new GLM/DeepSeek routes still need validation; do not
 infer their maximum from the short handshake. Credentials were supplied via
 echo-disabled stdin and are absent from files and evidence.
+
+## Submit envelope discovery (2026-10-13)
+
+Run 19's retained native tool calls confirmed invented `--request` and
+`--request-file` flags with `--path data`. Argparse silently abbreviated
+`--request` to `--request-id`, handing the JSON string to the identity validator.
+The error was therefore not evidence of scheduler failure. Both training and
+inference CLI operations now reject abbreviated flags. Both descriptions expose
+the common `submit_schema` (path to request JSON plus stable request_id), separate
+from request-file `request_schema` and adapter-input `input_contract`.
+The shared ID pattern and accepted payload remain unchanged. Rejections explain
+the valid shape without echoing supplied data, and the startup skill includes
+the corresponding CLI form without selecting research inputs.
+
+Linux training/inference/opening/operation protocol checks passed before the
+abbreviation fix. Targeted CLI/training/inference checks are then rerun for that
+fix. Validation archives are under `source/runtime/submit-schema-validation*`.
+
+Gemini Chat completed two successive native DSH turns using output allowance
+65536 and timeout 7200; each returned its expected reply. Report:
+`docs/evidence/2026-10-13-native-api-gemini-dialogue.json`. This check did not retain
+native tool transcripts and therefore establishes native dialogue compatibility,
+not independently audited tool execution or RSI acceptance. The next real pilot
+must retain its native evidence and satisfy all three framework stages.

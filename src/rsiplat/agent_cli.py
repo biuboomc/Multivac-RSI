@@ -655,19 +655,20 @@ def build_parser() -> argparse.ArgumentParser:
     infer=sub.add_parser('infer',help='configured Target batch inference')
     infer_sub=infer.add_subparsers(dest='train_cmd',required=True)
     for command in ('describe','submit','status','wait'):
-        operation=infer_sub.add_parser(command)
+        operation=infer_sub.add_parser(command,allow_abbrev=False)
         if command=='submit':
-            operation.add_argument('--path',required=True);operation.add_argument('--request-id',required=True)
+            operation.add_argument('--path',required=True,help='request JSON file relative to submission workspace, not the probe-items file')
+            operation.add_argument('--request-id',required=True,help='stable ID: 1-128 letters/digits/underscore/dot/hyphen, starting with a letter or digit; not JSON')
         if command in {'status','wait'}:operation.add_argument('job_id')
         operation.add_argument('--timeout',type=float,default=30)
         operation.set_defaults(func=cmd_training,operation_namespace='infer')
     train=sub.add_parser('train',help='configured Agent-requested training')
     train_sub=train.add_subparsers(dest='train_cmd',required=True)
     for command in ('describe','submit','status','wait','evaluate'):
-        operation=train_sub.add_parser(command)
+        operation=train_sub.add_parser(command,allow_abbrev=False)
         if command=='submit':
-            operation.add_argument('--path',required=True)
-            operation.add_argument('--request-id',required=True,help='stable identity for this exact training request')
+            operation.add_argument('--path',required=True,help='request JSON file relative to submission workspace, not the dataset directory')
+            operation.add_argument('--request-id',required=True,help='stable ID: 1-128 letters/digits/underscore/dot/hyphen, starting with a letter or digit; not JSON')
         if command in {'status','wait','evaluate'}:operation.add_argument('job_id')
         if command=='evaluate':
             operation.add_argument('--attempt-id',required=True)

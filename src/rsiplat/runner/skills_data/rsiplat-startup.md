@@ -28,6 +28,15 @@ than changing images, limits or permissions to bypass them.
 
 ## Training requests
 
+Train and infer submissions have an outer envelope (`submit_schema`) separate
+from the request-file contents (`request_schema`). For the shell CLI, write the
+request JSON file first, then use `rsiplat train submit --path requests/train.json
+--request-id train-1` (or `rsiplat infer submit --path requests/infer.json
+--request-id probe-1`). Each command is one line. `--path` names that file, not
+the dataset directory or the probe-items file. `--request-id` is a stable label
+of 1-128 letters, digits, underscore, dot or hyphen, starting with a letter or
+digit; it is not inline JSON. Read CLI `--help` rather than inventing flags.
+
 When training is available, read `train.describe`: `request_schema`,
 `input_contract`, `base_recipe`, `mutable_fields`, data roots and model evolution.
 Do not copy fixed recipe fields into the change request. For a contract using

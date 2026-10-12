@@ -16,6 +16,7 @@ from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.candidate import Candidate
 from rsiplat.training import TrainingPlan
 from rsiplat.evaluation_handoff import EvaluationHandoffs
+from rsiplat.operation_jobs import OPERATION_ID_PATTERN, operation_submit_schema
 
 
 def _digest(value):
@@ -169,6 +170,7 @@ class TrainingAction:
         evaluation={'enabled':available,
                     'operation':'train.evaluate','requires_completed_job':True}
         return {**caps.agent_projection(),'evaluation_handoff':evaluation,'adapter':self.adapter.capabilities().name,
+            'submit_schema':operation_submit_schema(),
             'request_schema':{'type':'object','required':['data_path'],'additionalProperties':False,
                 'properties':{'data_path':{'type':'string','minLength':1},
                     'changes':{'type':'object','propertyNames':{'pattern':'^/'},
@@ -259,8 +261,8 @@ class TrainingAction:
     def submit(self,payload):
         if set(payload)!={'path','request_id'}:raise TaskActionError('training submit requires only path and a stable request_id')
         identifier=payload['request_id']
-        if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):
-            raise TaskActionError('invalid training request identity')
+        if not isinstance(identifier,str) or not re.fullmatch(OPERATION_ID_PATTERN,identifier):
+            raise TaskActionError('invalid training request identity; use request_id from train.describe.submit_schema: 1-128 letters/digits/underscore/dot/hyphen, starting with a letter or digit; put request JSON in the file named by path')
         request=self._snapshot(payload.get('path'),self.limits[1])
         if request.is_dir:raise TaskActionError('training request must be a JSON file')
         body=json.loads(self.artifacts.read_text(request))
