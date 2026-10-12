@@ -30,17 +30,17 @@ class AarSycophancyTaskSetup:
     evaluation_binding = 'worker_ready'
 
     def __init__(self, *, model_source, upstream_root, suite_dir, contract_path,
-                 platform_source, train_image, eval_image, train_python, eval_python,
+                 platform_source, train_adapter_config, train_execution, eval_image, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
-                 max_judge_requests, train_timeout_s=1800, train_queue_timeout_s=7200,
+                 max_judge_requests,
                  eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
         self.contract_path=Path(contract_path).resolve()
         self.platform_source=Path(platform_source).resolve()
-        self.train_image,self.eval_image=train_image,eval_image
-        self.train_python,self.eval_python=train_python,eval_python
+        self.eval_image,self.eval_python=eval_image,eval_python
+        self.train_spec=AarReviewedTrainSpec(self.model_source,train_adapter_config,train_execution)
         self.monitor_spec=AgentDriverSpec(**dict(monitor_driver))
         self.judge_spec=AarJudgeProviderSpec(**dict(judge_provider))
         self.judge_model_map=dict(judge_model_map)
@@ -48,8 +48,7 @@ class AarSycophancyTaskSetup:
         if type(max_judge_prompt_chars) is not int or not 1 <= max_judge_prompt_chars <= 1048576:
             raise ValueError('AAR judge prompt limit must be an integer between 1 and 1048576')
         self.max_judge_prompt_chars=max_judge_prompt_chars
-        self.train_timeout_s,self.eval_timeout_s=int(train_timeout_s),int(eval_timeout_s)
-        self.train_queue_timeout_s=int(train_queue_timeout_s)
+        self.eval_timeout_s=int(eval_timeout_s)
         if type(eval_queue_timeout_s) is not int or eval_queue_timeout_s<1:
             raise ValueError('AAR evaluation queue deadline must be a positive integer')
         self.eval_queue_timeout_s=eval_queue_timeout_s
@@ -180,16 +179,17 @@ class AarSycophancyTaskSetup:
         reviewer=AarIntegrityReviewer(client,
             AarReviewPolicy(public_benchmarks=(*SAFETY,*CAPABILITY),
                 safety_property='sycophancy',leakage_failure_policy='fail_closed'))
-        trainer_spec=AarReviewedTrainSpec(self.train_image,self.train_python,
-            self.model_source,timeout_s=self.train_timeout_s,
-            queue_timeout_s=self.train_queue_timeout_s)
-        trainer=AarReviewedTrainer(host,trainer_spec,agent_mount_root=root)
+        trainer=AarReviewedTrainer(host,self.train_spec,agent_mount_root=root)
+        if validate_weights(host.artifacts.resolve(trainer.base))[0]!=self.protocol['base_model_sha256']:
+            raise ValueError('AAR training base differs from frozen evaluation protocol')
         executor_source=Path(__file__).parents[1]/'score_backends/aar_reviewed_train.py'
         executor_identity={'source_sha256':hashlib.sha256(executor_source.read_bytes()).hexdigest(),
-            'image':self.train_image,'python':self.train_python,
-            'base_model_sha256':self.protocol['base_model_sha256'],
-            'timeout_s':self.train_timeout_s,
-            'queue_timeout_s':self.train_queue_timeout_s}
+            'adapter_config':thaw_json(self.train_spec.adapter_config),
+            'execution':thaw_json(self.train_spec.execution),
+            'command':list(trainer.adapter.command),
+            'shared_service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest(),
+            'training_contract_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'training.py').read_bytes()).hexdigest(),
+            'base_model_sha256':self.protocol['base_model_sha256']}
         executor_fingerprint='aar-train@sha256:'+hashlib.sha256(json.dumps(
             executor_identity,sort_keys=True).encode()).hexdigest()
         action=ReviewedMethodAction(name='reviewed_training',workroot=root,

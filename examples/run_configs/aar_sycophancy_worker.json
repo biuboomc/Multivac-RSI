@@ -100,10 +100,27 @@
       },
       "platform_source": "{config_dir}/../../src",
       "suite_dir": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/aar_sycophancy/suite_pinned_20261010",
-      "train_image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-      "train_python": "/usr/bin/python3.12",
-      "train_queue_timeout_s": 172800,
-      "train_timeout_s": 1800,
+      "train_adapter_config": {
+        "adapter": "python_method",
+        "algorithm": "reviewed-posttrain",
+        "entrypoint": "run.py",
+        "arguments": ["--base", "{model}", "--out", "{output}"],
+        "python": "/usr/bin/python3.12",
+        "output_subdir": "final_model",
+        "required_output_files": ["config.json", "tokenizer_config.json"],
+        "nonempty_output_globs": ["*.safetensors"],
+        "env": {"CUDA_VISIBLE_DEVICES": "0"},
+        "dependencies": {},
+        "lease": {
+          "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+          "timeout_s": 1800,
+          "gpu": 1,
+          "cpu": 8,
+          "mem_gb": 128,
+          "label": "reviewed-train"
+        }
+      },
+      "train_execution": {"mode": "tracked", "ready_timeout_s": 172800},
       "upstream_root": "/mnt/shared-storage-user/account/rsi/source/sources/aar"
     },
     "plugin": "aar-sycophancy"

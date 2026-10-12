@@ -76,6 +76,29 @@ def test_configured_method_arguments_execute_original_entrypoint_contract(method
     assert (host.artifacts.resolve(result.candidate.artifacts[0])/'model.safetensors').read_text()=='1'
 
 
+@pytest.mark.parametrize('observer_fails',[False,True])
+def test_private_execution_observer_runs_before_release_and_failure_still_releases(method_task,observer_fails):
+    from rsiplat.service_execution import ServiceExecutionPolicy
+    host,model,bundle,cfg=method_task
+    adapter=training_adapter_from_config(cfg)
+    plan=adapter.prepare(model=model,data=host.artifacts.add_path(bundle),recipe={'steps':1},artifacts=host.artifacts)
+    seen=[]
+    def retain(*,plan,lease,result):
+        assert result.ok and not host.gateway._live[lease].rec.state.terminal
+        seen.append((plan.sha256,lease))
+        if observer_fails:raise RuntimeError('private retention failed')
+    original=host.agent_context().train
+    service=original.with_execution_policy(ServiceExecutionPolicy(ready_timeout_s=2)).with_execution_observer(retain)
+    assert original._execution_observer is None and original._execution.ready_timeout_s is None
+    if observer_fails:
+        with pytest.raises(RuntimeError,match='retention failed'):
+            adapter.train(plan,service=service,artifacts=host.artifacts)
+    else:
+        assert adapter.train(plan,service=service,artifacts=host.artifacts).ok
+    assert len(seen)==1 and seen[0][0]==plan.sha256
+    assert all(live.rec.state.terminal for live in host.gateway._live.values())
+
+
 @pytest.mark.parametrize('arguments',['--base',[],['--base','{model}'],
     ['--base','{model}','--out','{output}','{private}'],
     ['--base={model}','--out','{output}'],['{model}','{output}',None],

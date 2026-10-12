@@ -86,6 +86,20 @@ class TrainService:
         self._task = task
         from rsiplat.service_execution import ServiceExecutionPolicy
         self._execution=ServiceExecutionPolicy.from_task(task,'train')
+        self._execution_observer=None
+
+    def with_execution_policy(self,policy):
+        """Trusted assembly override, without mutating the task authority."""
+        from copy import copy
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        if not isinstance(policy,ServiceExecutionPolicy):raise TypeError('typed service execution policy required')
+        service=copy(self);service._execution=policy;return service
+
+    def with_execution_observer(self,observer):
+        """Retain private command diagnostics before collection and release."""
+        from copy import copy
+        if not callable(observer):raise TypeError('execution observer must be callable')
+        service=copy(self);service._execution_observer=observer;return service
 
     @property
     def mode(self) -> ComputeMode:
@@ -126,6 +140,7 @@ class TrainService:
             self._compute.put(lease,request,root+'/request.json')
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
+            if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:
@@ -157,6 +172,7 @@ class TrainService:
         # Query/observation failures above retain the lease. Only observed
         # command results enter artifact collection and final release.
         try:
+            if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:receipt=self._compute.release(lease)

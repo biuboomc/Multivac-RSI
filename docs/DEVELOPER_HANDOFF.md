@@ -184,11 +184,13 @@ MiniCPM加载与原生模板CPU检查已通过，见
    排队为48h，总wall预算同步扩大；训练执行仍是任务声明的30分钟。私有评测也
    已复用同一helper，队列48h、执行4h，期限进入冻结协议/指纹。47项相关测试及
    更新后的2项配置指纹检查通过；未进行真实GPU/API验收。
-4. 将 AAR审核后的执行、AI4AI固定replay接到公共计划/作业/回执生命周期。
-   保留审核和固定重训语义；原生运行接回与取消仍待实现和验收。
-   公共python_method已支持启动arguments合同及model/recipe/output/bundle绑定，
-   --base/--out真实CPU入口、冻结身份与AIME回归共58项通过；可直接作为AAR迁移基础。
-   AAR手工compute执行器尚未替换，不能称审核训练迁移已经完成。
+4. AAR审核后的执行已替换手工request/put/exec/get/release，复用配置化训练Adapter、
+   TrainingPlan、TrainService和ReceiptCapture。正式样例使用python_method、tracked
+   执行和48h队列；Agent仍分别请求审核与执行，raw TRAIN不开放。计划、审核绑定、
+   固定模型制品、释放回执和Monitor事件保留；失败日志在释放前保存。
+   90项相关Linux检查通过，后续30项绑定/Monitor检查与9项含tracked丢确认检查通过。
+   接着迁移AI4AI固定replay，并完善ReviewedMethodAction原运行接回/取消；目前仍
+   是终态恢复，不能把共享服务的tracked模式当成整个审核Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。
 6. 五项真实验收后继续恢复负例、其他评测库、多层RSI和外部用户可复建性。

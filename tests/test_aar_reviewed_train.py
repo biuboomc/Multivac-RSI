@@ -6,12 +6,36 @@ import pytest
 
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.lease import Role
+from rsiplat.compute.lease import Role,ExecResult,LeaseReceipt,LeaseState,Usage
+from rsiplat.spec import ComputeMode
 from rsiplat.score_backends import aar_reviewed_train as module
 
 
+def spec_for(base,queue=172800,mode='sync'):
+    return module.AarReviewedTrainSpec(base,{
+        'adapter':'python_method','algorithm':'reviewed-posttrain','entrypoint':'run.py',
+        'arguments':['--base','{model}','--out','{output}'],'python':'/usr/bin/python3',
+        'output_subdir':'final_model','nonempty_output_globs':['*.safetensors'],
+        'lease':{'image':'registry.example/aar@sha256:'+'a'*64,'gpu':1,'timeout_s':1800}},
+        {'ready_timeout_s':queue,'mode':mode,'poll_interval_s':.001})
+
+
+def receipt_for(lease):
+    return LeaseReceipt(lease,Role.TRAIN,LeaseState.RELEASED,0,0,1,1,Usage(wall_s=1),False)
+
+
+def task_for():
+    return SimpleNamespace(roles={Role.TRAIN:SimpleNamespace(network=NetworkMode.NONE)},
+        compute_mode=ComputeMode.INTERACTIVE_WORKER,extra={})
+
+
+def journal_for(events=None):
+    return SimpleNamespace(append=lambda event,**payload:events.append((event,payload)) if events is not None else None)
+
+
 @pytest.mark.parametrize('transient_observations',[False,True])
-def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_path,monkeypatch,transient_observations):
+@pytest.mark.parametrize('mode',['sync','tracked'])
+def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_path,monkeypatch,transient_observations,mode):
     run=tmp_path/'run';run.mkdir()
     store=ArtifactStore(run/'artifacts')
     live=tmp_path/'method';live.mkdir()
@@ -26,6 +50,7 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
         def __init__(self):
             self.root=tmp_path/'worker';self.root.mkdir()
             self.presents={};self.released=False;self.requests=0;self.observed=[];self.ready=False
+            self.starts=0;self.execution_queries=[]
         def request(self,spec):
             assert spec.role is Role.TRAIN and spec.gpu==1
             self.requests+=1
@@ -41,37 +66,69 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
             return 'READY'
         def put(self,_lease,source,dest):
             assert self.ready
-            self.presents[dest]=Path(source)
+            self.presents[dest]=store.resolve(source)
         def exec(self,_lease,argv,timeout_s,env):
             assert self.ready
-            assert argv==['/usr/bin/python3','/job/method/run.py','--base','/job/base',
-                          '--out','/job/final_model']
-            assert self.presents['/job/method']==frozen
-            assert (self.presents['/job/method']/'run.py').read_text()=='print("reviewed")'
-            assert self.presents['/job/base']==base
+            from rsiplat.training import TRAINING_BOOTSTRAP,TrainingPlan
+            import json
+            assert argv==['/usr/bin/python3','-c',TRAINING_BOOTSTRAP,'/job/training/request.json']
+            plan=TrainingPlan.from_dict(json.loads(self.presents['/job/training/request.json'].read_text()))
+            assert plan.inputs['data']==frozen_ref and timeout_s==1800
+            assert self.presents['/job/training/inputs/data']==frozen
+            assert (frozen/'run.py').read_text()=='print("reviewed")'
+            assert (self.presents['/job/training/inputs/model']/'base.txt').read_text()=='fixed'
             assert not any('KEY' in key or 'TOKEN' in key for key in env)
             output=self.root/'final_model';output.mkdir();(output/'model.safetensors').write_bytes(b'trained')
-            return SimpleNamespace(exit_code=0,timed_out=False,stdout='training complete',stderr='')
+            return ExecResult(0,'training complete','',1)
         def get(self,_lease,path):
-            assert path=='/job/final_model'
+            assert path=='/job/training/output/final_model'
             return store.add_path(self.root/'final_model')
-        def release(self,*_args):self.released=True
+        def require_tracked_execution(self):pass
+        def begin_execution(self,handle,request_id,argv,timeout_s,env):
+            from rsiplat.compute.backend import BackendObservationError
+            self.starts+=1
+            assert self.starts==1 and request_id=='service-command'
+            self.result=self.exec(handle,argv,timeout_s,env)
+            raise BackendObservationError('lost acceptance acknowledgement')
+        def observe_execution(self,handle,request_id):
+            from rsiplat.compute.backend import BackendObservationError
+            self.execution_queries.append((handle,request_id))
+            if len(self.execution_queries)==1:raise BackendObservationError('temporary query failure')
+            return SimpleNamespace(state='completed',result=self.result)
+        def execution_poll_delay(self,*args):return .001
+        def logs(self,*args):return []
+        def release(self,lease):
+            self.released=True
+            return receipt_for(lease)
 
     compute=Compute()
+    events=[]
     host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:compute,
-        task=SimpleNamespace(roles={Role.TRAIN:SimpleNamespace(network=NetworkMode.NONE)}))
+        task=task_for(),trajectory_journal=lambda:journal_for(events))
     monkeypatch.setattr(module,'validate_weights',lambda path:('model-digest',{'model.safetensors':'hash'}))
-    spec=module.AarReviewedTrainSpec('registry.example/aar@sha256:'+'a'*64,
-        '/usr/bin/python3',base)
+    spec=spec_for(base,mode=mode)
     binding=SimpleNamespace(method_id='method-1',closure=frozen_ref,sha256='binding-digest')
     agent_root=run/'agent-mount';agent_root.mkdir()
-    result=module.AarReviewedTrainer(host,spec,agent_mount_root=agent_root)(frozen,binding,{})
+    trainer=module.AarReviewedTrainer(host,spec,agent_mount_root=agent_root)
+    (base/'base.txt').write_text('changed after freeze')
+    with pytest.raises(ValueError,match='differs from reviewed binding'):
+        trainer(live,binding,{})
+    assert compute.requests==0
+    result=trainer(frozen,binding,{})
     assert result.is_dir and compute.released
     assert compute.requests==1 and set(compute.observed)=={'lease-reviewed'}
     assert len(compute.observed)==(3 if transient_observations else 1)
+    if mode=='tracked':
+        assert compute.starts==1 and compute.execution_queries==[('lease-reviewed','service-command')]*2
     assert store.resolve(result).joinpath('model.safetensors').read_bytes()==b'trained'
     assert (agent_root/'self/method-1/final_model/model.safetensors').read_bytes()==b'trained'
     assert (run/'reviewed_training/method-1/private_execution_receipt.json').is_file()
+    import json
+    receipt=json.loads((run/'reviewed_training/method-1/private_execution_receipt.json').read_text())
+    assert receipt['resource_receipt']['role']=='train' and receipt['resource_receipt']['gpu_count']==1
+    assert receipt['resource_receipt']['final_state']=='RELEASED'
+    assert len(receipt['training_plan_sha256'])==64
+    assert [event for event,_ in events]==['reviewed_training_plan_prepared','reviewed_training_resource_released','reviewed_training_execution_finished']
 
     from rsiplat.compute.lease import LeaseRejected
     from rsiplat.task_actions import TaskActionPreExecutionError
@@ -106,19 +163,20 @@ def test_failed_training_retains_private_diagnostics_before_release(tmp_path,exi
         def wait(self,*args):return 'READY'
         def put(self,*args):pass
         def exec(self,*args,**kwargs):
-            return SimpleNamespace(exit_code=exit_code,timed_out=timed_out,
-                stdout='private fixture training text',stderr='private fixture diagnostic')
+            return ExecResult(exit_code,'private fixture training text','private fixture diagnostic',1,timed_out)
         def get(self,*args):pytest.fail('failed worker cannot publish a trained candidate')
         def release(self,*args):
             paths=list((run/'reviewed_training/failed-method').glob('execution-*'))
             assert len(paths)==1
             assert (paths[0]/'stderr.log').read_text()=='private fixture diagnostic'
             released.append(True)
+            return receipt_for('failure-lease')
+        def logs(self,*args):return []
     compute=Compute()
     host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:compute,
-        task=SimpleNamespace(roles={Role.TRAIN:SimpleNamespace(network=NetworkMode.NONE)}))
+        task=task_for(),trajectory_journal=lambda:journal_for())
     agent=run/'agent';agent.mkdir()
-    spec=module.AarReviewedTrainSpec('registry.example/aar@sha256:'+'a'*64,'/usr/bin/python3',base)
+    spec=spec_for(base)
     with pytest.raises(TaskActionExecutionError) as caught:
         module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(store.resolve(frozen),binding,{})
     assert caught.value.failure.agent_projection()=={
@@ -156,13 +214,16 @@ def test_readiness_failure_releases_without_transferring_or_executing(tmp_path,m
         def put(self,*args):pytest.fail('not READY: cannot transfer')
         def exec(self,*args,**kwargs):pytest.fail('not READY: cannot execute')
         def get(self,*args):pytest.fail('not READY: cannot publish')
-        def release(self,handle):released.append(handle)
-    host=SimpleNamespace(run_dir=run,host_compute=lambda:Compute(),
-        task=SimpleNamespace(roles={Role.TRAIN:SimpleNamespace(network=NetworkMode.NONE)}))
+        def release(self,handle):
+            released.append(handle)
+            return receipt_for(handle)
+    store=ArtifactStore(run/'artifacts');frozen=store.add_path(closure)
+    binding=SimpleNamespace(method_id='waiting-method',closure=frozen,sha256='fixture-binding')
+    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:Compute(),task=task_for(),
+        trajectory_journal=lambda:journal_for())
     agent=run/'agent';agent.mkdir()
-    spec=module.AarReviewedTrainSpec('registry.example/aar@sha256:'+'a'*64,
-        '/usr/bin/python3',base,queue_timeout_s=1)
+    spec=spec_for(base,queue=1)
     with pytest.raises(readiness.ResourceReadinessError):
-        module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(closure,None,{})
+        module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(store.resolve(frozen),binding,{})
     assert len(requests)==1 and set(observed)=={'original-lease'}
     assert released==['original-lease'] and list(agent.iterdir())==[]

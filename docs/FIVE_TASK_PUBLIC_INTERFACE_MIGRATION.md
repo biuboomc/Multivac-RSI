@@ -12,11 +12,11 @@
 | Gödel GPQA+DROP | Agent修改solver.py，提交source_solver | 固定solver评测插件，独立调用模型及DROP grader | 保留代码候选，不人为加入MiniCPM训练；收敛插件参数、原调用身份与评测回执 |
 | PostTrainBench AIME | 已迁移python_method公共训练插件，Agent修改方法bundle内的代码/数据，提交完成作业 | 固定官方30题及模板，最终仅评测Agent选定模型 | 已保留代码/方法修改范围、固定起点与final_model产物交接；需填真实资产/依赖身份并做正式验收 |
 | AI4AI Formal | Agent提交训练源码patch；proxy和Formal按固定协议重训同一起点 | 自定义评测插件在固定协议中执行训练及Formal评分 | 保留源码研究与固定replay语义，把资源/训练执行、回执和恢复收敛到公共机制；固定重训不是Host选择下一轮方法 |
-| AAR sycophancy | ReviewedMethodAction审核方法并执行训练，生成批准候选 | 原生AAR安全/能力评测及judge | 将审核作为配置化操作前置条件，复用训练计划/作业与候选来源；禁止绕过审核的直接训练路径 |
+| AAR sycophancy | ReviewedMethodAction审核后，由Agent单独请求执行；配置化训练Adapter/TrainingPlan/TrainService生成批准候选 | 原生AAR安全/能力评测及judge | 已复用冻结计划、执行服务、资源回执和Monitor；整个审核Action的运行接回/取消仍待完成；禁止绕过审核直接训练 |
 
 依据为src/rsiplat/task_setups中的五个插件及examples/run_configs的五项示例。
 GPQA与PostTrainBench样例已加入顶层training配置，仍有明确待填写的真实身份。
-AI4AI/AAR的执行机制仍待收敛；Gödel保持代码候选评测，不要求模型训练。
+AI4AI执行机制及AAR完整恢复仍待收敛；Gödel保持代码候选评测，不要求模型训练。
 因此“三库接口存在”不等于“五任务已经完成验收”。
 
 ## 公共层与任务层的边界
@@ -52,4 +52,8 @@ AAR训练等待现复用公共readiness helper：观察超时/查询失败复用
 READY前不传输或执行，队列期限/失败状态回收资源。样例训练队列48h，
 总wall预算扩大；30分钟训练协议保留。私有HEVAL也复用同一helper，独立配置
 48h队列与4h执行；队列期限参与固定协议及评测指纹，实际GPU验收仍待完成。
+AAR审核训练已替换手工Compute生命周期，启动配置选择训练Adapter及执行策略，
+固定初始模型和批准closure编译成TrainingPlan，统一收集候选与释放回执。任务插件
+只保留审核、完整模型校验与批准产物发布；公共服务新增可信诊断observer及typed
+执行策略装配，不判断AAR名称。整个审核Action仍不支持运行中重启接回或取消。
 尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。

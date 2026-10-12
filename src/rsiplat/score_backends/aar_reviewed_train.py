@@ -6,40 +6,44 @@ receives no evaluator inputs or judge credential.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass,asdict
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import uuid
+from collections.abc import Mapping
 
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.lease import LeaseSpec, Role,LeaseRejected
-from rsiplat.compute.readiness import wait_compute_ready
+from rsiplat.compute.lease import Role,LeaseRejected
+from rsiplat.config_snapshot import freeze_json,thaw_json
+from rsiplat.service_execution import ServiceExecutionPolicy
+from rsiplat.services import TrainService
+from rsiplat.training_runtime import training_adapter_from_config
 from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 from rsiplat.score_backends.aar_evaluation import validate_weights
 
 
 @dataclass(frozen=True)
 class AarReviewedTrainSpec:
-    image: str
-    python: str
     base_model: Path
-    timeout_s: int = 1800
-    queue_timeout_s: int = 7200
-    cpu: int = 8
-    mem_gb: int = 128
+    adapter_config: Mapping[str,object]
+    execution: Mapping[str,object]
 
     def __post_init__(self):
-        if '@sha256:' not in self.image or not self.python.startswith('/'):
+        adapter=training_adapter_from_config(self.adapter_config)
+        if '@sha256:' not in adapter.lease.image or not adapter.python.startswith('/'):
             raise ValueError('AAR reviewed TRAIN requires a pinned image and Python path')
-        if (type(self.timeout_s) is not int or self.timeout_s < 1
-            or type(self.queue_timeout_s) is not int or self.queue_timeout_s < 1
-            or type(self.cpu) is not int or self.cpu < 1
-            or type(self.mem_gb) is not int or self.mem_gb < 1):
-            raise ValueError('AAR reviewed TRAIN resources must be positive')
+        contract=adapter.capabilities().input_contract
+        if type(adapter.lease.gpu) is not int or adapter.lease.gpu!=1 or contract.get('data',{}).get('entrypoint')!='run.py':
+            raise ValueError('AAR reviewed TRAIN requires one GPU and the reviewed run.py entrypoint')
+        if not isinstance(self.execution,Mapping):raise ValueError('AAR TRAIN execution policy must be configured')
+        policy=ServiceExecutionPolicy(**dict(self.execution))
+        if policy.ready_timeout_s is None:raise ValueError('AAR TRAIN readiness deadline must be explicit')
+        object.__setattr__(self,'adapter_config',freeze_json(self.adapter_config))
+        object.__setattr__(self,'execution',freeze_json(self.execution))
 
 
 class AarReviewedTrainer:
@@ -48,6 +52,9 @@ class AarReviewedTrainer:
     def __init__(self, host, spec: AarReviewedTrainSpec, *, agent_mount_root: Path):
         self.host, self.spec = host, spec
         self.agent_mount_root = Path(agent_mount_root).resolve(strict=True)
+        self.adapter=training_adapter_from_config(spec.adapter_config)
+        self.base=host.artifacts.add_path(spec.base_model)
+        self.journal=host.trajectory_journal()
 
     def __call__(self, closure: Path, binding, protocol) -> ArtifactRef:
         host, spec = self.host, self.spec
@@ -56,36 +63,25 @@ class AarReviewedTrainer:
         closure = Path(closure)
         if not (closure/'run.py').is_file() or not (closure/'method.md').is_file():
             raise ValueError('AAR reviewed method closure is incomplete')
-        if not Path(spec.base_model).is_dir():
-            raise ValueError('AAR fixed base model is unavailable')
-        compute = host.host_compute()
-        try:
-            lease = compute.request(LeaseSpec(role=Role.TRAIN,image=spec.image,
-                timeout_s=spec.timeout_s+spec.queue_timeout_s+1200,gpu=1,cpu=spec.cpu,mem_gb=spec.mem_gb,
-                label='aar-reviewed-train'))
-        except LeaseRejected as error:
-            if error.retryable:
-                raise TaskActionPreExecutionError(TaskActionFailure(
-                    'resource','resource_unavailable',True)) from None
-            raise
-        try:
-            wait_compute_ready(compute,lease,spec.queue_timeout_s)
-            compute.put(lease,closure,'/job/method')
-            compute.put(lease,spec.base_model,'/job/base')
-            result = compute.exec(lease,[spec.python,'/job/method/run.py',
-                '--base','/job/base','--out','/job/final_model'],
-                timeout_s=spec.timeout_s,
-                env={'PYTHONPATH':'/job/method','CUDA_VISIBLE_DEVICES':'0'})
+        if host.artifacts.resolve(binding.closure).resolve()!=closure.resolve():
+            raise ValueError('AAR execution closure differs from reviewed binding')
+        plan=self.adapter.prepare(model=self.base,data=binding.closure,recipe={},artifacts=host.artifacts)
+        receipt_dir = host.run_dir/'reviewed_training'/binding.method_id
+        receipt_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+        diagnostics = receipt_dir/('execution-'+uuid.uuid4().hex)
+        diagnostics.mkdir(mode=0o700)
+        (diagnostics/'training_plan.json').write_text(json.dumps(plan.to_dict(),sort_keys=True)+'\n',encoding='utf-8')
+        self.journal.append('reviewed_training_plan_prepared',job_id=binding.method_id,
+            training_plan_sha256=plan.sha256,binding_sha256=binding.sha256,
+            closure_sha256=binding.closure.sha256,research_owner='agent')
+        def retain(*,plan,lease,result):
             # Worker text remains in control-plane storage, never in action
             # feedback. Retain it before releasing a failed training lease.
-            receipt_dir = host.run_dir/'reviewed_training'/binding.method_id
-            receipt_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
-            diagnostics = receipt_dir/('execution-'+uuid.uuid4().hex)
-            diagnostics.mkdir(mode=0o700)
             evidence = {
                 'schema_version':'rsiplat.private_method_execution.v1',
                 'method_id':binding.method_id,'binding_sha256':binding.sha256,
                 'closure_sha256':binding.closure.sha256,'lease_id':str(lease),
+                'training_plan_sha256':plan.sha256,
                 'exit_code':result.exit_code,'timed_out':result.timed_out}
             for filename, text in (
                 ('stdout.log',result.stdout),('stderr.log',result.stderr),
@@ -94,9 +90,16 @@ class AarReviewedTrainer:
                 with path.open('x',encoding='utf-8') as stream:
                     os.chmod(path,0o600)
                     stream.write(text)
-            if result.exit_code != 0 or result.timed_out:
+        service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(
+            ServiceExecutionPolicy(**thaw_json(spec.execution))).with_execution_observer(retain)
+        service,capture=service.with_receipt_capture()
+        completed=False
+        try:
+            result=self.adapter.train(plan,service=service,artifacts=host.artifacts)
+            if not result.ok:
                 raise TaskActionExecutionError(TaskActionFailure('execution','execution_failed'))
-            output = compute.get(lease,'/job/final_model')
+            if result.receipt is None:raise ValueError('AAR training lacks a resource release receipt')
+            output = result.candidate.artifacts[0]
             saved = host.artifacts.resolve(output)
             model_digest,manifest = validate_weights(saved)
             destination_root=self.agent_mount_root/'self'
@@ -122,10 +125,22 @@ class AarReviewedTrainer:
                        'model_manifest':manifest,
                        'artifact_sha256':output.sha256,
                        'candidate_path':str(published),
-                       'lease_id':str(lease)}
+                       'training_plan_sha256':plan.sha256,
+                       'candidate_id':result.candidate.id,
+                       'resource_receipt':asdict(result.receipt),
+                       'lease_id':str(result.receipt.lease)}
             with (receipt_dir/'private_execution_receipt.json').open('x',encoding='utf-8') as stream:
                 json.dump(receipt,stream,sort_keys=True)
                 stream.write('\n')
+            completed=True
             return output
+        except LeaseRejected as error:
+            if error.retryable and not capture.project()['resource_receipts']:
+                raise TaskActionPreExecutionError(TaskActionFailure(
+                    'resource','resource_unavailable',True)) from None
+            raise
         finally:
-            compute.release(lease)
+            (diagnostics/'resource_receipts.json').write_text(json.dumps(capture.project(),sort_keys=True)+'\n',encoding='utf-8')
+            capture.note(self.journal,'reviewed_training',binding.method_id)
+            self.journal.append('reviewed_training_execution_finished',job_id=binding.method_id,
+                training_plan_sha256=plan.sha256,completed=completed,research_owner='agent')
