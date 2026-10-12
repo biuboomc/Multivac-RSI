@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
 from rsiplat.compute.backend import BackendError
+from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
 
 if TYPE_CHECKING:
@@ -110,7 +111,7 @@ def replay_task_spec(task, budget):
 
 def create_formal_host(
     package: TaskPackage, run_dir: Path, *,
-    proxy_attempts: int = 0, backend=None, formal_replays: int = 1,
+    proxy_attempts: int = 0, backend, formal_replays: int = 1,
     proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
     replay_budget: Mapping | None = None,
     resume: bool = False,
@@ -122,15 +123,14 @@ def create_formal_host(
     constructing ``Ai4aiDpoLeaseRunner``. This separate Host means Formal
     leases transfer inputs through Compute instead of guessing worker mounts.
     """
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
+
+    if backend is None:raise ValueError('Formal replay requires an explicitly configured compute backend')
 
     task = package.host.task_spec
     budget = replay_budget_spec(task, proxy_attempts=proxy_attempts, formal_replays=formal_replays,
         proxy_train_timeout_s=proxy_train_timeout_s, score_timeout_s=score_timeout_s,
         replay_budget=replay_budget)
-    if backend is None:
-        backend = RjobRlaunchBackend(ready_timeout_s=7200, job_prefix="ai4ai-dpo")
     assets = Path(run_dir)/'staging/assets'
     host = Host.create(replay_task_spec(task, budget), backend, Path(run_dir),resume=resume,
                        accounting_host=accounting_host)
@@ -149,7 +149,7 @@ class Ai4aiDpoLeaseRunner:
 
     def __init__(self, host: Host, *, upstream: Path, asset_dir: Path,
                  proxy_file: Path, final_file: Path, image: str,
-                 expected_model_sha256: str,
+                 expected_model_sha256: str, execution: Mapping,
                  train_timeout_s: int = 43200, proxy_train_timeout_s: int = 3600,
                  score_timeout_s: int = 14400, runtime=None, forbidden_agent_root=None):
         self.host = host
@@ -159,6 +159,9 @@ class Ai4aiDpoLeaseRunner:
         self.final_file = Path(final_file)
         self.image = image
         self.expected_model_sha256 = expected_model_sha256
+        self.execution=ServiceExecutionPolicy(**dict(execution))
+        if self.execution.ready_timeout_s is None:
+            raise ValueError('DPO replay readiness deadline must be explicit')
         self.train_timeout_s = train_timeout_s
         self.proxy_train_timeout_s = proxy_train_timeout_s
         self.score_timeout_s = score_timeout_s
@@ -279,7 +282,8 @@ class Ai4aiDpoLeaseRunner:
         }, indent=2) + "\n", encoding="utf-8")
         if compute is not None and lease is not None and log_path:
             try:
-                tail = compute.exec(lease, ["tail", "-n", "200", log_path], timeout_s=30)
+                tail = self._execute(compute,lease,["tail", "-n", "200", log_path],30,
+                    'diagnostic-'+label.replace(' ','_'))
                 (evidence / f"{label.replace(' ', '_')}.log.tail").write_text(
                     str(getattr(tail, "stdout", "")), encoding="utf-8"
                 )
@@ -293,10 +297,20 @@ class Ai4aiDpoLeaseRunner:
         raise DpoProtocolError(message)
 
     def _lease(self, generation: str, timeout_s: int):
-        return self.host.request_deploy(
+        compute=self.host.host_compute()
+        self.execution.preflight(compute)
+        lease=self.host.request_deploy(
             generation, gpu=1, cpu=8, mem_gb=128, image=self.image,
-            timeout_s=timeout_s, wait_timeout_s=7200, bind=False,
+            timeout_s=timeout_s, wait=False, bind=False,
         )
+        try:self.execution.wait_ready(compute,lease,timeout_s)
+        except Exception:
+            compute.release(lease)
+            raise
+        return lease
+
+    def _execute(self,compute,lease,argv,timeout_s,request_id):
+        return self.execution.execute(compute,lease,argv,timeout_s,request_id=request_id)
 
     def _prepare_training(self, compute, lease, source, patch, phase, token):
         self._assert_private_mount(compute,lease)
@@ -321,7 +335,7 @@ class Ai4aiDpoLeaseRunner:
             f"test -n \"$(find {a}/data/ultrafeedback -name 'train_prefs*.parquet' -print -quit)\"; "
             f"{offline}true"
         )
-        self._check(compute.exec(lease, ["bash", shell, setup], timeout_s=3600),
+        self._check(self._execute(compute,lease,["bash", shell, setup],3600,'training-setup'),
                     "setup", compute=compute, lease=lease, token=token)
         self._verify_score_lock(compute, lease, h, o, offline, shell, token)
         return w, a, o, h, offline, shell
@@ -346,7 +360,7 @@ class Ai4aiDpoLeaseRunner:
                 f"tar -czf /job/checkpoint.tar.gz -C {o} {export_directory}; "
                 f"echo RSI_DPO_RECEIPT_BEGIN; cat {o}/train_summary.json"
             )
-            res = compute.exec(lease, ["bash", shell, train], timeout_s=budget + 1200)
+            res = self._execute(compute,lease,["bash", shell, train],budget+1200,'training-command')
             self._check(res, "train", compute=compute, lease=lease,
                         token=token, log_path=o + "/train.log")
             summary = json.loads(res.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
@@ -367,7 +381,7 @@ class Ai4aiDpoLeaseRunner:
                     f"--data {a}/data/ifeval_proxy --out {o}/proxy.json --gpus 1 "
                     f"> {o}/proxy.log 2>&1; echo RSI_DPO_RECEIPT_BEGIN; cat {o}/proxy.json"
                 )
-                scored = compute.exec(lease, ["bash", shell, evaluate], timeout_s=self.score_timeout_s)
+                scored = self._execute(compute,lease,["bash", shell, evaluate],self.score_timeout_s,'proxy-score')
                 self._check(scored, "proxy score", compute=compute, lease=lease,
                             token=token, log_path=o + "/proxy.log")
                 return json.loads(scored.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1]), checkpoint, summary
@@ -394,7 +408,7 @@ class Ai4aiDpoLeaseRunner:
                 f"tar -xzf /job/checkpoint.tar.gz -C /job/checkpoints; "
                 f"test -f {a}/models/policy_start/config.json; {offline}true"
             )
-            self._check(compute.exec(lease, ["bash", shell, setup], timeout_s=3600),
+            self._check(self._execute(compute,lease,["bash", shell, setup],3600,'formal-score-setup'),
                         "score setup", compute=compute, lease=lease, token=token)
             self._verify_score_lock(compute, lease, h, o, offline, shell, token)
             command = (
@@ -405,11 +419,11 @@ class Ai4aiDpoLeaseRunner:
                 f"> {o}/score.log 2>&1; "
                 f"echo RSI_DPO_RECEIPT_BEGIN; cat {o}/score/summary.json"
             )
-            result = compute.exec(lease, ["bash", shell, command], timeout_s=self.score_timeout_s * 3)
+            result = self._execute(compute,lease,["bash", shell, command],self.score_timeout_s*3,'formal-score')
             self._check(result, "Formal score", compute=compute, lease=lease,
                         token=token, log_path=o + "/score.log")
             receipt = json.loads(result.stdout.split("RSI_DPO_RECEIPT_BEGIN\n")[-1])
-            packed = compute.exec(lease, ["tar", "-czf", "/job/formal_evidence.tar.gz", "-C", o, "score"], timeout_s=120)
+            packed = self._execute(compute,lease,["tar", "-czf", "/job/formal_evidence.tar.gz", "-C", o, "score"],120,'evidence-export')
             self._check(packed, "evidence export", compute=compute, lease=lease, token=token)
             evidence_ref = compute.get(lease, "/job/formal_evidence.tar.gz")
             evidence_dir = self.host.run_dir / "ai4ai_dpo_evidence" / token
@@ -436,7 +450,7 @@ class Ai4aiDpoLeaseRunner:
                  "with exclusive_output('platform_score_preflight'):\n    pass\n")
         command = ("set -euo pipefail; " + ("export PATH=/opt/conda/bin:$PATH; " if self.runtime is None else "")
                    + self._score_environment(output) + f"{offline}python3 -I -S -c {shlex.quote(probe)}")
-        self._check(compute.exec(lease, ['bash', shell, command], timeout_s=60),
+        self._check(self._execute(compute,lease,['bash', shell, command],60,'score-guard'),
                     'score setup', compute=compute, lease=lease, token=token)
 
     def _execution_layout(self, compute, lease):

@@ -10,6 +10,7 @@ import pytest
 
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from rsiplat.service_execution import ServiceExecutionPolicy
 
 
 @pytest.mark.skipif(os.name == 'nt' or shutil.which('bash') is None, reason='Linux collection shell contract')
@@ -28,7 +29,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
     archive = tmp_path/'checkpoint.tar.gz'
     released = []
     class Compute:
-        def exec(self, lease, argv, timeout_s):
+        def exec(self, lease, argv, timeout_s,env=None):
             translated = [str(value).replace('/job/checkpoint.tar.gz', str(archive)) for value in argv]
             result = subprocess.run(translated, capture_output=True, text=True, timeout=timeout_s)
             return SimpleNamespace(ok=result.returncode == 0, exit_code=result.returncode,
@@ -39,6 +40,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
         def release(self, lease): released.append(lease)
     compute = Compute()
     runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.host = SimpleNamespace(run_dir=tmp_path/'host', host_compute=lambda: compute)
     runner.runtime = object()
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60

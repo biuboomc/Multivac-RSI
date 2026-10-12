@@ -1,0 +1,107 @@
+"""Replay uses shared resource observation and command identities; no GPU claims."""
+from types import SimpleNamespace
+from dataclasses import replace
+import pytest
+from rsiplat.compute.backend import BackendObservationError
+from rsiplat.compute import readiness
+from rsiplat.service_execution import ServiceExecutionPolicy
+from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner,create_formal_host
+from rsiplat.task_package import load_task_package
+from test_ai4ai_dpo_task_setup import setup
+from test_ai4ai_dpo_evaluation import PACKAGE
+
+
+def test_replay_queue_observation_reuses_original_allocation():
+    requests=[];observed=[];releases=[]
+    class Compute:
+        def wait(self,lease,state,timeout):
+            assert lease=='original' and state=='READY' and timeout<=30
+            observed.append(lease)
+            if len(observed)==1:raise TimeoutError('observation timeout')
+            if len(observed)==2:raise BackendObservationError('temporary query error')
+            return 'READY'
+        def release(self,lease):releases.append(lease)
+    compute=Compute()
+    def request(generation,**config):
+        requests.append((generation,config));return 'original'
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.host=SimpleNamespace(host_compute=lambda:compute,request_deploy=request)
+    runner.image='pinned-image';runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    assert runner._lease('research-operation',3600)=='original'
+    assert len(requests)==1 and requests[0][1]['wait'] is False
+    assert requests[0][1]['timeout_s']==3600 and observed==['original']*3 and not releases
+
+
+@pytest.mark.parametrize('failure',['FAILED',TimeoutError,BackendObservationError])
+def test_replay_queue_failure_releases_original_allocation(monkeypatch,failure):
+    clock=[0.0];requests=[];observed=[];released=[]
+    monkeypatch.setattr(readiness.time,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(readiness.time,'sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds))
+    class Compute:
+        def wait(self,lease,state,timeout):
+            clock[0]+=timeout;observed.append(lease)
+            if failure=='FAILED':return failure
+            raise failure('observation only')
+        def release(self,lease):released.append(lease)
+    compute=Compute()
+    def request(*args,**kwargs):requests.append(args);return 'original'
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.host=SimpleNamespace(host_compute=lambda:compute,request_deploy=request)
+    runner.image='pinned-image';runner.execution=ServiceExecutionPolicy(ready_timeout_s=1)
+    with pytest.raises(readiness.ResourceReadinessError):runner._lease('operation',3600)
+    assert len(requests)==1 and set(observed)=={'original'} and released==['original']
+
+
+def test_replay_tracked_phase_queries_original_command_after_lost_ack():
+    started=[];queried=[]
+    result=SimpleNamespace(ok=True,stdout='fixed protocol result')
+    class Compute:
+        def require_tracked_execution(self):pass
+        def exec(self,*args,**kwargs):pytest.fail('tracked command cannot fall back to raw exec')
+        def begin_execution(self,lease,request_id,argv,timeout_s,env):
+            started.append((lease,request_id,tuple(argv),timeout_s))
+            raise BackendObservationError('lost acknowledgement')
+        def observe_execution(self,lease,request_id):
+            queried.append((lease,request_id))
+            if len(queried)==1:raise BackendObservationError('temporary observation error')
+            return SimpleNamespace(state='completed',result=result)
+        def execution_poll_delay(self,*args):return .001
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(mode='tracked',ready_timeout_s=172800)
+    assert runner._execute(Compute(),'original',['fixed-command'],7200,'training-command') is result
+    assert started==[('original','training-command',('fixed-command',),7200)]
+    assert queried==[('original','training-command')]*2
+
+
+def test_tracked_replay_refuses_unsupported_backend_before_allocation():
+    def refuse():raise ValueError('backend lacks tracked commands')
+    runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(mode='tracked',ready_timeout_s=172800)
+    runner.host=SimpleNamespace(host_compute=lambda:SimpleNamespace(require_tracked_execution=refuse),
+        request_deploy=lambda *args,**kwargs:pytest.fail('must reject before allocation'))
+    with pytest.raises(ValueError,match='tracked commands'):runner._lease('operation',3600)
+
+
+def test_formal_host_never_selects_an_implicit_scheduler(tmp_path):
+    with pytest.raises(ValueError,match='explicitly configured'):
+        create_formal_host(load_task_package(PACKAGE),tmp_path/'run',backend=None)
+    assert not (tmp_path/'run').exists()
+
+
+def test_replay_execution_policy_changes_frozen_evaluator_fingerprint(tmp_path):
+    plugin=setup(tmp_path);package=load_task_package(PACKAGE)
+    first=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    plugin.replay_execution['ready_timeout_s']=7200
+    second=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    assert first!=second
+
+
+@pytest.mark.parametrize('dimension',['wall_s','gpu_s','lease_count'])
+def test_root_budget_must_cover_replay_descriptor_before_staging(tmp_path,dimension):
+    plugin=setup(tmp_path,replay_budget={'wall_s':250000,'gpu_s':225000,'lease_count':24})
+    package=load_task_package(PACKAGE)
+    task=replace(package.task_spec,budget=replace(package.task_spec.budget,**{dimension:1}))
+    package=replace(package,host=replace(package.host,task_spec=task))
+    with pytest.raises(ValueError,match='root task budget'):
+        plugin.prepare_package(package)
+    assert plugin.formal_host is None and not (tmp_path/'run').exists()

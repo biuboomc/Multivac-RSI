@@ -40,7 +40,7 @@ class Ai4aiDpoTaskSetup:
 
     def __init__(self, *, upstream: str, model_source: str, ultrafeedback_source: str,
                  proxy_file: str, final_file: str, expected_model_sha256: str,
-                 formal_compute: dict, train_timeout_s: int = 43200,
+                 formal_compute: dict, replay_execution: dict, train_timeout_s: int = 43200,
                  proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
                  replay_budget: dict | None = None, runtime_layout: dict | None = None):
         self.upstream = Path(upstream).resolve()
@@ -50,6 +50,11 @@ class Ai4aiDpoTaskSetup:
         self.final_file = Path(final_file).resolve()
         self.expected_model_sha256 = expected_model_sha256
         self.formal_compute = dict(formal_compute)
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        from dataclasses import asdict
+        policy=ServiceExecutionPolicy(**dict(replay_execution))
+        if policy.ready_timeout_s is None:raise ValueError('DPO replay readiness deadline must be explicit')
+        self.replay_execution=asdict(policy)
         if replay_budget is not None and not isinstance(replay_budget, dict):
             raise ValueError("replay_budget must be an object")
         self.replay_budget = dict(replay_budget) if replay_budget is not None else None
@@ -107,7 +112,7 @@ class Ai4aiDpoTaskSetup:
                              "summary_required": {"offline": True, "steps_completed_min": 1},
                              "proxy_checkpoint": "checkpoint",
                              "formal_checkpoint_series": "checkpoints/checkpoint-<numeric-progress>"},
-                         **self.timeouts}
+                         'replay_execution':self.replay_execution,**self.timeouts}
         stop = IterationStop.from_mapping(package.host.run_intent.stop)
         if stop.mode != "attempts" and self.replay_budget is None:
             raise ValueError("DPO wall_time/agent_decides requires explicit replay_budget resources")
@@ -125,9 +130,13 @@ class Ai4aiDpoTaskSetup:
         formal_gpu_s = self.timeouts["train_timeout_s"] + 3 * self.timeouts["score_timeout_s"]
         task = replace(package.task_spec, extra={**package.task_spec.extra,
             "formal_gpu_s": formal_gpu_s, "formal_wall_s": formal_gpu_s + 10800})
-        self._lease_module.replay_budget_spec(task, proxy_attempts=self.proxy_attempts, formal_replays=2,
+        resources=self._lease_module.replay_budget_spec(task, proxy_attempts=self.proxy_attempts, formal_replays=2,
             proxy_train_timeout_s=self.timeouts["proxy_train_timeout_s"],
             score_timeout_s=self.timeouts["score_timeout_s"], replay_budget=self.replay_budget)
+        # The private replay Host shares the root ledger; its descriptor is not
+        # an additional allowance. Reject an unusable root budget at startup.
+        if any(getattr(task.budget,name)<getattr(resources,name) for name in ('wall_s','gpu_s','lease_count')):
+            raise ValueError('root task budget must cover configured replay resources')
         return replace(package, host=replace(package.host, task_spec=task, run_intent=intent),
                        agent=replace(package.agent, run_intent=intent.agent_projection()))
 
@@ -229,6 +238,7 @@ class Ai4aiDpoTaskSetup:
         self.runner = Ai4aiDpoLeaseRunner(self.formal_host, upstream=self.frozen_upstream, asset_dir=assets,
             proxy_file=self.proxy_file, final_file=self.final_file, image=self.image,
             expected_model_sha256=self.expected_model_sha256, runtime=self.runtime,
+            execution=self.replay_execution,
             forbidden_agent_root=mount, **self.timeouts)
         self.runner._verify_assets()
         self._bind_broker(host,package,mount,resume=False)
@@ -282,7 +292,8 @@ class Ai4aiDpoTaskSetup:
         extras={'forbidden_agent_root':mount}
         self.runner=self._lease_module.Ai4aiDpoLeaseRunner(self.formal_host,upstream=self.frozen_upstream,asset_dir=assets,
             proxy_file=self.proxy_file,final_file=self.final_file,image=self.image,
-            expected_model_sha256=self.expected_model_sha256,runtime=self.runtime,**extras,**self.timeouts)
+            expected_model_sha256=self.expected_model_sha256,runtime=self.runtime,
+            execution=self.replay_execution,**extras,**self.timeouts)
         self.runner._verify_assets()
         self._bind_broker(host,package,mount,resume=True)
 

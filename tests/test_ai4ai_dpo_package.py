@@ -116,7 +116,8 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
             self.releases = []
         def put(self, lease, src, dst):
             self.puts.append((lease, str(src), dst))
-        def exec(self, lease, argv, timeout_s):
+        def wait(self,*args):return 'READY'
+        def exec(self, lease, argv, timeout_s,env=None):
             script = argv[-1]
             if "cat /out/train_summary.json" in script:
                 payload = {"offline": True, "steps_completed": 1}
@@ -171,6 +172,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         Host(), upstream=upstream, asset_dir=assets, proxy_file=proxy,
         final_file=final, image="registry.example/ai4ai@sha256:abc",
         expected_model_sha256=hashlib.sha256(weight.read_bytes()).hexdigest(),
+        execution={'mode':'sync','ready_timeout_s':172800},
     )
     runner.run_baseline()
     assert len(compute.releases) == 2

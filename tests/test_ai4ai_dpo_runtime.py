@@ -6,6 +6,7 @@ import pytest
 
 from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.task_package import load_task_package
 from test_ai4ai_dpo_task_setup import setup
 from test_ai4ai_dpo_evaluation import PACKAGE
@@ -20,6 +21,7 @@ def test_adapted_agent_source_is_the_exact_patch_and_replay_baseline(tmp_path):
     host = SimpleNamespace(run_dir=tmp_path / 'host')
     stage = plugin.prepare_agent(host, package)
     runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.runtime, runner.upstream = plugin.runtime, plugin.frozen_upstream
     archive_dir = tmp_path / 'archive'
     archive_dir.mkdir()
@@ -96,7 +98,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
         def put(self, *args): pass
         def get(self, *args): return 'fixture-artifact'
         def release(self, *args): pass
-        def exec(self, lease, argv, timeout_s):
+        def exec(self, lease, argv, timeout_s,env=None):
             command = argv[-1]
             scripts.append(command)
             if 'train_summary.json' in command:
@@ -106,6 +108,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
             return SimpleNamespace(ok=True, stdout='RSI_DPO_RECEIPT_BEGIN\n' + json.dumps(payload))
     compute = Compute()
     runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: compute)
     runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
@@ -135,13 +138,14 @@ def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, mon
     calls = []
     class Compute:
         def put(self, *args): pass
-        def exec(self, lease, argv, timeout_s):
+        def exec(self, lease, argv, timeout_s,env=None):
             calls.append(argv[-1])
             if 'platform_score_preflight' in argv[-1]:
                 return ExecResult(1, '', 'PRIVATE_GUARD_PATH permission denied', 0)
             return SimpleNamespace(ok=True)
         def release(self, *args): pass
     runner = object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.runtime = SimpleNamespace(harness='/opt/fixed-grader')
     runner.host = SimpleNamespace(run_dir=tmp_path, host_compute=lambda: Compute())
     runner.proxy_file = tmp_path / 'proxy.jsonl'
@@ -164,11 +168,12 @@ def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_pat
         def put(self,lease,source,destination):transfers.append((source,destination))
         def get(self,*args):return 'fixture-artifact'
         def release(self,*args):pass
-        def exec(self,lease,argv,timeout_s):
+        def exec(self,lease,argv,timeout_s,env=None):
             commands.append(argv[-1])
             return SimpleNamespace(ok=True,stdout='RSI_DPO_RECEIPT_BEGIN\n'+json.dumps({'score':.5}))
     compute=Compute()
     runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.runtime=SimpleNamespace(harness='/opt/pinned-grader')
     runner.host=SimpleNamespace(run_dir=tmp_path,host_compute=lambda:compute)
     runner.asset_dir=tmp_path/'private-stage/assets'
@@ -207,6 +212,7 @@ def test_evaluator_alias_is_rejected_before_input_transfer(tmp_path,alias,phase)
         def release(self,*args):released.append(True)
     compute=Compute()
     runner=object.__new__(Ai4aiDpoLeaseRunner)
+    runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.host=SimpleNamespace(host_compute=lambda:compute)
     runner.forbidden_agent_root=agent
     runner.score_timeout_s=60

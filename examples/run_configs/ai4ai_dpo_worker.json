@@ -11,7 +11,7 @@
       "proc_runtime_writes": true,
       "rsi_host_root": "{run_dir}",
       "transfer_temp_root": "{run_dir}/transfer_temp",
-      "ready_timeout_s": 7200,
+      "ready_timeout_s": 172800,
       "worker_python_by_image": {
         "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820": "/opt/conda/bin/python3"
       },
@@ -22,7 +22,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 72000,
+    "timeout_s": 1983600,
     "session_id": "ai4ai-agent",
     "evidence": {
       "native_trace": "required",
@@ -32,18 +32,20 @@
     "driver": {
       "kind": "openai_compatible",
       "base_url": "http://203.0.113.10:3888/v1",
-      "model": "gpt-6-luna",
+      "model": "gemini-3.8-flash",
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 7200,
-      "api_protocol": "responses",
-      "output_limit_parameter": "max_output_tokens"
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
     },
     "env": {
       "HTTP_PROXY": "http://198.51.100.11:17890",
       "HTTPS_PROXY": "http://198.51.100.11:17890",
       "NO_PROXY": "localhost,127.0.0.1",
       "DSH_PERMISSION_MODE": "danger-full-access",
-      "RSI_MAX_TOKENS": "128000"
+      "RSI_MAX_TOKENS": "65536",
+      "DSH_MAX_TOKENS": "65536",
+      "RSI_PI_MAX_TOKENS": "65536"
     },
     "worker": {
       "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
@@ -73,6 +75,8 @@
       "train_timeout_s": 43200,
       "proxy_train_timeout_s": 3600,
       "score_timeout_s": 14400,
+      "replay_execution": {"mode": "tracked", "ready_timeout_s": 172800},
+      "replay_budget": {"wall_s": 2163600, "gpu_s": 300000, "lease_count": 30},
       "formal_compute": {
         "backend": "rjob",
         "options": {
@@ -80,7 +84,7 @@
           "control_python": "/usr/bin/python3",
           "worker_python": "/opt/conda/bin/python3",
           "proc_runtime_writes": true,
-          "ready_timeout_s": 7200,
+          "ready_timeout_s": 172800,
           "job_prefix": "ai4ai-formal",
           "rsi_host_root": "{run_dir}",
           "transfer_temp_root": "{run_dir}/transfer_temp",

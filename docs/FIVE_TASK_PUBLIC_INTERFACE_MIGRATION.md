@@ -56,4 +56,9 @@ AAR审核训练已替换手工Compute生命周期，启动配置选择训练Adap
 固定初始模型和批准closure编译成TrainingPlan，统一收集候选与释放回执。任务插件
 只保留审核、完整模型校验与批准产物发布；公共服务新增可信诊断observer及typed
 执行策略装配，不判断AAR名称。整个审核Action仍不支持运行中重启接回或取消。
+AI4AI的setup/train/proxy/score-guard/Formal/export阶段命令已复用公共
+ServiceExecutionPolicy，支持配置tracked身份与独立48h队列；不再隐式选择rjob。
+replay执行策略进入评测指纹；实际root共有预算必须覆盖replay描述，样例总GPU
+预算300000秒。固定源补丁/重训/私有评分逻辑保留，完整TrainingPlan迁移、资源
+参数配置化、operation回执和原运行接回仍待完成，不把命令tracked当完整恢复。
 尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。

@@ -189,7 +189,12 @@ MiniCPM加载与原生模板CPU检查已通过，见
    执行和48h队列；Agent仍分别请求审核与执行，raw TRAIN不开放。计划、审核绑定、
    固定模型制品、释放回执和Monitor事件保留；失败日志在释放前保存。
    90项相关Linux检查通过，后续30项绑定/Monitor检查与9项含tracked丢确认检查通过。
-   接着迁移AI4AI固定replay，并完善ReviewedMethodAction原运行接回/取消；目前仍
+   AI4AI各阶段已复用公共ServiceExecutionPolicy，配置tracked命令与48h排队，
+   原申请和原命令身份在瞬时查询失败后保留；Formal后端必须显式配置。启动校验
+   实际共有root预算覆盖replay描述，示例root GPU预算300000秒。112项相关Linux
+   检查及后续53项检查通过，未发GPU/API请求。任务命令仍在专用runner内，尚未
+   全部编译为TrainingPlan，CPU/内存参数仍在该runner中，待配置化。
+   接着完成AI4AI计划/资源/回执迁移，并完善ReviewedMethodAction原运行接回/取消；目前仍
    是终态恢复，不能把共享服务的tracked模式当成整个审核Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。

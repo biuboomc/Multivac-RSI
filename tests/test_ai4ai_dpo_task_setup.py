@@ -49,7 +49,8 @@ def setup(tmp_path, *, replay_budget=None):
     final.write_text("SECRET_FORMAL_ROWS\n")
     return Ai4aiDpoTaskSetup(upstream=str(upstream), model_source=str(model), ultrafeedback_source=str(data),
         proxy_file=str(proxy), final_file=str(final), expected_model_sha256="b" * 64,
-        formal_compute={"backend": "rjob", "options": {'enforce_network_policy': True}}, replay_budget=replay_budget)
+        formal_compute={"backend": "rjob", "options": {'enforce_network_policy': True}},
+        replay_execution={'mode':'sync','ready_timeout_s':172800},replay_budget=replay_budget)
 
 
 def test_preparation_freezes_source_without_research_or_private_assets(tmp_path):

@@ -1,0 +1,41 @@
+{
+  "date": "2026-10-13",
+  "base_commit": "18a23abde646c20c1f90dc636964463b1b2246d5",
+  "validation_directory": "/mnt/shared-storage-user/account/rsi/source/runtime/ai4ai-shared-execution-validation-20261013",
+  "tests": [
+    {"passed":112,"exit_code":0,"junit":"ai4ai-shared-results.xml","scope":"shared phase execution, configured setup, source patches, runtime, Linux collection, evaluator and configured audit"},
+    {"passed":53,"exit_code":0,"junit":"ai4ai-final-shared-results.xml","scope":"updated shared execution/setup/package, including explicit backend and unsupported tracked preflight"}
+  ],
+  "plugin_configuration_check": {"ok":true,"exit_code":0},
+  "verified": [
+    "Replay resource observation uses one original allocation across timeout and query failure",
+    "Readiness expiry or terminal state releases allocation without command execution",
+    "All task phase commands delegate to shared ServiceExecutionPolicy with named request identities",
+    "Tracked command queries original identity after lost acceptance acknowledgement",
+    "Unsupported tracked backend rejects before allocation",
+    "Formal backend must be explicitly provided, no implicit rjob selection",
+    "Replay execution policy participates in frozen evaluator protocol",
+    "Root wall, GPU and lease allowances must cover private replay descriptor before staging",
+    "Linux artifact collection still distinguishes numbered Formal checkpoints from proxy checkpoint",
+    "Hidden IFEval materials remain limited to the separate scoring lease"
+  ],
+  "configuration": {
+    "ready_timeout_s":172800,
+    "agent_wall_s":1983600,
+    "task_wall_s":2163600,
+    "task_gpu_s":300000,
+    "replay_execution":"tracked",
+    "driver":"gemini-3.8-flash",
+    "driver_protocol":"chat_completions",
+    "driver_output_tokens":65536,
+    "api_request_timeout_s":7200
+  },
+  "limitations": [
+    "Controlled Compute tests and Linux shell collection fixtures; no real GPU training or API generation",
+    "AI4AI task runner still composes task commands and has not fully migrated to TrainingPlan",
+    "Replay CPU/memory resources still reside in task runner and need configuration",
+    "Durable operation bindings, original-resource reattachment and cancellation remain unaccepted",
+    "API hard-budget route evidence remains pending",
+    "Five complete task protocols remain unaccepted"
+  ]
+}
