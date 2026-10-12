@@ -230,3 +230,20 @@ passed plugin validation, and started independently. It retains the verified
 framework image digests, GPT-6-luna Chat configuration, two-hour execution
 limits and 48-hour allocation readiness. Acceptance is pending; Host operator
 work has not supplied research data or submitted research operations.
+
+Run 16 completed two GPU training jobs, two fixed evaluations (0.0, 0.0), changed
+data after first feedback, selected `arithmetic-attempt-2` and stopped
+`ok=true`. Its compact record is
+[`2026-10-12-minimal-agent-loop-16.json`](../evidence/2026-10-12-minimal-agent-loop-16.json).
+Full three-framework acceptance is still **not** claimed: two inference requests
+used colon-delimited `training:job` selectors and were rejected before operation
+registration or GPU allocation. The published model catalog listed only a source
+prefix, leaving its delimiter and source-ID meaning implicit.
+
+The shared catalog now publishes exact `selector_templates` and declared source
+descriptions. The inference binding explains that a training source uses its
+completed `job_id`, not its candidate ID; generic resolver authorization is
+unchanged. 36 inference/continuation/terminal-recovery tests passed, including
+instantiating the discovered template to infer over a completed owned checkpoint.
+Run 17 was prepared separately, passed configuration checks, and started only
+after run 16's controller had exited. The full acceptance path remains pending.

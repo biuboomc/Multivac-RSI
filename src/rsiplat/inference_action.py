@@ -109,7 +109,9 @@ class InferenceAction:
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
             'input_contract':thaw_json(self.adapter.capabilities().input_contract),
             'request_schema':{'type':'object','required':['model_id','items_path'],'additionalProperties':False,
-                'properties':{'model_id':{'type':'string','minLength':1},'items_path':{'type':'string','minLength':1}}},
+                'properties':{'model_id':{'type':'string','minLength':1,
+                    'description':'Use a named model or instantiate a model_sources selector_template with its declared source ID.'},
+                    'items_path':{'type':'string','minLength':1}}},
             'model_sources':self.catalog.describe(),'input_roots':[str(root) for root in self.input_roots],
             'operations':['submit','status','wait'],'resume_running':self._running_restore_selected,'resume_terminal':True}
 

@@ -119,7 +119,9 @@ def test_agent_infers_only_completed_owned_training_output(entry,batch):
     assert not host.gateway._live
     write('train.json');train_cli('submit','--path','train.json','--request-id','trained')
     assert train_cli('wait','trained')['result']['state']=='completed'
-    request.write_text(json.dumps({'model_id':'training/trained','items_path':'queries/items.json'}))
+    template=infer('describe')['model_sources']['selector_templates']['training']
+    assert template=='training/<source_id>'
+    request.write_text(json.dumps({'model_id':template.replace('<source_id>','trained'),'items_path':'queries/items.json'}))
     infer('submit','--path','infer.json','--request-id','trained-query')
     result=infer('wait','trained-query')
     assert result['state']=='completed'

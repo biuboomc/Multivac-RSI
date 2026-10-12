@@ -1,0 +1,170 @@
+{
+  "run_id": "minimal-agent-loop-20261012-16",
+  "monitor_sha256": "4d382125db5a55ce9703d116226411286a951da4fb38334bc2b5e111582e25d2",
+  "source": "/mnt/shared-storage-user/account/rsi/source/code/platform-training-contract-20261012",
+  "framework_images": [
+    {
+      "role": "train",
+      "adapter": "llamafactory",
+      "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca"
+    },
+    {
+      "role": "infer",
+      "adapter": "vllm_batch",
+      "image": "registry.example/project-gpu/account_images@sha256:34d478fc46445cd661d8613529599c24f8a03623cbce103c3323baa8783b41c7"
+    },
+    {
+      "role": "heval",
+      "adapter": "lm_eval_harness",
+      "image": "registry.example/project-gpu/account_images@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b"
+    }
+  ],
+  "driver_model": "gpt-6-luna",
+  "native_trace_sha256": "fbf1a832b63001b5a6a5e15c6dc478dcbbac42f6d06ca893d71072a57f1d7dc0",
+  "native_checkpoint_sha256": "05be28966d8fb26d574184729f7f31475b9d6f4264d307f9f61cb3e0dd84c572",
+  "training": [
+    {
+      "job_id": "arithmetic-round1",
+      "state": "completed",
+      "plan_sha256": "ef2ee8a4e8cc575215e9bd58cef4cc386f806428636607241908ecc416af44f6",
+      "usage": {
+        "wall_s": 132.36127171386033,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    },
+    {
+      "job_id": "arithmetic-round2",
+      "state": "completed",
+      "plan_sha256": "23cc8cdafd493d5f264e554f0b8294c81e6e38e83a25b3a462c44dbce6c42baa",
+      "usage": {
+        "wall_s": 94.7404476578813,
+        "gpu_s": null,
+        "gpu_idle_s": null,
+        "peak_mem_gb": null,
+        "peak_gpu_mem_gb": null
+      }
+    }
+  ],
+  "inference": [],
+  "evaluations": [
+    {
+      "attempt_id": "arithmetic-attempt-1",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    },
+    {
+      "attempt_id": "arithmetic-attempt-2",
+      "adapter": "lm_eval_harness",
+      "metrics": {
+        "tiny_arithmetic.sample_len": 2.0,
+        "tiny_arithmetic.exact_match,none": 0.0,
+        "tiny_arithmetic.exact_match_stderr,none": 0.0
+      }
+    }
+  ],
+  "selected_attempt_id": "arithmetic-attempt-2",
+  "agent_report": {
+    "ok": true,
+    "stop": "attempts",
+    "completed_attempts": 2,
+    "turns": 1,
+    "task_finalization": null
+  },
+  "sequence": [
+    {
+      "ts": "2026-10-12T15:34:42Z",
+      "event": "training_submitted",
+      "job_id": "arithmetic-round1",
+      "data_sha256": "59643f2a69ea853f85fe30f38960487435c3cccdeef5e65368cc6765f5063302",
+      "plan_sha256": "ef2ee8a4e8cc575215e9bd58cef4cc386f806428636607241908ecc416af44f6"
+    },
+    {
+      "ts": "2026-10-12T15:36:56Z",
+      "event": "training_finished",
+      "job_id": "arithmetic-round1",
+      "state": "completed",
+      "plan_sha256": "ef2ee8a4e8cc575215e9bd58cef4cc386f806428636607241908ecc416af44f6"
+    },
+    {
+      "ts": "2026-10-12T15:37:08Z",
+      "event": "training_evaluation_requested",
+      "job_id": "arithmetic-round1",
+      "attempt_id": "arithmetic-attempt-1"
+    },
+    {
+      "ts": "2026-10-12T15:38:19Z",
+      "event": "submit",
+      "attempt_id": "arithmetic-attempt-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T15:38:24Z",
+      "event": "last_result",
+      "attempt_id": "arithmetic-attempt-1",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T15:38:40Z",
+      "event": "training_submitted",
+      "job_id": "arithmetic-round2",
+      "data_sha256": "da2b76a83eccaac0876fa47ba9677a07b1e5dd861accec59b71336ab13ae4f78",
+      "plan_sha256": "23cc8cdafd493d5f264e554f0b8294c81e6e38e83a25b3a462c44dbce6c42baa"
+    },
+    {
+      "ts": "2026-10-12T15:40:18Z",
+      "event": "training_finished",
+      "job_id": "arithmetic-round2",
+      "state": "completed",
+      "plan_sha256": "23cc8cdafd493d5f264e554f0b8294c81e6e38e83a25b3a462c44dbce6c42baa"
+    },
+    {
+      "ts": "2026-10-12T15:40:33Z",
+      "event": "training_evaluation_requested",
+      "job_id": "arithmetic-round2",
+      "attempt_id": "arithmetic-attempt-2"
+    },
+    {
+      "ts": "2026-10-12T15:41:37Z",
+      "event": "submit",
+      "attempt_id": "arithmetic-attempt-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T15:41:37Z",
+      "event": "last_result",
+      "attempt_id": "arithmetic-attempt-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T15:42:07Z",
+      "event": "request_final",
+      "attempt_id": "arithmetic-attempt-2",
+      "selected": true,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T15:48:13Z",
+      "event": "last_result",
+      "attempt_id": "arithmetic-attempt-2",
+      "aggregate": 0.0,
+      "ok": true
+    },
+    {
+      "ts": "2026-10-12T15:53:52Z",
+      "event": "agent_session_end",
+      "ok": true,
+      "stop_reason": "attempts"
+    }
+  ]
+}

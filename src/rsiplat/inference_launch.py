@@ -59,15 +59,16 @@ def bind_configured_inference(host,configuration,registry,*,restore_running=Fals
             if candidate.kind is not CandidateKind.WEIGHTS or [asdict(ref) for ref in candidate.artifacts]!=[asdict(refs['model.'+name])]:
                 raise ValueError('retained model catalog artifacts differ')
             models[name]=candidate
-    resolvers={}
+    resolvers={};source_descriptions={}
     if configuration['training_outputs']:
         training=host.training_action()
         if training is None:raise ValueError('inference training model source requires configured training')
         resolvers['training']=training.candidate_for_job
+        source_descriptions['training']='source_id is a completed owned training job_id returned by train.status or train.wait, not a candidate ID.'
     broker=host.evaluation_session()
     if broker is None:raise ValueError('inference requires the submission workspace')
     action=InferenceAction(adapter=adapter,service=host.agent_context().infer,artifacts=host.artifacts,
-        catalog=CandidateCatalog(models,resolvers),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
+        catalog=CandidateCatalog(models,resolvers,source_descriptions),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
