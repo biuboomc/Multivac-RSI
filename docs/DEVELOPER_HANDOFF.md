@@ -1,8 +1,50 @@
 # 开发接手入口
 
-更新：2026-10-13。适用工作树：`D:\test_for_skill\rsi-platform-posttrain`，分支
-`repro/platform-consolidation`。本文整理截至 `a0f3b01` 的代码和实际观察；不是新的实跑授权。
+更新：2026-10-13。开发分支：`repro/platform-consolidation`。本文整理截至
+`a0f3b01` 的代码和实际观察，并补充无 Windows 访问权的交接方式；不是新的实跑授权。
+原工作树是 `D:\test_for_skill\rsi-platform-posttrain`，接手不依赖访问它。
 仓库内未跟踪的 `uv.lock` 是用户文件，不要覆盖或删除。
+
+## 0. 只有 control-host 和 GitHub 时，从这里开始
+
+GitHub 仓库：`https://github.com/biuboomc/rsi-platform`。
+2026-10-13 核对 GitHub 的 main 为
+`17f3e6e45f541ccccacdaa7315cfe2660125e1f6`，尚无远端
+`repro/platform-consolidation` 分支。不能从 main 推断当前开发已经同步。
+此交接将最新分支完整保存在 control-host，不修改其旧工作树，也不自动推送 GitHub。
+
+在 control-host 上先读：
+
+```text
+/mnt/shared-storage-user/account/rsi/source/development_records/handoff-20261013/
+  DEVELOPER_HANDOFF.md       本文的独立副本
+  manifest.json             实际提交、分支、bundle 路径和 SHA256
+```
+
+可直接继续开发的完整 Git checkout：
+`/mnt/shared-storage-user/account/rsi/source/code/platform-handoff-20261013`。
+先运行 `git status --short` 和 `git log -1 --oneline`，与 manifest 中的 commit 核对。
+README、技能、代码、测试、示例与 docs/evidence 都包含在 checkout；不要求本机文件。
+
+若要建立自己的 checkout，可从同机完整 bundle 克隆：
+
+```bash
+git clone --branch repro/platform-consolidation \
+  /mnt/shared-storage-user/account/rsi/source/source_archives/platform-consolidation-20261013.bundle \
+  /mnt/shared-storage-user/account/rsi/source/code/my-platform-development
+cd /mnt/shared-storage-user/account/rsi/source/code/my-platform-development
+git remote set-url origin https://github.com/biuboomc/rsi-platform.git
+git status --short
+git log -1 --oneline
+```
+
+目标路径应是自己的新目录，不能覆盖任何既有 run 或 source snapshot。
+bundle 是完整分支历史，不需要 GitHub 上已有相同提交。它不打包模型和环境；
+运行资产、固定评测材料、镜像 receipt 和 native evidence 从下文的远端 source/runs
+读取。使用前核对 manifest SHA256。以后是否推送 GitHub 由仓库维护者决定。
+
+`/home/account/rsi-platform-gpqa-20260929` 是旧远端工作树，最后核对 HEAD 为
+`57b487b`，不要把它当成最新整合分支。旧快照、历史 PID 和下载目录只是证据索引。
 
 ## 1. 先明确要交付什么
 
