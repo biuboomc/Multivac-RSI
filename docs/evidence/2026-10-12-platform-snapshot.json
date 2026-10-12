@@ -1,0 +1,10 @@
+{
+  "commit": "e98e9fd",
+  "branch": "repro/platform-consolidation",
+  "archive": "/mnt/shared-storage-user/account/rsi/source/source_archives/platform-e98e9fd-source.tar.gz",
+  "archive_sha256": "69bd1863ef5e778ff88c9f416155927cb5b69d10e4675708a956d536e36f3b83",
+  "source_tree": "/mnt/shared-storage-user/account/rsi/source/code/platform-e98e9fd",
+  "wheel": "/mnt/shared-storage-user/account/rsi/source/runtime/framework_images/20261012/platform-e98e9fd/rsiplat-0.1.0-py3-none-any.whl",
+  "wheel_sha256": "1d891bca093dbb41c71e81f01ca77e5d93443ab1e236f0f5ef1a1a29d37dc502",
+  "wheel_linux_import_check": true
+}
