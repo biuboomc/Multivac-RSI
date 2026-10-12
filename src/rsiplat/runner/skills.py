@@ -16,8 +16,10 @@ PLATFORM_SKILLS: tuple[str, ...] = (
     "rsiplat-eval.md",
     "rsiplat-observe.md",
     "rsiplat-iterate.md",
+    "rsiplat-startup.md",
 )
 PLATFORM_COMPUTE_SKILL = PLATFORM_SKILLS[0]
+PLATFORM_STARTUP_SKILL = "rsiplat-startup.md"
 _SKILL_ENGINES = frozenset({"stub", "dsh", "codex", "opencode", "pi"})
 _SKILLS_DIR = Path(__file__).resolve().parent / "skills_data"
 
@@ -40,7 +42,7 @@ def load_platform_compute_skill() -> str:
 def seed_platform_skills(surface: HarnessSurface, *, force: bool = False) -> list[Path]:
     """Seed platform skills into ``harness/<engine>/skills/``.
 
-    Seeds compute / eval / observe / iterate for stub / dsh / codex / opencode / pi.
+    Seeds operation skills for stub / dsh / codex / opencode / pi.
     Returns paths written or already present. Idempotent unless ``force``.
     """
     if surface.engine not in _SKILL_ENGINES:
@@ -75,6 +77,7 @@ def skill_loaded(surface: HarnessSurface, name: str = PLATFORM_COMPUTE_SKILL) ->
 
 __all__ = [
     "PLATFORM_COMPUTE_SKILL",
+    "PLATFORM_STARTUP_SKILL",
     "PLATFORM_SKILLS",
     "load_platform_compute_skill",
     "load_platform_skill",

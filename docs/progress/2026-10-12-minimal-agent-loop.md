@@ -283,3 +283,25 @@ inherited DEPLOY role allowed zero GPUs; run 19 declares the Host-only deploymen
 GPU explicitly. Agent permissions were not widened. The run 19 controller
 (PID2000492) and deployment rjob `rsi-20261013-003442-028df7-83174439` are live;
 Driver readiness/bounds and Agent-owned acceptance are pending.
+
+## Startup operation skill (2026-10-13)
+
+Actual Agent failures are summarized in the packaged
+`src/rsiplat/runner/skills_data/rsiplat-startup.md`: submission workspace versus
+shell cwd, training JSON Pointer changes, inference request versus input files,
+model source selectors, asynchronous observation and final/continuation protocol.
+Adapter descriptions and configured limits remain authoritative; library examples
+are conditional and the skill does not select research data or methods.
+
+`prepare_turn_prompt` injects the complete concise skill into the first input,
+including custom task briefs and plugin harnesses without native skill discovery.
+The file is also distributed to workspace and harness skill directories. Later
+Agent-authored continuation is returned unchanged. The existing DSH-specific tool
+argument guidance remains separate. No frozen run 19 source or prompt was changed.
+
+54 Linux tests passed across opening-brief, gate-skill, harness-surface and runner
+harness coverage. These establish startup delivery, not successful Agent research
+behavior. Full train/infer/eval acceptance remains pending. Validation used the
+isolated runtime directory `source/runtime/startup-skill-validation-20261013` and
+source archive SHA256
+`2f77c0afb876d230e6e60bdc043de64e0dbed7610085dc39b9f453d86b0da915`.

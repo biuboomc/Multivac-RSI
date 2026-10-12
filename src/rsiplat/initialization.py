@@ -502,10 +502,17 @@ def prepare_turn_prompt(
         return raw if not placeholder else brief.strip()
 
     marker.parent.mkdir(parents=True, exist_ok=True)
+    # Deliver operational lessons as content on the common first-turn path,
+    # including custom task briefs and harnesses without native skill discovery.
+    # Later Agent-authored continuation is returned above without rewriting.
+    from rsiplat.runner.skills import PLATFORM_STARTUP_SKILL, load_platform_skill, seed_workspace_skill_docs
+
+    seed_workspace_skill_docs(ws, force=False)
+    startup_skill = "\n\n---\n\n" + load_platform_skill(PLATFORM_STARTUP_SKILL).strip()
     marker.write_text("1\n", encoding="utf-8")
     if placeholder:
-        return brief.strip() + tool_protocol
-    return brief.strip() + tool_protocol + "\n\n---\n\n" + raw
+        return brief.strip() + tool_protocol + startup_skill
+    return brief.strip() + tool_protocol + startup_skill + "\n\n---\n\n" + raw
 
 
 class WorkplaceInitializer:

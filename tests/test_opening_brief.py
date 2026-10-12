@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import json
 from types import SimpleNamespace
+import pytest
 
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
@@ -19,6 +20,24 @@ from rsiplat.runner.loop_exec import HarnessExecutor
 from rsiplat.targets import TargetDescriptor
 
 from conftest import make_task
+
+
+@pytest.mark.parametrize("engine", ["stub", "dsh", "codex", "opencode", "pi", "custom-plugin"])
+def test_startup_skill_delivered_with_custom_brief_once(tmp_path, engine):
+    from rsiplat.runner.skills import PLATFORM_STARTUP_SKILL, load_platform_skill
+
+    (tmp_path / ".rsi").mkdir()
+    task = "User-selected research objective."
+    (tmp_path / OPENING_BRIEF_REL).write_text(task, encoding="utf-8")
+    body = load_platform_skill(PLATFORM_STARTUP_SKILL).strip()
+    first = prepare_turn_prompt(tmp_path, "initial input", engine_id=engine)
+    assert first.startswith(task)
+    assert first.count(body) == 1
+    assert first.endswith("initial input")
+    assert (tmp_path / "docs/skill" / PLATFORM_STARTUP_SKILL).read_text(encoding="utf-8").strip() == body
+    assert (tmp_path / OPENING_BRIEF_REL).read_text(encoding="utf-8") == task
+    continuation = "Agent-authored next research action"
+    assert prepare_turn_prompt(tmp_path, continuation, engine_id=engine) == continuation
 
 
 def test_custom_dsh_brief_carries_continuation_examples_accepted_by_runtime(tmp_path):
