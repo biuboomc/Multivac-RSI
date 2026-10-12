@@ -11,7 +11,7 @@ from rsiplat.reviewed_actions import ReviewedMethodAction, ReviewVerdict
 from rsiplat.task_actions import TaskActionError, TaskActionRegistry
 
 
-def action(tmp_path, reviewer=None, executor=None, required_checks=('integrity',)):
+def action(tmp_path, reviewer=None, executor=None, required_checks=('integrity',),resume_execution=None):
     workspace=tmp_path/'workspace';workspace.mkdir(exist_ok=True)
     method=workspace/'proposal';method.mkdir(exist_ok=True)
     (method/'run.py').write_text('ORIGINAL',encoding='utf-8')
@@ -26,12 +26,78 @@ def action(tmp_path, reviewer=None, executor=None, required_checks=('integrity',
         (lambda path,binding,protocol:ReviewVerdict(True,{'integrity':True},{'private_note':'held-source-name'})),
         executor=executor or execute,reviewer_fingerprint='review@sha256:fixture',
         executor_fingerprint='executor@sha256:fixture',public_checks=('integrity',),
-        required_checks=required_checks,sensitive_values=('test-secret',))
+        required_checks=required_checks,sensitive_values=('test-secret',),resume_execution=resume_execution)
     return controller,method,calls,store
 
 
 def wait(controller,identifier):
     return controller.call('wait',{'method_id':identifier,'timeout_s':5})
+
+
+def retained_running_method(tmp_path,monkeypatch):
+    from concurrent.futures import Future
+    first,_,_,store=action(tmp_path)
+    ack=first.submit('proposal','retained-running');assert wait(first,ack['method_id'])['state']=='approved'
+    monkeypatch.setattr(first._pool,'submit',lambda *args:Future())
+    assert first.execute(ack['method_id'])['state']=='running'
+    first.close()
+    return ack,store
+
+
+def test_running_execution_uses_declared_recovery_without_review_or_redispatch(tmp_path,monkeypatch):
+    ack,store=retained_running_method(tmp_path,monkeypatch)
+    recovered=[]
+    def recover(path,binding,protocol):
+        assert (path/'run.py').read_text()=='ORIGINAL'
+        recovered.append(binding.sha256)
+        return store.add_text('original execution output','output.txt')
+    def forbidden(*args):pytest.fail('recovery cannot review or dispatch training again')
+    resumed,_,_,_=action(tmp_path,reviewer=forbidden,executor=forbidden,resume_execution=recover)
+    try:
+        assert resumed.capabilities().resume_running
+        result=wait(resumed,ack['method_id'])
+        assert result['state']=='completed' and result['execution_attempts']==1 and len(recovered)==1
+        resumed.execute(ack['method_id']);assert len(recovered)==1
+    finally:resumed.close()
+
+
+@pytest.mark.parametrize('tamper',['approval','checks','attempts'])
+def test_running_recovery_requires_original_approved_binding_before_callback(tmp_path,monkeypatch,tamper):
+    ack,_=retained_running_method(tmp_path,monkeypatch)
+    path=tmp_path/'methods'/ack['method_id']/'state.json';body=json.loads(path.read_text())
+    if tamper=='approval':body['approval_sha256']='wrong'
+    elif tamper=='checks':body['checks']['integrity']=False
+    else:body['execution_attempts']=0
+    path.write_text(json.dumps(body))
+    resumed,_,_,_=action(tmp_path,resume_execution=lambda *args:pytest.fail('invalid recovery callback ran'))
+    try:
+        with pytest.raises(TaskActionError):resumed.call('status',{'method_id':ack['method_id']})
+    finally:resumed.close()
+
+
+def test_running_execution_without_selected_recovery_still_refuses(tmp_path,monkeypatch):
+    ack,_=retained_running_method(tmp_path,monkeypatch)
+    resumed,_,_,_=action(tmp_path)
+    try:
+        assert not resumed.capabilities().resume_running
+        with pytest.raises(TaskActionError,match='cannot be restored'):resumed.call('status',{'method_id':ack['method_id']})
+    finally:resumed.close()
+
+
+def test_failed_recovery_observation_keeps_original_running_state_and_no_retry(tmp_path,monkeypatch):
+    from rsiplat.compute.backend import BackendObservationError
+    ack,_=retained_running_method(tmp_path,monkeypatch)
+    def unavailable(*args):raise BackendObservationError('private original attachment unknown')
+    resumed,_,_,_=action(tmp_path,resume_execution=unavailable)
+    try:
+        entry=resumed._lookup(ack['method_id'])
+        with pytest.raises(BackendObservationError):entry.future.result(timeout=5)
+        result=resumed.call('status',{'method_id':ack['method_id']})
+        assert result['state']=='unresolved' and not result['failure']['retryable']
+        retained=json.loads((tmp_path/'methods'/ack['method_id']/'state.json').read_text())
+        assert retained['state']=='running' and retained['execution_attempts']==1
+        assert resumed.execute(ack['method_id'])['state']=='unresolved'
+    finally:resumed.close()
 
 
 def test_temporary_resource_rejection_requires_explicit_agent_retry_with_frozen_bytes(tmp_path):

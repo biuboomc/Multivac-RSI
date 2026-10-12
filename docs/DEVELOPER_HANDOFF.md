@@ -221,7 +221,11 @@ MiniCPM加载与原生模板CPU检查已通过，见
    32项相关检查及后续5项身份检查通过，CPU子进程在新Host对象中保持一次分配/
    一次启动。AAR/AI4AI外层状态机还未连接这条恢复路径；生产崩溃/fencing未验收。
    接着补AI4AI操作权威/运行接回，并完善ReviewedMethodAction原运行接回/取消。
-   审核Action目前仍是终态恢复，不能把共享服务tracked模式当成整个Action的重启恢复。
+   审核Action已有显式resume_execution接口，冻结闭包/审核绑定核验后只调用恢复
+   回调；观察失败保留running并报告unresolved，不自动重训。38项相关Linux检查
+   通过。AAR还未装配实际回调，默认仍只恢复终态；不能把公共接口当成任务已验收。
+   下一步连接AarReviewedTrainer与原OperationRecord，收集原命令并复用产物发布，
+   再显式配置启用。证据见docs/evidence/2026-10-13-reviewed-recovery-bridge.json。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。
 6. 五项真实验收后继续恢复负例、其他评测库、多层RSI和外部用户可复建性。

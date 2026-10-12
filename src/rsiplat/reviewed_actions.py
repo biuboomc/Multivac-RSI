@@ -1,7 +1,7 @@
 """Frozen, reviewed method execution through trusted task-selected callbacks.
 
-The threaded bridge restores terminal state only. It cannot reattach to running
-review/training or cancel running callbacks, and advertises those limits.
+Running execution recovery requires a declared trusted callback. In-progress
+review and callback cancellation are unsupported and remain explicitly limited.
 """
 from __future__ import annotations
 
@@ -77,8 +77,10 @@ class ReviewedMethodAction:
                  protocol, reviewer, executor, reviewer_fingerprint, executor_fingerprint,
                  required_files=("run.py", "method.md"), public_checks=(), max_bytes=16 << 20,
                  required_checks=(), sensitive_values=(), journal=None,
-                 snapshot_source=None, source_fingerprint="host-workroot.v1"):
-        self._caps = TaskActionCapabilities(name=name, resume_terminal=True,retry_preexecution=True)
+                 snapshot_source=None, source_fingerprint="host-workroot.v1",resume_execution=None):
+        if resume_execution is not None and not callable(resume_execution):raise TypeError('execution recovery must be callable')
+        self._caps = TaskActionCapabilities(name=name, resume_terminal=True,retry_preexecution=True,
+            resume_running=resume_execution is not None)
         if not callable(reviewer) or not callable(executor):
             raise TypeError("reviewed actions require a reviewer and executor")
         if not reviewer_fingerprint or not executor_fingerprint:
@@ -98,6 +100,7 @@ class ReviewedMethodAction:
         self.root.mkdir(parents=True, exist_ok=True)
         self.artifacts, self.protocol = artifacts, freeze_json(protocol)
         self.reviewer, self.executor = reviewer, executor
+        self.resume_execution=resume_execution
         self.reviewer_fingerprint, self.executor_fingerprint = reviewer_fingerprint, executor_fingerprint
         self.required_files, self.public_checks = tuple(required_files), frozenset(public_checks)
         self.required_checks = frozenset(required_checks)
@@ -142,6 +145,9 @@ class ReviewedMethodAction:
             result["failure"] = {"phase": entry.failure_phase,**(entry.failure.agent_projection()
                 if entry.failure else {'retryable':False})}
         result['execution_attempts']=entry.execution_attempts
+        if entry.state=='running' and entry.future is not None and entry.future.done() and entry.future.exception() is not None:
+            result['state']='unresolved'
+            result['failure']={'phase':'recovery','code':'recovery_unresolved','retryable':False}
         if entry.state == "completed" and entry.output:
             result["output_artifact"] = asdict(entry.output)
         if timed_out:
@@ -158,7 +164,8 @@ class ReviewedMethodAction:
             if not path.is_file():
                 raise TaskActionError("method is not registered")
             body = json.loads(path.read_text(encoding="utf-8"))
-            if body["state"] not in TERMINAL:
+            recovering=body['state']=='running' and self.resume_execution is not None
+            if body["state"] not in TERMINAL and not recovering:
                 raise TaskActionError("running method cannot be restored by this backend")
             binding = dict(body["binding"])
             binding["closure"] = ArtifactRef(**binding["closure"])
@@ -179,14 +186,20 @@ class ReviewedMethodAction:
                 entry.state!='execution_failed' or entry.failure_phase!='execution'
                 or entry.execution_attempts<1 or entry.output is not None):
                 raise TaskActionError('retryable failure differs from pre-execution terminal state')
-            if (entry.state in {"approved", "completed"} or entry.failure and entry.failure.retryable) and entry.approval_sha256 != bound.sha256:
+            if (entry.state in {"approved", "completed",'running'} or entry.failure and entry.failure.retryable) and entry.approval_sha256 != bound.sha256:
                 raise TaskActionError("method approval does not bind its frozen closure")
-            if (entry.state in {'approved','completed'} or entry.failure and entry.failure.retryable) and any(
+            if (entry.state in {'approved','completed','running'} or entry.failure and entry.failure.retryable) and any(
                 entry.checks.get(check) is not True for check in self.required_checks):
                 raise TaskActionError('restored method approval lacks required successful checks')
             if entry.output:
                 self.artifacts.resolve(entry.output)
+            if recovering and (entry.execution_attempts<1 or entry.output is not None or entry.failure is not None):
+                raise TaskActionError('running method differs from approved original execution')
             self._methods[identifier] = entry
+            if recovering:
+                entry.future=self._pool.submit(self._execute,entry,self.resume_execution)
+                if self.journal:self.journal.append('method_execution_recovery_requested',
+                    method_id=identifier,binding_sha256=bound.sha256,research_owner='agent')
             return entry
 
     def submit(self, rel, request_id=None):
@@ -299,10 +312,10 @@ class ReviewedMethodAction:
             entry.future = self._pool.submit(self._execute, entry)
             return self._project(entry)
 
-    def _execute(self, entry):
+    def _execute(self, entry,executor=None):
         try:
             frozen = self.artifacts.resolve(entry.binding.closure)
-            output = self.executor(frozen, entry.binding, self.protocol)
+            output = (self.executor if executor is None else executor)(frozen, entry.binding, self.protocol)
             if not isinstance(output, ArtifactRef):
                 raise TypeError("method executor must return a stored output artifact")
             self.artifacts.resolve(entry.binding.closure)
@@ -314,6 +327,12 @@ class ReviewedMethodAction:
                     self.journal.append("method_executed", method_id=entry.binding.method_id,
                                         closure_sha256=entry.binding.closure.sha256, output_sha256=output.sha256)
         except Exception as error:
+            if executor is not None:
+                # A failed attachment/observation does not prove the original
+                # execution stopped. Keep its persisted identity and state.
+                (self.root/entry.binding.method_id/'private_recovery_failure.json').write_text(
+                    self._private_json({'error_type':type(error).__name__,'error':str(error)}),encoding='utf-8')
+                raise
             self._fail(entry, "execution", error)
 
     def require_output(self, identifier, candidate):

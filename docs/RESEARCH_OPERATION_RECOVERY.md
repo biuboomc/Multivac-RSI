@@ -260,3 +260,19 @@ attach_original/capture_original返回原客户端和回执capture；cancel_orig
 已绑定的明确命令身份，返回实际观测状态，running不能当成取消成功。实际CPU
 子进程在新Host对象中保持一次分配/一次启动的检查通过。尚不是生产控制进程
 崩溃、跨进程fencing或完整AAR/AI4AI任务状态机恢复验收。
+
+## 审核动作的显式执行恢复接口
+
+ReviewedMethodAction 可由可信装配者显式提供 resume_execution 回调。默认仍拒绝
+恢复 running 动作；只有选择该回调时 describe 才声明 resume_running。恢复前核对
+原方法、协议/reviewer/executor 指纹、冻结闭包、审核绑定摘要及全部审核检查，
+要求原执行次数至少一次且没有输出或失败终态。恢复只调回调，不重新审核或调用
+普通 executor；同一方法重复查询不会重复调度。
+
+恢复回调观察失败时，原持久状态保持 running，查询返回 unresolved、
+recovery_unresolved、retryable=false，并保存私有诊断。它不表示远端任务失败，
+也不授权重新执行。审核阶段恢复和取消仍不支持。
+
+此接口的冻结字节、重复调用、篡改拒绝及失败保留检查，与 AAR 现有训练/装配
+检查合计 38 项 Linux 测试通过。AAR 尚未提供实际恢复回调，其运行中恢复能力
+仍为 false；接入原 OperationRecord、原命令收集和既有产物发布是下一步。
