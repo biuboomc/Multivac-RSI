@@ -355,3 +355,9 @@ AI4AI后续62项Linux检查通过，已装配replay_recovery=settled时的proxy�
 CPU启动仍一次且账本不变；是计划/归档协议替身。Formal仍resume_running=false，
 运行中多命令、独立评分和生产验证未完成。见
 `evidence/2026-10-13-ai4ai-proxy-handle-recovery.json`。
+
+独立Formal评分后续52项Linux检查通过：共有操作/回执记录先于申请，输入用冻结
+ArtifactRef，setup/guard/score/export命令与HEVAL结算绑定，release前收集检查点。
+CPU命令/归档协议测试验证申请后改动原资产不改变传输，失败不发布输出。
+Formal恢复回调及真实413题验收仍未完成，见
+`evidence/2026-10-13-ai4ai-formal-operation.json`。

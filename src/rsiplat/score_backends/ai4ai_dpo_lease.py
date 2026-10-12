@@ -302,8 +302,8 @@ class Ai4aiDpoLeaseRunner:
             raise BackendError(message)
         raise DpoProtocolError(message)
 
-    def _lease(self, generation: str, timeout_s: int,kind: str):
-        compute=self.host.host_compute()
+    def _lease(self, generation: str, timeout_s: int,kind: str,compute=None):
+        compute=self.host.host_compute() if compute is None else compute
         self.execution.preflight(compute)
         spec=replace(self.leases[kind],timeout_s=timeout_s,label=generation)
         lease=compute.request(spec)
@@ -512,15 +512,17 @@ class Ai4aiDpoLeaseRunner:
 
     def _formal_score(self, source: Path, checkpoint: object, token: str) -> dict:
         self._artifact_metadata(checkpoint)
-        compute = self.host.host_compute()
-        lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800,'score')
+        operation,capture,inputs=self._formal_operation(source,checkpoint,token)
+        compute=capture.compute
+        lease=None;receipt=None;evidence_ref=None;completed=False
         try:
+            lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800,'score',compute)
             self._assert_private_mount(compute,lease)
             w, a, o, h, offline, shell = self._execution_layout(compute, lease)
-            compute.put(lease,self.asset_dir/'policy_start',a+'/models/policy_start')
-            compute.put(lease, source, "/job/source.tar.gz")
-            compute.put(lease, checkpoint, "/job/checkpoint.tar.gz")
-            compute.put(lease, self.final_file, "/job/ifeval_input_data.jsonl")
+            compute.put(lease,inputs['model'],a+'/models/policy_start')
+            compute.put(lease,inputs['source'], "/job/source.tar.gz")
+            compute.put(lease,inputs['checkpoint'], "/job/checkpoint.tar.gz")
+            compute.put(lease,inputs['formal'], "/job/ifeval_input_data.jsonl")
             setup = (
                 f"set -euo pipefail; mkdir -p {a}/models/policy_start {a}/data/ifeval_final "
                 f"{o}/score /job/checkpoints; " +
@@ -551,9 +553,42 @@ class Ai4aiDpoLeaseRunner:
             (evidence_dir / "artifact_ref.json").write_text(
                 json.dumps({"artifact_ref": str(evidence_ref), "artifact": self._artifact_metadata(evidence_ref)}, indent=2) + "\n", encoding="utf-8"
             )
+            operation.record_collection(capture,lease_id=str(lease),
+                request_id='formal-score' if self.execution.mode=='tracked' else None,
+                payload={'score_receipt':receipt},outputs=[evidence_ref])
+            completed=True
             return receipt
         finally:
-            compute.release(lease)
+            if lease is not None:compute.release(lease)
+            operation.finish(capture,state='completed' if completed else 'failed',
+                outputs=[evidence_ref] if completed else [],fields={'score_receipt':receipt if completed else None})
+            capture.note(self.host.trajectory_journal(),'replay_scoring',token)
+
+    def _formal_operation(self,source,checkpoint,token):
+        from rsiplat.service_receipts import ReceiptCapture
+        from rsiplat.operation_compute import encoded
+        host=self.host
+        self._verify_assets()
+        inputs={'checkpoint':checkpoint,'source':host.artifacts.add_path(source),
+            'model':host.artifacts.add_path(self.asset_dir/'policy_start'),
+            'formal':host.artifacts.add_path(self.final_file)}
+        for ref in inputs.values():host.artifacts.resolve(ref)
+        weights=list(host.artifacts.resolve(inputs['model']).glob('*.safetensors'))
+        if (len(weights)!=1 or _sha256_file(weights[0])!=self.expected_model_sha256
+            or _sha256_file(host.artifacts.resolve(inputs['formal']))!=IFEVAL_SOURCE_SHA256):
+            raise DpoProtocolError('frozen Formal score inputs differ from fixed protocol')
+        root=host.run_dir/'control/replay_scoring_operations';root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        evidence=OperationEvidence(kind='source_replay_scoring',root=root,authority={
+            'run_authority_sha256':host.authority.fingerprint,'execution':asdict(self.execution),
+            'protected_runtime_sha256':self.runtime.bundle.sha256})
+        payload={'inputs':{name:asdict(ref) for name,ref in inputs.items()},
+            'lease':{**asdict(replace(self.leases['score'],timeout_s=self.score_timeout_s*3+1800,label=f'dpo-score-{token}')),'role':'heval'},
+            'score_timeout_s':self.score_timeout_s,'runtime_layout':dict(self.runtime.layout)}
+        binding=hashlib.sha256(encoded(payload)).hexdigest()
+        operation=OperationRecord(evidence=evidence,identifier=token,binding=binding,payload=payload,
+            inputs=inputs,artifacts=host.artifacts,journal=host.trajectory_journal())
+        capture=ReceiptCapture(host.host_compute());operation.bind_capture(capture)
+        return operation,capture,inputs
 
     @staticmethod
     def _score_environment(output: str) -> str:

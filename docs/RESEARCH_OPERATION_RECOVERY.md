@@ -393,3 +393,21 @@ resume_running=false，不能把proxy回调当成整个Formal或baseline已恢�
 原handle→实际runner→原训练收尾的组合检查。后者使用实际CPU结算和明确的
 计划/归档协议替身，命令启动总数仍1、账本字节不变；不是MiniCPM/DPO实训，
 也没有验证仍在运行的多命令评分或真实rjob重启。
+
+## 独立 Formal 评分的原操作记录
+
+AI4AI _formal_score 已复用 OperationRecord/ReceiptCapture。申请前冻结并验证
+checkpoint、source、固定model和完整Formal输入，模型/评测快照再次比对协议摘要；
+manifest绑定评分资源、期限、runtime布局与原Host/runtime权威。worker只收到
+这些ArtifactRef，不读取申请后可能改变的原路径。HEVAL资源和setup、guard、
+formal-score、evidence-export命令的原身份进入共有账本/Monitor。
+
+评分归档收集后、release前提交collection，保存原评分回执和输出归档引用；
+release后封存完成或失败状态及回执。失败不发布输出，readiness失败也不绕过
+原释放记录。评分证据和科学指标验收是两回事：receipt/413题/训练权重对应关系
+仍由任务评测和provenance检查，不能把completed操作当作Formal指标已通过。
+
+52项Linux检查通过。完整评分记录测试使用CPU结算及命令/归档协议替身，验证
+manifest先于provision、成功/失败结算、各原命令绑定及申请后原资产变化不影响
+实际传输字节。布局/边界测试明确隔离为命令替身，不是生产运行时的无记录入口。
+Formal恢复回调、baseline固定流程接回及生产验证仍未完成。

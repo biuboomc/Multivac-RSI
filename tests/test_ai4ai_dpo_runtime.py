@@ -4,6 +4,17 @@ import tarfile
 
 import pytest
 
+
+def isolated_scoring_record(runner,compute):
+    """Command/layout fixture only; scoring evidence has separate contract tests."""
+    from types import SimpleNamespace
+    record=SimpleNamespace(record_collection=lambda *a,**kw:None,finish=lambda *a,**kw:None)
+    capture=SimpleNamespace(compute=compute,note=lambda *a:None)
+    runner._formal_operation=lambda source,checkpoint,token:(record,capture,{
+        'source':source,'checkpoint':checkpoint,'model':getattr(runner,'asset_dir',Path('/fixture'))/'policy_start',
+        'formal':getattr(runner,'final_file',Path('/fixture/formal'))})
+    runner.host.trajectory_journal=lambda:SimpleNamespace(append=lambda *a,**kw:None)
+
 from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
 from rsiplat.candidate import ArtifactRef
@@ -120,6 +131,7 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
     runner.final_file = tmp_path / 'private.jsonl'
     runner.asset_dir = tmp_path/'public-assets'
     layout = ('/job/research', '/job/inputs', '/job/results', '/opt/fixed-grader', '', '-c')
+    isolated_scoring_record(runner,compute)
     monkeypatch.setattr(runner, '_lease', lambda *args: 'fixed-lease')
     monkeypatch.setattr(runner, '_execution_layout', lambda *args: layout)
     monkeypatch.setattr(runner, '_prepare_training', lambda *args: layout)
@@ -194,6 +206,7 @@ def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_pat
     layout=('/job/research','/job/inputs','/job/results','/opt/pinned-grader','','-c')
     monkeypatch.setattr(runner,'_execution_layout',lambda *args:layout)
     monkeypatch.setattr(runner,'_verify_score_lock',lambda *args:None)
+    isolated_scoring_record(runner,compute)
     monkeypatch.setattr(runner,'_lease',lambda *args:'evaluator-lease')
     if phase=='proxy':
         runner._prepare_training(compute,'evaluator-lease',tmp_path/'source.tar.gz',None,phase,'fixture')
@@ -228,6 +241,7 @@ def test_evaluator_alias_is_rejected_before_input_transfer(tmp_path,alias,phase)
     runner.host=SimpleNamespace(host_compute=lambda:compute)
     runner.forbidden_agent_root=agent
     runner.score_timeout_s=60
+    isolated_scoring_record(runner,compute)
     runner._lease=lambda *args:'evaluator-lease'
     with pytest.raises(BackendError,match='must be distinct'):
         if phase=='proxy':

@@ -251,7 +251,14 @@ MiniCPM加载与原生模板CPU检查已通过，见
    62项Linux检查通过，包含原handle到实际runner/训练收尾的组合CPU协议测试，
    一次命令启动、账本不变。Formal仍resume_running=false；下一步补独立Formal
    score/baseline与运行中多命令绑定及生产验证，不宣称整个AI4AI已恢复。
-   最新证据见docs/evidence/2026-10-13-ai4ai-proxy-handle-recovery.json；共享bridge证据见
+   后续独立Formal评分也已复用OperationRecord/ReceiptCapture：申请前冻结/核验
+   checkpoint/source/model/Formal数据与评分规格，实际传输ArtifactRef；原setup/
+   guard/score/export命令和HEVAL回执入账，归档在release前提交collection，再封存。
+   52项Linux检查通过，含申请后原资产修改时worker仍收到原字节，以及成功/失败
+   结算。命令/归档为CPU协议替身；Formal恢复回调尚未装配。下一步使用这条原评分
+   操作路径收集/收尾并接外层Formal handle，不重新评分或把执行完成当指标通过。
+   最新证据见docs/evidence/2026-10-13-ai4ai-formal-operation.json；proxy证据见
+   docs/evidence/2026-10-13-ai4ai-proxy-handle-recovery.json；共享bridge证据见
    docs/evidence/2026-10-13-evaluation-running-recovery.json；
    AI4AI收尾证据见docs/evidence/2026-10-13-ai4ai-settled-training-recovery.json；封存状态证据见
    docs/evidence/2026-10-13-sealed-state-recovery.json；
