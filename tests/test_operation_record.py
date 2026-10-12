@@ -102,3 +102,48 @@ def test_collected_checkpoint_rejects_tampering(operation,tamper):
     with pytest.raises(ValueError,match='identity or digest'):
         evidence.collection_snapshot('one',artifacts=host.artifacts,ledger=host.ledger)
     capture.compute.release(lease)
+
+
+@pytest.mark.parametrize('state',['completed','failed'])
+def test_sealed_terminal_repairs_interrupted_state_without_new_execution(operation,monkeypatch,state):
+    host,backend,evidence,record,capture=operation
+    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c','pass'],10)
+    capture.compute.release(lease)
+    output=host.artifacts.add_text('output','output.txt')
+    def interrupted(*a):raise OSError('state publication interrupted')
+    monkeypatch.setattr(record,'_persist',interrupted)
+    with pytest.raises(OSError,match='publication interrupted'):
+        record.finish(capture,state=state,outputs=[output] if state=='completed' else [])
+    folder=evidence.control_directory_for('one')
+    seal_before=(folder/'terminal.json').read_bytes()
+    (folder/'record-state-interrupted.tmp').write_text('partial temp')
+    with pytest.raises(ValueError,match='unfinished operation'):
+        evidence.terminal_snapshots(artifacts=host.artifacts,ledger=host.ledger)
+    resumed=Host.create(host.task,backend,host.run_dir,resume=True)
+    try:
+        ledger_before=resumed.ledger.path.read_bytes()
+        restored,snapshot=OperationRecord.restore_sealed(evidence=evidence,identifier='one',host=resumed)
+        assert snapshot['retained_state']['state']=='running' and snapshot['state']['state']==state
+        restored.repair_terminal_state();restored.repair_terminal_state()
+        assert evidence.terminal_snapshots(artifacts=resumed.artifacts,ledger=resumed.ledger)[0]['state']['state']==state
+        assert (folder/'terminal.json').read_bytes()==seal_before
+        assert resumed.ledger.path.read_bytes()==ledger_before and backend.starts==1
+    finally:resumed.close()
+
+
+def test_sealed_repair_revalidates_changes_before_writing(operation,monkeypatch):
+    import json
+    host,_,evidence,record,capture=operation
+    def interrupted(*a):raise OSError('state interruption')
+    monkeypatch.setattr(record,'_persist',interrupted)
+    with pytest.raises(OSError):record.finish(capture,state='failed')
+    resumed=Host.create(host.task,host.backend,host.run_dir,resume=True)
+    try:
+        restored,_=OperationRecord.restore_sealed(evidence=evidence,identifier='one',host=resumed)
+        state_path=evidence.control_directory_for('one')/'state.json'
+        body=json.loads(state_path.read_text());body['binding_sha256']='b'*64;state_path.write_text(json.dumps(body))
+        before=state_path.read_bytes()
+        with pytest.raises(ValueError,match='input binding differs'):restored.repair_terminal_state()
+        assert state_path.read_bytes()==before
+    finally:resumed.close()

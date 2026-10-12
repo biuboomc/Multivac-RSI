@@ -232,8 +232,13 @@ MiniCPM加载与原生模板CPU检查已通过，见
    OperationRecord/Evidence保存并核验collection检查点；有原账本结算时可恢复
    收尾而不attach/申请/重训。独立CPU控制进程os._exit后由新进程完成封存已通过，
    AAR接入该路径并以staging rename/排他回执发布处理发布中断。生产rjob、完整
-   AAR协议及其余中断窗口未验收。最新证据见
-   docs/evidence/2026-10-13-collected-output-recovery.json；此前证据见
+   AAR协议及其余中断窗口未验收。随后共享sealed_snapshot/restore_sealed/
+   repair_terminal_state覆盖seal已写但state未更新窗口；与普通终态恢复复用同一
+   核验器，插件先验证产物再显式修复，不改seal/账本或发新执行。58项检查通过，
+   包括seal后真实CPU控制进程强制退出/新进程修复，以及修复前篡改拒绝。
+   下一步推进运行中生产后端恢复和AI4AI外层状态机，不把已有CPU证据等同rjob
+   或五项协议验收。最新证据见docs/evidence/2026-10-13-sealed-state-recovery.json；
+   收集检查点证据见docs/evidence/2026-10-13-collected-output-recovery.json；此前证据见
    docs/evidence/2026-10-13-aar-original-execution-recovery.json。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
    不能编训练数据、续轮prompt或替Agent提交下一次研究操作。

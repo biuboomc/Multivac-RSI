@@ -6,6 +6,7 @@ from rsiplat.config_snapshot import freeze_json,thaw_json
 from rsiplat.operation_compute import encoded
 from dataclasses import asdict
 import hashlib
+import uuid
 
 
 class OperationRecord:
@@ -23,7 +24,7 @@ class OperationRecord:
 
     def _persist(self,state):
         folder=self.evidence.control_directory_for(self.identifier)
-        temporary=folder/'record-state.tmp'
+        temporary=folder/('record-state-'+uuid.uuid4().hex+'.tmp')
         with temporary.open('x',encoding='utf-8') as stream:
             json.dump(state,stream,sort_keys=True,allow_nan=False)
             stream.write('\n');stream.flush();os.fsync(stream.fileno())
@@ -123,6 +124,32 @@ class OperationRecord:
         record.artifacts,record.journal=host.artifacts,host.trajectory_journal()
         record.manifest_sha256=body['manifest_sha256'];record._finished=False
         return record,capture,snapshot
+
+    @classmethod
+    def restore_sealed(cls,*,evidence,identifier,host):
+        """Validate a seal without changing state or executing anything."""
+        if not host.resumed:raise ValueError('sealed restoration requires a resumed Host')
+        snapshot=evidence.sealed_snapshot(identifier,artifacts=host.artifacts,ledger=host.budget.ledger)
+        record=object.__new__(cls)
+        record.evidence,record.identifier=evidence,identifier
+        record.binding=snapshot['manifest']['binding_sha256']
+        record.manifest_sha256=snapshot['state']['manifest_sha256']
+        record.artifacts,record.journal=host.artifacts,host.trajectory_journal()
+        record._finished=True;record._sealed_host=host;record._sealed_snapshot=freeze_json(snapshot)
+        return record,snapshot
+
+    def repair_terminal_state(self):
+        """Publish only the validated original seal, after plugin validation."""
+        if not hasattr(self,'_sealed_snapshot'):raise ValueError('operation has no validated retained seal')
+        host=self._sealed_host
+        snapshot=self.evidence.sealed_snapshot(self.identifier,artifacts=self.artifacts,ledger=host.budget.ledger)
+        if snapshot!=thaw_json(self._sealed_snapshot):raise ValueError('retained sealed operation changed before repair')
+        if snapshot['retained_state']!=snapshot['state']:
+            self._persist(snapshot['state'])
+            self.journal.append(self.evidence.kind+'_terminal_state_repaired',job_id=self.identifier,
+                manifest_sha256=self.manifest_sha256,terminal_sha256=snapshot['state']['terminal_sha256'],research_owner='agent')
+        self._sealed_snapshot=freeze_json({**snapshot,'retained_state':snapshot['state']})
+        return snapshot['state']['terminal_sha256']
 
     def capture_original(self,host,lease_id):
         from rsiplat.service_receipts import ReceiptCapture

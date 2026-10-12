@@ -102,6 +102,16 @@ class AarReviewedTrainer:
             output=ArtifactRef(**outputs[0])
             self._validate_published(output,closure,binding,plan,snapshot['state'])
             return output
+        terminal_path=evidence.control_directory_for(identifier)/'terminal.json'
+        if terminal_path.exists() or terminal_path.is_symlink():
+            operation,snapshot=OperationRecord.restore_sealed(evidence=evidence,identifier=identifier,host=host)
+            outputs=snapshot['terminal']['outputs']
+            if snapshot['state']['state']!='completed' or len(outputs)!=1:
+                raise ValueError('reviewed retained seal is not a completed output')
+            output=ArtifactRef(**outputs[0])
+            self._validate_published(output,closure,binding,plan,snapshot['state'])
+            operation.repair_terminal_state()
+            return output
         collection_path=evidence.control_directory_for(identifier)/'collection.json'
         if collection_path.exists() or collection_path.is_symlink():
             from rsiplat.budget import LedgerKind

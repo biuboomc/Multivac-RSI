@@ -148,3 +148,21 @@ def test_interrupted_publication_reuses_stored_weights_without_partial_final(rec
     assert r.trainer._publish(r.result,r.closure,r.binding,r.plan,recover=True)==r.output
     assert (published/'model.safetensors').read_bytes()==b'weights'
     assert json.loads(receipt.read_text())['artifact_sha256']==r.output.sha256
+
+
+def test_reviewed_seal_validates_publication_before_state_repair(recovery,monkeypatch):
+    r=recovery;r.trainer._publish(r.result,r.closure,r.binding,r.plan)
+    (r.evidence.control_directory_for('original')/'terminal.json').write_text('controlled seal')
+    fields={'state':'completed','method_id':'one','review_binding_sha256':r.binding.sha256,
+        'training_plan_sha256':r.plan.sha256,'resource_receipts':[asdict(r.result.receipt)]}
+    calls=[]
+    record=SimpleNamespace(repair_terminal_state=lambda:calls.append('repair'))
+    monkeypatch.setattr(OperationRecord,'restore_sealed',lambda **kw:(record,{
+        'state':fields,'terminal':{'outputs':[asdict(r.output)]}}))
+    monkeypatch.setattr(OperationRecord,'restore',lambda **kw:pytest.fail('sealed command cannot attach'))
+    assert r.trainer.restore_execution(r.closure,r.binding,{})==r.output
+    assert calls==['repair']
+    receipt=r.host.run_dir/'reviewed_training/one/private_execution_receipt.json'
+    body=json.loads(receipt.read_text());body['artifact_sha256']='c'*64;receipt.write_text(json.dumps(body))
+    with pytest.raises(ValueError,match='publication differs'):r.trainer.restore_execution(r.closure,r.binding,{})
+    assert calls==['repair']

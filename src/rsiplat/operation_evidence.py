@@ -108,53 +108,60 @@ class OperationEvidence:
         return sha
 
     def terminal_snapshots(self,*,artifacts,ledger,identifiers=None):
-        """Verify all retained operations before callers install any restored jobs."""
-        snapshots=[]
-        folders=sorted(self.root.iterdir()) if identifiers is None else [self._path(identifier).parent for identifier in identifiers]
-        for folder in folders:
-            if not folder.is_dir():raise ValueError('operation directory contains unexpected files')
-            state_path=self._path(folder.name).with_name('state.json')
-            if state_path.is_symlink() or not state_path.is_file():raise ValueError('operation state missing or linked')
-            with state_path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
-            if len(raw)>self.max_terminal_bytes:raise ValueError('operation state exceeds configured size limit')
-            state=json.loads(raw)
-            if not isinstance(state,dict) or state.get('state') not in {'completed','failed'}:
-                raise ValueError('unfinished operation requires execution reattachment; do not redispatch')
-            sha=state.get('terminal_sha256')
-            if not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha):raise ValueError('terminal operation lacks sealed evidence')
-            path=state_path.with_name('terminal.json')
-            if path.is_symlink() or not path.is_file():raise ValueError('terminal operation evidence missing or linked')
-            with path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
-            if len(raw)>self.max_terminal_bytes:raise ValueError('terminal operation evidence exceeds configured size limit')
-            envelope=json.loads(raw)
-            if not isinstance(envelope,dict) or set(envelope)!={'terminal','terminal_sha256'}:
-                raise ValueError('terminal operation envelope differs')
-            body=envelope['terminal']
-            if (not isinstance(body,dict) or set(body)!={'schema_version','kind','request_id','manifest_sha256','result','outputs'}
-                or body['schema_version']!='rsiplat.operation_terminal.v1' or body['kind']!=self.kind
-                or body['request_id']!=folder.name or envelope['terminal_sha256']!=sha or _digest(body)!=sha
-                or body['result']!={key:value for key,value in state.items() if key!='terminal_sha256'}):
-                raise ValueError('terminal operation identity or state differs')
-            manifest=self.load(folder.name,expected_sha256=body['manifest_sha256'],artifacts=artifacts)
-            if state.get('manifest_sha256')!=body['manifest_sha256'] or state.get('job_id')!=folder.name:
-                raise ValueError('terminal operation manifest binding differs')
-            if state.get('binding_sha256')!=manifest['binding_sha256']:raise ValueError('terminal operation input binding differs')
-            if not isinstance(body['outputs'],list) or state['state']=='failed' and body['outputs']:
-                raise ValueError('terminal operation output declarations differ')
-            for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
-            self._verify_receipts(state,ledger)
-            if state.get('resource_receipts') and 'compute_bindings' not in state:
-                raise ValueError('resource receipts lack original operation compute bindings')
-            if 'compute_bindings' in state:
-                from rsiplat.operation_compute import OperationComputeBindings
-                records=OperationComputeBindings(self,folder.name,body['manifest_sha256']).load(state['compute_bindings'],ledger)
-                leases={record['lease_id']:record['payload']['role'] for record in records if record['phase']=='lease_request'}
-                if set(leases)!={receipt['lease'] for receipt in state['resource_receipts']}:
-                    raise ValueError('operation lease binding retains unresolved release receipts')
-                if any(receipt['lease'] not in leases or leases[receipt['lease']]!=receipt['role'] for receipt in state['resource_receipts']):
-                    raise ValueError('terminal receipt differs from operation lease binding')
-            snapshots.append({'manifest':manifest,'terminal':body,'state':state})
-        return snapshots
+        """Verify retained terminal operations before installing restored jobs."""
+        inventory=self.state_inventory()
+        selected=list(inventory) if identifiers is None else identifiers
+        return [self._terminal_snapshot(identifier,inventory.get(identifier),artifacts=artifacts,
+            ledger=ledger,allow_running=False) for identifier in selected]
+
+    def sealed_snapshot(self,identifier,*,artifacts,ledger):
+        """Read a valid terminal seal even when state publication was interrupted."""
+        return self._terminal_snapshot(identifier,self.state_inventory().get(identifier),
+            artifacts=artifacts,ledger=ledger,allow_running=True)
+
+    def _terminal_snapshot(self,identifier,state,*,artifacts,ledger,allow_running):
+        running=isinstance(state,dict) and state.get('state')=='running'
+        if not isinstance(state,dict) or state.get('state') not in {'completed','failed'} and not (allow_running and running):
+            raise ValueError('unfinished operation requires execution reattachment; do not redispatch')
+        path=self._path(identifier).with_name('terminal.json')
+        if path.is_symlink() or not path.is_file():raise ValueError('terminal operation evidence missing or linked')
+        with path.open('rb') as stream:raw=stream.read(self.max_terminal_bytes+1)
+        if len(raw)>self.max_terminal_bytes:raise ValueError('terminal operation evidence exceeds configured size limit')
+        envelope=json.loads(raw)
+        if not isinstance(envelope,dict) or set(envelope)!={'terminal','terminal_sha256'}:
+            raise ValueError('terminal operation envelope differs')
+        body=envelope['terminal'];sha=envelope['terminal_sha256']
+        if (not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha)
+            or not isinstance(body,dict) or set(body)!={'schema_version','kind','request_id','manifest_sha256','result','outputs'}
+            or body['schema_version']!='rsiplat.operation_terminal.v1' or body['kind']!=self.kind
+            or body['request_id']!=identifier or _digest(body)!=sha or not isinstance(body['result'],dict)):
+            raise ValueError('terminal operation identity or state differs')
+        result=body['result']
+        if (result.get('state') not in {'completed','failed'} or result.get('job_id')!=identifier
+            or result.get('manifest_sha256')!=body['manifest_sha256'] or 'terminal_sha256' in result
+            or not running and (state.get('terminal_sha256')!=sha or result!={key:value for key,value in state.items() if key!='terminal_sha256'})
+            or running and 'terminal_sha256' in state):
+            raise ValueError('terminal operation identity or state differs')
+        manifest=self.load(identifier,expected_sha256=body['manifest_sha256'],artifacts=artifacts)
+        if state.get('manifest_sha256')!=body['manifest_sha256'] or state.get('job_id')!=identifier:
+            raise ValueError('terminal operation manifest binding differs')
+        if state.get('binding_sha256')!=manifest['binding_sha256'] or result.get('binding_sha256')!=manifest['binding_sha256']:
+            raise ValueError('terminal operation input binding differs')
+        if not isinstance(body['outputs'],list) or result['state']=='failed' and body['outputs']:
+            raise ValueError('terminal operation output declarations differ')
+        for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
+        self._verify_receipts(result,ledger)
+        if result.get('resource_receipts') and 'compute_bindings' not in result:
+            raise ValueError('resource receipts lack original operation compute bindings')
+        if 'compute_bindings' in result:
+            from rsiplat.operation_compute import OperationComputeBindings
+            records=OperationComputeBindings(self,identifier,body['manifest_sha256']).load(result['compute_bindings'],ledger)
+            leases={record['lease_id']:record['payload']['role'] for record in records if record['phase']=='lease_request'}
+            if set(leases)!={receipt['lease'] for receipt in result['resource_receipts']}:
+                raise ValueError('operation lease binding retains unresolved release receipts')
+            if any(receipt['lease'] not in leases or leases[receipt['lease']]!=receipt['role'] for receipt in result['resource_receipts']):
+                raise ValueError('terminal receipt differs from operation lease binding')
+        return {'manifest':manifest,'terminal':body,'state':{**result,'terminal_sha256':sha},'retained_state':state}
 
     def state_inventory(self):
         """Bounded read-only state enumeration; never interpret a folder as a job."""
