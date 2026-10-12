@@ -264,16 +264,16 @@ class DockerImageBuilder:
             shutil.copytree(spec.wheelhouse, context / "wheels")
             uninstall = (f"RUN {spec.python} -m pip uninstall -y {' '.join(spec.remove_packages)}\n"
                          if spec.remove_packages else "")
-            dockerfile = (
+            header = (
                 f"FROM {spec.base_image}\n"
                 "COPY wheels /opt/rsiplat/wheels\n"
                 "COPY requirements.lock /opt/rsiplat/requirements.lock\n"
-                + uninstall
-                +
+            )
+            install = (
                 f"RUN {spec.python} -m pip install --no-index --find-links=/opt/rsiplat/wheels "
                 "--require-hashes -r /opt/rsiplat/requirements.lock\n"
             )
-            (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+            (context / "Dockerfile").write_text(header + uninstall + install, encoding="utf-8")
             docker = self._docker_command
             self._command((*docker, "build", "--network=none", "--pull=false", "-t", spec.tag, str(context)))
             self._probe(spec.tag, spec.python, spec.packages)
