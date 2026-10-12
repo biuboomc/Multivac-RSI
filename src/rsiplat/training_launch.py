@@ -52,7 +52,7 @@ def selected_training_adapter(configuration,registry):
     return training_adapter_from_config(configuration,registry=default_training_registry())
 
 
-def bind_configured_training(host,configuration,registry):
+def bind_configured_training(host,configuration,registry,*,restore_running=False):
     adapter=selected_training_adapter(configuration['adapter_config'],registry)
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
     refs,_,startup_sha=startup_sources(run_dir=host.run_dir,kind='training',authority=authority,
@@ -64,7 +64,8 @@ def bind_configured_training(host,configuration,registry):
     action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,
         model=model,policy=TrainingRecipePolicy(configuration['recipe'],configuration['mutable_fields']),
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
-        startup_authority=authority,restore_terminal=host.resumed,ledger=host.ledger,
+        startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
+        restore_running=restore_running,recovery_host=host if restore_running else None,
         fixed_inputs=fixed,**{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)

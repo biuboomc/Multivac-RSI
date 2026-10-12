@@ -43,7 +43,7 @@ def selected_inference_adapter(config,registry):
     return inference_adapter_from_config(config,registry=selected)
 
 
-def bind_configured_inference(host,configuration,registry):
+def bind_configured_inference(host,configuration,registry,*,restore_running=False):
     adapter=selected_inference_adapter(configuration['adapter_config'],registry)
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
     models={};startup_sha=None
@@ -68,7 +68,8 @@ def bind_configured_inference(host,configuration,registry):
     if broker is None:raise ValueError('inference requires the submission workspace')
     action=InferenceAction(adapter=adapter,service=host.agent_context().infer,artifacts=host.artifacts,
         catalog=CandidateCatalog(models,resolvers),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
-        startup_authority=authority,restore_terminal=host.resumed,ledger=host.ledger,
+        startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
+        restore_running=restore_running,recovery_host=host if restore_running else None,
         journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
     host.bind_inference_action(action)
     host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name,startup_manifest_sha256=startup_sha)

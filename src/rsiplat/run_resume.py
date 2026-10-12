@@ -20,12 +20,17 @@ class RunResume:
     runtime_source_root: Path
     retry_preexecution: bool = False
     predecessor_episode: Path | None = None
+    research_recovery: str = 'terminal'
+
+    def __post_init__(self):
+        if not isinstance(self.research_recovery,str) or self.research_recovery not in {'terminal','tracked'}:
+            raise ValueError('research_recovery must select terminal or tracked')
 
     @classmethod
     def load(cls,path):
         path=Path(path).resolve();raw=json.loads(path.read_text(encoding='utf-8'))
         required={'schema_version','mode','checkpoint','workspace','runtime_source_root'}
-        if not isinstance(raw,dict) or not required<=set(raw) or set(raw)-required-{'retry_preexecution','predecessor_episode'}:
+        if not isinstance(raw,dict) or not required<=set(raw) or set(raw)-required-{'retry_preexecution','predecessor_episode','research_recovery'}:
             raise ValueError('invalid run resume manifest')
         if raw['schema_version']!=SCHEMA or raw['mode']!='native_checkpoint_new_worker':
             raise ValueError('resume must explicitly select native checkpoint with a recreated worker')
@@ -40,7 +45,8 @@ class RunResume:
         retry=raw.get('retry_preexecution',False)
         if type(retry) is not bool:raise ValueError('retry_preexecution must be boolean')
         predecessor=resolve('predecessor_episode') if 'predecessor_episode' in raw else None
-        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'),retry,predecessor)
+        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'),retry,predecessor,
+            raw.get('research_recovery','terminal'))
 
     @staticmethod
     def _records(path, verified, max_bytes):
@@ -222,6 +228,7 @@ class RunResume:
             'prompt_sha256':verified['prompt_sha256'],'session_id':verified['binding']['session_id']}
         document['successor_native_checkpoint']='required'
         document['retry_preexecution']=self.retry_preexecution
+        document['research_recovery']=self.research_recovery
         if self.predecessor_episode is not None:
             document['predecessor_episode']=str(self.predecessor_episode.resolve())
         if verified.get('workspace_binding') is not None:

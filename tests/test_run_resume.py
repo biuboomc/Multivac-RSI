@@ -66,6 +66,22 @@ def test_resume_validates_frozen_identity_and_replays_original_input(tmp_path,mo
         assert (config.run_dir/'control/run_config.json').read_bytes()==before
 
 
+@pytest.mark.parametrize('mode',['terminal','tracked','unknown',True,[],None])
+def test_research_recovery_mode_is_explicit_and_recorded(tmp_path,monkeypatch,mode):
+    config,resume=frozen(tmp_path,monkeypatch)
+    document={'schema_version':'rsiplat.run_resume.v2','mode':'native_checkpoint_new_worker',
+        'checkpoint':str(resume.checkpoint),'workspace':str(resume.workspace),
+        'runtime_source_root':str(resume.runtime_source_root),'research_recovery':mode}
+    path=tmp_path/'resume.json';path.write_text(json.dumps(document))
+    if mode not in ('terminal','tracked'):
+        with pytest.raises(ValueError,match='research_recovery'):RunResume.load(path)
+        return
+    loaded=RunResume.load(path)
+    assert loaded.research_recovery==mode
+    episode=loaded.claim(config,loaded.validate(config))
+    assert json.loads((episode/'request.json').read_text())['research_recovery']==mode
+
+
 def test_configured_continuation_restores_budget_feedback_and_selects_without_rescore(tmp_path,monkeypatch):
     from dataclasses import replace
     import shutil

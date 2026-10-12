@@ -16,6 +16,7 @@ from rsiplat.inference_launch import selected_inference_adapter
 from rsiplat.candidate_catalog import CandidateCatalog
 from rsiplat.candidate import Candidate
 from rsiplat.evaluation_handoff import EvaluationHandoffs
+from rsiplat.workspace_inputs import workspace_relative
 
 
 def preflight_terminal_research(config,registry):
@@ -63,7 +64,7 @@ def preflight_research(config,registry,*,recover_running=False):
         if recover_running:
             jobs,_=TrainingAction.prepare_running_restore(evidence=evidence,adapter=adapter,policy=policy,
                 model=refs['model'],artifacts=artifacts,fixed_inputs={name:refs['asset.'+name] for name in cfg['assets']},
-                data_roots=tuple(Path(value) for value in cfg['data_roots']),allow_model_evolution=cfg['allow_model_evolution'],
+                data_roots=tuple(workspace_relative(value) for value in cfg['data_roots']),allow_model_evolution=cfg['allow_model_evolution'],
                 ledger=ledger,retention_journal=retention)
         else:
             jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger),
@@ -93,7 +94,7 @@ def preflight_research(config,registry,*,recover_running=False):
             max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'])
         if recover_running:
             InferenceAction.prepare_running_restore(evidence=evidence,adapter=adapter,catalog=catalog,artifacts=artifacts,
-                input_roots=tuple(Path(value) for value in cfg['input_roots']),ledger=ledger,retention_journal=retention)
+                input_roots=tuple(workspace_relative(value) for value in cfg['input_roots']),ledger=ledger,retention_journal=retention)
         else:
             for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
                 InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,artifacts=artifacts)

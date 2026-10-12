@@ -304,8 +304,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins))
     if resume is not None:
-        from rsiplat.research_recovery import preflight_terminal_research
-        preflight_terminal_research(config,registry)
+        from rsiplat.research_recovery import preflight_research
+        preflight_research(config,registry,recover_running=resume.research_recovery=='tracked')
     factories = {}
     for entry in _selected_entries("rsiplat.backends", config.compute_plugins):
         factory = entry.load()
@@ -324,6 +324,12 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_type = None
     failure_frames = []
     try:
+        if resume is not None and resume.research_recovery=='tracked':
+            caps=backend.capabilities()
+            if (caps.tracked_executions is not True or caps.retained_resources is not True
+                or any(not callable(getattr(backend,name,None)) for name in
+                    ('begin_execution','lookup_execution','observe_execution','cancel_execution','attach_resource'))):
+                raise ValueError('tracked research recovery requires original executions and retained resources')
         configure_compute = getattr(setup, "configure_compute", None)
         if configure_compute is not None:
             configure_compute(resolver)
@@ -360,7 +366,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             stage=Path(setup.restore_agent(host,package))
             host.trajectory_journal().append('run_continuation_requested',session_id=restored['binding']['session_id'],
                 mode='native_checkpoint_new_worker',checkpoint_sha256=restored['checkpoint_sha256'],
-                input_seq=restored['input_seq'],prompt_sha256=restored['prompt_sha256'])
+                input_seq=restored['input_seq'],prompt_sha256=restored['prompt_sha256'],
+                research_recovery=resume.research_recovery)
         if not stage.is_dir():
             raise ValueError("task setup must provide an Agent staging directory")
         spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
@@ -391,10 +398,12 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     raise ValueError("task setup did not bind configured evaluation before Agent execution")
                 if config.training:
                     from rsiplat.training_launch import bind_configured_training
-                    bind_configured_training(host,thaw_json(config.training),registry)
+                    bind_configured_training(host,thaw_json(config.training),registry,
+                        restore_running=resume is not None and resume.research_recovery=='tracked')
                 if config.inference:
                     from rsiplat.inference_launch import bind_configured_inference
-                    bind_configured_inference(host,thaw_json(config.inference),registry)
+                    bind_configured_inference(host,thaw_json(config.inference),registry,
+                        restore_running=resume is not None and resume.research_recovery=='tracked')
                 # Authority is frozen earlier; this distinct marker means the
                 # worker lease and selected evaluator were actually bound.
                 # It does not claim a model turn, candidate or completed run.

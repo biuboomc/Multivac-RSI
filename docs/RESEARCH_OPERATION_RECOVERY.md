@@ -194,9 +194,10 @@ benchmark名。LlamaFactory的validate_plan/validate_authorized_recipe/validate_
 Monitor记录原执行接回、结果和释放，权限域保持隔离。
 
 该接口已在同一Backend服务保留CPU进程时验证，ML库为明确协议替身。
-正式run_from_config/native Worker重建前预检查和就绪后绑定尚未接此模式，
-对Agent公布的resume_running仍为false；生产Backend、受管Driver及真实科研
-验收也未完成。没有增加旧Host循环或旧格式转换。
+正式run_from_config/native Worker重建已接入显式tracked模式。该模式在Backend
+构造前检查研究证据，在Agent worker分配前检查tracked_executions及
+retained_resources能力和对应方法，就绪后重验并接回原任务。生产Backend、
+受管Driver及真实科研验收仍未完成。没有增加旧Host循环或旧格式转换。
 
 ## 后续联合恢复验收
 
@@ -204,9 +205,35 @@ Monitor记录原执行接回、结果和释放，权限域保持隔离。
 允许的配方修改和原计算记录；推理验证候选目录、输入、原资源以及已有终态。
 preflight_research(..., recover_running=True)可在构造Backend前复用这些验证，
 只读取原记录，不attach、不begin、不写入账本。默认terminal检查保持原行为。
-该选项目前是内部预检查接口，尚未成为RunResume的运行中恢复配置；统一入口
-仍拒绝运行中研究恢复。CPU测试覆盖预检查无资源调用、账本和控制记录不变，
-以及原注册表接回、产物验证和封存。它不构成生产Backend或真实模型验收。
+RunResume的research_recovery配置选择terminal（默认）或tracked（显式）。
+选择写入恢复request及Monitor；不修改原RunAuthority或重置预算。tracked
+模式经bind_configured_training/inference传递到注册表，仅调用原执行collect。
+describe中的resume_running表示当前选定该模式，不代表任意Backend都支持它。
+CPU测试覆盖预检查无资源调用、账本和控制记录不变，以及训练/推理原注册表
+接回、结果封存、同请求去重、累计预算、Agent读取反馈与最终选择。
+它不构成生产Backend或真实模型验收。
+
+原resolved权限指纹仍需完全一致。动态Gate端点、注入环境或授权变化可使
+接回被拒绝；不会忽略指纹、重发任务或把凭据写进checkpoint。联合CPU fixture
+为研究资源保留稳定的原admission，未验证动态端点迁移。现有rjob Backend
+未声明所需能力，因此tracked模式在申请新Agent worker前拒绝该后端。
+
+恢复清单示例（路径需填写原运行实际保留位置，按清单所在目录解析）：
+
+```json
+{
+  "schema_version": "rsiplat.run_resume.v2",
+  "mode": "native_checkpoint_new_worker",
+  "checkpoint": "agent_process/native_checkpoint/native_checkpoint.tar.gz",
+  "workspace": "rsi-retained-workspace",
+  "runtime_source_root": "../../source/code/rsi-platform",
+  "research_recovery": "tracked"
+}
+```
+
+使用`rsiplat-run <原启动配置> --resume <恢复清单>`。terminal模式只恢复已封存
+作业；tracked模式要求原资源和原执行仍可核验并接回。两种模式都不能绕过
+失败前驱、配置冻结、预算期限及原生checkpoint校验。
 
 终态恢复后，Agent能读原结果、选择原训练模型或提交后续评测，且无新增执行。
 运行中恢复观察同一远端身份；观察超时或失败保持该身份，不生成替代任务。

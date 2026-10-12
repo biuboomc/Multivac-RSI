@@ -24,6 +24,7 @@ class InferenceAction:
         self.workroot=Path(workroot).resolve(strict=True);self.input_roots=tuple(workspace_relative(value) for value in input_roots)
         if not self.input_roots:raise ValueError('inference input roots are required')
         self.limits=(max_items_bytes,max_request_bytes,max_result_bytes)
+        self._running_restore_selected=restore_running
         self.jobs=OperationJobs(kind='inference',run_dir=run_dir,journal=journal,max_parallel=max_parallel,restore_directory=restore_terminal or restore_running)
         self.jobs.evidence=OperationEvidence(kind='inference',root=self.jobs.root,authority=startup_authority,
             max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
@@ -106,7 +107,7 @@ class InferenceAction:
     def describe(self):
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
             'model_sources':self.catalog.describe(),'input_roots':[str(root) for root in self.input_roots],
-            'operations':['submit','status','wait'],'resume_running':False,'resume_terminal':True}
+            'operations':['submit','status','wait'],'resume_running':self._running_restore_selected,'resume_terminal':True}
 
     def call(self,operation,payload):
         if operation=='describe':

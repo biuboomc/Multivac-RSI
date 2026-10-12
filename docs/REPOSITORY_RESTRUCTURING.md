@@ -709,6 +709,25 @@ resume_running仍为false。生产Backend/Driver及五项实际科研验收未�
 运行中注册表协议组6项通过，恢复/交接/权限相关组30项通过；源码冻结后
 重建wheel，完整回归1783 passed、71 skipped、1条既有tar解包弃用警告。
 
+## 第三十二批：配置化运行中研究恢复（2026-10-12）
+
+RunResume显式选择research_recovery=terminal或tracked，并将选择写入恢复
+request及Monitor。正式入口在Backend构造前复用原研究证据预检查，随后在
+新Agent worker分配前核对后端原执行及保留资源能力；worker就绪后重验原
+任务并通过训练/推理注册表收集。公共层不判断benchmark或库名，库校验仍
+由Adapter负责。没有重发原研究命令或加入Host研究循环。
+
+CPU联合协议覆盖原训练、原推理到Agent反馈及最终选择：原请求去重、原
+资源收据、租约期限与累计预算保持一致。不支持能力的Backend在worker
+申请前拒绝。workspace_relative统一逻辑路径，避免Windows Path与POSIX
+研究路径比较不一致。恢复相关组45 passed、1 skipped。
+
+当前生产Backend不提供该接回契约；动态Gate/环境改变仍使权限指纹校验
+拒绝接回，未削弱验证或写出凭据。受管Driver与五项真实科研验收仍未完成。
+本批未实跑模型/API/GPU、安装库或部署远端。
+源码冻结后重建运行包，完整回归通过（1864项收集，包含环境跳过项），
+仅保留既有tar解包弃用警告。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`

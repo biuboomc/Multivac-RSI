@@ -55,6 +55,7 @@ class TrainingAction:
         self._jobs={};self._lock=threading.RLock();self._closed=False
         self.evaluator=None
         self._restoring=restore_terminal or restore_running
+        self._running_restore_selected=restore_running
         self.handoffs=EvaluationHandoffs(root=self.root.with_name(self.root.name+'_handoffs'),
             authority={'operation_authority_sha256':self.evidence.authority_sha256},artifacts=artifacts,journal=journal,
             restore=restore_terminal or restore_running,ledger=ledger,max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
@@ -171,7 +172,7 @@ class TrainingAction:
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
             'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution,
-            'resume_terminal':True,'resume_running':False}
+            'resume_terminal':True,'resume_running':self._running_restore_selected}
 
     def bind_evaluator(self,evaluator):
         if self.evaluator is not None and self.evaluator is not evaluator:

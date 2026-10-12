@@ -5,7 +5,7 @@ import sys
 import time
 import pytest
 from conftest import make_task
-from test_tracked_execution_conformance import TrackingBackend,wait_counter
+from conformance.test_tracked_execution_conformance import TrackingBackend,wait_counter
 from rsiplat.compute.backend import BackendObservationError
 from rsiplat.compute.retention import ResourceAttachment,resolved_fingerprint
 from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected

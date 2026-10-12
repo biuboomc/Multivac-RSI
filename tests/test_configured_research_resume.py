@@ -18,8 +18,8 @@ from rsiplat.eval_broker import EvalBroker
 from test_run_resume import frozen
 
 
-@pytest.mark.parametrize('case',['ok','inference','lost_ack','running','handoff_conflict','input_tamper','broker_input_tamper'])
-def test_native_research_resume_preserves_original_execution_and_rejects_conflicts(tmp_path,monkeypatch,case):
+@pytest.mark.parametrize('case',['ok','inference','lost_ack','running','handoff_conflict','input_tamper','broker_input_tamper','unsupported_tracked','tracked_training','tracked_inference'])
+def test_native_research_resume_preserves_original_execution_and_rejects_conflicts(tmp_path,monkeypatch,case,request):
     config,resume=frozen(tmp_path,monkeypatch)
     assert config.run_dir.resolve()==tmp_path.resolve()/'run'
     shutil.rmtree(config.run_dir)
@@ -52,7 +52,22 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
         def agent_mount_path(self,handle):return '/workspace/mount_space'
         def prepare_workspace_restore(self,path,role):assert path==self.workspace
         def provision(self,req):self.workspace.mkdir(exist_ok=True);return super().provision(req)
-    monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',lambda _,raw:Backend(raw['options']['root']))
+    if case in {'tracked_training','tracked_inference'}:
+        from conformance.test_durable_compute_retention import RetainingFixture
+        class RetainingBackend(RetainingFixture):
+            def __init__(self,root):super().__init__(root);self.workspace=config.run_dir/'rsi-20261010-retained'
+            def capabilities(self):return replace(super().capabilities(),retained_workspace_restore=True)
+            def host_mount_path(self,handle):return self.workspace
+            def agent_mount_path(self,handle):return '/workspace/mount_space'
+            def prepare_workspace_restore(self,path,role):assert path==self.workspace
+            def provision(self,req):self.workspace.mkdir(exist_ok=True);return super().provision(req)
+        retained=RetainingBackend(tmp_path/'retained-units')
+        request.addfinalizer(lambda:retained.pool.shutdown(wait=True))
+        monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',lambda _,raw:retained)
+        task_path=config.package/raw['task_spec'];task_body=json.loads(task_path.read_text())
+        task_body['extra']={**task_body.get('extra',{}),'service_execution':{name:{'mode':'tracked','poll_interval_s':.01} for name in ('train','infer')}}
+        task_path.write_text(json.dumps(task_body))
+    else:monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',lambda _,raw:Backend(raw['options']['root']))
     class Setup(DefaultTaskSetup):
         evaluation_binding='worker_ready'
         def bind_worker(self,host,package,compute,lease):
@@ -64,7 +79,7 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
         def load(self):return Setup
     monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     config=replace(config,task_setup='restorable',training=cfg)
-    if case=='inference':
+    if case in {'inference','tracked_inference'}:
         library=tmp_path/'inference-fixture';(library/'vllm').mkdir(parents=True)
         (library/'vllm/__init__.py').write_text('''from types import SimpleNamespace
 class SamplingParams:
@@ -93,16 +108,70 @@ class LLM:
         try:
             on_ready(compute,lease);work=host.evaluation_session().workroot
             if continuation is None:
+                if case=='tracked_training':
+                    from concurrent.futures import Future
+                    monkeypatch.setattr(host.training_action()._pool,'submit',lambda *args,**kwargs:Future())
                 data=work/'data/round1';data.mkdir(parents=True)
                 (data/'dataset_info.json').write_text('{"train":{"file_name":"train.json"}}')
                 (data/'train.json').write_text('[{"instruction":"x","output":"y"}]')
                 (work/'request.json').write_text('{"data_path":"data/round1","changes":{}}')
                 cli(host,'train','submit','--path','request.json','--request-id','one')
+                if case=='tracked_training':
+                    from rsiplat.training import TrainingPlan,TRAINING_BOOTSTRAP
+                    action=host.training_action();response=action.call('status',{'job_id':'one'})
+                    record=action.evidence.load('one',expected_sha256=response['manifest_sha256'],artifacts=host.artifacts)
+                    plan=TrainingPlan.from_dict(record['payload']['plan'])
+                    # This fixture's research admissions deliberately have no dynamic Gate env.
+                    host.gateway.clear_extra_policy_env()
+                    _,capture=host.agent_context().train.with_receipt_capture()
+                    capture.bind_operation(action.evidence,'one',response['manifest_sha256'],host.trajectory_journal())
+                    original=capture.compute;research=original.request(plan.lease);original.wait(research,'READY',2)
+                    for name,ref in plan.inputs.items():original.put(research,ref,'/job/training/inputs/'+name)
+                    original.put(research,host.artifacts.add_text(json.dumps(plan.to_dict()),'request.json'),'/job/training/request.json')
+                    original.begin_execution(research,'service-command',[plan.python,'-c',TRAINING_BOOTSTRAP,'/job/training/request.json'],plan.lease.timeout_s,env=dict(plan.env))
+                    path=action.root/'one/state.json';body=json.loads(path.read_text());body['state']='running';path.write_text(json.dumps(body))
+                    state['research_deadline']=host.gateway._live[research].ready_deadline
+                    state['research_id']=research
+                    # Simulate controller loss without a terminal settlement of the original resource.
+                    host.gateway._live.pop(research)
+                    state['deadline']=host.budget.deadline_at_wall
+                    folder=host.run_dir/'agent_process';folder.mkdir();report={'ok':False,'stop':'turn_error'}
+                    (folder/'report.json').write_text(json.dumps(report));return report
                 state['trained']=cli(host,'train','wait','one')
-                if case=='inference':
+                if case in {'inference','tracked_inference'}:
                     (work/'queries').mkdir();(work/'queries/items.json').write_text('{"items":[{"id":"one","prompt":"hello"}]}')
                     (work/'infer.json').write_text('{"model_id":"training/one","items_path":"queries/items.json"}')
-                    cli(host,'infer','submit','--path','infer.json','--request-id','query')
+                    if case=='tracked_inference':
+                        from concurrent.futures import Future
+                        monkeypatch.setattr(host._inference_action.jobs._pool,'submit',lambda *args,**kwargs:Future())
+                    ack=cli(host,'infer','submit','--path','infer.json','--request-id','query')
+                    if case=='tracked_inference':
+                        from rsiplat.candidate import Candidate,ArtifactRef
+                        action=host._inference_action
+                        record=action.jobs.evidence.load('query',expected_sha256=ack['manifest_sha256'],artifacts=host.artifacts)
+                        candidate=Candidate.from_dict(record['payload']['candidate']);items=ArtifactRef(**record['inputs']['items'])
+                        host.gateway.clear_extra_policy_env()
+                        _,capture=host.agent_context().infer.with_receipt_capture()
+                        capture.bind_operation(action.jobs.evidence,'query',ack['manifest_sha256'],host.trajectory_journal())
+                        original=capture.compute
+                        class Stage:
+                            def run(self,candidate,items,**kwargs):
+                                research=original.request(LeaseSpec(Role.INFER,kwargs['image'],kwargs['timeout_s']+120,gpu=kwargs['gpu'],
+                                    gpu_mem_gb=kwargs['gpu_mem_gb'],cpu=kwargs['cpu'],mem_gb=kwargs['mem_gb'],disk_gb=kwargs['disk_gb'],label=f'infer:{candidate.id}'))
+                                original.wait(research,'READY',2)
+                                original.put(research,items,'/job/items/'+items.name)
+                                for ref in candidate.artifacts:original.put(research,ref,'/job/candidate/'+ref.name)
+                                original.put(research,kwargs['runner'],'/job/runner.py')
+                                original.begin_execution(research,'service-command',[kwargs['python'],'/job/runner.py','--candidate','/job/candidate/'+candidate.artifacts[0].name,
+                                    '--items','/job/items/'+items.name,'--out','/job/out'],kwargs['timeout_s'],env=kwargs['env'])
+                                state['research_id']=research;state['research_deadline']=host.gateway._live[research].ready_deadline
+                                host.gateway._live.pop(research)
+                                raise KeyboardInterrupt('controller interrupted after original dispatch')
+                        with pytest.raises(KeyboardInterrupt):action.adapter.run(candidate,items,service=Stage(),artifacts=host.artifacts)
+                        path=action.jobs.root/'query/state.json';body=json.loads(path.read_text());body['state']='running';path.write_text(json.dumps(body))
+                        state['deadline']=host.budget.deadline_at_wall
+                        folder=host.run_dir/'agent_process';folder.mkdir();report={'ok':False,'stop':'turn_error'}
+                        (folder/'report.json').write_text(json.dumps(report));return report
                     state['inferred']=cli(host,'infer','wait','query')
                 if case=='lost_ack':
                     broker=host.evaluation_session();original_submit=broker.submit_artifact
@@ -117,16 +186,35 @@ class LLM:
                 report={'ok':False,'stop':'turn_error'};folder=host.run_dir/'agent_process';folder.mkdir()
                 (folder/'report.json').write_text(json.dumps(report));return report
             assert continuation['prompt']=='Agent exact prior continuation'
+            if case=='tracked_training':
+                assert cli(host,'train','describe')['resume_running'] is True
+                state['trained']=cli(host,'train','wait','one')
+                assert state['trained']['state']=='completed'
+                assert retained.starts==1 and retained.provisions==3 and retained.attachments==1
+                assert cli(host,'train','submit','--path','request.json','--request-id','one')==state['trained']
+                cli(host,'train','evaluate','one','--attempt-id','eval-one','--rationale','Agent selects this model','--changed-surface','training_data')
+                cli(host,'eval','wait','eval-one','--timeout','10')
+            if case=='tracked_inference':
+                assert cli(host,'infer','describe')['resume_running'] is True
+                state['inferred']=cli(host,'infer','wait','query')
+                assert state['inferred']['state']=='completed'
+                assert retained.starts==2 and retained.provisions==4 and retained.attachments==1
+                cli(host,'train','evaluate','one','--attempt-id','eval-one','--rationale','Agent selects this model','--changed-surface','training_data')
+                cli(host,'eval','wait','eval-one','--timeout','10')
             assert cli(host,'train','status','one')==state['trained']
             assert cli(host,'train','submit','--path','request.json','--request-id','one')==state['trained']
-            if case=='inference':
+            if case in {'inference','tracked_inference'}:
                 assert cli(host,'infer','status','query')==state['inferred']
                 assert cli(host,'infer','submit','--path','infer.json','--request-id','query')==state['inferred']
             assert cli(host,'train','evaluate','one','--attempt-id','eval-one','--rationale','Agent selects this model',
                 '--changed-surface','training_data')['status']=='completed'
             assert cli(host,'eval','last-result')['metrics']['score']==0.75
             assert cli(host,'eval','request-final','--attempt-id','eval-one')['selected']
-            assert len(host.gateway._live)==1 and host.budget.deadline_at_wall==state['deadline']
+            assert sum(not live.rec.state.terminal for live in host.gateway._live.values())==1
+            assert host.budget.deadline_at_wall==state['deadline']
+            if case in {'tracked_training','tracked_inference'}:
+                assert abs(host.gateway._live[state['research_id']].ready_deadline-state['research_deadline'])<.1
+                assert len((state['trained'] if case=='tracked_training' else state['inferred'])['resource_receipts'])==1
             return {'ok':True,'stop':'agent'}
         finally:compute.release(lease)
     monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
@@ -146,7 +234,12 @@ class LLM:
         (retained_candidate/'model.safetensors').write_bytes(b'tampered scoring source')
     else:(model/'model.safetensors').unlink()
     frozen_config=(config.run_dir/'control/run_config.json').read_bytes()
-    if case in {'ok','inference','lost_ack'}:
+    if case in {'unsupported_tracked','tracked_training','tracked_inference'}:resume=replace(resume,research_recovery='tracked')
+    if case=='unsupported_tracked':
+        with pytest.raises(ValueError,match='tracked research recovery requires'):run_from_config(config,resume=resume)
+        assert state['launches']==1
+        return
+    if case in {'ok','inference','lost_ack','tracked_training','tracked_inference'}:
         from rsiplat.research_recovery import preflight_research
         from rsiplat.evaluation_runtime import default_evaluation_registry
         before={path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}

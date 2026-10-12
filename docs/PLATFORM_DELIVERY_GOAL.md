@@ -57,7 +57,9 @@ Driver 和被训练/评测的 Target 独立。Agent 决定修改什么、如何�
    恢复、serve、多模态及真实模型加载仍未验收。
    训练/推理已保存执行前的私有作业清单，绑定请求、输入、计划/模型与启动
    授权；已支持封存终态、候选及预算证据的正式native联合恢复。
-   运行中作业接回和受管Driver重建仍未开放。恢复契约见
+   运行中作业接回已通过RunResume的显式tracked模式接入正式入口，
+   CPU联合协议验证原训练/推理收集、Agent反馈与最终选择；生产Backend接回、
+   动态注入环境迁移及受管Driver重建仍未验收或开放。恢复契约见
    RESEARCH_OPERATION_RECOVERY.md。
    配置factory已保留并恢复启动模型/资源身份，评测交接持久化意图并核对
    Broker原attempt；正式native启动前联合预检查已接入，CPU协议检查通过。
