@@ -1,7 +1,7 @@
 """Configured AI4AI source research and fixed post-selection Formal protocol."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import replace,asdict
 import hashlib
 import json
 from pathlib import Path
@@ -40,7 +40,7 @@ class Ai4aiDpoTaskSetup:
 
     def __init__(self, *, upstream: str, model_source: str, ultrafeedback_source: str,
                  proxy_file: str, final_file: str, expected_model_sha256: str,
-                 formal_compute: dict, replay_execution: dict, train_timeout_s: int = 43200,
+                 formal_compute: dict, replay_execution: dict, replay_leases: dict, train_timeout_s: int = 43200,
                  proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
                  replay_budget: dict | None = None, runtime_layout: dict | None = None):
         self.upstream = Path(upstream).resolve()
@@ -55,6 +55,8 @@ class Ai4aiDpoTaskSetup:
         policy=ServiceExecutionPolicy(**dict(replay_execution))
         if policy.ready_timeout_s is None:raise ValueError('DPO replay readiness deadline must be explicit')
         self.replay_execution=asdict(policy)
+        from rsiplat.score_backends.ai4ai_dpo_lease import replay_lease_specs
+        self.replay_leases=replay_lease_specs(replay_leases)
         if replay_budget is not None and not isinstance(replay_budget, dict):
             raise ValueError("replay_budget must be an object")
         self.replay_budget = dict(replay_budget) if replay_budget is not None else None
@@ -93,6 +95,10 @@ class Ai4aiDpoTaskSetup:
         if self.final_file.is_relative_to(self.model_source) or self.final_file.is_relative_to(self.ultrafeedback_source):
             raise ValueError("Formal input must be separate from public asset directories")
         self.image = assert_image_digest_pinned(str(package.task_spec.extra["lease_images"]["train"]))
+        from rsiplat.compute.role_images import matches_configured_image
+        if not matches_configured_image(self.replay_leases['train'].image,self.image):
+            raise ValueError('DPO replay training image differs from task role authority')
+        for spec in self.replay_leases.values():assert_image_digest_pinned(spec.image)
         self.instruction_bytes = _read_instruction(self.upstream)
         self.instruction_sha256 = hashlib.sha256(self.instruction_bytes).hexdigest()
         original_manifest = _source_manifest(self.upstream)
@@ -112,7 +118,8 @@ class Ai4aiDpoTaskSetup:
                              "summary_required": {"offline": True, "steps_completed_min": 1},
                              "proxy_checkpoint": "checkpoint",
                              "formal_checkpoint_series": "checkpoints/checkpoint-<numeric-progress>"},
-                         'replay_execution':self.replay_execution,**self.timeouts}
+                         'replay_execution':self.replay_execution,
+                         'replay_leases':{name:{**asdict(spec),'role':spec.role.value} for name,spec in self.replay_leases.items()},**self.timeouts}
         stop = IterationStop.from_mapping(package.host.run_intent.stop)
         if stop.mode != "attempts" and self.replay_budget is None:
             raise ValueError("DPO wall_time/agent_decides requires explicit replay_budget resources")
@@ -239,6 +246,7 @@ class Ai4aiDpoTaskSetup:
             proxy_file=self.proxy_file, final_file=self.final_file, image=self.image,
             expected_model_sha256=self.expected_model_sha256, runtime=self.runtime,
             execution=self.replay_execution,
+            leases=self.replay_leases,
             forbidden_agent_root=mount, **self.timeouts)
         self.runner._verify_assets()
         self._bind_broker(host,package,mount,resume=False)
@@ -293,7 +301,7 @@ class Ai4aiDpoTaskSetup:
         self.runner=self._lease_module.Ai4aiDpoLeaseRunner(self.formal_host,upstream=self.frozen_upstream,asset_dir=assets,
             proxy_file=self.proxy_file,final_file=self.final_file,image=self.image,
             expected_model_sha256=self.expected_model_sha256,runtime=self.runtime,
-            execution=self.replay_execution,**extras,**self.timeouts)
+            execution=self.replay_execution,leases=self.replay_leases,**extras,**self.timeouts)
         self.runner._verify_assets()
         self._bind_broker(host,package,mount,resume=True)
 

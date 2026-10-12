@@ -220,3 +220,13 @@ Canonical capability `name` should match `ExecutionMedium` /
 | `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: project_gpu, **gpu≤1 per lease** (Gateway concurrent default 4; Host may hold multiple deploys for handover), one platform RSI dir mount (deploy remounts existing; other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `rjob-stub` | `RjobRlaunchBackend` (stubs) | **no** | caps-only checklist |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |
+## 配置化资源模板补充
+
+可信插件可使用`LeaseSpec.from_config(configuration, timeout_s=..., label=..., rsi_id=...)`
+编译启动资源模板。配置声明role/image与GPU/CPU/内存/磁盘等资源；请求期限、标签
+与RSI身份由调用方绑定，不允许资源配置覆盖。数值必须符合类型、范围和有限性。
+network、privileged、host_path等策略字段拒绝；角色仍由Gateway从TaskSpec导出
+隔离和权限。该方法不判断任务、模型或算力后端名称。
+
+AI4AI的replay_leases用此合同分别编译TRAIN和HEVAL，资源进入评测指纹。其
+单GPU和固定角色要求属于任务插件；公共LeaseSpec仍支持其他角色和GPU数量。

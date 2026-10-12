@@ -5,15 +5,22 @@ import pytest
 from rsiplat.compute.backend import BackendObservationError
 from rsiplat.compute import readiness
 from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner,create_formal_host
+from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner,create_formal_host,replay_lease_specs
+from rsiplat.compute.lease import Role
 from rsiplat.task_package import load_task_package
 from test_ai4ai_dpo_task_setup import setup
 from test_ai4ai_dpo_evaluation import PACKAGE
 
 
+def leases_for():
+    return replay_lease_specs({kind:{'role':role,'image':'registry.example/replay@sha256:'+'a'*64,
+        'gpu':1,'cpu':6,'mem_gb':96,'disk_gb':50} for kind,role in (('train','train'),('score','heval'))})
+
+
 def test_replay_queue_observation_reuses_original_allocation():
     requests=[];observed=[];releases=[]
     class Compute:
+        def request(self,spec):requests.append(spec);return 'original'
         def wait(self,lease,state,timeout):
             assert lease=='original' and state=='READY' and timeout<=30
             observed.append(lease)
@@ -22,14 +29,13 @@ def test_replay_queue_observation_reuses_original_allocation():
             return 'READY'
         def release(self,lease):releases.append(lease)
     compute=Compute()
-    def request(generation,**config):
-        requests.append((generation,config));return 'original'
     runner=object.__new__(Ai4aiDpoLeaseRunner)
-    runner.host=SimpleNamespace(host_compute=lambda:compute,request_deploy=request)
-    runner.image='pinned-image';runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
-    assert runner._lease('research-operation',3600)=='original'
-    assert len(requests)==1 and requests[0][1]['wait'] is False
-    assert requests[0][1]['timeout_s']==3600 and observed==['original']*3 and not releases
+    runner.host=SimpleNamespace(host_compute=lambda:compute)
+    runner.leases=leases_for();runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
+    assert runner._lease('research-operation',3600,'train')=='original'
+    assert len(requests)==1 and requests[0].role is Role.TRAIN
+    assert (requests[0].cpu,requests[0].mem_gb,requests[0].disk_gb)==(6,96,50)
+    assert requests[0].timeout_s==3600 and observed==['original']*3 and not releases
 
 
 @pytest.mark.parametrize('failure',['FAILED',TimeoutError,BackendObservationError])
@@ -38,18 +44,19 @@ def test_replay_queue_failure_releases_original_allocation(monkeypatch,failure):
     monkeypatch.setattr(readiness.time,'monotonic',lambda:clock[0])
     monkeypatch.setattr(readiness.time,'sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds))
     class Compute:
+        def request(self,spec):requests.append(spec);return 'original'
         def wait(self,lease,state,timeout):
             clock[0]+=timeout;observed.append(lease)
             if failure=='FAILED':return failure
             raise failure('observation only')
         def release(self,lease):released.append(lease)
     compute=Compute()
-    def request(*args,**kwargs):requests.append(args);return 'original'
     runner=object.__new__(Ai4aiDpoLeaseRunner)
-    runner.host=SimpleNamespace(host_compute=lambda:compute,request_deploy=request)
-    runner.image='pinned-image';runner.execution=ServiceExecutionPolicy(ready_timeout_s=1)
-    with pytest.raises(readiness.ResourceReadinessError):runner._lease('operation',3600)
+    runner.host=SimpleNamespace(host_compute=lambda:compute)
+    runner.leases=leases_for();runner.execution=ServiceExecutionPolicy(ready_timeout_s=1)
+    with pytest.raises(readiness.ResourceReadinessError):runner._lease('operation',3600,'score')
     assert len(requests)==1 and set(observed)=={'original'} and released==['original']
+    assert requests[0].role is Role.HEVAL
 
 
 def test_replay_tracked_phase_queries_original_command_after_lost_ack():
@@ -77,9 +84,9 @@ def test_tracked_replay_refuses_unsupported_backend_before_allocation():
     def refuse():raise ValueError('backend lacks tracked commands')
     runner=object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(mode='tracked',ready_timeout_s=172800)
-    runner.host=SimpleNamespace(host_compute=lambda:SimpleNamespace(require_tracked_execution=refuse),
-        request_deploy=lambda *args,**kwargs:pytest.fail('must reject before allocation'))
-    with pytest.raises(ValueError,match='tracked commands'):runner._lease('operation',3600)
+    runner.host=SimpleNamespace(host_compute=lambda:SimpleNamespace(require_tracked_execution=refuse,
+        request=lambda *args,**kwargs:pytest.fail('must reject before allocation')))
+    with pytest.raises(ValueError,match='tracked commands'):runner._lease('operation',3600,'train')
 
 
 def test_formal_host_never_selects_an_implicit_scheduler(tmp_path):
@@ -94,6 +101,23 @@ def test_replay_execution_policy_changes_frozen_evaluator_fingerprint(tmp_path):
     plugin.replay_execution['ready_timeout_s']=7200
     second=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
     assert first!=second
+
+
+def test_replay_resource_change_changes_frozen_evaluator_fingerprint(tmp_path):
+    plugin=setup(tmp_path);package=load_task_package(PACKAGE)
+    first=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    plugin.replay_leases['train']=replace(plugin.replay_leases['train'],cpu=6,mem_gb=96)
+    second=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    assert first!=second
+
+
+@pytest.mark.parametrize('role',['deploy','agent','judge'])
+def test_training_and_private_scoring_roles_cannot_be_reassigned(role):
+    configuration={kind:{**vars(spec),'role':spec.role.value} for kind,spec in leases_for().items()}
+    for body in configuration.values():
+        for key in ('timeout_s','label','rsi_id'):body.pop(key)
+    configuration['train']['role']=role
+    with pytest.raises(ValueError,match='TRAIN and HEVAL'):replay_lease_specs(configuration)
 
 
 @pytest.mark.parametrize('dimension',['wall_s','gpu_s','lease_count'])

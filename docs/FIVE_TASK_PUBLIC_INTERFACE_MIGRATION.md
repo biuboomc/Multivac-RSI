@@ -59,6 +59,8 @@ AAR审核训练已替换手工Compute生命周期，启动配置选择训练Adap
 AI4AI的setup/train/proxy/score-guard/Formal/export阶段命令已复用公共
 ServiceExecutionPolicy，支持配置tracked身份与独立48h队列；不再隐式选择rjob。
 replay执行策略进入评测指纹；实际root共有预算必须覆盖replay描述，样例总GPU
-预算300000秒。固定源补丁/重训/私有评分逻辑保留，完整TrainingPlan迁移、资源
-参数配置化、operation回执和原运行接回仍待完成，不把命令tracked当完整恢复。
+预算300000秒。资源参数现由replay_leases分别声明TRAIN/HEVAL的镜像、GPU、CPU、
+内存和磁盘，使用公共LeaseSpec.from_config验证；不再借用DEPLOY角色。固定源
+补丁/重训/私有评分逻辑保留，完整TrainingPlan迁移、operation回执和原运行接回
+仍待完成，不把命令tracked当完整恢复。
 尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。

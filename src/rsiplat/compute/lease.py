@@ -19,6 +19,8 @@ from __future__ import annotations
 import enum
 import time
 import uuid
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import NewType
 
@@ -143,6 +145,29 @@ class LeaseSpec:
             raise ValueError("resource quantities must be positive (gpu may be 0)")
         if not self.image:
             raise ValueError("image is required")
+
+    @classmethod
+    def from_config(cls,configuration,*,timeout_s,label='',rsi_id=None):
+        """Compile configured resources; lifecycle identity comes from caller."""
+        allowed=set(cls.__dataclass_fields__)-{'timeout_s','label','rsi_id'}
+        if (not isinstance(configuration,Mapping) or set(configuration)-allowed
+            or not {'role','image'}<=set(configuration)):
+            raise ValueError('lease configuration requires role/image and resource fields only')
+        if type(timeout_s) is not int or timeout_s<1:raise ValueError('lease timeout must be a positive integer')
+        image=configuration['image']
+        if not isinstance(image,str) or not image or any(char.isspace() for char in image):
+            raise ValueError('lease image must be a nonempty reference without whitespace')
+        for name in ('gpu','mem_gb','disk_gb','gpu_mem_gb'):
+            if name in configuration and not (name=='gpu_mem_gb' and configuration[name] is None):
+                if type(configuration[name]) is not int:raise ValueError('lease resource quantities require integer values')
+                if configuration[name]<(0 if name=='gpu' else 1):raise ValueError('lease resource quantities must be positive')
+        if 'cpu' in configuration:
+            cpu=configuration['cpu']
+            if type(cpu) not in (int,float) or not math.isfinite(cpu) or cpu<=0:
+                raise ValueError('lease CPU quantity must be finite and positive')
+        if 'exclusive' in configuration and type(configuration['exclusive']) is not bool:
+            raise ValueError('lease exclusive must be boolean')
+        return cls(**dict(configuration),timeout_s=timeout_s,label=label,rsi_id=rsi_id)
 
 
 @dataclass(frozen=True)

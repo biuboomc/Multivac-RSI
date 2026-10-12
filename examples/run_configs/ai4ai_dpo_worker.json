@@ -76,6 +76,18 @@
       "proxy_train_timeout_s": 3600,
       "score_timeout_s": 14400,
       "replay_execution": {"mode": "tracked", "ready_timeout_s": 172800},
+      "replay_leases": {
+        "train": {
+          "role": "train",
+          "image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+          "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40
+        },
+        "score": {
+          "role": "heval",
+          "image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+          "gpu": 1, "cpu": 8, "mem_gb": 128, "disk_gb": 40
+        }
+      },
       "replay_budget": {"wall_s": 2163600, "gpu_s": 300000, "lease_count": 30},
       "formal_compute": {
         "backend": "rjob",

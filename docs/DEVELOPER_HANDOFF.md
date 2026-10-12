@@ -193,7 +193,10 @@ MiniCPM加载与原生模板CPU检查已通过，见
    原申请和原命令身份在瞬时查询失败后保留；Formal后端必须显式配置。启动校验
    实际共有root预算覆盖replay描述，示例root GPU预算300000秒。112项相关Linux
    检查及后续53项检查通过，未发GPU/API请求。任务命令仍在专用runner内，尚未
-   全部编译为TrainingPlan，CPU/内存参数仍在该runner中，待配置化。
+   全部编译为TrainingPlan。资源参数已通过replay_leases配置：train为TRAIN、score
+   为HEVAL，分别声明镜像/GPU/CPU/内存/磁盘；不再借用DEPLOY申请。公共
+   LeaseSpec.from_config拒绝权限字段与非法数值。111项资源流程及93项补充边界
+   检查通过；DEPLOY策略独立保留。仍未进行真实GPU实验。
    接着完成AI4AI计划/资源/回执迁移，并完善ReviewedMethodAction原运行接回/取消；目前仍
    是终态恢复，不能把共享服务的tracked模式当成整个审核Action的重启恢复。
 5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，

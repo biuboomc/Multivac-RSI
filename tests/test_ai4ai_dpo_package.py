@@ -117,6 +117,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         def put(self, lease, src, dst):
             self.puts.append((lease, str(src), dst))
         def wait(self,*args):return 'READY'
+        def request(self,spec):return spec.label
         def exec(self, lease, argv, timeout_s,env=None):
             script = argv[-1]
             if "cat /out/train_summary.json" in script:
@@ -137,8 +138,6 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         workspace = tmp_path / "agent"
         def host_compute(self):
             return compute
-        def request_deploy(self, generation, **kwargs):
-            return generation
 
     upstream = tmp_path / "upstream"
     for relative in _SOURCE_FILES:
@@ -170,9 +169,12 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_PROXY_SHA256", hashlib.sha256(proxy.read_bytes()).hexdigest())
     runner = Ai4aiDpoLeaseRunner(
         Host(), upstream=upstream, asset_dir=assets, proxy_file=proxy,
-        final_file=final, image="registry.example/ai4ai@sha256:abc",
+        final_file=final, image="registry.example/ai4ai@sha256:"+'a'*64,
         expected_model_sha256=hashlib.sha256(weight.read_bytes()).hexdigest(),
         execution={'mode':'sync','ready_timeout_s':172800},
+        leases=ai4ai_dpo_lease.replay_lease_specs({kind:{'role':role,
+            'image':'registry.example/ai4ai@sha256:'+'a'*64,'gpu':1,'cpu':8,'mem_gb':128}
+            for kind,role in (('train','train'),('score','heval'))}),
     )
     runner.run_baseline()
     assert len(compute.releases) == 2

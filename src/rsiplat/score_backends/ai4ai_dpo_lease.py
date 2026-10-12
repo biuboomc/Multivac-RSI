@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
 from rsiplat.compute.backend import BackendError
+from rsiplat.compute.lease import LeaseSpec,Role
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
 
@@ -105,8 +106,22 @@ def replay_task_spec(task, budget):
     from rsiplat.compute.backend import NetworkMode
     from rsiplat.compute.lease import Role
     roles = dict(task.roles)
-    roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.NONE)
+    for role in (Role.TRAIN,Role.HEVAL):
+        roles[role] = replace(roles[role], network=NetworkMode.NONE)
     return replace(task, budget=budget, roles=roles)
+
+
+def replay_lease_specs(configuration):
+    from rsiplat.agent_cpu import assert_image_digest_pinned
+    if not isinstance(configuration,Mapping) or set(configuration)!={'train','score'}:
+        raise ValueError('DPO replay_leases must configure train and score')
+    specs={name:LeaseSpec.from_config(body,timeout_s=1) for name,body in configuration.items()}
+    if specs['train'].role is not Role.TRAIN or specs['score'].role is not Role.HEVAL:
+        raise ValueError('DPO replay leases require TRAIN and HEVAL roles')
+    if any(spec.gpu!=1 for spec in specs.values()):
+        raise ValueError('DPO replay leases require one GPU and pinned images')
+    for spec in specs.values():assert_image_digest_pinned(spec.image)
+    return specs
 
 
 def create_formal_host(
@@ -149,7 +164,7 @@ class Ai4aiDpoLeaseRunner:
 
     def __init__(self, host: Host, *, upstream: Path, asset_dir: Path,
                  proxy_file: Path, final_file: Path, image: str,
-                 expected_model_sha256: str, execution: Mapping,
+                 expected_model_sha256: str, execution: Mapping, leases: Mapping,
                  train_timeout_s: int = 43200, proxy_train_timeout_s: int = 3600,
                  score_timeout_s: int = 14400, runtime=None, forbidden_agent_root=None):
         self.host = host
@@ -159,6 +174,13 @@ class Ai4aiDpoLeaseRunner:
         self.final_file = Path(final_file)
         self.image = image
         self.expected_model_sha256 = expected_model_sha256
+        self.leases=dict(leases)
+        if set(self.leases)!={'train','score'} or any(not isinstance(value,LeaseSpec) for value in self.leases.values()):
+            raise ValueError('DPO replay requires configured typed leases')
+        if self.leases['train'].role is not Role.TRAIN or self.leases['score'].role is not Role.HEVAL:
+            raise ValueError('DPO replay leases require TRAIN and HEVAL roles')
+        if any(spec.gpu!=1 for spec in self.leases.values()) or self.leases['train'].image!=image:
+            raise ValueError('DPO replay lease resources differ from fixed execution protocol')
         self.execution=ServiceExecutionPolicy(**dict(execution))
         if self.execution.ready_timeout_s is None:
             raise ValueError('DPO replay readiness deadline must be explicit')
@@ -296,13 +318,11 @@ class Ai4aiDpoLeaseRunner:
             raise BackendError(message)
         raise DpoProtocolError(message)
 
-    def _lease(self, generation: str, timeout_s: int):
+    def _lease(self, generation: str, timeout_s: int,kind: str):
         compute=self.host.host_compute()
         self.execution.preflight(compute)
-        lease=self.host.request_deploy(
-            generation, gpu=1, cpu=8, mem_gb=128, image=self.image,
-            timeout_s=timeout_s, wait=False, bind=False,
-        )
+        spec=replace(self.leases[kind],timeout_s=timeout_s,label=generation)
+        lease=compute.request(spec)
         try:self.execution.wait_ready(compute,lease,timeout_s)
         except Exception:
             compute.release(lease)
@@ -344,7 +364,7 @@ class Ai4aiDpoLeaseRunner:
         compute = self.host.host_compute()
         budget = self.proxy_train_timeout_s if phase == "proxy" else self.train_timeout_s
         lease_wall = budget + 1800 + (self.score_timeout_s if phase == "proxy" else 0)
-        lease = self._lease(f"dpo-train-{token}", lease_wall)
+        lease = self._lease(f"dpo-train-{token}", lease_wall,'train')
         try:
             w, a, o, h, offline, shell = self._prepare_training(compute, lease, source, patch, phase, token)
             export_directory = "checkpoint" if phase == "proxy" else "checkpoints"
@@ -391,7 +411,7 @@ class Ai4aiDpoLeaseRunner:
 
     def _formal_score(self, source: Path, checkpoint: object, token: str) -> dict:
         compute = self.host.host_compute()
-        lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800)
+        lease = self._lease(f"dpo-score-{token}", self.score_timeout_s * 3 + 1800,'score')
         try:
             self._assert_private_mount(compute,lease)
             w, a, o, h, offline, shell = self._execution_layout(compute, lease)

@@ -47,10 +47,13 @@ def setup(tmp_path, *, replay_budget=None):
     proxy, final = tmp_path / "proxy.jsonl", tmp_path / "private.jsonl"
     proxy.write_text("public\n")
     final.write_text("SECRET_FORMAL_ROWS\n")
+    image=load_task_package(PACKAGE).task_spec.extra['lease_images']['train']
     return Ai4aiDpoTaskSetup(upstream=str(upstream), model_source=str(model), ultrafeedback_source=str(data),
         proxy_file=str(proxy), final_file=str(final), expected_model_sha256="b" * 64,
         formal_compute={"backend": "rjob", "options": {'enforce_network_policy': True}},
-        replay_execution={'mode':'sync','ready_timeout_s':172800},replay_budget=replay_budget)
+        replay_execution={'mode':'sync','ready_timeout_s':172800},
+        replay_leases={kind:{'role':role,'image':image,'gpu':1,'cpu':8,'mem_gb':128}
+            for kind,role in (('train','train'),('score','heval'))},replay_budget=replay_budget)
 
 
 def test_preparation_freezes_source_without_research_or_private_assets(tmp_path):
@@ -184,7 +187,9 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
         plugin.bind_worker(host, package, compute, "existing-worker")
         from rsiplat.compute.lease import Role
         assert host.task.roles[Role.DEPLOY].network is NetworkMode.OPEN
-        assert plugin.formal_host.task.roles[Role.DEPLOY].network is NetworkMode.NONE
+        assert plugin.formal_host.task.roles[Role.DEPLOY].network is NetworkMode.OPEN
+        assert plugin.formal_host.task.roles[Role.TRAIN].network is NetworkMode.NONE
+        assert plugin.formal_host.task.roles[Role.HEVAL].network is NetworkMode.NONE
         assert plugin.formal_host.budget is host.budget
         assert plugin.formal_host.gateway.accounting_group is host.gateway.accounting_group
         assert (plugin.formal_host.run_dir/'control/execution_accounting.json').is_file()
