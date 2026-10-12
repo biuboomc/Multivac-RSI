@@ -7,6 +7,10 @@ stop=continuation_missing；本地 Driver 作业已 Stopped。用户要求后续
 不再切本地 Driver。Gemini、GPT-6-luna、GLM、DeepSeek 四个指定路由已通过新的
 Chat 工具调用/结果回传短探测，下一次首选 Gemini；未因此证明 native Harness 长会话或闭环通过。
 启动操作技能已在首次输入自动提供，54 项相关 Linux 检查通过，尚未进行带新技能的研究验收。
+随后补齐训练/推理的外层 submit_schema，并禁止把 --request 缩写成 --request-id；
+55 项针对检查通过。新的 run 20（源码3c963af）已使用 Gemini Chat 启动，Agent lease READY，
+控制进程PID2004110在最近核对时存活，训练/推理接口已绑定，尚无完成评测。
+这不是闭环通过；先复查原进程和原句柄，不新开重复运行。
 接手开发先读 [开发交接](DEVELOPER_HANDOFF.md)。
 前面的 GPU 两轮训练/评测证据成立，尚未完成同一 Agent 会话下的三框架完整验收。
 总复现完成数不因此增加。

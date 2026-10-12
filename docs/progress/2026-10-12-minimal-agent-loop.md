@@ -351,7 +351,8 @@ the corresponding CLI form without selecting research inputs.
 
 Linux training/inference/opening/operation protocol checks passed before the
 abbreviation fix. Targeted CLI/training/inference checks are then rerun for that
-fix. Validation archives are under `source/runtime/submit-schema-validation*`.
+fix: 55 tests passed. Validation archives are under
+`source/runtime/submit-schema-validation*`.
 
 Gemini Chat completed two successive native DSH turns using output allowance
 65536 and timeout 7200; each returned its expected reply. Report:
@@ -359,3 +360,17 @@ Gemini Chat completed two successive native DSH turns using output allowance
 native tool transcripts and therefore establishes native dialogue compatibility,
 not independently audited tool execution or RSI acceptance. The next real pilot
 must retain its native evidence and satisfy all three framework stages.
+
+Run 20 started from immutable source `3c963af` / `platform-submit-envelope-20261013`
+with Gemini Chat, output allowance 65536, per-request timeout 7200, readiness
+172800 and operation execution 7200. It retains required native trace/checkpoint.
+The selected upstream API is unchanged; worker traffic uses the existing configured
+control-host TCP relay. No local Driver or extra Driver GPU is selected.
+Preparation and controller identity are under
+`source/development_records/minimal-agent-loop-20261013-20/`.
+At the latest observation controller PID2004110 is live, Agent lease is ready,
+and training/inference are configured. No completed research attempt is yet
+recorded. Revalidate the controller and original run handles before following up;
+do not restart because an observation timed out. The operator preparation script
+only assembles configuration and launches the Agent session; it does not create
+training samples, probe items or research continuation.
