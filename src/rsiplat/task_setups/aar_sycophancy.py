@@ -33,7 +33,8 @@ class AarSycophancyTaskSetup:
                  platform_source, train_adapter_config, train_execution, eval_image, eval_python,
                  monitor_driver, judge_provider, judge_model_map,
                  max_judge_requests,
-                 eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None):
+                 eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None,
+                 train_recovery='terminal'):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
@@ -41,6 +42,10 @@ class AarSycophancyTaskSetup:
         self.platform_source=Path(platform_source).resolve()
         self.eval_image,self.eval_python=eval_image,eval_python
         self.train_spec=AarReviewedTrainSpec(self.model_source,train_adapter_config,train_execution)
+        if train_recovery not in {'terminal','tracked'}:raise ValueError('AAR train_recovery must be terminal or tracked')
+        if train_recovery=='tracked' and self.train_spec.execution.get('mode','sync')!='tracked':
+            raise ValueError('AAR tracked recovery requires tracked training execution')
+        self.train_recovery=train_recovery
         self.monitor_spec=AgentDriverSpec(**dict(monitor_driver))
         self.judge_spec=AarJudgeProviderSpec(**dict(judge_provider))
         self.judge_model_map=dict(judge_model_map)
@@ -167,7 +172,17 @@ class AarSycophancyTaskSetup:
                 raise ValueError('AAR retained research workspace is missing')
         self._bind_services(host,package,root,resume=True)
 
+    def validate_backend(self,backend):
+        """Reject unsupported recovery before a new Agent worker is allocated."""
+        if self.train_recovery=='tracked':
+            caps=backend.capabilities()
+            if (caps.tracked_executions is not True or caps.retained_resources is not True
+                or any(not callable(getattr(backend,name,None)) for name in
+                    ('begin_execution','lookup_execution','observe_execution','cancel_execution','attach_resource'))):
+                raise ValueError('AAR tracked recovery requires original executions and retained resources')
+
     def _bind_services(self,host,package,root,*,resume):
+        self.validate_backend(host.backend)
         key=os.environ.get(self.monitor_spec.api_key_env)
         if not key and not self.monitor_transport:
             raise ValueError('AAR Host monitor credential is unavailable')
@@ -184,13 +199,14 @@ class AarSycophancyTaskSetup:
             raise ValueError('AAR training base differs from frozen evaluation protocol')
         executor_source=Path(__file__).parents[1]/'score_backends/aar_reviewed_train.py'
         executor_identity={'source_sha256':hashlib.sha256(executor_source.read_bytes()).hexdigest(),
+            'train_recovery':self.train_recovery,
             'adapter_config':thaw_json(self.train_spec.adapter_config),
             'execution':thaw_json(self.train_spec.execution),
             'command':list(trainer.adapter.command),
             'shared_service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest(),
             'training_contract_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'training.py').read_bytes()).hexdigest(),
             'operation_sources':{name:hashlib.sha256((Path(__file__).parents[1]/name).read_bytes()).hexdigest()
-                for name in ('operation_record.py','operation_evidence.py','operation_compute.py','service_receipts.py')},
+                for name in ('operation_record.py','operation_evidence.py','operation_compute.py','operation_execution_recovery.py','service_receipts.py')},
             'base_model_sha256':self.protocol['base_model_sha256']}
         executor_fingerprint='aar-train@sha256:'+hashlib.sha256(json.dumps(
             executor_identity,sort_keys=True).encode()).hexdigest()
@@ -202,7 +218,8 @@ class AarSycophancyTaskSetup:
             required_files=('run.py','method.md'),required_checks=REQUIRED_CHECKS,
             public_checks=REQUIRED_CHECKS,max_bytes=16<<20,
             sensitive_values=(key or '',os.environ.get(self.judge_spec.api_key_env,'')),
-            journal=host.trajectory_journal())
+            journal=host.trajectory_journal(),
+            resume_execution=trainer.restore_execution if self.train_recovery=='tracked' else None)
         host.bind_task_actions(TaskActionRegistry({'reviewed_training':action}))
         self.action=action
         native=AarNativeComputeRunner(host,AarNativeComputeSpec(

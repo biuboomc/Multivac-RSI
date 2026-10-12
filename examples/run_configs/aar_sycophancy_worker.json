@@ -121,6 +121,7 @@
         }
       },
       "train_execution": {"mode": "tracked", "ready_timeout_s": 172800},
+      "train_recovery": "terminal",
       "upstream_root": "/mnt/shared-storage-user/account/rsi/source/sources/aar"
     },
     "plugin": "aar-sycophancy"

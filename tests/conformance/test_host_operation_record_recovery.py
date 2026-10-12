@@ -1,5 +1,6 @@
 """New Host collects the original live CPU command; no GPU or production fencing claim."""
 import time
+from dataclasses import asdict
 import pytest
 from conftest import make_task
 from rsiplat.host import Host
@@ -38,6 +39,11 @@ def test_restored_host_operation_collects_same_command_and_keeps_running_cancel_
         resumed=Host.create(old.task,backend,old.run_dir,resume=True)
         fresh=OperationEvidence(kind='host-work',root=root,authority=authority)
         restored=OperationRecord.restore(evidence=fresh,identifier='one',host=resumed)
+        with pytest.raises(ValueError,match='frozen collection plan'):
+            restored.original_execution(expected_spec={'role':'infer'})
+        spec=LeaseSpec(Role.TRAIN,'cpu',60,gpu=0)
+        assert restored.original_execution(expected_spec={**asdict(spec),'role':'train'},request_id='original-command')==(lease,'original-command')
+        assert backend.attachments==0
         original=restored.capture_original(resumed,lease)
         assert backend.provisions==1 and backend.starts==1 and backend.attachments==1
         with pytest.raises(LeaseRejected):resumed.agent_context().compute.state(lease)

@@ -51,6 +51,15 @@ class OperationRecord:
         if not hasattr(self,'_recovery'):raise ValueError('operation has not been restored')
         return self._recovery.attach(host)
 
+    def original_execution(self,*,expected_spec,request_id=None):
+        """Validate a single-resource collection contract before attachment."""
+        if not hasattr(self,'_recovery') or len(self._recovery.snapshots)!=1:
+            raise ValueError('operation collection requires one original resource')
+        lease_id=next(iter(self._recovery.snapshots))
+        if thaw_json(self._recovery.snapshots[lease_id]['lease']['spec'])!=expected_spec:
+            raise ValueError('original resource differs from frozen collection plan')
+        return lease_id,self._recovery.command(lease_id,request_id)
+
     def capture_original(self,host,lease_id):
         from rsiplat.service_receipts import ReceiptCapture
         if not hasattr(self,'_recovery') or lease_id not in self._recovery.snapshots:

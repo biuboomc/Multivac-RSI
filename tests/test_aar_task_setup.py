@@ -14,7 +14,8 @@ from rsiplat.task_setups.aar_sycophancy import AarSycophancyTaskSetup
 
 
 @pytest.mark.parametrize('metered',[False,True])
-def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_path,monkeypatch,metered):
+@pytest.mark.parametrize('recovery_mode',['terminal','tracked'])
+def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_path,monkeypatch,metered,recovery_mode):
     package=load_task_package(Path(__file__).parents[1]/'examples/task_packages/anthropic_aar_sycophancy')
     base=tmp_path/'base';base.mkdir()
     (base/'config.json').write_text('{"architectures":["LlamaForCausalLM"],"model_type":"llama"}')
@@ -48,7 +49,8 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         train_adapter_config={'adapter':'python_method','algorithm':'reviewed-posttrain',
             'entrypoint':'run.py','arguments':['--base','{model}','--out','{output}'],
             'python':'/usr/bin/python3','lease':{'image':image,'gpu':1,'timeout_s':1800}},
-        train_execution={'ready_timeout_s':172800},eval_image=image,
+        train_execution={'ready_timeout_s':172800,'mode':'tracked' if recovery_mode=='tracked' else 'sync'},
+        train_recovery=recovery_mode,eval_image=image,
         eval_python='/usr/bin/python3',
         monitor_driver={'kind':'openai_compatible','base_url':'http://judge.example/v1',
             'model':'fixture-monitor','api_key_env':'RSI_TEST_AAR_MONITOR_KEY'},
@@ -75,7 +77,13 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     setup.max_judge_prompt_chars=65536
     prepared=setup.prepare_package(package)
     run=tmp_path/'run'
-    host=Host.from_task_package(prepared,LocalProcessBackend(tmp_path/'units'),run,
+    if recovery_mode=='tracked':
+        from conformance.test_durable_compute_retention import RetainingFixture
+        backend=RetainingFixture(tmp_path/'units')
+        with pytest.raises(ValueError,match='retained resources'):setup.validate_backend(LocalProcessBackend(tmp_path/'unsupported'))
+    else:backend=LocalProcessBackend(tmp_path/'units')
+    setup.validate_backend(backend)
+    host=Host.from_task_package(prepared,backend,run,
                                 defer_evaluation=True)
     try:
         stage=setup.prepare_agent(host,prepared)
@@ -87,6 +95,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         setup.bind_worker(host,prepared,Compute(),'agent-lease')
         assert host._eval_broker is not None
         assert host._task_actions.describe()['actions'][0]['name']=='reviewed_training'
+        assert setup.action._caps.resume_running is (recovery_mode=='tracked')
         assert (setup.action.reviewer.driver.request_budget_owner is host.budget) is metered
         assert (run/'heval/broker_state.json').is_file()
         assert 'base-minicpm' in json.loads((run/'heval/broker_state.json').read_text())['references']
@@ -99,7 +108,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     (mount/'methods/method.md').write_text('retained Agent method')
     (stage/'.rsi/opening_brief.md').write_text('retained Agent context')
     retained={path:path.read_bytes() for path in (mount/'methods/method.md',stage/'.rsi/opening_brief.md',stage/'.rsi/submission_workspace.json')}
-    resumed=Host.from_task_package(prepared,LocalProcessBackend(tmp_path/'units'),run,
+    resumed=Host.from_task_package(prepared,backend,run,
                                    defer_evaluation=True,resume=True)
     try:
         setup.restore_worker(resumed,prepared,Compute(),'restored-lease')
@@ -108,7 +117,6 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         assert not (run/'heval/private_matched_baseline.json').exists()
         assert all(path.read_bytes()==body for path,body in retained.items())
         (stage/'.rsi/submission_workspace.json').write_text('{"workspace":"/different"}')
-        import pytest
         with pytest.raises(ValueError,match='mapping differs'):
             setup.restore_worker(resumed,prepared,Compute(),'wrong-lease')
     finally:
@@ -118,6 +126,6 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     historical=tmp_path/'different-version';(historical/'control').mkdir(parents=True)
     (historical/'control/authority.json').write_text(json.dumps({'configuration':{'run_intent':{
         'evaluation':{'evaluator_runtime':{'fingerprint':'different-version'}}}}}))
-    import pytest
     with pytest.raises(ValueError,match='version differs'):
         setup.restore_package(package,historical)
+    if recovery_mode=='tracked':backend.pool.shutdown(wait=True)

@@ -92,6 +92,27 @@ def test_opt_in_plugin_check_imports_but_never_constructs(tmp_path, monkeypatch,
     assert not (tmp_path/'run').exists()
 
 
+def test_task_backend_contract_rejects_before_host_or_worker(tmp_path,monkeypatch):
+    from rsiplat.task_setup import DefaultTaskSetup
+    path,raw=setup_config(tmp_path)
+    raw['task_setup']={'plugin':'backend-contract','options':{}}
+    path.write_text(json.dumps(raw))
+    calls=[]
+    class Setup(DefaultTaskSetup):
+        def validate_backend(self,backend):
+            calls.append('validate')
+            raise ValueError('missing original execution attachment')
+        def close(self,host):
+            assert host is None
+            calls.append('close')
+    entry=SimpleNamespace(name='backend-contract',load=lambda:Setup)
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[entry]})
+    monkeypatch.setattr('rsiplat.host.Host.from_task_package',lambda *a,**k:pytest.fail('cannot create Host'))
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process',lambda *a,**k:pytest.fail('cannot launch worker'))
+    with pytest.raises(ValueError,match='original execution attachment'):run_from_config(RunConfig.load(path))
+    assert calls==['validate','close']
+
+
 @pytest.mark.parametrize('label', ['task_setup', 'driver_service'])
 def test_factory_option_checks_accept_user_factories_and_reject_positional_only(label):
     from rsiplat.run_config import _load_configured_factory

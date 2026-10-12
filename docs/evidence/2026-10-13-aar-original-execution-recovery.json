@@ -1,0 +1,13 @@
+{
+  "scope": "Configured AAR original execution collection and sealed publication validation",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "checks": [
+    {"junit": "aar-original-recovery-final-results.xml", "passed": 83},
+    {"junit": "aar-recovery-preflight-results.xml", "passed": 36, "overlaps_first_suite": true}
+  ],
+  "configuration": {"train_recovery": ["terminal", "tracked"], "default": "terminal", "production_example": "terminal"},
+  "verified": ["controlled task collection calls no train or new compute request", "observation failure preserves original running record", "terminal publication binds original approval, output and release receipt", "changed base and ambiguous operation reject before attach", "plugin backend contract rejects before Host/worker creation", "actual CPU original resource spec rejects before attachment"],
+  "limitations": ["task collection uses controlled protocol fixtures", "production controller crash/fencing unverified", "released-but-unsealed window unresolved", "review recovery and cancellation unsupported", "five scientific protocols not accepted"],
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

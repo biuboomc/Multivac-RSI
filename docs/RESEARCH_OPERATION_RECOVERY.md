@@ -274,5 +274,20 @@ recovery_unresolved、retryable=false，并保存私有诊断。它不表示远�
 也不授权重新执行。审核阶段恢复和取消仍不支持。
 
 此接口的冻结字节、重复调用、篡改拒绝及失败保留检查，与 AAR 现有训练/装配
-检查合计 38 项 Linux 测试通过。AAR 尚未提供实际恢复回调，其运行中恢复能力
-仍为 false；接入原 OperationRecord、原命令收集和既有产物发布是下一步。
+检查合计 38 项 Linux 测试通过。后续 AAR 已通过 train_recovery 显式装配该接口，
+默认 terminal；tracked 要求训练命令也为 tracked，后端支持原资源接回和原命令
+查询。配置进入 executor 指纹。正式入口调用可选的任务插件 validate_backend，
+在 Host/Agent worker 创建前拒绝不支持的后端，绑定服务时再次核对。
+
+AAR 恢复按原 method_id/审核摘要匹配唯一操作，核验原配置权威、闭包、固定
+base、空配方、训练计划与输入引用。已完成操作走公共 sealed terminal 验证，
+再核对原发布目录和私有训练回执；不 attach 或重新发布。运行中操作走公共
+OperationRecord.original_execution 校验单资源规格及明确命令身份，capture_original
+接回后仅调用 Adapter.collect/TrainService.collect_plan，复用权重发布并封存原操作。
+观察失败不封存、不重申请。公共模块不判断 AAR 或其他任务名。
+
+任务收集测试采用明确的协议替身；公共 original_execution 规格拒绝与接回另有
+实际 CPU 子进程检查。83 项相关 Linux 检查通过，随后加入启动前拒绝和规格核验
+后 36 项相关检查通过。尚未证明生产控制进程崩溃/fencing、完整 AAR 训练/评测
+恢复，或已释放资源但尚未封存/发布的中断窗口。已释放但未封存的操作仍拒绝
+重新执行；需要继续设计可验证的收集/发布阶段证据，而不是自动重训。

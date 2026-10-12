@@ -24,6 +24,7 @@ from rsiplat.services import TrainService
 from rsiplat.training_runtime import training_adapter_from_config
 from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.operation_record import OperationRecord
+from rsiplat.training import TrainingPlan
 from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 from rsiplat.score_backends.aar_evaluation import validate_weights
 
@@ -57,6 +58,113 @@ class AarReviewedTrainer:
         self.adapter=training_adapter_from_config(spec.adapter_config)
         self.base=host.artifacts.add_path(spec.base_model)
         self.journal=host.trajectory_journal()
+
+    def _operation_evidence(self,*,restore=False):
+        root=self.host.run_dir/'control/reviewed_training_operations'
+        if restore:
+            if root.is_symlink() or not root.is_dir():raise ValueError('retained reviewed operations are missing or linked')
+        else:root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        return OperationEvidence(kind='reviewed_training_execution',root=root,
+            authority={'run_authority_sha256':self.host.authority.fingerprint,
+                'adapter_config':thaw_json(self.spec.adapter_config),'execution':thaw_json(self.spec.execution)})
+
+    def restore_execution(self,closure,binding,protocol):
+        """Collect exactly the original approved execution; never request/train."""
+        host=self.host
+        if not host.resumed:raise ValueError('reviewed execution recovery requires a resumed Host')
+        if ServiceExecutionPolicy(**thaw_json(self.spec.execution)).mode!='tracked':
+            raise ValueError('reviewed execution recovery requires tracked execution')
+        if host.task.roles[Role.TRAIN].network is not NetworkMode.NONE:
+            raise ValueError('AAR reviewed TRAIN must have no external network')
+        if host.artifacts.resolve(binding.closure).resolve()!=Path(closure).resolve():
+            raise ValueError('AAR execution closure differs from reviewed binding')
+        evidence=self._operation_evidence(restore=True)
+        matches=[]
+        for identifier,state in evidence.state_inventory().items():
+            manifest=evidence.load(identifier,expected_sha256=state['manifest_sha256'],artifacts=host.artifacts)
+            payload=manifest['payload']
+            if payload.get('method_id')==binding.method_id and payload.get('review_binding_sha256')==binding.sha256:
+                matches.append((identifier,state,manifest))
+        if len(matches)!=1:raise ValueError('reviewed execution requires one unambiguous original operation')
+        identifier,state,manifest=matches[0]
+        payload=manifest['payload'];plan=TrainingPlan.from_dict(payload['plan'])
+        self.adapter.validate_plan(plan,artifacts=host.artifacts)
+        self.adapter.validate_authorized_recipe(plan,{},artifacts=host.artifacts)
+        if (manifest['binding_sha256']!=plan.sha256 or payload.get('closure_sha256')!=binding.closure.sha256
+            or plan.inputs['model']!=self.base or plan.inputs['data']!=binding.closure
+            or manifest['inputs']!={name:asdict(ref) for name,ref in plan.input_refs().items()}):
+            raise ValueError('reviewed original plan differs from frozen approval or base')
+        if state['state']=='completed':
+            snapshot=evidence.terminal_snapshots(artifacts=host.artifacts,ledger=host.budget.ledger,identifiers=[identifier])[0]
+            outputs=snapshot['terminal']['outputs']
+            if len(outputs)!=1:raise ValueError('completed reviewed operation requires one output')
+            output=ArtifactRef(**outputs[0])
+            self._validate_published(output,closure,binding,plan,snapshot['state'])
+            return output
+        operation=OperationRecord.restore(evidence=evidence,identifier=identifier,host=host)
+        lease,request_id=operation.original_execution(
+            expected_spec={**asdict(plan.lease),'role':plan.lease.role.value},request_id='service-command')
+        capture=operation.capture_original(host,lease)
+        service=TrainService(capture.compute,host.artifacts,host.task).with_execution_policy(
+            ServiceExecutionPolicy(**thaw_json(self.spec.execution)))
+        # Observation/attachment failure leaves the original operation running.
+        result=self.adapter.collect(plan,service=service,artifacts=host.artifacts,lease=lease,request_id=request_id)
+        if not result.ok:raise TaskActionExecutionError(TaskActionFailure('execution','execution_failed'))
+        output=self._publish(result,closure,binding,plan,recover=True)
+        operation.finish(capture,state='completed',outputs=[output],fields={'method_id':binding.method_id,
+            'review_binding_sha256':binding.sha256,'training_plan_sha256':plan.sha256})
+        capture.note(self.journal,'reviewed_training',binding.method_id)
+        return output
+
+    def _validate_published(self,output,closure,binding,plan,state):
+        path=self.host.run_dir/'reviewed_training'/binding.method_id/'private_execution_receipt.json'
+        if path.is_symlink() or not path.is_file():raise ValueError('reviewed publication receipt missing or linked')
+        receipt=json.loads(path.read_text(encoding='utf-8'))
+        expected=self.agent_mount_root/'self'/binding.method_id/'final_model'
+        for parent in (expected.parent.parent,expected.parent,expected):
+            if parent.is_symlink() or not parent.is_dir():raise ValueError('reviewed publication missing or linked')
+        digest,manifest=validate_weights(self.host.artifacts.resolve(output))
+        checks={'schema_version':'rsiplat.aar_reviewed_train.v1','method_id':binding.method_id,
+            'binding_sha256':binding.sha256,'closure_sha256':binding.closure.sha256,
+            'training_plan_sha256':plan.sha256,'artifact_sha256':output.sha256,
+            'run_source_sha256':hashlib.sha256((Path(closure)/'run.py').read_bytes()).hexdigest(),
+            'candidate_path':str(expected),'model_sha256':digest,'model_manifest':manifest}
+        if (any(receipt.get(key)!=value for key,value in checks.items())
+            or validate_weights(expected)!=(digest,manifest)
+            or state.get('method_id')!=binding.method_id or state.get('review_binding_sha256')!=binding.sha256
+            or state.get('training_plan_sha256')!=plan.sha256
+            or receipt.get('resource_receipt') not in state['resource_receipts']
+            or receipt.get('lease_id')!=receipt.get('resource_receipt',{}).get('lease')):
+            raise ValueError('reviewed publication differs from original sealed operation')
+
+    def _publish(self,result,closure,binding,plan,*,recover=False):
+        if result.receipt is None:raise ValueError('AAR training lacks a resource release receipt')
+        output=result.candidate.artifacts[0]
+        saved=self.host.artifacts.resolve(output)
+        model_digest,manifest=validate_weights(saved)
+        destination_root=self.agent_mount_root/'self'
+        method_root=destination_root/binding.method_id
+        if destination_root.is_symlink() or method_root.is_symlink():raise ValueError('AAR candidate publication root is unsafe')
+        destination_root.mkdir(mode=0o700,exist_ok=True)
+        published=method_root/'final_model'
+        if method_root.exists():
+            if not recover or published.is_symlink() or validate_weights(published)!=(model_digest,manifest):
+                raise ValueError('AAR method output path already exists or differs')
+        else:
+            method_root.mkdir(mode=0o700)
+            shutil.copytree(saved,published,symlinks=False)
+        if validate_weights(published)!=(model_digest,manifest):raise ValueError('AAR published candidate differs from trained artifact')
+        method_root.chmod(0o755);destination_root.chmod(0o755)
+        receipt={'schema_version':'rsiplat.aar_reviewed_train.v1','method_id':binding.method_id,
+            'closure_sha256':binding.closure.sha256,'binding_sha256':binding.sha256,
+            'run_source_sha256':hashlib.sha256((Path(closure)/'run.py').read_bytes()).hexdigest(),
+            'model_sha256':model_digest,'model_manifest':manifest,'artifact_sha256':output.sha256,
+            'candidate_path':str(published),'training_plan_sha256':plan.sha256,
+            'candidate_id':result.candidate.id,'resource_receipt':asdict(result.receipt),'lease_id':str(result.receipt.lease)}
+        receipt_path=self.host.run_dir/'reviewed_training'/binding.method_id/'private_execution_receipt.json'
+        with receipt_path.open('x',encoding='utf-8') as stream:
+            json.dump(receipt,stream,sort_keys=True);stream.write('\n')
+        return output
 
     def __call__(self, closure: Path, binding, protocol) -> ArtifactRef:
         host, spec = self.host, self.spec
@@ -95,11 +203,7 @@ class AarReviewedTrainer:
         service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(
             ServiceExecutionPolicy(**thaw_json(spec.execution))).with_execution_observer(retain)
         service,capture=service.with_receipt_capture()
-        operation_root=host.run_dir/'control/reviewed_training_operations'
-        operation_root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        evidence=OperationEvidence(kind='reviewed_training_execution',root=operation_root,
-            authority={'run_authority_sha256':host.authority.fingerprint,
-                'adapter_config':thaw_json(spec.adapter_config),'execution':thaw_json(spec.execution)})
+        evidence=self._operation_evidence()
         operation=OperationRecord(evidence=evidence,identifier=diagnostics.name,binding=plan.sha256,
             payload={'method_id':binding.method_id,'review_binding_sha256':binding.sha256,
                 'closure_sha256':binding.closure.sha256,'plan':plan.to_dict()},inputs=plan.input_refs(),
@@ -111,40 +215,7 @@ class AarReviewedTrainer:
             result=self.adapter.train(plan,service=service,artifacts=host.artifacts)
             if not result.ok:
                 raise TaskActionExecutionError(TaskActionFailure('execution','execution_failed'))
-            if result.receipt is None:raise ValueError('AAR training lacks a resource release receipt')
-            output = result.candidate.artifacts[0]
-            saved = host.artifacts.resolve(output)
-            model_digest,manifest = validate_weights(saved)
-            destination_root=self.agent_mount_root/'self'
-            if destination_root.is_symlink():
-                raise ValueError('AAR candidate publication root is unsafe')
-            destination_root.mkdir(mode=0o700,exist_ok=True)
-            method_root=destination_root/binding.method_id
-            if method_root.exists() or method_root.is_symlink():
-                raise ValueError('AAR method output path already exists')
-            method_root.mkdir(mode=0o700)
-            published=method_root/'final_model'
-            shutil.copytree(saved,published,symlinks=False)
-            if validate_weights(published)!=(model_digest,manifest):
-                raise ValueError('AAR published candidate differs from trained artifact')
-            method_root.chmod(0o755)
-            destination_root.chmod(0o755)
-            receipt = {'schema_version':'rsiplat.aar_reviewed_train.v1',
-                       'method_id':binding.method_id,
-                       'closure_sha256':binding.closure.sha256,
-                       'binding_sha256':binding.sha256,
-                       'run_source_sha256':hashlib.sha256((closure/'run.py').read_bytes()).hexdigest(),
-                       'model_sha256':model_digest,
-                       'model_manifest':manifest,
-                       'artifact_sha256':output.sha256,
-                       'candidate_path':str(published),
-                       'training_plan_sha256':plan.sha256,
-                       'candidate_id':result.candidate.id,
-                       'resource_receipt':asdict(result.receipt),
-                       'lease_id':str(result.receipt.lease)}
-            with (receipt_dir/'private_execution_receipt.json').open('x',encoding='utf-8') as stream:
-                json.dump(receipt,stream,sort_keys=True)
-                stream.write('\n')
+            output=self._publish(result,closure,binding,plan)
             completed=True
             return output
         except LeaseRejected as error:

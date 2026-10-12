@@ -322,3 +322,13 @@ v7 基线现已完成离线 DPO 707 步并导出 adapter，数据池 61,135 对�
 v7 第二轮随后按源码 wall-clock callback 在 722 步收尾，离线 adapter 模式；训练池 61,135 对、pair batch16、train runtime=2236.04 秒、wall=2403.04 秒。已生成训练摘要并进入真实 public128 评分，H200 利用率44%、6793MiB；观察时没有第二轮完整回执或失败。基线707步与第二轮722步遵守相同源码时间规则，不能写成相同优化步数的实验；不同 beta 的 DPO loss 也不能用来宣称 IFEval 提升。见 `docs/evidence/2026-10-09-ai4ai-v7-second-training-complete.json`。Agent 持续查询原评测句柄，最终选择与 matched fresh Formal413 仍待完成。
 
 第二轮完整 proxy128 已返回：53/128、0.4140625，低于第一轮55/128、0.4296875。两个冻结补丁和实际导出/评分权重均逐个匹配；固定生成上限1280 tokens，基线/第二轮达到上限的题数为23/34，平均生成token数494.54/563.27，实际评分1053.30/1182.48秒。这些仅为观察记录，没有向 Agent 注入额外反馈，也不构成统计显著性或因果结论。Agent 在02:55:41Z的原生step282读取第二轮结果，step288自行生成基线源码上的学习率5e-6→3e-6补丁，step289在02:57:40Z提交 `att-583031e579`，step290自写继续等待指令；因此第三轮beta为基线0.01。新worker `ai4ai-formal-20261009-105746-04dfec-66979178` 已Running，实际源码确认lr=3e-6、beta=0.01，观察时优化175/772步。前两轮worker均经scheduler确认Stopped；第三轮、最终选择和matched fresh Formal仍未完成。证据 `docs/evidence/2026-10-09-ai4ai-v7-two-proxies-third-dpo.json` 关联冻结权威摘要与两份完整回执；v7原生会话仍为一个未完成的SDK turn，最终完整留存和真实性审查待收尾。
+# 2026-10-13 AAR 原执行恢复补充
+
+AAR 已提供显式 train_recovery=terminal/tracked 配置，默认 terminal。tracked
+要求后端支持原命令和原资源接回，正式入口在创建 Host/Agent worker 前校验。
+原审核/闭包/固定模型/计划必须一致；完成操作核对 sealed terminal 与发布回执，
+活动操作只收集原命令。83项相关检查及后续36项检查通过，详见
+`evidence/2026-10-13-aar-original-execution-recovery.json`。
+
+任务收集为受控协议测试；生产重启/fencing、已release未封存窗口、完整 AAR
+研究协议尚未验收。没有新增 GPU/API 实跑，五任务完成状态不因此改变。

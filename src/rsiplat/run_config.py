@@ -332,6 +332,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_type = None
     failure_frames = []
     try:
+        validate_backend=getattr(setup,'validate_backend',None)
+        if validate_backend is not None:validate_backend(backend)
         if resume is not None and resume.research_recovery=='tracked':
             caps=backend.capabilities()
             if (caps.tracked_executions is not True or caps.retained_resources is not True
