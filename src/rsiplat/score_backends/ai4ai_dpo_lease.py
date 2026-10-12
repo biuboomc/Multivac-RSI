@@ -19,6 +19,7 @@ import subprocess
 import shlex
 import uuid
 import os
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -622,6 +623,40 @@ class Ai4aiDpoLeaseRunner:
 
     def __call__(self, patch: Path, phase: str, _profile: object) -> dict:
         return self._run_replay(patch,phase,_profile,uuid.uuid4().hex[:10])
+
+    def restore_score(self,*,run_dir,phase,profile,evaluator_fingerprint,candidate_sha256):
+        """Recover proxy receipt from the bound original settled operation."""
+        from rsiplat.candidate import ArtifactRef
+        from rsiplat.operation_compute import encoded
+        if not self.host.resumed:raise ValueError('DPO evaluation recovery requires a resumed Host')
+        if phase!='proxy':raise ValueError('Formal score recovery requires its own original operation binding')
+        root=Path(run_dir)
+        path=root/'replay_execution.json'
+        if root.is_symlink() or root.resolve().is_relative_to(self.forbidden_agent_root) or path.is_symlink() or not path.is_file():
+            raise ValueError('DPO retained evaluation binding missing or unsafe')
+        with path.open('rb') as stream:raw=stream.read(4194305)
+        if len(raw)>4194304:raise ValueError('DPO evaluation binding exceeds size limit')
+        document=json.loads(raw);binding=document.get('binding') if isinstance(document,dict) else None
+        if (not isinstance(document,dict) or set(document)!={'binding','sha256'} or not isinstance(binding,dict)
+            or set(binding)!={'schema_version','token','phase','patch','patch_sha256','evaluator_fingerprint',
+                'profile','run_authority_sha256','protected_runtime_sha256'}
+            or document['sha256']!=hashlib.sha256(encoded(binding)).hexdigest()
+            or binding['schema_version']!='rsiplat.ai4ai_evaluation_execution.v1'
+            or binding['phase']!=phase or encoded(binding['profile'])!=encoded(profile.raw)
+            or binding['evaluator_fingerprint']!=evaluator_fingerprint
+            or binding['patch_sha256']!=candidate_sha256
+            or binding['run_authority_sha256']!=self.host.authority.fingerprint
+            or binding['protected_runtime_sha256']!=self.runtime.bundle.sha256
+            or not isinstance(binding['token'],str) or not re.fullmatch('[a-f0-9]{10}',binding['token'])):
+            raise ValueError('DPO retained evaluation identity differs')
+        patch=self.host.artifacts.resolve(ArtifactRef(**binding['patch']))
+        if validate_source_patch(patch)!=candidate_sha256:raise ValueError('DPO frozen evaluation patch differs')
+        replay=self.host.run_dir/'ai4ai_dpo_replay'/f"{candidate_sha256[:16]}-{binding['token']}"
+        source=replay/'source.tar.gz'
+        if replay.is_symlink() or not replay.is_dir() or source.is_symlink() or not source.is_file():
+            raise ValueError('DPO original replay source missing or linked')
+        proxy,checkpoint,summary=self.restore_training(patch,source,phase,binding['token'],profile)
+        return proxy
 
     def _run_replay(self,patch,phase,_profile,token):
         digest = validate_source_patch(patch)

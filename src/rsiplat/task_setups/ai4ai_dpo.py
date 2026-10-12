@@ -42,7 +42,9 @@ class Ai4aiDpoTaskSetup:
                  proxy_file: str, final_file: str, expected_model_sha256: str,
                  formal_compute: dict, replay_execution: dict, replay_leases: dict, train_timeout_s: int = 43200,
                  proxy_train_timeout_s: int = 3600, score_timeout_s: int = 14400,
-                 replay_budget: dict | None = None, runtime_layout: dict | None = None):
+                 replay_budget: dict | None = None, runtime_layout: dict | None = None,replay_recovery='terminal'):
+        if replay_recovery not in {'terminal','settled'}:raise ValueError('DPO replay_recovery must be terminal or settled')
+        self.replay_recovery=replay_recovery
         self.upstream = Path(upstream).resolve()
         self.model_source = Path(model_source).resolve()
         self.ultrafeedback_source = Path(ultrafeedback_source).resolve()
@@ -124,7 +126,7 @@ class Ai4aiDpoTaskSetup:
                              'service_source_sha256':hashlib.sha256((Path(__file__).parents[1]/'services.py').read_bytes()).hexdigest(),
                              'operation_sources':{name:hashlib.sha256((Path(__file__).parents[1]/name).read_bytes()).hexdigest()
                                  for name in ('operation_record.py','operation_evidence.py','operation_compute.py','service_receipts.py')}},
-                         'replay_execution':self.replay_execution,
+                         'replay_execution':self.replay_execution,'replay_recovery':self.replay_recovery,
                          'replay_leases':{name:{**asdict(spec),'role':spec.role.value} for name,spec in self.replay_leases.items()},**self.timeouts}
         stop = IterationStop.from_mapping(package.host.run_intent.stop)
         if stop.mode != "attempts" and self.replay_budget is None:

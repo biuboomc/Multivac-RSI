@@ -95,6 +95,77 @@ def test_outer_evaluation_binds_frozen_patch_and_replay_token_before_runner(tmp_
     assert len(calls)==1
 
 
+def test_selected_proxy_backend_recovers_original_handle_without_scoring_again(tmp_path):
+    from rsiplat.evaluation_backend import _digest
+    profile=load_task_package(PACKAGE).primary_profile;calls=[]
+    def score(*a,**kw):calls.append('score');return receipt(profile,'proxy')
+    def restore_score(**kw):
+        assert kw['phase']=='proxy' and kw['candidate_sha256']==digest
+        calls.append('recover');return receipt(profile,'proxy')
+    runner=SimpleNamespace(score=score,restore_score=restore_score)
+    registry=default_evaluation_registry();protocol={**PROTOCOL,'replay_recovery':'settled'}
+    fingerprint=register_dpo_evaluation(registry,runner=runner,profile=profile,image=IMAGE,protocol=protocol)
+    _,target=configured(profile,lambda *a:None)
+    candidate=patch(tmp_path/'candidate.patch')
+    from rsiplat.score_backends.ai4ai_dpo import validate_source_patch
+    digest=validate_source_patch(candidate)
+    target['evaluator_runtime']['fingerprint']=fingerprint;target['execution_context']={'candidate_sha256':digest}
+    first=evaluation_backend_from_config(target,registry=registry)
+    handle=first.evaluate(candidate,target,run_dir=tmp_path/'evaluation')
+    assert first.wait(handle,timeout_s=3).state=='completed';first.close()
+    state_path=handle.run_dir/'backend_state.json';body=json.loads(state_path.read_text());body.pop('sha256')
+    body.update(state='running',receipt=None,ended_at=None,failure=None)
+    body['sha256']=_digest(body);state_path.write_text(json.dumps(body))
+    recovered=evaluation_backend_from_config(target,registry=registry)
+    try:
+        assert recovered.capabilities().resume_running
+        recovered.resume(handle);recovered.resume(handle)
+        assert recovered.wait(handle,timeout_s=3).state=='completed'
+        assert recovered.receipt(handle).metrics[profile.primary_metric]==.4
+        assert calls==['score','recover']
+    finally:recovered.close()
+
+
+def test_real_runner_restore_validates_binding_before_original_training_collection(tmp_path):
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.score_backends.ai4ai_dpo import validate_source_patch
+    from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    runner=object.__new__(Ai4aiDpoLeaseRunner);root=tmp_path/'host';root.mkdir()
+    runner.host=SimpleNamespace(run_dir=root,artifacts=ArtifactStore(root/'artifacts'),resumed=False,
+        authority=SimpleNamespace(fingerprint='a'*64))
+    runner.runtime=SimpleNamespace(bundle=SimpleNamespace(sha256='b'*64))
+    runner.forbidden_agent_root=tmp_path/'agent';runner.forbidden_agent_root.mkdir()
+    profile=load_task_package(PACKAGE).primary_profile
+    candidate=patch(tmp_path/'candidate.patch');digest=validate_source_patch(candidate);run=tmp_path/'evaluation';run.mkdir()
+    def start(frozen,phase,profile,token):
+        folder=root/'ai4ai_dpo_replay'/f'{digest[:16]}-{token}';folder.mkdir(parents=True)
+        (folder/'source.tar.gz').write_bytes(b'explicit source protocol fixture')
+        return receipt(profile,phase)
+    runner._run_replay=start
+    runner.score(candidate,'proxy',profile,run_dir=run,evaluator_fingerprint='frozen-evaluator')
+    calls=[]
+    def collect(patch_path,source,phase,token,bound_profile):
+        assert validate_source_patch(patch_path)==digest and source.is_file()
+        calls.append(token);return receipt(bound_profile,phase),None,{'offline':True,'steps_completed':1}
+    runner.restore_training=collect;runner.host.resumed=True
+    args={'run_dir':run,'phase':'proxy','profile':profile,'evaluator_fingerprint':'frozen-evaluator','candidate_sha256':digest}
+    assert runner.restore_score(**args)['score']==.4
+    with pytest.raises(ValueError,match='identity differs'):runner.restore_score(**{**args,'candidate_sha256':'changed'})
+    with pytest.raises(ValueError,match='own original operation'):runner.restore_score(**{**args,'phase':'formal'})
+    assert len(calls)==1
+
+
+def test_settled_proxy_configuration_does_not_advertise_formal_recovery():
+    profile=load_task_package(PACKAGE).host.eval_profiles[1]
+    registry=default_evaluation_registry();protocol={**PROTOCOL,'replay_recovery':'settled'}
+    runner=lambda *a:receipt(profile,'formal')
+    fingerprint=register_dpo_evaluation(registry,runner=runner,profile=profile,image=IMAGE,protocol=protocol)
+    _,target=configured(profile,runner);target['evaluator_runtime']['fingerprint']=fingerprint
+    backend=evaluation_backend_from_config(target,registry=registry)
+    try:assert not backend.capabilities().resume_running
+    finally:backend.close()
+
+
 @pytest.mark.parametrize('label', ['setup', 'score setup'])
 def test_fixed_setup_failure_projects_infrastructure_without_rescoring(tmp_path, label):
     from rsiplat.compute.lease import ExecResult

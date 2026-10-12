@@ -379,3 +379,17 @@ factory或score。回调负责验证原资源/候选并收集，公共桥再核�
 去重、恢复观察/回执失败不改变原running、排队的收集回调不能取消原运行，
 并回归Broker观察边界、共享评测契约和AI4AI adapter。恢复场景是受控状态/回调
 测试，尚未装配AI4AI的实际原replay收集回调，也不是生产控制进程重启验收。
+
+后续AI4AI已通过启动配置 replay_recovery=terminal/settled 显式装配proxy回调，
+默认terminal，模式进入冻结协议/评测指纹；评测指纹也包含公共bridge源码摘要。
+settled只恢复外层仍running而内层原训练/评分已结算的proxy操作。runner核验
+replay_execution.json摘要、原Host/runtime、profile/phase/评测指纹及冻结patch，
+按原token定位原source并调用restore_training；不调用普通score或新replay。
+共享adapter复用正常的回执验证和投影。无结算/缺证据时共享bridge保持原running
+并报告观察不确定，不重新训练。Formal评分尚无独立原操作绑定，其backend仍
+resume_running=false，不能把proxy回调当成整个Formal或baseline已恢复。
+
+62项Linux检查通过，包含公共callback装配和重复原handle、实际runner绑定校验、
+原handle→实际runner→原训练收尾的组合检查。后者使用实际CPU结算和明确的
+计划/归档协议替身，命令启动总数仍1、账本字节不变；不是MiniCPM/DPO实训，
+也没有验证仍在运行的多命令评分或真实rjob重启。

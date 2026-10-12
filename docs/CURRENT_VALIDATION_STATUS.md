@@ -349,5 +349,9 @@ backend仍resume_running=false，运行中多命令、baseline/独立Formal评�
 
 共享评测桥后续84项Linux检查通过：显式resume_callback与resume_running一起
 选择，状态v2保存冻结target，重复原handle只收集一次；失败保留running，不能
-通过取消本地收集回调伪造原评分取消。AI4AI尚未装配实际回调，其现有backend
-仍resume_running=false。见`evidence/2026-10-13-evaluation-running-recovery.json`。
+通过取消本地收集回调伪造原评分取消。见`evidence/2026-10-13-evaluation-running-recovery.json`。
+AI4AI后续62项Linux检查通过，已装配replay_recovery=settled时的proxy原结果
+收集，默认terminal。组合检查核对原handle经实际runner和原训练收尾返回反馈，
+CPU启动仍一次且账本不变；是计划/归档协议替身。Formal仍resume_running=false，
+运行中多命令、独立评分和生产验证未完成。见
+`evidence/2026-10-13-ai4ai-proxy-handle-recovery.json`。

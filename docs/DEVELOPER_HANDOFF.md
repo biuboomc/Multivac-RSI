@@ -245,9 +245,14 @@ MiniCPM加载与原生模板CPU检查已通过，见
    baseline绑定，以及生产后端验证；不把CPU证据等同rjob或五项验收。后续公共
    ThreadedEvaluationBackend已有显式resume_callback接口，状态v2保存冻结target。
    同handle仅一次回调，失败保持running/观察不确定，不自动调用普通score。
-   84项相关Linux检查通过，含收集回调排队时不能伪造取消原评分；AI4AI实际回调
-   尚未装配，下一步按replay_execution绑定核对原token/patch/phase并恢复收集，
-   而不是启动新replay。最新证据见docs/evidence/2026-10-13-evaluation-running-recovery.json；
+   84项相关Linux检查通过，含收集回调排队时不能伪造取消原评分。AI4AI现已通过
+   replay_recovery=settled显式装配proxy回调，默认terminal。回调核对原绑定、
+   token/patch/phase/指纹和Host/runtime后复用原训练收尾，缺结算不重跑。
+   62项Linux检查通过，包含原handle到实际runner/训练收尾的组合CPU协议测试，
+   一次命令启动、账本不变。Formal仍resume_running=false；下一步补独立Formal
+   score/baseline与运行中多命令绑定及生产验证，不宣称整个AI4AI已恢复。
+   最新证据见docs/evidence/2026-10-13-ai4ai-proxy-handle-recovery.json；共享bridge证据见
+   docs/evidence/2026-10-13-evaluation-running-recovery.json；
    AI4AI收尾证据见docs/evidence/2026-10-13-ai4ai-settled-training-recovery.json；封存状态证据见
    docs/evidence/2026-10-13-sealed-state-recovery.json；
    收集检查点证据见docs/evidence/2026-10-13-collected-output-recovery.json；此前证据见

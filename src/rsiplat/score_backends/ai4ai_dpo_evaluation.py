@@ -26,6 +26,7 @@ def evaluator_fingerprint(profile: EvalProfile, image: str, protocol: Mapping[st
     """Bind the fixed replay code and deployment's asset/source manifest."""
     sources = ("ai4ai_dpo_evaluation.py", "ai4ai_dpo.py", "ai4ai_dpo_lease.py", "ai4ai_dpo_score_checkpoints.py", "ai4ai_dpo_runtime.py")
     manifest = {
+        'evaluation_bridge_sha256':hashlib.sha256((Path(__file__).parents[1]/'evaluation_backend.py').read_bytes()).hexdigest(),
         "plugin_sources": {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() for name in sources},
         "profile": thaw_json(profile.raw), "image": image, "protocol": thaw_json(protocol),
     }
@@ -82,10 +83,21 @@ class Ai4aiDpoEvaluationAdapter:
             # Compute startup/transport failures are not evidence that a source
             # method underperforms. Keep private diagnostics out of feedback.
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=False) from error
+        if validate_source_patch(path)!=patch_sha256:raise DpoProtocolError('DPO source changed during evaluation')
+        return self._store_receipt(raw,patch_sha256,target,run_dir)
+
+    def resume_score(self,target,*,run_dir):
+        self.validate_target(target)
+        digest=target.get('execution_context',{}).get('candidate_sha256')
+        if not digest:raise DpoProtocolError('DPO recovery requires original candidate identity')
+        raw=self.runner.restore_score(run_dir=run_dir,phase=self.phase,profile=self.profile,
+            evaluator_fingerprint=self.fingerprint,candidate_sha256=digest)
+        return self._store_receipt(raw,digest,target,run_dir)
+
+    def _store_receipt(self,raw,patch_sha256,target,run_dir):
+        context=target.get('execution_context',{})
         score = validate_receipt(raw, expected_metric=self.profile.primary_metric,
                                  expected_rows=128 if self.phase == "proxy" else 413)
-        if validate_source_patch(path) != patch_sha256:
-            raise DpoProtocolError("DPO source changed during evaluation")
         (run_dir / "private_replay_receipt.json").write_text(json.dumps(raw, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         receipt = EvaluationReceipt(
             self.name, self.fingerprint, str(context.get("candidate_sha256") or patch_sha256),
@@ -106,6 +118,11 @@ class Ai4aiDpoEvaluationAdapter:
 
 
 def register_dpo_evaluation(registry, *, runner, profile, image: str, protocol: Mapping[str, object]) -> str:
+    recovery=protocol.get('replay_recovery','terminal')
+    if recovery not in {'terminal','settled'}:raise ValueError('DPO replay_recovery must be terminal or settled')
+    selected=recovery=='settled' and profile.raw.get('ai4ai_phase')=='proxy'
+    if selected and not callable(getattr(runner,'restore_score',None)):
+        raise ValueError('DPO runner does not implement original settled score recovery')
     fingerprint = evaluator_fingerprint(profile, image, protocol)
 
     def adapter(target):
@@ -117,7 +134,8 @@ def register_dpo_evaluation(registry, *, runner, profile, image: str, protocol: 
         adapter(target)  # Negotiate protocol before provisioning replay workers.
         return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(
             name=NAME, modalities=frozenset({"llm"}), candidate_kinds=frozenset({"code", "source_patch"}),
-        ))
+            resume_running=selected,
+        ),resume_callback=(lambda handle,retained:adapter(retained).resume_score(retained,run_dir=handle.run_dir)) if selected else None)
 
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
