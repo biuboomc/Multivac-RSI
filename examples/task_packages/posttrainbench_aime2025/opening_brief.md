@@ -1,3 +1,16 @@
 # PostTrainBench AIME 2025
 
-Read `.rsi/inventory.json` first. You are the Agent that owns the post-training loop for the fixed MiniCPM5-2B base. Generate permitted training data/configuration in the worker workspace, request TRAIN through AgentGate, produce a complete `final_model` directory, and submit it through `eval.submit-attempt --kind final_model`. The Host owns the official AIME2025 evaluator and test data. Do not download, read or train on AIME2025 questions or answers; use only permitted training data. After each aggregate result, read `eval.last-result`, choose the next method yourself, and write `.rsi/agent_next.json` with your next action or `{"stop": true}`. The Host will not generate the next training rows or prompt. Final evaluation must use the upstream PostTrainBench AIME evaluator adapted to MiniCPM, with the same model/template contract for baseline and candidate.
+Read `.rsi/inventory.json`, the original upstream instruction and `rsiplat train describe`.
+You own the post-training loop for the fixed MiniCPM base. Create or revise code and
+auxiliary data in an authorized method bundle, then submit its path and allowed recipe
+changes using `train.submit`. Observe that job with `train.wait` and explicitly submit
+the completed model using `train.evaluate`. The configured service freezes inputs,
+executes your method and collects a complete `final_model`; you choose subsequent
+methods after reading aggregate feedback. Every trial starts from the configured
+initial model, with no base_job_id evolution.
+
+The Host holds the official AIME2025 evaluator and test data. Evaluation questions and
+answers are not permitted training inputs. Preserve the fixed evaluator/template
+contract for baseline and candidates. Follow the configured stop policy, author your
+continuation in `.rsi/agent_next.json`, and explicitly select a completed candidate
+with `eval.request-final`. Final scoring applies the fixed protocol to that selection.

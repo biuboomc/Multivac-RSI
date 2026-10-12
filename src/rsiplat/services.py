@@ -135,7 +135,8 @@ class TrainService:
 
     def _collect_plan_output(self,plan,lease,result,parent):
         if not result.ok:return None
-        try:output=self._compute.get(lease,'/job/training/output')
+        output_path='/job/training/output'+('/'+plan.output_subdir if plan.output_subdir else '')
+        try:output=self._compute.get(lease,output_path)
         except FileNotFoundError:return None
         path=self._artifacts.resolve(output)
         if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):

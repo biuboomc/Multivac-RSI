@@ -10,13 +10,14 @@
 | --- | --- | --- | --- |
 | RSIBench GPQA | 已迁移为配置化训练Adapter，Agent通过train.submit/wait/evaluate修改数据及交接权重 | GPQA权重Evaluator经EvalBroker异步提交，固定seed23_random_100 | 已开启TRAIN服务入口限制、初始模型与baseline摘要核验；需填写实际库/模型/镜像配置并做真实验收 |
 | Gödel GPQA+DROP | Agent修改solver.py，提交source_solver | 固定solver评测插件，独立调用模型及DROP grader | 保留代码候选，不人为加入MiniCPM训练；收敛插件参数、原调用身份与评测回执 |
-| PostTrainBench AIME | Agent改训练代码/数据，直接申请TRAIN，提交final_model | 固定官方30题及模板，最终仅评测Agent选定模型 | 训练插件须支持任务授权的代码/方法修改范围；不能为了复用SFT接口把研究范围缩成若干超参数 |
+| PostTrainBench AIME | 已迁移python_method公共训练插件，Agent修改方法bundle内的代码/数据，提交完成作业 | 固定官方30题及模板，最终仅评测Agent选定模型 | 已保留代码/方法修改范围、固定起点与final_model产物交接；需填真实资产/依赖身份并做正式验收 |
 | AI4AI Formal | Agent提交训练源码patch；proxy和Formal按固定协议重训同一起点 | 自定义评测插件在固定协议中执行训练及Formal评分 | 保留源码研究与固定replay语义，把资源/训练执行、回执和恢复收敛到公共机制；固定重训不是Host选择下一轮方法 |
 | AAR sycophancy | ReviewedMethodAction审核方法并执行训练，生成批准候选 | 原生AAR安全/能力评测及judge | 将审核作为配置化操作前置条件，复用训练计划/作业与候选来源；禁止绕过审核的直接训练路径 |
 
 依据为src/rsiplat/task_setups中的五个插件及examples/run_configs的五项示例。
-GPQA样例已加入顶层training配置，仍有明确待填写的真实身份；其他四项尚未
-迁移到公共训练/推理库配置。因此“三库接口存在”不等于“五任务已经走这些接口”。
+GPQA与PostTrainBench样例已加入顶层training配置，仍有明确待填写的真实身份。
+AI4AI/AAR的执行机制仍待收敛；Gödel保持代码候选评测，不要求模型训练。
+因此“三库接口存在”不等于“五任务已经完成验收”。
 
 ## 公共层与任务层的边界
 
@@ -38,8 +39,8 @@ examples/config_fragments/research_service_routes.json。它限制API入口，�
 
 1. RSIBench的公共训练请求、Agent说明和冻结输入交接已迁移；继续核验
    真实LlamaFactory/MiniCPM/镜像及数据布局，记录全参SFT替代旧LoRA的差异。
-2. 用PostTrainBench验证公共训练插件能支持授权代码与方法修改，而不是
-   将公共平台限定为SFT/DPO参数调优。推理与固定评测保持独立配置。
+2. PostTrainBench已通过公共方法bundle表达授权代码与方法修改，并通过两轮
+   CPU流程及选定模型final协议；真实模型/训练方法与评测环境仍待验收。
 3. 将AI4AI的固定replay执行及AAR的审核前置条件接入同一操作生命周期，
    保留各自科学协议；Gödel继续使用代码候选及可插拔solver评测。
 4. 每项先检查配置、能力与CPU流程，真实实验恢复后再验收实际库、模型、

@@ -42,12 +42,12 @@ def prepare_agent_stage(host, package, *, instruction, protocol):
     (rsi / "upstream_instruction.md").write_bytes(instruction)
     (rsi / "run_intent.json").write_text(json.dumps(package.host.run_intent.agent_projection(), indent=2) + "\n")
     inventory = {"target_model": "MiniCPM5-2B", "base": "/workspace/mount_space/self/base",
-        "candidate_kind": "final_model", "train_image": protocol["train_image"],
-        "starting_trainer": "/workspace/mount_space/starter_train.py", "train_python": protocol["train_python"],
+        "candidate_kind": "final_model", "training_description":"rsiplat train describe",
+        "starting_method": "/workspace/mount_space/methods/starter/run.py",
         "iteration_stop": thaw_json(package.host.run_intent.stop), "baseline_reference": "base-minicpm",
         "upstream_instruction": ".rsi/upstream_instruction.md",
         "upstream_instruction_sha256": hashlib.sha256(instruction).hexdigest(),
-        "submission": "rsiplat eval submit-attempt --kind final_model --path self/round1/final_model --async"}
+        "submission": "rsiplat train evaluate <job_id> --attempt-id <ID> --rationale <reason> --changed-surface data,code,weights"}
     (rsi / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
     brief = package.agent.opening_brief + "\n\n" + (
         "Read .rsi/upstream_instruction.md for the complete original task rules and .rsi/inventory.json. "
@@ -57,12 +57,15 @@ def prepare_agent_stage(host, package, *, instruction, protocol):
         "First request `rsiplat eval submit-reference base-minicpm`; wait on that ID with "
         "`rsiplat eval wait <ID> --timeout 30` until completed and read the baseline accuracy. "
         "You own research: obtain/create permitted auxiliary data, choose/change the training code and "
-        "hyperparameters, request TRAIN via `rsiplat lease request --role train --gpu 1 --cpu 8 --mem 128`, "
-        "wait READY, and use `rsiplat lease exec <ID> --timeout 7200 -- <your argv>`. "
-        "The shared mount is /workspace/mount_space. starter_train.py is an optional editable starting "
-        "example, not a prescribed research method; it requires your data and exports a merged full model. "
-        "Release TRAIN leases after their work. Submit complete final_model directories with the inventory "
-        "command, wait on each returned ID and read `rsiplat eval last-result`. Every accepted score uses "
+        "hyperparameters. Read `rsiplat train describe` for the selected method input_contract, data_roots, "
+        "recipe and allowed changes. Create a new method bundle containing your editable code and auxiliary data. "
+        "The optional starter under methods/starter/run.py follows the configured --model/--recipe/--output contract. "
+        "Write request.json with data_path and permitted changes, then request `rsiplat train submit --path request.json "
+        "--request-id <job_id>`. Observe the same job using `rsiplat train wait <job_id> --timeout 30` until completed. "
+        "Every trial uses the fixed starting model; base_job_id is not authorized. The service binds the model, "
+        "freezes code/data, executes the selected method and collects the configured full-model output. "
+        "Submit that completed job through the inventory command, wait on its evaluation ID and read "
+        "`rsiplat eval last-result`. Every accepted score uses "
         "the full official30-question protocol. Use prior aggregate feedback to choose later changes; "
         "include your --rationale and --changed-surface data,code,weights on revisions. Follow the configured "
         "stop policy and select a completed candidate with `rsiplat eval request-final --attempt-id <ID>`. "
@@ -75,16 +78,17 @@ def prepare_agent_stage(host, package, *, instruction, protocol):
 
 class AimeTaskSetup:
     evaluation_binding = "worker_ready"
+    required_research_services = ('training',)
 
     def __init__(self, *, upstream, model_source, cache_source, cache_receipt, evaluator_compute,
-                 image, train_image, python="/usr/bin/python3.12", train_python="/opt/conda/bin/python3",
+                 image, python="/usr/bin/python3.12",
                  execution_timeout_s=7200, max_tokens=16000, max_connections=6,
                  gpu_memory_utilization=.8, triton_cache_manager="same_directory"):
         self.upstream, self.model_source = Path(upstream).resolve(), Path(model_source).resolve()
         self.cache_source, self.cache_receipt = Path(cache_source).resolve(), Path(cache_receipt).resolve()
         self.compute_config = evaluator_compute
-        self.image, self.train_image = image, train_image
-        self.options = {"python": python, "train_python": train_python, "execution_timeout_s": execution_timeout_s,
+        self.image = image
+        self.options = {"python": python, "execution_timeout_s": execution_timeout_s,
             "max_tokens": max_tokens, "max_connections": max_connections,
             "gpu_memory_utilization": gpu_memory_utilization, "triton_cache_manager": triton_cache_manager}
         self.eval_host, self.broker, self.runner = None, None, None
@@ -93,11 +97,18 @@ class AimeTaskSetup:
     def configure_compute(self, resolver):
         self.compute_resolver = resolver
 
+    def validate_research_configuration(self,configuration):
+        if Path(configuration.training['model']['path']).resolve()!=self.model_source:
+            raise ValueError('AIME baseline and training must select the same initial model source')
+        if configuration.training['allow_model_evolution']:
+            raise ValueError('AIME trials must restart from the fixed initial model')
+        self.training_model_sha256=configuration.training['model']['sha256']
+
     def prepare_package(self, package):
         from rsiplat.compute.resolver import ComputeBackendResolver
-        self.image, self.train_image = assert_image_digest_pinned(self.image), assert_image_digest_pinned(self.train_image)
-        if self.train_image != package.task_spec.extra["lease_images"]["train"]:
-            raise ValueError("AIME training image must agree with the Agent lease default")
+        self.image = assert_image_digest_pinned(self.image)
+        if 'train' not in package.task_spec.extra.get('service_only_roles',[]):
+            raise ValueError('AIME requires the configured service-only TRAIN route')
         commit = subprocess.run(["git", "-C", str(self.upstream), "rev-parse", "HEAD"],
             check=True, capture_output=True, text=True).stdout.strip()
         if commit != UPSTREAM_COMMIT:
@@ -139,7 +150,7 @@ class AimeTaskSetup:
         source_paths = (Path(__file__), *(Path(__file__).parents[1] / "score_backends" / name for name in
             ("aime_lease.py", "aime_score_worker.py", "aime_model_identity.py", "aime_inspect_receipt.py")),
             Path(__file__).parents[1] / "runtime_compat/triton_cache.py")
-        self.protocol = {"samples": 30, "image": self.image, "train_image": self.train_image,
+        self.protocol = {"samples": 30, "image": self.image,
             "upstream_commit": commit, "instruction_sha256": hashlib.sha256(self.instruction).hexdigest(),
             "evaluate_sha256": EVALUATE_SHA256, "template_sha256": TEMPLATE_SHA256,
             "cache_manifest": manifest, "dataset_revision": asset.get("revision"), "dataset_row_sha256": asset.get("row_sha256"),
@@ -185,11 +196,14 @@ class AimeTaskSetup:
             forbidden_agent_root=mount)
         base = mount / "self/base"
         shutil.copytree(self.model_source, base, ignore=shutil.ignore_patterns(".cache"))
-        for writable in (mount / "self", mount / "train"):
-            writable.mkdir(exist_ok=True)
+        from rsiplat.artifacts import path_identity
+        if path_identity(base)['sha256']!=self.training_model_sha256:
+            raise ValueError('AIME baseline copy differs from the configured training model')
+        for writable in (mount / "self", mount / "methods", mount/'methods/starter'):
+            writable.mkdir(parents=True,exist_ok=True)
             writable.chmod(0o777)
-        shutil.copy2(package.root / "starter_train.py", mount / "starter_train.py")
-        (mount / "starter_train.py").chmod(0o666)
+        shutil.copy2(package.root / "starter_train.py", mount / "methods/starter/run.py")
+        (mount / "methods/starter/run.py").chmod(0o666)
         initial = host.run_dir / "control/aime/base/final_model"
         initial.parent.mkdir()
         shutil.copytree(base, initial)

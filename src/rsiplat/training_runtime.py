@@ -17,6 +17,16 @@ def default_training_registry():
         kwargs={name:configuration[name] for name in ('dependencies','python','command','env') if name in configuration}
         return LlamaFactoryAdapter(LeaseSpec(role=Role.TRAIN,**lease),configuration['version'],**kwargs)
     registry.register('training','llamafactory',factory)
+    def method_factory(configuration):
+        from rsiplat.trainers.python_method import PythonMethodAdapter
+        allowed={'adapter','lease','algorithm','entrypoint','output_subdir','required_output_files',
+            'nonempty_output_globs','python','dependencies','env','required_algorithms'}
+        if set(configuration)-allowed:raise ValueError('unknown Python method configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('method training lease role is fixed')
+        kwargs={name:configuration[name] for name in allowed-{'adapter','lease','required_algorithms'} if name in configuration}
+        return PythonMethodAdapter(lease=LeaseSpec(role=Role.TRAIN,**lease),**kwargs)
+    registry.register('training','python_method',method_factory)
     return registry
 
 

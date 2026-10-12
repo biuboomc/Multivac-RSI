@@ -28,7 +28,7 @@ def prepared(tmp_path, monkeypatch, *, loopback=True):
     (upstream / "README.md").write_bytes(PROMPT)
     monkeypatch.setattr(setup, "EVALUATE_SHA256", hashlib.sha256(evaluator.read_bytes()).hexdigest())
     monkeypatch.setattr(setup, "TEMPLATE_SHA256", hashlib.sha256(template.read_bytes()).hexdigest())
-    monkeypatch.setattr(setup.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=setup.UPSTREAM_COMMIT))
+    monkeypatch.setattr(setup, 'subprocess', SimpleNamespace(run=lambda *a, **kw: SimpleNamespace(stdout=setup.UPSTREAM_COMMIT)))
     model = tmp_path / "base"
     model.mkdir()
     (model / "model.safetensors").write_bytes(b"weights fixture")
@@ -48,7 +48,10 @@ def prepared(tmp_path, monkeypatch, *, loopback=True):
         network_modes={NetworkMode.NONE}, offline_loopback=loopback))
     plugin = setup.AimeTaskSetup(upstream=upstream, model_source=model, cache_source=cache,
         cache_receipt=receipt, evaluator_compute={"backend": "fixture"},
-        image="fixture@sha256:" + "a" * 64, train_image=package.task_spec.default_image)
+        image="fixture@sha256:" + "a" * 64)
+    from rsiplat.artifacts import path_identity
+    plugin.validate_research_configuration(SimpleNamespace(training={'model':{'path':str(model),
+        'sha256':path_identity(model)['sha256']},'allow_model_evolution':False}))
     from rsiplat.compute.resolver import ComputeBackendResolver
     plugin.configure_compute(ComputeBackendResolver({'fixture':lambda **kwargs:backend}))
     return plugin, package
@@ -71,12 +74,15 @@ def test_prepare_freezes_matched_reference_and_stages_no_test_assets(tmp_path, m
     assert plugin.fingerprint.startswith("aime@sha256:")
 
 
-@pytest.mark.parametrize("change", ["cache", "rows", "weights", "loopback", "train_image"])
+@pytest.mark.parametrize("change", ["cache", "rows", "weights", "loopback", "train_route"])
 def test_invalid_authority_or_environment_fails_before_launch(tmp_path, monkeypatch, change):
     plugin, package = prepared(tmp_path, monkeypatch, loopback=change != "loopback")
     if change == "cache": (plugin.cache_source / "test.arrow").write_bytes(b"modified")
     elif change == "weights": (plugin.model_source / "model.safetensors").write_bytes(b"modified")
-    elif change == "train_image": plugin.train_image = "other@sha256:" + "b" * 64
+    elif change == "train_route":
+        from dataclasses import replace
+        package=replace(package,host=replace(package.host,task_spec=replace(package.task_spec,
+            extra={**package.task_spec.extra,'service_only_roles':[]})))
     elif change == "rows":
         raw = json.loads(plugin.cache_receipt.read_text())
         raw["row_sha256"] = "wrong"
@@ -113,6 +119,9 @@ def test_private_evaluation_shares_budget_without_changing_public_driver_policy(
         (plugin.model_source/name).write_text(json.dumps(value))
     package = plugin.prepare_package(package)
     plugin.eval_backend = FakeGpuBackend()
+    from rsiplat.artifacts import path_identity
+    plugin.validate_research_configuration(SimpleNamespace(training={'model':{'path':str(plugin.model_source),
+        'sha256':path_identity(plugin.model_source)['sha256']},'allow_model_evolution':False}))
     class Runner:
         def __init__(self, host, **kwargs): self.host = host
         def __call__(self, *args, **kwargs): raise AssertionError('binding must not start scoring')
@@ -126,7 +135,93 @@ def test_private_evaluation_shares_budget_without_changing_public_driver_policy(
         assert plugin.eval_host.budget is root.budget
         assert plugin.eval_host.task.roles[Role.DEPLOY].network is NetworkMode.NONE
         assert root.task.roles[Role.DEPLOY].network is NetworkMode.OPEN
+        assert (mount/'methods/starter/run.py').is_file() and not (mount/'starter_train.py').exists()
         assert plugin.eval_host.gateway is not root.gateway
         assert b'private test fixture' not in b'\n'.join(p.read_bytes() for p in mount.rglob('*') if p.is_file())
     finally:
         root.close()
+
+
+def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_path,monkeypatch):
+    """Scripted CPU caller and explicit scoring fixture; no actual AIME/model run."""
+    from dataclasses import replace
+    import shutil,sys
+    from fakes import FakeGpuBackend
+    from test_run_config import setup_config,worker_settings
+    from test_python_method_training import METHOD
+    from rsiplat.artifacts import path_identity
+    from rsiplat.run_config import RunConfig,run_from_config
+    from rsiplat.agent_gate import AgentGateHandler
+    from rsiplat.score_backends.aime_evaluation import validate_model_directory
+    plugin,package=prepared(tmp_path,monkeypatch)
+    for name,value in [('config.json',{'architectures':['LlamaForCausalLM'],'model_type':'llama'}),
+        ('tokenizer_config.json',{}),('tokenizer.json',{})]:
+        (plugin.model_source/name).write_text(json.dumps(value))
+    package_copy=tmp_path/'aime-package';shutil.copytree(package.root,package_copy)
+    roles=dict(package.task_spec.roles)
+    # The public CPU process is explicitly dev-open; physical isolation is not tested.
+    from rsiplat.compute.lease import Role
+    roles[Role.TRAIN]=replace(roles[Role.TRAIN],network=NetworkMode.OPEN)
+    replace(package.task_spec,roles=roles).save(package_copy/'task_spec.json')
+    class EvalFixture(FakeGpuBackend):
+        def capabilities(self):return replace(super().capabilities(),protected_runtime=True,offline_loopback=True)
+    private=EvalFixture();plugin.compute_config={'backend':'eval-fixture','options':{}}
+    calls=[]
+    class Runner:
+        def __init__(self,host,*,fingerprint,**kwargs):self.host=host;self.fingerprint=fingerprint
+        def __call__(self,path,*,run_dir):
+            digest,weights=validate_model_directory(path)
+            value=(path/'model.safetensors').read_text();score=.1 if value=='weights fixture' else min(float(value)/10,.9)
+            calls.append(value)
+            return {'status':'passed','samples':30,'model_sha256':digest,'weight_fingerprint':weights,
+                'evaluator_fingerprint':self.fingerprint,'accuracy':score}
+    monkeypatch.setattr(setup,'AimeLeaseRunner',Runner)
+    class SetupEntry:
+        name='posttrain-aime'
+        def load(self):return lambda:plugin
+    class BackendEntry:
+        name='eval-fixture'
+        def load(self):return lambda **options:private
+    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[SetupEntry()],
+        'rsiplat.backends':[BackendEntry()]})
+    path,raw=setup_config(tmp_path)
+    raw['package']=str(package_copy);raw['plugins']={'compute':['eval-fixture']}
+    raw['agent'].update(transport='compute_worker',worker=worker_settings())
+    raw['task_setup']={'plugin':'posttrain-aime','options':{}}
+    raw['training']={'adapter_config':{'adapter':'python_method','algorithm':'posttrain','entrypoint':'run.py',
+        'python':sys.executable,'output_subdir':'final_model','required_output_files':['config.json','tokenizer_config.json'],
+        'nonempty_output_globs':['*.safetensors'],'lease':{'image':'cpu-label','gpu':0,'cpu':1,'mem_gb':1,'timeout_s':30}},
+        'model':{'path':str(plugin.model_source),'sha256':path_identity(plugin.model_source)['sha256']},
+        'recipe':{'steps':1},'mutable_fields':['/steps'],'data_roots':['methods'],'allow_model_evolution':False}
+    path.write_text(json.dumps(raw))
+    def launch(host,spec,worker,*,stage_dir,on_ready):
+        mount=host.run_dir/'agent-workspace';mount.mkdir()
+        on_ready(SimpleNamespace(host_mount_path=lambda lease:mount,agent_mount_path=lambda lease:'/workspace/mount_space'),'cpu-fixture-agent')
+        gate=AgentGateHandler(host.agent_context().compute,gateway=host.gateway,
+            training_action=host.training_action(),eval_broker=host.evaluation_session())
+        def call(op,**body):
+            response=gate.handle({'op':op,**body});assert response['ok'],response
+            return response['result']
+        ack=call('eval.submit_reference',reference_id='base-minicpm')
+        assert call('eval.wait',attempt_id=ack['attempt_id'],timeout_s=10)['metrics']['accuracy']==.1
+        code=METHOD.replace("b'initial'","b'weights fixture'").replace("(out/'config.json').write_text('{}')",
+            "[(out/name).write_bytes((model/name).read_bytes()) for name in ['config.json','tokenizer_config.json','tokenizer.json']]")
+        for index in (1,2):
+            directory=mount/'methods'/str(index);directory.mkdir()
+            (directory/'run.py').write_text(code if index==1 else code.replace("cfg['steps']+","cfg['steps']*4+"))
+            (directory/'aux.txt').write_text('1' if index==1 else '3')
+            (mount/'request.json').write_text(json.dumps({'data_path':f'methods/{index}','changes':{'/steps':index}}))
+            job=f'round-{index}';call('train.submit',path='request.json',request_id=job)
+            result=call('train.wait',job_id=job,timeout_s=30);assert result['state']=='completed'
+            assert len(result['resource_receipts'])==1
+            call('train.evaluate',job_id=job,attempt_id=f'eval-{index}',rationale='Agent changes method after aggregate feedback',changed_surface='code,data')
+            assert call('eval.wait',attempt_id=f'eval-{index}',timeout_s=10)['status']=='completed'
+            assert call('eval.last_result')['metrics']['accuracy']==(.2 if index==1 else .9)
+        assert len(host.gateway._live)==2 and all(live.rec.state.terminal for live in host.gateway._live.values())
+        assert call('eval.request_final',attempt_id='eval-2')['selected']
+        assert b'private test fixture' not in b'\n'.join(file.read_bytes() for file in mount.rglob('*') if file.is_file())
+        return {'ok':True,'stop':'agent'}
+    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    report=run_from_config(RunConfig.load(path))
+    assert report['ok'] and report['task_finalization']['samples']==30
+    assert calls==['weights fixture','2','11','11'] and not private.provisioned

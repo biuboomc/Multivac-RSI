@@ -49,9 +49,15 @@ class TrainingPlan:
     env: Mapping[str,str] = field(default_factory=dict)
     dependencies: Mapping[str,str] = field(default_factory=dict)
     metadata: Mapping[str,object] = field(default_factory=dict)
+    output_subdir: str = ''
     executor_sha256: str = field(init=False)
 
     def __post_init__(self):
+        if self.output_subdir:
+            from rsiplat.workspace_inputs import workspace_relative
+            if str(workspace_relative(self.output_subdir))!=self.output_subdir:
+                raise ValueError('training output_subdir must be a canonical relative path')
+        elif not isinstance(self.output_subdir,str):raise ValueError('training output_subdir must be a string')
         for name in ('adapter','algorithm','python'):
             if not isinstance(getattr(self,name),str) or not getattr(self,name).strip():raise ValueError(name+' is required')
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:
@@ -91,10 +97,10 @@ class TrainingPlan:
 
     def to_dict(self):
         lease=asdict(self.lease);lease['role']=self.lease.role.value
-        return {'schema_version':'rsiplat.training_plan.v1','adapter':self.adapter,'algorithm':self.algorithm,
+        return {'schema_version':'rsiplat.training_plan.v2','adapter':self.adapter,'algorithm':self.algorithm,
             'inputs':{key:asdict(value) for key,value in self.inputs.items()},'command':list(self.command),'lease':lease,'json_inputs':list(self.json_inputs),
             'python':self.python,'env':thaw_json(self.env),'dependencies':thaw_json(self.dependencies),
-            'metadata':thaw_json(self.metadata),'executor_sha256':self.executor_sha256}
+            'metadata':thaw_json(self.metadata),'output_subdir':self.output_subdir,'executor_sha256':self.executor_sha256}
 
     @property
     def sha256(self):
@@ -102,14 +108,14 @@ class TrainingPlan:
 
     @classmethod
     def from_dict(cls,value):
-        required={'schema_version','adapter','algorithm','inputs','command','lease','json_inputs','python','env','dependencies','metadata','executor_sha256'}
-        if not isinstance(value,Mapping) or set(value)!=required or value['schema_version']!='rsiplat.training_plan.v1':
+        required={'schema_version','adapter','algorithm','inputs','command','lease','json_inputs','python','env','dependencies','metadata','output_subdir','executor_sha256'}
+        if not isinstance(value,Mapping) or set(value)!=required or value['schema_version']!='rsiplat.training_plan.v2':
             raise ValueError('retained training plan schema differs')
         lease=dict(value['lease']);lease['role']=Role(lease['role'])
         plan=cls(adapter=value['adapter'],algorithm=value['algorithm'],
             inputs={name:ArtifactRef(**ref) for name,ref in value['inputs'].items()},command=tuple(value['command']),
             lease=LeaseSpec(**lease),json_inputs=tuple(value['json_inputs']),python=value['python'],env=value['env'],
-            dependencies=value['dependencies'],metadata=value['metadata'])
+            dependencies=value['dependencies'],metadata=value['metadata'],output_subdir=value['output_subdir'])
         if plan.executor_sha256!=value['executor_sha256']:raise ValueError('retained training executor differs')
         return plan
 
@@ -188,6 +194,7 @@ def prepare_training_request(adapter,*,policy,changes,model,data,artifacts):
 TRAINING_BOOTSTRAP='''import hashlib,json,os,pathlib,re,subprocess,sys
 request=pathlib.Path(sys.argv[1]).resolve();root=request.parent
 plan=json.loads(request.read_text(encoding='utf-8'))
+if plan.get('schema_version')!='rsiplat.training_plan.v2':raise RuntimeError('training plan schema differs')
 def identity(path):
     h=hashlib.sha256()
     files=sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]

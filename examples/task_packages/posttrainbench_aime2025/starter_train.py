@@ -2,19 +2,20 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", type=Path, required=True)
-    parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--steps", type=int, required=True)
-    parser.add_argument("--learning-rate", type=float, default=2e-5)
-    parser.add_argument("--rank", type=int, default=8)
-    parser.add_argument("--max-length", type=int, default=512)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--recipe", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    recipe=json.loads(args.recipe.read_text())
+    args.base=args.model;args.out=args.output
+    args.data=Path(os.environ['RSI_TRAINING_BUNDLE'])/'data.jsonl'
+    args.steps=recipe['steps'];args.learning_rate=recipe['learning_rate'];args.rank=recipe['rank'];args.max_length=recipe['max_length']
     if args.steps < 1 or args.rank < 1 or args.learning_rate <= 0:
         parser.error("training parameters must be positive")
     rows = [json.loads(line) for line in args.data.read_text().splitlines() if line.strip()]

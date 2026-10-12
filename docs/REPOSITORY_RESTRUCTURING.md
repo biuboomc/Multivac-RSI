@@ -773,6 +773,30 @@ Agent仅改数据并可沿已完成训练模型演进。这是对旧LoRA recipe�
 源码冻结并重建运行包后，完整回归通过（1877项收集，包含环境跳过项），
 仅保留既有tar解包弃用警告。
 
+## 第三十五批：通用方法bundle与PostTrainBench迁移（2026-10-12）
+
+新增python_method训练Adapter：Agent在配置允许的根目录修改方法代码和辅助
+数据，公共训练入口冻结bundle并执行声明的entrypoint，提供model/recipe/output
+参数。算法、依赖、环境、输出要求和资源均由配置声明，插件及公共服务不判断
+benchmark名称。它保留方法代码研究范围，没有将PostTrainBench限制成SFT参数。
+
+TrainingPlan.v2增加output_subdir并绑定摘要，公共服务只收集声明目录；v1不
+转换。普通执行与原执行collect共用计划、配方及输出验证，回执与预算保持
+原操作身份。CPU检查覆盖任意命名输出、源码/数据修订、输出失败释放和原
+执行接回，计数确认恢复没有重复执行。
+
+AIME任务改用公共train.submit/wait/evaluate，starter作为methods/starter/run.py
+提供，Agent可以选择其他授权方法。每次重新从初始模型训练，baseline副本
+树摘要与训练声明核对；旧TaskSetup里的train_image/train_python参数移到顶层
+training配置。输入、模型来源、完整final_model及原官方30题协议保持独立。
+TRAIN/INFER资源入口受服务限制，Host只固定评测Agent选定模型。
+
+正式入口CPU用例走通baseline、两个不同代码/数据的训练方法、反馈、最终
+选择和选定模型的final协议。训练权重及scorer为明确替身，没有真实MiniCPM、
+官方推理、GPU或API实验；镜像、库版本、模型摘要和生产隔离仍需实际验收。
+源码冻结并重建运行包后，完整回归通过（1888项收集，包含环境跳过项），
+仅保留既有tar解包弃用警告。
+
 ## 第三批：任务插件公开接口与总目标
 
 任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`
