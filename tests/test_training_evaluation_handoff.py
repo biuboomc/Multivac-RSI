@@ -39,6 +39,30 @@ def evaluate(cli,job,attempt,ok=True):
                '--changed-surface','training_data',ok=ok)
 
 
+def test_only_trusted_handoff_projects_training_source_into_execution(connected):
+    host,action,cli,write,broker=connected
+    captured=[]
+    original=broker.evaluation_backend.evaluate
+    def record(candidate,target,**kwargs):
+        captured.append(target['execution_context'])
+        return original(candidate,target,**kwargs)
+    broker.evaluation_backend.evaluate=record
+    write('request.json');cli('submit','--path','request.json','--request-id','owned')
+    cli('wait','owned');evaluate(cli,'owned','owned-eval')
+    assert broker.wait_attempt({'attempt_id':'owned-eval','timeout_s':30})['status']=='completed'
+    assert captured[-1]['artifact_source']['job_id']=='owned'
+    assert captured[-1]['artifact_source']['source']=='training'
+    candidate=action.candidate_for_job('owned')
+    import shutil
+    shutil.copytree(host.artifacts.resolve(candidate.artifacts[0]),host.workspace/'copy')
+    (host.workspace/'copy/model.safetensors').write_text('0.5')
+    broker.submit_attempt({'kind':'final_model','path':'copy','attempt_id':'direct',
+        'rationale':'test forged metadata','changed_surface':'training_data',
+        'artifact_source':captured[-1]['artifact_source'],'async':True},requester=Requester.AGENT)
+    assert 'artifact_source' not in captured[-1]
+    broker.wait_attempt({'attempt_id':'direct','timeout_s':30})
+
+
 @pytest.mark.parametrize('prepared',[{}, {'service_only_roles':['train']}],indirect=True)
 def test_cli_training_feedback_second_submission_and_explicit_final_selection(connected):
     host,action,cli,write,broker=connected

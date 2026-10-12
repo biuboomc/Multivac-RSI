@@ -19,7 +19,9 @@ from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluatio
 def evaluator_fingerprint(profile: EvalProfile, image: str, runtime_options: Mapping[str, object] | None = None) -> str:
     options = dict(runtime_options or {})
     options = {"serve_timeout_s":float(options.get("serve_timeout_s",7200)),
-               "triton_cache_manager":str(options.get("triton_cache_manager","native"))}
+               "triton_cache_manager":str(options.get("triton_cache_manager","native")),
+               'queue_timeout_s':float(options.get('queue_timeout_s',172800)),
+               'execution_timeout_s':float(options.get('execution_timeout_s',7200))}
     manifest = {"plugin_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "inference_source_sha256": hashlib.sha256(Path(__file__).with_name("rsibench_gpqa_weights.py").read_bytes()).hexdigest(),
                 "cache_compat_source_sha256": hashlib.sha256((Path(__file__).parents[1]/"runtime_compat/triton_cache.py").read_bytes()).hexdigest(),
@@ -56,7 +58,8 @@ class GpqaEvaluationAdapter:
                 if baseline.get("model_fingerprint") != payload_digest(kind="weights", answers={}, path=reference_path):
                     raise ValueError("baseline receipt differs from bound reference model")
             baseline_score = float(baseline["metrics"]["accuracy"])
-        answers = self.scorer(Path(candidate), self.profile, baseline=True) if reference else self.scorer(Path(candidate), self.profile)
+        answers = self.scorer(Path(candidate), self.profile, baseline=True) if reference else self.scorer(
+            Path(candidate),self.profile,provenance=context.get('artifact_source'))
         correct = sum(answers.get(item.id) == item.answer for item in self.profile.items)
         count = len(self.profile.items)
         if not count:

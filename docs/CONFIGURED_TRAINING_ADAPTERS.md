@@ -269,3 +269,9 @@ max_terminal_bytes默认8388608，可配置。可信Host可显式restore_termina
 恢复核对Broker原attempt与候选来源，确认丢失时观察原评分，不再次提交。
 未确认的原ID保持unresolved，Broker身份冲突拒绝。正式native入口在后端构造
 前核验研究证据，worker就绪后再次核验。不能确认原评测时拒绝启动，不重发。
+
+可信评测插件可调用TrainingAction.authorize_artifact(provenance, frozen_path,
+require_gpu=...)，核对公共训练注册表中的完整候选、计划、摘要与终态证据。
+GPU要求还核对已释放的TRAIN资源回执。provenance来自Broker的可信artifact
+handoff execution_context.artifact_source；Agent直接提交的同名metadata不投影
+为执行权威。不能靠候选目录内自写的trainer_meta或device=cuda声明证明训练来源。

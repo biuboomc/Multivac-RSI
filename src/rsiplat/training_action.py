@@ -365,3 +365,27 @@ class TrainingAction:
             candidate=entry['candidate']
             for ref in candidate.artifacts:self.artifacts.resolve(ref)
             return candidate
+
+    def authorize_artifact(self,provenance,path,*,require_gpu=False):
+        """Host-only validation of a frozen copy against a completed owned job.
+
+        Provenance must come from a trusted artifact handoff, not candidate files.
+        Optional resource requirements belong to the task configuration.
+        """
+        from rsiplat.artifacts import path_identity
+        if type(require_gpu) is not bool:raise ValueError('require_gpu must be boolean')
+        if not isinstance(provenance,dict):raise TaskActionError('training artifact provenance is missing')
+        digest=path_identity(Path(path))['sha256']
+        with self._lock:
+            self.validate_handoff_source({'provenance':provenance,'artifact_sha256':digest},self._jobs)
+            entry=self._jobs[provenance['job_id']]
+            if entry['state']!='completed' or not entry.get('terminal_sha256'):
+                raise TaskActionError('training artifact has no completed terminal evidence')
+            self.artifacts.resolve(entry['candidate'].artifacts[0])
+            receipts=entry.get('resource_receipts',[])
+            if require_gpu and not any(r.get('role')=='train' and r.get('gpu_count',0)>0
+                                      and r.get('final_state')=='RELEASED' for r in receipts):
+                raise TaskActionError('training artifact has no released GPU training receipt')
+            return {'job_id':entry['id'],'candidate_id':entry['candidate'].id,
+                    'training_plan_sha256':entry['plan'].sha256,'artifact_sha256':digest,
+                    'terminal_sha256':entry['terminal_sha256']}

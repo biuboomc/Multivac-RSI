@@ -29,9 +29,6 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
     candidate.mkdir(parents=True)
     (candidate / "config.json").write_text("{}", encoding="utf-8")
     (candidate / "model.safetensors").write_bytes(b"weights")
-    (candidate / "trainer_meta.json").write_text(
-        json.dumps({"mode": "sft_smoke", "device": "cuda"}), encoding="utf-8"
-    )
     identity = tmp_path / "id_ed25519"
     identity.write_text("test", encoding="utf-8")
     seen = {}
@@ -91,12 +88,20 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
     monkeypatch.setattr(scorer_module, "wait_serve_healthy", lambda url, **_: seen.setdefault("health_url", url))
     monkeypatch.setattr(scorer_module.urllib.request, "build_opener", lambda *_: Opener())
 
-    scorer = GpqaWeightsScorer(Host(), root, image="registry.test/deploy@sha256:" + "a" * 64)
-    result = scorer(candidate, SimpleNamespace(items=[SimpleNamespace(id="q1", question="Q?")]))
+    def authorize(provenance,path):
+        assert provenance=={'source':'training','job_id':'owned-job'}
+        assert path==candidate.resolve()
+        seen['authorized']=True
+    scorer = GpqaWeightsScorer(Host(), root, image="registry.test/deploy@sha256:" + "a" * 64,
+                              candidate_authorizer=authorize,queue_timeout_s=172800,execution_timeout_s=7200)
+    result = scorer(candidate, SimpleNamespace(items=[SimpleNamespace(id="q1", question="Q?")]),
+                    provenance={'source':'training','job_id':'owned-job'})
     assert result == {"q1": "B"}
     assert seen["resources"]["gpu"] == 1
     assert seen["resources"]["cpu"] == 8
     assert seen["resources"]["mem_gb"] == 128
+    assert seen['authorized'] and seen['resources']['wait_timeout_s']==172800
+    assert seen['resources']['timeout_s']==7200
     assert seen["forward"] == ("replica-user", identity, 8000)
     assert seen["health_url"] == "http://127.0.0.1:18765"
     assert seen["request_url"] == "http://127.0.0.1:18765/v1/chat/completions"
@@ -162,4 +167,14 @@ def test_checkpoint_validator_rejects_adapter_and_dry_run(tmp_path: Path):
     )
     (candidate / "DRY_RUN_NOT_WEIGHTS").write_text("no", encoding="utf-8")
     with pytest.raises(ValueError, match="dry-run"):
+        scorer._candidate(candidate)
+
+
+def test_old_trainer_marker_cannot_authorize_unowned_weights(tmp_path):
+    root=tmp_path/'rsi';candidate=root/'candidate';candidate.mkdir(parents=True)
+    (candidate/'config.json').write_text('{}')
+    (candidate/'model.safetensors').write_bytes(b'fake')
+    (candidate/'trainer_meta.json').write_text(json.dumps({'mode':'sft','device':'cuda'}))
+    scorer=GpqaWeightsScorer(None,root,image='registry.test/gpu@sha256:'+'a'*64)
+    with pytest.raises(ValueError,match='completed owned training provenance'):
         scorer._candidate(candidate)

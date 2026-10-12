@@ -15,6 +15,7 @@ from rsiplat.agent_gate import AgentGateHandler
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.lease import Requester
 from test_configured_training import prepared
+from rsiplat.task_actions import TaskActionError
 
 
 @pytest.mark.parametrize('namespace',['train','infer'])
@@ -131,6 +132,25 @@ def test_host_side_research_submission_is_rejected(entry):
     write('request.json')
     response=host._agent_gate.host_handle({'op':'train.submit','path':'request.json'})
     assert not response['ok'] and not host.gateway._live
+
+
+def test_frozen_training_authorization_uses_owned_evidence_not_files(entry,tmp_path):
+    host,action,cli,write=entry
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','owned')
+    result=cli('wait','owned')['result'];candidate=action.candidate_for_job('owned')
+    import shutil
+    frozen=tmp_path/'frozen';shutil.copytree(host.artifacts.resolve(candidate.artifacts[0]),frozen)
+    provenance={'source':'training','job_id':'owned','candidate_id':candidate.id,
+                'training_plan_sha256':result['plan_sha256']}
+    assert action.authorize_artifact(provenance,frozen)['artifact_sha256']==candidate.artifacts[0].sha256
+    with pytest.raises(TaskActionError,match='GPU training receipt'):
+        action.authorize_artifact(provenance,frozen,require_gpu=True)
+    with pytest.raises(ValueError,match='completed owned training candidate'):
+        action.authorize_artifact({**provenance,'job_id':'foreign'},frozen)
+    (frozen/'trainer_meta.json').write_text(json.dumps({'mode':'sft','device':'cuda'}))
+    with pytest.raises(ValueError,match='completed owned training candidate'):
+        action.authorize_artifact(provenance,frozen)
 
 
 def test_request_symlink_cannot_escape_workspace(entry,tmp_path):

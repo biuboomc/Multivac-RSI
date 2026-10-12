@@ -691,6 +691,10 @@ class EvalBroker:
                 root = self._state_path.parent if self._state_path is not None else self.workroot
                 target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
+                if binding is not None:
+                    # Only the trusted handoff supplies producer provenance;
+                    # arbitrary Agent metadata cannot become execution authority.
+                    target['execution_context']['artifact_source']=thaw_json(binding.provenance)
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
                 self._validate_handle(aid, handle)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}

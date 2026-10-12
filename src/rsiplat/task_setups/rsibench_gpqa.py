@@ -125,8 +125,15 @@ def bind_gpqa_run(
         writable.chmod(0o777)
     pkg = prepared_package if prepared_package is not None else load_gpqa_lifecycle_package(package, eval_image=eval_image)
     runtime = pkg.host.run_intent.evaluation["evaluator_runtime"]
+    def authorize(provenance,path):
+        action=host.training_action()
+        if action is None:raise ValueError('GPQA training service is not bound')
+        return action.authorize_artifact(provenance,path,require_gpu=True)
     scorer = GpqaWeightsScorer(host, rsi_root, image=eval_image, serve_timeout_s=float(runtime.get("serve_timeout_s",7200)),
-                             triton_cache_manager=str(runtime.get("triton_cache_manager","native")))
+                             triton_cache_manager=str(runtime.get("triton_cache_manager","native")),
+                             candidate_authorizer=authorize,
+                             queue_timeout_s=float(runtime.get('queue_timeout_s',172800)),
+                             execution_timeout_s=float(runtime.get('execution_timeout_s',7200)))
     registry = default_evaluation_registry()
     # Initialize a frozen reference; evaluation starts only on the Agent's
     # explicit typed request. It is separate from trained candidate attempts.

@@ -36,7 +36,7 @@ def test_gpqa_plugin_uses_frozen_candidate_and_public_lifecycle_without_gold_pro
     package = load_task_package(PACKAGE)
     registry = default_evaluation_registry()
     observed = []
-    def scorer(path, profile):
+    def scorer(path, profile,*,provenance=None):
         observed.append(path)
         assert path.is_relative_to(tmp_path / "heval/frozen_candidates")
         assert (path / "model.safetensors").read_bytes() == b"weights"
@@ -93,7 +93,7 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
         path.mkdir(parents=True)
         (path / "model.safetensors").write_bytes(content)
     observed = []
-    def scorer(path, profile, *, baseline=False):
+    def scorer(path, profile, *, baseline=False,provenance=None):
         observed.append((path, baseline))
         if fail_first_baseline and len(observed) == 1:
             raise RuntimeError("private evaluator infrastructure error")

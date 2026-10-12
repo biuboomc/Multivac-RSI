@@ -435,3 +435,31 @@ with HTTP200, and native Gemini model retrieval returns404. Record:
 `docs/evidence/2026-10-13-api-model-metadata.json`. Do not interpret HTTP200 alone
 as a usable model-cap contract or substitute assumed alias limits for reviewed
 request bounds. The original API/model selection remains unchanged.
+
+## GPQA public training handoff preparation (2026-10-13)
+
+Inspection found that the scorer still required fixed_trainer's trainer_meta.json
+despite migration to LlamaFactory. It was absent from legitimate framework output
+and self-asserted, so it is no longer an authorization source. Shared
+TrainingAction.authorize_artifact checks trusted producer binding, completed jobs,
+frozen content, terminal evidence and optional GPU receipts. Broker projects
+artifact_source only from its trusted binding. GPQA selects the GPU requirement
+in its plugin; no benchmark branch was added to the common layer. Missing/forged
+provenance and changed frozen output are rejected.
+
+Queue and execution deadlines now come from frozen runtime options. Examples
+select172800/7200, with separate Agent/task wall ceilings covering one reference,
+five sequential train/eval rounds and initial Agent allocation. GPU/LLM totals
+remain independent finite budgets. The example selects verified LlamaFactory
+image/version, native template=null, bf16 and final-only model saving. Actual
+MiniCPM tree digest is d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b,
+size5043808545 bytes, recorded in source/development_records.
+
+96 Linux checks cover ownership, forged metadata, frozen-copy mutation, GPU
+receipt requirements, scorer wiring, Broker and run configuration. Initial
+failures were in new test setup (duplicate unchanged payload) and an old
+placeholder expectation; corrected cases passed. Plugin check passed with no
+resource/model dispatch. Validation archives are under
+source/runtime/gpqa-owned-provenance-validation*-20261013.
+Actual GPU training/full100/five rounds remain pending; control address,
+API request-bound evidence and real protocol acceptance are still required.

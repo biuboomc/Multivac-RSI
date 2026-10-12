@@ -25,7 +25,16 @@ print(path_identity("/path/to/materialized-model")["sha256"])
 training选择全参SFT、1 epoch、seed23、单卡8 CPU/128 GiB；mutable_fields
 为空，Agent修改合成数据。allow_model_evolution开启，后续轮可使用此前已
 完成、归属核验的模型。全参SFT替代原固定LoRA recipe须在复现报告中说明。
-真实LlamaFactory/MiniCPM兼容性仍未验收。
+离线MiniCPM加载和原生模板已检查；GPU实训及完整100题仍未验收。
+
+评分产物不再依赖旧fixed_trainer的trainer_meta.json。可信train.evaluate交接提供
+作业/计划/候选身份，公共训练注册表核对冻结产物摘要、终态证据及已释放GPU回执。
+伪造文件、手工eval提交中的artifact_source字段不能替代这条来源链。
+排队期限与执行期限分别来自evaluation_runtime_options.queue_timeout_s和
+execution_timeout_s；示例为48h和2h。训练服务的ready_timeout_s也显式配置为48h。
+Agent及任务wall预算覆盖一次参考加五轮训练/评测的顺序分配窗口，GPU/令牌预算
+仍独立限制总量。示例固定save_strategy=no、save_only_model=true，只保留最终
+模型，避免每轮重复存优化器和中间checkpoint；这是环境/存储配置，不由Host代选数据。
 
 TaskSpec.extra.service_only_roles限制train/infer直接申请；本任务仅绑定
 训练服务，Agent不能绕过recipe权限另建原始TRAIN租约。其他资源仍受角色

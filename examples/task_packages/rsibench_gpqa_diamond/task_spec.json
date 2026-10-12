@@ -6,7 +6,7 @@
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
   "budget": {
-    "wall_s": 21600,
+    "wall_s": 2163600,
     "gpu_s": 7200,
     "llm_tokens": 12000000,
     "lease_count": 50,
@@ -192,6 +192,8 @@
       }
     },
     "evaluation_runtime_options": {
+      "queue_timeout_s": 172800,
+      "execution_timeout_s": 7200,
       "serve_timeout_s": 7200,
       "triton_cache_manager": "same_directory"
     },
@@ -204,7 +206,11 @@
       "train",
       "infer"
     ],
+    "service_execution": {
+      "train": {"ready_timeout_s": 172800},
+      "infer": {"ready_timeout_s": 172800}
+    },
     "training_interface": "configured_training",
-    "training_adaptation": "The selected full-weight LlamaFactory recipe replaces the former fixed LoRA trainer. Real library/model compatibility remains unverified."
+    "training_adaptation": "Full-weight LlamaFactory replaces the former fixed LoRA trainer. Offline MiniCPM loading and native-template parsing are checked; GPU training and the full GPQA protocol remain unverified."
   }
 }

@@ -432,7 +432,8 @@ def test_configured_gpqa_plugin_binds_public_assets_without_eager_evaluation(tmp
         raw['training']['assets']['fixture']={'path':str(live),'sha256':ref.sha256}
         from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
         calls=[]
-        def fixture_score(self,path,profile,*,baseline=False):
+        def fixture_score(self,path,profile,*,baseline=False,provenance=None):
+            if not baseline:assert provenance['source']=='training'
             calls.append((baseline,len(profile.items)))
             correct=10 if baseline else 10+10*int((path/'model.safetensors').read_text())
             return {item.id:item.answer if index<correct else 'INVALID' for index,item in enumerate(profile.items)}
@@ -519,8 +520,9 @@ def test_gpqa_example_routes_every_worker_file_into_its_run(tmp_path):
     source = Path(__file__).resolve().parents[1] / 'examples/run_configs/rsibench_gpqa_worker.json'
     raw = json.loads(source.read_text(encoding='utf-8'))
     assert raw['run_dir'].startswith('/mnt/shared-storage-user/account/rsi/runs/')
-    assert raw['training']['model']['sha256']=='REPLACE_WITH_MODEL_TREE_SHA256'
-    with pytest.raises(ValueError,match='training asset'):RunConfig.load(source)
+    import re
+    assert re.fullmatch('[0-9a-f]{64}',raw['training']['model']['sha256'])
+    RunConfig.load(source)  # Published site receipt replaces the former identity placeholder.
     # Structural checks use explicit fixture values, not alleged real model identities.
     raw['training']['model']['sha256']='a'*64
     raw['package']=str((source.parent/raw['package']).resolve())

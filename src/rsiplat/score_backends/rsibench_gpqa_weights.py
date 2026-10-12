@@ -89,24 +89,35 @@ class GpqaWeightsScorer:
     """Callable passed to EvalBroker as its Host-only weights_scorer."""
 
     def __init__(self, host: Host, rsi_root: Path, *, image: str, port: int = 8000, serve_timeout_s: float = 7200,
-                 triton_cache_manager: str = "native"):
+                 triton_cache_manager: str = "native", candidate_authorizer=None,
+                 queue_timeout_s: float = 172800, execution_timeout_s: float = 7200):
         if "@sha256:" not in image:
             raise ValueError("GPQA evaluation image must be digest-pinned")
         self.host = host
         self.rsi_root = Path(rsi_root).resolve()
         self.image = image
         self.port = int(port)
+        import math
+        if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0
+               for v in (queue_timeout_s,execution_timeout_s)):
+            raise ValueError('GPQA queue and execution deadlines must be finite and positive')
+        self.queue_timeout_s=float(queue_timeout_s)
+        self.execution_timeout_s=float(execution_timeout_s)
+        if candidate_authorizer is not None and not callable(candidate_authorizer):
+            raise ValueError('candidate_authorizer must be callable')
+        self.candidate_authorizer=candidate_authorizer
         if serve_timeout_s <= 0:
             raise ValueError("serve_timeout_s must be positive")
         self.serve_timeout_s = float(serve_timeout_s)
         if triton_cache_manager not in {"native", "same_directory"}:
             raise ValueError("unsupported triton_cache_manager")
         self.triton_cache_manager = triton_cache_manager
-        self.runtime_fingerprint_options = {"serve_timeout_s":self.serve_timeout_s,"triton_cache_manager":triton_cache_manager}
+        self.runtime_fingerprint_options = {"serve_timeout_s":self.serve_timeout_s,"triton_cache_manager":triton_cache_manager,
+            'queue_timeout_s':self.queue_timeout_s,'execution_timeout_s':self.execution_timeout_s}
         self.last_meta: dict[str, object] = {}
         self.baseline_reference: Path | None = None
 
-    def _candidate(self, path: Path, *, baseline: bool = False) -> Path:
+    def _candidate(self, path: Path, *, baseline: bool = False, provenance=None) -> Path:
         candidate = Path(path).resolve()
         try:
             candidate.relative_to(self.rsi_root)
@@ -126,23 +137,20 @@ class GpqaWeightsScorer:
             if self.baseline_reference is None or candidate != self.baseline_reference.resolve():
                 raise ValueError("baseline must be the Host-frozen reference model")
             return candidate
-        meta_file = candidate / "trainer_meta.json"
-        if not meta_file.is_file():
-            raise ValueError("checkpoint lacks fixed-trainer provenance")
-        meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        if meta.get("mode") not in {"sft", "sft_smoke"} or meta.get("device") != "cuda":
-            raise ValueError("checkpoint is not a GPU-trained fixed-trainer output")
+        if self.candidate_authorizer is None:
+            raise ValueError('checkpoint requires completed owned training provenance')
+        self.candidate_authorizer(provenance,candidate)
         return candidate
 
-    def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False) -> dict[str, str]:
-        candidate = self._candidate(path, baseline=baseline)
+    def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False, provenance=None) -> dict[str, str]:
+        candidate = self._candidate(path, baseline=baseline,provenance=provenance)
         in_shared_mount = candidate.is_relative_to(self.rsi_root)
         worker_model = PurePosixPath(PLATFORM_MOUNT_ROOT.as_posix()) / candidate.relative_to(self.rsi_root).as_posix() if in_shared_mount else PurePosixPath("/job/frozen_model")
         generation = "gpqa-heval-" + uuid.uuid4().hex[:10]
         compute = self.host.host_compute()
         lease = self.host.request_deploy(
             generation, gpu=1, cpu=8, mem_gb=128,
-            image=self.image, timeout_s=7200, wait_timeout_s=7200,
+            image=self.image, timeout_s=self.execution_timeout_s, wait_timeout_s=self.queue_timeout_s,
         )
         try:
             gpu_probe = compute.connect_exec(lease, ["python3","-c",
