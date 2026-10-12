@@ -26,7 +26,7 @@
     "harness": "dsh",
     "python": "python3",
     "session_id": "aar-agent",
-    "timeout_s": 21600,
+    "timeout_s": 1983600,
     "transport": "compute_worker",
     "worker": {
       "gate": {
@@ -51,7 +51,7 @@
       "control_python": "/usr/bin/python3",
       "enforce_network_policy": true,
       "proc_runtime_writes": true,
-      "ready_timeout_s": 7200,
+      "ready_timeout_s": 172800,
       "rsi_host_root": "{run_dir}",
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "worker_python_by_image": {
@@ -101,7 +101,7 @@
       "suite_dir": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/aar_sycophancy/suite_pinned_20261010",
       "train_image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
       "train_python": "/usr/bin/python3.12",
-      "train_queue_timeout_s": 7200,
+      "train_queue_timeout_s": 172800,
       "train_timeout_s": 1800,
       "upstream_root": "/mnt/shared-storage-user/account/rsi/source/sources/aar"
     },

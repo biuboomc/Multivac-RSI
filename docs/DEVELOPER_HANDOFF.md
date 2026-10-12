@@ -1,7 +1,7 @@
 # 开发接手入口
 
 更新：2026-10-13。开发分支：`repro/platform-consolidation`。本文整理截至
-`a0f3b01` 的代码和实际观察，并补充无 Windows 访问权的交接方式；不是新的实跑授权。
+当前整合分支的代码和实际观察，并补充无 Windows 访问权的交接方式；不是新的实跑授权。
 原工作树是 `D:\test_for_skill\rsi-platform-posttrain`，接手不依赖访问它。
 仓库内未跟踪的 `uv.lock` 是用户文件，不要覆盖或删除。
 
@@ -17,20 +17,20 @@ GitHub 仓库：`https://github.com/biuboomc/rsi-platform`。
 
 ```text
 /mnt/shared-storage-user/account/rsi/source/development_records/handoff-20261013/
-  DEVELOPER_HANDOFF.md       本文的独立副本
-  manifest.json             实际提交、分支、bundle 路径和 SHA256
+  LATEST.json               最新提交、checkout、bundle 路径和 SHA256（先读）
+  DEVELOPER_HANDOFF.md       历史独立副本；以 LATEST.json 指向的版本为准
+  manifest.json             首次交接记录；不是最新提交指针
 ```
 
-可直接继续开发的完整 Git checkout：
-`/mnt/shared-storage-user/account/rsi/source/code/platform-handoff-20261013`。
-先运行 `git status --short` 和 `git log -1 --oneline`，与 manifest 中的 commit 核对。
+可直接继续开发的完整 Git checkout 和 bundle 路径从 `LATEST.json` 读取。
+先运行 `git status --short` 和 `git log -1 --oneline`，与 latest_commit 核对。
 README、技能、代码、测试、示例与 docs/evidence 都包含在 checkout；不要求本机文件。
 
 若要建立自己的 checkout，可从同机完整 bundle 克隆：
 
 ```bash
-git clone --branch repro/platform-consolidation \
-  /mnt/shared-storage-user/account/rsi/source/source_archives/platform-consolidation-20261013.bundle \
+bundle=$(python3 -c 'import json; print(json.load(open("/mnt/shared-storage-user/account/rsi/source/development_records/handoff-20261013/LATEST.json"))["bundle"])')
+git clone --branch repro/platform-consolidation "$bundle" \
   /mnt/shared-storage-user/account/rsi/source/code/my-platform-development
 cd /mnt/shared-storage-user/account/rsi/source/code/my-platform-development
 git remote set-url origin https://github.com/biuboomc/rsi-platform.git
@@ -41,7 +41,7 @@ git log -1 --oneline
 目标路径应是自己的新目录，不能覆盖任何既有 run 或 source snapshot。
 bundle 是完整分支历史，不需要 GitHub 上已有相同提交。它不打包模型和环境；
 运行资产、固定评测材料、镜像 receipt 和 native evidence 从下文的远端 source/runs
-读取。使用前核对 manifest SHA256。以后是否推送 GitHub 由仓库维护者决定。
+读取。使用前核对 LATEST.json 的 bundle_sha256。以后是否推送 GitHub 由仓库维护者决定。
 
 `/home/account/rsi-platform-gpqa-20260929` 是旧远端工作树，最后核对 HEAD 为
 `57b487b`，不要把它当成最新整合分支。旧快照、历史 PID 和下载目录只是证据索引。
@@ -170,29 +170,25 @@ Agent 决定研究改动、执行请求、下一轮和最终候选；Host 执行
 
 ## 7. 接手后最先解决什么
 
-后续更新：下列最小闭环步骤已经由run20完成。现在先读取完整证据与审计，
+后续更新：最小闭环已经由run20完成。现在先读取完整证据与审计，
 继续MiniCPM/五项配置准备，并解决API硬预算的路由上界依据；不重跑已完成的
 最小闭环来凑次数，不把本文的旧run19排查步骤误当成当前阻塞点。
 MiniCPM加载与原生模板CPU检查已通过，见
 `docs/evidence/2026-10-13-minicpm-llamafactory-compatibility.json`，GPU实训仍待验收。
 
-1. 不启动五任务。先核对最新 API profile 与真实 native Harness 的工具/连续会话兼容，
-   保留用户的研究输出额度和两小时请求超时。
-2. 从 run19 原生轨迹核对请求 identity 错误，而不是归因于模型大小。
-   `training_action.submit` 要求稳定 `request_id`，格式
-   `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`；`path` 指向请求 JSON 文件，不能直接传 data 目录。
-   再核对描述接口、CLI 帮助和启动技能是否让 Agent 获取完整协议。
-   `1ab1a11` 技能已有通用等待/格式经验；后续提交已补 submit_schema、ID 格式和
-   CLI 完整示例，并拒绝把 `--request` 缩写成 `--request-id`。检查最新进度与提交。
-3. 研究恢复应是 Agent 看反馈后自己修正。Host 可修接口/schema/技能、环境和配置，
-   不能编训练数据、续轮 prompt 或替 Agent 提交下一次研究操作。
-4. 用户恢复执行后，准备新的不可变 source snapshot 和独立 run，带启动技能与选定 API。
-   真实验收：Agent 自造数据 → LlamaFactory 训练 → 自造公开 probe → vLLM 成功推理 →
-   lm-eval 固定评测 → 读反馈并修改 → 第二轮 → 明确最终选择和停止。
-5. 用 `collect_evidence.py`、native trace/checkpoint、Monitor 与资源回执交叉验证；
-   所有要求在同一 Agent 会话下完成。失败和零分如实记录。
-6. 最小闭环通过后再逐项复现；每项说明新增的公共能力与纯配置/插件差异。
-   接着补真实恢复、其他评测库与多层 RSI；Monitor 网页排在最小闭环之后。
+1. API 路由上界依据仍缺：保留原 API 和研究输出额度，核实实际上游模型的上下文/
+   总输出上限，再完成硬预算准入；不要切回本地 Driver 或编造上限。
+2. GPQA 已用可信完成训练作业和权重摘要取代旧 trainer_meta.json 门禁；接着验证
+   MiniCPM GPU训练与固定100题、五轮协议，CPU模板检查不能代替它。
+3. AAR训练等待已复用公共 readiness helper，57项相关Linux检查通过。例子中的训练
+   排队为48h，总wall预算同步扩大；训练执行仍是任务声明的30分钟。AAR私有评测
+   尚有单独的一次wait路径，未证明所有阶段均支持48h队列，不要混报。
+4. 将 AAR审核后的执行、AI4AI固定replay接到公共计划/作业/回执生命周期。
+   保留审核和固定重训语义；原生运行接回与取消仍待实现和验收。
+5. 研究恢复应由 Agent 看反馈后自己修正。Host 可以修接口、技能、环境和配置，
+   不能编训练数据、续轮prompt或替Agent提交下一次研究操作。
+6. 五项真实验收后继续恢复负例、其他评测库、多层RSI和外部用户可复建性。
+   Monitor网页后做。新运行始终使用不可变快照和独立目录。
 
 ## 8. 不要重复踩的坑与验证入口
 

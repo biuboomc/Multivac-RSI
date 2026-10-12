@@ -46,5 +46,9 @@ examples/config_fragments/research_service_routes.json。它限制API入口，�
 4. 每项先检查配置、能力与CPU流程，真实实验恢复后再验收实际库、模型、
    Agent多轮和完整评测集。每次运行记录独立目录、冻结配置、轨迹与回执。
 
-尚未完成真实LlamaFactory/vLLM/lm-eval组合验收，也未完成生产Backend的
-原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。
+2026-10-13更新：run20已完成同一Agent会话内LlamaFactory/vLLM/lm-eval操作闭环，
+两轮评分0.0，四条推理文本为空；不证明性能提升或MiniCPM训练成功。
+AAR训练等待现复用公共readiness helper：观察超时/查询失败复用原申请，
+READY前不传输或执行，队列期限/失败状态回收资源。样例训练队列48h，
+总wall预算扩大；30分钟训练协议保留。私有评测等待仍待迁移。
+尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。

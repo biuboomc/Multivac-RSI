@@ -17,6 +17,7 @@ import uuid
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import LeaseSpec, Role,LeaseRejected
+from rsiplat.compute.readiness import wait_compute_ready
 from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 from rsiplat.score_backends.aar_evaluation import validate_weights
 
@@ -68,7 +69,7 @@ class AarReviewedTrainer:
                     'resource','resource_unavailable',True)) from None
             raise
         try:
-            compute.wait(lease,'READY',spec.queue_timeout_s)
+            wait_compute_ready(compute,lease,spec.queue_timeout_s)
             compute.put(lease,closure,'/job/method')
             compute.put(lease,spec.base_model,'/job/base')
             result = compute.exec(lease,[spec.python,'/job/method/run.py',
