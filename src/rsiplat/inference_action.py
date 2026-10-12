@@ -34,30 +34,39 @@ class InferenceAction:
             self.jobs.restore_terminal(artifacts=artifacts,ledger=ledger,validate_result=lambda snapshot:
                 self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
 
-    def _restore_running(self,host,ledger):
+    @staticmethod
+    def prepare_running_restore(*,evidence,adapter,catalog,artifacts,input_roots,ledger,retention_journal):
+        """Validate retained work without attaching resources or dispatching commands."""
         from rsiplat.operation_execution_recovery import OperationExecutionRecovery
-        if any(not callable(getattr(self.adapter,name,None)) for name in ('collect','validate_inputs','validate_retained_resource')):
+        if any(not callable(getattr(adapter,name,None)) for name in ('collect','validate_inputs','validate_retained_resource')):
             raise ValueError('inference adapter does not implement original collection validation')
-        inventory=self.jobs.evidence.state_inventory();terminal=[];active=[]
+        inventory=evidence.state_inventory();terminal=[];active=[]
         for identifier,state in inventory.items():
             if state.get('state') in {'completed','failed'}:terminal.append(identifier);continue
-            snapshot=self.jobs.evidence.active_snapshot(identifier,artifacts=self.artifacts)
+            snapshot=evidence.active_snapshot(identifier,artifacts=artifacts)
             manifest=snapshot['manifest'];body=manifest['payload']['request'];candidate=Candidate.from_dict(manifest['payload']['candidate'])
-            if self.catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():raise ValueError('running inference model source differs')
+            if catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():raise ValueError('running inference model source differs')
             relative=workspace_relative(body['items_path'])
-            if not any(relative==root or root in relative.parents for root in self.input_roots):raise ValueError('running inference inputs are outside configured roots')
+            if not any(relative==root or root in relative.parents for root in input_roots):raise ValueError('running inference inputs are outside configured roots')
             items=ArtifactRef(**manifest['inputs']['items'])
-            self.adapter.validate_inputs(candidate,items,artifacts=self.artifacts)
+            adapter.validate_inputs(candidate,items,artifacts=artifacts)
             expected=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
-                'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
+                'adapter':adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
             if manifest['binding_sha256']!=expected:raise ValueError('running inference semantic binding differs')
-            recovered=OperationExecutionRecovery(evidence=self.jobs.evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
-                artifacts=self.artifacts,ledger=ledger,retention_journal=host.gateway.retention_journal)
+            recovered=OperationExecutionRecovery(evidence=evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
+                artifacts=artifacts,ledger=ledger,retention_journal=retention_journal)
             if len(recovered.snapshots)!=1:raise ValueError('batch inference collection requires one original resource')
             lid=next(iter(recovered.snapshots));request_id=recovered.command(lid)
             from rsiplat.config_snapshot import thaw_json
-            self.adapter.validate_retained_resource(thaw_json(recovered.snapshots[lid]['lease']['spec']),candidate)
+            adapter.validate_retained_resource(thaw_json(recovered.snapshots[lid]['lease']['spec']),candidate)
             active.append((snapshot,candidate,items,recovered,lid,request_id))
+        for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=terminal):
+            InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,artifacts=artifacts)
+        return terminal,active
+
+    def _restore_running(self,host,ledger):
+        terminal,active=self.prepare_running_restore(evidence=self.jobs.evidence,adapter=self.adapter,catalog=self.catalog,
+            artifacts=self.artifacts,input_roots=self.input_roots,ledger=ledger,retention_journal=host.gateway.retention_journal)
         self.jobs.restore_terminal(artifacts=self.artifacts,ledger=ledger,identifiers=terminal,validate_result=lambda snapshot:
             self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
         for snapshot,candidate,items,recovered,lid,request_id in active:

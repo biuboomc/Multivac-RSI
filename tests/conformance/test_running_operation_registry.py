@@ -154,6 +154,29 @@ def test_inference_bad_catalog_rejected_before_any_resource_attachment(interrupt
 
 
 @pytest.mark.parametrize('which',['training','inference'])
+def test_running_restore_preparation_is_evidence_only(request,which):
+    fixture=request.getfixturevalue('interrupted_'+which)
+    host,backend,action=fixture[:3]
+    before={path.relative_to(host.run_dir):path.read_bytes() for path in (host.run_dir/'control').rglob('*') if path.is_file()}
+    ledger_before=host.ledger.path.read_bytes()
+    if which=='training':
+        refs,policy,_=fixture[3:]
+        terminal,active=TrainingAction.prepare_running_restore(evidence=action.evidence,adapter=action.adapter,
+            policy=policy,model=refs['model'],artifacts=host.artifacts,fixed_inputs={'fixture':refs['fixture']},
+            data_roots=action.data_roots,allow_model_evolution=False,ledger=host.ledger,
+            retention_journal=host.gateway.retention_journal)
+    else:
+        candidate,_=fixture[3:]
+        terminal,active=InferenceAction.prepare_running_restore(evidence=action.jobs.evidence,adapter=action.adapter,
+            catalog=CandidateCatalog({'initial':candidate}),artifacts=host.artifacts,input_roots=action.input_roots,
+            ledger=host.ledger,retention_journal=host.gateway.retention_journal)
+    assert not terminal and len(active)==1
+    assert backend.attachments==0 and backend.provisions==1 and backend.starts==1
+    assert host.ledger.path.read_bytes()==ledger_before
+    assert {path.relative_to(host.run_dir):path.read_bytes() for path in (host.run_dir/'control').rglob('*') if path.is_file()}==before
+
+
+@pytest.mark.parametrize('which',['training','inference'])
 def test_restored_collection_does_not_skip_adapter_output_validation(request,monkeypatch,which):
     fixture=request.getfixturevalue('interrupted_'+which)
     old,backend,action=fixture[:3]

@@ -147,6 +147,14 @@ class LLM:
     else:(model/'model.safetensors').unlink()
     frozen_config=(config.run_dir/'control/run_config.json').read_bytes()
     if case in {'ok','inference','lost_ack'}:
+        from rsiplat.research_recovery import preflight_research
+        from rsiplat.evaluation_runtime import default_evaluation_registry
+        before={path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}
+        ledger_before=(config.run_dir/'ledger.jsonl').read_bytes()
+        preflight_research(config,default_evaluation_registry(),recover_running=True)
+        assert state['launches']==1
+        assert (config.run_dir/'ledger.jsonl').read_bytes()==ledger_before
+        assert {path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}==before
         assert run_from_config(config,resume=resume)['ok'] is True
         assert state['launches']==2
     else:

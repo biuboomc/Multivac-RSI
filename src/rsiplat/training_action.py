@@ -65,43 +65,45 @@ class TrainingAction:
             if ledger is None:raise ValueError('restored training requires the original ledger')
             self._restore_terminal(ledger)
 
-    def _restore_running(self,host,ledger):
+    @staticmethod
+    def prepare_running_restore(*,evidence,adapter,policy,model,artifacts,fixed_inputs,data_roots,allow_model_evolution,ledger,retention_journal):
+        """Validate retained work without attaching resources or dispatching commands."""
         from rsiplat.operation_execution_recovery import OperationExecutionRecovery
-        if any(not callable(getattr(self.adapter,name,None)) for name in ('collect','validate_plan','validate_authorized_recipe')):
+        if any(not callable(getattr(adapter,name,None)) for name in ('collect','validate_plan','validate_authorized_recipe')):
             raise ValueError('training adapter does not implement original collection validation')
-        inventory=self.evidence.state_inventory()
+        inventory=evidence.state_inventory()
         terminal=[identifier for identifier,state in inventory.items() if state.get('state') in {'completed','failed'}]
-        self._jobs=self.validate_retained_snapshots(self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger,identifiers=terminal),
-            adapter=self.adapter,policy=self.policy,allow_model_evolution=self.allow_model_evolution)
+        jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=terminal),
+            adapter=adapter,policy=policy,allow_model_evolution=allow_model_evolution)
         active=[]
         for identifier in inventory:
             if identifier in terminal:continue
-            snapshot=self.evidence.active_snapshot(identifier,artifacts=self.artifacts)
+            snapshot=evidence.active_snapshot(identifier,artifacts=artifacts)
             state=snapshot['state'];manifest=snapshot['manifest'];payload=manifest['payload'];body=payload['request']
             plan=TrainingPlan.from_dict(payload['plan'])
-            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=self.policy.sha256:
+            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=policy.sha256:
                 raise ValueError('running training plan or permission policy differs')
             parent=Candidate.from_dict(payload['parent']) if payload['parent'] else None
             if body.get('base_job_id') is not None:
-                previous=self._jobs.get(body['base_job_id'])
-                if (not self.allow_model_evolution or previous is None or previous['candidate'] is None or parent is None
+                previous=jobs.get(body['base_job_id'])
+                if (not allow_model_evolution or previous is None or previous['candidate'] is None or parent is None
                     or parent.to_dict()!=previous['candidate'].to_dict()):raise ValueError('running training parent is not completed and owned')
-                model=parent.artifacts[0]
+                requested_model=parent.artifacts[0]
             else:
                 if parent is not None:raise ValueError('running initial training cannot invent a parent')
-                model=self.model
-            if plan.inputs['model'].sha256!=model.sha256:raise ValueError('running training model source differs')
+                requested_model=model
+            if plan.inputs['model'].sha256!=requested_model.sha256:raise ValueError('running training model source differs')
             relative=workspace_relative(body['data_path'])
-            if not any(relative==root or root in relative.parents for root in self.data_roots):raise ValueError('running training data is outside configured roots')
-            if any(plan.inputs.get(name)!=ref for name,ref in self.fixed_inputs.items()):
+            if not any(relative==root or root in relative.parents for root in data_roots):raise ValueError('running training data is outside configured roots')
+            if any(plan.inputs.get(name)!=ref for name,ref in fixed_inputs.items()):
                 raise ValueError('running training fixed inputs differ')
-            expected=self.policy.apply(body.get('changes',{}))
-            self.adapter.validate_authorized_recipe(plan,expected,artifacts=self.artifacts)
-            if _digest({'request':body,'model':model.sha256,'data':plan.inputs['data'].sha256,'policy':self.policy.sha256})!=manifest['binding_sha256']:
+            expected=policy.apply(body.get('changes',{}))
+            adapter.validate_authorized_recipe(plan,expected,artifacts=artifacts)
+            if _digest({'request':body,'model':requested_model.sha256,'data':plan.inputs['data'].sha256,'policy':policy.sha256})!=manifest['binding_sha256']:
                 raise ValueError('running training semantic binding differs')
-            self.adapter.validate_plan(plan,artifacts=self.artifacts)
-            recovered=OperationExecutionRecovery(evidence=self.evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
-                artifacts=self.artifacts,ledger=ledger,retention_journal=host.gateway.retention_journal)
+            adapter.validate_plan(plan,artifacts=artifacts)
+            recovered=OperationExecutionRecovery(evidence=evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
+                artifacts=artifacts,ledger=ledger,retention_journal=retention_journal)
             if len(recovered.snapshots)!=1:raise ValueError('training plan collection requires one original resource')
             lid=next(iter(recovered.snapshots));request_id=recovered.command(lid)
             if thaw_json(recovered.snapshots[lid]['lease']['spec'])!={**asdict(plan.lease),'role':plan.lease.role.value}:
@@ -109,6 +111,12 @@ class TrainingAction:
             entry={'id':identifier,'state':'running','plan':plan,'binding':manifest['binding_sha256'],'candidate':None,
                 'manifest_sha256':state['manifest_sha256'],'usage':None,'parent':parent,'request':body}
             active.append((entry,recovered,lid,request_id))
+        return jobs,active
+
+    def _restore_running(self,host,ledger):
+        self._jobs,active=self.prepare_running_restore(evidence=self.evidence,adapter=self.adapter,policy=self.policy,
+            model=self.model,artifacts=self.artifacts,fixed_inputs=self.fixed_inputs,data_roots=self.data_roots,
+            allow_model_evolution=self.allow_model_evolution,ledger=ledger,retention_journal=host.gateway.retention_journal)
         for entry,recovered,lid,request_id in active:
             compute=recovered.attach(host)[lid]
             service,capture=self.service.for_restored_compute(compute).with_receipt_capture()

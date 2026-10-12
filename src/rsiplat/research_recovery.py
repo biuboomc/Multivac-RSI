@@ -19,6 +19,12 @@ from rsiplat.evaluation_handoff import EvaluationHandoffs
 
 
 def preflight_terminal_research(config,registry):
+    return preflight_research(config,registry)
+
+
+def preflight_research(config,registry,*,recover_running=False):
+    """Verify original research evidence before constructing any compute backend."""
+    if type(recover_running) is not bool:raise ValueError('recover_running must be boolean')
     if not (config.training or config.inference):return
     root=Path(config.run_dir)
     path=root/'control/authority.json'
@@ -31,7 +37,18 @@ def preflight_terminal_research(config,registry):
     ledger=Ledger(ledger_path,load_existing=True)
     if not any(entry.ref=='budget.start' for entry in ledger.of_kind(LedgerKind.NOTE)):
         raise ValueError('research recovery budget start is missing')
-    Budget.resume(TaskSpec.from_dict(authority.to_dict()['task_spec']).budget,ledger)
+    task=TaskSpec.from_dict(authority.to_dict()['task_spec'])
+    Budget.resume(task.budget,ledger)
+    retention=None
+    if recover_running:
+        from rsiplat.compute.retention_journal import RetentionJournal
+        retention_root=root/'control/compute_leases'
+        if not retention_root.is_dir():raise ValueError('retained compute journal missing')
+        settings=task.extra.get('compute_retention',{})
+        if not isinstance(settings,dict) or set(settings)-{'max_checkpoint_bytes'}:
+            raise ValueError('compute_retention accepts only max_checkpoint_bytes')
+        retention=RetentionJournal(retention_root,ledger,{'run_authority_sha256':authority.fingerprint},
+            max_checkpoint_bytes=settings.get('max_checkpoint_bytes',4194304))
     if not (root/'artifacts').is_dir():raise ValueError('retained research artifact store missing')
     artifacts=ArtifactStore(root/'artifacts');jobs={}
     if config.training:
@@ -41,9 +58,16 @@ def preflight_terminal_research(config,registry):
             artifacts=artifacts,restore=True,max_bytes=cfg['max_manifest_bytes'])
         evidence=OperationEvidence(kind='training',root=root/'control/training',authority=bound,
             max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'])
-        jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger),
-            adapter=selected_training_adapter(cfg['adapter_config'],registry),
-            policy=TrainingRecipePolicy(cfg['recipe'],cfg['mutable_fields']),allow_model_evolution=cfg['allow_model_evolution'])
+        adapter=selected_training_adapter(cfg['adapter_config'],registry)
+        policy=TrainingRecipePolicy(cfg['recipe'],cfg['mutable_fields'])
+        if recover_running:
+            jobs,_=TrainingAction.prepare_running_restore(evidence=evidence,adapter=adapter,policy=policy,
+                model=refs['model'],artifacts=artifacts,fixed_inputs={name:refs['asset.'+name] for name in cfg['assets']},
+                data_roots=tuple(Path(value) for value in cfg['data_roots']),allow_model_evolution=cfg['allow_model_evolution'],
+                ledger=ledger,retention_journal=retention)
+        else:
+            jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger),
+                adapter=adapter,policy=policy,allow_model_evolution=cfg['allow_model_evolution'])
         for entry in jobs.values():
             if entry['request'].get('base_job_id') is None and entry['plan'].metadata['requested_model_sha256']!=refs['model'].sha256:
                 raise ValueError('retained training initial model differs')
@@ -67,5 +91,9 @@ def preflight_terminal_research(config,registry):
         adapter=selected_inference_adapter(cfg['adapter_config'],registry)
         evidence=OperationEvidence(kind='inference',root=root/'control/inference',authority=bound,
             max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'])
-        for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
-            InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,artifacts=artifacts)
+        if recover_running:
+            InferenceAction.prepare_running_restore(evidence=evidence,adapter=adapter,catalog=catalog,artifacts=artifacts,
+                input_roots=tuple(Path(value) for value in cfg['input_roots']),ledger=ledger,retention_journal=retention)
+        else:
+            for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
+                InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,artifacts=artifacts)
