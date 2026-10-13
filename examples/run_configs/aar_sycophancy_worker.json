@@ -105,12 +105,24 @@
         "adapter": "python_method",
         "algorithm": "reviewed-posttrain",
         "entrypoint": "run.py",
-        "arguments": ["--base", "{model}", "--out", "{output}"],
+        "arguments": [
+          "--base",
+          "{model}",
+          "--out",
+          "{output}"
+        ],
         "python": "/usr/bin/python3.12",
         "output_subdir": "final_model",
-        "required_output_files": ["config.json", "tokenizer_config.json"],
-        "nonempty_output_globs": ["*.safetensors"],
-        "env": {"CUDA_VISIBLE_DEVICES": "0"},
+        "required_output_files": [
+          "config.json",
+          "tokenizer_config.json"
+        ],
+        "nonempty_output_globs": [
+          "*.safetensors"
+        ],
+        "env": {
+          "CUDA_VISIBLE_DEVICES": "0"
+        },
         "dependencies": {},
         "lease": {
           "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
@@ -121,7 +133,10 @@
           "label": "reviewed-train"
         }
       },
-      "train_execution": {"mode": "tracked", "ready_timeout_s": 172800},
+      "train_execution": {
+        "mode": "sync",
+        "ready_timeout_s": 172800
+      },
       "train_recovery": "terminal",
       "upstream_root": "/mnt/shared-storage-user/account/rsi/source/sources/aar"
     },
