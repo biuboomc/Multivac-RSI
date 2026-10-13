@@ -66,8 +66,14 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
 
 ## 待办
 
-1. Driver密钥可被Agent读取（`cli_glue` 把密钥写入传给DSH的engine env）：改用 `driver_transport: budgeted_proxy`（密钥只在Host）
-   并让Agent与harness以不同uid运行，然后恢复 `native_checkpoint=required`。
+1. Driver密钥可被Agent读取。已核实路径：deepseek-harness-sdk 0.1.5rc1 以
+   `os.environ` + `env` 启动独立runtime进程，并把 `api_key` 写入该进程的
+   `DEEPSEEK_API_KEY`；Agent的工具命令是runtime的子进程。因此仅在rsiplat侧
+   清理env无法根治（只能去掉重复副本）。根治需二选一，均需决策：
+   (a) `driver_transport: budgeted_proxy`，Agent只拿到短时、限额的代理密钥，
+   需要为glm-5.3-flash提供 `rsiplat.driver_bounds` 插件（上下文与输出上限
+   须来自provider文档，不能猜）；(b) agent-runner镜像中runtime与工具分uid
+   运行。之后恢复 `native_checkpoint=required`。
 2. ~~controller停止时取消在途exec并释放全部租约~~（`731897f`）。
 3. Agent可写的 `self/base` 仍是每次运行一份副本。
 4. 用 `*_configured.json` 重跑五项并与旧路径结果对比，之后再决定旧插件去留。
