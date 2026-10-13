@@ -207,6 +207,8 @@ class AimeTaskSetup:
         initial = host.run_dir / "control/aime/base/final_model"
         initial.parent.mkdir()
         shutil.copytree(base, initial)
+        from rsiplat.artifacts import share_private_copy
+        share_private_copy(initial)
         registry = default_evaluation_registry()
         register_aime_evaluation(registry, runner=self.runner, protocol=self.protocol)
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",

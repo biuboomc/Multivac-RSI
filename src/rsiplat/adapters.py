@@ -255,6 +255,10 @@ class ArtifactStoreAdapter:
         if destination is None:
             return source
         dest = Path(destination)
+        if getattr(self._store, "object_store", None) is not None and not dest.exists():
+            from rsiplat.artifacts import link_or_copy_tree
+
+            return link_or_copy_tree(source, dest)
         if ref.is_dir:
             import shutil
 

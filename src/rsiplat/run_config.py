@@ -91,6 +91,7 @@ class RunConfig:
     training: Mapping = field(default_factory=dict)
     inference: Mapping = field(default_factory=dict)
     framework_images: Mapping = field(default_factory=dict)
+    artifact_object_store: Path | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -106,7 +107,7 @@ class RunConfig:
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -206,10 +207,13 @@ class RunConfig:
         if isinstance(framework_images, str):
             framework_images = json.loads((source.parent / framework_images).read_text(encoding="utf-8"))
         framework_images = _object(framework_images, "framework_images")
+        object_store = resolve(raw["artifact_object_store"], "artifact_object_store") if "artifact_object_store" in raw else None
+        if object_store is not None and (object_store == run_dir or object_store.is_relative_to(run_dir)):
+            raise ValueError("artifact_object_store must be shared outside a single run_dir")
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -226,6 +230,7 @@ class RunConfig:
         if self.training:raw['training']=thaw_json(self.training)
         if self.inference:raw['inference']=thaw_json(self.inference)
         if self.framework_images:raw['framework_images']=thaw_json(self.framework_images)
+        if self.artifact_object_store is not None:raw['artifact_object_store']=str(self.artifact_object_store)
         return raw
 
     def check(self):
@@ -297,6 +302,12 @@ def _initial_run_dir_available(config: RunConfig) -> bool:
 
 def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     """Initialize once and delegate the entire research session to the Agent."""
+    from rsiplat.artifacts import object_store_scope
+    with object_store_scope(config.artifact_object_store):
+        return _run_from_config(config, adapter_registry=adapter_registry, resume=resume)
+
+
+def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
     from rsiplat.host import Host

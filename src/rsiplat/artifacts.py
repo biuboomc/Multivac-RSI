@@ -7,6 +7,8 @@ through here, so provenance is one lookup away.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
 import hashlib
 import os
 import stat
@@ -134,11 +136,134 @@ def path_identity(path: str | Path) -> dict:
     return {'sha256':sha,'size_bytes':size,'is_dir':source.is_dir()}
 
 
-class ArtifactStore:
+def _remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():shutil.rmtree(path)
+    else:path.unlink()
+
+
+def _link_tree(source: Path, destination: Path) -> None:
+    if source.is_dir():
+        destination.mkdir()
+        for child in sorted(source.iterdir()):_link_tree(child,destination/child.name)
+    else:
+        os.link(source,destination)
+
+
+def link_or_copy_tree(source: str | Path, destination: str | Path) -> Path:
+    """Hard-link a sealed tree into a new destination, copying when links are unavailable."""
+    source,destination=Path(source),Path(destination)
+    _reject_links(source)
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    try:
+        _link_tree(source,destination)
+    except OSError as error:
+        if error.errno==errno.EEXIST:raise
+        if destination.exists():_remove_path(destination)
+        if source.is_dir():shutil.copytree(source,destination)
+        else:shutil.copy2(source,destination)
+    return destination
+
+
+class ObjectStore:
+    """Host-only content-addressed payloads shared by hard links across runs.
+
+    A payload is stored once per sha256 under ``objects/<sha256>/payload`` and
+    its files are made read-only. Run stores hold hard links, so frozen inputs
+    such as base models no longer cost a full copy per run. ``ArtifactStore``
+    still re-hashes on every resolve, so a modified payload is detected. Never
+    expose this root to an Agent: same-uid processes could restore write bits.
+    Directories stay owner-writable so operators can remove unused payloads.
+    """
+
     def __init__(self, root: str | Path):
+        self.root = Path(root)
+        (self.root / "objects").mkdir(parents=True, exist_ok=True)
+        (self.root / "staging").mkdir(exist_ok=True)
+
+    def lookup(self, sha256: str) -> Path | None:
+        if not isinstance(sha256,str) or len(sha256)!=64 or any(c not in '0123456789abcdef' for c in sha256):
+            raise ValueError('object identity must be a sha256 digest')
+        entry = self.root / "objects" / sha256
+        if entry.is_symlink() or not (entry / "complete").is_file():
+            return None
+        return entry / "payload"
+
+    def adopt(self, private: Path, sha256: str) -> Path | None:
+        """Move an already hashed private copy in; None keeps the caller's copy."""
+        existing = self.lookup(sha256)
+        if existing is not None:
+            return existing
+        staging = self.root / "staging" / uuid.uuid4().hex
+        staging.mkdir()
+        try:
+            os.rename(private, staging / "payload")
+        except OSError:
+            staging.rmdir()
+            return None
+        payload = staging / "payload"
+        for item in chain((payload,), payload.rglob("*")):
+            if item.is_file():os.chmod(item, stat.S_IMODE(item.stat().st_mode) & 0o555)
+        (staging / "complete").write_text(sha256 + "\n", encoding="utf-8")
+        try:
+            os.rename(staging, self.root / "objects" / sha256)
+        except OSError:
+            existing = self.lookup(sha256)
+            if existing is None:raise
+            _discard_snapshot(staging)
+            return existing
+        return self.root / "objects" / sha256 / "payload"
+
+
+def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> None:
+    """Replace a private snapshot with links to its shared payload when possible."""
+    payload = store.lookup(sha256)
+    if payload is None:
+        payload = store.adopt(snapshot, sha256)
+        if payload is None:
+            return
+    if snapshot.exists():
+        _remove_path(snapshot)
+    link_or_copy_tree(payload, snapshot)
+
+
+def share_private_copy(path: str | Path) -> str:
+    """Host-owned detached copy -> links into the configured object store; returns its sha256."""
+    path = Path(path)
+    sha, _ = _hash_path(path)
+    if _OBJECT_STORE is not None:
+        _share_snapshot(_OBJECT_STORE, path, sha)
+    return sha
+
+
+_OBJECT_STORE: ObjectStore | None = None
+
+
+@contextmanager
+def object_store_scope(root: str | Path | None):
+    """Configure the shared object store for stores created during one run process."""
+    global _OBJECT_STORE
+    previous = _OBJECT_STORE
+    _OBJECT_STORE = ObjectStore(root) if root is not None else None
+    try:
+        yield _OBJECT_STORE
+    finally:
+        _OBJECT_STORE = previous
+
+
+def current_object_store() -> ObjectStore | None:
+    return _OBJECT_STORE
+
+
+class ArtifactStore:
+    def __init__(self, root: str | Path, *, object_store: ObjectStore | None | str = "configured"):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._index: dict[str, Path] = {}
+        self.object_store = _OBJECT_STORE if object_store == "configured" else object_store
+
+    def _share(self, snapshot: Path, sha256: str) -> None:
+        if self.object_store is not None:
+            _share_snapshot(self.object_store, snapshot, sha256)
 
     def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None,
                  max_bytes: int | None = None) -> ArtifactRef:
@@ -157,6 +282,15 @@ class ArtifactStore:
         dst_dir.mkdir(parents=True)
         dst = dst_dir / label
         dst.parent.mkdir(parents=True,exist_ok=True)
+        if self.object_store is not None and source_root is None and budget is None:
+            # Host-configured source: identify it in place and reuse a sealed payload.
+            sha, size = _hash_path(src)
+            payload = self.object_store.lookup(sha)
+            if payload is not None:
+                link_or_copy_tree(payload, dst)
+                ref = ArtifactRef(id=art_id, sha256=sha, size_bytes=size, name=name or src.name, is_dir=dst.is_dir())
+                self._index[art_id] = dst
+                return ref
         try:
             if source_root is not None and os.name == 'posix':
                 if budget is None:_copy_scoped(src,dst,Path(source_root).resolve())
@@ -169,6 +303,7 @@ class ArtifactStore:
                 shutil.copy2(src,dst,follow_symlinks=False)
             # Hash the detached snapshot, never re-open the Agent's live tree.
             sha, size = _hash_path(dst)
+            self._share(dst, sha)
         except Exception:
             if dst_dir.resolve().parent!=self.root.resolve():
                 raise ValueError('artifact temporary cleanup target changed outside its store')
