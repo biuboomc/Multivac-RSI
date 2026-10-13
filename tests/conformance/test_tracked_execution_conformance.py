@@ -60,7 +60,7 @@ print('original result')
     argv=[sys.executable,'-c',script,'/job/counter','/job/release']
     try:yield host,client,backend,lease,resource,argv,counter,release
     finally:
-        release.write_text('finish');backend.pool.shutdown(wait=True);host.close()
+        release.parent.mkdir(parents=True,exist_ok=True);release.write_text('finish');backend.pool.shutdown(wait=True);host.close()
 
 
 def wait_counter(path):

@@ -122,7 +122,7 @@ def test_malformed_semantic_digest_refuses_attachment(tracked,monkeypatch,sha):
         with pytest.raises(ValueError,match='semantic'):resumed.host_compute().restore_retained_lease(snapshot)
         assert not resumed.gateway._live and backend.starts==1
     finally:
-        release.write_text('finish');backend.pool.shutdown(wait=True)
+        release.parent.mkdir(parents=True,exist_ok=True);release.write_text('finish');backend.pool.shutdown(wait=True)
         backend.destroy(resource);resumed.close()
 
 

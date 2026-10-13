@@ -36,12 +36,14 @@ def durable(tmp_path):
     lease=client.request(LeaseSpec(Role.TRAIN,'cpu-label',60,gpu=0,cpu=1,mem_gb=1))
     client.wait(lease,'READY',2)
     resource=host.gateway._live[lease].handle
-    counter=tmp_path/'counter';release=tmp_path/'release'
+    # The local backend maps absolute argv paths into the unit; use in-unit paths.
+    counter=backend.workdir(resource)/'job/counter';release=backend.workdir(resource)/'job/release'
+    counter.parent.mkdir(parents=True,exist_ok=True)
     script="from pathlib import Path\nimport sys,time\nc,r=map(Path,sys.argv[1:])\nc.write_text(str(int(c.read_text())+1) if c.exists() else '1')\nwhile not r.exists():time.sleep(.01)\nprint('original result')"
-    argv=[sys.executable,'-c',script,str(counter),str(release)]
+    argv=[sys.executable,'-c',script,'/job/counter','/job/release']
     try:yield host,client,backend,lease,resource,argv,counter,release
     finally:
-        release.write_text('finish');backend.pool.shutdown(wait=True)
+        release.parent.mkdir(parents=True,exist_ok=True);release.write_text('finish');backend.pool.shutdown(wait=True)
         backend.destroy(resource);host.close()
 
 
