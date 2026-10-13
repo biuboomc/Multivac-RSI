@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rsiplat.adapters import EvaluationReceipt
 from rsiplat.agent_gate import call_gate
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.eval_broker import EvalBroker
@@ -28,22 +29,38 @@ def test_aime_agent_owned_local_final_model_loop(tmp_path: Path):
     host = Host.create(package.task_spec, LocalProcessBackend(tmp_path / "units"), run_dir)
     scores: list[float] = []
 
-    def runner(model: Path, profile):
-        score = 0.4 if not scores else 0.35
-        scores.append(score)
-        (run_dir / "evaluator_receipt.json").write_text(json.dumps({
-            "metrics": {"accuracy": score},
-            "evaluator_fingerprint": "aime-host-smoke@sha256:test",
-            "model_fingerprint": "model-smoke",
-        }) + "\n", encoding="utf-8")
-        return {"_default": {"aime2025_accuracy": score}}
+    class Scorer:
+        """Host-side final_model scorer injected through the configured adapter seam."""
+        name = "aime-host-smoke"
+
+        def prepare(self, target, *, run_dir):
+            return run_dir / "prepared.json"
+
+        def score(self, value, target, *, run_dir):
+            assert (Path(value) / "config.json").is_file()
+            score = 0.4 if not scores else 0.35
+            scores.append(score)
+            receipt = EvaluationReceipt(adapter=self.name, evaluator_fingerprint=target["evaluator_runtime"]["fingerprint"],
+                model_fingerprint=target["execution_context"]["candidate_sha256"], metrics={"accuracy": score})
+            Path(run_dir).mkdir(parents=True, exist_ok=True)
+            (Path(run_dir) / "evaluator_receipt.json").write_text(json.dumps({
+                "metrics": receipt.metrics, "evaluator_fingerprint": receipt.evaluator_fingerprint,
+                "model_fingerprint": receipt.model_fingerprint}) + "\n", encoding="utf-8")
+            return receipt
+
+        def receipt(self):
+            return None
+
+        def project_feedback(self, receipt, *, policy):
+            return {"metrics": {"accuracy": receipt.metrics["accuracy"]}}
 
     try:
         broker = EvalBroker.open_from_package(
             package,
             workroot=host.workspace,
             run_dir=run_dir / "heval",
-            backend_kwargs={"runner": runner},
+            evaluation_adapter=Scorer(),
+            journal=host.trajectory_journal(),
         )
         host.bind_eval_session(broker=broker)
         host.start_agent_gate()
@@ -94,6 +111,6 @@ def test_aime_agent_owned_local_final_model_loop(tmp_path: Path):
         assert report == {"stop": "attempts", "turns": 2, "completed_attempts": 2}
         assert len(scores) == 2
         verdict = audit_agent_owned_run(run_dir, configured_ownership="agent_owned")
-        assert verdict.agent_owned, verdict.to_dict()
+        assert verdict.agent_owned, verdict.to_dict()["issues"]
     finally:
         host.close()
