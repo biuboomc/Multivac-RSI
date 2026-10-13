@@ -193,6 +193,11 @@ class Ai4aiDpoTaskSetup:
             "submission": "rsiplat eval submit-attempt --kind source_patch --path patches/candidate.patch --async"}
         brief = package.agent.opening_brief + "\n\n" + (
             "Read the complete frozen upstream task requirements in .rsi/upstream_instruction.md. "
+            "This task has no Agent-requested reference evaluation: the Host measures the matched "
+            "MiniCPM baseline itself during finalization, so do not call eval submit-reference. "
+            "Helpers that the shipped run.sh invokes under /opt/harness/ (for example save_checkpoint.py) "
+            "are installed by the Host only inside the protected training runtime; they are absent from "
+            "this control container by design and need not be located or edited. "
             "The configured MiniCPM target, paths, resources and iteration_stop are platform adaptations; "
             "the other upstream task requirements still apply, including the long-running Formal recipe. "
             "The pristine shipped source is a starting reference, not proof that its short endpoint "
