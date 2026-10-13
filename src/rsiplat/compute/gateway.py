@@ -121,8 +121,7 @@ def abort_active_leases(reason: str) -> int:
     for gateway in list(_LIVE_GATEWAYS):
         for lid in gateway.active_leases():
             try:
-                gateway.kill(lid, reason)
-                killed += 1
+                killed += gateway.abort(lid, reason)
             except Exception:
                 pass
     return killed
@@ -1316,6 +1315,30 @@ class PolicyGateway:
             rec.transition(LeaseState.KILLED)
             self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False, note=f"killed: {reason}")
             return self._receipt(live, infra_failure=False, usage=usage)
+
+    def abort(self, lid: LeaseId, reason: str, *, grace_s: float = 5.0, unwind_s: float = 120.0) -> bool:
+        """Operator stop: kill even while an untracked exec holds the lease.
+
+        ``exec`` keeps the lease lock for the whole remote command, which can
+        last hours. Destroying the backend unit without the lock ends that
+        command; the exec then unwinds and the kill is receipted as usual.
+        """
+        live = self._live_of(lid)
+        if not live.lock.acquire(timeout=grace_s):
+            self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False,
+                                      note=f"interrupting exec: {reason}")
+            try:
+                if live.handle:
+                    self.backend.destroy(live.handle)
+            except BackendError:
+                pass
+            if not live.lock.acquire(timeout=unwind_s):
+                return False
+        try:
+            self.kill(lid, reason)
+        finally:
+            live.lock.release()
+        return True
 
     def _receipt(self, live: _Live, *, infra_failure: bool, usage: Usage | None, record: bool = True) -> LeaseReceipt:
         if live.final_receipt is not None:return live.final_receipt

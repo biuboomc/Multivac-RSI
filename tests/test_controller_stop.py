@@ -53,3 +53,37 @@ def test_stop_during_agent_run_releases_leases_before_closing(tmp_path, monkeypa
     events = [path for path in config.run_dir.rglob("*") if path.is_file() and path.suffix in {".jsonl", ".md"}
               and "controller_stop" in path.read_text(encoding="utf-8", errors="replace")]
     assert events
+
+
+def test_abort_interrupts_an_exec_that_holds_the_lease(gpu_host, monkeypatch):
+    import threading
+    import time
+    from rsiplat.compute.backend import BackendError
+
+    backend = gpu_host.gateway.backend
+    destroyed, started = threading.Event(), threading.Event()
+    original_destroy = backend.destroy
+
+    def blocking_exec(handle, argv, env, timeout_s):
+        started.set()
+        if not destroyed.wait(30):
+            raise AssertionError("abort never ended the remote unit")
+        raise BackendError("unit destroyed during exec")
+
+    def destroy(handle):
+        destroyed.set()
+        return original_destroy(handle)
+
+    monkeypatch.setattr(backend, "exec", blocking_exec)
+    monkeypatch.setattr(backend, "destroy", destroy)
+    lid = gpu_host.host_compute().request(LeaseSpec(role=Role.HEVAL, image="img", timeout_s=600, gpu=1))
+    worker = threading.Thread(target=lambda: pytest.raises(BackendError, gpu_host.gateway.exec, lid, ["sleep"], 600))
+    worker.start()
+    assert started.wait(10)
+    began = time.monotonic()
+    assert gpu_host.gateway.abort(lid, "controller stop: SIGTERM", grace_s=0.2) is True
+    worker.join(10)
+    assert not worker.is_alive() and time.monotonic() - began < 10
+    assert gpu_host.gateway.state(lid).terminal
+    notes = [entry.note for entry in gpu_host.ledger.of_kind(LedgerKind.NOTE)]
+    assert "interrupting exec: controller stop: SIGTERM" in notes
