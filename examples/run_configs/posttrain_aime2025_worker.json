@@ -112,9 +112,9 @@
         "disk_gb": 40
       },
       "dependencies": {
-        "torch": "REPLACE_WITH_VERIFIED_VERSION",
-        "transformers": "REPLACE_WITH_VERIFIED_VERSION",
-        "peft": "REPLACE_WITH_VERIFIED_VERSION"
+        "torch": "2.8.0+cu128",
+        "transformers": "4.57.6",
+        "peft": "0.19.1"
       },
       "required_output_files": [
         "config.json",
@@ -126,7 +126,7 @@
     },
     "model": {
       "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
-      "sha256": "REPLACE_WITH_MODEL_TREE_SHA256"
+      "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
     },
     "recipe": {
       "steps": 20,
