@@ -50,7 +50,7 @@ def _send(stream, document, limit):
 def _private_parent(path):
     parent = path.parent
     info = parent.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
             or stat.S_IMODE(info.st_mode) & 0o077):
         raise ValueError('worker control directory must be private and owned by worker uid')
 
@@ -81,6 +81,7 @@ class WorkerControlServer(getattr(socketserver, 'ThreadingUnixStreamServer', soc
         self.resource = resource
         self.max_frame_bytes = max_frame_bytes
         self.connection_timeout_s = connection_timeout_s
+        self.control_uid = os.geteuid()
         super().__init__(str(self.path), _Handler)
         os.chmod(self.path, 0o600)
         self._socket_identity = self.path.stat().st_ino
@@ -123,6 +124,12 @@ class _Handler(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(self.server.connection_timeout_s)
         try:
+            # Kernel peer credentials are immutable for this connection. A
+            # research uid is rejected even if it can reach the socket path.
+            _, uid, _ = struct.unpack('3i', self.request.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
+            if uid != self.server.control_uid:
+                raise ValueError('worker control peer is outside the control uid')
             document = _receive(self.request, self.server.max_frame_bytes)
             result = self.server.dispatch(document)
             response = {'schema': SCHEMA, 'ok': True, 'result': result}

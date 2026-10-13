@@ -442,6 +442,25 @@ replay元数据排他原子发布，已存在内容不一致则拒绝，不覆�
 
 ## 生产命令追踪前置能力
 
+最新硬边界构件：`compute/worker_identity.py` 的 ResearchIdentityLauncher 接收
+可信backend给定的绝对python路径和独立uid/gid；同控制uid或root研究uid拒绝。
+特权bootstrap初始env为空，请求argv/env走stdin；setgroups/setresgid/setresuid、
+清capabilities与no-new-privileges之后才exec研究命令。它不替代文件/网络规则，
+backend还须准备自己拥有的可写目录权限，不能给Agent任意chown/mount能力。
+
+worker control server用SO_PEERCRED校验连接uid等于控制server的effective uid；
+不是请求自报的uid。26项CPU特权检查验证了跨uid且刻意开放socket路径后的拒绝，
+以及研究进程不能恢复root或读取控制进程环境。证据见
+`docs/evidence/2026-10-13-worker-identity-namespace.json`。
+
+配置pid_namespace_unshare后使用可信unshare的mount/pid/fork/mount-proc/
+kill-child=SIGKILL。不可让降权研究程序直接成为PID1：UID切换会清除父死亡信号。
+固定stdlib `worker_namespace_init.py` 保持root PID1并等待降权研究子进程，其退出
+由内核终止namespace全部后代。取消/超时已用真实double-fork/setsid并关闭输出
+的后代验证；按outer PID/starttime和NSpid核对原后代死亡，不以EOF代替fencing。
+缺权限/不支持namespace不得退回无边界执行。尚未接入rjob、目录准备或资源接回，
+生产GPU/训练库条件需另行验证；以下早期限制描述按日期/阶段读取。
+
 SSH后续：`compute/worker_control_ssh.py` 将公共控制帧通过Host-held channel的
 stdin送入stdlib-only `worker_control_proxy.py`；remote argv仅包含固定relay源码、
 socket路径和观察额度，不含execution argv/env正文。relay不安装包、不启动worker，

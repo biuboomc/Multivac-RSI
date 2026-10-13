@@ -16,6 +16,15 @@ Host-held SSH转发。21项 Linux CPU检查及真实Windows→control-host控制
 隔离、后代进程边界和 rjob 接回尚未实现。接手优先继续这些，
 不能因此启用生产后端的 tracked/retained 能力或宣布五项验收完成。
 
+后续硬边界部件：`worker_identity.py` 可配置独立研究uid/gid，并可选可信unshare
+建立PID namespace。root PID1只等待，研究子进程不可逆降权后才应用研究env；
+PID1保持父死亡信号。控制server通过SO_PEERCRED拒绝其它uid。26项真实Linux
+CPU检查通过，含开放socket路径后的跨uid拒绝，以及取消/超时杀死double-fork/
+setsid的真实后代，见`docs/evidence/2026-10-13-worker-identity-namespace.json`。
+未接入rjob配置、目录权限准备或资源接回，接手下一步装配并验证实际worker；
+不能把这些构件的通过当成生产/五任务验收。uid/gid/unshare均由可信backend配置，
+Agent不接触这些控制项；没有按任务/模型/集群名称分支。
+
 接手注意：SSH登录user以SSH配置为准，不能从远端`id -un`推断PJLab路由用户名。
 SSH请求正文走stdin，远端POSIX socket路径保持原字符串。私有目录和Landlock
 文件读取拒绝不等于Unix socket连接隔离，接入前必须验证研究进程不可达控制面。

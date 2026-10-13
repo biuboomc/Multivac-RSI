@@ -2,6 +2,12 @@
 
 ## 当前优先级（2026-10-13）
 
+最新边界构件：配置独立研究uid/gid、SO_PEERCRED控制连接检查、可选PID namespace
+root init。26项Linux CPU特权检查通过：不可恢复root、不继承/读取控制环境，
+即使socket路径开放也拒绝研究uid；实际double-fork/setsid后代在取消和超时后
+均确认死亡（按原PID和启动时间核对）。见[证据](evidence/2026-10-13-worker-identity-namespace.json)。
+rjob配置/目录权限/资源接回尚未装配；仍不宣布生产恢复或五项科学验收完成。
+
 最新公共恢复部件：WorkerExecutionSupervisor 对原 subprocess 提供有界输出、
 pidfd 身份绑定取消/超时、重复请求不重派；9项 Linux CPU 检查通过，见
 [证据](evidence/2026-10-13-worker-supervisor.json)。这是调用进程内的部件，
