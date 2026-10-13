@@ -25,6 +25,7 @@ import hashlib
 import re
 import math
 import uuid
+import weakref
 from contextlib import contextmanager
 from rsiplat.compute.service_scope import CURRENT_SERVICE_ACCESS,ServiceOwner,ServiceAccess,ServiceComputeClient,configured_service_roles,configured_service_only_roles
 from pathlib import Path, PurePosixPath
@@ -107,6 +108,26 @@ class _Live:
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
+_LIVE_GATEWAYS: "weakref.WeakSet[PolicyGateway]" = weakref.WeakSet()
+
+
+def abort_active_leases(reason: str) -> int:
+    """Kill every live lease in this process, including evaluator Hosts.
+
+    Used when an operator stops the controller: blocked executions fail
+    promptly instead of being drained, and each kill is still receipted.
+    """
+    killed = 0
+    for gateway in list(_LIVE_GATEWAYS):
+        for lid in gateway.active_leases():
+            try:
+                gateway.kill(lid, reason)
+                killed += 1
+            except Exception:
+                pass
+    return killed
+
+
 class PolicyGateway:
     def __init__(
         self,
@@ -134,6 +155,7 @@ class PolicyGateway:
         self._caps = backend.capabilities()
         self.retention_journal=retention_journal
         self._live: dict[LeaseId, _Live] = {}
+        _LIVE_GATEWAYS.add(self)
         self._service_roles=configured_service_roles(task)
         self._service_only_roles=configured_service_only_roles(task,self._service_roles)
         self._service_accesses={}

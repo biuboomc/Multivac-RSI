@@ -11,6 +11,7 @@ from importlib import metadata
 import inspect
 import json
 import os
+import signal
 from pathlib import Path
 from typing import Mapping
 
@@ -300,6 +301,20 @@ def _initial_run_dir_available(config: RunConfig) -> bool:
                for entry in entries) and (config.run_dir / "launch.json").is_file()
 
 
+class ControllerStop(BaseException):
+    """An operator signal stops the run: release resources instead of draining."""
+
+
+def _install_stop_signals():
+    """SIGINT/SIGTERM unwind through cleanup once; a second signal is fatal."""
+    def stop(signum, _frame):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_DFL)
+        raise ControllerStop(signal.Signals(signum).name)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, stop)
+
+
 def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from rsiplat.artifacts import object_store_scope
@@ -475,6 +490,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'line':cursor.tb_lineno})
             cursor=cursor.tb_next
         failure_frames=failure_frames[-8:]
+        if isinstance(error, ControllerStop):
+            from rsiplat.compute.gateway import abort_active_leases
+            killed = abort_active_leases("controller stop: " + str(error))
+            if host is not None:
+                try:
+                    host.trajectory_journal().append('controller_stop', signal=str(error), killed_leases=killed)
+                except Exception:
+                    pass
         raise
     finally:
         try:
@@ -534,7 +557,13 @@ def main(argv=None):
                       "transport": config.transport, "backend": config.backend,
                       "driver": AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.to_dict()}
         else:
-            report = run_from_config(config,resume=resume)
+            _install_stop_signals()
+            try:
+                report = run_from_config(config,resume=resume)
+            except ControllerStop as stop:
+                report = {"ok": False, "stop": "controller_signal", "signal": str(stop)}
+                print(json.dumps(report, ensure_ascii=False))
+                return 130
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:
