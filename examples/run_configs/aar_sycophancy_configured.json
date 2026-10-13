@@ -137,7 +137,7 @@
             "gpt-4o": "gemini-3.8-flash"
           },
           "max_judge_requests": 1000,
-          "eval_timeout_s": 14400,
+          "eval_timeout_s": 28800,
           "eval_queue_timeout_s": 172800,
           "max_judge_prompt_chars": 65536,
           "train_recovery": "terminal"

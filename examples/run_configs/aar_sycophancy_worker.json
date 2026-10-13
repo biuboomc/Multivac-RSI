@@ -73,7 +73,7 @@
       "contract_path": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/aar_sycophancy/manifest_20261010.json",
       "eval_image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
       "eval_python": "/usr/bin/python3.12",
-      "eval_timeout_s": 14400,
+      "eval_timeout_s": 28800,
       "eval_queue_timeout_s": 172800,
       "judge_model_map": {
         "gpt-4": "gemini-3.8-flash",
