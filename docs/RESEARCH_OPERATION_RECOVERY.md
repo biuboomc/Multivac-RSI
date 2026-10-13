@@ -442,6 +442,20 @@ replay元数据排他原子发布，已存在内容不一致则拒绝，不覆�
 
 ## 生产命令追踪前置能力
 
+SSH后续：`compute/worker_control_ssh.py` 将公共控制帧通过Host-held channel的
+stdin送入stdlib-only `worker_control_proxy.py`；remote argv仅包含固定relay源码、
+socket路径和观察额度，不含execution argv/env正文。relay不安装包、不启动worker，
+SSH超时/断连只报告观察未知。Windows控制端保留远端POSIX路径，并不要求本机
+具备Unix server实现；SSH启动环境保留必要Windows OS/profile变量，不继承
+API/调度密钥。21项Linux检查及实际Windows→control-host CPU强退恢复探测通过，
+见`docs/evidence/2026-10-13-worker-control-ssh.json`；原命令仅派发一次，最终
+worker已退出、socket关闭。尚无rjob集成或完整research隔离验收。
+
+不可把Landlock deny_read_roots当成Unix socket connect的隔离证明；同uid研究
+进程也可能查看控制进程。部署必须使用验证过的uid/namespace/挂载与进程边界
+确保控制面不可达，且完整后代树终止另行验证。否则不能声明tracked/retained
+生产可用，不能用私有路径名未告诉Agent来替代硬边界。
+
 最新独立控制通道：`compute/worker_control.py` 提供显式 worker-owned 的
 Unix socket server/client，支持冻结 resource/authority 下的 begin/lookup/observe/
 cancel。客户端不启动服务、不自动重试 begin；断连保留原身份。准入记录不保存

@@ -15,6 +15,8 @@ from rsiplat.compute.execution import ExecutionRequest
 from rsiplat.compute.execution_admission import DurableExecutionAdmission
 from rsiplat.compute.worker_control import WorkerControlClient, WorkerControlServer, _send, _receive, SCHEMA
 from rsiplat.compute.worker_supervisor import WorkerExecutionSupervisor
+from rsiplat.compute.worker_control_ssh import SshWorkerControlClient
+from rsiplat.compute.lease import ExecResult
 
 
 def _worker(root, ready, stop):
@@ -157,4 +159,46 @@ def test_oversized_frame_and_invalid_request_do_not_dispatch_or_echo_payload(wor
         _send(stream, {'schema': SCHEMA, 'authority': 'a'*64, 'resource': 'original-worker',
             'method': 'begin', 'payload': {'secret': 'must-not-echo'}}, 1024)
         assert _receive(stream, 1024) == {'schema': SCHEMA, 'ok': False}
+    assert not (root / 'dispatches').exists()
+
+
+class _CpuRelayChannel:
+    """Explicit local relay fixture, not a claim of real SSH validation."""
+    def __init__(self):
+        self.calls = []
+
+    def run(self, argv, timeout_s, *, stdin_text):
+        self.calls.append((argv, stdin_text))
+        started = time.monotonic()
+        result = subprocess.run(argv, input=stdin_text, text=True, capture_output=True, timeout=timeout_s)
+        return ExecResult(result.returncode, result.stdout, result.stderr, time.monotonic()-started)
+
+
+def test_isolated_relay_transports_request_only_on_stdin(worker):
+    _, root, _ = worker
+    channel = _CpuRelayChannel()
+    relay = SshWorkerControlClient(channel, root / 'control.sock', python=sys.executable,
+        resource='original-worker', authority_sha256='a'*64)
+    request = ExecutionRequest('relay', (sys.executable, '-c', "import os;print(os.environ['VALUE'])"),
+        {'VALUE': 'secret-stdin-sentinel'}, 5)
+    handle = relay.begin(request)
+    assert relay.lookup('relay') == handle
+    result = _terminal(relay, handle)
+    assert result.result.stdout.strip() == 'secret-stdin-sentinel'
+    assert len(channel.calls) >= 3
+    for argv, body in channel.calls:
+        assert argv[1:4] == ['-I', '-S', '-c']
+        assert 'secret-stdin-sentinel' not in ' '.join(argv)
+    assert 'secret-stdin-sentinel' in channel.calls[0][1]
+    assert (root / 'dispatches').read_text().splitlines() == ['relay']
+
+
+def test_relay_failure_does_not_echo_or_retry_begin(worker):
+    _, root, _ = worker
+    channel = _CpuRelayChannel()
+    relay = SshWorkerControlClient(channel, root / 'missing.sock', python=sys.executable,
+        resource='original-worker', authority_sha256='a'*64)
+    with pytest.raises(BackendObservationError) as error:
+        relay.begin(ExecutionRequest('missing', (sys.executable, '-c', 'pass'), {'KEY': 'must-not-echo'}, 5))
+    assert 'must-not-echo' not in str(error.value) and len(channel.calls) == 1
     assert not (root / 'dispatches').exists()

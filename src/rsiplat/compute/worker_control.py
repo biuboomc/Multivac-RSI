@@ -55,13 +55,15 @@ def _private_parent(path):
         raise ValueError('worker control directory must be private and owned by worker uid')
 
 
-class WorkerControlServer(socketserver.ThreadingUnixStreamServer):
+class WorkerControlServer(getattr(socketserver, 'ThreadingUnixStreamServer', socketserver.BaseServer)):
     """Explicit worker-owned server; controller lifetime never owns commands."""
 
     daemon_threads = True
 
     def __init__(self, path, supervisor, *, resource, max_frame_bytes=33554432,
                  connection_timeout_s=30):
+        if not hasattr(socketserver, 'ThreadingUnixStreamServer'):
+            raise ValueError('worker control server requires Unix sockets on the worker')
         if not isinstance(supervisor, WorkerExecutionSupervisor):
             raise TypeError('worker control requires original supervisor')
         if not isinstance(resource, str) or not resource:
@@ -154,18 +156,21 @@ class WorkerControlClient:
 
     def _call(self, method, payload):
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(self.timeout_s)
-                stream.connect(str(self.path))
-                _send(stream, {'schema': SCHEMA, 'authority': self.authority,
-                    'resource': self.resource, 'method': method, 'payload': payload}, self.max_frame_bytes)
-                response = _receive(stream, self.max_frame_bytes)
+            response = self._exchange({'schema': SCHEMA, 'authority': self.authority,
+                'resource': self.resource, 'method': method, 'payload': payload})
             if (not isinstance(response, dict) or response.get('schema') != SCHEMA
                     or response.get('ok') is not True or set(response) != {'schema', 'ok', 'result'}):
                 raise ValueError('worker control operation not observed')
             return response['result']
         except Exception:
             raise BackendObservationError('worker control operation unresolved; retain original identity') from None
+
+    def _exchange(self, document):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.settimeout(self.timeout_s)
+            stream.connect(str(self.path))
+            _send(stream, document, self.max_frame_bytes)
+            return _receive(stream, self.max_frame_bytes)
 
     def begin(self, request):
         if not isinstance(request, ExecutionRequest):

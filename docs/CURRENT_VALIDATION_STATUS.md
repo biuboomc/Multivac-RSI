@@ -9,8 +9,14 @@ pidfd 身份绑定取消/超时、重复请求不重派；9项 Linux CPU 检查�
 
 后续 WorkerControlServer/Client 已提供显式独立 worker 的 Unix socket 通道，
 14项 Linux CPU检查通过，含 controller os._exit 后原命令观察与丢失确认只执行
-一次；见[证据](evidence/2026-10-13-worker-control.json)。SSH/自动部署、同uid
+一次；见[证据](evidence/2026-10-13-worker-control.json)。当时SSH/自动部署、同uid
 Agent隔离、后代进程边界和rjob接回尚未实现；没有生产能力标记或科学验收增加。
+
+随后SSH私有relay已实现：21项Linux检查通过，真实Windows→control-host探测确认
+controller强退后新controller观察原running命令及原输出，派发次数1；worker已
+停止且socket关闭。见[证据](evidence/2026-10-13-worker-control-ssh.json)。自动
+部署、同uid研究隔离、后代fencing和rjob资源接回仍未验收。Unix socket连接隔离
+不能仅凭Landlock读取规则推断。未启动研究GPU/API运行。
 
 run 20 已结束并通过三框架的 Agent 自主操作闭环核对：两轮 LlamaFactory 训练/
 lm-eval 评测，反馈后的不同数据，vLLM 加载选定的第二轮权重，Agent 最终选择

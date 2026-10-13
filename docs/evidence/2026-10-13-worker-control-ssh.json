@@ -1,0 +1,41 @@
+{
+  "scope": "SSH private worker relay and real Windows-to-Linux controller crash probe",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "junit": "worker-control-ssh-final-results.xml",
+  "passed": 21,
+  "failures": 0,
+  "errors": 0,
+  "real_ssh": {
+    "control_host": "Windows",
+    "worker_host": "control-host",
+    "root": "/mnt/shared-storage-user/account/rsi/source/runtime/worker-control-ssh-live-20261013-0129",
+    "worker_pid": 2032673,
+    "original_handle": "command-1727dba53022e76ce19a0faecf19c9fd47c3b80d02dce0443e87d3e838218f3f-original-ssh",
+    "original_request_sha256": "a27097f82b8e078acbaa6825dc30acd600577b6f0f89da3de8aae51279fe311e",
+    "controller_exit": "probe executes os._exit(23) after begin; PowerShell tool reports nonzero exit",
+    "fresh_controller_initial_state": "running",
+    "final_state": "completed",
+    "stdout": "original-ssh-output",
+    "dispatch_count": 1,
+    "cleanup": "worker PID missing and control socket removed after explicit stop"
+  },
+  "verified": [
+    "stdlib isolated Python relay requires no remote rsiplat installation",
+    "execution environment and command body travel on stdin, absent from SSH argv",
+    "relay only connects to existing endpoint and never allocates/starts worker",
+    "relay failure becomes observation uncertainty without begin retry or body echo",
+    "Windows control host preserves remote POSIX socket path",
+    "Windows client imports without Unix-only server implementation",
+    "Windows SSH startup preserves required OS/profile variables without provider/scheduler keys"
+  ],
+  "limits": [
+    "real probe uses explicit unconfined CPU launcher; no production research isolation claim",
+    "rjob deployment, retained resource identity and attachment pending",
+    "Landlock read denial alone is not proof that a research process cannot connect to a Unix socket",
+    "same-uid socket reachability and process inspection must be prevented by deployment boundary",
+    "descendant-tree fencing and independent worker loss recovery pending",
+    "five scientific protocols remain unaccepted"
+  ],
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

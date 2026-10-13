@@ -9,11 +9,16 @@
 
 最新监督组件进度：`compute/worker_supervisor.py` 提供原 subprocess 的
 有界输出观察、pidfd 取消/超时与重复请求不重派。`compute/worker_control.py`
-已提供独立 worker 的私有 Unix socket 控制通道；14项 Linux CPU 检查通过，含
-controller 强退后新 controller 观察原命令，见
-`docs/evidence/2026-10-13-worker-control.json`。自动部署、SSH通道、同uid研究
+已提供独立 worker 的私有 Unix socket 控制通道，`worker_control_ssh.py` 提供
+Host-held SSH转发。21项 Linux CPU检查及真实Windows→control-host控制进程强退/
+新进程观察原命令验证通过，见
+`docs/evidence/2026-10-13-worker-control-ssh.json`。自动部署、同uid研究
 隔离、后代进程边界和 rjob 接回尚未实现。接手优先继续这些，
 不能因此启用生产后端的 tracked/retained 能力或宣布五项验收完成。
+
+接手注意：SSH登录user以SSH配置为准，不能从远端`id -un`推断PJLab路由用户名。
+SSH请求正文走stdin，远端POSIX socket路径保持原字符串。私有目录和Landlock
+文件读取拒绝不等于Unix socket连接隔离，接入前必须验证研究进程不可达控制面。
 
 GitHub 仓库：`https://github.com/biuboomc/rsi-platform`。
 2026-10-13 核对 GitHub 的 main 为

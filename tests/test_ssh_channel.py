@@ -4,8 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget, ssh_channel_from_machine_entry
+from rsiplat.compute.ssh_channel import _transport_environment
+
+
+def test_windows_ssh_startup_environment_preserves_profile_without_provider_keys():
+    environment = {'PATH': 'ssh-bin', 'SYSTEMROOT': 'C:/Windows', 'USERPROFILE': 'C:/Users/test',
+        'RSI_DRIVER_KEY': 'private-provider-key', 'RJOB_TOKEN': 'private-scheduler-key'}
+    with patch('rsiplat.compute.ssh_channel.os', SimpleNamespace(name='nt', environ=environment)):
+        selected = _transport_environment()
+    assert selected['SYSTEMROOT'] == 'C:/Windows' and selected['USERPROFILE'] == 'C:/Users/test'
+    assert 'private-provider-key' not in selected.values() and 'private-scheduler-key' not in selected.values()
 
 
 def test_ssh_channel_builds_argv_with_temp_identity():

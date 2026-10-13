@@ -34,6 +34,15 @@ from typing import Mapping, Sequence
 from rsiplat.compute.lease import ExecResult
 
 
+def _transport_environment():
+    """OpenSSH startup environment only; never inherit provider/scheduler keys."""
+    names = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL']
+    if os.name == 'nt':
+        names.extend(['SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+            'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP'])
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
 @dataclass
 class SshTarget:
     """Public addressing + Host-held auth material for one lease channel."""
@@ -121,11 +130,7 @@ class SshSessionChannel:
                 text=True,
                 input=stdin_text,
                 timeout=max(1, int(timeout_s)),
-                env={
-                    k: os.environ[k]
-                    for k in ("PATH", "HOME", "USER", "LANG", "LC_ALL")
-                    if k in os.environ
-                },
+                env=_transport_environment(),
             )
             return ExecResult(
                 exit_code=proc.returncode,
@@ -173,8 +178,7 @@ class SshSessionChannel:
         outgoing = output_path.open("wb") if output_path is not None else subprocess.DEVNULL
         try:
             result = subprocess.run(self._ssh_base() + [command], stdin=incoming, stdout=outgoing,
-                stderr=subprocess.PIPE, timeout=max(1,timeout_s), env={key:os.environ[key]
-                for key in ("PATH","HOME","USER","LANG","LC_ALL") if key in os.environ})
+                stderr=subprocess.PIPE, timeout=max(1,timeout_s), env=_transport_environment())
             return ExecResult(result.returncode,"",(result.stderr or b"").decode("utf-8","replace"),time.monotonic()-started)
         except subprocess.TimeoutExpired:
             return ExecResult(124,"","artifact stream observation timed out",time.monotonic()-started,timed_out=True)
