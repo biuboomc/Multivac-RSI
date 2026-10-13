@@ -93,7 +93,8 @@
       "save_strategy": "no",
       "learning_rate": 1e-05,
       "num_train_epochs": 1,
-      "seed": 23
+      "seed": 23,
+      "report_to": "none"
     },
     "mutable_fields": [],
     "data_roots": [
