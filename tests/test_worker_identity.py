@@ -8,6 +8,7 @@ import time
 import tempfile
 from pathlib import Path
 import shutil
+import ctypes
 
 import pytest
 
@@ -220,3 +221,61 @@ while True: time.sleep(.1)
         finally:
             supervisor.cancel('identity-worker', handle)
             supervisor.close()
+
+
+def test_identity_pid_filesystem_and_network_share_one_boundary():
+    if ctypes.CDLL(None, use_errno=True).syscall(444,0,0,1)<1:
+        pytest.skip('this management kernel lacks Landlock; native worker probe must prove combined boundary')
+    with tempfile.TemporaryDirectory(prefix='rsiplat-combined-boundary-') as temporary:
+        root = Path(temporary)
+        root.chmod(0o777)  # DAC permits writes; Landlock must deny outside grants.
+        control = root/'control'
+        control.mkdir(mode=0o755)
+        secret = control/'guarded'
+        secret.write_text('private-fixture-content')
+        secret.chmod(0o644)  # DAC permits reads; Landlock must deny this path.
+        work = root/'work'
+        policy = {'deny_read_roots': [str(control)], 'writable_roots': [str(work)],
+            'prepare_roots': [str(work)], 'home': str(work/'home'), 'network': 'none'}
+        launcher = ResearchIdentityLauncher(python=sys.executable, uid=65534, gid=65534,
+            pid_namespace_unshare=shutil.which('unshare'), boundary_policy=policy)
+        script = '''import errno,os,socket,sys
+from pathlib import Path
+assert os.getuid()==65534 and os.getppid()==1
+assert Path(os.environ['HOME']).stat().st_uid==65534
+Path(os.environ['HOME'],'allowed').write_text('research-write')
+for path in [sys.argv[1], '/proc/self/root'+sys.argv[1]]:
+ try: Path(path).read_bytes()
+ except PermissionError: pass
+ else: raise AssertionError('read outside boundary')
+try: Path(sys.argv[2]).write_text('outside')
+except PermissionError: pass
+else: raise AssertionError('write outside boundary')
+with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as connection:
+ connection.settimeout(.2)
+ try: connection.connect(('1.1.1.1',53))
+ except OSError as error: assert error.errno in [errno.ENETUNREACH,errno.EHOSTUNREACH]
+ else: raise AssertionError('external network reachable')
+print('combined-boundary-verified')
+'''
+        process = launcher('combined-worker', ExecutionRequest('combined',
+            (sys.executable, '-c', script, str(secret), str(root/'outside')), {}, 10))
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode==0, stderr.decode()
+        assert stdout.strip()==b'combined-boundary-verified'
+        assert (work/'home'/'allowed').read_text()=='research-write'
+        assert not (root/'outside').exists()
+
+
+def test_invalid_configured_boundary_never_executes_unconfined():
+    with tempfile.TemporaryDirectory(prefix='rsiplat-boundary-refusal-') as temporary:
+        root = Path(temporary)
+        root.chmod(0o777)
+        launcher = ResearchIdentityLauncher(python=sys.executable, uid=65534, gid=65534,
+            boundary_policy={'deny_read_roots': [], 'writable_roots': [str(root)]})
+        process = launcher('refused-worker', ExecutionRequest('refused', (sys.executable, '-c',
+            f"from pathlib import Path;Path({str(root/'should-not-exist')!r}).touch()"),
+            {'PRIVATE_SENTINEL': 'must-not-echo'}, 5))
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode==125 and not (root/'should-not-exist').exists()
+        assert b'must-not-echo' not in stdout+stderr

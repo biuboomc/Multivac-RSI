@@ -442,6 +442,21 @@ replay元数据排他原子发布，已存在内容不一致则拒绝，不覆�
 
 ## 生产命令追踪前置能力
 
+组合边界后续：ResearchIdentityLauncher的boundary_policy由可信backend冻结，
+固定process_boundary源码与研究argv/env隔开。原规则在网络namespace/规则准备
+后、清capabilities前切换身份；prepared目录与HOME归该研究uid/gid，既有文件/
+网络规则没有被省略。env在降权后应用。66项管理环境检查通过、1项因Landlock
+ENOSYS跳过；同一完整组合在实际0-GPU计算节点通过（ABI1），不能以管理环境
+测试替代节点支持证明。native检查记录和Stopped证据见
+`docs/evidence/2026-10-13-worker-combined-boundary.json`。
+
+rjob新增worker_bootstrap_capabilities可信配置（唯一SYS_ADMIN/NET_ADMIN列表），
+仅修改自身SDK Pod模板，service account token保持关闭。研究代码仍清capabilities
+并启用no-new-privileges；没有Agent权限字段扩展、privileged容器或Host研究循环。
+`tests/conformance/rjob_boundary_probe.py` 是独立operator CPU基础设施验证入口，
+启动前冻结程序bundle与probe，48h排队，2h执行，结束停止原作业。不是生产daemon
+部署或资源恢复；tracked/retained不声明。GPU库/原科学协议另行验收。
+
 最新硬边界构件：`compute/worker_identity.py` 的 ResearchIdentityLauncher 接收
 可信backend给定的绝对python路径和独立uid/gid；同控制uid或root研究uid拒绝。
 特权bootstrap初始env为空，请求argv/env走stdin；setgroups/setresgid/setresuid、

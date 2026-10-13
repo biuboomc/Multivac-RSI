@@ -1,0 +1,50 @@
+{
+  "scope": "Compose existing filesystem/network rules with research identity and PID namespace; native rjob CPU validation",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "junit": "worker-combined-boundary-final-results.xml",
+  "passed": 66,
+  "skipped": 1,
+  "failures": 0,
+  "errors": 0,
+  "management_kernel": "control-host Landlock syscall returns ENOSYS; combined positive check explicitly skipped there, not bypassed in execution",
+  "native_worker": {
+    "run": "/mnt/shared-storage-user/account/rsi/runs/worker-boundary-validation-20261013-0210",
+    "status": "status.json",
+    "handle": "rsi-20261013-102301-f3a03f-82127004",
+    "replica": "rsi-20261013-102301-f3a03f-82127004-nqxwc",
+    "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca",
+    "runtime_sha256": "c5ed790e7bd963e8f69b5d0b358deaef1ad40e9d4967a847b311879f35306884",
+    "cpu": 2,
+    "memory_gib": 4,
+    "gpu": 0,
+    "bootstrap_capabilities": ["SYS_ADMIN"],
+    "service_account_token": false,
+    "landlock_abi": 1,
+    "probe_exit_code": 0,
+    "combined_boundary_passed": true,
+    "scheduler_final_state": "Stopped",
+    "replica_final_state": "STOPPED",
+    "controller_process": "2036828 missing after completed cleanup"
+  },
+  "verified": [
+    "network namespace and filesystem rules prepared before irreversible uid/gid/capability drop",
+    "configured prepared directories and HOME owned by research identity",
+    "authorized HOME write succeeds under actual node boundary",
+    "DAC-readable private fixture and /proc/self/root alias read both denied",
+    "DAC-writable outside path denied by filesystem scope",
+    "external connection denied by offline namespace",
+    "invalid configured boundary refuses execution without unconfined retry or credential echo",
+    "bootstrap capabilities configured only by trusted rjob SDK template, without service account token",
+    "runtime and probe frozen before scheduler dispatch; protected program archive verified on worker"
+  ],
+  "limits": [
+    "native probe is explicit operator infrastructure validation, not Agent research iteration",
+    "no framework GPU or five scientific protocol acceptance",
+    "independent worker daemon deployment and original resource attachment/fencing still pending",
+    "rjob tracked_executions and retained_resources remain false",
+    "no automatic fallback for kernels missing required boundary support"
+  ],
+  "rjob_requests": 1,
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

@@ -80,10 +80,16 @@ def _check_proc_runtime_mounts():
             raise ProcessBoundaryError("proc runtime writes require read-only mount: " + value)
 
 
-def apply_boundary(policy: dict) -> int:
+def apply_boundary(policy: dict, *, identity: tuple[int, int] | None = None) -> int:
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"}:
         raise ProcessBoundaryError("process boundary requires a supported Linux architecture")
     _enter_network_namespace(policy.get('network', 'open'), loopback=policy.get('offline_loopback', False))
+    if identity is not None:
+        if (not isinstance(identity, tuple) or len(identity) != 2
+                or any(type(value) is not int or value < 1 for value in identity)
+                or identity[0] == os.geteuid()):
+            raise ProcessBoundaryError('research identity must be distinct positive uid/gid')
+    owner = identity if identity is not None else (os.getuid(), os.getgid())
     denied = _paths(policy.get("deny_read_roots", []))
     proc_writes = policy.get("proc_runtime_writes", False)
     if not isinstance(proc_writes, bool):
@@ -101,14 +107,16 @@ def apply_boundary(policy: dict) -> int:
     for root in _paths(policy.get("prepare_roots", [])):
         if root not in writable:
             raise ProcessBoundaryError("prepared directory must be an explicit writable root")
-        if root.stat().st_uid != os.getuid() or root.stat().st_gid != os.getgid():
-            os.chown(root, os.getuid(), os.getgid())
+        if root.stat().st_uid != owner[0] or root.stat().st_gid != owner[1]:
+            os.chown(root, *owner)
     home = policy.get("home")
     if home:
         home_path = Path(home).resolve()
         if not any(home_path == root or home_path.is_relative_to(root) for root in writable):
             raise ProcessBoundaryError("boundary home must be writable")
         home_path.mkdir(parents=True, exist_ok=True)
+        if identity is not None:
+            os.chown(home_path, *owner)
         os.environ["HOME"] = str(home_path)
         os.environ.setdefault("XDG_CACHE_HOME", str(home_path / ".cache"))
     for name in policy.get("scrub_environment", []):
@@ -166,6 +174,12 @@ def apply_boundary(policy: dict) -> int:
                 allow(device, read | (1 << 1))
         if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
             raise ProcessBoundaryError("cannot set no-new-privileges")
+        if identity is not None:
+            # Namespace/rules setup needs bootstrap privileges. Drop every
+            # identity before clearing capabilities and executing research.
+            os.setgroups([])
+            os.setresgid(identity[1], identity[1], identity[1])
+            os.setresuid(identity[0], identity[0], identity[0])
         # Keep root ownership compatibility while dropping privileged actions.
         class CapHeader(ctypes.Structure):
             _fields_ = [("version",ctypes.c_uint32),("pid",ctypes.c_int)]

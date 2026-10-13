@@ -7,6 +7,16 @@
 
 ## 0. 只有 control-host 和 GitHub 时，从这里开始
 
+最新组合验证：研究identity已合入原process_boundary的文件/网络规则，在规则/
+网络namespace准备之后、清capabilities之前降权。prepare_roots和HOME按可信
+research身份准备，研究env仍在降权后应用。66项管理环境检查通过、1项因管理
+内核无Landlock跳过；同一正向组合检查已在真实0-GPU rjob节点（Landlock ABI1）
+通过并确认作业Stopped，见`docs/evidence/2026-10-13-worker-combined-boundary.json`。
+worker_bootstrap_capabilities是新增可信backend配置，仅允许SYS_ADMIN/NET_ADMIN，
+仍禁止service account token。不是Agent可选项，不启用假的tracked/retained。
+下一步独立worker daemon装配、原资源记录与前控制进程fencing/接回；不能回到
+只按root uid运行控制socket旁的研究进程，也不能用管理内核不支持来跳过生产边界。
+
 最新监督组件进度：`compute/worker_supervisor.py` 提供原 subprocess 的
 有界输出观察、pidfd 取消/超时与重复请求不重派。`compute/worker_control.py`
 已提供独立 worker 的私有 Unix socket 控制通道，`worker_control_ssh.py` 提供

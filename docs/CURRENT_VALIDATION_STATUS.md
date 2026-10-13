@@ -2,6 +2,13 @@
 
 ## 当前优先级（2026-10-13）
 
+最新组合边界在真实0-GPU rjob节点通过：独立uid、PID namespace、Landlock文件
+规则和offline网络一起执行，HOME授权写入成功，私有路径及proc alias读取、
+越界写入、外网连接均被拒。作业`rsi-20261013-102301-f3a03f-82127004`已确认
+Stopped。管理环境66项通过、1项因无Landlock跳过；节点的正向检查没有跳过。
+见[证据](evidence/2026-10-13-worker-combined-boundary.json)。没有模型/API/GPU
+研究运行。rjob tracked/retained仍为false，daemon与原资源fencing接回继续开发。
+
 最新边界构件：配置独立研究uid/gid、SO_PEERCRED控制连接检查、可选PID namespace
 root init。26项Linux CPU特权检查通过：不可恢复root、不继承/读取控制环境，
 即使socket路径开放也拒绝研究uid；实际double-fork/setsid后代在取消和超时后

@@ -68,6 +68,7 @@ from rsiplat.compute.transport import CommandTransport, LocalTransport
 
 _NO_SERVICE_ACCOUNT_SUBMIT = """
 OFFLINE_LOOPBACK = False
+BOOTSTRAP_CAPABILITIES = []
 from brainpp.rjob.struct import Job
 from brainpp.rjob.__main__ import main
 original = Job.to_k8s_template
@@ -79,15 +80,19 @@ def private_worker_template(self, *args, **kwargs):
     for task in tasks.values():
         pod = task['template']['spec']
         pod['automountServiceAccountToken'] = False
-        if OFFLINE_LOOPBACK:
+        if OFFLINE_LOOPBACK or BOOTSTRAP_CAPABILITIES:
             # Trusted namespace bootstrap needs NET_ADMIN to bring up lo.
             # The process boundary clears capabilities before research exec.
             for container in pod['containers']:
                 security = container.setdefault('securityContext', {})
                 capabilities = security.setdefault('capabilities', {})
                 added = capabilities.setdefault('add', [])
-                if 'NET_ADMIN' not in added:
-                    added.append('NET_ADMIN')
+                requested = list(BOOTSTRAP_CAPABILITIES)
+                if OFFLINE_LOOPBACK and 'NET_ADMIN' not in requested:
+                    requested.append('NET_ADMIN')
+                for value in requested:
+                    if value not in added:
+                        added.append(value)
     return document
 Job.to_k8s_template = private_worker_template
 main()
@@ -253,6 +258,7 @@ class RjobRlaunchBackend:
         automount_service_account_token: bool = False,
         enforce_network_policy: bool = False,
         offline_loopback: bool = False,
+        worker_bootstrap_capabilities: Sequence[str] = (),
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
         charged_group: str = DEFAULT_CHARGED_GROUP,
@@ -315,6 +321,14 @@ class RjobRlaunchBackend:
             raise ValueError('offline_loopback requires enforced network policy')
         self._offline_loopback = offline_loopback
         self._automount_service_account_token = automount_service_account_token
+        if (not isinstance(worker_bootstrap_capabilities, (tuple, list))
+                or any(not isinstance(value, str) or value not in {'SYS_ADMIN', 'NET_ADMIN'}
+                    for value in worker_bootstrap_capabilities)
+                or len(set(worker_bootstrap_capabilities)) != len(worker_bootstrap_capabilities)):
+            raise ValueError('worker bootstrap capabilities must be unique SYS_ADMIN/NET_ADMIN entries')
+        if worker_bootstrap_capabilities and automount_service_account_token:
+            raise ValueError('worker bootstrap capabilities require no service account token')
+        self._worker_bootstrap_capabilities = tuple(worker_bootstrap_capabilities)
         if process_boundary_policy is not None and 'network' in process_boundary_policy:
             raise ValueError('network is resolved from role policy; use enforce_network_policy')
         self._process_boundary_policy = copy.deepcopy(dict(process_boundary_policy or _DEFAULT_PROCESS_BOUNDARY))
@@ -441,6 +455,8 @@ class RjobRlaunchBackend:
             # creation. Auth stays on the control plane. Never fall back to
             # a credential-bearing worker if the SDK/schema is unsupported.
             program = _NO_SERVICE_ACCOUNT_SUBMIT.replace('OFFLINE_LOOPBACK = False', 'OFFLINE_LOOPBACK = True', 1) if offline_loopback else _NO_SERVICE_ACCOUNT_SUBMIT
+            program = program.replace('BOOTSTRAP_CAPABILITIES = []',
+                'BOOTSTRAP_CAPABILITIES = '+json.dumps(list(self._worker_bootstrap_capabilities)), 1)
             argv = [self._control_python, "-c", program, *args]
         res = self._transport.run(argv, timeout_s=timeout_s)
         if res.timed_out:
