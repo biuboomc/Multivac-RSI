@@ -295,3 +295,18 @@ def test_failed_training_preserves_released_resource_event(entry,prepared):
     assert resource['lease_id']==result['resource_receipts'][0]['lease']
     assert resource['usage']['wall_s']==result['usage']['wall_s']
     assert all(live.rec.state.terminal for live in host.gateway._live.values())
+
+
+def test_failed_training_retains_private_command_text_outside_agent_result(entry,prepared):
+    host,action,cli,write=entry
+    script=prepared[3]
+    script.write_text(script.read_text()+"\nimport sys\nprint('fixture-private-stderr',file=sys.stderr)\nraise SystemExit(7)\n")
+    action.fixed_inputs={'fixture':host.artifacts.add_path(script.parent)}
+    write('request.json');cli('submit','--path','request.json','--request-id','exits')
+    result=cli('wait','exits')['result']
+    assert result['state']=='failed'
+    assert 'fixture-private-stderr' not in json.dumps(result)
+    private=json.loads((action.root/'exits/private_failure.json').read_text())
+    assert private['schema_version']=='rsiplat.training_failure.v1'
+    assert private['exit_code']==7 and private['timed_out'] is False
+    assert 'fixture-private-stderr' in private['stderr_tail']

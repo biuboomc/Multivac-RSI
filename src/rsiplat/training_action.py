@@ -303,6 +303,17 @@ class TrainingAction:
             entry['future']=self._pool.submit(self._run,entry)
             return self._project(entry)
 
+    def _retain_failure(self,entry,result):
+        """Host-private command text for operators; Agent projections stay value-free."""
+        execution=getattr(result,'exec',None)
+        def tail(text):return str(text or '')[-16384:]
+        body={'schema_version':'rsiplat.training_failure.v1',
+              'exit_code':getattr(execution,'exit_code',None),'timed_out':getattr(execution,'timed_out',None),
+              'stdout_tail':tail(getattr(execution,'stdout','')),'stderr_tail':tail(getattr(execution,'stderr','')),
+              'log_tail':tail(getattr(result,'log_tail',''))}
+        try:(self.root/entry['id']/'private_failure.json').write_text(json.dumps(body),encoding='utf-8')
+        except OSError:pass  # Diagnostics never change the recorded training outcome.
+
     def _run(self,entry,restored=None):
         if restored is None:service,capture=self.service.with_receipt_capture()
         else:service,capture,lid,request_id=restored
@@ -317,6 +328,7 @@ class TrainingAction:
                 finally:capture.compute.release(lid)
             candidate=result.candidate if result.ok else None
             state='completed' if result.ok else 'failed'
+            if not result.ok:self._retain_failure(entry,result)
         except Exception as error:
             with self._lock:
                 frames=[{'module':Path(frame.filename).name,'function':frame.name,'line':frame.lineno}
