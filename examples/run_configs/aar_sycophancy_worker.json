@@ -66,6 +66,7 @@
     "compute": []
   },
   "run_dir": "/mnt/shared-storage-user/account/rsi/runs/aar-NEW_RUN_ID",
+  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
   "schema_version": "rsiplat.run_config.v1",
   "task_setup": {
     "options": {
