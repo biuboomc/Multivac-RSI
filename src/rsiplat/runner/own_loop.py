@@ -20,6 +20,16 @@ from typing import Callable, Mapping
 
 from rsiplat.iteration_stop import IterationStop
 
+# Infrastructure status only: it re-delivers no research content and does not
+# choose the Agent's next action. It is sent when a provider ended a turn with
+# a refusal-coded finish (for example an OpenAI-compatible gateway reporting
+# ``content_filter``) so the same native session can continue.
+PROVIDER_REFUSAL_NOTICE = (
+    "[platform notice] The previous model request ended with a provider refusal "
+    "finish ({error}) before your turn completed. No platform state was changed. "
+    "Continue from where you left off."
+)
+
 
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
@@ -70,6 +80,18 @@ def continuation_from_turn(result: Any, workdir: Path) -> AgentContinuation:
     return AgentContinuation("missing", error="Agent did not provide a next action")
 
 
+def _record_refusal_retry(workdir: Path, session_id: str, turn: int, retry: int, error: Any) -> None:
+    """Append an observational record; failure to record never alters control flow."""
+    try:
+        trace = Path(workdir) / ".rsi" / "harness_trajectory.jsonl"
+        trace.parent.mkdir(exist_ok=True)
+        with trace.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"event": "provider_refusal_retry", "session_id": session_id,
+                                     "turn": turn, "retry": retry, "error": str(error)[:500]}) + "\n")
+    except OSError:
+        pass
+
+
 def run_owned_session(
     harness: Any,
     *,
@@ -82,10 +104,18 @@ def run_owned_session(
     deadline_at: float | None = None,
     budget_deadline_at: float | None = None,
     wall_clock: Callable[[], float] | None = None,
+    provider_refusal_retries: int = 0,
 ) -> dict[str, Any]:
-    """Follow Agent-authored continuation under the configured stop policy."""
+    """Follow Agent-authored continuation under the configured stop policy.
+
+    ``provider_refusal_retries`` bounds how many refusal-coded provider finishes
+    the session tolerates; each one continues the same session with
+    ``PROVIDER_REFUSAL_NOTICE``. Zero keeps the strict stop.
+    """
     if not isinstance(stop, IterationStop):
         raise TypeError('Agent session requires an explicit IterationStop')
+    if type(provider_refusal_retries) is not int or provider_refusal_retries < 0:
+        raise ValueError('provider refusal retries must be a non-negative integer')
 
     def progress() -> dict[str, Any]:
         if progress_reader is not None:
@@ -124,6 +154,7 @@ def run_owned_session(
     current = prompt
     turn = 0
     safety_cap = max_turns
+    refusals_retried = 0
     while True:
         reason=time_stop()
         if reason:
@@ -139,7 +170,14 @@ def run_owned_session(
         turn += 1
 
         if getattr(result,"error_kind",None)=="provider_refusal":
+            if refusals_retried < provider_refusal_retries:
+                refusals_retried += 1
+                _record_refusal_retry(workdir, session_id, turn, refusals_retried, getattr(result, "error", None))
+                current = PROVIDER_REFUSAL_NOTICE.format(error=getattr(result, "error", None) or "unknown")
+                continue
             report = {"stop":"provider_refusal","turns":turn,"error":getattr(result,"error",None)}
+            if refusals_retried:
+                report["provider_refusal_retries"] = refusals_retried
             try:
                 report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
             except Exception:

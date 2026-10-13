@@ -164,6 +164,14 @@ def assert_pack1_nails_effective() -> None:
         )
 
 
+def _provider_refusal_retries() -> int:
+    """Configured bound from RSI_PROVIDER_REFUSAL_RETRIES (default 0: strict stop)."""
+    raw = os.environ.get("RSI_PROVIDER_REFUSAL_RETRIES", "0").strip() or "0"
+    if not raw.isdigit() or int(raw) > 100:
+        raise ValueError("RSI_PROVIDER_REFUSAL_RETRIES must be an integer between 0 and 100")
+    return int(raw)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rsi-agent-runner", description="RSI agent runner (pluggable open-source harness)")
     p.add_argument("--harness", default=os.environ.get("RSI_HARNESS", "stub"),
@@ -314,6 +322,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 progress_reader=owned_progress_from_gate,
                 deadline_at=start_cfg.get('iteration_deadline_at'),
                 budget_deadline_at=start_cfg.get('run_deadline_at'),
+                provider_refusal_retries=_provider_refusal_retries(),
             )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "agent"}

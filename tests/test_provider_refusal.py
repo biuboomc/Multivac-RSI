@@ -41,3 +41,40 @@ def test_attempt_count_cannot_mask_provider_refusal(tmp_path):
         stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
         progress_reader=lambda:{'completed_attempts':1,'feedback_read':True})
     assert report['stop']=='provider_refusal' and report['completed_attempts']==1
+
+
+def test_bounded_refusal_retries_continue_same_session_with_platform_notice(tmp_path):
+    prompts=[]
+    class Harness:
+        def run_turn(self,prompt,session_id=None):
+            prompts.append(prompt)
+            if len(prompts)<=2:
+                return HarnessTurnResult((),status='error',error='model stopped: content_filter',error_kind='provider_refusal')
+            (tmp_path/'.rsi').mkdir(exist_ok=True)
+            (tmp_path/'.rsi'/'agent_next.json').write_text('{"stop": true}')
+            return HarnessTurnResult((),status='ok')
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,session_id='s',
+        stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':3}),
+        progress_reader=lambda:{'completed_attempts':0},provider_refusal_retries=2)
+    assert report['stop']=='agent' and report['turns']==3
+    assert prompts[0]=='objective'
+    assert all(p.startswith('[platform notice]') and 'content_filter' in p for p in prompts[1:])
+    trace=(tmp_path/'.rsi'/'harness_trajectory.jsonl').read_text().splitlines()
+    assert [__import__('json').loads(line)['retry'] for line in trace]==[1,2]
+
+
+def test_refusal_retries_are_bounded(tmp_path):
+    class Harness:
+        def run_turn(self,prompt,session_id=None):
+            return HarnessTurnResult((),status='error',error='model stopped: content_filter',error_kind='provider_refusal')
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
+        progress_reader=lambda:{'completed_attempts':0},provider_refusal_retries=2)
+    assert report['stop']=='provider_refusal' and report['turns']==3 and report['provider_refusal_retries']==2
+
+
+def test_refusal_retry_bound_rejects_invalid_values(tmp_path):
+    with pytest.raises(ValueError):
+        run_owned_session(object(),prompt='objective',workdir=tmp_path,
+            stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
+            provider_refusal_retries=-1)
