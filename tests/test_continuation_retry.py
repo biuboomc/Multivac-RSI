@@ -1,0 +1,55 @@
+"""Bounded protocol notices when a turn ends without an Agent continuation."""
+import json
+
+import pytest
+
+from rsiplat.iteration_stop import IterationStop
+from rsiplat.runner.harness import HarnessTurnResult
+from rsiplat.runner.own_loop import run_owned_session
+
+STOP = {'mode': 'attempts', 'min_attempts': 1, 'max_attempts': 3}
+
+
+def _session(tmp_path, decisions, **kwargs):
+    prompts = []
+
+    class Harness:
+        def run_turn(self, prompt, session_id=None):
+            prompts.append(prompt)
+            decision = decisions[len(prompts) - 1]
+            if decision is not None:
+                (tmp_path / '.rsi').mkdir(exist_ok=True)
+                (tmp_path / '.rsi' / 'agent_next.json').write_text(decision)
+            return HarnessTurnResult((), status='ok')
+
+    report = run_owned_session(Harness(), prompt='objective', workdir=tmp_path,
+                               stop=IterationStop.from_mapping(STOP),
+                               progress_reader=lambda: {'completed_attempts': 0}, **kwargs)
+    return report, prompts
+
+
+def test_default_keeps_missing_continuation_a_strict_stop(tmp_path):
+    report, prompts = _session(tmp_path, [None])
+    assert report['stop'] == 'continuation_missing' and report['turns'] == 1
+    assert 'continuation_retries' not in report and prompts == ['objective']
+
+
+def test_notice_resumes_the_session_without_research_content(tmp_path):
+    report, prompts = _session(tmp_path, [None, 'not json', json.dumps({'stop': True})],
+                               continuation_retries=2)
+    assert report['stop'] == 'agent' and report['turns'] == 3
+    assert all(p.startswith('[platform notice]') and 'agent_next.json' in p for p in prompts[1:])
+    assert 'did not provide a next action' in prompts[1] and 'cannot read' in prompts[2]
+    trace = [json.loads(line) for line in (tmp_path / '.rsi' / 'harness_trajectory.jsonl').read_text().splitlines()]
+    assert [(row['event'], row['retry']) for row in trace] == [('continuation_retry', 1), ('continuation_retry', 2)]
+
+
+def test_continuation_retries_are_bounded(tmp_path):
+    report, _ = _session(tmp_path, [None, None, None], continuation_retries=2)
+    assert report['stop'] == 'continuation_missing' and report['turns'] == 3
+    assert report['continuation_retries'] == 2
+
+
+def test_continuation_retry_bound_rejects_invalid_values(tmp_path):
+    with pytest.raises(ValueError):
+        _session(tmp_path, [None], continuation_retries=-1)

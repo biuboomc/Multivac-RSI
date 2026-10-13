@@ -164,12 +164,16 @@ def assert_pack1_nails_effective() -> None:
         )
 
 
-def _provider_refusal_retries() -> int:
-    """Configured bound from RSI_PROVIDER_REFUSAL_RETRIES (default 0: strict stop)."""
-    raw = os.environ.get("RSI_PROVIDER_REFUSAL_RETRIES", "0").strip() or "0"
+def _retry_bound(name: str) -> int:
+    """Configured retry bound from ``name`` (default 0: strict stop)."""
+    raw = os.environ.get(name, "0").strip() or "0"
     if not raw.isdigit() or int(raw) > 100:
-        raise ValueError("RSI_PROVIDER_REFUSAL_RETRIES must be an integer between 0 and 100")
+        raise ValueError(f"{name} must be an integer between 0 and 100")
     return int(raw)
+
+
+def _provider_refusal_retries() -> int:
+    return _retry_bound("RSI_PROVIDER_REFUSAL_RETRIES")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -323,6 +327,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 deadline_at=start_cfg.get('iteration_deadline_at'),
                 budget_deadline_at=start_cfg.get('run_deadline_at'),
                 provider_refusal_retries=_provider_refusal_retries(),
+                continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
             )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "agent"}

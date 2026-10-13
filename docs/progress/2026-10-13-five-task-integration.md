@@ -12,7 +12,9 @@
 | --- | --- | --- | --- |
 | integration-* (13:25–13:55) | 086e98c / 06d704a | gemini-3.8-flash | 多项被 `content_filter` 终止；Gödel检查点因凭据泄漏被拒 |
 | glm-* (14:41–15:42) | d76ff71 / 952de24 | glm-5.3-flash + 自动重试 | Gödel提交solver尝试；AI4AI提交补丁并跑Formal；AIME训练候选0.0 vs基线0.433；AAR同步训练产出被收集；GLM未触发provider拒绝 |
-| r2-* (10-14 00:03 起) | a066061 | glm-5.3-flash | 进行中；使用共享object store |
+| r2-* (10-14 00:03 起) | a066061 | glm-5.3-flash | 旧插件路径；使用共享object store；AAR、AIME已结束（见下），其余进行中 |
+| cfg-* (10-14 00:44 起) | d8d9cd0 | glm-5.3-flash | 配置化路径五项；cfg-aar因同一launch缺陷于01:14停止 |
+| r3-aar / cfg2-aar (10-14 01:17) | 8922c49 | glm-5.3-flash | 修复后两条路径的AAR重跑 |
 
 ## 根因与修复
 
@@ -28,6 +30,9 @@
 | 共享盘写满（OSError） | 每次运行复制4–5份4.7GB MiniCPM | 用户清理108份；`9e957b3` 内容寻址object store，`3282e2c` 示例启用 |
 | AAR/AI4AI tracked执行失败 | rjob不支持tracked命令身份 | 示例改为sync（本次提交） |
 | AIME示例不可加载 | 模型摘要与依赖版本为占位符 | `0997363` 写入已验证值 |
+| AAR reference评测失败（`installed evaluator source is unavailable`） | 集成launch工具把示例复制到记录目录，`{config_dir}/../../src` 指向不存在的目录 | launch工具在复制时把 `{config_dir}` 绑定到示例目录（工具修复，不在仓库内） |
+| AAR训练方法审核全部被拒 | 监督模型gemini-3.8-flash的隐藏推理占用1024 token上限中约850–880个，`finish_reason=length`，JSON被截断后按fail-closed拒绝；judge的128上限同理偶发截断 | `ce0d5fe` driver与AAR judge新增 `reasoning_allowance`（默认0时指纹不变），示例设监督4096、judge 2048；实测恢复为真实裁决 |
+| Agent漏写 `agent_next.json` 即整局终止 | r2-aime第26轮未写continuation，`continuation_missing` 后finalization失败 | 本次提交：有界协议提示 `RSI_AGENT_CONTINUATION_RETRIES`（默认0保持严格），只说明缺少的决定与文件格式，不提供研究内容 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ### object store验证
@@ -39,8 +44,10 @@ r2批次：同一个5.0GB权重文件在GPQA/AIME/AAR的artifacts、heval冻结r
 ### 停止运行时的资源泄漏
 
 glm-ai4ai controller收到SIGINT后十余分钟未退出（等待进行中的SSH exec），
-SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。controller的信号
-处理应在超时后取消在途exec并走统一释放路径——待办。
+SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f` 修复：
+首个SIGINT/SIGTERM在Host.close排空前通过所有活动gateway杀掉租约并记录
+`controller_stop`，第二个信号恢复默认处理。cfg-aar运行于修复前快照，停止后
+仍遗留Agent worker `rsi-20261014-004433-6eb349-74679955`，待用户释放。
 
 ## 配置解耦
 
@@ -59,8 +66,8 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。controll
 
 ## 待办
 
-1. Driver密钥可被Agent读取：改用 `driver_transport: budgeted_proxy`（密钥只在Host）
+1. Driver密钥可被Agent读取（`cli_glue` 把密钥写入传给DSH的engine env）：改用 `driver_transport: budgeted_proxy`（密钥只在Host）
    并让Agent与harness以不同uid运行，然后恢复 `native_checkpoint=required`。
-2. controller停止时取消在途exec并释放全部租约。
+2. ~~controller停止时取消在途exec并释放全部租约~~（`731897f`）。
 3. Agent可写的 `self/base` 仍是每次运行一份副本。
 4. 用 `*_configured.json` 重跑五项并与旧路径结果对比，之后再决定旧插件去留。
