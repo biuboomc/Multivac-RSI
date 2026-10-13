@@ -335,10 +335,21 @@ class Ai4aiDpoTaskSetup:
         journal.append("task_fixed_final_protocol", attempt_id=self.broker.selected_attempt_id,
             candidate_sha256=selected_digest, initiator="configured_protocol", research_owner="agent")
         profile = package.host.eval_profiles[1]
-        baseline = self.runner.run_baseline()
+        from rsiplat.evaluation_backend import _digest,EvaluationHandle
+        root=host.run_dir/'formal_evaluation'
+        intent={'attempt_id':self.broker.selected_attempt_id,'candidate_sha256':selected_digest,
+            'evaluator_fingerprint':self._evaluation_module.evaluator_fingerprint(profile,self.image,self.protocol)}
+        path=root/'selection_intent.json'
+        if root.is_symlink():raise ValueError('Formal finalization directory is linked')
+        root.mkdir(exist_ok=True)
+        if path.exists() or path.is_symlink():
+            if not host.resumed or path.is_symlink() or json.loads(path.read_text(encoding='utf-8'))!=intent:
+                raise ValueError('Formal finalization differs from the original selection')
+        else:
+            if any(root.iterdir()):raise ValueError('Formal finalization directory lacks original selection intent')
+            self._lease_module.Ai4aiDpoLeaseRunner._publish_replay_json(path,intent)
+        baseline = self.runner.run_baseline(profile=profile,recovery=self.replay_recovery)
         baseline_score = validate_receipt(baseline, expected_metric=profile.primary_metric, expected_rows=413)
-        root = host.run_dir / "formal_evaluation"
-        root.mkdir()
         (root / "baseline_receipt.json").write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
         registry = default_evaluation_registry()
         fingerprint = self._evaluation_module.register_dpo_evaluation(registry, runner=self.runner, profile=profile, image=self.image, protocol=self.protocol)
@@ -349,7 +360,17 @@ class Ai4aiDpoTaskSetup:
                                         "purpose": "selected_final", "requester": "host"}}
         backend = evaluation_backend_from_config(target, registry=registry)
         try:
-            handle = backend.evaluate(selected, target, run_dir=root / "selected")
+            saved=root/'selected/backend_state.json'
+            if saved.exists() or saved.is_symlink():
+                if not host.resumed or saved.is_symlink():raise ValueError('retained Formal handle requires resumed Host')
+                state=json.loads(saved.read_text(encoding='utf-8'))
+                if state.get('target_sha256')!=_digest(target):raise ValueError('retained Formal evaluation target differs')
+                handle=EvaluationHandle(state['id'],state['backend'],root/'selected')
+                backend.resume(handle)
+            else:
+                if (root/'selected').exists() and any((root/'selected').iterdir()):
+                    raise ValueError('Formal evaluation directory has unresolved invocation evidence')
+                handle = backend.evaluate(selected, target, run_dir=root / "selected")
             journal.append("task_final_evaluation_started", attempt_id=self.broker.selected_attempt_id,
                            evaluation_handle=handle.id, candidate_sha256=selected_digest)
             state = backend.wait(handle)

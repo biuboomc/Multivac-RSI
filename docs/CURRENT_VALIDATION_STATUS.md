@@ -367,3 +367,9 @@ Formal恢复回调及真实413题验收仍未完成，见
 重新快照仅内容身份比较，沿用原引用编译；内容变化和错误评分权重拒绝，AAR
 同内容base恢复亦修正。不是真实模型训练/413题评分，运行中阶段、baseline外层
 及生产后端仍未验收。见`evidence/2026-10-13-ai4ai-formal-recovery.json`。
+
+后续78项Linux检查通过：baseline绑定在训练前保存原token，恢复只利用原已完成/
+已结算操作；最终选择在baseline前固定，已有候选handle验证target后resume，不
+重复evaluate。元数据原子排他发布、不覆盖。baseline调用为明确替身，候选终态
+handle通过共享bridge验证；运行中阶段、生产重启和科学协议仍未完成。见
+`evidence/2026-10-13-ai4ai-baseline-finalization.json`。

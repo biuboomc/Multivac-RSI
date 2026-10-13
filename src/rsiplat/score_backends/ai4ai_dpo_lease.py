@@ -700,7 +700,19 @@ class Ai4aiDpoLeaseRunner:
             "checkpoint_artifact": self._artifact_metadata(checkpoint),
             "fixed_model_sha256": self.expected_model_sha256,
             "source_files": {name: _sha256_file(self.upstream / name) for name in _SOURCE_FILES}}
-        (evidence / "replay_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        self._publish_replay_json(evidence/'replay_manifest.json',manifest)
+
+    @staticmethod
+    def _publish_replay_json(path,value):
+        """Exclusive complete publication; retained inconsistent evidence rejects."""
+        if path.exists() or path.is_symlink():
+            if path.is_symlink() or not path.is_file() or json.loads(path.read_text(encoding='utf-8'))!=value:
+                raise ValueError('retained replay metadata differs from original result')
+            return
+        temporary=path.with_name('.replay-metadata-'+uuid.uuid4().hex)
+        with temporary.open('x',encoding='utf-8') as stream:
+            json.dump(value,stream,sort_keys=True);stream.write('\n');stream.flush();os.fsync(stream.fileno())
+        os.link(temporary,path);temporary.unlink()
 
     def score(self,patch,phase,profile,*,run_dir,evaluator_fingerprint):
         """Bind this outer evaluation to its replay token before side effects."""
@@ -778,16 +790,53 @@ class Ai4aiDpoLeaseRunner:
         (evidence / "score_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         return receipt
 
-    def run_baseline(self) -> dict:
-        """Measure the pristine adapted MiniCPM recipe under the Formal budget."""
+    def run_baseline(self,*,profile,recovery='terminal') -> dict:
+        """One fixed baseline intent; retained work never becomes a new run."""
+        from rsiplat.operation_compute import encoded
+        if recovery not in {'terminal','settled'} or profile.raw.get('ai4ai_phase')!='formal':
+            raise ValueError('baseline requires its fixed Formal profile and recovery selection')
         self._verify_assets()
-        token = uuid.uuid4().hex[:10]
-        evidence = self.host.run_dir / "ai4ai_dpo_replay" / f"baseline-{token}"
-        evidence.mkdir(parents=True, exist_ok=False)
-        source = self._source_archive(evidence)
-        _proxy, checkpoint, train = self._train(None, source, "formal", token)
-        self._record_replay(evidence, source, checkpoint, token, "formal", None)
-        (evidence / "train_summary.json").write_text(json.dumps(train, indent=2) + "\n", encoding="utf-8")
-        score = self._formal_score(source, checkpoint, token)
-        (evidence / "score_receipt.json").write_text(json.dumps(score, indent=2) + "\n", encoding="utf-8")
+        control=self.host.run_dir/'control';control.mkdir(mode=0o700,parents=True,exist_ok=True)
+        path=control/'baseline_execution.json'
+        expected={'schema_version':'rsiplat.ai4ai_baseline_execution.v1',
+            'run_authority_sha256':self.host.authority.fingerprint,
+            'protected_runtime_sha256':self.runtime.bundle.sha256,
+            'model_sha256':self.expected_model_sha256,'profile':dict(profile.raw)}
+        restoring=path.exists() or path.is_symlink()
+        if restoring:
+            if not self.host.resumed:
+                raise BackendError('baseline already registered; do not start another replay')
+            if path.is_symlink() or not path.is_file():raise ValueError('baseline execution binding missing or linked')
+            with path.open('rb') as stream:raw=stream.read(4194305)
+            if len(raw)>4194304:raise ValueError('baseline execution binding exceeds size limit')
+            document=json.loads(raw);binding=document.get('binding') if isinstance(document,dict) else None
+            if (not isinstance(document,dict) or set(document)!={'binding','sha256'} or not isinstance(binding,dict)
+                or set(binding)!={*expected,'token'} or document['sha256']!=hashlib.sha256(encoded(binding)).hexdigest()
+                or encoded({key:value for key,value in binding.items() if key!='token'})!=encoded(expected)
+                or not isinstance(binding['token'],str) or not re.fullmatch('[a-f0-9]{10}',binding['token'])):
+                raise ValueError('baseline execution identity differs from fixed protocol')
+            token=binding['token']
+            if recovery=='terminal':
+                for evidence_store in (self._training_operations(restore=True),self._scoring_operations(restore=True)):
+                    state=evidence_store.state_inventory().get(token)
+                    if state is None or state.get('state')!='completed':
+                        raise BackendError('unfinished baseline requires explicit settled recovery; do not redispatch')
+        else:
+            token=uuid.uuid4().hex[:10];binding={**expected,'token':token}
+            self._publish_replay_json(path,{'binding':binding,'sha256':hashlib.sha256(encoded(binding)).hexdigest()})
+        evidence=self.host.run_dir/'ai4ai_dpo_replay'/f'baseline-{token}'
+        if restoring:
+            source=evidence/'source.tar.gz'
+            if evidence.is_symlink() or not evidence.is_dir() or source.is_symlink() or not source.is_file():
+                raise ValueError('original baseline source missing or linked')
+            _proxy,checkpoint,train=self.restore_training(None,source,'formal',token,profile)
+            score=self.restore_formal_score(source,checkpoint,token,profile)
+        else:
+            evidence.mkdir(parents=True,exist_ok=False)
+            source=self._source_archive(evidence)
+            _proxy,checkpoint,train=self._train(None,source,'formal',token)
+            score=self._formal_score(source,checkpoint,token)
+        self._record_replay(evidence,source,checkpoint,token,'formal',None)
+        self._publish_replay_json(evidence/'train_summary.json',train)
+        self._publish_replay_json(evidence/'score_receipt.json',score)
         return score

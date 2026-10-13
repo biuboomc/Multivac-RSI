@@ -1,0 +1,12 @@
+{
+  "scope": "Original baseline identity and fixed final selection/handle restoration",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "junit": "ai4ai-baseline-finalization-final-results.xml",
+  "passed": 78,
+  "failures": 0,
+  "errors": 0,
+  "verified": ["baseline binding published before training", "original baseline token reused by collectors", "unresolved original baseline never dispatches another replay", "changed baseline protocol rejected before collection", "final selection bound before baseline, changed selection rejected", "existing selected target/handle resumed without another evaluate", "metadata idempotent and inconsistent retained receipt never overwritten"],
+  "limits": ["baseline training/scoring identity tested with explicit call spies", "selected handle restore uses shared threaded evaluation bridge", "live multi-command phase and production restart unverified", "five full scientific protocols not accepted"],
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

@@ -279,7 +279,7 @@ def test_no_formal_replay_on_agent_failure_or_missing_selection(tmp_path, failed
     plugin = setup(tmp_path)
     plugin.broker = SimpleNamespace(selected_attempt_id="chosen" if selected else None)
     class Runner:
-        def run_baseline(self):
+        def run_baseline(self,**kwargs):
             raise AssertionError("must not train without successful Agent selection")
     plugin.runner = Runner()
     assert plugin.finalize(None, None, {"ok": not failed_agent})["ok"] is False
@@ -294,7 +294,7 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     plugin.broker = SimpleNamespace(selected_attempt_id="att-chosen", selected_payload_path=lambda: selected)
     calls, events = [], []
     class Runner:
-        def run_baseline(self):
+        def run_baseline(self,**kwargs):
             calls.append("baseline")
             return receipt(package.host.eval_profiles[1], "formal")
         def __call__(self, candidate, phase, profile):
@@ -320,3 +320,12 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     assert len(events) == 3
     state = json.loads((run / "formal_evaluation/selected/backend_state.json").read_text())
     assert state["receipt"]["model_fingerprint"] == digest
+    handle_id=state['id']
+    host.resumed=True
+    resumed_result=plugin.finalize(host,package,{'ok':True})
+    assert resumed_result['ok'] is True and resumed_result['evaluation_handle']['id']==handle_id
+    assert len([item for item in calls if isinstance(item,tuple)])==1
+    assert len(calls)==3  # fixture baseline call again; real baseline identity is tested separately
+    plugin.broker.selected_payload_path=lambda:unselected
+    with pytest.raises(ValueError,match='original selection'):plugin.finalize(host,package,{'ok':True})
+    assert len(calls)==3

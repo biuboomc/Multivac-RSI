@@ -162,6 +162,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         run_dir = tmp_path / "host"
         workspace = tmp_path / "agent"
         artifacts=store
+        resumed=False
         task=SimpleNamespace(compute_mode=ComputeMode.INTERACTIVE_WORKER,extra={})
         authority=SimpleNamespace(fingerprint='a'*64)
         def trajectory_journal(self):return SimpleNamespace(append=lambda *args,**kwargs:None)
@@ -210,14 +211,14 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
             'image':'registry.example/ai4ai@sha256:'+'a'*64,'gpu':1,'cpu':8,'mem_gb':128}
             for kind,role in (('train','train'),('score','heval'))}),
     )
-    runner.run_baseline()
+    runner.run_baseline(profile=load_task_package(PACKAGE).host.eval_profiles[1])
     assert len(compute.releases) == 2
-    hidden_puts = [(lease, dst) for lease, src, dst in compute.puts if src == str(final)]
+    hidden_puts = [(lease, dst) for lease, src, dst in compute.puts if dst == '/job/ifeval_input_data.jsonl']
     assert hidden_puts == [(compute.releases[1], "/job/ifeval_input_data.jsonl")]
     assert all(lease != compute.releases[0] for lease, _ in hidden_puts)
     train_shard.write_bytes(b"changed-pairs")
     with pytest.raises(DpoProtocolError, match="train shard hash mismatch"):
-        runner.run_baseline()
+        runner.run_baseline(profile=load_task_package(PACKAGE).host.eval_profiles[1])
     assert len(compute.releases) == 2  # Failed input check must not allocate a new lease.
 
 

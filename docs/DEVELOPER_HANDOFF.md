@@ -264,7 +264,14 @@ MiniCPM加载与原生模板CPU检查已通过，见
    manifest引用，避免新快照随机id导致误拒绝；AAR固定base也已修正。checkpoint
    仍绑定原身份，内容变化拒绝，没有旧格式兼容。下一步补运行中多命令/原阶段
    观察、baseline外层接回和生产后端验证。最新证据见
-   docs/evidence/2026-10-13-ai4ai-formal-recovery.json；评分记录证据见
+   docs/evidence/2026-10-13-ai4ai-formal-recovery.json；后续baseline_execution已固定
+   baseline原token/profile/Host/runtime，恢复只复用原训练与评分，未结算不新跑。
+   terminal只读两个已完成原操作，settled可收尾。最终入口在baseline前冻结
+   selection_intent，已存在候选handle则验证原target后resume，不重复evaluate。
+   元数据排他原子发布，不覆盖不一致原回执。78项Linux检查通过，baseline为
+   调用替身，候选handle为共享bridge恢复；完整科学协议/生产崩溃仍未验收。
+   接着做运行中多命令与真实后端恢复，不继续用随机token重建原固定流程。
+   最新证据见docs/evidence/2026-10-13-ai4ai-baseline-finalization.json；评分记录证据见
    docs/evidence/2026-10-13-ai4ai-formal-operation.json；proxy证据见
    docs/evidence/2026-10-13-ai4ai-proxy-handle-recovery.json；共享bridge证据见
    docs/evidence/2026-10-13-evaluation-running-recovery.json；

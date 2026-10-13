@@ -426,3 +426,16 @@ sha256/size/type，再沿用manifest中的原引用编译；训练checkpoint仍�
 恢复、collected/sealed评分收尾和错误权重回执拒绝；原CPU命令数/账本保持不变。
 评分归档/权重证明使用真实tar字节和协议样例，并非真实MiniCPM/413题实跑。
 运行中多命令、baseline外层流程及生产rjob重启仍未验收。
+
+后续baseline外层已有baseline_execution绑定，先于源码归档/训练写入原token、
+Host/runtime、固定模型和Formal profile。新Host对已存在绑定不能重新运行baseline；
+resumed Host核对原绑定后复用原训练和评分。terminal模式要求两个原操作都已
+completed；settled允许利用原collection/seal收尾，未结算仍不启动替代阶段。
+replay元数据排他原子发布，已存在内容不一致则拒绝，不覆盖原回执。
+
+最终Formal入口在baseline前保存selection_intent，固定Agent所选attempt/patch摘要
+和评测指纹。恢复时原意图必须一致；selected目录已有backend_state时验证原target
+摘要并resume原handle，不再次evaluate。没有意图/handle但目录已有其它证据时
+拒绝重新调用，避免把未确认调用当成未开始。78项Linux检查通过，baseline使用
+明确的调用替身，候选终态handle通过实际共享bridge恢复；实际训练/评分原资源
+恢复另见前述CPU记录与归档证明。未构成完整生产控制进程/运行中阶段恢复验收。
