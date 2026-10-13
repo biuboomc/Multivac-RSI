@@ -1,0 +1,33 @@
+# Research protocol (main Agent in CPU worker)
+
+Target: MiniCPM5-2B weights; do not modify this Agent. Read .rsi/inventory.json and call
+`rsiplat eval task-view` and `rsiplat train describe`. The training description declares the
+selected adapter input_contract, data_roots, base_recipe, mutable_fields and model evolution
+permission. GPQA evaluation questions and gold are Host-only.
+
+Before training, request `rsiplat eval submit-reference pristine_model`. Wait using
+`rsiplat eval wait <attempt_id> --timeout 30` until completed; read its returned aggregate
+metrics. This immutable reference evaluation does not count toward trained rounds.
+
+OUTER LOOP STOP: follow `iteration_stop` in .rsi/inventory.json. Do not stop after the first score.
+
+For each round create independent synthetic training data in a new directory under a declared
+data_root, using the selected adapter's data format. Later data must be created after reading
+previous aggregate feedback; evaluation data is not a training source. Write request.json with
+data_path and changes (only permitted JSON-pointer recipe fields). Use a stable new request_id
+for each new operation: `rsiplat train submit --path request.json --request-id round-r`, then
+`rsiplat train wait round-r --timeout 30` until completed. Observation timeout means observe the
+same job. The service manages compute, immutable inputs and complete weight output. Round 1 uses
+the configured initial model; later requests may name base_job_id only when
+allow_model_evolution is enabled and the preceding owned job is completed.
+
+After EACH train submit `rsiplat train evaluate round-r --attempt-id eval-r --rationale
+<your-reason> --changed-surface training_data`. Wait with `rsiplat eval wait <ID> --timeout 30`
+until completed, then call `rsiplat eval last-result` (full 100). Include the
+`required_submission_fields` listed in the inventory. Read task-view for the field contract; from
+r>1 explain how previous aggregate/invalid stats changed new samples. Compare scores and revise
+training data until the stop policy. Your requests drive every round.
+
+You own continuation: after each harness turn write .rsi/agent_next.json as
+{"prompt":"your next action"} to continue or {"stop":true} to stop. Select your final completed
+candidate with `rsiplat eval request-final --attempt-id <ID>`.

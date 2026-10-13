@@ -1,0 +1,59 @@
+"""Registered task evaluation plugins for the configured task lifecycle.
+
+A plugin owns one benchmark's fixed scientific protocol: pinned evaluator
+inputs, its fingerprint and the adapters it registers. The configured task
+setup owns everything else (staging, workspace seeds, broker, references and
+the final protocol), so tasks differ by plugin name and configuration only.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Protocol
+
+ENTRY_POINT_GROUP = "rsiplat.task_evaluations"
+
+
+@dataclass
+class TaskContext:
+    """Host-side facts a plugin may read; never exposed to the Agent."""
+    package: Any
+    sources: Mapping[str, Path] = field(default_factory=dict)
+    source_pins: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    compute_resolver: Any = None
+    training: Mapping[str, object] | None = None
+    host: Any = None
+    private_dir: Path | None = None
+
+
+class TaskEvaluation(Protocol):
+    def prepare(self, context: TaskContext) -> Mapping[str, object]:
+        """Validate pinned inputs and return run-intent evaluation fields."""
+
+    def bind(self, context: TaskContext, registry: Any, workspace: Path) -> None:
+        """Register this benchmark's adapters after the worker workspace exists."""
+
+    # Optional hooks: configure_compute(resolver), freeze(context) -> inventory
+    # facts, stage(context, stage_dir), reference_bound(reference_id, path),
+    # final(context, broker) -> report, close(context).
+
+
+def load_task_evaluation(name: str, options: Mapping[str, object]):
+    from importlib.metadata import entry_points
+    matches = [entry for entry in entry_points(group=ENTRY_POINT_GROUP) if entry.name == name]
+    if len(matches) != 1:
+        raise ValueError("task evaluation plugin is not registered: " + name)
+    factory = matches[0].load()
+    if not callable(factory):
+        raise TypeError("task evaluation plugin must be a factory")
+    return validate_task_evaluation(factory(**dict(options)))
+
+
+def validate_task_evaluation(plugin):
+    for method in ("prepare", "bind"):
+        if not callable(getattr(plugin, method, None)):
+            raise TypeError("task evaluation plugin is missing " + method)
+    for method in ("configure_compute", "freeze", "stage", "reference_bound", "final", "close"):
+        if hasattr(plugin, method) and not callable(getattr(plugin, method)):
+            raise TypeError("task evaluation plugin " + method + " must be callable")
+    return plugin

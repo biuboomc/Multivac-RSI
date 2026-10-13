@@ -1,0 +1,56 @@
+"""RSIBench GPQA weights evaluation as a registered task evaluation plugin."""
+from __future__ import annotations
+
+
+class GpqaWeightsEvaluation:
+    """Private GPQA profile scored on served candidate weights."""
+
+    def __init__(self, *, eval_image=None, require_training_service=True):
+        self.image = eval_image
+        self.require_training_service = require_training_service
+        self.scorer = None
+
+    def prepare(self, context):
+        from rsiplat.agent_cpu import assert_image_digest_pinned
+        from rsiplat.score_backends.rsibench_gpqa_evaluation import evaluator_fingerprint
+        package = context.package
+        extra = package.task_spec.extra
+        self.image = assert_image_digest_pinned(self.image or str(extra["eval_image"]))
+        if self.require_training_service and "train" not in extra.get("service_only_roles", []):
+            raise ValueError("GPQA training requires the configured service-only TRAIN route")
+        self.profile = package.primary_profile
+        self.runtime = dict(extra.get("evaluation_runtime_options", {}))
+        evaluation = package.host.run_intent.to_dict()["evaluation"]
+        if not evaluation.get("baseline", {}).get("reference_id"):
+            raise ValueError("GPQA evaluation configuration must declare a baseline reference_id")
+        metrics = list(evaluation["metrics"])
+        if not any(metric["id"] == "accuracy_gain" for metric in metrics):
+            metrics.append({"id": "accuracy_gain", "direction": "maximize", "public": True})
+        return {"backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "required_capabilities": ["asynchronous"], "metrics": metrics,
+                "evaluator_runtime": {"image": self.image, "timeout_s": 7200, **self.runtime,
+                                      "fingerprint": evaluator_fingerprint(self.profile, self.image, self.runtime)}}
+
+    def bind(self, context, registry, workspace):
+        from rsiplat.score_backends.rsibench_gpqa_evaluation import register_gpqa_evaluation
+        from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
+        host = context.host
+
+        def authorize(provenance, path):
+            action = host.training_action()
+            if action is None:
+                raise ValueError("GPQA training service is not bound")
+            return action.authorize_artifact(provenance, path, require_gpu=True)
+
+        runtime = self.runtime
+        self.scorer = GpqaWeightsScorer(host, workspace, image=self.image,
+            serve_timeout_s=float(runtime.get("serve_timeout_s", 7200)),
+            triton_cache_manager=str(runtime.get("triton_cache_manager", "native")),
+            candidate_authorizer=authorize,
+            queue_timeout_s=float(runtime.get("queue_timeout_s", 172800)),
+            execution_timeout_s=float(runtime.get("execution_timeout_s", 7200)))
+        register_gpqa_evaluation(registry, scorer=self.scorer, profile=self.profile, image=self.image,
+                                 baseline_receipt_path=host.run_dir / "heval/baseline_receipt.json")
+
+    def reference_bound(self, reference_id, path):
+        self.scorer.baseline_reference = path

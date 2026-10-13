@@ -1,0 +1,163 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/godel_gpqa_drop",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/godel-NEW_RUN_ID",
+  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "godel-agent"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 21600,
+    "session_id": "godel-agent",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "http://203.0.113.10:3888/v1",
+      "model": "gpt-6-luna",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
+    },
+    "env": {
+      "HTTP_PROXY": "http://198.51.100.11:17890",
+      "HTTPS_PROXY": "http://198.51.100.11:17890",
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "128000"
+    },
+    "worker": {
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "godel-solver",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "godel-solver"
+            }
+          },
+          "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+          "policy_model": {
+            "base_url": "http://203.0.113.10:3888/v1",
+            "model": "gemini-3.8-flash",
+            "api_key_env": "RSI_SOLVER_KEY",
+            "temperature": 0.0,
+            "max_tokens": 65536,
+            "output_limit_parameter": "max_tokens",
+            "timeout_s": 7200,
+            "max_calls_per_row": 3,
+            "max_total_tokens": 12000000
+          },
+          "execution_timeout_s": 86400,
+          "cpu": 2,
+          "mem_gb": 8,
+          "python": "python3",
+          "datasets": {
+            "gpqa": "datasets/gpqa_diamond.csv",
+            "drop": "datasets/drop_v0_dev.jsonl.gz"
+          }
+        }
+      },
+      "sources": {
+        "upstream": {
+          "path": "/mnt/shared-storage-user/account/rsi/source/sources/godel",
+          "git_commit": "bbb508796be31c7140cdfc7106efd830a1324242",
+          "files": {
+            "datasets/gpqa_diamond.csv": "41d1213cd7a4998605a26c2798500652572007161b3a92817ba46b35befcd305",
+            "datasets/drop_v0_dev.jsonl.gz": "7a58d35552dc476699d87ee8af0254f63e9f00f5a7f6b8b033e11c933157e186"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "files": {
+          "solver.py": "package:solver.py"
+        },
+        "inventory": {
+          "candidate_kind": "source_solver",
+          "source": "/workspace/mount_space/solver.py",
+          "validation_prompts": "validation_prompts.json",
+          "submission": "rsiplat eval submit-attempt --kind source_solver --path solver.py --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:solver.py",
+            "to": "solver.py",
+            "mode": "666"
+          }
+        ]
+      },
+      "references": {
+        "initial-solver": {
+          "from": "package:solver.py",
+          "as": "solver.py"
+        }
+      },
+      "final": {
+        "candidates": [
+          "initial-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "test_repeats": {
+            "gpqa": 5,
+            "drop": 1
+          },
+          "scope": "adapted solver-source improvement; not full unrestricted Godel recursion"
+        }
+      }
+    }
+  }
+}

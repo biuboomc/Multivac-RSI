@@ -1,0 +1,309 @@
+"""One task lifecycle for every configured benchmark.
+
+Tasks differ only by configuration: pinned sources, Agent-visible material,
+workspace seeds, references, the final protocol and a registered evaluation
+plugin (rsiplat.task_evaluations). The setup never launches research turns or
+chooses the Agent's next experiment.
+
+Path references inside options use explicit roots:
+  package:<rel>    file inside the selected task package
+  source:<name>[/<rel>]  a pinned source declared under ``sources``
+  workspace:<rel>  the allocated Agent workspace (references only)
+  private:<rel>    Host-private files under run_dir/control/task
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+
+from rsiplat.config_snapshot import thaw_json
+from rsiplat.task_evaluation import TaskContext, load_task_evaluation
+
+_ROOTS = ("package", "source", "workspace", "private")
+
+
+def _keys(raw, allowed, label):
+    if not isinstance(raw, dict):
+        raise ValueError(label + " must be an object")
+    unknown = set(raw) - set(allowed)
+    if unknown:
+        raise ValueError(label + " has unknown fields: " + ", ".join(sorted(unknown)))
+    return raw
+
+
+def _relative(text, label):
+    path = PurePosixPath(text)
+    if not text or path.is_absolute() or ".." in path.parts or "\\" in text:
+        raise ValueError(label + " must be a relative path inside its root")
+    return path
+
+
+def _split_ref(ref, label, roots=_ROOTS):
+    root, sep, rest = str(ref).partition(":")
+    if not sep or root not in roots:
+        raise ValueError(label + " must start with one of " + ", ".join(r + ":" for r in roots))
+    inner = rest.partition("/")[2] if root == "source" else rest
+    if inner or root == "package":
+        _relative(inner, label)
+    return root, rest
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(8 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _copy(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, destination, ignore=shutil.ignore_patterns(".cache"))
+    else:
+        shutil.copy2(source, destination)
+
+
+class ConfiguredTaskSetup:
+    evaluation_binding = "worker_ready"
+    finalization_phases = ("final",)
+
+    def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
+                 final=None, research_services=(), staging_prefix="/workspace/mount_space"):
+        _keys(evaluation, ("plugin", "options"), "evaluation")
+        self.sources_config = {name: _keys(spec, ("path", "git_commit", "files"), "sources." + name)
+                               for name, spec in dict(sources or {}).items()}
+        if any("/" in name or not name for name in self.sources_config):
+            raise ValueError("source names must be non-empty and contain no '/'")
+        self.agent_config = _keys(dict(agent or {}), ("brief", "inventory", "files"), "agent")
+        self.workspace_config = _keys(dict(workspace or {}), ("seed", "writable"), "workspace")
+        self.references_config = {name: _keys(spec, ("from", "as"), "references." + name)
+                                  for name, spec in dict(references or {}).items()}
+        self.final_config = _keys(dict(final), ("candidates", "target", "report"), "final") if final is not None else None
+        self.required_research_services = tuple(research_services)
+        self.staging_prefix = staging_prefix
+        for item in self.agent_config.get("brief", ()):
+            _split_ref(item, "agent.brief", ("package",))
+        for destination, ref in self.agent_config.get("files", {}).items():
+            _relative(destination, "agent.files destination")
+            _split_ref(ref, "agent.files source", ("package", "source", "private"))
+        for seed in self.workspace_config.get("seed", ()):
+            _keys(seed, ("from", "to", "generation", "verify", "mode"), "workspace.seed")
+            _relative(seed["to"], "workspace.seed.to")
+            _split_ref(seed["from"], "workspace.seed.from", ("package", "source", "private"))
+            if seed.get("verify") not in (None, "training_model"):
+                raise ValueError("workspace.seed.verify supports only training_model")
+        for rel in self.workspace_config.get("writable", ()):
+            _relative(rel, "workspace.writable")
+        for name, spec in self.references_config.items():
+            _split_ref(spec["from"], "references." + name)
+            if "as" in spec:
+                _relative(spec["as"], "references." + name + ".as")
+        if self.final_config is not None:
+            candidates = self.final_config.get("candidates", ["selected"])
+            if not candidates or any(label != "selected" and label not in self.references_config for label in candidates):
+                raise ValueError("final.candidates must name selected or declared references")
+        self.plugin = load_task_evaluation(evaluation["plugin"], evaluation.get("options", {}))
+        self.context = None
+        self.registry = self.broker = self.workspace = None
+        self.reference_paths = {}
+        self.training = None
+        self._resolver = None
+
+    def configure_compute(self, resolver):
+        self._resolver = resolver
+        hook = getattr(self.plugin, "configure_compute", None)
+        if hook is not None:
+            hook(resolver)
+
+    def validate_research_configuration(self, configuration):
+        self.training = thaw_json(configuration.training) if configuration.training else None
+        for seed in self.workspace_config.get("seed", ()):
+            if seed.get("verify") != "training_model":
+                continue
+            if not self.training:
+                raise ValueError("workspace seed verification requires a training configuration")
+            if self.context is not None:
+                self._check_training_source(seed)
+
+    def _check_training_source(self, seed):
+        if self.training and Path(self.training["model"]["path"]).resolve() != self._resolve(seed["from"]).resolve():
+            raise ValueError("workspace seed and training must select the same initial model source")
+
+    # Path resolution -----------------------------------------------------
+
+    def _resolve(self, ref):
+        root, rest = _split_ref(ref, "path reference")
+        if root == "package":
+            base = Path(self.context.package.root)
+        elif root == "source":
+            name, _, rest = rest.partition("/")
+            if name not in self.context.sources:
+                raise ValueError("unknown source: " + name)
+            base = self.context.sources[name]
+        elif root == "workspace":
+            if self.workspace is None:
+                raise ValueError("workspace references resolve only after worker binding")
+            base = self.workspace
+        else:
+            base = self.context.private_dir
+        if not rest:
+            return base
+        path = (base / _relative(rest, ref).as_posix()).resolve()
+        if not path.is_relative_to(base.resolve()):
+            raise ValueError("path reference escapes its root: " + ref)
+        return path
+
+    def _verify_sources(self):
+        sources = {}
+        for name, spec in self.sources_config.items():
+            path = Path(spec["path"]).resolve()
+            if not path.exists():
+                raise ValueError("configured source is missing: " + name)
+            if "git_commit" in spec:
+                commit = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                                        check=True, capture_output=True, text=True).stdout.strip()
+                if commit != spec["git_commit"]:
+                    raise ValueError("source " + name + " differs from its pinned commit")
+            for rel, expected in dict(spec.get("files", {})).items():
+                target = (path / _relative(rel, "sources.files").as_posix())
+                if not target.is_file() or _sha256(target) != expected:
+                    raise ValueError("source " + name + " file differs from its pinned digest: " + rel)
+            sources[name] = path
+        return sources
+
+    # Lifecycle -------------------------------------------------------------
+
+    def prepare_package(self, package):
+        from rsiplat.run_intent import from_mapping
+        self.context = TaskContext(package=package, sources=self._verify_sources(),
+                                   source_pins=thaw_json(self.sources_config),
+                                   compute_resolver=self._resolver, training=self.training)
+        for seed in self.workspace_config.get("seed", ()):
+            if seed.get("verify") == "training_model":
+                self._check_training_source(seed)
+        fields = dict(self.plugin.prepare(self.context))
+        raw = package.host.run_intent.to_dict()
+        raw["evaluation"].update(fields)
+        if "candidate_kind" in fields and "candidate_kind" in raw:
+            raw["candidate_kind"] = fields["candidate_kind"]
+        intent = from_mapping(raw)
+        package = replace(package, host=replace(package.host, run_intent=intent),
+                          agent=replace(package.agent, run_intent=intent.agent_projection()))
+        self.context.package = package
+        return package
+
+    def prepare_agent(self, host, package):
+        self.context.host, self.context.package = host, package
+        self.context.private_dir = host.run_dir / "control/task"
+        self.context.private_dir.mkdir(parents=True)
+        freeze = getattr(self.plugin, "freeze", None)
+        facts = dict(freeze(self.context) or {}) if freeze is not None else {}
+        stage = host.run_dir / "agent_stage"
+        rsi = stage / ".rsi"
+        rsi.mkdir(parents=True)
+        for destination, ref in self.agent_config.get("files", {}).items():
+            _copy(self._resolve(ref), stage / destination)
+        hook = getattr(self.plugin, "stage", None)
+        if hook is not None:
+            hook(self.context, stage)
+        inventory = {"package_id": package.agent.package_id, **thaw_json(self.agent_config.get("inventory", {})), **facts}
+        inventory.setdefault("iteration_stop", thaw_json(package.host.run_intent.stop))
+        required = list(package.host.monitor_rules.required_submission_fields)
+        if required:
+            inventory.setdefault("required_submission_fields", required)
+        (rsi / "inventory.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (rsi / "run_intent.json").write_text(json.dumps(package.host.run_intent.agent_projection(), indent=2) + "\n",
+                                             encoding="utf-8")
+        parts = [package.agent.opening_brief.rstrip()]
+        parts += [self._resolve(ref).read_text(encoding="utf-8").rstrip() for ref in self.agent_config.get("brief", ())]
+        (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        return stage
+
+    def bind_worker(self, host, package, compute, lease):
+        from rsiplat.artifacts import path_identity, share_private_copy
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.evaluation_runtime import default_evaluation_registry
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace, publish_submission_workspace
+        mount, public = resolve_submission_workspace(host, compute, lease)
+        publish_submission_workspace(host.run_dir / "agent_stage", public, staging_prefix=self.staging_prefix)
+        self.workspace = mount
+        for seed in self.workspace_config.get("seed", ()):
+            source, destination = self._resolve(seed["from"]), mount / seed["to"]
+            if seed.get("generation"):
+                if PurePosixPath(seed["to"]) != PurePosixPath("self", seed["generation"]):
+                    raise ValueError("generation seeds must target self/<generation>")
+                host.copy_base_model_into(seed["generation"], source=source, mount_root=mount)
+            else:
+                _copy(source, destination)
+            if seed.get("verify") == "training_model" and path_identity(destination)["sha256"] != self.training["model"]["sha256"]:
+                raise ValueError("workspace seed differs from the configured training model")
+            if "mode" in seed:
+                destination.chmod(int(str(seed["mode"]), 8))
+        # GPFS may squash container root; Host creates writable surfaces first.
+        for rel in self.workspace_config.get("writable", ()):
+            (mount / rel).mkdir(parents=True, exist_ok=True)
+            (mount / rel).chmod(0o777)
+        self.registry = default_evaluation_registry()
+        self.plugin.bind(self.context, self.registry, mount)
+        self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
+                                                   adapter_registry=self.registry, journal=host.trajectory_journal())
+        for reference_id, spec in self.references_config.items():
+            source = self._resolve(spec["from"])
+            if "as" in spec:
+                frozen = host.run_dir / "control/references" / reference_id / spec["as"]
+                _copy(source, frozen)
+                if frozen.is_dir():
+                    share_private_copy(frozen)
+                source = frozen
+            self.reference_paths[reference_id] = source
+            bound = self.broker.bind_reference(reference_id, source)
+            hook = getattr(self.plugin, "reference_bound", None)
+            if hook is not None:
+                hook(reference_id, bound)
+        host.bind_eval_session(broker=self.broker)
+        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
+
+    def _digest(self, path):
+        from rsiplat.artifacts import path_identity
+        hook = getattr(self.plugin, "candidate_digest", None)
+        return hook(path) if hook is not None else path_identity(path)["sha256"]
+
+    def finalize(self, host, package, report):
+        from rsiplat.evaluation_runtime import evaluation_backend_from_config
+        if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
+            return {"ok": False, "reason": "Agent did not finish and select a completed candidate"}
+        selected = self.broker.selected_payload_path()
+        hook = getattr(self.plugin, "final", None)
+        if hook is not None:
+            return hook(self.context, self.broker)
+        result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id}
+        if self.final_config is None:
+            return result
+        host.trajectory_journal().append("task_fixed_final_protocol", candidate_sha256=self._digest(selected),
+            attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
+        target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
+                  "feedback": "none"}
+        backend = evaluation_backend_from_config(target, registry=self.registry)
+        metrics = {}
+        try:
+            for label in self.final_config.get("candidates", ["selected"]):
+                source = selected if label == "selected" else self.reference_paths[label]
+                configured = {**target, "execution_context": {"purpose": label, "requester": "host",
+                                                              "candidate_sha256": self._digest(source)}}
+                handle = backend.evaluate(source, configured, run_dir=host.run_dir / "final_evaluation" / label)
+                if backend.wait(handle).state != "completed":
+                    return {"ok": False, "reason": "fixed final evaluation failed", "phase": label}
+                metrics[label] = dict(backend.receipt(handle).metrics)
+        finally:
+            backend.close()
+        return {**result, "metrics": metrics, **thaw_json(self.final_config.get("report", {}))}
+
+    def close(self, host):
+        hook = getattr(self.plugin, "close", None)
+        if hook is not None and self.context is not None:
+            hook(self.context)

@@ -1,0 +1,130 @@
+"""Gödel GPQA+DROP solver-source evaluation as a registered plugin."""
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+
+_PLUGIN_SOURCES = ("task_evaluations/godel.py", "score_backends/godel_lease.py",
+                   "score_backends/godel_solver_worker.py", "score_backends/godel_drop_grader.py", "tool_rpc.py")
+_POLICY_FIELDS = {"base_url", "model", "api_key_env", "temperature", "max_tokens", "timeout_s",
+                  "max_calls_per_row", "max_total_tokens", "output_limit_parameter"}
+
+
+class GodelSolverEvaluation:
+    """Fixed solver evaluation: offline solver lease plus Host-side model calls."""
+
+    def __init__(self, *, evaluator_compute, image, policy_model, datasets, source="upstream",
+                 reference_id="initial-solver", execution_timeout_s=86400, cpu=2, mem_gb=8, python="python3",
+                 validation_rows=None, test_rows=None, test_repeats=None, choice_seed=0):
+        self.compute_config, self.image = evaluator_compute, image
+        self.policy_model = dict(policy_model)
+        self.policy_model.setdefault("output_limit_parameter", "max_tokens")
+        self.datasets, self.source, self.reference_id = dict(datasets), source, reference_id
+        self.execution = {"image": image, "timeout_s": execution_timeout_s, "cpu": cpu, "mem_gb": mem_gb, "python": python}
+        self.rows = {"validation_rows": dict(validation_rows or {"gpqa": 32, "drop": 128}),
+                     "test_rows": dict(test_rows or {"gpqa": 166, "drop": 800}),
+                     "test_repeats": dict(test_repeats or {"gpqa": 5, "drop": 1})}
+        self.choice_seed = choice_seed
+        self.resolver = self.eval_host = self.runner = None
+        self._provider_key = None
+
+    def configure_compute(self, resolver):
+        self.resolver = resolver
+
+    def _validate_policy(self):
+        policy = self.policy_model
+        if set(policy) != _POLICY_FIELDS:
+            raise ValueError("Gödel policy model requires explicit endpoint/model/credential-name/inference limits")
+        for name in ("max_tokens", "timeout_s", "max_calls_per_row", "max_total_tokens"):
+            if type(policy[name]) is not int or policy[name] < 1:
+                raise ValueError("Gödel policy model limits must be positive integers")
+        if policy["output_limit_parameter"] not in {"max_tokens", "max_completion_tokens"}:
+            raise ValueError("unsupported policy-model output-limit parameter")
+        temperature = policy["temperature"]
+        if temperature is not None and (type(temperature) not in {int, float} or not 0 <= temperature <= 2):
+            raise ValueError("policy-model temperature must be omitted or a valid numeric value")
+        if policy["timeout_s"] > self.execution["timeout_s"]:
+            raise ValueError("model timeout exceeds solver execution budget")
+        if self.execution["timeout_s"] < 1 or self.execution["cpu"] <= 0 or self.execution["mem_gb"] < 1:
+            raise ValueError("Gödel evaluator resource limits must be positive")
+
+    def prepare(self, context):
+        from rsiplat.agent_cpu import assert_image_digest_pinned
+        from rsiplat.compute.backend import NetworkMode
+        from rsiplat.compute.resolver import ComputeBackendResolver
+        from rsiplat.score_backends.godel_evaluation import METRICS, evaluator_fingerprint
+        self.image = self.execution["image"] = assert_image_digest_pinned(self.image)
+        self._validate_policy()
+        if set(self.datasets) != {"gpqa", "drop"}:
+            raise ValueError("Gödel requires gpqa and drop datasets")
+        root = context.sources[self.source]
+        self.data = {name: root / rel for name, rel in self.datasets.items()}
+        key = os.environ.get(self.policy_model["api_key_env"], "")
+        if not key:
+            raise ValueError("Gödel evaluator lacks configured provider credential environment")
+        self._provider_key = key
+        self.backend = (self.resolver or ComputeBackendResolver()).create(self.compute_config)
+        capabilities = self.backend.capabilities()
+        if not capabilities.protected_runtime or NetworkMode.NONE not in capabilities.network_modes:
+            raise ValueError("Gödel requires protected offline solver execution")
+        package_root = Path(__file__).parents[1]
+        self.protocol = {
+            "assets": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in self.data.items()},
+            "model": {k: v for k, v in self.policy_model.items() if k != "api_key_env"},
+            "execution": dict(self.execution), **self.rows, "choice_seed": self.choice_seed,
+            "drop_scale": "percent_divided_by_100",
+            "source_pin": {k: v for k, v in context.source_pins.get(self.source, {}).items() if k != "path"},
+            "plugin_sources": {name: hashlib.sha256((package_root / name).read_bytes()).hexdigest()
+                               for name in _PLUGIN_SOURCES}}
+        self.metrics = list(METRICS)
+        return {"adapter": "godel_host_eval", "suite": "GPQA Diamond + DROP", "split": "validation",
+                "candidate_kind": "source_solver",
+                "metrics": [{"id": m, "direction": "maximize", "public": True} for m in METRICS],
+                "baseline": {"required": True, "comparison": "matched_initial_solver", "metric": "gpqa_accuracy",
+                             "reference_id": self.reference_id},
+                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "required_capabilities": ["asynchronous"],
+                "evaluator_runtime": {"fingerprint": evaluator_fingerprint(self.protocol)}}
+
+    def freeze(self, context):
+        assets = context.private_dir / "godel_assets"
+        assets.mkdir()
+        for name, path in list(self.data.items()):
+            shutil.copy2(path, assets / path.name)
+            self.data[name] = assets / path.name
+        (context.private_dir / "godel_protocol.json").write_text(json.dumps(self.protocol, indent=2) + "\n")
+        return {"metrics": self.metrics, "primary_metric": "gpqa_accuracy", "baseline_reference": self.reference_id,
+                "evaluated_policy_model": self.policy_model["model"],
+                "solver_max_calls_per_row": self.policy_model["max_calls_per_row"]}
+
+    def stage(self, context, stage):
+        from rsiplat.godel_eval import drop_rows, gpqa_rows
+        prompts = {"gpqa": [p for p, _ in gpqa_rows(self.data["gpqa"], split="validation")],
+                   "drop": [p for p, _ in drop_rows(self.data["drop"], split="validation")]}
+        (stage / "validation_prompts.json").write_text(json.dumps(prompts, indent=2) + "\n", encoding="utf-8")
+
+    def bind(self, context, registry, workspace):
+        from rsiplat.host import Host
+        from rsiplat.score_backends.godel_evaluation import register_godel_evaluation
+        from rsiplat.score_backends.godel_lease import GodelLeaseRunner, provider_model_call
+        package, host = context.package, context.host
+        task = replace(package.task_spec, budget=replace(package.task_spec.budget,
+                                                         llm_tokens=self.policy_model["max_total_tokens"]))
+        self.eval_host = Host.create(task, self.backend, host.run_dir / "evaluator_host")
+        self.runner = GodelLeaseRunner(self.eval_host, None, gpqa_data=self.data["gpqa"], drop_data=self.data["drop"],
+            protocol=self.protocol, forbidden_agent_root=workspace,
+            model_call=lambda prompt: provider_model_call(self.policy_model, self._provider_key, prompt))
+        register_godel_evaluation(registry, runner=self.runner, protocol=self.protocol)
+
+    def candidate_digest(self, path):
+        from rsiplat.godel_eval import validate_solver_source
+        return validate_solver_source(path)
+
+    def close(self, context):
+        if self.eval_host is not None:
+            self.eval_host.close()
+        self._provider_key = None
