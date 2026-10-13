@@ -92,7 +92,8 @@ class AarReviewedTrainer:
         self.adapter.validate_plan(plan,artifacts=host.artifacts)
         self.adapter.validate_authorized_recipe(plan,{},artifacts=host.artifacts)
         if (manifest['binding_sha256']!=plan.sha256 or payload.get('closure_sha256')!=binding.closure.sha256
-            or plan.inputs['model']!=self.base or plan.inputs['data']!=binding.closure
+            or (plan.inputs['model'].sha256,plan.inputs['model'].size_bytes,plan.inputs['model'].is_dir)
+               !=(self.base.sha256,self.base.size_bytes,self.base.is_dir) or plan.inputs['data']!=binding.closure
             or manifest['inputs']!={name:asdict(ref) for name,ref in plan.input_refs().items()}):
             raise ValueError('reviewed original plan differs from frozen approval or base')
         if state['state']=='completed':

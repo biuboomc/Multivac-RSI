@@ -82,6 +82,14 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
         assert proxy is None and store.resolve(artifact).read_bytes()==archive.read_bytes()
         assert summary == {'offline': True, 'steps_completed': 1}
         assert not (output/'checkpoint').exists()
+        from rsiplat.training import TrainingPlan
+        saved=TrainingPlan.from_dict(json.loads((runner.host.run_dir/'ai4ai_dpo_training/fixture/training_plan.json').read_text()))
+        runner._fixed_training_refs=None
+        restored=runner._training_plan(None,source,phase,'fixture',retained_inputs=saved.input_refs())
+        assert restored.sha256==saved.sha256
+        source.write_bytes(b'changed source transport fixture')
+        with pytest.raises(ValueError,match='input content differs'):
+            runner._training_plan(None,source,phase,'fixture',retained_inputs=saved.input_refs())
     else:
         with pytest.raises(DpoProtocolError, match='train phase failed'):
             runner._train(None, source, phase, 'fixture')

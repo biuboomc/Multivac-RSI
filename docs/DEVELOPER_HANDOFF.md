@@ -257,7 +257,15 @@ MiniCPM加载与原生模板CPU检查已通过，见
    52项Linux检查通过，含申请后原资产修改时worker仍收到原字节，以及成功/失败
    结算。命令/归档为CPU协议替身；Formal恢复回调尚未装配。下一步使用这条原评分
    操作路径收集/收尾并接外层Formal handle，不重新评分或把执行完成当指标通过。
-   最新证据见docs/evidence/2026-10-13-ai4ai-formal-operation.json；proxy证据见
+   后续restore_formal_score已接通原已结算评分收尾，并在修复前核验413题回执和
+   评分/训练归档的权重/选择对应关系。settled模式现在装配Formal外层回调；
+   缺原训练或评分证据不启动新阶段。93项Linux检查通过，tar证明为协议样例，
+   非真实MiniCPM/413题验收。恢复编译先验证当前资产sha/size/type，再沿用原
+   manifest引用，避免新快照随机id导致误拒绝；AAR固定base也已修正。checkpoint
+   仍绑定原身份，内容变化拒绝，没有旧格式兼容。下一步补运行中多命令/原阶段
+   观察、baseline外层接回和生产后端验证。最新证据见
+   docs/evidence/2026-10-13-ai4ai-formal-recovery.json；评分记录证据见
+   docs/evidence/2026-10-13-ai4ai-formal-operation.json；proxy证据见
    docs/evidence/2026-10-13-ai4ai-proxy-handle-recovery.json；共享bridge证据见
    docs/evidence/2026-10-13-evaluation-running-recovery.json；
    AI4AI收尾证据见docs/evidence/2026-10-13-ai4ai-settled-training-recovery.json；封存状态证据见

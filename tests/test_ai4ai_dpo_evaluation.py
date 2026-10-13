@@ -151,19 +151,16 @@ def test_real_runner_restore_validates_binding_before_original_training_collecti
     args={'run_dir':run,'phase':'proxy','profile':profile,'evaluator_fingerprint':'frozen-evaluator','candidate_sha256':digest}
     assert runner.restore_score(**args)['score']==.4
     with pytest.raises(ValueError,match='identity differs'):runner.restore_score(**{**args,'candidate_sha256':'changed'})
-    with pytest.raises(ValueError,match='own original operation'):runner.restore_score(**{**args,'phase':'formal'})
+    with pytest.raises(ValueError,match='identity differs'):runner.restore_score(**{**args,'phase':'formal'})
     assert len(calls)==1
 
 
-def test_settled_proxy_configuration_does_not_advertise_formal_recovery():
+def test_settled_formal_configuration_requires_original_score_collector():
     profile=load_task_package(PACKAGE).host.eval_profiles[1]
     registry=default_evaluation_registry();protocol={**PROTOCOL,'replay_recovery':'settled'}
     runner=lambda *a:receipt(profile,'formal')
-    fingerprint=register_dpo_evaluation(registry,runner=runner,profile=profile,image=IMAGE,protocol=protocol)
-    _,target=configured(profile,runner);target['evaluator_runtime']['fingerprint']=fingerprint
-    backend=evaluation_backend_from_config(target,registry=registry)
-    try:assert not backend.capabilities().resume_running
-    finally:backend.close()
+    with pytest.raises(ValueError,match='original settled score recovery'):
+        register_dpo_evaluation(registry,runner=runner,profile=profile,image=IMAGE,protocol=protocol)
 
 
 @pytest.mark.parametrize('label', ['setup', 'score setup'])

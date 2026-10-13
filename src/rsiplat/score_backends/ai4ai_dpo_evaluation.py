@@ -120,7 +120,7 @@ class Ai4aiDpoEvaluationAdapter:
 def register_dpo_evaluation(registry, *, runner, profile, image: str, protocol: Mapping[str, object]) -> str:
     recovery=protocol.get('replay_recovery','terminal')
     if recovery not in {'terminal','settled'}:raise ValueError('DPO replay_recovery must be terminal or settled')
-    selected=recovery=='settled' and profile.raw.get('ai4ai_phase')=='proxy'
+    selected=recovery=='settled'
     if selected and not callable(getattr(runner,'restore_score',None)):
         raise ValueError('DPO runner does not implement original settled score recovery')
     fingerprint = evaluator_fingerprint(profile, image, protocol)

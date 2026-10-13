@@ -1,0 +1,12 @@
+{
+  "scope": "Original settled Formal score finalization and configured outer recovery",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "junit": "ai4ai-formal-recovery-final-results.xml",
+  "passed": 93,
+  "failures": 0,
+  "errors": 0,
+  "verified": ["same formal contract compiler for ordinary scoring and recovery", "collected and sealed operations finalize without new scoring or ledger charges", "Formal413 receipt and training/scoring tar weight/selection proof checked before state repair", "wrong weight receipt rejects without state update", "current configured input content checked before original ArtifactRef reuse", "native training plan recompilation preserves original identity, source changes reject", "AAR same-content base snapshot with new id restores", "settled configuration wires original Formal callback, terminal remains default"],
+  "limits": ["CPU settlement and archive/receipt protocol examples, not MiniCPM scientific execution", "live multi-command phase recovery unverified", "baseline outer finalization recovery pending", "production rjob restart unverified", "five full scientific protocols not accepted"],
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

@@ -83,6 +83,9 @@ def test_completed_operation_reuses_validated_publication_without_attachment(rec
         'state':'completed','manifest_sha256':r.record.manifest_sha256}})
     monkeypatch.setattr(module.OperationEvidence,'terminal_snapshots',lambda *a,**kw:[snapshot])
     monkeypatch.setattr(OperationRecord,'restore',lambda **kw:pytest.fail('terminal must not attach'))
+    old_base=r.trainer.base
+    r.trainer.base=r.host.artifacts.add_path(r.host.artifacts.resolve(old_base))
+    assert r.trainer.base.sha256==old_base.sha256 and r.trainer.base.id!=old_base.id
     assert r.trainer.restore_execution(r.closure,r.binding,{})==r.output
     receipt=r.host.run_dir/'reviewed_training/one/private_execution_receipt.json'
     body=json.loads(receipt.read_text());body['binding_sha256']='c'*64;receipt.write_text(json.dumps(body))

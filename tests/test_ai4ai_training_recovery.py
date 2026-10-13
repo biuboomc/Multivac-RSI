@@ -28,7 +28,7 @@ def recovery(tmp_path,request):
     spec=LeaseSpec(Role.TRAIN,'cpu',30,gpu=0)
     plan=TrainingPlan('native_source_replay','dpo',refs,('python3','-c',"print('CPU protocol fixture')"),spec,
         output_type='file',output_path='/job/checkpoint.tar.gz',metadata={'phase':phase})
-    runner._training_plan=lambda *args:plan
+    runner._training_plan=lambda *args,**kwargs:plan
     runner._verify_assets=lambda:None
     evidence=runner._training_operations()
     record=OperationRecord(evidence=evidence,identifier='1234567890',binding=plan.sha256,
@@ -53,7 +53,7 @@ def recovery(tmp_path,request):
             'binding_sha256':plan.sha256,'manifest_sha256':record.manifest_sha256,**capture.project(),
             'phase':phase,'training_plan_sha256':plan.sha256,'train_summary':summary,'proxy_receipt':proxy},[checkpoint])
     resumed=Host.create(original.task,backend,original.run_dir,resume=True);runner.host=resumed
-    if corruption=='plan':runner._training_plan=lambda *args:replace(plan,command=('python3','-c','changed'))
+    if corruption=='plan':runner._training_plan=lambda *args,**kwargs:replace(plan,command=('python3','-c','changed'))
     try:yield runner,backend,evidence,profile,checkpoint,summary,proxy
     finally:
         backend.pool.shutdown(wait=True);resumed.close();original.close()

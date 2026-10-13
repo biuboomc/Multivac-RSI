@@ -342,7 +342,7 @@ class Ai4aiDpoLeaseRunner:
         self._verify_score_lock(compute, lease, h, o, offline, shell, token)
         return w, a, o, h, offline, shell
 
-    def _training_plan(self, patch: Path | None, source: Path, phase: str, token: str):
+    def _training_plan(self, patch: Path | None, source: Path, phase: str, token: str,*,retained_inputs=None):
         if phase not in {'proxy','formal'}:raise ValueError('unknown DPO training phase')
         host=self.host
         budget = self.proxy_train_timeout_s if phase == "proxy" else self.train_timeout_s
@@ -378,6 +378,8 @@ class Ai4aiDpoLeaseRunner:
             inputs['patch']=host.artifacts.add_path(patch);paths['patch']='/job/candidate.patch'
         if phase=='proxy':
             inputs['proxy']=host.artifacts.add_path(self.proxy_file);paths['proxy']='/job/proxy.jsonl'
+        if retained_inputs is not None:
+            inputs=self._retained_input_refs(inputs,retained_inputs)
         plan=TrainingPlan('native_source_replay','dpo',inputs,
             ('timeout','--signal=TERM','--kill-after=30',str(budget+1200),'bash',shell,train),
             replace(self.leases['train'],timeout_s=lease_wall,label=f'dpo-train-{token}'),
@@ -465,8 +467,12 @@ class Ai4aiDpoLeaseRunner:
         host=self.host
         if not host.resumed:raise ValueError('DPO training restoration requires a resumed Host')
         self._verify_assets()
-        expected=self._training_plan(patch,source,phase,token)
         evidence=self._training_operations(restore=True)
+        state=evidence.state_inventory().get(token)
+        if state is None:raise ValueError('DPO original training operation missing')
+        manifest=evidence.load(token,expected_sha256=state['manifest_sha256'],artifacts=host.artifacts)
+        retained={name:ArtifactRef(**ref) for name,ref in manifest['inputs'].items()}
+        expected=self._training_plan(patch,source,phase,token,retained_inputs=retained)
         terminal_path=evidence.control_directory_for(token)/'terminal.json'
         if terminal_path.exists() or terminal_path.is_symlink():
             operation,snapshot=OperationRecord.restore_sealed(evidence=evidence,identifier=token,host=host)
@@ -564,8 +570,15 @@ class Ai4aiDpoLeaseRunner:
                 outputs=[evidence_ref] if completed else [],fields={'score_receipt':receipt if completed else None})
             capture.note(self.host.trajectory_journal(),'replay_scoring',token)
 
-    def _formal_operation(self,source,checkpoint,token):
-        from rsiplat.service_receipts import ReceiptCapture
+    @staticmethod
+    def _retained_input_refs(current,retained):
+        if set(current)!=set(retained) or any(
+            (ref.sha256,ref.size_bytes,ref.is_dir)!=(retained[name].sha256,retained[name].size_bytes,retained[name].is_dir)
+            for name,ref in current.items()):
+            raise ValueError('retained replay input content differs from configured assets')
+        return dict(retained)
+
+    def _formal_contract(self,source,checkpoint,token,*,retained_inputs=None):
         from rsiplat.operation_compute import encoded
         host=self.host
         self._verify_assets()
@@ -577,18 +590,71 @@ class Ai4aiDpoLeaseRunner:
         if (len(weights)!=1 or _sha256_file(weights[0])!=self.expected_model_sha256
             or _sha256_file(host.artifacts.resolve(inputs['formal']))!=IFEVAL_SOURCE_SHA256):
             raise DpoProtocolError('frozen Formal score inputs differ from fixed protocol')
-        root=host.run_dir/'control/replay_scoring_operations';root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        evidence=OperationEvidence(kind='source_replay_scoring',root=root,authority={
-            'run_authority_sha256':host.authority.fingerprint,'execution':asdict(self.execution),
-            'protected_runtime_sha256':self.runtime.bundle.sha256})
+        if retained_inputs is not None:
+            if retained_inputs.get('checkpoint')!=checkpoint:raise ValueError('original Formal training checkpoint identity differs')
+            inputs=self._retained_input_refs(inputs,retained_inputs)
         payload={'inputs':{name:asdict(ref) for name,ref in inputs.items()},
             'lease':{**asdict(replace(self.leases['score'],timeout_s=self.score_timeout_s*3+1800,label=f'dpo-score-{token}')),'role':'heval'},
             'score_timeout_s':self.score_timeout_s,'runtime_layout':dict(self.runtime.layout)}
         binding=hashlib.sha256(encoded(payload)).hexdigest()
+        return inputs,payload,binding
+
+    def _scoring_operations(self,*,restore=False):
+        host=self.host
+        root=host.run_dir/'control/replay_scoring_operations'
+        if restore:
+            if root.is_symlink() or not root.is_dir():raise ValueError('DPO original scoring operations missing or linked')
+        else:root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        return OperationEvidence(kind='source_replay_scoring',root=root,authority={
+            'run_authority_sha256':host.authority.fingerprint,'execution':asdict(self.execution),
+            'protected_runtime_sha256':self.runtime.bundle.sha256})
+
+    def _formal_operation(self,source,checkpoint,token):
+        from rsiplat.service_receipts import ReceiptCapture
+        host=self.host
+        inputs,payload,binding=self._formal_contract(source,checkpoint,token)
+        evidence=self._scoring_operations()
         operation=OperationRecord(evidence=evidence,identifier=token,binding=binding,payload=payload,
             inputs=inputs,artifacts=host.artifacts,journal=host.trajectory_journal())
         capture=ReceiptCapture(host.host_compute());operation.bind_capture(capture)
         return operation,capture,inputs
+
+    def restore_formal_score(self,source,checkpoint,token,profile):
+        """Finalize only the original settled Formal score with artifact proof."""
+        from rsiplat.candidate import ArtifactRef
+        from rsiplat.score_backends.ai4ai_dpo import validate_receipt
+        from rsiplat.score_backends.ai4ai_dpo_provenance import verify_formal_artifacts
+        host=self.host
+        if not host.resumed:raise ValueError('DPO Formal recovery requires a resumed Host')
+        if profile.raw.get('ai4ai_phase')!='formal':raise ValueError('Formal score recovery requires its fixed profile')
+        evidence=self._scoring_operations(restore=True)
+        state=evidence.state_inventory().get(token)
+        if state is None:raise ValueError('DPO original Formal score operation missing')
+        manifest=evidence.load(token,expected_sha256=state['manifest_sha256'],artifacts=host.artifacts)
+        retained={name:ArtifactRef(**ref) for name,ref in manifest['inputs'].items()}
+        inputs,payload,binding=self._formal_contract(source,checkpoint,token,retained_inputs=retained)
+        terminal=evidence.control_directory_for(token)/'terminal.json'
+        if terminal.exists() or terminal.is_symlink():
+            operation,snapshot=OperationRecord.restore_sealed(evidence=evidence,identifier=token,host=host)
+            result=snapshot['state'];outputs=snapshot['terminal']['outputs'];capture=None
+            if result['state']!='completed':raise ValueError('original Formal scoring was not completed')
+        else:
+            operation,capture,snapshot=OperationRecord.restore_collected(evidence=evidence,identifier=token,host=host)
+            result=snapshot['collection']['payload'];outputs=snapshot['collection']['outputs']
+        manifest=snapshot['manifest']
+        if (manifest['binding_sha256']!=binding or manifest['payload']!=payload
+            or manifest['inputs']!={name:asdict(ref) for name,ref in inputs.items()} or len(outputs)!=1):
+            raise ValueError('original Formal scoring differs from configured inputs or resources')
+        raw=result.get('score_receipt')
+        if not isinstance(raw,dict):raise ValueError('original Formal scoring receipt missing')
+        validate_receipt(raw,expected_metric=profile.primary_metric,expected_rows=413)
+        archive=ArtifactRef(**outputs[0]);path=host.artifacts.resolve(archive)
+        if archive.is_dir or not path.is_file() or path.stat().st_size==0:
+            raise ValueError('original Formal scoring archive missing or empty')
+        verify_formal_artifacts(host.artifacts.resolve(checkpoint),path,raw)
+        if capture is None:operation.repair_terminal_state()
+        else:operation.finish(capture,state='completed',outputs=[archive],fields={'score_receipt':raw})
+        return raw
 
     @staticmethod
     def _score_environment(output: str) -> str:
@@ -660,11 +726,11 @@ class Ai4aiDpoLeaseRunner:
         return self._run_replay(patch,phase,_profile,uuid.uuid4().hex[:10])
 
     def restore_score(self,*,run_dir,phase,profile,evaluator_fingerprint,candidate_sha256):
-        """Recover proxy receipt from the bound original settled operation."""
+        """Recover a receipt from the bound original settled replay operations."""
         from rsiplat.candidate import ArtifactRef
         from rsiplat.operation_compute import encoded
         if not self.host.resumed:raise ValueError('DPO evaluation recovery requires a resumed Host')
-        if phase!='proxy':raise ValueError('Formal score recovery requires its own original operation binding')
+        if phase not in {'proxy','formal'}:raise ValueError('DPO recovery requires a fixed replay phase')
         root=Path(run_dir)
         path=root/'replay_execution.json'
         if root.is_symlink() or root.resolve().is_relative_to(self.forbidden_agent_root) or path.is_symlink() or not path.is_file():
@@ -691,7 +757,7 @@ class Ai4aiDpoLeaseRunner:
         if replay.is_symlink() or not replay.is_dir() or source.is_symlink() or not source.is_file():
             raise ValueError('DPO original replay source missing or linked')
         proxy,checkpoint,summary=self.restore_training(patch,source,phase,binding['token'],profile)
-        return proxy
+        return self.restore_formal_score(source,checkpoint,binding['token'],profile) if phase=='formal' else proxy
 
     def _run_replay(self,patch,phase,_profile,token):
         digest = validate_source_patch(patch)

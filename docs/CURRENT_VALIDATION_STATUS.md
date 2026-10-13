@@ -361,3 +361,9 @@ ArtifactRef，setup/guard/score/export命令与HEVAL结算绑定，release前收
 CPU命令/归档协议测试验证申请后改动原资产不改变传输，失败不发布输出。
 Formal恢复回调及真实413题验收仍未完成，见
 `evidence/2026-10-13-ai4ai-formal-operation.json`。
+
+后续93项Linux检查通过：Formal原collection/seal收尾先校验413题回执与真实tar
+协议样例中的训练权重/评分/选择对应关系，settled模式已装配Formal外层回调。
+重新快照仅内容身份比较，沿用原引用编译；内容变化和错误评分权重拒绝，AAR
+同内容base恢复亦修正。不是真实模型训练/413题评分，运行中阶段、baseline外层
+及生产后端仍未验收。见`evidence/2026-10-13-ai4ai-formal-recovery.json`。
