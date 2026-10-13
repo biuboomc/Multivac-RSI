@@ -634,7 +634,7 @@ def test_gateway_wait_raises_on_poll_timeout(tmp_path):
     try:
         ctx = h.agent_context()
         lid = ctx.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=60, gpu=1))
-        with pytest.raises(RuntimeError, match="timed out"):
+        with pytest.raises(TimeoutError, match="timed out"):
             ctx.compute.wait(lid, "READY", timeout_s=0.2)
         # still non-terminal (queued/provisioning) — timeout of wait != lease TIMEOUT
         assert not ctx.compute.state(lid).terminal
@@ -657,7 +657,7 @@ def test_request_deploy_raises_when_wait_fails(tmp_path, monkeypatch):
     )
     try:
         h.register_generation("gen-fail")
-        with pytest.raises(RuntimeError, match="timed out|not READY|terminal"):
+        with pytest.raises((RuntimeError, TimeoutError), match="timed out|not READY|terminal"):
             h.request_deploy("gen-fail", gpu=1, timeout_s=60, wait_timeout_s=0.2, image="registry.example/rsi:fail")
         rec = h.generations.get("gen-fail")
         assert rec is not None
