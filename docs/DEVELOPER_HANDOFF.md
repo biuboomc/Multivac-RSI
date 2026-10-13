@@ -7,10 +7,12 @@
 
 ## 0. 只有 control-host 和 GitHub 时，从这里开始
 
-最新监督组件进度：`compute/worker_supervisor.py` 已提供原 subprocess 的
-有界输出观察、pidfd 取消/超时与重复请求不重派。9项 Linux CPU 检查通过，见
-`docs/evidence/2026-10-13-worker-supervisor.json`。目前仍在调用进程内，独立
-worker daemon/RPC、后代进程边界和 rjob 接回尚未实现。接手优先继续这些，
+最新监督组件进度：`compute/worker_supervisor.py` 提供原 subprocess 的
+有界输出观察、pidfd 取消/超时与重复请求不重派。`compute/worker_control.py`
+已提供独立 worker 的私有 Unix socket 控制通道；14项 Linux CPU 检查通过，含
+controller 强退后新 controller 观察原命令，见
+`docs/evidence/2026-10-13-worker-control.json`。自动部署、SSH通道、同uid研究
+隔离、后代进程边界和 rjob 接回尚未实现。接手优先继续这些，
 不能因此启用生产后端的 tracked/retained 能力或宣布五项验收完成。
 
 GitHub 仓库：`https://github.com/biuboomc/rsi-platform`。

@@ -80,15 +80,21 @@ def test_lost_supervisor_does_not_restart_admitted_work(worker):
 
 
 def test_inherited_open_streams_are_unresolved_not_invented_completed(worker):
-    supervisor,_,_=worker
-    script="import os,time\nif os.fork()==0:\n time.sleep(2);os._exit(0)\nos._exit(0)"
+    supervisor,_,root=worker
+    release=root/'release-descendant'
+    script=("import os,time\nfrom pathlib import Path\nif os.fork()==0:\n"
+        " deadline=time.monotonic()+10\n"
+        f" while not Path({str(release)!r}).exists() and time.monotonic()<deadline: time.sleep(.01)\n"
+        " os._exit(0)\nos._exit(0)")
     request=ExecutionRequest('fork',(sys.executable,'-c',script),{},5)
     handle=supervisor.begin('worker-one',request)
     deadline=time.monotonic()+5
-    while time.monotonic()<deadline:
-        try:supervisor.observe('worker-one',handle)
-        except BackendObservationError as error:
-            assert 'streams remain unresolved' in str(error)
-            return
-        time.sleep(.01)
-    pytest.fail('inherited stream ownership was not retained as unresolved')
+    try:
+        while time.monotonic()<deadline:
+            try:supervisor.observe('worker-one',handle)
+            except BackendObservationError as error:
+                assert 'streams remain unresolved' in str(error)
+                return
+            time.sleep(.01)
+        pytest.fail('inherited stream ownership was not retained as unresolved')
+    finally:release.touch()

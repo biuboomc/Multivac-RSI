@@ -442,6 +442,18 @@ replay元数据排他原子发布，已存在内容不一致则拒绝，不覆�
 
 ## 生产命令追踪前置能力
 
+最新独立控制通道：`compute/worker_control.py` 提供显式 worker-owned 的
+Unix socket server/client，支持冻结 resource/authority 下的 begin/lookup/observe/
+cancel。客户端不启动服务、不自动重试 begin；断连保留原身份。准入记录不保存
+env/argv，控制帧只经内存传输，错误响应不回显请求。目录要求 worker uid 所有且
+无 group/other 权限，socket 为0600，既有 endpoint 拒绝覆盖；这些检查不能隔离
+同 uid Agent，真实 backend 仍必须把控制面放在研究挂载之外并提供独立边界。
+
+14项 Linux CPU 检查通过，含独立 worker 进程、controller 实际 os._exit(23)、
+新 controller 观察原 running 命令及其输出、丢失 begin 确认后只一次 dispatch。
+见 `docs/evidence/2026-10-13-worker-control.json`。未实现 SSH 通道、后代进程
+fencing、rjob 接回或 worker 丢失后结果恢复，不开启生产 tracked/retained 标记。
+
 2026-10-13源码核对：当前rjob后端尚未声明tracked_executions/retained_resources，
 也未实现begin/lookup/observe/cancel/attach接口。任务配置选tracked不能因此算生产
 可执行；此前ServiceExecutionPolicy在执行时拒绝。现在共享validate_backend在
