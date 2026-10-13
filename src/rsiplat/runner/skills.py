@@ -57,6 +57,27 @@ def seed_platform_skills(surface: HarnessSurface, *, force: bool = False) -> lis
     return written
 
 
+def seed_discoverable_skills(root: Path, *, force: bool = False) -> list[Path]:
+    """Copy frontmatter skills as flat ``<name>.md`` into a harness skill root.
+
+    The first-turn prompt inlines ``rsiplat-startup`` with its frontmatter, so
+    models call the harness skill tool by that name; the root must resolve it.
+    Skills without ``name``/``description`` frontmatter are not discoverable.
+    """
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for name in PLATFORM_SKILLS:
+        text = load_platform_skill(name)
+        if not text.startswith("---\n"):
+            continue
+        dest = root / name
+        if force or not dest.is_file():
+            dest.write_text(text, encoding="utf-8")
+        written.append(dest)
+    return written
+
+
 def seed_workspace_skill_docs(workspace: Path, *, force: bool = True) -> list[Path]:
     """Copy optional skills into ``<workspace>/docs/skill/`` (agent-visible)."""
     dest_dir = Path(workspace) / "docs" / "skill"
@@ -82,6 +103,7 @@ __all__ = [
     "load_platform_compute_skill",
     "load_platform_skill",
     "platform_skill_source_path",
+    "seed_discoverable_skills",
     "seed_platform_skills",
     "seed_workspace_skill_docs",
     "skill_loaded",

@@ -16,7 +16,7 @@ from typing import Mapping, Sequence
 
 from rsiplat.generation_limits import DEFAULT_MAX_TOKENS, resolve_max_tokens
 from rsiplat.runner.cli_glue import CliHarnessGlue
-from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_platform_skills
+from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_discoverable_skills, seed_platform_skills
 from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
 from rsiplat.runner.stub import StubHarness
 
@@ -192,6 +192,9 @@ class DshHarness(CliHarnessGlue):
             self._native_restore = None
         self._native_restore_patch = None
         super().start(workdir=workdir, config=config)
+        assert self._surface is not None
+        # DSH scans <dsh_home>/skills; dsh_home is the surface profile.
+        seed_discoverable_skills(self._surface.paths.profile / "skills")
 
     def stop(self):
         context = self._sdk_context
