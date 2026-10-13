@@ -89,6 +89,14 @@ def test_tracked_replay_refuses_unsupported_backend_before_allocation():
     with pytest.raises(ValueError,match='tracked commands'):runner._lease('operation',3600,'train')
 
 
+def test_configured_tracked_replay_rejects_before_agent_preparation(tmp_path):
+    plugin=setup(tmp_path)
+    plugin.replay_execution['mode']='tracked'
+    with pytest.raises(ValueError,match='backend original command identities'):
+        plugin.prepare_package(load_task_package(PACKAGE))
+    assert plugin.formal_host is None and not (tmp_path/'run').exists()
+
+
 def test_formal_host_never_selects_an_implicit_scheduler(tmp_path):
     with pytest.raises(ValueError,match='explicitly configured'):
         create_formal_host(load_task_package(PACKAGE),tmp_path/'run',backend=None)

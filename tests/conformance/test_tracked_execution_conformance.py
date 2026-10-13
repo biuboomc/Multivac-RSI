@@ -47,15 +47,17 @@ def tracked(tmp_path):
     client=host.agent_context().compute
     lease=client.request(LeaseSpec(Role.TRAIN,'cpu-label',60,gpu=0,cpu=1,mem_gb=1));client.wait(lease,'READY',2)
     resource=host.gateway._live[lease].handle
-    counter=tmp_path/'counter';release=tmp_path/'release'
+    counter=backend.workdir(resource)/'job/counter';release=backend.workdir(resource)/'job/release'
+    counter.parent.mkdir(parents=True,exist_ok=True)
     script='''from pathlib import Path
 import sys,time
 counter,release=map(Path,sys.argv[1:])
+counter.parent.mkdir(parents=True,exist_ok=True)
 counter.write_text(str(int(counter.read_text())+1) if counter.exists() else '1')
 while not release.exists():time.sleep(.01)
 print('original result')
 '''
-    argv=[sys.executable,'-c',script,str(counter),str(release)]
+    argv=[sys.executable,'-c',script,'/job/counter','/job/release']
     try:yield host,client,backend,lease,resource,argv,counter,release
     finally:
         release.write_text('finish');backend.pool.shutdown(wait=True);host.close()

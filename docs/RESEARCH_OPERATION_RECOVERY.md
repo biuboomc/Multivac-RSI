@@ -439,3 +439,23 @@ replay元数据排他原子发布，已存在内容不一致则拒绝，不覆�
 拒绝重新调用，避免把未确认调用当成未开始。78项Linux检查通过，baseline使用
 明确的调用替身，候选终态handle通过实际共享bridge恢复；实际训练/评分原资源
 恢复另见前述CPU记录与归档证明。未构成完整生产控制进程/运行中阶段恢复验收。
+
+## 生产命令追踪前置能力
+
+2026-10-13源码核对：当前rjob后端尚未声明tracked_executions/retained_resources，
+也未实现begin/lookup/observe/cancel/attach接口。任务配置选tracked不能因此算生产
+可执行；此前ServiceExecutionPolicy在执行时拒绝。现在共享validate_backend在
+可信启动装配时校验能力与四个命令接口，AI4AI准备/AAR绑定复用它，避免先开
+Agent worker再发现该缺口。没有切回sync来替代要求，也没有开启假的能力标记。
+
+DurableExecutionAdmission是供后端/worker执行监督使用的通用准入部件：按原资源、
+request_id、请求摘要与配置权威排他原子提交，再调用一次可信dispatch。同身份
+确认丢失/控制进程退出后只返回原handle，不重复dispatch。不同请求/权威或损坏
+记录拒绝；注册后但启动前的窗口保留未知，不冒充已启动。记录不包含argv/env
+正文或凭据，目录必须由后端放在控制面私有范围。
+
+该部件尚未接入rjob，也不提供进程状态/取消/资源接回；下一步实现独立worker端
+执行监督并保持原进程/边界，然后核对scheduler资源身份和fencing。64项Linux
+检查通过，含多线程只一次dispatch、实际CPU子进程在controller os._exit后不重复
+启动及启动能力拒绝。旧追踪fixture错误地观察Host /tmp路径；现改为资源/job
+路径，实际原命令追踪检查恢复通过。不是生产GPU或五任务科学验收。

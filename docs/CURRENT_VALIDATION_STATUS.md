@@ -373,3 +373,8 @@ Formal恢复回调及真实413题验收仍未完成，见
 重复evaluate。元数据原子排他发布、不覆盖。baseline调用为明确替身，候选终态
 handle通过共享bridge验证；运行中阶段、生产重启和科学协议仍未完成。见
 `evidence/2026-10-13-ai4ai-baseline-finalization.json`。
+
+生产算力审计：rjob仍无tracked/retained实现，当前tracked配置不可据此宣称生产
+就绪。共享启动能力检查已提前拒绝，新增通用命令准入部件防重复dispatch，实际
+CPU controller强退/并发检查及相关64项Linux检查通过。尚无worker监督/权威状态/
+取消/attach/fencing接入，不增加GPU/API实跑。见`evidence/2026-10-13-execution-admission.json`。

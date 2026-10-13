@@ -50,6 +50,14 @@ class ServiceExecutionPolicy:
     def preflight(self,compute):
         if self.mode=='tracked':compute.require_tracked_execution()
 
+    def validate_backend(self,backend):
+        """Trusted startup negotiation before any worker or command request."""
+        if self.mode=='tracked':
+            caps=backend.capabilities()
+            if caps.tracked_executions is not True or any(not callable(getattr(backend,name,None))
+                for name in ('begin_execution','lookup_execution','observe_execution','cancel_execution')):
+                raise ValueError('configured tracked execution requires backend original command identities')
+
     def execute(self,compute,lease,argv,timeout_s,env=None,*,request_id='service-command'):
         if self.mode=='sync':return compute.exec(lease,argv,timeout_s=timeout_s,env=env)
         self.preflight(compute)

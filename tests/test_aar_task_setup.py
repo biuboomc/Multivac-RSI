@@ -80,7 +80,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     if recovery_mode=='tracked':
         from conformance.test_durable_compute_retention import RetainingFixture
         backend=RetainingFixture(tmp_path/'units')
-        with pytest.raises(ValueError,match='retained resources'):setup.validate_backend(LocalProcessBackend(tmp_path/'unsupported'))
+        with pytest.raises(ValueError,match='backend original command identities'):setup.validate_backend(LocalProcessBackend(tmp_path/'unsupported'))
     else:backend=LocalProcessBackend(tmp_path/'units')
     setup.validate_backend(backend)
     host=Host.from_task_package(prepared,backend,run,

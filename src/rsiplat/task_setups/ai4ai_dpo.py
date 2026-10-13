@@ -108,7 +108,10 @@ class Ai4aiDpoTaskSetup:
         self.original_manifest = original_manifest
         self.source_manifest = self.runtime.protocol()['adapted_source_files']
         from rsiplat.compute.backend import NetworkMode
-        capabilities = self._formal_backend().capabilities()
+        formal_backend=self._formal_backend()
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        ServiceExecutionPolicy(**self.replay_execution).validate_backend(formal_backend)
+        capabilities = formal_backend.capabilities()
         if not capabilities.protected_runtime or NetworkMode.NONE not in capabilities.network_modes:
             raise ValueError('DPO configured replay requires protected runtime installation and offline execution')
         from rsiplat.training import TRAINING_BOOTSTRAP

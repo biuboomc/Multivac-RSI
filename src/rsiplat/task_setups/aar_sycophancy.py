@@ -174,6 +174,8 @@ class AarSycophancyTaskSetup:
 
     def validate_backend(self,backend):
         """Reject unsupported recovery before a new Agent worker is allocated."""
+        from rsiplat.service_execution import ServiceExecutionPolicy
+        ServiceExecutionPolicy(**thaw_json(self.train_spec.execution)).validate_backend(backend)
         if self.train_recovery=='tracked':
             caps=backend.capabilities()
             if (caps.tracked_executions is not True or caps.retained_resources is not True

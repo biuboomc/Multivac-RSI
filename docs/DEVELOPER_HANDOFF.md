@@ -271,7 +271,15 @@ MiniCPM加载与原生模板CPU检查已通过，见
    元数据排他原子发布，不覆盖不一致原回执。78项Linux检查通过，baseline为
    调用替身，候选handle为共享bridge恢复；完整科学协议/生产崩溃仍未验收。
    接着做运行中多命令与真实后端恢复，不继续用随机token重建原固定流程。
-   最新证据见docs/evidence/2026-10-13-ai4ai-baseline-finalization.json；评分记录证据见
+   最新证据见docs/evidence/2026-10-13-ai4ai-baseline-finalization.json。生产源码核对
+   明确rjob仍无tracked/retained能力和命令/接回接口，不能把示例tracked配置当成
+   已可实跑。共享ServiceExecutionPolicy.validate_backend已让AI4AI/AAR在启动准备
+   拒绝不支持后端，不先开Agent worker。新DurableExecutionAdmission提供资源/
+   请求/权威绑定后一次dispatch，确认丢失不再分派，不保存argv/env正文；实际CPU
+   controller强退测试通过。64项Linux检查通过，旧追踪fixture已修为资源/job路径。
+   该部件尚未接入rjob、不具备状态观察/取消/attach；下一步worker监督、资源身份
+   核验/fencing和生产验证，不能为过测试声明能力或退回sync。当前最新证据见
+   docs/evidence/2026-10-13-execution-admission.json；评分记录证据见
    docs/evidence/2026-10-13-ai4ai-formal-operation.json；proxy证据见
    docs/evidence/2026-10-13-ai4ai-proxy-handle-recovery.json；共享bridge证据见
    docs/evidence/2026-10-13-evaluation-running-recovery.json；
