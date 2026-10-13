@@ -120,7 +120,8 @@
             "kind": "openai_compatible",
             "model": "gemini-3.8-flash",
             "output_limit_parameter": "max_tokens",
-            "timeout_s": 7200
+            "timeout_s": 7200,
+            "reasoning_allowance": 4096
           },
           "judge_provider": {
             "api_key_env": "RSI_DRIVER_KEY",
@@ -128,7 +129,8 @@
             "max_attempts": 6,
             "max_tokens": 128,
             "provider_attempt_budget": 5000,
-            "timeout_s": 90
+            "timeout_s": 90,
+            "reasoning_allowance": 2048
           },
           "judge_model_map": {
             "gpt-4": "gemini-3.8-flash",

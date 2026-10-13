@@ -78,6 +78,28 @@ def test_driver_configured_dialect_preserves_maximum_and_two_hour_timeout():
     assert seen[0][1] == 7200
 
 
+def test_reasoning_allowance_adds_hidden_budget_without_changing_default_identity():
+    seen = []
+
+    def opener(req, timeout):
+        seen.append(json.loads(req.data))
+        return _Response({"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]})
+
+    base = dict(kind="openai_compatible", base_url="http://provider/v1", model="thinker")
+    assert "reasoning_allowance" not in AgentDriverSpec(**base).to_dict()
+    spec = AgentDriverSpec(**base, reasoning_allowance=4096)
+    assert spec.to_dict()["reasoning_allowance"] == 4096
+    assert AgentDriverSpec(**spec.to_dict()) == spec
+    OpenAICompatibleDriver(spec, opener=opener).complete("verdict", max_tokens=1024)
+    assert seen[0]["max_tokens"] == 1024 + 4096
+    for bad in (-1, 1.5, True):
+        try:
+            AgentDriverSpec(**base, reasoning_allowance=bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
 def test_driver_responses_protocol_is_explicit_and_tracks_reasoning_in_usage():
     seen = []
 

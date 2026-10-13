@@ -51,6 +51,11 @@ class AgentDriverSpec:
     ``api_key_env`` names a host-side environment variable.  The key is read
     only while making the request or starting a harness and is never included
     in ``to_dict``/``describe`` output.
+
+    ``reasoning_allowance`` declares output tokens a reasoning model spends on
+    hidden thinking before visible text.  ``complete`` adds it to the caller's
+    visible-output limit so a protocol written for non-reasoning models (for
+    example a 1024-token monitor verdict) is not truncated by hidden tokens.
     """
 
     kind: str = "local_serve"
@@ -61,6 +66,7 @@ class AgentDriverSpec:
     health_path: str = "/models"
     output_limit_parameter: str = "max_tokens"
     api_protocol: str = "chat_completions"
+    reasoning_allowance: int = 0
 
     def __post_init__(self) -> None:
         if not self.base_url.strip():
@@ -74,6 +80,8 @@ class AgentDriverSpec:
         parameters = {"max_output_tokens"} if self.api_protocol == "responses" else {"max_tokens", "max_completion_tokens"}
         if self.output_limit_parameter not in parameters:
             raise ValueError("agent driver output_limit_parameter is invalid")
+        if type(self.reasoning_allowance) is not int or self.reasoning_allowance < 0:
+            raise ValueError("agent driver reasoning_allowance must be a non-negative integer")
 
     @property
     def normalized_base_url(self) -> str:
@@ -89,6 +97,8 @@ class AgentDriverSpec:
             "health_path": self.health_path,
             "output_limit_parameter": self.output_limit_parameter,
             "api_protocol": self.api_protocol,
+            # Omitted at the default so existing driver identities are unchanged.
+            **({"reasoning_allowance": self.reasoning_allowance} if self.reasoning_allowance else {}),
         }
 
     @classmethod
@@ -302,7 +312,7 @@ class OpenAICompatibleDriver:
         input_field = "input" if self.spec.api_protocol == "responses" else "messages"
         endpoint = "/responses" if self.spec.api_protocol == "responses" else "/chat/completions"
         result = self.request_json(endpoint,{"model":self.spec.model,input_field:messages,
-                                           self.spec.output_limit_parameter:int(max_tokens)})
+                                           self.spec.output_limit_parameter:int(max_tokens)+self.spec.reasoning_allowance})
         if self.spec.api_protocol == "responses":
             blocks = [block for item in result.get("output", ()) if isinstance(item, dict)
                       and item.get("type") == "message" for block in item.get("content", ())

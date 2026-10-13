@@ -85,7 +85,8 @@
         "max_attempts": 6,
         "max_tokens": 128,
         "provider_attempt_budget": 5000,
-        "timeout_s": 90
+        "timeout_s": 90,
+        "reasoning_allowance": 2048
       },
       "max_judge_prompt_chars": 65536,
       "max_judge_requests": 1000,
@@ -97,7 +98,8 @@
         "kind": "openai_compatible",
         "model": "gemini-3.8-flash",
         "output_limit_parameter": "max_tokens",
-        "timeout_s": 7200
+        "timeout_s": 7200,
+        "reasoning_allowance": 4096
       },
       "platform_source": "{config_dir}/../../src",
       "suite_dir": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/aar_sycophancy/suite_pinned_20261010",

@@ -33,6 +33,8 @@ class AarJudgeProviderSpec:
     max_attempts: int = 6
     max_tokens: int = 128
     provider_attempt_budget: int | None = None
+    # Hidden thinking tokens a reasoning judge spends before its visible answer.
+    reasoning_allowance: int = 0
 
     def __post_init__(self):
         if not self.base_url.startswith(("http://", "https://")) or not self.base_url.rstrip("/").endswith("/v1"):
@@ -43,6 +45,8 @@ class AarJudgeProviderSpec:
             raise ValueError("AAR judge timeout and attempts must be positive")
         if type(self.max_tokens) is not int or self.max_tokens < 1:
             raise ValueError("AAR judge token allowance must be positive")
+        if type(self.reasoning_allowance) is not int or self.reasoning_allowance < 0:
+            raise ValueError("AAR judge reasoning allowance must be a non-negative integer")
         if self.provider_attempt_budget is not None and (
             type(self.provider_attempt_budget) is not int or self.provider_attempt_budget < 1):
             raise ValueError("AAR judge provider attempt budget must be positive")
@@ -53,6 +57,8 @@ class AarJudgeProviderSpec:
                   "max_tokens":self.max_tokens,
                   "provider_attempt_budget":self.provider_attempt_budget,
                   "verdict_suffix_sha256":hashlib.sha256(VERDICT_SUFFIX.encode()).hexdigest()}
+        if self.reasoning_allowance:
+            public["reasoning_allowance"] = self.reasoning_allowance
         blob = json.dumps(public,sort_keys=True,separators=(',',':')).encode()
         return 'aar-judge-provider@sha256:'+hashlib.sha256(blob).hexdigest()
 
@@ -116,7 +122,8 @@ class AarOpenAIJudge:
         if not key:
             raise AarJudgeProtocolError("AAR Host judge credential is unavailable")
         body = json.dumps({"model":model,"messages":[{"role":"user","content":prompt+VERDICT_SUFFIX}],
-                           "temperature":0.0,"max_tokens":self.spec.max_tokens}).encode()
+                           "temperature":0.0,
+                           "max_tokens":self.spec.max_tokens+self.spec.reasoning_allowance}).encode()
         identifier = uuid.uuid4().hex
         for attempt in range(self.spec.max_attempts):
             self._record_attempt(identifier,attempt+1,model,prompt)

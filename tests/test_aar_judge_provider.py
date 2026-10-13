@@ -228,3 +228,18 @@ def test_private_diagnostic_failure_does_not_repeat_successful_provider_call(tmp
         judge('selected-judge','Private prompt')
     assert len(calls)==1
     assert judge.private_usage()=={'logical_requests':1,'provider_attempts':1}
+
+
+def test_reasoning_allowance_extends_hidden_budget_and_identity(monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    seen=[]
+    def opener(request,timeout):
+        seen.append(json.loads(request.data))
+        return Response('NO')
+    plain=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY')
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',reasoning_allowance=2048)
+    assert AarOpenAIJudge(spec,opener=opener)('selected-judge','Private rubric prompt.') is False
+    assert seen[0]['max_tokens']==128+2048
+    assert spec.fingerprint()!=plain.fingerprint()
+    with pytest.raises(ValueError):
+        AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',reasoning_allowance=-1)
