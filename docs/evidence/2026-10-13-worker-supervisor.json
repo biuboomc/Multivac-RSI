@@ -1,0 +1,29 @@
+{
+  "scope": "Worker-resident original subprocess supervision building block",
+  "validation_checkout": "/mnt/shared-storage-user/account/rsi/source/runtime/reviewed-recovery-bridge-validation-20261013",
+  "junit": "worker-supervisor-final-results.xml",
+  "passed": 9,
+  "failures": 0,
+  "errors": 0,
+  "verified": [
+    "duplicate admission launches original subprocess once",
+    "stdout/stderr collected with configured byte bounds",
+    "resource and original handle ownership checked",
+    "pidfd cancellation becomes terminal only after observed original process exit",
+    "timeout records actual original exit",
+    "output overflow is not accepted as a successful result",
+    "missing supervisor cannot redispatch an admitted request",
+    "inherited open streams remain observation uncertainty"
+  ],
+  "limits": [
+    "worker supervisor currently lives in the caller process; independent daemon/RPC transport pending",
+    "pidfd fences the original process only, not the whole descendant tree",
+    "trusted launcher must enforce the actual execution boundary",
+    "resource attachment and rjob integration pending",
+    "credentials/env and output are memory-only; supervisor loss leaves original observation unavailable",
+    "tests use explicit unconfined CPU subprocess fixtures; no production isolation claim",
+    "five scientific protocols not accepted"
+  ],
+  "gpu_requests": 0,
+  "paid_api_requests": 0
+}

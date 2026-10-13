@@ -2,6 +2,11 @@
 
 ## 当前优先级（2026-10-13）
 
+最新公共恢复部件：WorkerExecutionSupervisor 对原 subprocess 提供有界输出、
+pidfd 身份绑定取消/超时、重复请求不重派；9项 Linux CPU 检查通过，见
+[证据](evidence/2026-10-13-worker-supervisor.json)。这是调用进程内的部件，
+尚无独立 worker daemon/RPC、后代进程边界或生产 rjob 接回。生产恢复仍未验收。
+
 run 20 已结束并通过三框架的 Agent 自主操作闭环核对：两轮 LlamaFactory 训练/
 lm-eval 评测，反馈后的不同数据，vLLM 加载选定的第二轮权重，Agent 最终选择
 attempt-2 并写停止声明。原生 trace/checkpoint 已留存并校验摘要，六个相关作业
