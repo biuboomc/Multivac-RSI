@@ -74,3 +74,9 @@ AI4AI已删除未提供protected runtime时的旧目录/命令执行分支及leg
 固定runtime和Agent工作区边界现在必需；训练/评分制品必须是ArtifactRef。历史
 证据保留，但没有旧格式加载器或自动转换。任务来源适配只由冻结DpoRuntime提供。
 尚未完成生产Backend的原资源接回、动态环境迁移、受管Driver恢复及五项任务科研验收。
+
+2026-10-14更新：五项任务的启动生命周期收敛为同一个 `configured` task setup，
+任务差异只由配置（固定输入、Agent材料、工作区种子、reference、final）及
+`rsiplat.task_evaluations` 中注册的评测插件表达，见
+[CONFIGURED_TASK_SETUP.md](CONFIGURED_TASK_SETUP.md)。旧的五个任务插件与示例暂时保留，
+待配置化示例完成真实运行验收后再决定退役。

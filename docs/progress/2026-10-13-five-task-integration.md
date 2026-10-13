@@ -1,0 +1,66 @@
+# 2026-10-13/14 五项任务集成运行与整理
+
+分支 `integration/run-fixes-20261013`，基于 `086e98c`。所有运行使用只读
+`git archive` 快照（`platform-snapshot-<commit>`），运行记录在
+`development_records/integration-20261013/<run_id>/`（launch.json、controller.json），
+运行目录在 `rsi/runs/<run_id>/`。Driver密钥只存在 `~/.config/rsiplat/driver_key`
+（600），由launch脚本读入环境变量，不进入仓库、配置、argv或证据。
+
+## 运行批次
+
+| 批次 | 快照 | Driver | 结果摘要 |
+| --- | --- | --- | --- |
+| integration-* (13:25–13:55) | 086e98c / 06d704a | gemini-3.8-flash | 多项被 `content_filter` 终止；Gödel检查点因凭据泄漏被拒 |
+| glm-* (14:41–15:42) | d76ff71 / 952de24 | glm-5.3-flash + 自动重试 | Gödel提交solver尝试；AI4AI提交补丁并跑Formal；AIME训练候选0.0 vs基线0.433；AAR同步训练产出被收集；GLM未触发provider拒绝 |
+| r2-* (10-14 00:03 起) | a066061 | glm-5.3-flash | 进行中；使用共享object store |
+
+## 根因与修复
+
+| 现象 | 根因 | 处理 |
+| --- | --- | --- |
+| 会话被provider拒绝即终止 | gemini返回 `content_filter` | `de5dfe9` 有界重试（`RSI_PROVIDER_REFUSAL_RETRIES`），并换用glm-5.3-flash |
+| DSH提权字段干扰 | escalation字段暴露给模型 | 运行配置 `RSI_DSH_ESCALATION_FIELDS=disabled` |
+| 原生检查点被拒（fail-closed） | Agent与harness同uid，可读 `/proc/<pid>/environ` 拿到Driver密钥，会话含疑似密钥 | 本轮运行设 `native_checkpoint=optional` 记录失败而不终止；**未根治**，见待办 |
+| GPQA训练全部失败 | 镜像带wandb，LlamaFactory默认上报 | `952de24` recipe `report_to: none` |
+| 训练失败无可读原因 | 失败只留退出码 | `dbba973` 保存私有 `private_failure.json`（末尾16KB） |
+| skill工具找不到startup skill | DSH只发现带frontmatter的扁平skill | `e4b8b6a` 启动时播种可发现skill |
+| Agent读到空last_result | reference指标在eval.status | `3ab67d5` 错误信息指向reference attempt |
+| 共享盘写满（OSError） | 每次运行复制4–5份4.7GB MiniCPM | 用户清理108份；`9e957b3` 内容寻址object store，`3282e2c` 示例启用 |
+| AAR/AI4AI tracked执行失败 | rjob不支持tracked命令身份 | 示例改为sync（本次提交） |
+| AIME示例不可加载 | 模型摘要与依赖版本为占位符 | `0997363` 写入已验证值 |
+| 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
+
+### object store验证
+
+r2批次：同一个5.0GB权重文件在GPQA/AIME/AAR的artifacts、heval冻结reference、
+候选制品、AIME control副本之间共11个硬链接；只有Agent可写的 `self/base`
+仍是独立副本（Agent同uid可chmod，不能硬链接共享对象）。
+
+### 停止运行时的资源泄漏
+
+glm-ai4ai controller收到SIGINT后十余分钟未退出（等待进行中的SSH exec），
+SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。controller的信号
+处理应在超时后取消在途exec并走统一释放路径——待办。
+
+## 配置解耦
+
+按“一套代码 + 注册后端 + 各自配置”原则新增 `ConfiguredTaskSetup` 与
+`rsiplat.task_evaluations` 插件组，五项任务都有 `*_configured.json` 示例。
+详见 [CONFIGURED_TASK_SETUP.md](../CONFIGURED_TASK_SETUP.md)。AAR、AI4AI、GPQA
+的评测指纹与旧路径完全一致。
+
+## 旧分支评审
+
+`repro/ai4ai-dpo` 与 `repro/godel-gpqa-drop`：其记录已经由
+`repro/platform-consolidation` 并入主线；仅存于这两条分支的代码
+（iteration_session、脚本launcher、isolated_exec）按
+[REPOSITORY_RESTRUCTURING.md](../REPOSITORY_RESTRUCTURING.md) 有意退役。
+没有需要合并的代码，分支保持原样不删除。
+
+## 待办
+
+1. Driver密钥可被Agent读取：改用 `driver_transport: budgeted_proxy`（密钥只在Host）
+   并让Agent与harness以不同uid运行，然后恢复 `native_checkpoint=required`。
+2. controller停止时取消在途exec并释放全部租约。
+3. Agent可写的 `self/base` 仍是每次运行一份副本。
+4. 用 `*_configured.json` 重跑五项并与旧路径结果对比，之后再决定旧插件去留。

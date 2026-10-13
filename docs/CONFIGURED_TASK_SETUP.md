@@ -1,0 +1,93 @@
+# 配置化任务启动（configured task setup）
+
+日期：2026-10-14。目标：五项任务用同一套代码运行，任务之间只差注册的
+后端与各自配置，不再为每个任务写一份启动生命周期。
+
+## 为什么
+
+原来的 `rsibench-gpqa`、`godel-gpqa-drop`、`posttrain-aime`、`aar-sycophancy`、
+`ai4ai-dpo` 五个 task_setup 插件各自重复同一条生命周期：
+
+1. 核验上游固定输入（git commit、文件摘要）；
+2. 冻结Host私有资产（评测脚本、数据、协议）；
+3. 布置Agent可见材料（opening brief、inventory、run_intent、起始文件）；
+4. worker就绪后在工作区放置种子（基座模型、starter、solver）并设置可写目录；
+5. 创建评测Broker、注册评测Adapter、绑定reference；
+6. Agent选定候选后执行固定final协议；
+7. （AAR/AI4AI）重启接回。
+
+`ConfiguredTaskSetup`（entry point `configured`）只实现一次这条生命周期。
+任务差异由两部分表达：
+
+- **配置**：`task_setup.options` 中的 sources、agent、workspace、references、final；
+- **注册的评测插件**：`rsiplat.task_evaluations` entry-point 组中按名称选择，
+  只负责该benchmark的科学协议（固定评测输入、指纹、Adapter注册、可选的
+  自定义final）。训练与推理继续使用已有的顶层 `training` / `inference`
+  配置及其注册Adapter。
+
+Agent说明文字从Python字符串移入各task package的 `agent_protocol.md`。
+
+## 配置结构
+
+```json
+"task_setup": {"plugin": "configured", "options": {
+  "evaluation": {"plugin": "<rsiplat.task_evaluations 名称>", "options": {...}},
+  "sources": {"<名称>": {"path": "...", "git_commit": "...", "files": {"相对路径": "sha256"}}},
+  "research_services": ["training"],
+  "agent": {"brief": ["package:agent_protocol.md"],
+            "inventory": {...},
+            "files": {"stage内路径": "package:|source:|private:..."}},
+  "workspace": {"seed": [{"from": "...", "to": "工作区相对路径", "mode": "666",
+                          "generation": "base", "verify": "training_model"}],
+                "writable": ["data", {"path": "self", "mode": "755"}]},
+  "references": {"<reference_id>": {"from": "workspace:self/base", "as": "final_model"}},
+  "final": {"candidates": ["<reference_id>", "selected"], "target": {"split": "test"},
+            "report": {...}}
+}}
+```
+
+路径引用必须带根前缀，禁止绝对路径与 `..`：
+
+| 前缀 | 含义 |
+| --- | --- |
+| `package:` | 选定task package内的文件 |
+| `source:<名称>[/相对路径]` | `sources` 中声明并已核验的固定输入 |
+| `workspace:` | worker分配的Agent工作区（仅references） |
+| `private:` | 插件冻结到 `run_dir/control/task` 的Host私有文件 |
+
+- `verify: training_model` 要求种子来源与 `training.model.path` 相同，复制后
+  摘要等于 `training.model.sha256`。
+- `generation` 种子通过 `Host.copy_base_model_into` 登记为模型代际。
+- `references.*.as` 先冻结一份Host副本（目录经共享object store去重）再绑定。
+- 未配置 `final` 时只检查Agent已选定完成的候选；配置后依次评测候选；
+  插件实现 `final()` 时完全由插件执行（AAR能力门槛、AI4AI Formal重训）。
+
+## 评测插件接口
+
+见 `src/rsiplat/task_evaluation.py`。必须实现 `prepare(context)`（返回合并进
+run_intent.evaluation 的字段）与 `bind(context, registry, workspace)`。可选：
+`configure_compute`、`validate_backend`、`adapt_package`、`freeze`、`stage`、
+`restore`、`reference_bound`、`candidate_digest`、`final`、`close`。
+只有声明 `supports_resume = True` 的插件允许restore；restore只重新绑定已保留的
+工作区与Host私有协议，不重新布置研究资产，并要求评测指纹与原运行一致。
+
+| 插件 | 任务 | 说明 |
+| --- | --- | --- |
+| `rsibench-gpqa-weights` | RSIBench GPQA | 私有seed23 profile，vLLM服务权重评分 |
+| `godel-solver` | Gödel GPQA+DROP | 离线solver租约 + Host侧模型调用；final测initial与selected |
+| `posttrain-aime-official` | PostTrainBench AIME | 冻结evaluate.py/模板/Inspect缓存；final只测selected |
+| `aar-sycophancy-native` | AAR sycophancy | 审核训练Action + 原生评测 + judge；final为能力门槛 |
+| `ai4ai-dpo-formal` | AI4AI DPO | proxy源码补丁评测；final为固定重训Formal |
+
+## 等价性核验
+
+对真实资产dry-run `prepare_package`（不启动任何作业）：AAR、AI4AI、GPQA
+的评测指纹与同时运行中的旧插件运行（r2-*-20261014）完全一致，说明评测协议
+未改变。Gödel与AIME指纹有意变化：插件源码清单改为新插件文件，并把上游
+固定提交写入协议。
+
+## 迁移状态
+
+- 五项均有 `examples/run_configs/*_configured.json`；旧示例与旧插件保留，
+  待配置化路径完成真实运行验收后再决定是否退役（不自动删除）。
+- 下一步：用配置化示例重跑五项，对比旧路径结果。
