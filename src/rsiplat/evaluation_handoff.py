@@ -16,7 +16,7 @@ class EvaluationHandoffs:
             if not self.root.is_dir() or self.root.is_symlink():raise ValueError('retained handoff registry missing or linked')
         else:self.root.mkdir(parents=True,exist_ok=False)
         self.evidence=OperationEvidence(kind='artifact_evaluation_handoff',root=self.root,authority=authority,
-            max_bytes=max_bytes,max_terminal_bytes=max_terminal_bytes)
+            max_bytes=max_bytes,max_terminal_bytes=max_terminal_bytes,reserved_files=('broker_binding.json',))
         self._entries={};self._lock=threading.RLock()
         self._restore=restore
         if restore:

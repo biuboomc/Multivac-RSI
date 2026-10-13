@@ -19,13 +19,15 @@ def _digest(value):return hashlib.sha256(_encoded(value)).hexdigest()
 
 
 class OperationEvidence:
-    def __init__(self,*,kind,root,authority,max_bytes=4194304,max_terminal_bytes=8388608):
+    def __init__(self,*,kind,root,authority,max_bytes=4194304,max_terminal_bytes=8388608,reserved_files=()):
         if not isinstance(kind,str) or not kind:raise ValueError('operation kind is required')
         if not isinstance(authority,Mapping) or not authority:raise ValueError('operation startup authority is required')
         if any(type(value) is not int or value<1 for value in (max_bytes,max_terminal_bytes)):raise ValueError('operation evidence limits must be positive')
         self.kind=kind;self.root=Path(root).resolve(strict=True)
         self.authority_sha256=_digest(authority);self.max_bytes=max_bytes
         self.max_terminal_bytes=max_terminal_bytes
+        # Registry-owned files that share the root; every other entry is an operation folder.
+        self.reserved_files=frozenset(reserved_files)
 
     def _path(self,identifier):
         if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',identifier):
@@ -167,6 +169,7 @@ class OperationEvidence:
         """Bounded read-only state enumeration; never interpret a folder as a job."""
         result={}
         for folder in sorted(self.root.iterdir()):
+            if folder.name in self.reserved_files and folder.is_file() and not folder.is_symlink():continue
             if not folder.is_dir():raise ValueError('operation directory contains unexpected files')
             path=self._path(folder.name).with_name('state.json')
             if path.is_symlink() or not path.is_file():raise ValueError('operation state missing or linked')
