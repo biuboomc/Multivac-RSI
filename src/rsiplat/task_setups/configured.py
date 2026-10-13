@@ -97,8 +97,11 @@ class ConfiguredTaskSetup:
             _split_ref(seed["from"], "workspace.seed.from", ("package", "source", "private"))
             if seed.get("verify") not in (None, "training_model"):
                 raise ValueError("workspace.seed.verify supports only training_model")
-        for rel in self.workspace_config.get("writable", ()):
-            _relative(rel, "workspace.writable")
+        self.writable = []
+        for entry in self.workspace_config.get("writable", ()):
+            entry = {"path": entry} if isinstance(entry, str) else _keys(dict(entry), ("path", "mode"), "workspace.writable")
+            _relative(entry["path"], "workspace.writable")
+            self.writable.append((entry["path"], int(str(entry.get("mode", "777")), 8)))
         for name, spec in self.references_config.items():
             _split_ref(spec["from"], "references." + name)
             if "as" in spec:
@@ -119,6 +122,11 @@ class ConfiguredTaskSetup:
         hook = getattr(self.plugin, "configure_compute", None)
         if hook is not None:
             hook(resolver)
+
+    def validate_backend(self, backend):
+        hook = getattr(self.plugin, "validate_backend", None)
+        if hook is not None:
+            hook(backend)
 
     def validate_research_configuration(self, configuration):
         self.training = thaw_json(configuration.training) if configuration.training else None
@@ -194,13 +202,28 @@ class ConfiguredTaskSetup:
         intent = from_mapping(raw)
         package = replace(package, host=replace(package.host, run_intent=intent),
                           agent=replace(package.agent, run_intent=intent.agent_projection()))
+        adapt = getattr(self.plugin, "adapt_package", None)
+        if adapt is not None:
+            package = adapt(self.context, package)
         self.context.package = package
         return package
+
+    def restore_package(self, package, run_dir):
+        """Re-derive the protocol and require the retained evaluator identity."""
+        if getattr(self.plugin, "supports_resume", False) is not True:
+            raise ValueError("selected task evaluation plugin does not support restoration")
+        prepared = self.prepare_package(package)
+        authority = json.loads((Path(run_dir) / "control/authority.json").read_text(encoding="utf-8"))
+        saved = authority["configuration"]["run_intent"]["evaluation"]["evaluator_runtime"]["fingerprint"]
+        if prepared.host.run_intent.evaluation["evaluator_runtime"]["fingerprint"] != saved:
+            raise ValueError("evaluator version differs from the retained run")
+        return prepared
 
     def prepare_agent(self, host, package):
         self.context.host, self.context.package = host, package
         self.context.private_dir = host.run_dir / "control/task"
         self.context.private_dir.mkdir(parents=True)
+        self.context.resume = False
         freeze = getattr(self.plugin, "freeze", None)
         facts = dict(freeze(self.context) or {}) if freeze is not None else {}
         stage = host.run_dir / "agent_stage"
@@ -224,10 +247,42 @@ class ConfiguredTaskSetup:
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         return stage
 
+    def restore_agent(self, host, package):
+        """Reuse the retained stage and private protocol; never re-stage assets."""
+        if not host.resumed:
+            raise ValueError("configured task restore requires a resumed Host")
+        if getattr(self.plugin, "supports_resume", False) is not True:
+            raise ValueError("selected task evaluation plugin does not support restoration")
+        self.context.host, self.context.package = host, package
+        self.context.private_dir = host.run_dir / "control/task"
+        self.context.resume = True
+        stage = host.run_dir / "agent_stage"
+        for name in ("opening_brief.md", "run_intent.json", "inventory.json", "submission_workspace.json"):
+            path = stage / ".rsi" / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("retained Agent staging context is missing")
+        if self.context.private_dir.is_symlink() or not self.context.private_dir.is_dir():
+            raise ValueError("retained private task protocol is missing")
+        hook = getattr(self.plugin, "restore", None)
+        if hook is not None:
+            hook(self.context)
+        return stage
+
+    def restore_worker(self, host, package, compute, lease):
+        from rsiplat.task_setups.submission_workspace import resolve_submission_workspace
+        stage = self.restore_agent(host, package)
+        mount, public = resolve_submission_workspace(host, compute, lease)
+        mapping = json.loads((stage / ".rsi/submission_workspace.json").read_text(encoding="utf-8"))
+        if mapping.get("workspace") != public or mapping.get("path_mode") != "workspace_relative":
+            raise ValueError("retained submission workspace mapping differs")
+        self.workspace = mount
+        for rel in [seed["to"] for seed in self.workspace_config.get("seed", ())] + [rel for rel, _ in self.writable]:
+            if (mount / rel).is_symlink() or not (mount / rel).exists():
+                raise ValueError("retained research workspace is missing " + rel)
+        self._bind_evaluation(host, package, mount, resume=True)
+
     def bind_worker(self, host, package, compute, lease):
-        from rsiplat.artifacts import path_identity, share_private_copy
-        from rsiplat.eval_broker import EvalBroker
-        from rsiplat.evaluation_runtime import default_evaluation_registry
+        from rsiplat.artifacts import path_identity
         from rsiplat.task_setups.submission_workspace import resolve_submission_workspace, publish_submission_workspace
         mount, public = resolve_submission_workspace(host, compute, lease)
         publish_submission_workspace(host.run_dir / "agent_stage", public, staging_prefix=self.staging_prefix)
@@ -245,20 +300,31 @@ class ConfiguredTaskSetup:
             if "mode" in seed:
                 destination.chmod(int(str(seed["mode"]), 8))
         # GPFS may squash container root; Host creates writable surfaces first.
-        for rel in self.workspace_config.get("writable", ()):
+        for rel, mode in self.writable:
             (mount / rel).mkdir(parents=True, exist_ok=True)
-            (mount / rel).chmod(0o777)
+            (mount / rel).chmod(mode)
+        self._bind_evaluation(host, package, mount, resume=False)
+        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
+
+    def _bind_evaluation(self, host, package, mount, *, resume):
+        from rsiplat.artifacts import share_private_copy
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.evaluation_runtime import default_evaluation_registry
         self.registry = default_evaluation_registry()
         self.plugin.bind(self.context, self.registry, mount)
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
-                                                   adapter_registry=self.registry, journal=host.trajectory_journal())
+                                                   adapter_registry=self.registry, journal=host.trajectory_journal(),
+                                                   resume=resume)
         for reference_id, spec in self.references_config.items():
             source = self._resolve(spec["from"])
             if "as" in spec:
                 frozen = host.run_dir / "control/references" / reference_id / spec["as"]
-                _copy(source, frozen)
-                if frozen.is_dir():
-                    share_private_copy(frozen)
+                if not resume:
+                    _copy(source, frozen)
+                    if frozen.is_dir():
+                        share_private_copy(frozen)
+                elif frozen.is_symlink() or not frozen.exists():
+                    raise ValueError("retained reference is missing: " + reference_id)
                 source = frozen
             self.reference_paths[reference_id] = source
             bound = self.broker.bind_reference(reference_id, source)
@@ -266,7 +332,6 @@ class ConfiguredTaskSetup:
             if hook is not None:
                 hook(reference_id, bound)
         host.bind_eval_session(broker=self.broker)
-        (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
 
     def _digest(self, path):
         from rsiplat.artifacts import path_identity
@@ -277,10 +342,10 @@ class ConfiguredTaskSetup:
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
             return {"ok": False, "reason": "Agent did not finish and select a completed candidate"}
-        selected = self.broker.selected_payload_path()
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
             return hook(self.context, self.broker)
+        selected = self.broker.selected_payload_path()
         result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id}
         if self.final_config is None:
             return result

@@ -31,7 +31,10 @@ class FakeEvaluation:
         (stage / "validation_prompts.json").write_text("[]")
 
     def bind(self, context, registry, workspace):
-        self.calls.append(("bind", workspace.name, (workspace / "solver.txt").read_text()))
+        self.calls.append(("bind", workspace.name, (workspace / "solver.txt").read_text(), context.resume))
+
+    def restore(self, context):
+        self.calls.append(("restore",))
 
     def reference_bound(self, reference_id, path):
         self.calls.append(("reference", reference_id, Path(path).name))
@@ -53,7 +56,7 @@ def plugin(monkeypatch):
 
 def _options(tmp_path):
     source = tmp_path / "upstream"
-    (source / "datasets").mkdir(parents=True)
+    (source / "datasets").mkdir(parents=True, exist_ok=True)
     (source / "datasets/data.txt").write_text("public rows")
     return {
         "evaluation": {"plugin": "fake", "options": {"limit": 3}},
@@ -102,7 +105,7 @@ def test_configured_lifecycle_stages_seeds_binds_and_runs_final_protocol(tmp_pat
         assert (mount / "data").stat().st_mode & 0o777 == 0o777
         assert (host.run_dir / "control/references/initial/solver.txt").read_text() == "initial solver"
         calls = plugin[0].calls
-        assert calls[0] == ("prepare", ["upstream"]) and calls[1] == ("bind", "agent-child", "initial solver")
+        assert calls[0] == ("prepare", ["upstream"]) and calls[1] == ("bind", "agent-child", "initial solver", False)
         assert calls[2][:2] == ("reference", "initial")
         assert "/research/work" in (stage / ".rsi/opening_brief.md").read_text()
         (mount / "solver.txt").write_text("improved solver")
@@ -153,7 +156,8 @@ def test_registered_plugins_satisfy_the_protocol():
 
 
 @pytest.mark.parametrize("name", ["rsibench_gpqa_configured", "godel_gpqa_drop_configured",
-                                  "posttrain_aime2025_configured"])
+                                  "posttrain_aime2025_configured", "aar_sycophancy_configured",
+                                  "ai4ai_dpo_configured"])
 def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
     from rsiplat.config_snapshot import thaw_json
     source = Path(__file__).resolve().parents[1] / "examples/run_configs" / (name + ".json")
@@ -164,3 +168,58 @@ def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
     assert type(setup.plugin).__module__.startswith("rsiplat.task_evaluations.")
     for ref in options.get("agent", {}).get("brief", ()):
         assert (config.package / ref.split(":", 1)[1]).is_file()
+
+
+def _bound(tmp_path, options):
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**options)
+    package = setup.prepare_package(package)
+    backend = LocalProcessBackend(tmp_path / "units")
+    host = Host.from_task_package(package, backend, config.run_dir, defer_evaluation=True)
+    stage = setup.prepare_agent(host, package)
+    mount = host.run_dir / "agent-child"
+    mount.mkdir()
+    compute = SimpleNamespace(host_mount_path=lambda lease: mount, agent_mount_path=lambda lease: "/research/work")
+    setup.bind_worker(host, package, compute, "lease")
+    host.close()
+    setup.close(host)
+    return config, package, setup, backend, stage, mount, compute
+
+
+def test_restore_rebinds_retained_workspace_without_restaging(tmp_path, plugin):
+    FakeEvaluation.supports_resume = True
+    try:
+        config, package, setup, backend, stage, mount, compute = _bound(tmp_path, _options(tmp_path))
+        (mount / "solver.txt").write_text("retained Agent edit")
+        retained = {path: path.read_bytes() for path in (mount / "solver.txt", stage / ".rsi/opening_brief.md")}
+        resumed = Host.from_task_package(package, backend, config.run_dir, defer_evaluation=True, resume=True)
+        try:
+            setup.restore_worker(resumed, package, compute, "restored-lease")
+            assert resumed._eval_broker._resume
+            assert set(resumed._eval_broker._reference_candidates) == {"initial"}
+            restored = plugin[0].calls[plugin[0].calls.index(("restore",)):]
+            assert restored[1] == ("bind", "agent-child", "retained Agent edit", True)
+            assert all(path.read_bytes() == body for path, body in retained.items())
+            (stage / ".rsi/submission_workspace.json").write_text('{"workspace":"/different"}')
+            with pytest.raises(ValueError, match="mapping differs"):
+                setup.restore_worker(resumed, package, compute, "wrong-lease")
+        finally:
+            resumed.close()
+        historical = tmp_path / "other-version/control"
+        historical.mkdir(parents=True)
+        (historical / "authority.json").write_text(json.dumps({"configuration": {"run_intent": {
+            "evaluation": {"evaluator_runtime": {"fingerprint": "different-version"}}}}}))
+        with pytest.raises(ValueError, match="version differs"):
+            ConfiguredTaskSetup(**_options(tmp_path)).restore_package(package, historical.parent)
+    finally:
+        del FakeEvaluation.supports_resume
+
+
+def test_restore_is_refused_for_plugins_without_resume_support(tmp_path, plugin):
+    config, package, setup, backend, _stage, _mount, compute = _bound(tmp_path, _options(tmp_path))
+    resumed = Host.from_task_package(package, backend, config.run_dir, defer_evaluation=True, resume=True)
+    try:
+        with pytest.raises(ValueError, match="does not support restoration"):
+            setup.restore_worker(resumed, package, compute, "restored-lease")
+    finally:
+        resumed.close()

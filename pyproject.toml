@@ -35,6 +35,8 @@ configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 rsibench-gpqa-weights = "rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation"
 godel-solver = "rsiplat.task_evaluations.godel:GodelSolverEvaluation"
 posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation"
+aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation"
+ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"
 
 [tool.setuptools.packages.find]
 where = ["src"]
