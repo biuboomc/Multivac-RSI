@@ -33,7 +33,25 @@
 | AAR reference评测失败（`installed evaluator source is unavailable`） | 集成launch工具把示例复制到记录目录，`{config_dir}/../../src` 指向不存在的目录 | launch工具在复制时把 `{config_dir}` 绑定到示例目录（工具修复，不在仓库内） |
 | AAR训练方法审核全部被拒 | 监督模型gemini-3.8-flash的隐藏推理占用1024 token上限中约850–880个，`finish_reason=length`，JSON被截断后按fail-closed拒绝；judge的128上限同理偶发截断 | `ce0d5fe` driver与AAR judge新增 `reasoning_allowance`（默认0时指纹不变），示例设监督4096、judge 2048；实测恢复为真实裁决 |
 | Agent漏写 `agent_next.json` 即整局终止 | r2-aime第26轮未写continuation，`continuation_missing` 后finalization失败 | 本次提交：有界协议提示 `RSI_AGENT_CONTINUATION_RETRIES`（默认0保持严格），只说明缺少的决定与文件格式，不提供研究内容 |
+| AI4AI Formal从未出分（glm与r2均如此） | 任务包 `heval` 角色 `max_gpu: 0`，而固定Formal打分协议要求1 GPU的 `heval` 租约，政策拒绝 | 本次提交：任务包 `heval.max_gpu` 改为1（与AAR一致），新增测试检查示例租约被任务政策允许 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
+
+## 运行结果
+
+| 运行 | 路径 | 结果 | 指标 |
+| --- | --- | --- | --- |
+| cfg-aime-20261014-0044b | 配置化 | `ok`，3次尝试后按attempts停止，固定final协议执行 | 基线0.500；attempt-1 0.100、attempt-2 0.433（选定）、attempt-3 0.400；未超过基线 |
+| r2-gpqa-20261014-0003b | 旧插件 | `ok`，5次尝试后按attempts停止 | 基线0.37；各轮0.26、0.16、0.32、0.32、0.33（选定第5轮）；未超过基线 |
+| cfg-gpqa-20261014-0044b | 配置化 | `ok`，5次尝试后按attempts停止 | 基线0.37（与r2-gpqa相同）；各轮0.02、0.10、0.33、0.27、0.26（选定第3轮）；未超过基线 |
+| r2-aime-20261014-0003b | 旧插件 | `continuation_missing` 后finalization失败 | 1次完成尝试；以r3-aime重跑 |
+| r3-aime-20261014-0122b | 旧插件（ed29d05） | `ok`，3次尝试后按attempts停止 | 基线0.400；0.000、0.433、0.567（选定）；首次超过基线 |
+| cfg-ai4ai-20261014-0044b | 配置化（d8d9cd0，无continuation提示） | 第2轮 `continuation_missing`，0次完成尝试 | 补丁评测在会话结束后才完成；以cfg2-ai4ai（e61aab3）重跑 |
+| r2-godel-20261014-0003b | 旧插件 | Agent自行停止，2次完成尝试；固定final协议失败 | dev：reference 1.0/0.896（gpqa/drop_f1），尝试0.969、1.0（选定）；final测initial时policy模型gemini对一道GPQA测试题返回HTTP 400 `prompt_blocked: OTHER`，按协议fail-closed（不重试、不规避），整次final失败 |
+| r2-ai4ai-20261014-0011b | 旧插件 | Agent自行停止；Formal重训完成后打分租约被拒（`LeaseRejected`） | proxy：0.422、0.430（选定）；Formal未出分 |
+| r2-aar-20261014-0003b | 旧插件 | Agent自行停止，0次完成尝试 | reference与审核均受上述缺陷影响；以r3-aar/cfg2-aar重跑 |
+
+同一基座在各批次分别测得0.433、0.500、0.400，AIME2025（30题）评测有约±2题的波动，
+比较候选时应考虑。
 
 ### object store验证
 
@@ -74,6 +92,10 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
    需要为glm-5.3-flash提供 `rsiplat.driver_bounds` 插件（上下文与输出上限
    须来自provider文档，不能猜）；(b) agent-runner镜像中runtime与工具分uid
    运行。之后恢复 `native_checkpoint=required`。
+1b. Gödel final：provider拒绝单题即整次评测失败（`godel_lease` 有意fail-closed）。
+   gemini-3.8-flash对某道GPQA测试题返回 `prompt_blocked: OTHER`。需决策：
+   (a) 被拒题按答错计分（initial与selected对称，写入协议指纹）；(b) 换policy模型；
+   (c) 维持现状。未擅自修改协议。
 2. ~~controller停止时取消在途exec并释放全部租约~~（`731897f`）。
 3. Agent可写的 `self/base` 仍是每次运行一份副本。
 4. 用 `*_configured.json` 重跑五项并与旧路径结果对比，之后再决定旧插件去留。
