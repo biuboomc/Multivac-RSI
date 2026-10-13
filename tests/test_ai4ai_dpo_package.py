@@ -253,3 +253,26 @@ def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path
     assert len(receipt["formal_checkpoints"]) == 3
     assert receipt['checkpoint_validation'][2]['status'] == 'invalid'
     assert all(row['status'] == 'passed' for row in receipt['formal_checkpoints'])
+
+
+@pytest.mark.parametrize("example", ["ai4ai_dpo_worker.json", "ai4ai_dpo_configured.json"])
+def test_package_roles_admit_the_fixed_replay_leases(example):
+    """Formal scoring needs its GPU lease; the package policy must not reject it."""
+    from rsiplat.score_backends.ai4ai_dpo_lease import replay_lease_specs, replay_task_spec
+
+    def find(value):
+        if isinstance(value, dict):
+            if set(value) == {"train", "score"} and all(isinstance(v, dict) and "role" in v for v in value.values()):
+                return value
+            for child in value.values():
+                found = find(child)
+                if found is not None:
+                    return found
+        return None
+
+    config = json.loads((PACKAGE.parents[1] / "run_configs" / example).read_text(encoding="utf-8"))
+    leases = replay_lease_specs(find(config))
+    task = load_task_package(PACKAGE).task_spec
+    for spec in leases.values():
+        for policy in (task, replay_task_spec(task, task.budget)):
+            assert policy.roles[spec.role].max_gpu >= spec.gpu
