@@ -903,7 +903,11 @@ class EvalBroker:
                 return {'status':'pending','attempt_ids':pending,'feedback_read':False,
                         'next_operation':'eval.wait'}
             self.monitor.note_gate("last_result", ok=False, error="no eval result in this session")
-            raise EvalBrokerError("no eval result in this session", "policy")
+            references=sorted(self._reference_attempts.values())
+            # Reference scores are not attempt feedback; point at where they are reported.
+            hint=("; reference metrics are reported by eval.status for attempt_id "+", ".join(references)
+                  if references else "")
+            raise EvalBrokerError("no eval result in this session"+hint, "policy")
         self._saw_last_result = True
         snap = dict(self._last_result)
         self._persist_state()
