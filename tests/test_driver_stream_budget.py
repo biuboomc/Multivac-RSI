@@ -291,9 +291,16 @@ def test_uncapped_budget_admits_new_requests_after_uncertain_usage(tmp_path):
         list(gate.execute_stream(operation='responses',payload=b'first',token_bound=30,protocol='responses',
             request_id='unknown',send=broken,reject_unresolved=True))
     assert budget.token_request('unknown').state=='uncertain'
-    # The same in-flight body is still refused; a new request is admitted.
     assert b''.join(gate.execute_stream(operation='responses',payload=b'next',token_bound=30,protocol='responses',
         reject_unresolved=True,send=lambda:[response_stream()]))==response_stream()
+    # A client resend of a body still in flight upstream is a new request.
+    first=gate.execute_stream(operation='responses',payload=b'slow',token_bound=30,protocol='responses',
+        reject_unresolved=True,request_id='slow-1',send=lambda:[response_stream()])
+    next(first)
+    assert budget.token_request('slow-1').state=='dispatched'
+    assert b''.join(gate.execute_stream(operation='responses',payload=b'slow',token_bound=30,protocol='responses',
+        reject_unresolved=True,send=lambda:[response_stream()]))==response_stream()
+    first.close()
 
 
 def test_proxy_reports_upstream_failure_as_retryable_without_text(tmp_path):

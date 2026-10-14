@@ -449,12 +449,11 @@ class Budget:
             self._validate_token_admission_spec()
             if type(reject_unresolved) is not bool:
                 raise ValueError('unresolved-usage policy must be explicit boolean')
-            # Unknown usage can only overrun a cumulative cap. Without one the
-            # uncertain request keeps its full bound in the ledger and later
-            # requests are still admitted; an identical in-flight body never is.
-            if reject_unresolved and any(
-                    (other.state == 'uncertain' and self.spec.llm_tokens is not None)
-                    or (other.request_id != request_id and other.ref == ref
+            # Unknown or in-flight usage can only overrun a cumulative cap.
+            # Without one every request keeps its full bound in the ledger, and
+            # a client resend after its own timeout is admitted as a new request.
+            if reject_unresolved and self.spec.llm_tokens is not None and any(
+                    other.state == 'uncertain' or (other.request_id != request_id and other.ref == ref
                         and other.state in {'reserved','dispatched'}) for other in self._token_requests.values()):
                 raise TokenUsageUnresolved('driver usage is unresolved; no automatic replay admitted')
             checked = self._check_token_request_event(entry)

@@ -50,6 +50,7 @@
 | 经代理的会话在单次上游失败后终止（cfg4-aar、cfg5-aar、px3-godel） | 各在12–217个请求中有1个上游失败（记为 `uncertain`）。代理回400 `driver_request_failed`，DSH不重试，turn失败即终止；且账本一旦有 `uncertain` 就拒绝之后所有请求。上游失败的可能原因：controller经集群HTTP代理（squid）访问网关（网关IP不在 `no_proxy`），长流式请求易被中断 | 本次提交：未设总token上限时 `uncertain` 不再阻断新请求（仍保留完整上限记账，相同请求体在途仍拒绝）；代理对上游失败回502 `driver_upstream_failed`，只向轨迹记录异常类名与HTTP状态；runner识别该类并在 `RSI_DRIVER_RETRIES`（默认0；集成工具设5）内等待后以平台提示继续同一会话。集成工具 `launch.sh` 让网关IP直连 |
 | control-host `/tmp` inode耗尽导致gate空响应（r4-aar `progress_error`） | 本会话早先的测试残留（`pytest-of-account` 约8.6万、`rsi-contract-*` 约7.7万inode）占满 `/tmp`；compute gateway 用 `tempfile.mkdtemp` 做取回暂存，失败后gate返回空响应 | 未删除（待用户清理）；集成工具 `launch.sh` 设 `TMPDIR=/var/tmp/rsi-<run>`；之后的测试也改在 `/var/tmp` |
 | 配置化AI4AI最终审计找不到协议文件（cfg3-ai4ai `FileNotFoundError`） | 配置化评测把 `dpo_protocol.json` 与 `replay_source` 存在任务私有目录 `control/task/`，共享审计却固定读 `<run>/control`；原配置化审计测试按旧布局构造夹具，没覆盖到 | 本次提交：审计显式接收 `control_dir`（旧插件路径默认不变），配置化评测传入私有目录。修复后的审计对cfg3保留证据离线复核通过 |
+| 客户端超时重发被拒（px4-aar） | 未设总上限时仍保留了“相同请求体在途即拒绝”的检查；上游偶有请求长时间无首字节，DSH客户端超时后重发 | 本次提交：未设总上限时整个未决用量检查都不生效（每个请求仍按完整上限记账）；设上限时行为不变 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
@@ -73,7 +74,8 @@
 | cfg4-aar / cfg5-aar | 配置化（b28ddfe / 9d151e5，经代理） | 均在单次上游失败后 `turn_error`，0次完成尝试 | cfg5期间Agent已可读训练日志；以代理修复重跑 |
 | px3-godel-20261014-2303b | 配置化（34f7955，经代理） | 第13个请求上游失败，`turn_error` | 同上 |
 | cfg3-ai4ai-20261014-0411b(终) | 配置化（3a44b10） | 3次尝试后按attempts停止；固定Formal协议完成（新鲜重训+IFEval打分）后在来源审计处 `FileNotFoundError`（见根因） | **Formal：基线0.395，选定候选0.387（差-0.007，stderr 0.024）**；修复后审计对保留证据离线复核通过（基线2个、候选3个checkpoint均与冻结协议一致）；未超过基线 |
-| px4-aar / px4-godel (10-14 23:22) | 配置化（b91430a，经代理） | 进行中；启动后2分钟内各遇一次上游 `RemoteDisconnected`（直连网关），会话按新逻辑继续 | — |
+| px4-aar-20261014-2322b | 配置化（b91430a，经代理） | 启动后遇上游 `RemoteDisconnected`（首字节前60秒被断开）后正常继续；15:28一个请求5分钟无首字节，DSH客户端超时后重发相同请求体，账本因原请求仍在途而拒绝，`driver_usage_unresolved` 终止 | 修复见根因；以px5-aar重跑 |
+| px4-godel-20261014-2322b | 配置化（b91430a，经代理） | 进行中；同一时刻遇上游断连后继续 | — |
 | cfg3-ai4ai-20261014-0411b | 配置化（3a44b10） | 3次尝试后按attempts停止；Formal进行中 | **首次产出Formal分**：基线IFEval strict 0.395（413题，stderr 0.024）；选定候选重训中 |
 
 同一基座在各批次分别测得0.433、0.500、0.400，AIME2025（30题）评测有约±2题的波动，
