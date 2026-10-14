@@ -82,7 +82,8 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
                                    output_limit_parameter: str,
                                    api: str = "openai-completions",
                                    reasoning_effort: str | None = None,
-                                   reasoning_levels: Mapping[str, str | None] | None = None) -> Path:
+                                   reasoning_levels: Mapping[str, str | None] | None = None,
+                                   context_window: int | None = None) -> Path:
     """Use the SDK's supported gateway adapter for a declared wire dialect.
 
     No model-name heuristics or custom credential proxy. The installed pi-ai
@@ -106,9 +107,14 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
             raise ValueError("configured DSH reasoning selection requires explicit supported wire levels")
     elif reasoning_levels is not None:
         raise ValueError("reasoning levels require an explicit reasoning selection")
+    if context_window is not None and (type(context_window) is not int or context_window <= max_tokens):
+        raise ValueError("DSH context window must be an integer above the output allowance")
     compat = ({"supportsMaxOutputTokens": True} if api == "openai-responses" else
               {"maxTokensField": output_limit_parameter, "supportsReasoningEffort": reasoning_effort is not None})
     model_config = {"id": model, "maxTokens": max_tokens}
+    if context_window is not None:
+        # DSH compacts at a fraction of this window; unset, it assumes 128000.
+        model_config["contextWindow"] = context_window
     if reasoning_effort is not None:
         model_config["reasoningEfforts"] = dict(reasoning_levels)
     config = [{"id": "llm-pi-ai", "name": "@deepseek-ai/dsh-llm-pi-ai",
@@ -336,6 +342,11 @@ class DshHarness(CliHarnessGlue):
         protocol = engine_env.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
         reasoning_effort = engine_env.get("RSI_DSH_REASONING_EFFORT")
         reasoning_levels = None
+        context_window = engine_env.get("RSI_DSH_CONTEXT_WINDOW")
+        if context_window is not None:
+            if not context_window.isdigit():
+                return HarnessTurnResult(messages=(), status="error", error="invalid configured DSH context window")
+            context_window = int(context_window)
         if reasoning_effort is not None:
             if reasoning_effort not in {"off", "minimal", "low", "medium", "high", "xhigh"}:
                 return HarnessTurnResult(messages=(), status="error", error="unsupported configured reasoning effort")
@@ -349,7 +360,8 @@ class DshHarness(CliHarnessGlue):
         # The built-in DeepSeek adapter flattens HTTP error envelopes to the
         # message string. Scoped proxy errors need the verified compatible
         # adapter to retain scope and code, including the max_tokens dialect.
-        if parameter == "max_completion_tokens" or protocol == "responses" or reasoning_effort is not None or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID'):
+        if (parameter == "max_completion_tokens" or protocol == "responses" or reasoning_effort is not None
+                or context_window is not None or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID')):
             try:
                 patch = _dsh_compatible_provider_patch(
                     self._surface.paths.profile, base_url=base_url,
@@ -360,6 +372,7 @@ class DshHarness(CliHarnessGlue):
                     api="openai-responses" if protocol == "responses" else "openai-completions",
                     reasoning_effort=reasoning_effort,
                     reasoning_levels=reasoning_levels,
+                    context_window=context_window,
                 )
             except (OSError, ValueError):
                 return HarnessTurnResult(messages=(), status="error", error="DSH gateway configuration is invalid or changed")

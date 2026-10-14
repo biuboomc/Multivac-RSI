@@ -363,6 +363,18 @@ def test_dsh_reasoning_map_refuses_unsupported_selection(tmp_path, levels):
 
 
 
+def test_dsh_context_window_sets_the_compaction_capacity(tmp_path):
+    import json
+    from rsiplat.runner.engines import _dsh_compatible_provider_patch
+    patch = _dsh_compatible_provider_patch(tmp_path, base_url="http://example.test/v1", model="glm-5.3-flash",
+        max_tokens=65536, timeout_s=7200, output_limit_parameter="max_tokens", context_window=262144)
+    route = json.loads(patch.read_text())[0]["config"]["providers"]["rsiplat-compatible"]
+    assert route["models"] == [{"id": "glm-5.3-flash", "maxTokens": 65536, "contextWindow": 262144}]
+    for invalid in (65536, 1000, "262144", True):
+        with pytest.raises(ValueError):
+            _dsh_compatible_provider_patch(tmp_path, base_url="http://example.test/v1", model="glm-5.3-flash",
+                max_tokens=65536, timeout_s=7200, output_limit_parameter="max_tokens", context_window=invalid)
+
 
 def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
     import json

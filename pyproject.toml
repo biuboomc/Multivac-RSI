@@ -38,6 +38,9 @@ posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation"
 aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation"
 ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"
 
+[project.entry-points."rsiplat.driver_bounds"]
+declared-api-limits = "rsiplat.declared_driver_bounds:create"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
