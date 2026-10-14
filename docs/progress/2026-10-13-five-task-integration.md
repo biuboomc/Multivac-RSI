@@ -51,6 +51,7 @@
 | control-host `/tmp` inode耗尽导致gate空响应（r4-aar `progress_error`） | 本会话早先的测试残留（`pytest-of-account` 约8.6万、`rsi-contract-*` 约7.7万inode）占满 `/tmp`；compute gateway 用 `tempfile.mkdtemp` 做取回暂存，失败后gate返回空响应 | 未删除（待用户清理）；集成工具 `launch.sh` 设 `TMPDIR=/var/tmp/rsi-<run>`；之后的测试也改在 `/var/tmp` |
 | 配置化AI4AI最终审计找不到协议文件（cfg3-ai4ai `FileNotFoundError`） | 配置化评测把 `dpo_protocol.json` 与 `replay_source` 存在任务私有目录 `control/task/`，共享审计却固定读 `<run>/control`；原配置化审计测试按旧布局构造夹具，没覆盖到 | 本次提交：审计显式接收 `control_dir`（旧插件路径默认不变），配置化评测传入私有目录。修复后的审计对cfg3保留证据离线复核通过 |
 | 客户端超时重发被拒（px4-aar） | 未设总上限时仍保留了“相同请求体在途即拒绝”的检查；上游偶有请求长时间无首字节，DSH客户端超时后重发 | 本次提交：未设总上限时整个未决用量检查都不生效（每个请求仍按完整上限记账）；设上限时行为不变 |
+| Gödel评测调用偶发挂起（px4-godel停止时两条调用阻塞70分钟以上） | 网关偶有连接无首字节；`timeout_s: 7200` 下一次挂起可使该trial停滞至多2小时。实测约1700次调用中位10–16秒、最长559秒 | 本次提交：配置化Gödel示例 `timeout_s` 改为1200，超时后由 `transport_retries` 重试（评测指纹随之变化；px5-godel仍按7200运行） |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
