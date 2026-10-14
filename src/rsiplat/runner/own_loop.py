@@ -30,6 +30,14 @@ PROVIDER_REFUSAL_NOTICE = (
     "Continue from where you left off."
 )
 
+# Infrastructure status only: one upstream model request failed (gateway or
+# connection fault) and the platform proxy did not resend it.
+DRIVER_RETRY_NOTICE = (
+    "[platform notice] One model request in your previous turn failed in the "
+    "model provider (a transient infrastructure fault). Work you already did "
+    "in that turn stands. Continue from where you left off."
+)
+
 # Protocol status only, like the refusal notice: it names the missing
 # decision and the file format, never the content of the next step.
 CONTINUATION_NOTICE = (
@@ -42,7 +50,8 @@ CONTINUATION_NOTICE = (
 
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
-    return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable','driver_request_already_sent'} else 'turn_error'
+    return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable',
+        'driver_request_already_sent','driver_upstream_failed'} else 'turn_error'
 
 
 def _text(value: Any) -> str | None:
@@ -115,6 +124,8 @@ def run_owned_session(
     wall_clock: Callable[[], float] | None = None,
     provider_refusal_retries: int = 0,
     continuation_retries: int = 0,
+    driver_retries: int = 0,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
 
@@ -122,7 +133,10 @@ def run_owned_session(
     the session tolerates; each one continues the same session with
     ``PROVIDER_REFUSAL_NOTICE``. ``continuation_retries`` likewise bounds
     turns that end without a valid ``agent_next.json``; each one continues
-    with ``CONTINUATION_NOTICE``. Zero keeps the strict stop.
+    with ``CONTINUATION_NOTICE``. ``driver_retries`` bounds turns ended by
+    a transient upstream model failure reported by the platform proxy; each
+    waits briefly and continues with ``DRIVER_RETRY_NOTICE``. Zero keeps the
+    strict stop.
     """
     if not isinstance(stop, IterationStop):
         raise TypeError('Agent session requires an explicit IterationStop')
@@ -130,6 +144,8 @@ def run_owned_session(
         raise ValueError('provider refusal retries must be a non-negative integer')
     if type(continuation_retries) is not int or continuation_retries < 0:
         raise ValueError('continuation retries must be a non-negative integer')
+    if type(driver_retries) is not int or driver_retries < 0:
+        raise ValueError('driver retries must be a non-negative integer')
 
     def progress() -> dict[str, Any]:
         if progress_reader is not None:
@@ -170,6 +186,7 @@ def run_owned_session(
     safety_cap = max_turns
     refusals_retried = 0
     continuations_retried = 0
+    driver_retried = 0
     while True:
         reason=time_stop()
         if reason:
@@ -198,6 +215,13 @@ def run_owned_session(
             except Exception:
                 report["completed_attempts"] = None
             return report
+
+        if getattr(result,"error_kind",None)=="driver_upstream_failed" and driver_retried < driver_retries:
+            driver_retried += 1
+            _record_retry(workdir, "driver_retry", session_id, turn, driver_retried, getattr(result, "error", None))
+            sleep(min(60, 5 * driver_retried))
+            current = DRIVER_RETRY_NOTICE
+            continue
 
         try:
             state = progress()

@@ -92,7 +92,7 @@ def test_local_launch_strips_original_credential_environment(local_driver_host,m
 
 
 @pytest.mark.parametrize('code,expected',[('budget_exhausted','budget_exhausted'),('usage_unresolved','driver_usage_unresolved'),
-    ('driver_service_unavailable','driver_service_unavailable')])
+    ('driver_service_unavailable','driver_service_unavailable'),('driver_upstream_failed','driver_upstream_failed')])
 def test_wrapped_sdk_error_requires_selected_scope(code,expected):
     body={'error':{'type':'platform_driver_error','scope_id':'scope-1','code':code}}
     failure={'code':'PI_AI_ERROR','message':'402 '+json.dumps(body)}

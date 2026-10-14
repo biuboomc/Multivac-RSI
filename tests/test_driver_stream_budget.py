@@ -280,3 +280,43 @@ def test_completed_identical_requests_are_not_mistaken_for_uncertain_retry(tmp_p
         list(gate.execute_stream(operation='responses',payload=b'same',token_bound=30,protocol='responses',
             reject_unresolved=True,request_id='completed-'+str(i),send=lambda:[response_stream()]))
     assert budget.remaining().llm_tokens==50 and len(budget.ledger.of_kind(LedgerKind.LLM))==2
+
+
+def test_uncapped_budget_admits_new_requests_after_uncertain_usage(tmp_path):
+    path=tmp_path/'ledger.jsonl'
+    budget=Budget(BudgetSpec(wall_s=600,llm_tokens=None),Ledger(path))
+    gate=BudgetedDriverRequests(budget)
+    def broken():return [frame({'type':'response.created'})]
+    with pytest.raises(DriverUsageUnavailable):
+        list(gate.execute_stream(operation='responses',payload=b'first',token_bound=30,protocol='responses',
+            request_id='unknown',send=broken,reject_unresolved=True))
+    assert budget.token_request('unknown').state=='uncertain'
+    # The same in-flight body is still refused; a new request is admitted.
+    assert b''.join(gate.execute_stream(operation='responses',payload=b'next',token_bound=30,protocol='responses',
+        reject_unresolved=True,send=lambda:[response_stream()]))==response_stream()
+
+
+def test_proxy_reports_upstream_failure_as_retryable_without_text(tmp_path):
+    from urllib.request import Request,urlopen
+    from urllib.error import HTTPError
+    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from rsiplat.driver_proxy import DriverStreamProxy
+    budget=Budget(BudgetSpec(wall_s=600,llm_tokens=None),Ledger(tmp_path/'ledger.jsonl'))
+    def opener(request,timeout):
+        raise HTTPError(request.full_url,503,'private upstream text',{},None)
+    spec=AgentDriverSpec(kind='local_serve',model='scripted',base_url='http://127.0.0.1:9/v1',
+        api_protocol='chat_completions',output_limit_parameter='max_tokens')
+    driver=OpenAICompatibleDriver(spec,api_key='upstream-test-key',budget=budget,
+        request_token_bound=lambda path,raw:40,opener=opener)
+    failures=[]
+    payload=json.dumps({'model':'scripted','stream':True,'messages':[]}).encode()
+    with DriverStreamProxy(driver,on_failure=lambda **fields:failures.append(fields)) as proxy:
+        request=Request(proxy.base_url+'/chat/completions',data=payload,
+            headers={'Authorization':'Bearer '+proxy.api_key,'Content-Type':'application/json'})
+        with pytest.raises(HTTPError) as failed:urlopen(request)
+        assert failed.value.code==502
+        body=json.load(failed.value)
+        assert body['error']['code']=='driver_upstream_failed' and 'private' not in json.dumps(body)
+        with pytest.raises(HTTPError) as again:urlopen(request)
+        assert again.value.code==502  # Admitted and sent again, not quarantined.
+    assert failures==[{'error_type':'HTTPError','http_status':503,'response_started':False}]*2

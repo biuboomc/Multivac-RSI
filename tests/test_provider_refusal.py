@@ -78,3 +78,34 @@ def test_refusal_retry_bound_rejects_invalid_values(tmp_path):
         run_owned_session(object(),prompt='objective',workdir=tmp_path,
             stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
             provider_refusal_retries=-1)
+
+
+def test_transient_driver_failure_retries_are_bounded_and_wait(tmp_path):
+    prompts,waits=[],[]
+    class Harness:
+        def run_turn(self,prompt,session_id=None):
+            prompts.append(prompt)
+            if len(prompts)<=2:
+                return HarnessTurnResult((),status='error',error='502 driver_upstream_failed',error_kind='driver_upstream_failed')
+            (tmp_path/'.rsi').mkdir(exist_ok=True)
+            (tmp_path/'.rsi'/'agent_next.json').write_text('{"stop": true}')
+            return HarnessTurnResult((),status='ok')
+    stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':3})
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,session_id='s',stop=stop,
+        progress_reader=lambda:{'completed_attempts':0},driver_retries=2,sleep=waits.append)
+    assert report['stop']=='agent' and report['turns']==3 and waits==[5,10]
+    assert all(p.startswith('[platform notice]') and 'transient' in p for p in prompts[1:])
+    prompts.clear()
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,session_id='s',stop=stop,
+        progress_reader=lambda:{'completed_attempts':0},driver_retries=1,sleep=waits.append)
+    assert report['stop']=='driver_upstream_failed' and report['turns']==2
+
+
+def test_driver_retries_do_not_cover_other_turn_errors(tmp_path):
+    class Harness:
+        def run_turn(self,prompt,session_id=None):
+            return HarnessTurnResult((),status='error',error='harness crashed')
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
+        progress_reader=lambda:{'completed_attempts':0},driver_retries=5,sleep=lambda s:pytest.fail('no retry'))
+    assert report['stop']=='turn_error' and report['turns']==1

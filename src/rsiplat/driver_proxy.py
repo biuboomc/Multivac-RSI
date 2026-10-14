@@ -30,7 +30,7 @@ def validate_request_identity(header,namespace):
 
 class DriverStreamProxy:
     def __init__(self, driver, *, host='127.0.0.1',port=0,max_body_bytes=16777216,
-                 request_identity_header=None,request_identity_namespace=None):
+                 request_identity_header=None,request_identity_namespace=None,on_failure=None):
         validate_request_identity(request_identity_header,request_identity_namespace)
         if driver.request_budget_owner is None:
             raise ValueError('driver proxy requires a metered upstream transport')
@@ -39,6 +39,8 @@ class DriverStreamProxy:
         self.driver=driver;self.api_key=secrets.token_urlsafe(32)
         self.scope_id=uuid4().hex
         self._worker=None;self._closed=False
+        # Receives only the exception class and upstream HTTP status, never text.
+        self.on_failure=on_failure
         owner=self
         class Handler(BaseHTTPRequestHandler):
             protocol_version='HTTP/1.1'
@@ -108,9 +110,15 @@ class DriverStreamProxy:
                     if not started:self.error(409,'request_already_sent')
                 except (ValueError,DriverUsageUnavailable):
                     if not started:self.error(400,'driver_request_or_usage_invalid')
-                except Exception:
+                except Exception as failure:
                     # Do not expose provider exception text or retry upstream.
-                    if not started:self.error(400,'driver_request_failed')
+                    # 502 lets the harness client retry with a new request.
+                    if owner.on_failure is not None:
+                        try:owner.on_failure(error_type=type(failure).__name__,
+                            http_status=getattr(failure,'code',None) if type(getattr(failure,'code',None)) is int else None,
+                            response_started=started)
+                        except Exception:pass
+                    if not started:self.error(502,'driver_upstream_failed')
                 finally:
                     if stream is not None:
                         try:stream.close()

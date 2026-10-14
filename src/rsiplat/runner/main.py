@@ -328,6 +328,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 budget_deadline_at=start_cfg.get('run_deadline_at'),
                 provider_refusal_retries=_provider_refusal_retries(),
                 continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
+                driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
             )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "agent"}

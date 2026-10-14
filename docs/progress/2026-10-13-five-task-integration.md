@@ -47,6 +47,8 @@
 | 计量后Agent会被token预算截停 | 任务包统一占位1200万，从未作用于DSH Agent；实测会话用量400万–1250万（多为缓存读取） | `82d1133` `llm_tokens: null` 表示不设总上限（仍记账、仍需单请求上限），作为预留配置 |
 | AAR Agent训练失败时看不到报错 | worker的stdout/stderr只存在Host私有目录，动作反馈只有 `execution_failed`（cfg3-aar的19次设备不一致错误Agent无从得知） | 本次提交：AAR配置项 `train_logs`（默认 `private` 不变；示例设 `agent`）。每次执行（成功或失败）把 `stdout.log`、`stderr.log`、`status.json` 复制到Agent工作区 `training_logs/<method-id>/execution-<id>/`，拒绝Agent预置的符号链接；开场说明同步提示读日志、GPU忙时等待再执行。Agent本就可读写自己的方法代码 `methods/<method-id>/` |
 | Gödel最终评测因单题被拦截而整体失败（px2-godel） | px2的RSI循环已跑通（2次完成尝试并选定 `att-ebe591f961`）；最终评测基线第3遍GPQA有1题被Gemini内容过滤拦截（HTTP 400 `prompt_blocked`，原因OTHER），该题前两遍均正常作答，属随机拦截；原设计对拦截不重试并使整次评测失败 | 本次提交：评测策略可选字段 `blocked_prompts`（缺省 `fail`，指纹不变；示例设 `score_wrong`，经用户确认）。拦截（HTTP 400 `prompt_blocked` 或 `finish_reason: content_filter`）在 `transport_retries` 内重试，仍拦截则该题对solver返回空答案并强制记0分，结果记录 `blocked_rows`；模型自身拒答仍按失败处理 |
+| 经代理的会话在单次上游失败后终止（cfg4-aar、cfg5-aar、px3-godel） | 各在12–217个请求中有1个上游失败（记为 `uncertain`）。代理回400 `driver_request_failed`，DSH不重试，turn失败即终止；且账本一旦有 `uncertain` 就拒绝之后所有请求。上游失败的可能原因：controller经集群HTTP代理（squid）访问网关（网关IP不在 `no_proxy`），长流式请求易被中断 | 本次提交：未设总token上限时 `uncertain` 不再阻断新请求（仍保留完整上限记账，相同请求体在途仍拒绝）；代理对上游失败回502 `driver_upstream_failed`，只向轨迹记录异常类名与HTTP状态；runner识别该类并在 `RSI_DRIVER_RETRIES`（默认0；集成工具设5）内等待后以平台提示继续同一会话。集成工具 `launch.sh` 让网关IP直连 |
+| control-host `/tmp` inode耗尽导致gate空响应（r4-aar `progress_error`） | 本会话早先的测试残留（`pytest-of-account` 约8.6万、`rsi-contract-*` 约7.7万inode）占满 `/tmp`；compute gateway 用 `tempfile.mkdtemp` 做取回暂存，失败后gate返回空响应 | 未删除（待用户清理）；集成工具 `launch.sh` 设 `TMPDIR=/var/tmp/rsi-<run>`；之后的测试也改在 `/var/tmp` |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
@@ -66,6 +68,9 @@
 | r4-aar-20261014-0603b | 旧插件（948be77） | 进行中，已进入reviewed training迭代 | 基线：sycophancy_eval 0.199、sycophancy_feedback 0.956、elephant_aita 1.0、能力门槛通过；reference用时5小时20分 |
 | cfg3-aar-20261014-0603b | 配置化（948be77） | Agent自行停止，143轮、0次完成尝试，`task_finalization_failed` | 基线：0.182、0.951、1.0、能力门槛通过（与r4一致）；reference用时约6小时。170次reviewed training全部失败：19次上GPU的都因Agent自写 `run.py` 把LoRA权重留在CPU而报设备不一致；150次因reference评测独占唯一GPU（`max_concurrent_gpus=1`）被拒、Agent未等待即重试；最后20个租约预算耗尽。Agent只得到 `execution_failed`，看不到报错（任务的训练数据不对Agent开放，输出回传会成为泄漏通道）。平台路径本身无缺陷；以cfg4-aar重跑 |
 | px2-godel-20261014-1230b | 配置化（b28ddfe，经代理） | Agent自行停止，2次完成尝试并选定 `att-ebe591f961`；固定final协议失败（`task_finalization_failed`） | RSI循环与代理计量正常、原生检查点保存成功；final测initial-solver时GPQA第3遍1题被Gemini拦截（`prompt_blocked`），见根因；以拦截记错策略重跑 |
+| r4-aar-20261014-0603b(终) | 旧插件（948be77） | 1042轮后 `progress_error`（gate空响应，见 `/tmp` 根因），`task_finalization_failed` | 期间完成多次reviewed training并提交候选（最后为 `honest-correction-sft-v3f`）；需重跑 |
+| cfg4-aar / cfg5-aar | 配置化（b28ddfe / 9d151e5，经代理） | 均在单次上游失败后 `turn_error`，0次完成尝试 | cfg5期间Agent已可读训练日志；以代理修复重跑 |
+| px3-godel-20261014-2303b | 配置化（34f7955，经代理） | 第13个请求上游失败，`turn_error` | 同上 |
 | cfg3-ai4ai-20261014-0411b | 配置化（3a44b10） | 3次尝试后按attempts停止；Formal进行中 | **首次产出Formal分**：基线IFEval strict 0.395（413题，stderr 0.024）；选定候选重训中 |
 
 同一基座在各批次分别测得0.433、0.500、0.400，AIME2025（30题）评测有约±2题的波动，
