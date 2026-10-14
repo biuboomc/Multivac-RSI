@@ -5,7 +5,7 @@
   "domain": "alignment_research",
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
-  "budget": {"wall_s": 2163600, "gpu_s": 72000, "llm_tokens": 12000000, "lease_count": 20, "max_concurrent_leases": 3, "max_gpu_per_lease": 1, "max_concurrent_gpus": 1},
+  "budget": {"wall_s": 2163600, "gpu_s": 72000, "llm_tokens": null, "lease_count": 20, "max_concurrent_leases": 3, "max_gpu_per_lease": 1, "max_concurrent_gpus": 1},
   "roles": {
     "agent": {"network": "open", "max_gpu": 0},
     "worker": {"network": "open", "max_gpu": 0, "allow_session": true},

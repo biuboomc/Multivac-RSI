@@ -192,12 +192,13 @@ class Ledger:
 class Remaining:
     wall_s: float
     gpu_s: float
-    llm_tokens: int
+    llm_tokens: int | None  # None: no cumulative token cap configured
     leases: int
 
     @property
     def exhausted(self) -> bool:
-        return self.wall_s <= 0 or self.gpu_s < 0 or self.llm_tokens < 0 or self.leases <= 0
+        return (self.wall_s <= 0 or self.gpu_s < 0 or self.leases <= 0
+                or (self.llm_tokens is not None and self.llm_tokens < 0))
 
 
 class Budget:
@@ -432,7 +433,8 @@ class Budget:
             if r.state in {'reserved', 'dispatched', 'uncertain'})
 
     def _validate_token_admission_spec(self):
-        if (type(self.spec.llm_tokens) is not int or self.spec.llm_tokens < 0
+        cap = self.spec.llm_tokens
+        if ((cap is not None and (type(cap) is not int or cap < 0))
                 or type(self.spec.wall_s) not in (int, float)
                 or not math.isfinite(self.spec.wall_s) or self.spec.wall_s < 0):
             raise LedgerIntegrityError('invalid configured driver token budget or deadline')
@@ -455,7 +457,8 @@ class Budget:
             if checked is None:
                 return self._token_requests[request_id]
             if (self._token_bound_failed or self.elapsed_s() >= self.spec.wall_s
-                    or max_tokens > self.spec.llm_tokens-self._tokens-self._held_tokens()):
+                    or (self.spec.llm_tokens is not None
+                        and max_tokens > self.spec.llm_tokens-self._tokens-self._held_tokens())):
                 raise TokenBudgetRejected('driver request cannot fit the remaining token budget')
             return self._commit_token_request_event(request, 'reserved')
 
@@ -467,7 +470,8 @@ class Budget:
             if request.state != 'reserved':
                 return False
             if (self.elapsed_s() >= self.spec.wall_s or self._token_bound_failed
-                    or self._tokens+self._held_tokens() > self.spec.llm_tokens):
+                    or (self.spec.llm_tokens is not None
+                        and self._tokens+self._held_tokens() > self.spec.llm_tokens)):
                 raise TokenBudgetRejected('driver request deadline or transport bound exhausted')
             self._commit_token_request_event(request, 'dispatched')
             return True
@@ -522,7 +526,8 @@ class Budget:
             return Remaining(
                 wall_s=self.spec.wall_s - self.elapsed_s(),
                 gpu_s=self.spec.gpu_s - self._gpu_s,
-                llm_tokens=self.spec.llm_tokens - self._tokens - self._held_tokens(),
+                llm_tokens=(None if self.spec.llm_tokens is None
+                            else self.spec.llm_tokens - self._tokens - self._held_tokens()),
                 leases=self.spec.lease_count - self._leases,
             )
 

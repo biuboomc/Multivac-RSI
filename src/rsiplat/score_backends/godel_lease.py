@@ -170,7 +170,8 @@ class GodelLeaseRunner:
                     allowance = len(prompt.encode("utf-8")) + self.protocol["model"]["max_tokens"] + 256
                     remaining = self.host.budget.remaining()
                     # Concurrent calls are not yet charged; their allowances stay reserved.
-                    if remaining.wall_s <= 0 or remaining.llm_tokens - inflight < allowance:
+                    if remaining.wall_s <= 0 or (remaining.llm_tokens is not None
+                                                 and remaining.llm_tokens - inflight < allowance):
                         raise GodelProtocolError("evaluated-policy inference budget exhausted")
                     inflight += allowance
                 try:

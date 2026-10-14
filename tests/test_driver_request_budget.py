@@ -318,3 +318,31 @@ def test_agent_context_does_not_add_an_estimate_to_exact_driver_usage(tmp_path):
     with pytest.raises(ValueError,match='changed during'):
         facade.complete('changed budget must not dispatch')
     assert other.remaining().llm_tokens==100
+
+
+def test_unset_token_cap_meters_usage_without_a_cumulative_limit(tmp_path):
+    budget,path=create(tmp_path,None)
+    assert budget.remaining().llm_tokens is None and not budget.remaining().exhausted
+    budget.reserve_tokens('large',10**9)
+    assert budget.dispatch_token_request('large')
+    budget.settle_token_request('large',123456)
+    assert budget.token_request('large').actual_tokens==123456
+    assert budget.remaining().llm_tokens is None
+    assert restore(path,None).token_request('large').actual_tokens==123456
+    assert budget.token_request('large').state=='settled'
+
+
+def test_unset_token_cap_still_refuses_requests_after_the_deadline(tmp_path):
+    clock=[0.0]
+    budget=Budget(BudgetSpec(wall_s=10,llm_tokens=None),Ledger(tmp_path/'ledger.jsonl'),clock=lambda:clock[0])
+    clock[0]=11
+    with pytest.raises(TokenBudgetRejected):budget.reserve_tokens('late',1)
+
+
+def test_example_task_packages_leave_the_token_cap_unset():
+    from pathlib import Path
+    from rsiplat.spec import TaskSpec
+    for name in ("godel_gpqa_drop","rsibench_gpqa_diamond","posttrainbench_aime2025",
+                 "anthropic_aar_sycophancy","ai4ai_dpo_preference_alignment"):
+        raw=json.loads((Path(__file__).parents[1]/"examples/task_packages"/name/"task_spec.json").read_text())
+        assert TaskSpec.from_dict(raw).budget.llm_tokens is None

@@ -81,11 +81,14 @@ class BudgetSpec:
       may still raise the effective ceiling to 2 for that brief window.
     * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
       concurrency & run meters (one BudgetSpec, not a second config tree)
+    * ``llm_tokens`` — cumulative LLM token cap. ``None`` (JSON ``null``) sets
+      no cap: usage is still ledgered and each metered request still needs an
+      enforced per-request bound. ``0`` admits no metered request.
     """
 
     wall_s: float
     gpu_s: float = 0.0
-    llm_tokens: int = 0
+    llm_tokens: int | None = 0
     lease_count: int = 10_000
     max_concurrent_leases: int = 4
     # Host/Gateway resource ceilings (defaults 1 / 4).

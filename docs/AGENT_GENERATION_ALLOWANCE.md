@@ -58,7 +58,12 @@ READY prompt through the same route with the complete tool catalog present.
 These are infrastructure checks, not research-loop acceptance or a forced
 128,000-token long generation.
 
-Four research examples have a separate 12,000,000-token cumulative LLM budget.
+The five research task packages leave the cumulative LLM token cap unset
+(`budget.llm_tokens: null`, 2026-10-14). It remains a reserved field: usage is
+still ledgered, a metered request still needs an enforced per-request bound,
+and `0` still admits no metered request. The earlier 12,000,000 value was a
+uniform placeholder; measured Agent sessions used 4–12.5 million tokens
+(mostly cached input), so it would have stopped Agents once enforced.
 Godel's evaluated solver policy is a separate model/protocol binding; changing
 the Agent driver does not change it implicitly. Fixed target decode protocols,
 such as AIME's 16,000-token evaluation, are also independent.
