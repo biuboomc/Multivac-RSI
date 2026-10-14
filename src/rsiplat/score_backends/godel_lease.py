@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import math
 from pathlib import Path
 import threading
 import time
@@ -23,6 +24,8 @@ from rsiplat.tool_rpc import FileToolRpcHost
 #: HTTP statuses that carry no model output: rate limiting and gateway faults.
 TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 _sleep = time.sleep
+# Host queueing and file-RPC polling on top of the provider call itself.
+RPC_MARGIN_S = 120
 
 
 class ProviderBlocked(EvaluationExecutionError):
@@ -35,6 +38,21 @@ def _is_prompt_block(body):
     except (ValueError, AttributeError):
         return False
     return isinstance(error, dict) and "prompt_blocked" in (error.get("code"), error.get("type"))
+
+
+def _backoff_s(attempt):
+    return min(60, 2 ** attempt)
+
+
+def provider_call_bound_s(config):
+    """Longest one host-side ``provider_model_call`` can take, retries included.
+
+    The solver waits on the host through tool RPC; its observation timeout
+    must outlast every configured retry, or a single hung request fails the
+    whole trial at the moment the host would have retried it.
+    """
+    retries = config.get("transport_retries", 0)
+    return (retries + 1) * config["timeout_s"] + sum(_backoff_s(n) for n in range(1, retries + 1))
 
 
 def provider_model_call(config, key, prompt):
@@ -75,20 +93,20 @@ def provider_model_call(config, key, prompt):
                     and not (choice.get("message") or {}).get("refusal")):
                 if attempt < retries:
                     attempt += 1
-                    _sleep(min(60, 2 ** attempt))
+                    _sleep(_backoff_s(attempt))
                     continue
                 raise ProviderBlocked("provider content filter blocked solver request", kind="provider", retryable=False)
             break
         except urllib.error.HTTPError as error:
             if error.code in TRANSIENT_HTTP and attempt < retries:
                 attempt += 1
-                _sleep(min(60, 2 ** attempt))
+                _sleep(_backoff_s(attempt))
                 continue
             body = error.read(8192).decode("utf-8", "replace")
             if blocked_policy == "score_wrong" and error.code == 400 and _is_prompt_block(body):
                 if attempt < retries:
                     attempt += 1
-                    _sleep(min(60, 2 ** attempt))
+                    _sleep(_backoff_s(attempt))
                     continue
                 raise ProviderBlocked("provider blocked solver prompt", kind="provider", retryable=False) from error
             message = redact_provider_text(body).replace(key, "[REDACTED]")
@@ -97,7 +115,7 @@ def provider_model_call(config, key, prompt):
         except (urllib.error.URLError, TimeoutError, http.client.RemoteDisconnected, ConnectionError) as error:
             if attempt < retries:
                 attempt += 1
-                _sleep(min(60, 2 ** attempt))
+                _sleep(_backoff_s(attempt))
                 continue
             raise EvaluationExecutionError("provider transport failure", kind="provider", retryable=False) from error
     if result.get("error"):
@@ -261,7 +279,7 @@ class GodelLeaseRunner:
             argv = [execution["python"], "-I", root + "/src/rsiplat/score_backends/godel_solver_worker.py",
                 "--solver", root + "/src/rsiplat/score_backends/solver.py", "--inputs", "/job/prompts.json",
                 "--queue", public_root + "/" + token + "/queue",
-                "--output", "/job/predictions.jsonl", "--rpc-timeout", str(self.protocol["model"]["timeout_s"]),
+                "--output", "/job/predictions.jsonl", "--rpc-timeout", str(math.ceil(provider_call_bound_s(self.protocol["model"])) + RPC_MARGIN_S),
                 "--require-boundary"] + (["--concurrency", str(concurrency)] if concurrency > 1 else [])
             result = compute.exec(lease, argv, timeout_s=execution["timeout_s"])
             (run_dir / "stdout.log").write_text(result.stdout, encoding="utf-8")
