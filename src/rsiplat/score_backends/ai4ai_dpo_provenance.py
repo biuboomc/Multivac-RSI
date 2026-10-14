@@ -109,8 +109,13 @@ def verify_formal_artifacts(training_path: Path, scoring_path: Path, expected_re
         return {"checkpoints": names, "weight_hashes": hashes, "score": selected["score"], "samples": 413}
 
 
-def audit_replay(formal_host_root: Path, replay_dir: Path) -> dict:
-    """Follow typed per-replay references; unrelated archives cannot satisfy it."""
+def audit_replay(formal_host_root: Path, replay_dir: Path, *, control_dir: Path | None = None) -> dict:
+    """Follow typed per-replay references; unrelated archives cannot satisfy it.
+
+    ``control_dir`` holds the startup ``dpo_protocol.json`` and frozen
+    ``replay_source``: ``<run>/control`` for the task setup, the task's private
+    directory for the configured evaluation.
+    """
     manifest = json.loads((replay_dir / "replay_manifest.json").read_text())
     if manifest.get("schema_version") != "rsiplat.ai4ai_replay_manifest.v1" or manifest.get("phase") != "formal":
         raise ValueError("Formal replay manifest required")
@@ -119,7 +124,7 @@ def audit_replay(formal_host_root: Path, replay_dir: Path) -> dict:
         raise ValueError("invalid replay token")
     if _sha256_file(replay_dir / "source.tar.gz") != manifest["source_archive_sha256"]:
         raise ValueError("replay source archive changed")
-    control = formal_host_root.parent / "control"
+    control = Path(control_dir) if control_dir is not None else formal_host_root.parent / "control"
     protocol = json.loads((control / "dpo_protocol.json").read_text())
     if manifest["fixed_model_sha256"] != protocol["model_sha256"] or manifest["source_files"] != protocol["source_files"]:
         raise ValueError("replay fixed inputs differ from startup protocol")
@@ -138,7 +143,8 @@ def audit_replay(formal_host_root: Path, replay_dir: Path) -> dict:
             "token": token, **result, "research_acceptance": False}
 
 
-def audit_final_replays(formal_host_root: Path, selected_sha256: str, baseline: dict, selected: dict) -> dict:
+def audit_final_replays(formal_host_root: Path, selected_sha256: str, baseline: dict, selected: dict,
+                        *, control_dir: Path | None = None) -> dict:
     """Require exactly the pristine baseline and the Agent-selected fresh replay."""
     matches = {"baseline": [], "candidate": []}
     for path in (formal_host_root / "ai4ai_dpo_replay").glob("*/replay_manifest.json"):
@@ -159,5 +165,5 @@ def audit_final_replays(formal_host_root: Path, selected_sha256: str, baseline: 
         path = matches[purpose][0]
         if json.loads((path / "score_receipt.json").read_text()) != expected:
             raise ValueError("final receipt differs from the bound replay output")
-        result[purpose] = audit_replay(formal_host_root, path)
+        result[purpose] = audit_replay(formal_host_root, path, control_dir=control_dir)
     return result

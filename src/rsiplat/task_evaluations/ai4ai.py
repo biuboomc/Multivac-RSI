@@ -276,7 +276,8 @@ class Ai4aiDpoEvaluation:
                 return {"ok": False, "reason": "fixed Formal evaluation failed", "evaluation_handle": handle.agent_projection()}
             score = backend.receipt(handle).metrics[profile.primary_metric]
             raw_selected = json.loads((root / "selected/private_replay_receipt.json").read_text())
-            provenance = audit_final_replays(host.run_dir / "formal_host", selected_digest, baseline, raw_selected)
+            provenance = audit_final_replays(host.run_dir / "formal_host", selected_digest, baseline, raw_selected,
+                                             control_dir=context.private_dir)
             summary = {"ok": True, "attempt_id": broker.selected_attempt_id, "candidate_sha256": selected_digest,
                        "evaluation_handle": handle.agent_projection(), "samples": 413, "baseline_score": baseline_score,
                        "score": score, "accuracy_gain": score - baseline_score, "receipt": str(root / "selected/receipt.json"),

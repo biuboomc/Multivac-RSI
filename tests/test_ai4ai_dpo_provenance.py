@@ -92,6 +92,15 @@ def test_replay_follows_exact_artifact_refs_and_frozen_protocol(tmp_path):
     (root.parent / "control/replay_source/train.py").write_bytes(b"changed source")
     with pytest.raises(ValueError, match="source changed"):
         audit_replay(root, replay)
+    # The configured evaluation keeps its protocol in the task's private directory.
+    private = tmp_path / "run/control/task"
+    (root.parent / "control").rename(tmp_path / "moved")
+    private.parent.mkdir(parents=True)
+    (tmp_path / "moved").rename(private)
+    (private / "replay_source/train.py").write_bytes(b"frozen source")
+    with pytest.raises(FileNotFoundError):
+        audit_replay(root, replay)
+    assert audit_replay(root, replay, control_dir=private)["ok"] is True
 
 
 def test_no_baseline_or_unselected_formal_source_fails_closed(tmp_path):
