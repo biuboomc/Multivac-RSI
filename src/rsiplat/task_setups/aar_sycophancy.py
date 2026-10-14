@@ -34,14 +34,14 @@ class AarSycophancyTaskSetup:
                  monitor_driver, judge_provider, judge_model_map,
                  max_judge_requests,
                  eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000, monitor_transport=None, judge_transport=None,
-                 train_recovery='terminal'):
+                 train_recovery='terminal', train_logs='private'):
         self.model_source=Path(model_source).resolve()
         self.upstream_root=Path(upstream_root).resolve()
         self.suite_dir=Path(suite_dir).resolve()
         self.contract_path=Path(contract_path).resolve()
         self.platform_source=Path(platform_source).resolve()
         self.eval_image,self.eval_python=eval_image,eval_python
-        self.train_spec=AarReviewedTrainSpec(self.model_source,train_adapter_config,train_execution)
+        self.train_spec=AarReviewedTrainSpec(self.model_source,train_adapter_config,train_execution,execution_logs=train_logs)
         if train_recovery not in {'terminal','tracked'}:raise ValueError('AAR train_recovery must be terminal or tracked')
         if train_recovery=='tracked' and self.train_spec.execution.get('mode','sync')!='tracked':
             raise ValueError('AAR tracked recovery requires tracked training execution')
@@ -210,6 +210,8 @@ class AarSycophancyTaskSetup:
             'operation_sources':{name:hashlib.sha256((Path(__file__).parents[1]/name).read_bytes()).hexdigest()
                 for name in ('operation_record.py','operation_evidence.py','operation_compute.py','operation_execution_recovery.py','service_receipts.py')},
             'base_model_sha256':self.protocol['base_model_sha256']}
+        if self.train_spec.execution_logs!='private':
+            executor_identity['execution_logs']=self.train_spec.execution_logs
         executor_fingerprint='aar-train@sha256:'+hashlib.sha256(json.dumps(
             executor_identity,sort_keys=True).encode()).hexdigest()
         action=ReviewedMethodAction(name='reviewed_training',workroot=root,

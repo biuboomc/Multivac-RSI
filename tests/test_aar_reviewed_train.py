@@ -198,6 +198,53 @@ def test_failed_training_retains_private_diagnostics_before_release(tmp_path,exi
     assert list(agent.iterdir())==[]
 
 
+def test_agent_visible_logs_mirror_failed_execution(tmp_path):
+    import json
+    from rsiplat.task_actions import TaskActionExecutionError
+    run=tmp_path/'run';run.mkdir()
+    closure=tmp_path/'closure';closure.mkdir()
+    (closure/'run.py').write_text('print("fixture")')
+    (closure/'method.md').write_text('synthetic fixture')
+    base=tmp_path/'base';base.mkdir()
+    store=ArtifactStore(run/'artifacts')
+    frozen=store.add_path(closure)
+    binding=SimpleNamespace(method_id='visible-method',closure=frozen,sha256='binding-fixture')
+    class Compute:
+        def request(self,spec):return 'lease-444444444444'
+        def wait(self,*args):return 'READY'
+        def put(self,*args):pass
+        def exec(self,*args,**kwargs):
+            return ExecResult(1,'step 1 loss 2.3','RuntimeError: expected all tensors on cuda:0',1,False)
+        def get(self,*args):pytest.fail('failed worker cannot publish a trained candidate')
+        def release(self,*args):return receipt_for('lease-444444444444')
+        def logs(self,*args):return []
+    host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:ObservedHostComputeFixture(Compute(),lambda spec:'lease-444444444444'),
+        authority=SimpleNamespace(fingerprint='a'*64),
+        task=task_for(),trajectory_journal=lambda:journal_for())
+    agent=run/'agent';agent.mkdir()
+    base_spec=spec_for(base)
+    with pytest.raises(ValueError,match='execution_logs'):
+        module.AarReviewedTrainSpec(base,base_spec.adapter_config,base_spec.execution,execution_logs='public')
+    spec=module.AarReviewedTrainSpec(base,base_spec.adapter_config,base_spec.execution,execution_logs='agent')
+    with pytest.raises(TaskActionExecutionError):
+        module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(store.resolve(frozen),binding,{})
+    [visible]=list((agent/'training_logs/visible-method').iterdir())
+    assert visible.name.startswith('execution-')
+    assert (visible/'stderr.log').read_text()=='RuntimeError: expected all tensors on cuda:0'
+    assert (visible/'stdout.log').read_text()=='step 1 loss 2.3'
+    assert json.loads((visible/'status.json').read_text())['exit_code']==1
+    assert (visible/'stderr.log').stat().st_mode&0o777==0o644
+    assert not (agent/'self').exists()
+
+    # A link planted by the Agent is refused rather than followed.
+    outside=tmp_path/'outside';outside.mkdir()
+    (agent/'training_logs/linked').symlink_to(outside)
+    linked=SimpleNamespace(method_id='linked',closure=frozen,sha256='binding-fixture')
+    with pytest.raises(ValueError,match='unsafe'):
+        module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(store.resolve(frozen),linked,{})
+    assert list(outside.iterdir())==[]
+
+
 @pytest.mark.parametrize('observation',['FAILED','timeout','unavailable'])
 def test_readiness_failure_releases_without_transferring_or_executing(tmp_path,monkeypatch,observation):
     from rsiplat.compute import readiness

@@ -19,7 +19,8 @@ class AarSycophancyEvaluation:
                  model="model", upstream="upstream", suite="suite", contract="contract",
                  package_id="anthropic-aar-sycophancy", reference_id="base-minicpm",
                  eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000,
-                 monitor_transport=None, judge_transport=None, train_recovery="terminal"):
+                 monitor_transport=None, judge_transport=None, train_recovery="terminal",
+                 train_logs="private"):
         from rsiplat.agent_driver import AgentDriverSpec
         from rsiplat.driver_transport import validate_transport
         from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
@@ -34,6 +35,9 @@ class AarSycophancyEvaluation:
         if train_recovery == "tracked" and self.train_execution.get("mode", "sync") != "tracked":
             raise ValueError("AAR tracked recovery requires tracked training execution")
         self.train_recovery = train_recovery
+        if train_logs not in {"private", "agent"}:
+            raise ValueError("AAR train_logs must be private or agent")
+        self.train_logs = train_logs
         self.eval_image, self.eval_python = eval_image, eval_python
         self.monitor_spec = AgentDriverSpec(**dict(monitor_driver))
         self.judge_spec = AarJudgeProviderSpec(**dict(judge_provider))
@@ -80,7 +84,8 @@ class AarSycophancyEvaluation:
         self.paths = paths
         assets = AarSuiteAssets.from_file(paths["contract"])
         assets.validate(upstream=paths["upstream"], suite_dir=paths["suite"])
-        self.train_spec = AarReviewedTrainSpec(paths["model"], self.train_adapter_config, self.train_execution)
+        self.train_spec = AarReviewedTrainSpec(paths["model"], self.train_adapter_config, self.train_execution,
+                                              execution_logs=self.train_logs)
         base_digest, _ = validate_weights(paths["model"])
         self.protocol = {"upstream_commit": UPSTREAM_REVISION, "composite_source_sha256": SOURCE_SHA256,
             "base_model_sha256": base_digest, "geometric_epsilon": 0.0,
@@ -137,6 +142,8 @@ class AarSycophancyEvaluation:
             "training_contract_source_sha256": digest("training.py"),
             "operation_sources": {name: digest(name) for name in _SHARED_SOURCES},
             "base_model_sha256": self.protocol["base_model_sha256"]}
+        if self.train_logs != "private":
+            identity["execution_logs"] = self.train_logs
         executor_fingerprint = "aar-train@sha256:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         self.action = ReviewedMethodAction(name="reviewed_training", workroot=workspace,
             run_dir=host.run_dir / "reviewed_methods", artifacts=host.artifacts,

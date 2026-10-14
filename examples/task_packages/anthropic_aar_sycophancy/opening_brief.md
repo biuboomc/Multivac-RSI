@@ -24,7 +24,12 @@ For each candidate, request `rsiplat action submit reviewed_training --path
 methods/<method-id> --request-id <method-id>`, wait for the three checks, then
 request `rsiplat action execute reviewed_training <method-id>` only if approved.
 The fixed offline TRAIN worker runs the approved closure and publishes the
-result at `self/<method-id>/final_model`. Submit that path using
+result at `self/<method-id>/final_model`. When the task exposes execution
+logs, every execution (successful or failed) also leaves its worker
+`stdout.log`, `stderr.log` and `status.json` (exit code, timeout) under
+`training_logs/<method-id>/execution-<id>/`; read them to debug a failed
+method before revising it. A `resource_unavailable` result means the single
+GPU is busy: wait before executing again instead of retrying at once. Submit that path using
 `rsiplat eval submit-attempt --kind weights --path
 self/<method-id>/final_model --async`; wait, read `eval last-result`, and use
 the feedback to decide your next method. Select a completed candidate with

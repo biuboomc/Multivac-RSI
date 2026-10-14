@@ -35,8 +35,13 @@ class AarReviewedTrainSpec:
     base_model: Path
     adapter_config: Mapping[str,object]
     execution: Mapping[str,object]
+    # 'private' keeps worker output Host-only; 'agent' also mirrors it into
+    # the Agent workspace so the researcher can debug its own method.
+    execution_logs: str = 'private'
 
     def __post_init__(self):
+        if self.execution_logs not in {'private','agent'}:
+            raise ValueError("AAR execution_logs must be 'private' or 'agent'")
         adapter=training_adapter_from_config(self.adapter_config)
         if '@sha256:' not in adapter.lease.image or not adapter.python.startswith('/'):
             raise ValueError('AAR reviewed TRAIN requires a pinned image and Python path')
@@ -184,6 +189,22 @@ class AarReviewedTrainer:
                 payload=payload,outputs=candidate.artifacts)
         return retain
 
+    def _mirror_logs(self,method_id,diagnostics):
+        """Copy one execution's retained output into training_logs/ for the Agent."""
+        root=self.agent_mount_root
+        target=root
+        for part in ('training_logs',method_id,diagnostics.name):
+            target=target/part
+            target.mkdir(mode=0o755,exist_ok=part!=diagnostics.name)
+            # The Agent owns its workspace; never follow a planted link.
+            if target.is_symlink() or target.resolve()!=root/target.relative_to(root):
+                raise ValueError('AAR training log path is unsafe')
+            target.chmod(0o755)
+        for filename in ('stdout.log','stderr.log','status.json'):
+            descriptor=os.open(target/filename,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o644)
+            with os.fdopen(descriptor,'wb') as stream:
+                stream.write((diagnostics/filename).read_bytes())
+
     def _validate_published(self,output,closure,binding,plan,state):
         path=self.host.run_dir/'reviewed_training'/binding.method_id/'private_execution_receipt.json'
         if path.is_symlink() or not path.is_file():raise ValueError('reviewed publication receipt missing or linked')
@@ -285,6 +306,8 @@ class AarReviewedTrainer:
                 with path.open('x',encoding='utf-8') as stream:
                     os.chmod(path,0o600)
                     stream.write(text)
+            if spec.execution_logs=='agent':
+                self._mirror_logs(binding.method_id,diagnostics)
         service=TrainService(host.host_compute(),host.artifacts,host.task).with_execution_policy(
             ServiceExecutionPolicy(**thaw_json(spec.execution))).with_execution_observer(retain)
         service,capture=service.with_receipt_capture()
