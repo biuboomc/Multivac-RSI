@@ -236,8 +236,9 @@ def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
     plain = evaluation()
     plain._validate_policy()
     assert "row_concurrency" not in plain.execution  # Unchanged default protocol identity.
-    evaluation({"transport_retries": 3}, row_concurrency=16)._validate_policy()
+    evaluation({"transport_retries": 3, "blocked_prompts": "score_wrong"}, row_concurrency=16)._validate_policy()
     for extra, kwargs in (({"transport_retries": -1}, {}), ({"transport_retries": 11}, {}),
+                          ({"blocked_prompts": "skip"}, {}),
                           ({"undeclared": 1}, {}), ({}, {"row_concurrency": 0}), ({}, {"row_concurrency": 65})):
         with pytest.raises(ValueError):
             evaluation(extra, **kwargs)._validate_policy()

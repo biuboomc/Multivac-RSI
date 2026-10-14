@@ -13,7 +13,7 @@ _PLUGIN_SOURCES = ("task_evaluations/godel.py", "score_backends/godel_lease.py",
 _POLICY_FIELDS = {"base_url", "model", "api_key_env", "temperature", "max_tokens", "timeout_s",
                   "max_calls_per_row", "max_total_tokens", "output_limit_parameter"}
 # Optional protocol fields; absent fields keep earlier evaluator fingerprints unchanged.
-_OPTIONAL_POLICY_FIELDS = {"transport_retries"}
+_OPTIONAL_POLICY_FIELDS = {"transport_retries", "blocked_prompts"}
 
 
 class GodelSolverEvaluation:
@@ -46,6 +46,8 @@ class GodelSolverEvaluation:
         retries = policy.get("transport_retries", 0)
         if type(retries) is not int or not 0 <= retries <= 10:
             raise ValueError("Gödel transport_retries must be an integer from 0 to 10")
+        if policy.get("blocked_prompts", "fail") not in {"fail", "score_wrong"}:
+            raise ValueError("Gödel blocked_prompts must be fail or score_wrong")
         for name in ("max_tokens", "timeout_s", "max_calls_per_row", "max_total_tokens"):
             if type(policy[name]) is not int or policy[name] < 1:
                 raise ValueError("Gödel policy model limits must be positive integers")

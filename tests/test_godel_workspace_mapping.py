@@ -82,3 +82,56 @@ def test_failed_worker_retains_real_partial_predictions_before_release(tmp_path,
     assert calls[-2:]==['get','release']
     assert (tmp_path/'trial/private_partial_predictions.jsonl').read_bytes()==output.read_bytes()
     assert not (tmp_path/'trial/metrics.json').exists()
+
+
+def test_provider_blocked_row_scores_wrong_and_other_rows_score_normally(tmp_path,monkeypatch):
+    import json
+    from rsiplat.godel_eval import validate_solver_source
+    from rsiplat.score_backends.godel_lease import ProviderBlocked
+    source=tmp_path/'solver.py';source.write_text('def solve(task, model_call): return model_call(task)\n')
+    shared=tmp_path/'private-solver';shared.mkdir()
+    handlers={}
+    output=tmp_path/'predictions.jsonl'
+    class Compute:
+        def request(self,spec):return 'private-lease'
+        def wait(self,lease,**kwargs):return LeaseState.READY
+        def host_mount_path(self,lease):return shared
+        def agent_mount_path(self,lease):return '/site/private-solver'
+        def put(self,*args):pass
+        def exec(self,lease,argv,**kwargs):
+            # Simulate the worker: each row asks the Host model once.
+            prompts=['fixture A','fixture blocked','fixture C']
+            rows=[{'index':i,'answer':handlers['model.complete']({'index':i,'prompt':p}),
+                   'solver_sha256':validate_solver_source(source)} for i,p in enumerate(prompts)]
+            output.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            return SimpleNamespace(ok=True,stdout='RSI_SOLVER_BOUNDARY {}\n',stderr='')
+        def get(self,lease,path):return SimpleNamespace(path=output,sha256='predictions-fixture')
+        def release(self,lease):pass
+    charges=[]
+    host=SimpleNamespace(host_compute=lambda:Compute(),
+        artifacts=SimpleNamespace(resolve=lambda artifact:artifact.path),
+        budget=SimpleNamespace(remaining=lambda:SimpleNamespace(wall_s=100,llm_tokens=None),
+                               charge_tokens=lambda amount,ref:charges.append(ref)),
+        trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
+    monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',
+        lambda programs:SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime'))
+    class Rpc:
+        def __init__(self,queue,private,table,**kwargs):handlers.update(table)
+        def serve(self,*args,**kwargs):pass
+        def close(self):pass
+    monkeypatch.setattr('rsiplat.score_backends.godel_lease.FileToolRpcHost',Rpc)
+    def model_call(prompt):
+        if 'blocked' in prompt:
+            raise ProviderBlocked('provider blocked solver prompt',kind='provider',retryable=False)
+        return 'The answer is (A)',{'total_tokens':5}
+    runner=GodelLeaseRunner(host,None,gpqa_data=tmp_path/'unused-gpqa',drop_data=tmp_path/'unused-drop',
+        protocol={'execution':{'image':'fixture','timeout_s':120,'cpu':2,'mem_gb':8,'python':'python3'},
+            'model':{'max_calls_per_row':1,'timeout_s':120,'max_tokens':64}},model_call=model_call)
+    # Gold 'A' everywhere: a solver guess for the blocked row cannot score.
+    result=runner._trial(source,[('fixture A','A'),('fixture blocked','A'),('fixture C','A')],
+        task='gpqa',repeat=0,run_dir=tmp_path/'trial')
+    assert result['scores']==[1.0,0.0,1.0] and result['blocked_rows']==1
+    usage=json.loads((tmp_path/'trial/private_provider_usage.json').read_text())
+    assert usage[1]['usage']=={'response_meta':{'provider_blocked':True}}
+    assert json.loads((tmp_path/'trial/private_provider_failures.json').read_text())==[]
+    assert any(ref.endswith('-1-conservative') for ref in charges)

@@ -111,3 +111,57 @@ def test_refusal_is_not_retried_even_when_transport_retries_are_configured(monke
 def test_transport_retry_bound_is_validated(retries):
     with pytest.raises(Exception,match='transport_retries'):
         provider_model_call(config(transport_retries=retries),'test-key','synthetic')
+
+
+def blocked_http(monkeypatch,blocks,body=OK):
+    import urllib.error
+    from rsiplat.score_backends import godel_lease
+    seen,waits=[],[]
+    block=json.dumps({'error':{'message':'request blocked by provider: OTHER','type':'prompt_blocked','code':'prompt_blocked'}})
+    def open_request(request,timeout):
+        seen.append(json.loads(request.data))
+        if len(seen)<=blocks:
+            raise urllib.error.HTTPError('http://provider/v1',400,'status',{},io.BytesIO(block.encode()))
+        return io.BytesIO(json.dumps(body).encode())
+    monkeypatch.setattr(urllib.request,'urlopen',open_request)
+    monkeypatch.setattr(godel_lease,'_sleep',waits.append)
+    return seen,waits
+
+
+def test_blocked_prompt_is_retried_then_answered_when_scoring_policy_is_set(monkeypatch):
+    seen,waits=blocked_http(monkeypatch,2)
+    answer,usage=provider_model_call(config(transport_retries=3,blocked_prompts='score_wrong'),'test-key','synthetic')
+    assert answer=='B' and usage['transport_retries']==2 and len(seen)==3 and waits==[2,4]
+
+
+def test_persistently_blocked_prompt_raises_provider_blocked(monkeypatch):
+    from rsiplat.score_backends.godel_lease import ProviderBlocked
+    seen,_=blocked_http(monkeypatch,10)
+    with pytest.raises(ProviderBlocked):
+        provider_model_call(config(transport_retries=2,blocked_prompts='score_wrong'),'test-key','synthetic')
+    assert len(seen)==3
+
+
+def test_blocked_prompt_without_policy_keeps_strict_failure(monkeypatch):
+    from rsiplat.score_backends.godel_lease import ProviderBlocked
+    seen,_=blocked_http(monkeypatch,10)
+    with pytest.raises(EvaluationExecutionError,match='provider HTTP 400') as caught:
+        provider_model_call(config(transport_retries=3),'test-key','synthetic')
+    assert not isinstance(caught.value,ProviderBlocked) and len(seen)==1
+
+
+def test_content_filter_is_blocked_but_model_refusal_still_fails(monkeypatch):
+    from rsiplat.score_backends.godel_lease import ProviderBlocked
+    seen=response(monkeypatch,{'choices':[{'message':{'content':None},'finish_reason':'content_filter'}]})
+    with pytest.raises(ProviderBlocked):
+        provider_model_call(config(transport_retries=1,blocked_prompts='score_wrong'),'test-key','synthetic')
+    assert len(seen)==2
+    response(monkeypatch,{'choices':[{'message':{'content':'','refusal':'refused'},'finish_reason':'stop'}]})
+    with pytest.raises(EvaluationExecutionError,match='refused') as caught:
+        provider_model_call(config(transport_retries=1,blocked_prompts='score_wrong'),'test-key','synthetic')
+    assert not isinstance(caught.value,ProviderBlocked)
+
+
+def test_blocked_prompt_policy_is_validated():
+    with pytest.raises(Exception,match='blocked_prompts'):
+        provider_model_call(config(blocked_prompts='retry_forever'),'test-key','synthetic')

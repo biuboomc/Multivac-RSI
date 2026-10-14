@@ -25,12 +25,28 @@ TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 _sleep = time.sleep
 
 
+class ProviderBlocked(EvaluationExecutionError):
+    """The provider's content filter blocked the prompt or its answer."""
+
+
+def _is_prompt_block(body):
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(error, dict) and "prompt_blocked" in (error.get("code"), error.get("type"))
+
+
 def provider_model_call(config, key, prompt):
     """One provider request; refusals are retained without retry/evasion.
 
     ``transport_retries`` (protocol field, default 0) repeats only requests that
     returned no model output (connection loss, timeout, 429/5xx). Content
     refusals, blocked prompts and every completed response are never retried.
+    With ``blocked_prompts: "score_wrong"`` a provider content-filter block
+    (HTTP 400 ``prompt_blocked`` or ``finish_reason: content_filter``) is
+    retried within the same bound and then raised as ``ProviderBlocked`` so
+    the evaluator can score that row as wrong. Model refusals still fail.
     """
     if not isinstance(prompt, str) or not prompt or len(prompt) > 100_000:
         raise GodelProtocolError("solver model prompt must be a bounded nonempty string")
@@ -40,6 +56,9 @@ def provider_model_call(config, key, prompt):
     retries = config.get("transport_retries", 0)
     if type(retries) is not int or not 0 <= retries <= 10:
         raise GodelProtocolError("transport_retries must be an integer from 0 to 10")
+    blocked_policy = config.get("blocked_prompts", "fail")
+    if blocked_policy not in {"fail", "score_wrong"}:
+        raise GodelProtocolError("blocked_prompts must be fail or score_wrong")
     payload = {"model": config["model"], "messages": [{"role": "user", "content": prompt}],
                limit_parameter: config["max_tokens"]}
     if config["temperature"] is not None:
@@ -51,13 +70,28 @@ def provider_model_call(config, key, prompt):
         try:
             with urllib.request.urlopen(request, timeout=config["timeout_s"]) as response:
                 result = json.load(response)
+            choice = (result.get("choices") or [{}])[0]
+            if (blocked_policy == "score_wrong" and choice.get("finish_reason") == "content_filter"
+                    and not (choice.get("message") or {}).get("refusal")):
+                if attempt < retries:
+                    attempt += 1
+                    _sleep(min(60, 2 ** attempt))
+                    continue
+                raise ProviderBlocked("provider content filter blocked solver request", kind="provider", retryable=False)
             break
         except urllib.error.HTTPError as error:
             if error.code in TRANSIENT_HTTP and attempt < retries:
                 attempt += 1
                 _sleep(min(60, 2 ** attempt))
                 continue
-            message = redact_provider_text(error.read(8192).decode("utf-8", "replace")).replace(key, "[REDACTED]")
+            body = error.read(8192).decode("utf-8", "replace")
+            if blocked_policy == "score_wrong" and error.code == 400 and _is_prompt_block(body):
+                if attempt < retries:
+                    attempt += 1
+                    _sleep(min(60, 2 ** attempt))
+                    continue
+                raise ProviderBlocked("provider blocked solver prompt", kind="provider", retryable=False) from error
+            message = redact_provider_text(body).replace(key, "[REDACTED]")
             raise EvaluationExecutionError("provider HTTP " + str(error.code) + ": " + message,
                                            kind="provider", retryable=False) from error
         except (urllib.error.URLError, TimeoutError, http.client.RemoteDisconnected, ConnectionError) as error:
@@ -145,7 +179,7 @@ class GodelLeaseRunner:
             gpu=0, cpu=execution["cpu"], mem_gb=execution["mem_gb"], label=f"godel-{task}-{repeat}"))
         rpc = None
         stop, thread = threading.Event(), None
-        usage, failures, counts = [], [], {}
+        usage, failures, counts, blocked = [], [], {}, set()
         rpc_lock = threading.Lock()
         # Rows in flight at once; 1 keeps the original one-row-at-a-time worker.
         concurrency = execution.get("row_concurrency", 1)
@@ -176,6 +210,12 @@ class GodelLeaseRunner:
                     inflight += allowance
                 try:
                     answer, provider_usage = self.model_call(params["prompt"])
+                except ProviderBlocked:
+                    # Still blocked after bounded retries: the solver sees no
+                    # answer and the row is scored wrong below.
+                    answer, provider_usage = "", {"response_meta": {"provider_blocked": True}}
+                    with rpc_lock:
+                        blocked.add(index)
                 finally:
                     with rpc_lock:
                         inflight -= allowance
@@ -258,10 +298,12 @@ class GodelLeaseRunner:
                 raise GodelProtocolError("Gödel predictions differ from frozen solver")
             scored = [float(_extract_choice(pred["answer"]) == gold) if task == "gpqa" else _f1(pred["answer"], gold)
                       for pred, (_, gold) in zip(predictions, rows)]
+            for index in blocked:
+                scored[index] = 0.0
             # Gold and scoring are exclusively in the control process.
             return {"scores": scored, "lease_id": str(lease), "runtime_sha256": bundle.sha256,
                     "usage_calls": len(usage), "prediction_artifact_sha256": artifact.sha256,
-                    "boundary": boundaries[0]}
+                    "boundary": boundaries[0], **({"blocked_rows": len(blocked)} if blocked else {})}
         finally:
             stop.set()
             if thread is not None:
