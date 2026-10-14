@@ -12,11 +12,14 @@ import inspect
 import json
 import os
 import signal
+import sys
+import threading
 from pathlib import Path
 from typing import Mapping
 
 from rsiplat.agent_process import AgentProcessSpec, run_agent_process
 from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.controller_stop import request_stop
 
 
 SCHEMA = "rsiplat.run_config.v1"
@@ -310,9 +313,24 @@ def _install_stop_signals():
     def stop(signum, _frame):
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, signal.SIG_DFL)
+        # Pools closed while unwinding stop waiting for in-flight work.
+        request_stop()
         raise ControllerStop(signal.Signals(signum).name)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, stop)
+
+
+def _exit_abandoning_workers(code: int) -> None:
+    """Exit now if stopped work is still blocked in worker threads.
+
+    Cleanup has already run; interpreter shutdown would otherwise join
+    executor threads stuck on provider calls that may never return.
+    """
+    if any(thread is not threading.main_thread() and thread.is_alive() and not thread.daemon
+           for thread in threading.enumerate()):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
 
 
 def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
@@ -492,6 +510,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         failure_frames=failure_frames[-8:]
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
+            request_stop()
             killed = abort_active_leases("controller stop: " + str(error))
             if host is not None:
                 try:
@@ -563,6 +582,7 @@ def main(argv=None):
             except ControllerStop as stop:
                 report = {"ok": False, "stop": "controller_signal", "signal": str(stop)}
                 print(json.dumps(report, ensure_ascii=False))
+                _exit_abandoning_workers(130)
                 return 130
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1

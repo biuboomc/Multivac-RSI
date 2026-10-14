@@ -21,6 +21,7 @@ from typing import Callable, Mapping, Protocol
 
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.controller_stop import close_pool
 
 API_VERSION = "rsiplat.evaluation_backend.v1"
 STATE_VERSION = 'rsiplat.threaded_evaluation_state.v2'
@@ -500,4 +501,4 @@ class ThreadedEvaluationBackend:
         return {"wall_s": None if started is None else max(0.0, (status.ended_at or time.time()) - started), "gpu_s": None, "tokens": None}
 
     def close(self) -> None:
-        self._pool.shutdown(wait=True)
+        close_pool(self._pool)

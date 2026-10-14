@@ -9,6 +9,7 @@ import threading
 import traceback
 
 from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.controller_stop import close_pool
 from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
 from rsiplat.training import TrainingRecipePolicy, prepare_training_request
 from rsiplat.workspace_inputs import workspace_relative, snapshot_workspace_input
@@ -366,7 +367,7 @@ class TrainingAction:
 
     def close(self):
         with self._lock:self._closed=True
-        self._pool.shutdown(wait=True)
+        close_pool(self._pool)
 
     def candidate_for_job(self,identifier):
         """Trusted source resolver for completed, run-owned training outputs."""

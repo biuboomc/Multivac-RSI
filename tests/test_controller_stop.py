@@ -6,8 +6,16 @@ import pytest
 from rsiplat.budget import LedgerKind
 from rsiplat.compute.gateway import abort_active_leases
 from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
+from rsiplat.controller_stop import close_pool, request_stop, stop_requested
 from rsiplat.run_config import ControllerStop, RunConfig, _install_stop_signals, run_from_config
 from test_run_config import setup_config
+
+
+@pytest.fixture(autouse=True)
+def fresh_stop(monkeypatch):
+    """A stop is process-wide; keep it from leaking into other tests."""
+    import threading
+    monkeypatch.setattr("rsiplat.controller_stop._STOP", threading.Event())
 
 
 def test_abort_kills_live_leases_with_a_receipted_note(gpu_host):
@@ -23,8 +31,10 @@ def test_first_signal_unwinds_and_second_is_fatal():
     previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         _install_stop_signals()
+        assert not stop_requested()
         with pytest.raises(ControllerStop, match="SIGTERM"):
             os.kill(os.getpid(), signal.SIGTERM)
+        assert stop_requested()
         assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
         assert signal.getsignal(signal.SIGINT) is signal.SIG_DFL
     finally:
@@ -87,3 +97,78 @@ def test_abort_interrupts_an_exec_that_holds_the_lease(gpu_host, monkeypatch):
     assert gpu_host.gateway.state(lid).terminal
     notes = [entry.note for entry in gpu_host.ledger.of_kind(LedgerKind.NOTE)]
     assert "interrupting exec: controller stop: SIGTERM" in notes
+
+
+def test_stopped_pools_do_not_wait_for_hung_work():
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    release, started = threading.Event(), threading.Event()
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        def hung():
+            started.set()
+            release.wait(30)
+        running = pool.submit(hung)
+        queued = pool.submit(lambda: None)
+        assert started.wait(10)
+        request_stop()
+        began = time.monotonic()
+        close_pool(pool)
+        assert time.monotonic() - began < 5
+        assert queued.cancelled() and not running.done()
+    finally:
+        release.set()
+
+
+def test_stop_abandons_a_hung_final_evaluation(tmp_path, monkeypatch):
+    """A stop during a fixed final protocol releases leases instead of joining it."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    path, _raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+    release, started = threading.Event(), threading.Event()
+    seen = {}
+
+    def interrupted(host, spec):
+        lid = host.host_compute().request(LeaseSpec(role=Role.HEVAL, image="img", timeout_s=60, gpu=0))
+        seen["host"], seen["lid"] = host, lid
+        pool = ThreadPoolExecutor(max_workers=1)
+        pool.submit(lambda: (started.set(), release.wait(30)))
+        assert started.wait(10)
+        try:
+            request_stop()
+            raise ControllerStop("SIGTERM")
+        finally:
+            close_pool(pool)
+
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process", interrupted)
+    began = time.monotonic()
+    try:
+        with pytest.raises(ControllerStop):
+            run_from_config(config)
+        assert time.monotonic() - began < 20
+        assert seen["host"].gateway.state(seen["lid"]) == LeaseState.KILLED
+    finally:
+        release.set()
+
+
+def test_stopped_controller_exits_without_joining_hung_threads(tmp_path):
+    import subprocess
+    import sys
+
+    script = tmp_path / "hung.py"
+    script.write_text(
+        "import threading\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "from rsiplat.run_config import _exit_abandoning_workers\n"
+        "pool = ThreadPoolExecutor(max_workers=1)\n"
+        "pool.submit(threading.Event().wait)\n"
+        "print('cleaned up')\n"
+        "_exit_abandoning_workers(130)\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert done.returncode == 130 and done.stdout.strip() == "cleaned up"

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import threading
 from rsiplat.config_snapshot import freeze_json,thaw_json
+from rsiplat.controller_stop import close_pool
 from rsiplat.task_actions import TaskActionError
 
 
@@ -133,7 +134,7 @@ class OperationJobs:
 
     def close(self):
         with self._lock:self._closed=True
-        self._pool.shutdown(wait=True)
+        close_pool(self._pool)
 
     def restore_terminal(self,*,artifacts,ledger,validate_result,identifiers=None):
         if self.evidence is None:raise ValueError('restoration requires retained operation evidence')

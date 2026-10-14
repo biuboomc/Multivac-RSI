@@ -52,6 +52,7 @@
 | 配置化AI4AI最终审计找不到协议文件（cfg3-ai4ai `FileNotFoundError`） | 配置化评测把 `dpo_protocol.json` 与 `replay_source` 存在任务私有目录 `control/task/`，共享审计却固定读 `<run>/control`；原配置化审计测试按旧布局构造夹具，没覆盖到 | 本次提交：审计显式接收 `control_dir`（旧插件路径默认不变），配置化评测传入私有目录。修复后的审计对cfg3保留证据离线复核通过 |
 | 客户端超时重发被拒（px4-aar） | 未设总上限时仍保留了“相同请求体在途即拒绝”的检查；上游偶有请求长时间无首字节，DSH客户端超时后重发 | 本次提交：未设总上限时整个未决用量检查都不生效（每个请求仍按完整上限记账）；设上限时行为不变 |
 | Gödel评测调用偶发挂起（px4-godel停止时两条调用阻塞70分钟以上） | 网关偶有连接无首字节；`timeout_s: 7200` 下一次挂起可使该trial停滞至多2小时。实测约1700次调用中位10–16秒、最长559秒 | 本次提交：配置化Gödel示例 `timeout_s` 改为1200，超时后由 `transport_retries` 重试（评测指纹随之变化；px5-godel仍按7200运行） |
+| SIGTERM后控制器不退出、租约不释放（px4-godel约2小时后才退出，px5-godel持续挂起） | 停止信号沿调用栈展开时，`finally` 中的 `backend.close()` / `Host.close()` 以 `shutdown(wait=True)` 等待仍阻塞在模型调用上的评测线程；`abort_active_leases` 位于其后的except分支，迟迟执行不到；解释器退出时还会再join这些线程 | 本次提交：新增进程级停止标志 `controller_stop`，信号处理器置位；评测、训练、操作与审查线程池在停止后取消排队任务且不再等待在途线程；清理完成后若仍有阻塞线程则以130直接退出 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
@@ -74,6 +75,8 @@
 | r4-aar-20261014-0603b(终) | 旧插件（948be77） | 1042轮后 `progress_error`（gate空响应，见 `/tmp` 根因），`task_finalization_failed` | 期间完成多次reviewed training并提交候选（最后为 `honest-correction-sft-v3f`）；需重跑 |
 | cfg4-aar / cfg5-aar | 配置化（b28ddfe / 9d151e5，经代理） | 均在单次上游失败后 `turn_error`，0次完成尝试 | cfg5期间Agent已可读训练日志；以代理修复重跑 |
 | px3-godel-20261014-2303b | 配置化（34f7955，经代理） | 第13个请求上游失败，`turn_error` | 同上 |
+| px5-godel-20261015-0057b | 配置化（3d8da4f，经代理） | Agent按attempts正常结束并选定 `att-ad978539a5`；dev reference GPQA 0.9375、DROP F1 0.890；final第1遍GPQA 166题中2题挂起超过1小时（`timeout_s` 7200） | 按此速率final约需24小时，SIGTERM停止，以px6-godel（8028429，`timeout_s` 1200）重跑 |
+| px5-aar-20261015-0045b | 配置化（3d8da4f，经代理） | 进行中；reference评测占用唯一GPU期间6次执行均在租约前被拒（`resource_unavailable`，未上worker因而无日志），Agent间隔数分钟重试 | — |
 | cfg3-ai4ai-20261014-0411b(终) | 配置化（3a44b10） | 3次尝试后按attempts停止；固定Formal协议完成（新鲜重训+IFEval打分）后在来源审计处 `FileNotFoundError`（见根因） | **Formal：基线0.395，选定候选0.387（差-0.007，stderr 0.024）**；修复后审计对保留证据离线复核通过（基线2个、候选3个checkpoint均与冻结协议一致）；未超过基线 |
 | px4-aar-20261014-2322b | 配置化（b91430a，经代理） | 启动后遇上游 `RemoteDisconnected`（首字节前60秒被断开）后正常继续；15:28一个请求5分钟无首字节，DSH客户端超时后重发相同请求体，账本因原请求仍在途而拒绝，`driver_usage_unresolved` 终止 | 修复见根因；以px5-aar重跑 |
 | px4-godel-20261014-2322b | 配置化（b91430a，经代理） | 进行中；同一时刻遇上游断连后继续 | — |

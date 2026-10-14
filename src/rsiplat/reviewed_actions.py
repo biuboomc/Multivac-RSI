@@ -19,6 +19,7 @@ from typing import Mapping
 
 from rsiplat.artifacts import ArtifactStore, _hash_path
 from rsiplat.candidate import ArtifactRef
+from rsiplat.controller_stop import close_pool, stop_requested
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.task_actions import TaskActionCapabilities, TaskActionError,TaskActionFailure,TaskActionPreExecutionError,TaskActionExecutionError
 
@@ -398,7 +399,10 @@ class ReviewedMethodAction:
             self._closed = True
         # No fabricated cancellation or reattachment; callbacks finish before
         # the owning Host releases their resources.
-        self._pool.shutdown(wait=True, cancel_futures=True)
+        if stop_requested():
+            close_pool(self._pool)
+        else:
+            self._pool.shutdown(wait=True, cancel_futures=True)
         for entry in self._methods.values():
             if entry.future and entry.future.cancelled():
                 self._fail(entry, "review" if entry.state == "reviewing" else "execution",
