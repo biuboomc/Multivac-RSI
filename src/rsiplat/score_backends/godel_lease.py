@@ -6,6 +6,7 @@ import http.client
 import json
 from pathlib import Path
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -19,28 +20,52 @@ from rsiplat.provider_errors import redact_provider_text
 from rsiplat.tool_rpc import FileToolRpcHost
 
 
+#: HTTP statuses that carry no model output: rate limiting and gateway faults.
+TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
+_sleep = time.sleep
+
+
 def provider_model_call(config, key, prompt):
-    """One provider request; failures/refusals are retained without retry/evasion."""
+    """One provider request; refusals are retained without retry/evasion.
+
+    ``transport_retries`` (protocol field, default 0) repeats only requests that
+    returned no model output (connection loss, timeout, 429/5xx). Content
+    refusals, blocked prompts and every completed response are never retried.
+    """
     if not isinstance(prompt, str) or not prompt or len(prompt) > 100_000:
         raise GodelProtocolError("solver model prompt must be a bounded nonempty string")
     limit_parameter = config.get("output_limit_parameter", "max_tokens")
     if limit_parameter not in {"max_tokens", "max_completion_tokens"}:
         raise GodelProtocolError("unsupported configured output-limit parameter")
+    retries = config.get("transport_retries", 0)
+    if type(retries) is not int or not 0 <= retries <= 10:
+        raise GodelProtocolError("transport_retries must be an integer from 0 to 10")
     payload = {"model": config["model"], "messages": [{"role": "user", "content": prompt}],
                limit_parameter: config["max_tokens"]}
     if config["temperature"] is not None:
         payload["temperature"] = config["temperature"]
     request = urllib.request.Request(config["base_url"].rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode(), headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=config["timeout_s"]) as response:
-            result = json.load(response)
-    except urllib.error.HTTPError as error:
-        message = redact_provider_text(error.read(8192).decode("utf-8", "replace")).replace(key, "[REDACTED]")
-        raise EvaluationExecutionError("provider HTTP " + str(error.code) + ": " + message,
-                                       kind="provider", retryable=False) from error
-    except (urllib.error.URLError, TimeoutError, http.client.RemoteDisconnected, ConnectionError) as error:
-        raise EvaluationExecutionError("provider transport failure", kind="provider", retryable=False) from error
+    attempt = 0
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=config["timeout_s"]) as response:
+                result = json.load(response)
+            break
+        except urllib.error.HTTPError as error:
+            if error.code in TRANSIENT_HTTP and attempt < retries:
+                attempt += 1
+                _sleep(min(60, 2 ** attempt))
+                continue
+            message = redact_provider_text(error.read(8192).decode("utf-8", "replace")).replace(key, "[REDACTED]")
+            raise EvaluationExecutionError("provider HTTP " + str(error.code) + ": " + message,
+                                           kind="provider", retryable=False) from error
+        except (urllib.error.URLError, TimeoutError, http.client.RemoteDisconnected, ConnectionError) as error:
+            if attempt < retries:
+                attempt += 1
+                _sleep(min(60, 2 ** attempt))
+                continue
+            raise EvaluationExecutionError("provider transport failure", kind="provider", retryable=False) from error
     if result.get("error"):
         raise EvaluationExecutionError("provider error: " + redact_provider_text(result["error"]).replace(key, "[REDACTED]"),
                                        kind="provider", retryable=False)
@@ -53,11 +78,14 @@ def provider_model_call(config, key, prompt):
     # final answer. That is a model abstention, not an HTTP/infrastructure error.
     # The solver decides whether to use its remaining per-row calls; the
     # original task grader scores the resulting prediction. Never retry here.
+    retried = {"transport_retries": attempt} if attempt else {}
     if content in (None, "") and choices[0].get("finish_reason") == "length":
-        return "", {**(result.get("usage") or {}), "response_meta": {
+        return "", {**(result.get("usage") or {}), **retried, "response_meta": {
             "finish_reason": "length", "bounded_generation_abstention": True}}
     if not isinstance(content, str) or not content:
         raise EvaluationExecutionError("provider omitted solver response", kind="provider", retryable=False)
+    if attempt:
+        return content, {**(result.get("usage") or {}), **retried}
     return content, result.get("usage", {})
 
 
@@ -119,8 +147,12 @@ class GodelLeaseRunner:
         stop, thread = threading.Event(), None
         usage, failures, counts = [], [], {}
         rpc_lock = threading.Lock()
+        # Rows in flight at once; 1 keeps the original one-row-at-a-time worker.
+        concurrency = execution.get("row_concurrency", 1)
+        inflight = 0
 
         def complete(params):
+            nonlocal inflight
             try:
                 if set(params) != {"index", "prompt"} or type(params["index"]) is not int or not 0 <= params["index"] < len(rows):
                     raise GodelProtocolError("invalid solver inference request")
@@ -137,9 +169,15 @@ class GodelLeaseRunner:
                         raise GodelProtocolError("invalid solver prompt")
                     allowance = len(prompt.encode("utf-8")) + self.protocol["model"]["max_tokens"] + 256
                     remaining = self.host.budget.remaining()
-                    if remaining.wall_s <= 0 or remaining.llm_tokens < allowance:
+                    # Concurrent calls are not yet charged; their allowances stay reserved.
+                    if remaining.wall_s <= 0 or remaining.llm_tokens - inflight < allowance:
                         raise GodelProtocolError("evaluated-policy inference budget exhausted")
-                answer, provider_usage = self.model_call(params["prompt"])
+                    inflight += allowance
+                try:
+                    answer, provider_usage = self.model_call(params["prompt"])
+                finally:
+                    with rpc_lock:
+                        inflight -= allowance
                 with rpc_lock:
                     usage.append({"index": index, "usage": provider_usage})
                     actual = provider_usage.get("total_tokens") if isinstance(provider_usage, dict) else None
@@ -172,7 +210,8 @@ class GodelLeaseRunner:
             queue.mkdir(mode=0o777)
             queue.chmod(0o777)
             rpc = FileToolRpcHost(queue, run_dir / "private_model_rpc",
-                {"model.complete": complete}, max_calls=len(rows) * self.protocol["model"]["max_calls_per_row"], max_concurrent=1)
+                {"model.complete": complete}, max_calls=len(rows) * self.protocol["model"]["max_calls_per_row"],
+                max_concurrent=concurrency)
             thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
             thread.start()
             self.host.trajectory_journal().append("solver_evaluation_started", lease_id=str(lease),
@@ -182,7 +221,7 @@ class GodelLeaseRunner:
                 "--solver", root + "/src/rsiplat/score_backends/solver.py", "--inputs", "/job/prompts.json",
                 "--queue", public_root + "/" + token + "/queue",
                 "--output", "/job/predictions.jsonl", "--rpc-timeout", str(self.protocol["model"]["timeout_s"]),
-                "--require-boundary"]
+                "--require-boundary"] + (["--concurrency", str(concurrency)] if concurrency > 1 else [])
             result = compute.exec(lease, argv, timeout_s=execution["timeout_s"])
             (run_dir / "stdout.log").write_text(result.stdout, encoding="utf-8")
             (run_dir / "stderr.log").write_text(result.stderr, encoding="utf-8")

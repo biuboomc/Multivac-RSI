@@ -12,6 +12,8 @@ _PLUGIN_SOURCES = ("task_evaluations/godel.py", "score_backends/godel_lease.py",
                    "score_backends/godel_solver_worker.py", "score_backends/godel_drop_grader.py", "tool_rpc.py")
 _POLICY_FIELDS = {"base_url", "model", "api_key_env", "temperature", "max_tokens", "timeout_s",
                   "max_calls_per_row", "max_total_tokens", "output_limit_parameter"}
+# Optional protocol fields; absent fields keep earlier evaluator fingerprints unchanged.
+_OPTIONAL_POLICY_FIELDS = {"transport_retries"}
 
 
 class GodelSolverEvaluation:
@@ -19,12 +21,14 @@ class GodelSolverEvaluation:
 
     def __init__(self, *, evaluator_compute, image, policy_model, datasets, source="upstream",
                  reference_id="initial-solver", execution_timeout_s=86400, cpu=2, mem_gb=8, python="python3",
-                 validation_rows=None, test_rows=None, test_repeats=None, choice_seed=0):
+                 validation_rows=None, test_rows=None, test_repeats=None, choice_seed=0, row_concurrency=1):
         self.compute_config, self.image = evaluator_compute, image
         self.policy_model = dict(policy_model)
         self.policy_model.setdefault("output_limit_parameter", "max_tokens")
         self.datasets, self.source, self.reference_id = dict(datasets), source, reference_id
         self.execution = {"image": image, "timeout_s": execution_timeout_s, "cpu": cpu, "mem_gb": mem_gb, "python": python}
+        if row_concurrency != 1:
+            self.execution["row_concurrency"] = row_concurrency
         self.rows = {"validation_rows": dict(validation_rows or {"gpqa": 32, "drop": 128}),
                      "test_rows": dict(test_rows or {"gpqa": 166, "drop": 800}),
                      "test_repeats": dict(test_repeats or {"gpqa": 5, "drop": 1})}
@@ -37,8 +41,11 @@ class GodelSolverEvaluation:
 
     def _validate_policy(self):
         policy = self.policy_model
-        if set(policy) != _POLICY_FIELDS:
+        if not _POLICY_FIELDS <= set(policy) <= _POLICY_FIELDS | _OPTIONAL_POLICY_FIELDS:
             raise ValueError("Gödel policy model requires explicit endpoint/model/credential-name/inference limits")
+        retries = policy.get("transport_retries", 0)
+        if type(retries) is not int or not 0 <= retries <= 10:
+            raise ValueError("Gödel transport_retries must be an integer from 0 to 10")
         for name in ("max_tokens", "timeout_s", "max_calls_per_row", "max_total_tokens"):
             if type(policy[name]) is not int or policy[name] < 1:
                 raise ValueError("Gödel policy model limits must be positive integers")
@@ -51,6 +58,9 @@ class GodelSolverEvaluation:
             raise ValueError("model timeout exceeds solver execution budget")
         if self.execution["timeout_s"] < 1 or self.execution["cpu"] <= 0 or self.execution["mem_gb"] < 1:
             raise ValueError("Gödel evaluator resource limits must be positive")
+        concurrency = self.execution.get("row_concurrency", 1)
+        if type(concurrency) is not int or not 1 <= concurrency <= 64:
+            raise ValueError("Gödel row_concurrency must be an integer from 1 to 64")
 
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned

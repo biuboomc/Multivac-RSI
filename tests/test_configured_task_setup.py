@@ -223,3 +223,21 @@ def test_restore_is_refused_for_plugins_without_resume_support(tmp_path, plugin)
             setup.restore_worker(resumed, package, compute, "restored-lease")
     finally:
         resumed.close()
+
+
+def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
+    from rsiplat.task_evaluations.godel import GodelSolverEvaluation
+    policy = {"base_url": "http://provider/v1", "model": "m", "api_key_env": "KEY", "temperature": 0.0,
+              "max_tokens": 8, "timeout_s": 60, "max_calls_per_row": 1, "max_total_tokens": 100,
+              "output_limit_parameter": "max_tokens"}
+    def evaluation(extra=None, **kwargs):
+        return GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={**policy, **(extra or {})},
+                                     datasets={}, **kwargs)
+    plain = evaluation()
+    plain._validate_policy()
+    assert "row_concurrency" not in plain.execution  # Unchanged default protocol identity.
+    evaluation({"transport_retries": 3}, row_concurrency=16)._validate_policy()
+    for extra, kwargs in (({"transport_retries": -1}, {}), ({"transport_retries": 11}, {}),
+                          ({"undeclared": 1}, {}), ({}, {"row_concurrency": 0}), ({}, {"row_concurrency": 65})):
+        with pytest.raises(ValueError):
+            evaluation(extra, **kwargs)._validate_policy()

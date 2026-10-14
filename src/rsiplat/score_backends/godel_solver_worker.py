@@ -33,6 +33,62 @@ def require_offline_boundary():
     return snapshot
 
 
+_ROW = {}
+
+
+def _load_solver(path):
+    spec = importlib.util.spec_from_file_location("frozen_solver", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _solve(module, client, row, rpc_timeout):
+    def model_call(prompt):
+        return client.call("model.complete", {"index": row["index"], "prompt": prompt}, timeout_s=rpc_timeout)
+    answer = module.solve(row["prompt"], model_call)
+    if not isinstance(answer, str) or len(answer) > 100_000:
+        raise ValueError("solver must return a bounded answer string")
+    return answer
+
+
+def _init_row_process(solver, queue, rpc_timeout):
+    # Each process loads its own copy of the frozen solver; processes share no solver state.
+    from rsiplat.tool_rpc import FileToolRpcClient
+    _ROW.update(module=_load_solver(solver), client=FileToolRpcClient(queue), timeout=rpc_timeout)
+
+
+def _solve_row(row):
+    return row["index"], _solve(_ROW["module"], _ROW["client"], row, _ROW["timeout"])
+
+
+def _write(output, index, answer, source_sha, total):
+    output.write(json.dumps({"index": index, "answer": answer, "solver_sha256": source_sha}) + "\n")
+    output.flush()
+    print(json.dumps({"completed": index + 1, "total": total}), flush=True)
+
+
+def _solve_concurrently(args, rows, source_sha, output):
+    import multiprocessing
+    from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
+    pool = ProcessPoolExecutor(max_workers=args.concurrency, mp_context=multiprocessing.get_context("fork"),
+                               initializer=_init_row_process, initargs=(args.solver, args.queue, args.rpc_timeout))
+    try:
+        pending = {pool.submit(_solve_row, row) for row in rows}
+        answers, written = {}, 0
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+            for future in done:
+                index, answer = future.result()
+                answers[index] = answer
+            # Keep the retained prediction file an in-order prefix, as in serial mode.
+            while written < len(rows) and rows[written]["index"] in answers:
+                _write(output, rows[written]["index"], answers.pop(rows[written]["index"]), source_sha, len(rows))
+                written += 1
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--solver", type=Path, required=True)
@@ -40,36 +96,31 @@ def main():
     parser.add_argument("--queue", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rpc-timeout", type=int, default=7200)
+    parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--require-boundary", action="store_true")
     args = parser.parse_args()
+    if not 1 <= args.concurrency <= 64:
+        parser.error("--concurrency must be from 1 to 64")
     if args.require_boundary:
         print("RSI_SOLVER_BOUNDARY " + json.dumps(require_offline_boundary()), flush=True)
     # Import only the protected transport bundle, not research workspace code.
     sys.path.insert(0, str(Path(__file__).parents[2]))
     from rsiplat.tool_rpc import FileToolRpcClient
     source_sha = hashlib.sha256(args.solver.read_bytes()).hexdigest()
-    spec = importlib.util.spec_from_file_location("frozen_solver", args.solver)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    rows = json.loads(args.inputs.read_text(encoding="utf-8"))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.concurrency > 1:
+        with args.output.open("x", encoding="utf-8") as output:
+            _solve_concurrently(args, rows, source_sha, output)
+        return
+    module = _load_solver(args.solver)
     client = FileToolRpcClient(args.queue)
     try:
-        rows = json.loads(args.inputs.read_text(encoding="utf-8"))
-        args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("x", encoding="utf-8") as output:
             for row in rows:
-                def model_call(prompt):
-                    return client.call("model.complete", {"index": row["index"], "prompt": prompt},
-                                       timeout_s=args.rpc_timeout)
-                answer = module.solve(row["prompt"], model_call)
-                if not isinstance(answer, str) or len(answer) > 100_000:
-                    raise ValueError("solver must return a bounded answer string")
-                output.write(json.dumps({"index": row["index"], "answer": answer,
-                                         "solver_sha256": source_sha}) + "\n")
-                output.flush()
-                print(json.dumps({"completed": row["index"] + 1, "total": len(rows)}), flush=True)
+                _write(output, row["index"], _solve(module, client, row, args.rpc_timeout), source_sha, len(rows))
     finally:
         client.close()
-
 
 if __name__ == "__main__":
     main()
