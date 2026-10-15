@@ -432,3 +432,33 @@ def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, 
     assert res.timed_out
     # The runner was told to stop between turns before the exec limit.
     assert began + 1200 - 120 - 5 <= seen["deadline"] <= time.time() + 1200 - 120
+
+
+def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: Path, monkeypatch):
+    from rsiplat.agent_process import AgentProcessSpec
+    home = tmp_path / "home"
+    home.mkdir()
+    backend = gpu_host.backend
+    original = backend.exec
+    seen = {}
+
+    def capture(handle, argv, env, timeout_s):
+        if "rsiplat.runner.main" in " ".join(argv):
+            seen["deadline"] = float(env["RSI_SESSION_DEADLINE_AT"])
+        return original(handle, argv, env, timeout_s)
+
+    monkeypatch.setattr(backend, "exec", capture)
+    began = time.time()
+    run_agent_cpu_worker(
+        gpu_host.host_compute(), prompt="grace", timeout_s=1200, session_grace_s=300,
+        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
+        host_home=home, evidence_dir=tmp_path / "evid",
+        env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
+    )
+    assert began + 900 - 5 <= seen["deadline"] <= time.time() + 900
+    driver = {"kind": "openai_compatible", "base_url": "http://x/v1", "model": "m", "api_key_env": "K"}
+    assert AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
+                                          "session_grace_s": 300}).session_grace_s == 300
+    with pytest.raises(ValueError, match="session_grace_s"):
+        AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
+                                       "session_grace_s": 1200})

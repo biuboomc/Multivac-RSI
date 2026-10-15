@@ -138,7 +138,7 @@ def test_provider_blocked_row_scores_wrong_and_other_rows_score_normally(tmp_pat
 
 
 def test_solver_rpc_timeout_outlasts_every_host_retry(tmp_path,monkeypatch):
-    from rsiplat.score_backends.godel_lease import RPC_MARGIN_S,provider_call_bound_s
+    from rsiplat.score_backends.godel_lease import DEFAULT_RPC_MARGIN_S as RPC_MARGIN_S,provider_call_bound_s
     runner,source,calls=fixture(tmp_path,monkeypatch)
     runner.protocol['model']['transport_retries']=3
     with pytest.raises(RuntimeError,match='validating execution argv'):
@@ -147,3 +147,15 @@ def test_solver_rpc_timeout_outlasts_every_host_retry(tmp_path,monkeypatch):
     # Four 120 s attempts plus 2+4+8 s backoff, not a single call timeout.
     assert provider_call_bound_s(runner.protocol['model'])==4*120+14
     assert int(argv[argv.index('--rpc-timeout')+1])==4*120+14+RPC_MARGIN_S
+
+
+def test_solver_rpc_timeout_follows_configured_backoff_and_margin(tmp_path,monkeypatch):
+    from rsiplat.score_backends.godel_lease import provider_call_bound_s
+    runner,source,calls=fixture(tmp_path,monkeypatch)
+    runner.protocol['model'].update(transport_retries=3,transport_backoff_cap_s=3,rpc_margin_s=30)
+    with pytest.raises(RuntimeError,match='validating execution argv'):
+        runner._trial(source,[('public fixture prompt','A')],task='gpqa',repeat=0,run_dir=tmp_path/'trial')
+    argv=next(call for call in calls if isinstance(call,list))
+    # Backoff 2+3+3 s under the configured cap; margin from the protocol.
+    assert provider_call_bound_s(runner.protocol['model'])==4*120+8
+    assert int(argv[argv.index('--rpc-timeout')+1])==4*120+8+30

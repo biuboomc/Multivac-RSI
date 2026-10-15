@@ -173,6 +173,20 @@ def _retry_bound(name: str) -> int:
     return int(raw)
 
 
+def _seconds(name: str, default: float) -> float:
+    """Configured pause from ``name``, between zero and one hour."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds") from None
+    if not math.isfinite(value) or not 0 <= value <= 3600:
+        raise ValueError(f"{name} must be between 0 and 3600 seconds")
+    return value
+
+
 def _session_deadline_at() -> float | None:
     """Wall-clock time before the Host's exec limit, set by the Agent transport."""
     raw = os.environ.get("RSI_SESSION_DEADLINE_AT", "").strip()
@@ -345,6 +359,8 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 provider_refusal_retries=_provider_refusal_retries(),
                 continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
+                driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
+                driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
             )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "session_time", "agent"}

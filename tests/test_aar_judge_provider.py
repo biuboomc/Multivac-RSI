@@ -243,3 +243,22 @@ def test_reasoning_allowance_extends_hidden_budget_and_identity(monkeypatch):
     assert spec.fingerprint()!=plain.fingerprint()
     with pytest.raises(ValueError):
         AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',reasoning_allowance=-1)
+
+
+def test_judge_backoff_cap_is_configured_and_default_keeps_identity(monkeypatch):
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    def opener(request,timeout):
+        raise HTTPError(request.full_url,503,'unavailable',{},None)
+    delays=[]
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',max_attempts=8,backoff_cap_s=10)
+    judge=AarOpenAIJudge(spec,opener=opener,sleep=delays.append)
+    with pytest.raises(AarJudgeProtocolError,match='configured retries'):
+        judge('selected-judge','Prompt')
+    assert delays==[1,2,4,8,10,10,10]
+    default=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY')
+    assert default.fingerprint()==AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',
+                                                       backoff_cap_s=30.0).fingerprint()
+    assert spec.fingerprint()!=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',
+                                                    max_attempts=8).fingerprint()
+    with pytest.raises(ValueError,match='backoff cap'):
+        AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',backoff_cap_s=0)

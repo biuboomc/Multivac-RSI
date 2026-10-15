@@ -34,12 +34,18 @@ class AgentProcessSpec:
     env: Mapping[str, str] = field(default_factory=dict)
     evidence: AgentEvidenceSpec = field(default_factory=AgentEvidenceSpec)
     driver_transport: Mapping = field(default_factory=dict)
+    # Seconds before timeout_s at which the runner stops between turns;
+    # None uses min(900, timeout_s // 10).
+    session_grace_s: int | None = None
 
     def __post_init__(self) -> None:
         if not self.harness.strip() or self.harness == "stub":
             raise ValueError("autonomous runs require an actual Agent harness")
         if self.timeout_s < 1:
             raise ValueError("Agent process timeout_s must be positive")
+        if self.session_grace_s is not None and (type(self.session_grace_s) is not int
+                                                 or not 0 < self.session_grace_s < self.timeout_s):
+            raise ValueError("Agent session_grace_s must be a positive integer below timeout_s")
         object.__setattr__(self, "env", freeze_json(self.env))
         from rsiplat.driver_transport import validate_transport
         object.__setattr__(self,'driver_transport',freeze_json(validate_transport(self.driver_transport)))
@@ -58,7 +64,8 @@ class AgentProcessSpec:
                    session_id=str(raw.get("session_id") or "agent"),
                    env=dict(raw.get("env") or {}),
                    evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})),
-                   driver_transport=raw.get('driver_transport',{}))
+                   driver_transport=raw.get('driver_transport',{}),
+                   session_grace_s=raw.get('session_grace_s'))
 
 
 def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | None = None) -> dict[str, str]:

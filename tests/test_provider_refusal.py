@@ -109,3 +109,21 @@ def test_driver_retries_do_not_cover_other_turn_errors(tmp_path):
         stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':1}),
         progress_reader=lambda:{'completed_attempts':0},driver_retries=5,sleep=lambda s:pytest.fail('no retry'))
     assert report['stop']=='turn_error' and report['turns']==1
+
+
+def test_driver_retry_backoff_is_configured(tmp_path,monkeypatch):
+    from rsiplat.runner.main import _seconds
+    waits=[]
+    class Harness:
+        def run_turn(self,prompt,session_id=None):
+            return HarnessTurnResult((),status='error',error='502 driver_upstream_failed',error_kind='driver_upstream_failed')
+    stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':3})
+    report=run_owned_session(Harness(),prompt='objective',workdir=tmp_path,session_id='s',stop=stop,
+        progress_reader=lambda:{'completed_attempts':0},driver_retries=4,sleep=waits.append,
+        driver_backoff_s=30,driver_backoff_cap_s=75)
+    assert report['stop']=='driver_upstream_failed' and waits==[30,60,75,75]
+    monkeypatch.setenv('RSI_DRIVER_RETRY_BACKOFF_CAP_S','120')
+    assert _seconds('RSI_DRIVER_RETRY_BACKOFF_CAP_S',60)==120 and _seconds('RSI_UNSET_BACKOFF',5)==5
+    monkeypatch.setenv('RSI_DRIVER_RETRY_BACKOFF_S','-1')
+    with pytest.raises(ValueError,match='between 0 and 3600'):
+        _seconds('RSI_DRIVER_RETRY_BACKOFF_S',5)

@@ -58,7 +58,7 @@ def resolve_agent_runner_image(image: str | None = None) -> str:
     return assert_image_digest_pinned(raw)
 
 
-def session_grace_s(timeout_s) -> int:
+def default_session_grace_s(timeout_s) -> int:
     """Time a runner keeps after its session deadline to report and exit."""
     return min(900, max(1, int(timeout_s) // 10))
 
@@ -520,6 +520,7 @@ def run_agent_cpu_worker(
     native_evidence: Any = None,
     artifacts_resolve: Callable | None = None,
     lease_role: Role = Role.WORKER,
+    session_grace_s: int | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -625,7 +626,8 @@ def run_agent_cpu_worker(
             )
             # The runner stops between turns before the exec limit kills it,
             # so its report, trace and checkpoint are still written.
-            merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + timeout_s - session_grace_s(timeout_s))
+            grace = session_grace_s if session_grace_s is not None else default_session_grace_s(timeout_s)
+            merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + timeout_s - grace)
             result = compute.exec(
                 lid,
                 agent_cpu_argv(

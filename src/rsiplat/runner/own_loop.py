@@ -126,6 +126,8 @@ def run_owned_session(
     provider_refusal_retries: int = 0,
     continuation_retries: int = 0,
     driver_retries: int = 0,
+    driver_backoff_s: float = 5,
+    driver_backoff_cap_s: float = 60,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
@@ -221,7 +223,7 @@ def run_owned_session(
         if getattr(result,"error_kind",None)=="driver_upstream_failed" and driver_retried < driver_retries:
             driver_retried += 1
             _record_retry(workdir, "driver_retry", session_id, turn, driver_retried, getattr(result, "error", None))
-            sleep(min(60, 5 * driver_retried))
+            sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
             current = DRIVER_RETRY_NOTICE
             continue
 

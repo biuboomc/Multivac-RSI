@@ -35,6 +35,8 @@ class AarJudgeProviderSpec:
     provider_attempt_budget: int | None = None
     # Hidden thinking tokens a reasoning judge spends before its visible answer.
     reasoning_allowance: int = 0
+    # Longest pause between retries; the window grows with max_attempts.
+    backoff_cap_s: float = 30.0
 
     def __post_init__(self):
         if not self.base_url.startswith(("http://", "https://")) or not self.base_url.rstrip("/").endswith("/v1"):
@@ -47,6 +49,8 @@ class AarJudgeProviderSpec:
             raise ValueError("AAR judge token allowance must be positive")
         if type(self.reasoning_allowance) is not int or self.reasoning_allowance < 0:
             raise ValueError("AAR judge reasoning allowance must be a non-negative integer")
+        if type(self.backoff_cap_s) not in (int, float) or not 0 < self.backoff_cap_s <= 3600:
+            raise ValueError("AAR judge backoff cap must be between zero and 3600 seconds")
         if self.provider_attempt_budget is not None and (
             type(self.provider_attempt_budget) is not int or self.provider_attempt_budget < 1):
             raise ValueError("AAR judge provider attempt budget must be positive")
@@ -59,6 +63,8 @@ class AarJudgeProviderSpec:
                   "verdict_suffix_sha256":hashlib.sha256(VERDICT_SUFFIX.encode()).hexdigest()}
         if self.reasoning_allowance:
             public["reasoning_allowance"] = self.reasoning_allowance
+        if self.backoff_cap_s != 30.0:
+            public["backoff_cap_s"] = self.backoff_cap_s
         blob = json.dumps(public,sort_keys=True,separators=(',',':')).encode()
         return 'aar-judge-provider@sha256:'+hashlib.sha256(blob).hexdigest()
 
@@ -163,7 +169,7 @@ class AarOpenAIJudge:
                 self._record_outcome(identifier,attempt+1,outcome)
                 return verdict
             if attempt + 1 < self.spec.max_attempts:
-                self.sleep(min(2 ** attempt, 30))
+                self.sleep(min(2 ** attempt, self.spec.backoff_cap_s))
         raise AarJudgeProtocolError("AAR judge provider unavailable after configured retries")
 
     def _record_outcome(self, identifier: str, attempt: int, outcome: str,
