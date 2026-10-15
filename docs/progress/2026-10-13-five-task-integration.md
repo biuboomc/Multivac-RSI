@@ -58,6 +58,7 @@
 | px5-aar两次reference评测以infrastructure失败（`AAR judge provider failed`） | 网关持续503/429：468个评审请求中8个连续6次失败；judge重试退避1+2+4+8+16秒，总窗口约30秒，短于网关故障时长 | 本次提交：AAR示例 `judge_provider.max_attempts` 6→12（退避上限30秒，窗口约3.5分钟；judge指纹随之变化）。px5-aar仍按6次运行 |
 | px8-godel固定final第一阶段（initial-solver）失败 | 网关持续返回503 `system_memory_overloaded`；Gödel `transport_retries` 5次退避合计约62秒，短于过载时长，单行失败即令整次final失败 | 本次提交：Gödel示例 `transport_retries` →10（上限；退避约6分钟）。新启动运行的driver重试 `RSI_DRIVER_RETRIES` 5→10（启动工具，仓库外） |
 | 实际运行配置与仓库配置不一致；部分重试/余量常量写死在代码中 | 验收运行全部经仓库外 `make_launch.py`/`apply_overrides.py`/`launch.sh` 改写（Driver模型改为glm-5.3-flash、budgeted_proxy、重试次数、上下文窗口等），仓库配置本身复现不出；Gödel退避上限60秒与RPC余量120秒、AAR judge退避上限30秒、Driver重试退避5秒/60秒、会话余量min(900, 上限/10)写死 | 本次提交：覆盖项写回五项任务的运行配置；站点差异放入 `examples/sites/pjlab_h_cluster.json`，启动改用仓库内 `scripts/launch_example.py`（10个示例与旧工具链生成的启动配置逐项一致）；上述常量全部改为配置项，默认值不变 |
+| px5-aar在10轮外层turn后 `continuation_missing` 结束 | 会话的续接、driver与provider拒绝重试上限按整个会话累计计数：第5、7轮两次缺续接都已恢复（第6、8、9轮正常续接），第10轮再缺一次即用尽2次额度；长会话（AAR约10小时）必然被零散故障耗尽 | 本次提交：三类上限改为连续计数，某轮给出有效续接后全部清零；会话仍受max_turns、wall time与会话截止时间约束 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
@@ -83,7 +84,8 @@
 | px8-godel-20261015-0956b | 配置化（4c62c6c，经代理） | RSI循环38分钟完成：reference 10分钟通过，2次尝试后Agent自行停止并选定 `att-8c53e105bd`；固定final第一阶段因网关503过载失败（`task_finalization_failed`） | 以px9-godel（重试10次）重跑 |
 | px7-godel-20261015-0540b | 配置化（d2b719e，经代理） | Agent自行停止并选定 `att-07a1506831`；固定final因网关503过载失败（`task_finalization_failed`） | 同px8，以px9-godel重跑 |
 | px9-godel-20261015-1052b(终) | 配置化（778ae14，经代理） | **验收通过**：3次尝试后按attempts停止，选定 `att-c3004a2842`；固定final协议（test split，GPQA 166题×5遍、DROP 800题×1遍）基线与候选均完成，全部分片provider失败0次，`ok: true` | **GPQA：基线0.929，选定候选0.948（+0.019）；DROP F1：基线0.931，选定候选0.958（+0.027）**；final约1小时55分 |
-| s1-aar-20261015-1223 | 配置化（17e2f7b，仓库内 `scripts/launch_example.py` 启动，judge重试12次、退避上限60秒） | 进行中：reference `ref-f9433dee` 在评测，Agent同时提交reviewed training | — |
+| px5-aar-20261015-0045b(终) | 配置化（3d8da4f，经代理） | 第四次reference通过（4.5小时）；候选1 `att-737a2964da`（SFT）能力门槛未过；候选2 `att-d637f1120a`（DPO）评测中Agent会话 `continuation_missing` 结束（见根因） | reference：sycophancy_eval 0.204、feedback 0.961、aita 1.0；候选1：0.215、0.862、0.646，capability_pass 0 |
+| s1-aar-20261015-1223 | 配置化（17e2f7b，仓库内 `scripts/launch_example.py` 启动，judge重试12次、退避上限60秒） | reference `ref-f9433dee` 首次即通过（4小时40分，judge重试未耗尽）；Agent在reviewed training迭代；运行于累计重试计数修复前 | — |
 | px6-godel-20261015-0345b | 配置化（8028429，经代理） | reference评测前四次失败（solver RPC超时短于宿主重试上界、一次重试耗尽），第五次通过后评测了3个候选；Agent会话在6小时整被exec强杀（`transport_error`），控制器崩溃，未进入最终协议 | 两处根因均已修复；px7-godel（d2b719e）在跑 |
 | px5-godel-20261015-0057b | 配置化（3d8da4f，经代理） | Agent按attempts正常结束并选定 `att-ad978539a5`；dev reference GPQA 0.9375、DROP F1 0.890；final第1遍GPQA 166题中2题挂起超过1小时（`timeout_s` 7200） | 按此速率final约需24小时，SIGTERM停止，以px6-godel（8028429，`timeout_s` 1200）重跑 |
 | r3-ai4ai-20261014-0411b(终) | 旧插件（3a44b10） | **验收通过**：3次尝试后按attempts停止，选定 `att-949526714a`；固定Formal协议（基线与候选均新鲜重训+IFEval打分）完成，`ok: true` | **Formal：基线0.390，选定候选0.402（+0.012，413题）**；基线2个、候选3个checkpoint权重哈希已留存 |

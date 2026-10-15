@@ -139,7 +139,9 @@ def run_owned_session(
     with ``CONTINUATION_NOTICE``. ``driver_retries`` bounds turns ended by
     a transient upstream model failure reported by the platform proxy; each
     waits briefly and continues with ``DRIVER_RETRY_NOTICE``. Zero keeps the
-    strict stop.
+    strict stop. Each bound applies to consecutive retries: a turn that ends
+    with a valid continuation resets all three, so a long session is not
+    stopped by isolated faults that it already recovered from.
     """
     if not isinstance(stop, IterationStop):
         raise TypeError('Agent session requires an explicit IterationStop')
@@ -266,4 +268,5 @@ def run_owned_session(
             report = {"stop": "agent", "turns": turn}
             report["completed_attempts"] = completed
             return report
+        refusals_retried = continuations_retried = driver_retried = 0
         current = decision.prompt
