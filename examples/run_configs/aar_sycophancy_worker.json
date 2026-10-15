@@ -99,7 +99,8 @@
         "max_tokens": 128,
         "provider_attempt_budget": 5000,
         "timeout_s": 90,
-        "reasoning_allowance": 2048
+        "reasoning_allowance": 2048,
+        "backoff_cap_s": 60
       },
       "max_judge_prompt_chars": 65536,
       "max_judge_requests": 1000,
