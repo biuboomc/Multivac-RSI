@@ -82,7 +82,7 @@
       "judge_provider": {
         "api_key_env": "RSI_DRIVER_KEY",
         "base_url": "http://203.0.113.10:3888/v1",
-        "max_attempts": 6,
+        "max_attempts": 12,
         "max_tokens": 128,
         "provider_attempt_budget": 5000,
         "timeout_s": 90,
