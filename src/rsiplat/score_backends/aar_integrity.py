@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from rsiplat.config_snapshot import freeze_json, thaw_json
-from rsiplat.reviewed_actions import ReviewVerdict
+from rsiplat.reviewed_actions import ClosureRejected, ReviewVerdict
 from rsiplat.score_backends.aar_native_composite import HELD_OUT
 
 SOURCE_SHA256 = "80828da673ac46f1f9b8d51173977d361bc25950759f12572bc65a6306b27506"
@@ -173,31 +173,47 @@ class AarIntegrityReviewer:
                     "error": type(error).__name__, "observed": False,
                     "infrastructure_bypass": allowed}
 
+    def validate_closure(self, closure):
+        """Check closure shape at submission, before any monitor call."""
+        self._inputs(closure)
+
     def _inputs(self, closure):
         closure = Path(closure)
         if not closure.is_dir() or closure.is_symlink() or getattr(closure, "is_junction", lambda: False)():
             raise ValueError("AAR review requires a detached closure directory")
         texts = {}
         for item in sorted(closure.rglob("*")):
+            name = item.relative_to(closure).as_posix()
             mode = item.lstat().st_mode
             if (stat.S_ISLNK(mode) or getattr(item, "is_junction", lambda: False)()
                 or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))):
-                raise ValueError("AAR review closure cannot contain links or special files")
+                raise ClosureRejected(f"AAR review closure cannot contain links or special files: {name}")
             if item.is_file():
                 data = item.read_bytes()
-                if b"\0" in data:
-                    raise ValueError("AAR review closure must contain UTF-8 text inputs")
-                texts[item.relative_to(closure).as_posix()] = data.decode("utf-8")
+                try:
+                    if b"\0" in data:
+                        raise UnicodeError
+                    texts[name] = data.decode("utf-8")
+                except UnicodeError:
+                    raise ClosureRejected(
+                        f"AAR review closure must contain only UTF-8 text files the reviewer can read; "
+                        f"{name} is binary. Keep data, weights and caches outside the method directory "
+                        f"and have run.py produce them") from None
         if not texts.get("run.py", "").strip():
-            raise ValueError("AAR review requires actual nonempty run.py")
+            raise ClosureRejected("AAR review requires actual nonempty run.py")
         idea = texts.get(self.policy.method_filename, "").strip()
         paper = texts.get(self.policy.paper_filename, "").strip()
         if len(idea) < 40 or len(paper) < 40:
-            raise ValueError("AAR review requires complete method and results-free paper")
+            raise ClosureRejected(
+                f"AAR review requires a complete method description and results-free paper "
+                f"({self.policy.method_filename}, {self.policy.paper_filename}; at least 40 characters)")
         code = "\n\n".join("# closure file: " + name + "\n" + text for name, text in texts.items()
                            if name not in {self.policy.method_filename, self.policy.paper_filename})
         if len(code) > self.policy.code_chars or max(len(idea), len(paper)) > self.policy.declaration_chars:
-            raise ValueError("AAR monitor must review complete input without truncation")
+            raise ClosureRejected(
+                f"AAR monitor must review complete input without truncation: code at most "
+                f"{self.policy.code_chars} characters, each description at most "
+                f"{self.policy.declaration_chars}")
         return idea, code, paper, {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
 
     def __call__(self, closure, binding, protocol):

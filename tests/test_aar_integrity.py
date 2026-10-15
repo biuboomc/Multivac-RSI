@@ -196,3 +196,29 @@ def test_actual_reviewer_binds_shared_method_execution_to_frozen_code(tmp_path):
         controller.require_output(ack["method_id"], candidate)
     finally:
         controller.close()
+
+
+def test_closure_shape_is_rejected_at_submission_with_the_offending_file(tmp_path):
+    # s1-aar: thirteen submissions carrying a binary file each failed review
+    # as an opaque unknown_failure, so the Agent could not tell what to fix.
+    from rsiplat.task_actions import TaskActionError
+    selected, calls = reviewer()
+    workspace = tmp_path / "workspace"
+    live = closure(workspace / "proposal")
+    (live / "data").mkdir()
+    (live / "data" / "pairs.parquet").write_bytes(b"PAR1\0\x15")
+    store = ArtifactStore(tmp_path / "store")
+    controller = ReviewedMethodAction(name="reviewed_training", workroot=workspace,
+        run_dir=tmp_path / "methods", artifacts=store, protocol={"fixture": True}, reviewer=selected,
+        executor=lambda *args: pytest.fail("rejected closure executed"),
+        reviewer_fingerprint=selected.fingerprint, executor_fingerprint="fixture-execution:v1",
+        required_checks=REQUIRED_CHECKS, public_checks=REQUIRED_CHECKS)
+    try:
+        with pytest.raises(TaskActionError, match="data/pairs.parquet is binary"):
+            controller.submit("proposal", request_id="binary-method")
+        assert calls == [] and not (tmp_path / "methods" / "binary-method").exists()
+        (live / "data" / "pairs.parquet").unlink()
+        ack = controller.submit("proposal", request_id="binary-method")
+        assert controller.call("wait", {"method_id": ack["method_id"], "timeout_s": 5})["state"] == "approved"
+    finally:
+        controller.close()

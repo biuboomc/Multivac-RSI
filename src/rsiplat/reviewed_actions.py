@@ -31,6 +31,14 @@ def _digest(value):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+class ClosureRejected(ValueError):
+    """A reviewer's rejection of a closure's shape, safe to show the Agent.
+
+    Reviewers raise it only with fixed text that names files from the
+    Agent's own closure, so the submitting Agent can correct and resubmit.
+    """
+
+
 @dataclass(frozen=True)
 class ReviewVerdict:
     approved: bool
@@ -239,6 +247,12 @@ class ReviewedMethodAction:
             frozen = self.artifacts.resolve(ref)
             if ref.size_bytes > self.max_bytes or any(not (frozen / name).is_file() for name in self.required_files):
                 raise TaskActionError("method closure is too large or lacks required files")
+            validate = getattr(self.reviewer, "validate_closure", None)
+            if validate is not None:
+                try:
+                    validate(frozen)
+                except ClosureRejected as error:
+                    raise TaskActionError(str(error)) from None
             binding = MethodBinding(identifier, ref, self.protocol_sha256,
                                     self.reviewer_fingerprint, self.executor_fingerprint)
             entry = _Method(binding, str(path))
