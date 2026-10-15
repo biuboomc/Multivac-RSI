@@ -402,3 +402,33 @@ def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
 @pytest.fixture(autouse=True)
 def configured_test_runner_image(monkeypatch):
     monkeypatch.setenv("RSI_AGENT_RUNNER_IMAGE", TEST_RUNNER_IMAGE)
+
+
+def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, tmp_path: Path, monkeypatch):
+    """A runner killed at the exec limit never dumps live env; report, do not crash."""
+    from rsiplat.compute.lease import ExecResult
+    home = tmp_path / "home"
+    home.mkdir()
+    backend = gpu_host.backend
+    backend.omit_live_env = True
+    original = backend.exec
+    seen = {}
+
+    def killed_at_limit(handle, argv, env, timeout_s):
+        result = original(handle, argv, env, timeout_s)
+        if "rsiplat.runner.main" in " ".join(argv):
+            seen["deadline"] = float(env["RSI_SESSION_DEADLINE_AT"])
+            return ExecResult(result.exit_code or 124, result.stdout, result.stderr, result.duration_s, timed_out=True)
+        return result
+
+    monkeypatch.setattr(backend, "exec", killed_at_limit)
+    began = time.time()
+    res = run_agent_cpu_worker(
+        gpu_host.host_compute(), prompt="killed at limit", timeout_s=1200,
+        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
+        host_home=home, evidence_dir=tmp_path / "evid", require_live_env=True,
+        env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
+    )
+    assert res.timed_out
+    # The runner was told to stop between turns before the exec limit.
+    assert began + 1200 - 120 - 5 <= seen["deadline"] <= time.time() + 1200 - 120

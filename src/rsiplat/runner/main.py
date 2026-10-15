@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -172,6 +173,20 @@ def _retry_bound(name: str) -> int:
     return int(raw)
 
 
+def _session_deadline_at() -> float | None:
+    """Wall-clock time before the Host's exec limit, set by the Agent transport."""
+    raw = os.environ.get("RSI_SESSION_DEADLINE_AT", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError("RSI_SESSION_DEADLINE_AT must be a wall-clock timestamp") from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("RSI_SESSION_DEADLINE_AT must be a wall-clock timestamp")
+    return value
+
+
 def _provider_refusal_retries() -> int:
     return _retry_bound("RSI_PROVIDER_REFUSAL_RETRIES")
 
@@ -326,12 +341,13 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 progress_reader=owned_progress_from_gate,
                 deadline_at=start_cfg.get('iteration_deadline_at'),
                 budget_deadline_at=start_cfg.get('run_deadline_at'),
+                session_deadline_at=_session_deadline_at(),
                 provider_refusal_retries=_provider_refusal_retries(),
                 continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
             )
             ok = (
-                report.get("stop") in {"attempts", "wall_time", "agent"}
+                report.get("stop") in {"attempts", "wall_time", "session_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts
             )
             if ok:

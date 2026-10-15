@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 21600,
+    "timeout_s": 36000,
     "session_id": "godel-agent",
     "evidence": {
       "native_trace": "required",

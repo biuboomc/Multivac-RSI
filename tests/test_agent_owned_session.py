@@ -266,3 +266,50 @@ def test_expired_deadline_preserves_unknown_progress_when_gate_unreachable(tmp_p
         stop=IterationStop.from_mapping({'mode':'agent_decides'}),budget_deadline_at=1000,
         wall_clock=lambda:1001,progress_reader=unavailable)
     assert report=={'stop':'budget_exhausted','turns':0,'completed_attempts':None}
+
+
+def test_session_deadline_ends_research_before_the_exec_limit(tmp_path):
+    now=[1000];calls=[]
+    class Harness:
+        def run_turn(self,prompt,*,session_id):
+            calls.append(prompt);now[0]=1500
+            return SimpleNamespace(status='ok',error=None,messages=(),meta={'rsi_next':{'prompt':'again'}})
+    report=run_owned_session(Harness(),prompt='goal',workdir=tmp_path,
+        stop=IterationStop.from_mapping({'mode':'attempts','min_attempts':1,'max_attempts':3}),
+        budget_deadline_at=5000,session_deadline_at=1400,wall_clock=lambda:now[0],
+        progress_reader=lambda:{'completed_attempts':2,'feedback_read':True})
+    assert report=={'stop':'session_time','turns':1,'completed_attempts':2}
+    assert calls==['goal']
+
+
+@pytest.mark.parametrize('selection,expected_ok', [(None, False), ('chosen', True)])
+def test_session_deadline_success_requires_selection(tmp_path, monkeypatch, capsys, selection, expected_ok):
+    from rsiplat.runner.main import _run_harness
+    from rsiplat.runner.stub import StubHarness
+    class Harness(StubHarness):
+        def start(self, *, workdir, config): pass
+        def stop(self): pass
+    seen = {}
+    def owned(*args, **kw):
+        seen.update(kw)
+        return {'stop': 'session_time', 'turns': 4, 'completed_attempts': 2}
+    monkeypatch.setattr('rsiplat.runner.main.load_harness', lambda name: Harness())
+    monkeypatch.setattr('rsiplat.runner.own_loop.run_owned_session', owned)
+    monkeypatch.setattr('rsiplat.runner.main.owned_progress_from_gate',
+                        lambda: {'completed_attempts': 2, 'selected_attempt_id': selection})
+    monkeypatch.setenv('RSI_AGENT_RUNTIME_CONFIG', json.dumps({'iteration_stop':
+                       {'mode': 'attempts', 'min_attempts': 2, 'max_attempts': 3}}))
+    monkeypatch.setenv('RSI_SESSION_DEADLINE_AT', '1234.5')
+    args = SimpleNamespace(harness='stub', prompt='goal', session_id='agent')
+    assert _run_harness(args, tmp_path) == (0 if expected_ok else 1)
+    assert seen['session_deadline_at'] == 1234.5
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report['ok'] is expected_ok
+
+
+@pytest.mark.parametrize('raw', ['soon', 'nan', '-1'])
+def test_invalid_session_deadline_is_refused(monkeypatch, raw):
+    from rsiplat.runner.main import _session_deadline_at
+    monkeypatch.setenv('RSI_SESSION_DEADLINE_AT', raw)
+    with pytest.raises(ValueError, match='wall-clock'):
+        _session_deadline_at()

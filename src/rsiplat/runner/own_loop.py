@@ -121,6 +121,7 @@ def run_owned_session(
     progress_reader: Callable[[], Mapping[str, Any]] | None = None,
     deadline_at: float | None = None,
     budget_deadline_at: float | None = None,
+    session_deadline_at: float | None = None,
     wall_clock: Callable[[], float] | None = None,
     provider_refusal_retries: int = 0,
     continuation_retries: int = 0,
@@ -165,7 +166,7 @@ def run_owned_session(
         return {}
 
     started = time.monotonic()
-    for deadline in (deadline_at,budget_deadline_at):
+    for deadline in (deadline_at,budget_deadline_at,session_deadline_at):
         if deadline is not None and (type(deadline) not in (int,float)
             or not math.isfinite(deadline) or deadline<0):
             raise ValueError('session deadlines must be finite wall-clock timestamps')
@@ -173,7 +174,8 @@ def run_owned_session(
         raise ValueError('iteration deadline requires a wall_time stop policy')
     clock=wall_clock or time.time
     deadlines=[(value,reason) for value,reason in
-        ((deadline_at,'wall_time'),(budget_deadline_at,'budget_exhausted')) if value is not None]
+        ((deadline_at,'wall_time'),(budget_deadline_at,'budget_exhausted'),
+         (session_deadline_at,'session_time')) if value is not None]
     deadlines.sort(key=lambda item:item[0])
     def time_stop():
         if deadlines and clock()>=deadlines[0][0]:

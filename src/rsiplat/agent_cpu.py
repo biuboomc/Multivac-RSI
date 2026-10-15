@@ -15,6 +15,7 @@ import hashlib
 import os
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -55,6 +56,11 @@ def resolve_agent_runner_image(image: str | None = None) -> str:
     env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
     raw = (image or env_img).strip()
     return assert_image_digest_pinned(raw)
+
+
+def session_grace_s(timeout_s) -> int:
+    """Time a runner keeps after its session deadline to report and exit."""
+    return min(900, max(1, int(timeout_s) // 10))
 
 
 def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None,
@@ -617,6 +623,9 @@ def run_agent_cpu_worker(
             ensure_workspace_agents_for_codex_sandbox(
                 compute, lid, work, host_home=home
             )
+            # The runner stops between turns before the exec limit kills it,
+            # so its report, trace and checkpoint are still written.
+            merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + timeout_s - session_grace_s(timeout_s))
             result = compute.exec(
                 lid,
                 agent_cpu_argv(
@@ -677,7 +686,9 @@ def run_agent_cpu_worker(
                     lid,
                     workdir=work,
                     evidence_dir=evid,
-                    nails_required=must_live,
+                    # A killed runner never dumped its live env; the
+                    # timed-out session is reported, not a policy breach.
+                    nails_required=must_live and not getattr(result, "timed_out", False),
                     merged_env=merged,
                     timeout_s=timeout_s,
                 )
