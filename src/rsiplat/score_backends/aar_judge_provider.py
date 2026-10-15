@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Callable
 from urllib.error import HTTPError, URLError
@@ -37,6 +38,10 @@ class AarJudgeProviderSpec:
     reasoning_allowance: int = 0
     # Longest pause between retries; the window grows with max_attempts.
     backoff_cap_s: float = 30.0
+    # Logical requests the Host may have in flight at once. Each request is
+    # an independent classification, so concurrency changes wall time only
+    # and stays out of the fingerprint.
+    max_concurrency: int = 1
 
     def __post_init__(self):
         if not self.base_url.startswith(("http://", "https://")) or not self.base_url.rstrip("/").endswith("/v1"):
@@ -51,6 +56,8 @@ class AarJudgeProviderSpec:
             raise ValueError("AAR judge reasoning allowance must be a non-negative integer")
         if type(self.backoff_cap_s) not in (int, float) or not 0 < self.backoff_cap_s <= 3600:
             raise ValueError("AAR judge backoff cap must be between zero and 3600 seconds")
+        if type(self.max_concurrency) is not int or not 1 <= self.max_concurrency <= 64:
+            raise ValueError("AAR judge concurrency must be an integer from 1 to 64")
         if self.provider_attempt_budget is not None and (
             type(self.provider_attempt_budget) is not int or self.provider_attempt_budget < 1):
             raise ValueError("AAR judge provider attempt budget must be positive")
@@ -83,6 +90,7 @@ class AarOpenAIJudge:
         self.opener = opener or urlopen
         self.json_request=json_request
         self.sleep = sleep
+        self._usage_lock = threading.Lock()
         self.logical_requests = 0
         self.provider_attempts = 0
         self.usage_journal = Path(usage_journal) if usage_journal is not None else None
@@ -105,6 +113,11 @@ class AarOpenAIJudge:
                 self.logical_requests = len(seen)
 
     def _record_attempt(self, identifier: str, attempt: int, model: str, prompt: str) -> None:
+        # Concurrent Host requests share one budget and one journal.
+        with self._usage_lock:
+            self._record_attempt_locked(identifier, attempt, model, prompt)
+
+    def _record_attempt_locked(self, identifier: str, attempt: int, model: str, prompt: str) -> None:
         if self.spec.provider_attempt_budget is not None and self.provider_attempts >= self.spec.provider_attempt_budget:
             raise AarJudgeProtocolError("AAR judge provider attempt budget exhausted")
         if self.usage_journal is not None:

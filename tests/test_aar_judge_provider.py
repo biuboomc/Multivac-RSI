@@ -262,3 +262,26 @@ def test_judge_backoff_cap_is_configured_and_default_keeps_identity(monkeypatch)
                                                     max_attempts=8).fingerprint()
     with pytest.raises(ValueError,match='backoff cap'):
         AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',backoff_cap_s=0)
+
+
+def test_provider_attempt_budget_holds_under_concurrent_calls(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','sk-test-private')
+    path=tmp_path/'private-usage/attempts.jsonl'
+    spec=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY',
+                              max_attempts=1,provider_attempt_budget=5,max_concurrency=8)
+    gate=threading.Barrier(8)
+    def opener(request,timeout):
+        return Response('YES')
+    judge=AarOpenAIJudge(spec,usage_journal=path,opener=opener)
+    def call(_):
+        gate.wait(5)
+        try:
+            return judge('selected-judge','Private prompt')
+        except AarJudgeProtocolError:
+            return 'refused'
+    with ThreadPoolExecutor(8) as pool:
+        results=list(pool.map(call,range(8)))
+    assert results.count(True)==5 and results.count('refused')==3
+    assert judge.private_usage()=={'logical_requests':5,'provider_attempts':5}
+    assert len(path.read_text().splitlines())==5

@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 from typing import Callable, Mapping
 
@@ -113,13 +114,15 @@ class HostJudgeService:
 
     def __init__(self, mailbox: AarJudgeMailbox, *, model_map: Mapping[str, str],
                  judge: Callable[[str, str], bool | None], max_requests: int,
-                 max_prompt_chars=20000):
+                 max_prompt_chars=20000, concurrency: int = 1):
         if not callable(judge) or not model_map or any(not key or not value for key, value in model_map.items()):
             raise ValueError("AAR judge requires a configured provider and model mapping")
         if type(max_prompt_chars) is not int or max_prompt_chars < 1:
             raise ValueError("AAR judge prompt limit must be positive")
         if type(max_requests) is not int or max_requests < 1:
             raise ValueError("AAR judge request budget must be positive")
+        if type(concurrency) is not int or not 1 <= concurrency <= 64:
+            raise ValueError("AAR judge concurrency must be an integer from 1 to 64")
         self._owner_file = (mailbox.root / "host.lock").open("a+b")
         os.chmod(mailbox.root / "host.lock", 0o600)
         try:
@@ -135,8 +138,15 @@ class HostJudgeService:
         self.mailbox, self.model_map = mailbox, dict(model_map)
         self.judge, self.max_prompt_chars, self.max_requests = judge, max_prompt_chars, max_requests
         self._drain_lock = threading.RLock()
+        self._count_lock = threading.Lock()
         self.completed = self.skipped = self.rejected = self.failed = 0
         self._restored_orphans = set()
+        # Claims whose provider call is still running in this Host; any other
+        # claim without a reply belongs to a Host that died mid-call.
+        self._inflight: set[str] = set()
+        self._call_failure: BaseException | None = None
+        self._concurrency = concurrency
+        self._pool = ThreadPoolExecutor(concurrency, thread_name_prefix="aar-judge") if concurrency > 1 else None
         try:
             self._restore_usage()
         except BaseException:
@@ -144,6 +154,10 @@ class HostJudgeService:
             raise
 
     def close(self) -> None:
+        if self._pool is not None:
+            # Host-only; the evaluator worker imports this module without it.
+            from rsiplat.controller_stop import close_pool
+            close_pool(self._pool)
         self._owner_file.close()
 
     def __enter__(self):
@@ -184,13 +198,18 @@ class HostJudgeService:
             return self._drain_once()
 
     def _drain_once(self) -> int:
+        if self._call_failure is not None:
+            raise AarJudgeProtocolError("AAR judge reply could not be recorded") from self._call_failure
         handled = 0
         for path in sorted(self.mailbox.requests.glob("*.json")):
             identifier = path.stem
             if not _IDENTIFIER.fullmatch(identifier) or path.is_symlink():
                 raise AarJudgeProtocolError("AAR judge request path is unsafe")
             reply = self.mailbox.replies / path.name
-            if reply.exists():
+            with self._count_lock:
+                running = identifier in self._inflight
+                saturated = self._pool is not None and len(self._inflight) >= self._concurrency
+            if reply.exists() or running:
                 continue
             claim = self.mailbox.claims / (identifier + ".claim")
             if claim.exists():
@@ -209,11 +228,16 @@ class HostJudgeService:
                 or raw["schema_version"] != SCHEMA or raw["id"] != identifier):
                 raise AarJudgeProtocolError("AAR judge request schema or identity differs")
             model, prompt = raw["original_model"], raw["prompt"]
+            with self._count_lock:
+                spent = self.completed + self.failed + self.rejected + len(self._inflight)
             if (not isinstance(model, str) or model not in self.model_map
                 or not isinstance(prompt, str) or len(prompt) > self.max_prompt_chars
-                or self.completed + self.failed + self.rejected >= self.max_requests):
+                or spent >= self.max_requests):
                 _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier, "status": "rejected"}, mode=0o644)
-                self.rejected += 1
+                with self._count_lock:
+                    self.rejected += 1
+            elif saturated:
+                break
             else:
                 # The exclusive durable claim precedes any provider side effect.
                 # A restarted Host treats a claim without a reply as failure.
@@ -225,28 +249,60 @@ class HostJudgeService:
                         os.fsync(marker.fileno())
                 except FileExistsError:
                     continue
-                try:
-                    verdict = self.judge(self.model_map[model], prompt)
-                    if type(verdict) not in {bool, type(None)}:
-                        raise TypeError("configured judge returned no typed verdict")
-                except Exception:
-                    _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
-                                         "status": "failed"}, mode=0o644)
-                    self.failed += 1
+                if self._pool is None:
+                    self._answer(identifier, reply, model, prompt)
                 else:
-                    _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
-                                         "status": "completed", "verdict": verdict,
-                                         "original_model": model,
-                                         "applied_model": self.model_map[model],
-                                         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}, mode=0o644)
-                    self.completed += 1
-                    self.skipped += verdict is None
+                    with self._count_lock:
+                        self._inflight.add(identifier)
+                    self._pool.submit(self._answer_async, identifier, reply, model, prompt)
             handled += 1
         return handled
 
+    def _answer_async(self, identifier, reply, model, prompt) -> None:
+        try:
+            self._answer(identifier, reply, model, prompt)
+        except BaseException as error:
+            # Leave the claim without a reply so it is never replayed, and
+            # stop draining: the owner sees the failure on its next check.
+            self._call_failure = error
+        finally:
+            with self._count_lock:
+                self._inflight.discard(identifier)
+
+    def _answer(self, identifier, reply, model, prompt) -> None:
+        try:
+            verdict = self.judge(self.model_map[model], prompt)
+            if type(verdict) not in {bool, type(None)}:
+                raise TypeError("configured judge returned no typed verdict")
+        except Exception:
+            _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
+                                 "status": "failed"}, mode=0o644)
+            with self._count_lock:
+                self.failed += 1
+        else:
+            _atomic_json(reply, {"schema_version": SCHEMA, "id": identifier,
+                                 "status": "completed", "verdict": verdict,
+                                 "original_model": model,
+                                 "applied_model": self.model_map[model],
+                                 "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}, mode=0o644)
+            with self._count_lock:
+                self.completed += 1
+                self.skipped += verdict is None
+
     def private_usage(self) -> dict[str, int]:
-        return {"completed": self.completed, "skipped": self.skipped,
-                "failed": self.failed, "rejected": self.rejected}
+        with self._count_lock:
+            return {"completed": self.completed, "skipped": self.skipped,
+                    "failed": self.failed, "rejected": self.rejected}
+
+    def wait_idle(self, timeout_s: float = 60.0) -> bool:
+        """Wait for in-flight calls; True when none remain."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._count_lock:
+                if not self._inflight:
+                    return True
+            time.sleep(0.01)
+        return False
 
 
 class HostJudgePump:

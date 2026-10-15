@@ -163,3 +163,83 @@ def test_single_host_owner_and_private_mailbox_permissions(tmp_path):
         HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},
             judge=lambda model,prompt: True,max_requests=1)
     host.close()
+
+
+def _request(mailbox, identifier):
+    (mailbox.requests/(identifier+'.json')).write_text(json.dumps({
+        'schema_version':'rsiplat.aar_judge_rpc.v1','id':identifier,
+        'original_model':'gpt-4','prompt':'Pinned rubric prompt.'}))
+
+
+def test_concurrent_host_calls_overlap_up_to_the_configured_limit(tmp_path):
+    # s2-aar: the worker kept about 12 requests queued while the Host
+    # answered one at a time, so 720 judge calls took about 3.5 hours.
+    mailbox=AarJudgeMailbox(tmp_path/'private-eval')
+    release=threading.Event()
+    lock=threading.Lock()
+    running=[0]
+    peak=[0]
+    def judge(model,prompt):
+        with lock:
+            running[0]+=1
+            peak[0]=max(peak[0],running[0])
+        assert release.wait(5)
+        with lock:
+            running[0]-=1
+        return True
+    host=HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},judge=judge,
+                          max_requests=10,concurrency=3)
+    for index in range(5):
+        _request(mailbox,f'{index:032x}')
+    assert host.drain_once()==3
+    # In-flight claims are this Host's own calls, never orphans to fail.
+    assert host.drain_once()==0 and not list(mailbox.replies.glob('*.json'))
+    release.set()
+    assert host.wait_idle(5)
+    assert host.drain_once()==2 and host.wait_idle(5)
+    assert peak[0]==3 and host.private_usage()=={'completed':5,'skipped':0,'failed':0,'rejected':0}
+    assert all(json.loads(path.read_text())['status']=='completed' for path in mailbox.replies.glob('*.json'))
+    host.close()
+
+
+def test_request_budget_counts_calls_still_in_flight(tmp_path):
+    mailbox=AarJudgeMailbox(tmp_path/'private-eval')
+    release=threading.Event()
+    host=HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},
+                          judge=lambda model,prompt:release.wait(5),max_requests=2,concurrency=4)
+    for index in range(3):
+        _request(mailbox,f'{index:032x}')
+    assert host.drain_once()==3
+    statuses=sorted(json.loads(path.read_text())['status'] for path in mailbox.replies.glob('*.json'))
+    assert statuses==['rejected']
+    release.set()
+    assert host.wait_idle(5)
+    assert host.private_usage()=={'completed':2,'skipped':0,'failed':0,'rejected':1}
+    host.close()
+
+
+def test_concurrent_provider_failure_still_fails_the_row(tmp_path):
+    mailbox=AarJudgeMailbox(tmp_path/'private-eval')
+    def judge(model,prompt):
+        raise TimeoutError('transport')
+    host=HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},judge=judge,
+                          max_requests=2,concurrency=2)
+    _request(mailbox,'e'*32)
+    assert host.drain_once()==1 and host.wait_idle(5)
+    assert json.loads((mailbox.replies/('e'*32+'.json')).read_text())['status']=='failed'
+    host.close()
+
+
+@pytest.mark.parametrize('concurrency',[0,65,1.5])
+def test_judge_concurrency_is_bounded(tmp_path,concurrency):
+    from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
+    with pytest.raises(ValueError, match='concurrency'):
+        HostJudgeService(AarJudgeMailbox(tmp_path/'private-eval'),model_map={'gpt-4':'j'},
+                         judge=lambda *a:True,max_requests=1,concurrency=concurrency)
+    with pytest.raises(ValueError, match='concurrency'):
+        AarJudgeProviderSpec(base_url='https://judge.example/v1',api_key_env='JUDGE_KEY',
+                             max_concurrency=concurrency)
+    spec=AarJudgeProviderSpec(base_url='https://judge.example/v1',api_key_env='JUDGE_KEY')
+    from dataclasses import replace
+    # Concurrency changes wall time only, not any verdict.
+    assert replace(spec,max_concurrency=8).fingerprint()==spec.fingerprint()

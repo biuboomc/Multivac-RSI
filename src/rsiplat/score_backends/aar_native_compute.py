@@ -166,7 +166,8 @@ class AarNativeComputeRunner:
                 usage_journal=host.run_dir / 'heval/private_judge_usage.jsonl',**judge_options)
             service = HostJudgeService(mailbox, model_map=spec.judge_model_map,
                 judge=judge, max_requests=spec.max_judge_requests,
-                max_prompt_chars=spec.max_judge_prompt_chars)
+                max_prompt_chars=spec.max_judge_prompt_chars,
+                concurrency=spec.provider.max_concurrency)
             argv = [spec.python, '-m', 'rsiplat.score_backends.aar_native_worker',
                 '--upstream-root', '/job/upstream', '--suite-dir', '/job/suite',
                 '--contract-path', '/job/contract.json', '--model', '/job/model',

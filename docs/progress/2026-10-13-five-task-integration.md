@@ -60,6 +60,7 @@
 | 实际运行配置与仓库配置不一致；部分重试/余量常量写死在代码中 | 验收运行全部经仓库外 `make_launch.py`/`apply_overrides.py`/`launch.sh` 改写（Driver模型改为glm-5.3-flash、budgeted_proxy、重试次数、上下文窗口等），仓库配置本身复现不出；Gödel退避上限60秒与RPC余量120秒、AAR judge退避上限30秒、Driver重试退避5秒/60秒、会话余量min(900, 上限/10)写死 | 本次提交：覆盖项写回五项任务的运行配置；站点差异放入 `examples/sites/pjlab_h_cluster.json`，启动改用仓库内 `scripts/launch_example.py`（10个示例与旧工具链生成的启动配置逐项一致）；上述常量全部改为配置项，默认值不变 |
 | px5-aar在10轮外层turn后 `continuation_missing` 结束 | 会话的续接、driver与provider拒绝重试上限按整个会话累计计数：第5、7轮两次缺续接都已恢复（第6、8、9轮正常续接），第10轮再缺一次即用尽2次额度；长会话（AAR约10小时）必然被零散故障耗尽 | 本次提交：三类上限改为连续计数，某轮给出有效续接后全部清零；会话仍受max_turns、wall time与会话截止时间约束 |
 | s1-aar 13次方法提交全部审核失败，Agent只看到 `unknown_failure` | 方法目录含二进制文件（NUL字节），AAR审核器要求闭包全为UTF-8文本，在异步审核中抛 `ValueError`，被投影为不透明的 `unknown_failure`；Agent无从得知原因，反复改名重交 | 本次提交：审核器可声明 `validate_closure`，提交时同步执行；闭包形状错误（二进制、链接、缺run.py/描述、超长）以 `ClosureRejected` 返回给Agent并指出出错的文件名（仅Agent自己的文件），审核模型调用前即拒绝，不落盘 |
+| AAR每次评测约4.5小时 | 评测worker并发提交judge请求（邮箱中常有约12个待处理），Host端 `HostJudgeService` 却逐个串行调用provider；单次judge经网关约20–50秒（含约16%的500/502重试），720次judge约3.5小时，GPU生成只占约20分钟 | 本次提交：`judge_provider.max_concurrency`（1–64，默认1，不进指纹）控制Host并发；在途请求计入请求预算、不会被当作孤儿claim判失败，provider尝试预算加锁；AAR示例设为8 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
