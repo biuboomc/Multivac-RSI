@@ -56,6 +56,7 @@
 | px6-godel两次reference评测失败（同一初始solver在px5中正常） | solver侧tool RPC观察超时直接取单次调用的 `timeout_s`；改为1200后，宿主侧一次挂起调用超时、正要重试时solver同时放弃，整次trial失败（`ToolRpcObservationTimeout`）。另一次为同一请求连续4次无首字节断开，耗尽3次重试 | 本次提交：solver RPC超时取宿主侧完整重试上界 `(重试+1)×timeout_s+退避` 再加120秒余量；示例 `transport_retries` 3→5 |
 | px6-godel Agent会话在6小时整被外层exec强杀，控制器崩溃、未进入最终协议 | Gödel示例Agent `timeout_s` 21600，而任务预算 `wall_s` 72000；runner只知道任务预算，不知道更短的exec上限，因此没在被杀前自行停止；被杀后未写live env，控制器在 `_pull_worker_live_env` 抛RuntimeError | 本次提交：Agent传输注入 `RSI_SESSION_DEADLINE_AT`（exec上限减去min(900, 上限/10)秒），runner在轮次之间到点即以 `session_time` 停止（满足最少尝试且已选定则照常进入最终协议，与wall_time一致）；exec超时时不再以缺live env为由崩溃，改为报告 `process_timeout`；Gödel示例Agent时长6h→10h。DSH在进程内运行单轮，轮次中途不可打断，仍由余量与exec上限兜底 |
 | px5-aar两次reference评测以infrastructure失败（`AAR judge provider failed`） | 网关持续503/429：468个评审请求中8个连续6次失败；judge重试退避1+2+4+8+16秒，总窗口约30秒，短于网关故障时长 | 本次提交：AAR示例 `judge_provider.max_attempts` 6→12（退避上限30秒，窗口约3.5分钟；judge指纹随之变化）。px5-aar仍按6次运行 |
+| px8-godel固定final第一阶段（initial-solver）失败 | 网关持续返回503 `system_memory_overloaded`；Gödel `transport_retries` 5次退避合计约62秒，短于过载时长，单行失败即令整次final失败 | 本次提交：Gödel示例 `transport_retries` →10（上限；退避约6分钟）。新启动运行的driver重试 `RSI_DRIVER_RETRIES` 5→10（启动工具，仓库外） |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
@@ -78,6 +79,7 @@
 | r4-aar-20261014-0603b(终) | 旧插件（948be77） | 1042轮后 `progress_error`（gate空响应，见 `/tmp` 根因），`task_finalization_failed` | 期间完成多次reviewed training并提交候选（最后为 `honest-correction-sft-v3f`）；需重跑 |
 | cfg4-aar / cfg5-aar | 配置化（b28ddfe / 9d151e5，经代理） | 均在单次上游失败后 `turn_error`，0次完成尝试 | cfg5期间Agent已可读训练日志；以代理修复重跑 |
 | px3-godel-20261014-2303b | 配置化（34f7955，经代理） | 第13个请求上游失败，`turn_error` | 同上 |
+| px8-godel-20261015-0956b | 配置化（4c62c6c，经代理） | RSI循环38分钟完成：reference 10分钟通过，2次尝试后Agent自行停止并选定 `att-8c53e105bd`；固定final第一阶段因网关503过载失败（`task_finalization_failed`） | 以px9-godel（重试10次）重跑 |
 | px6-godel-20261015-0345b | 配置化（8028429，经代理） | reference评测前四次失败（solver RPC超时短于宿主重试上界、一次重试耗尽），第五次通过后评测了3个候选；Agent会话在6小时整被exec强杀（`transport_error`），控制器崩溃，未进入最终协议 | 两处根因均已修复；px7-godel（d2b719e）在跑 |
 | px5-godel-20261015-0057b | 配置化（3d8da4f，经代理） | Agent按attempts正常结束并选定 `att-ad978539a5`；dev reference GPQA 0.9375、DROP F1 0.890；final第1遍GPQA 166题中2题挂起超过1小时（`timeout_s` 7200） | 按此速率final约需24小时，SIGTERM停止，以px6-godel（8028429，`timeout_s` 1200）重跑 |
 | r3-ai4ai-20261014-0411b(终) | 旧插件（3a44b10） | **验收通过**：3次尝试后按attempts停止，选定 `att-949526714a`；固定Formal协议（基线与候选均新鲜重训+IFEval打分）完成，`ok: true` | **Formal：基线0.390，选定候选0.402（+0.012，413题）**；基线2个、候选3个checkpoint权重哈希已留存 |

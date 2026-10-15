@@ -92,7 +92,7 @@
             "timeout_s": 1200,
             "max_calls_per_row": 3,
             "max_total_tokens": 12000000,
-            "transport_retries": 5,
+            "transport_retries": 10,
             "blocked_prompts": "score_wrong"
           },
           "row_concurrency": 16,
