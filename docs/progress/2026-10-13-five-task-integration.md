@@ -57,6 +57,7 @@
 | px6-godel Agent会话在6小时整被外层exec强杀，控制器崩溃、未进入最终协议 | Gödel示例Agent `timeout_s` 21600，而任务预算 `wall_s` 72000；runner只知道任务预算，不知道更短的exec上限，因此没在被杀前自行停止；被杀后未写live env，控制器在 `_pull_worker_live_env` 抛RuntimeError | 本次提交：Agent传输注入 `RSI_SESSION_DEADLINE_AT`（exec上限减去min(900, 上限/10)秒），runner在轮次之间到点即以 `session_time` 停止（满足最少尝试且已选定则照常进入最终协议，与wall_time一致）；exec超时时不再以缺live env为由崩溃，改为报告 `process_timeout`；Gödel示例Agent时长6h→10h。DSH在进程内运行单轮，轮次中途不可打断，仍由余量与exec上限兜底 |
 | px5-aar两次reference评测以infrastructure失败（`AAR judge provider failed`） | 网关持续503/429：468个评审请求中8个连续6次失败；judge重试退避1+2+4+8+16秒，总窗口约30秒，短于网关故障时长 | 本次提交：AAR示例 `judge_provider.max_attempts` 6→12（退避上限30秒，窗口约3.5分钟；judge指纹随之变化）。px5-aar仍按6次运行 |
 | px8-godel固定final第一阶段（initial-solver）失败 | 网关持续返回503 `system_memory_overloaded`；Gödel `transport_retries` 5次退避合计约62秒，短于过载时长，单行失败即令整次final失败 | 本次提交：Gödel示例 `transport_retries` →10（上限；退避约6分钟）。新启动运行的driver重试 `RSI_DRIVER_RETRIES` 5→10（启动工具，仓库外） |
+| 实际运行配置与仓库配置不一致；部分重试/余量常量写死在代码中 | 验收运行全部经仓库外 `make_launch.py`/`apply_overrides.py`/`launch.sh` 改写（Driver模型改为glm-5.3-flash、budgeted_proxy、重试次数、上下文窗口等），仓库配置本身复现不出；Gödel退避上限60秒与RPC余量120秒、AAR judge退避上限30秒、Driver重试退避5秒/60秒、会话余量min(900, 上限/10)写死 | 本次提交：覆盖项写回五项任务的运行配置；站点差异放入 `examples/sites/pjlab_h_cluster.json`，启动改用仓库内 `scripts/launch_example.py`（10个示例与旧工具链生成的启动配置逐项一致）；上述常量全部改为配置项，默认值不变 |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果

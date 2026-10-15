@@ -81,6 +81,30 @@ driver与研究Agent driver分别配置，不能因改Agent模型而隐式替换
 `monitor_transport/judge_transport`及可信的bounds插件；示例没有虚构这些证据。
 无budgeted transport的配置检查通过不等于累计模型用量验收通过。
 
+## 站点绑定与启动
+
+任务行为只来自本目录的运行配置；部署差异只来自站点配置
+`examples/sites/<site>.json`：控制端地址（worker回连Gate与Driver代理）、
+run与记录目录、rjob计费组、凭据文件、控制器的`no_proxy`和临时目录。
+
+```bash
+python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
+    godel_gpqa_drop_configured my-run-id
+```
+
+脚本把已提交的HEAD归档为只读快照，填入`REPLACE_WITH_CONTROL_HOST`、
+`NEW_RUN_ID`、run目录、计费组和快照源码根，先执行`--check-plugins`，
+通过后再启动控制器。凭据只从文件读入控制器进程环境，不进入argv、
+启动配置或日志。`--check-only`只生成配置并检查。
+
+五项任务的Agent运行设置（Driver模型与协议、经控制器的budgeted_proxy
+传输及输出上限、DSH上下文窗口、拒答/续写/上游失败重试次数）均写在各自
+运行配置中，不由启动工具改写。重试退避也是配置：Gödel `policy_model`
+的`transport_retries`/`transport_backoff_cap_s`/`rpc_margin_s`，AAR
+`judge_provider`的`max_attempts`/`backoff_cap_s`，Agent `env`的
+`RSI_DRIVER_RETRIES`/`RSI_DRIVER_RETRY_BACKOFF_S`/`RSI_DRIVER_RETRY_BACKOFF_CAP_S`，
+以及Agent的`session_grace_s`（省略时取min(900, timeout_s/10)）。
+
 ## 检查结果（2026-10-11）
 
 五个任务包load通过；五个远端示例及library_arc_cpu本地示例均通过

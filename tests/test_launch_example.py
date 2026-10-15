@@ -1,0 +1,78 @@
+"""Task behaviour lives in example configs; the site profile binds only the deployment."""
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
+EXAMPLES = [f"{task}_{kind}" for task in FIVE_TASKS for kind in ("configured", "worker")]
+
+
+def launcher():
+    spec = importlib.util.spec_from_file_location("launch_example", ROOT / "scripts/launch_example.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def site(tmp_path):
+    profile = json.loads((ROOT / "examples/sites/pjlab_h_cluster.json").read_text(encoding="utf-8"))
+    return {**profile, "runs_root": str(tmp_path / "runs"), "records_root": str(tmp_path / "records")}
+
+
+@pytest.mark.parametrize("example", EXAMPLES)
+def test_site_binding_fills_every_placeholder_without_changing_task_settings(tmp_path, example):
+    module = launcher()
+    profile = module.load_site(ROOT / "examples/sites/pjlab_h_cluster.json")
+    raw = json.loads((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"))
+    config = module.derive_launch(site(tmp_path), ROOT, example, "run-x")
+    text = json.dumps(config)
+    assert "REPLACE_WITH_CONTROL_HOST" not in text and "NEW_RUN_ID" not in text and "{config_dir}" not in text
+    assert config["run_dir"] == str(tmp_path / "runs/run-x") and config["agent"]["session_id"] == "run-x"
+    assert config["agent"]["worker"]["runtime_source_root"] == str(ROOT)
+    assert config["agent"]["worker"]["gate"]["advertise_host"] == profile["control_host"]
+    assert config["agent"]["driver_transport"]["advertise_host"] == profile["control_host"]
+    assert config["compute"]["options"]["charged_group"] == profile["rjob_charged_group"]
+    # Driver, retries, transport bounds and evidence come from the task config.
+    for field in ("driver", "env", "evidence", "timeout_s"):
+        assert config["agent"][field] == raw["agent"][field]
+    assert config["agent"]["driver_transport"]["options"] == raw["agent"]["driver_transport"]["options"]
+
+
+@pytest.mark.parametrize("example", EXAMPLES)
+def test_examples_carry_the_validated_agent_runtime(example):
+    agent = json.loads((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"))["agent"]
+    assert agent["driver_transport"]["kind"] == "budgeted_proxy"
+    assert agent["evidence"]["native_checkpoint"] == "required"
+    assert "HTTP_PROXY" not in agent["env"] and "HTTPS_PROXY" not in agent["env"]
+    assert int(agent["env"]["RSI_DRIVER_RETRIES"]) > 0
+
+
+def test_existing_run_directory_is_refused(tmp_path):
+    module = launcher()
+    profile = site(tmp_path)
+    (tmp_path / "runs/run-x").mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
+
+
+def test_site_profile_rejects_unknown_fields(tmp_path):
+    module = launcher()
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps({**site(tmp_path), "driver_model": "x"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="known fields"):
+        module.load_site(path)
+
+
+def test_credentials_reach_the_controller_environment_only(tmp_path):
+    module = launcher()
+    key = tmp_path / "key"
+    key.write_text("sk-private\n", encoding="utf-8")
+    profile = {**site(tmp_path), "tmp_root": str(tmp_path / "tmp"), "credential_files": {"RSI_DRIVER_KEY": str(key)}}
+    env = module.controller_env(profile, ROOT, "run-x")
+    assert env["RSI_DRIVER_KEY"] == "sk-private"
+    assert env["TMPDIR"] == str(tmp_path / "tmp/rsi-run-x") and "203.0.113.10" in env["no_proxy"]
+    config = module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
+    assert "sk-private" not in json.dumps(config)

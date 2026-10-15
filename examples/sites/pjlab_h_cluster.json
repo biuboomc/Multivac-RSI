@@ -1,0 +1,17 @@
+{
+  "schema_version": "rsiplat.site.v1",
+  "description": "PJLab H-cluster control node control-host: rjob workers, shared GPFS run storage, model gateway reached directly.",
+  "control_host": "198.51.100.11",
+  "snapshots_root": "/mnt/shared-storage-user/account/rsi/source/code",
+  "runs_root": "/mnt/shared-storage-user/account/rsi/runs",
+  "records_root": "/mnt/shared-storage-user/account/rsi/source/development_records/integration-20261013",
+  "python": "/mnt/shared-storage-user/account/rsi/source/venvs/platform-integration-20261013/bin/python",
+  "rjob_charged_group": "project_gpu",
+  "credential_files": {
+    "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key",
+    "RSI_SOLVER_KEY": "~/.config/rsiplat/driver_key"
+  },
+  "controller_profile": "/etc/profile.d/ssh-init.sh",
+  "no_proxy": ["203.0.113.10"],
+  "tmp_root": "/var/tmp"
+}
