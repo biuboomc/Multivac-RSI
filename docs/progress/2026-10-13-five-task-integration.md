@@ -81,6 +81,9 @@
 | cfg4-aar / cfg5-aar | 配置化（b28ddfe / 9d151e5，经代理） | 均在单次上游失败后 `turn_error`，0次完成尝试 | cfg5期间Agent已可读训练日志；以代理修复重跑 |
 | px3-godel-20261014-2303b | 配置化（34f7955，经代理） | 第13个请求上游失败，`turn_error` | 同上 |
 | px8-godel-20261015-0956b | 配置化（4c62c6c，经代理） | RSI循环38分钟完成：reference 10分钟通过，2次尝试后Agent自行停止并选定 `att-8c53e105bd`；固定final第一阶段因网关503过载失败（`task_finalization_failed`） | 以px9-godel（重试10次）重跑 |
+| px7-godel-20261015-0540b | 配置化（d2b719e，经代理） | Agent自行停止并选定 `att-07a1506831`；固定final因网关503过载失败（`task_finalization_failed`） | 同px8，以px9-godel重跑 |
+| px9-godel-20261015-1052b(终) | 配置化（778ae14，经代理） | **验收通过**：3次尝试后按attempts停止，选定 `att-c3004a2842`；固定final协议（test split，GPQA 166题×5遍、DROP 800题×1遍）基线与候选均完成，全部分片provider失败0次，`ok: true` | **GPQA：基线0.929，选定候选0.948（+0.019）；DROP F1：基线0.931，选定候选0.958（+0.027）**；final约1小时55分 |
+| s1-aar-20261015-1223 | 配置化（17e2f7b，仓库内 `scripts/launch_example.py` 启动，judge重试12次、退避上限60秒） | 进行中：reference `ref-f9433dee` 在评测，Agent同时提交reviewed training | — |
 | px6-godel-20261015-0345b | 配置化（8028429，经代理） | reference评测前四次失败（solver RPC超时短于宿主重试上界、一次重试耗尽），第五次通过后评测了3个候选；Agent会话在6小时整被exec强杀（`transport_error`），控制器崩溃，未进入最终协议 | 两处根因均已修复；px7-godel（d2b719e）在跑 |
 | px5-godel-20261015-0057b | 配置化（3d8da4f，经代理） | Agent按attempts正常结束并选定 `att-ad978539a5`；dev reference GPQA 0.9375、DROP F1 0.890；final第1遍GPQA 166题中2题挂起超过1小时（`timeout_s` 7200） | 按此速率final约需24小时，SIGTERM停止，以px6-godel（8028429，`timeout_s` 1200）重跑 |
 | r3-ai4ai-20261014-0411b(终) | 旧插件（3a44b10） | **验收通过**：3次尝试后按attempts停止，选定 `att-949526714a`；固定Formal协议（基线与候选均新鲜重训+IFEval打分）完成，`ok: true` | **Formal：基线0.390，选定候选0.402（+0.012，413题）**；基线2个、候选3个checkpoint权重哈希已留存 |
