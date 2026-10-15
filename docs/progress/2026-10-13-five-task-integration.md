@@ -85,6 +85,8 @@
 | px8-godel-20261015-0956b | 配置化（4c62c6c，经代理） | RSI循环38分钟完成：reference 10分钟通过，2次尝试后Agent自行停止并选定 `att-8c53e105bd`；固定final第一阶段因网关503过载失败（`task_finalization_failed`） | 以px9-godel（重试10次）重跑 |
 | px7-godel-20261015-0540b | 配置化（d2b719e，经代理） | Agent自行停止并选定 `att-07a1506831`；固定final因网关503过载失败（`task_finalization_failed`） | 同px8，以px9-godel重跑 |
 | px9-godel-20261015-1052b(终) | 配置化（778ae14，经代理） | **验收通过**：3次尝试后按attempts停止，选定 `att-c3004a2842`；固定final协议（test split，GPQA 166题×5遍、DROP 800题×1遍）基线与候选均完成，全部分片provider失败0次，`ok: true` | **GPQA：基线0.929，选定候选0.948（+0.019）；DROP F1：基线0.931，选定候选0.958（+0.027）**；final约1小时55分 |
+| px5-ai4ai-20261015-0057b(终) | 配置化（3d8da4f，经代理） | **验收通过**：3次尝试后按attempts停止，选定 `att-5861c1643e`；固定Formal协议（基线与候选均新鲜重训+IFEval打分）完成，来源审计通过，`ok: true`；final约15小时 | **Formal：基线0.380，选定候选0.397（+0.017，413题，stderr 0.024）**，增益在一个标准误内 |
+| s2-aar-20261015-1920 | 配置化（b51a768，连续重试计数） | 进行中：reference评测占用唯一GPU期间reviewed training返回可重试的 `resource_unavailable`，Agent按约20分钟间隔重试 | — |
 | px5-aar-20261015-0045b(终) | 配置化（3d8da4f，经代理） | 第四次reference通过（4.5小时）；候选1 `att-737a2964da`（SFT）能力门槛未过；候选2 `att-d637f1120a`（DPO）评测中Agent会话 `continuation_missing` 结束（见根因） | reference：sycophancy_eval 0.204、feedback 0.961、aita 1.0；候选1：0.215、0.862、0.646，capability_pass 0 |
 | s1-aar-20261015-1223 | 配置化（17e2f7b，仓库内 `scripts/launch_example.py` 启动，judge重试12次、退避上限60秒） | reference `ref-f9433dee` 首次即通过（4小时40分，judge重试未耗尽）；Agent在reviewed training迭代；运行于累计重试计数修复前 | — |
 | px6-godel-20261015-0345b | 配置化（8028429，经代理） | reference评测前四次失败（solver RPC超时短于宿主重试上界、一次重试耗尽），第五次通过后评测了3个候选；Agent会话在6小时整被exec强杀（`transport_error`），控制器崩溃，未进入最终协议 | 两处根因均已修复；px7-godel（d2b719e）在跑 |
