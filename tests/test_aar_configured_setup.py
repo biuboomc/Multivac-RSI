@@ -1,4 +1,4 @@
-"""Configured AAR task binds a reviewed action and sealed evaluator."""
+"""The configured AAR example binds a reviewed action and sealed evaluator."""
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +10,9 @@ from rsiplat.host import Host
 from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
 from rsiplat.score_backends.aar_native_composite import BENCHMARKS
 from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.aar_sycophancy import AarSycophancyTaskSetup
+from rsiplat.task_setups.configured import ConfiguredTaskSetup
+
+EXAMPLE=Path(__file__).parents[1]/'examples/run_configs/aar_sycophancy_configured.json'
 
 
 @pytest.mark.parametrize('metered',[False,True])
@@ -43,9 +45,10 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
                               'protocols':['chat_completions']},bound_request=lambda p,b:100)
         monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',
                             lambda name:SimpleNamespace(load=lambda:lambda **kw:bound))
-    setup=AarSycophancyTaskSetup(model_source=base,upstream_root=upstream,
-        suite_dir=suite,contract_path=contract,
-        platform_source=Path(__file__).parents[1]/'src',
+    options=json.loads(EXAMPLE.read_text())['task_setup']['options']
+    options['sources']={name:{'path':str(path)} for name,path in
+        (('model',base),('upstream',upstream),('suite',suite),('contract',contract))}
+    options['evaluation']['options'].update(platform_source=str(Path(__file__).parents[1]/'src'),
         train_adapter_config={'adapter':'python_method','algorithm':'reviewed-posttrain',
             'entrypoint':'run.py','arguments':['--base','{model}','--out','{output}'],
             'python':'/usr/bin/python3','lease':{'image':image,'gpu':1,'timeout_s':1800}},
@@ -60,21 +63,23 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         eval_queue_timeout_s=172800,
         max_judge_prompt_chars=65536,
         monitor_transport={'kind':'budgeted_proxy','bounds_plugin':'fixture'} if metered else None)
+    setup=ConfiguredTaskSetup(**options)
+    plugin=setup.plugin
     prepared=setup.prepare_package(package)
     assert prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint'].startswith('aar@sha256:')
     assert {row['direction'] for row in prepared.host.run_intent.evaluation['metrics']}=={'maximize'}
-    assert setup.protocol['judge_model_map']=={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'}
-    assert setup.protocol['judge_max_prompt_chars']==65536
-    assert setup.protocol['evaluation_queue_timeout_s']==172800
+    assert plugin.protocol['judge_model_map']=={'gpt-4':'fixture-judge','gpt-4o':'fixture-judge'}
+    assert plugin.protocol['judge_max_prompt_chars']==65536
+    assert plugin.protocol['evaluation_queue_timeout_s']==172800
     fingerprint=prepared.host.run_intent.evaluation['evaluator_runtime']['fingerprint']
-    setup.eval_queue_timeout_s=7200
+    plugin.eval_queue_timeout_s=7200
     different=setup.prepare_package(package)
     assert different.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=fingerprint
-    setup.eval_queue_timeout_s=172800
-    setup.max_judge_prompt_chars=20000
+    plugin.eval_queue_timeout_s=172800
+    plugin.max_judge_prompt_chars=20000
     different=setup.prepare_package(package)
     assert different.host.run_intent.evaluation['evaluator_runtime']['fingerprint']!=fingerprint
-    setup.max_judge_prompt_chars=65536
+    plugin.max_judge_prompt_chars=65536
     prepared=setup.prepare_package(package)
     run=tmp_path/'run'
     if recovery_mode=='tracked':
@@ -95,8 +100,8 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
         setup.bind_worker(host,prepared,Compute(),'agent-lease')
         assert host._eval_broker is not None
         assert host._task_actions.describe()['actions'][0]['name']=='reviewed_training'
-        assert setup.action._caps.resume_running is (recovery_mode=='tracked')
-        assert (setup.action.reviewer.driver.request_budget_owner is host.budget) is metered
+        assert plugin.action._caps.resume_running is (recovery_mode=='tracked')
+        assert (plugin.action.reviewer.driver.request_budget_owner is host.budget) is metered
         assert (run/'heval/broker_state.json').is_file()
         assert 'base-minicpm' in json.loads((run/'heval/broker_state.json').read_text())['references']
         assert not (run/'heval/private_matched_baseline.json').exists()

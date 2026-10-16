@@ -8,7 +8,7 @@ from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner,create_formal_host,replay_lease_specs
 from rsiplat.compute.lease import Role
 from rsiplat.task_package import load_task_package
-from test_ai4ai_dpo_task_setup import setup
+from test_ai4ai_configured_setup import setup
 from test_ai4ai_dpo_evaluation import PACKAGE
 
 
@@ -90,11 +90,11 @@ def test_tracked_replay_refuses_unsupported_backend_before_allocation():
 
 
 def test_configured_tracked_replay_rejects_before_agent_preparation(tmp_path):
-    plugin=setup(tmp_path)
-    plugin.replay_execution['mode']='tracked'
+    task=setup(tmp_path)
+    task.plugin.replay_execution['mode']='tracked'
     with pytest.raises(ValueError,match='backend original command identities'):
-        plugin.prepare_package(load_task_package(PACKAGE))
-    assert plugin.formal_host is None and not (tmp_path/'run').exists()
+        task.prepare_package(load_task_package(PACKAGE))
+    assert task.plugin.formal_host is None and not (tmp_path/'run').exists()
 
 
 def test_formal_host_never_selects_an_implicit_scheduler(tmp_path):
@@ -115,7 +115,8 @@ def test_checkpoint_evidence_requires_frozen_artifact_before_allocation(tmp_path
 
 @pytest.mark.parametrize('missing',['runtime','agent_boundary'])
 def test_missing_protected_runtime_or_agent_boundary_is_not_a_legacy_mode(tmp_path,missing):
-    plugin=setup(tmp_path);plugin.prepare_package(load_task_package(PACKAGE))
+    task=setup(tmp_path);task.prepare_package(load_task_package(PACKAGE))
+    plugin=task.plugin
     image=plugin.image
     leases={kind:replace(spec,image=image) for kind,spec in leases_for().items()}
     with pytest.raises(ValueError,match='protected runtime' if missing=='runtime' else 'Agent workspace boundary'):
@@ -127,18 +128,18 @@ def test_missing_protected_runtime_or_agent_boundary_is_not_a_legacy_mode(tmp_pa
 
 
 def test_replay_execution_policy_changes_frozen_evaluator_fingerprint(tmp_path):
-    plugin=setup(tmp_path);package=load_task_package(PACKAGE)
-    first=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
-    plugin.replay_execution['ready_timeout_s']=7200
-    second=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    task=setup(tmp_path);package=load_task_package(PACKAGE)
+    first=task.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    task.plugin.replay_execution['ready_timeout_s']=7200
+    second=task.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
     assert first!=second
 
 
 def test_replay_resource_change_changes_frozen_evaluator_fingerprint(tmp_path):
-    plugin=setup(tmp_path);package=load_task_package(PACKAGE)
-    first=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
-    plugin.replay_leases['train']=replace(plugin.replay_leases['train'],cpu=6,mem_gb=96)
-    second=plugin.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    task=setup(tmp_path);package=load_task_package(PACKAGE)
+    first=task.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
+    task.plugin.replay_leases['train']=replace(task.plugin.replay_leases['train'],cpu=6,mem_gb=96)
+    second=task.prepare_package(package).host.run_intent.evaluation['evaluator_runtime']['fingerprint']
     assert first!=second
 
 
@@ -153,10 +154,10 @@ def test_training_and_private_scoring_roles_cannot_be_reassigned(role):
 
 @pytest.mark.parametrize('dimension',['wall_s','gpu_s','lease_count'])
 def test_root_budget_must_cover_replay_descriptor_before_staging(tmp_path,dimension):
-    plugin=setup(tmp_path,replay_budget={'wall_s':250000,'gpu_s':225000,'lease_count':24})
+    configured=setup(tmp_path,replay_budget={'wall_s':250000,'gpu_s':225000,'lease_count':24})
     package=load_task_package(PACKAGE)
     task=replace(package.task_spec,budget=replace(package.task_spec.budget,**{dimension:1}))
     package=replace(package,host=replace(package.host,task_spec=task))
     with pytest.raises(ValueError,match='root task budget'):
-        plugin.prepare_package(package)
-    assert plugin.formal_host is None and not (tmp_path/'run').exists()
+        configured.prepare_package(package)
+    assert configured.plugin.formal_host is None and not (tmp_path/'run').exists()

@@ -1,6 +1,6 @@
 # RSIBench GPQA Diamond：公共训练接口
 
-当前入口为examples/run_configs/rsibench_gpqa_worker.json，任务插件只准备
+当前入口为examples/run_configs/rsibench_gpqa_configured.json，评测插件只准备
 公开资产、固定GPQA评测和baseline。训练通过顶层training配置选择Adapter；
 旧固定trainer与直接TRAIN租约操作说明已移除。
 

@@ -20,18 +20,19 @@ from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_
 from rsiplat.candidate import ArtifactRef
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.task_package import load_task_package
-from test_ai4ai_dpo_task_setup import setup
+from test_ai4ai_configured_setup import setup
 from test_ai4ai_dpo_evaluation import PACKAGE
 
 
 def test_adapted_agent_source_is_the_exact_patch_and_replay_baseline(tmp_path):
-    plugin = setup(tmp_path)
-    shell = plugin.upstream / 'tasks/dpo_preference_alignment/solution/run.sh'
+    task = setup(tmp_path)
+    shell = tmp_path / 'upstream/tasks/dpo_preference_alignment/solution/run.sh'
     shell.write_text('OUTPUT_DIR=${OUTPUT_DIR:-/out}\ncase "$X" in /assets/*) ;; esac\npython3 /workspace/train.py\npython3 /opt/harness/save_checkpoint.py\n')
-    package = plugin.prepare_package(load_task_package(PACKAGE))
+    package = task.prepare_package(load_task_package(PACKAGE))
     from types import SimpleNamespace
     host = SimpleNamespace(run_dir=tmp_path / 'host')
-    stage = plugin.prepare_agent(host, package)
+    stage = task.prepare_agent(host, package)
+    plugin = task.plugin
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.execution=ServiceExecutionPolicy(ready_timeout_s=172800)
     runner.forbidden_agent_root=tmp_path/'agent-boundary'
@@ -58,30 +59,32 @@ def test_adapted_agent_source_is_the_exact_patch_and_replay_baseline(tmp_path):
 
 
 def test_runtime_and_source_digest_change_with_configuration(tmp_path):
-    plugin = setup(tmp_path)
-    first = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64)
-    assert build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64).bundle.sha256 == first.bundle.sha256
-    changed_model = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'b' * 64)
+    setup(tmp_path)
+    upstream = tmp_path / 'upstream'
+    first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64)
+    assert build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64).bundle.sha256 == first.bundle.sha256
+    changed_model = build_dpo_runtime(upstream, _SOURCE_FILES, 'b' * 64)
     assert changed_model.bundle.sha256 != first.bundle.sha256
-    shell = plugin.upstream / 'tasks/dpo_preference_alignment/solution/run.sh'
+    shell = upstream / 'tasks/dpo_preference_alignment/solution/run.sh'
     shell.write_text('echo /workspace /assets /out\n')
-    alternate = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64,
+    alternate = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64,
         layout={'workspace': '/job/research', 'assets': '/job/inputs', 'output': '/job/results'})
     assert b'/job/research /job/inputs /job/results' in alternate.source_bytes['tasks/dpo_preference_alignment/solution/run.sh']
 
 
 def test_frozen_upstream_loadability_validator_is_in_protected_bundle(tmp_path):
     import io
-    plugin = setup(tmp_path)
+    setup(tmp_path)
+    upstream = tmp_path / 'upstream'
     name = 'orchestrator/container_harness/validate_checkpoint.py'
-    source = plugin.upstream / name
+    source = upstream / name
     source.write_bytes(b'# pinned loader implementation\n')
-    first = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64)
+    first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64)
     with tarfile.open(fileobj=io.BytesIO(first.bundle.payload)) as archive:
         blob = archive.extractfile('src/rsiplat/task_protocol/validate_checkpoint.py').read()
     assert blob == source.read_bytes() == first.source_bytes[name]
     source.write_bytes(b'# different loader implementation\n')
-    changed = build_dpo_runtime(plugin.upstream, _SOURCE_FILES, 'a' * 64)
+    changed = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64)
     assert changed.bundle.sha256 != first.bundle.sha256
     assert changed.protocol()['adapted_source_files'][name] != first.protocol()['adapted_source_files'][name]
 
@@ -95,10 +98,10 @@ def test_bad_runtime_layout_rejected(layout):
 
 
 def test_configured_replay_requires_offline_and_protected_capabilities_before_staging(tmp_path):
-    plugin = setup(tmp_path)
-    plugin.formal_compute['options'] = {}
+    task = setup(tmp_path)
+    task.plugin.formal_compute['options'] = {}
     with pytest.raises(ValueError, match='protected runtime installation and offline'):
-        plugin.prepare_package(load_task_package(PACKAGE))
+        task.prepare_package(load_task_package(PACKAGE))
     assert not (tmp_path / 'host').exists()
 
 

@@ -255,7 +255,7 @@ def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path
     assert all(row['status'] == 'passed' for row in receipt['formal_checkpoints'])
 
 
-@pytest.mark.parametrize("example", ["ai4ai_dpo_worker.json", "ai4ai_dpo_configured.json"])
+@pytest.mark.parametrize("example", ["ai4ai_dpo_configured.json"])
 def test_package_roles_admit_the_fixed_replay_leases(example):
     """Formal scoring needs its GPU lease; the package policy must not reject it."""
     from rsiplat.score_backends.ai4ai_dpo_lease import replay_lease_specs, replay_task_spec

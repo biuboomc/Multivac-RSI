@@ -23,12 +23,7 @@ dev = ["pytest>=8"]
 godel = ["numpy>=1.24", "scipy>=1.10", "pandas>=2"]
 
 [project.entry-points."rsiplat.task_setups"]
-rsibench-gpqa = "rsiplat.task_setups.rsibench_gpqa:GpqaTaskSetup"
-aar-sycophancy = "rsiplat.task_setups.aar_sycophancy:AarSycophancyTaskSetup"
-ai4ai-dpo = "rsiplat.task_setups.ai4ai_dpo:Ai4aiDpoTaskSetup"
 workspace-evaluation = "rsiplat.task_setups.workspace_evaluation:WorkspaceEvaluationTaskSetup"
-posttrain-aime = "rsiplat.task_setups.posttrain_aime:AimeTaskSetup"
-godel-gpqa-drop = "rsiplat.task_setups.godel:GodelTaskSetup"
 configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 
 [project.entry-points."rsiplat.task_evaluations"]

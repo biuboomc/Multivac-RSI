@@ -7,7 +7,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
-EXAMPLES = [f"{task}_{kind}" for task in FIVE_TASKS for kind in ("configured", "worker")]
+EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS]
 
 
 def launcher():

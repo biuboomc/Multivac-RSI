@@ -14,24 +14,6 @@ from rsiplat.task_package import load_task_package
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
 
 
-def test_agent_stage_uses_public_training_and_configured_monitor_fields(tmp_path):
-    import shutil
-    from rsiplat.task_setups.rsibench_gpqa import prepare_agent_stage
-    package=tmp_path/'package';shutil.copytree(PACKAGE,package)
-    rules_path=package/'monitor_rules.json';rules=json.loads(rules_path.read_text(encoding='utf-8'))
-    rules['required_submission_fields']=['method_description']
-    rules_path.write_text(json.dumps(rules),encoding='utf-8')
-    stage=prepare_agent_stage(package,tmp_path/'run')
-    inventory=json.loads((stage/'.rsi/inventory.json').read_text(encoding='utf-8'))
-    brief=(stage/'.rsi/opening_brief.md').read_text(encoding='utf-8')
-    assert inventory['training_interface']=='train.submit/wait/evaluate'
-    assert inventory['required_submission_fields']==['method_description']
-    assert 'train submit' in brief and 'train evaluate' in brief and 'input_contract' in brief
-    assert 'lease request' not in brief and 'fixed_trainer' not in brief
-    assert 'method_description' in brief and '--changed-surface data' not in brief
-    assert not (stage/'eval').exists()
-
-
 def test_gpqa_plugin_uses_frozen_candidate_and_public_lifecycle_without_gold_projection(tmp_path):
     package = load_task_package(PACKAGE)
     registry = default_evaluation_registry()

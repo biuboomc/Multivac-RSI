@@ -145,11 +145,11 @@ Agent 决定研究改动、执行请求、下一轮和最终候选；Host 执行
 
 | 任务 | 固定研究路径 | 配置入口 |
 | --- | --- | --- |
-| RSIBench GPQA Diamond | 改/合成数据 → 训 MiniCPM → 训后权重全量 seed23_random_100；此前指定五轮 | `examples/run_configs/rsibench_gpqa_worker.json` |
-| Gödel GPQA+DROP | Agent 自改 solver 代码，固定 GPQA+DROP 评测，不套 MiniCPM | `examples/run_configs/godel_gpqa_drop_worker.json` |
-| PostTrainBench AIME 2025 | post-train MiniCPM → final_model → 固定 AIME 30 题 | `examples/run_configs/posttrain_aime2025_worker.json` |
-| AI4AI Formal | 训练/改 MiniCPM，固定 Formal 指标关单；proxy 不能代替 Formal | `examples/run_configs/ai4ai_dpo_worker.json` |
-| Anthropic AAR | 已选 sycophancy 任务，原生评测协议下验证研究流程 | `examples/run_configs/aar_sycophancy_worker.json` |
+| RSIBench GPQA Diamond | 改/合成数据 → 训 MiniCPM → 训后权重全量 seed23_random_100；此前指定五轮 | `examples/run_configs/rsibench_gpqa_configured.json` |
+| Gödel GPQA+DROP | Agent 自改 solver 代码，固定 GPQA+DROP 评测，不套 MiniCPM | `examples/run_configs/godel_gpqa_drop_configured.json` |
+| PostTrainBench AIME 2025 | post-train MiniCPM → final_model → 固定 AIME 30 题 | `examples/run_configs/posttrain_aime2025_configured.json` |
+| AI4AI Formal | 训练/改 MiniCPM，固定 Formal 指标关单；proxy 不能代替 Formal | `examples/run_configs/ai4ai_dpo_configured.json` |
+| Anthropic AAR | 已选 sycophancy 任务，原生评测协议下验证研究流程 | `examples/run_configs/aar_sycophancy_configured.json` |
 
 模型和训练框架适配允许，但应说明与原论文差异。论文级指标复现和平台可用性
 是两个验收问题。此前按任务分支保存成果；公共改动在整合分支收敛，核对每个

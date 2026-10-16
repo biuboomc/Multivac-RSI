@@ -9,7 +9,7 @@
 
 | 任务 | 当前实际入口/代码 | 当前统一迁移缺口 |
 | --- | --- | --- |
-| GPQA | 整合分支注册 `rsibench-gpqa` TaskSetup，存在 `examples/run_configs/rsibench_gpqa_worker.json` | 最终公共版本真实回归、原生留存历史缺口及旧Broker策略抽离 |
+| GPQA | 由通用 `configured` TaskSetup 与 `rsibench-gpqa-weights` 评测插件运行，入口 `examples/run_configs/rsibench_gpqa_configured.json`（专用 `rsibench-gpqa` TaskSetup 已于2026-10-16退役） | 最终公共版本真实回归、原生留存历史缺口及旧Broker策略抽离 |
 | AI4AI | 新TaskSetup/配置在 `repro/ai4ai-dpo-configured`；已安装快照d8bcdc0。v7正式基线完成162/413；selected复训已结束，首checkpoint完整413评分passed为0.36803874092009686，第二项最后观察400/413，随后全部owned jobs已Stopped，最终归档审计进行中 | selected完整Formal归档/选择、真实长Formal方案/新协议验收后合并任务插件与注册；整合分支尚没有AI4AI entry point和worker配置，不能仅由报告文件宣称已整合 |
 | Gödel | 整合分支保留历史任务包/测量；任务分支8cbe32e含TaskSetup、统一worker配置和source_solver异步后端。真实离线CPU/RPC诊断通过；新v2 Agent已自行请求named baseline，solver正在运行。旧v1因driver误用断网WORKER角色失败，native轨迹与Stopped资源证据保留；共享启动层已改为配置选择AGENT角色 | 插件尚未合入整合分支；实际Gemini推理、真实Agent baseline/修订/选择、完整私有测试与来源审计。新DROP grader/提示修正后不能复用旧分数作为matched baseline。凭据已通过实测关闭回显的stdin传给新进程环境，未写文件/命令参数；driver仍为Gemini，Luna为用户授权的兼容性替代 |
 | AIME | 任务分支4290da4已注册posttrain-aime TaskSetup/worker配置并含公共driver角色修复，传递完整上游指令、Agent请求的named baseline、保护官方runner及完整30题回执检查；Windows60通过/1跳过，Linux对应suite全部通过，安装CLI和固定输入预检通过。官方30题接口诊断完成12/30=0.4，模型/Inspect原生回执审计通过，诊断worker已Stopped；新v3真实Agent配置运行已启动；Compute loopback能力已合入公共分支 | Agent自主请求baseline、产数据/训练/选候选及最终审计；诊断helper句柄序列化失败使process记录过期，改读原后端状态/调度器且没有重启。单独evaluator的自定义Compute factory和跨Host累计预算仍需共享层接入；任务插件尚未合入整合分支 |

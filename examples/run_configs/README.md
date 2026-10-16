@@ -60,13 +60,19 @@
 
 ## 五项标准启动示例
 
-| 配置 | Task Setup | 特有协议 |
+五项任务都由同一个 `configured` Task Setup 运行，差异只在各自配置所选的
+注册评测/训练插件与参数：
+
+| 配置 | 评测插件 | 特有协议 |
 |---|---|---|
-| `rsibench_gpqa_worker.json` | rsibench-gpqa | 数据改进、训后权重、固定100题 |
-| `godel_gpqa_drop_worker.json` | godel-gpqa-drop | solver源码改进与固定GPQA+DROP |
-| `posttrain_aime2025_worker.json` | posttrain-aime | final_model与AIME 2025 |
-| `ai4ai_dpo_worker.json` | ai4ai-dpo | source_patch与固定Formal重放 |
-| `aar_sycophancy_worker.json` | aar-sycophancy | reviewed_training与原生评测 |
+| `rsibench_gpqa_configured.json` | rsibench-gpqa-weights | 数据改进、训后权重、固定100题 |
+| `godel_gpqa_drop_configured.json` | godel-solver | solver源码改进与固定GPQA+DROP |
+| `posttrain_aime2025_configured.json` | posttrain-aime-official | final_model与AIME 2025 |
+| `ai4ai_dpo_configured.json` | ai4ai-dpo-formal | source_patch与固定Formal重放 |
+| `aar_sycophancy_configured.json` | aar-sycophancy-native | reviewed_training与原生评测 |
+
+此前每项任务各有一个专用Task Setup（`*_worker.json` 示例），已于2026-10-16
+退役；2026-10-14的r2/r3验收运行仍记录在进展文档中，代码可从git历史取回。
 
 AI4AI示例的路径、镜像和模型摘要取自任务分支`repro/ai4ai-dpo-configured`
 的`c406163460f001ffce9a0e3f5a3a737c6925f8c6`配置，迁移到当前公共接口；
