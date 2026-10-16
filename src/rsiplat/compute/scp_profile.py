@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.compute.backend import Capabilities, Mount, NetworkMode, Policy, ResolvedLease
+from rsiplat.compute.execution import ExecutionHandle, ExecutionObservation, ExecutionRequest
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Requester, Role, Usage
 
 PROFILE = "rsiplat.scp-lab-compute.v0.1"
@@ -169,12 +170,12 @@ def _spec_schema(caps: Capabilities) -> dict:
     spec = _object({
         "role": {"type": "string", "enum": [role.value for role in Role]},
         "image": {"type": "string", "minLength": 1},
-        "timeout_s": {"type": "integer", "minimum": 1},
-        "gpu": {"type": "integer", "minimum": 0, "maximum": caps.max_gpu_per_lease},
-        "gpu_mem_gb": _nullable({"type": "integer", "minimum": 1}),
+        "timeout_s": {"type": "number", "exclusiveMinimum": 0},
+        "gpu": {"type": "number", "minimum": 0, "maximum": caps.max_gpu_per_lease},
+        "gpu_mem_gb": _nullable({"type": "number", "exclusiveMinimum": 0}),
         "cpu": {"type": "number", "exclusiveMinimum": 0},
-        "mem_gb": {"type": "integer", "minimum": 1},
-        "disk_gb": {"type": "integer", "minimum": 1},
+        "mem_gb": {"type": "number", "exclusiveMinimum": 0},
+        "disk_gb": {"type": "number", "exclusiveMinimum": 0},
         "exclusive": {"type": "boolean"},
         "label": {"type": "string"},
         "rsi_id": _nullable({"type": "string"}),
@@ -208,11 +209,14 @@ def _policy_schema(caps: Capabilities) -> dict:
         "idle_gpu_release_s": _nullable({"type": "integer", "minimum": 1}),
         "read_only_root": {"type": "boolean"},
         "writable_paths": _STRINGS,
+        "direct_ssh": {"type": "boolean"},
     }, ("network",), **{"x-scp-caller": "trusted"})
     if not caps.sessions:
         policy["properties"]["allow_session"]["const"] = False
     if not caps.scoped_filesystem:
         policy["properties"]["read_only_root"]["const"] = False
+    if not caps.direct_ssh:
+        policy["properties"]["direct_ssh"]["const"] = False
     return policy
 
 
@@ -254,7 +258,9 @@ def capability_catalog(backend) -> list[dict]:
         _capability("compute.exec", "Run a command inside a compute unit.", "L4",
                     _object({"handle": _HANDLE, "argv": {"type": "array", "items": {"type": "string"},
                                                          "minItems": 1},
-                             "env": _ENV, "timeout_s": {"type": "integer", "minimum": 1}},
+                             "env": _ENV, "timeout_s": {"type": "number", "exclusiveMinimum": 0},
+                             # a mediated interactive session's channel (in-process; see section 8)
+                             "channel": {"type": "string", "pattern": "^session-[a-f0-9]{12}$"}},
                             ("handle", "argv", "env", "timeout_s")),
                     _EXEC_RESULT,
                     criteria="The command finished or timed out; a nonzero exit code is a result, not a failure."),
@@ -278,6 +284,74 @@ def capability_catalog(backend) -> list[dict]:
                             ("final_state", "usage", "resource_released")),
                     criteria="The scheduler confirmed the final state; resource_released is true only when gone."),
     ]
+    if caps.tracked_executions and all(callable(getattr(backend, name, None)) for name in
+                                       ("begin_execution", "lookup_execution", "observe_execution",
+                                        "cancel_execution")):
+        request_id = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"}
+        identity = {"handle": _HANDLE, "execution_id": {"type": "string", "minLength": 1},
+                    "request_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+        observation = _object({"state": {"type": "string", "enum": ["pending", "running", "completed", "failed",
+                                                                     "cancelled"]},
+                               "result": _nullable(_EXEC_RESULT), **{k: v for k, v in identity.items()
+                                                                       if k != "handle"}},
+                              ("state", "result", "execution_id", "request_sha256"))
+        execution = _object({k: v for k, v in identity.items() if k != "handle"}, ("execution_id", "request_sha256"))
+        catalog += [
+            _capability("compute.execution_begin", "Start a tracked command bound to request_id; idempotent per "
+                        "request_id and returns before the command ends.", "L4",
+                        _object({"handle": _HANDLE, "request_id": request_id,
+                                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                                 "env": _ENV, "timeout_s": {"type": "integer", "minimum": 1}},
+                                ("handle", "request_id", "argv", "env", "timeout_s")),
+                        execution, criteria="The backend bound request_id to one command identity."),
+            _capability("compute.execution_lookup", "Find the command bound to request_id; never starts one.", "L3",
+                        _object({"handle": _HANDLE, "request_id": request_id}, ("handle", "request_id")),
+                        _object({"execution": _nullable(execution)}, ("execution",)), occupies_device=False),
+            _capability("compute.execution_observe", "Observe a tracked command.", "L3",
+                        _object(identity, tuple(identity)), observation, occupies_device=False),
+            _capability("compute.execution_cancel", "Ask the backend to cancel a tracked command; returns the "
+                        "observed state, not an assumed cancellation.", "L4",
+                        _object(identity, tuple(identity)), observation),
+        ]
+    if caps.direct_ssh and hasattr(backend, "ssh_grant"):
+        grant = {"type": "string", "pattern": r"^ssh-[a-f0-9]{16}$"}
+        catalog += [
+            _capability("compute.ssh_grant", "Authorize a caller-held public key for the unit's sshd; the "
+                        "connection itself is a Host byte relay outside the record.", "L4",
+                        _object({"handle": _HANDLE, "grant_id": grant,
+                                 "public_key": {"type": "string", "pattern": r"^[a-z0-9-]+ [A-Za-z0-9+/=]+$"}},
+                                ("handle", "grant_id", "public_key")),
+                        _object({"user": {"type": "string"}}, ("user",)),
+                        criteria="The key line and session recorder are installed in the unit."),
+            _capability("compute.ssh_revoke", "Remove a granted key and collect the unit-side session record.",
+                        "L3", _object({"handle": _HANDLE, "grant_id": grant}, ("handle", "grant_id")),
+                        _object({"record": {"type": "string"}}, ("record",)),
+                        criteria="The key line is removed; the record is the unit's, not tamper-proof."),
+        ]
+    trusted = {"x-scp-caller": "trusted"}
+    if callable(getattr(backend, "attach_resource", None)):
+        catalog.append(_capability(
+            "compute.attach", "Attach a unit retained from an earlier process, checked against its original "
+            "resolved lease; it becomes a resource of this device.", "L3",
+            _object({"handle": {"type": "string", "minLength": 1, **trusted},
+                     "resolved_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", **trusted}},
+                    ("handle", "resolved_sha256")),
+            _object({"handle": _HANDLE, "resolved_sha256": {"type": "string"}}, ("handle", "resolved_sha256")),
+            criteria="The backend fenced the unit and confirmed its identity."))
+    if callable(getattr(backend, "prepare_workspace_restore", None)):
+        catalog.append(_capability(
+            "compute.workspace.restore", "Prepare a retained Host workspace for a new runtime unit.", "L3",
+            _object({"path": {"type": "string", "minLength": 1, **trusted},
+                     "role": {"type": "string", "enum": [role.value for role in Role]}}, ("path", "role")),
+            _object({})))
+    if callable(getattr(backend, "install_platform_runtime", None)):
+        catalog.append(_capability(
+            "compute.runtime.install", "Install the Host's immutable platform runtime archive into a unit.", "L3",
+            _object({"handle": _HANDLE, "archive": {"type": "string", "minLength": 1, **trusted},
+                     "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                     "destination": {"type": "string", "minLength": 1, **trusted}},
+                    ("handle", "archive", "sha256", "destination")),
+            _EXEC_RESULT))
     if caps.sessions and hasattr(backend, "machine_entry"):
         catalog.append(_capability(
             "compute.session_entry", "Connection entry for an interactive session; never carries keys.", "L3",
@@ -388,6 +462,33 @@ def usage_json(usage: Usage) -> dict:
 
 def usage(body: Mapping) -> Usage:
     return Usage(**body)
+
+
+def execution_request_json(request) -> dict:
+    return {"request_id": request.request_id, "argv": list(request.argv), "env": dict(request.env),
+            "timeout_s": request.timeout_s}
+
+
+def execution_request(body: Mapping) -> ExecutionRequest:
+    return ExecutionRequest(body["request_id"], tuple(body["argv"]), dict(body["env"]), body["timeout_s"])
+
+
+def execution_handle_json(handle) -> dict:
+    return {"execution_id": handle.id, "request_sha256": handle.request_sha256}
+
+
+def execution_handle(body: Mapping) -> ExecutionHandle:
+    return ExecutionHandle(body["execution_id"], body["request_sha256"])
+
+
+def execution_observation_json(observation) -> dict:
+    return {**execution_handle_json(observation.handle), "state": observation.state,
+            "result": None if observation.result is None else exec_result_json(observation.result)}
+
+
+def execution_observation(body: Mapping) -> ExecutionObservation:
+    return ExecutionObservation(execution_handle(body), body["state"],
+                                None if body["result"] is None else exec_result(body["result"]))
 
 
 def strip_extensions(document: Mapping, kind: str) -> dict:

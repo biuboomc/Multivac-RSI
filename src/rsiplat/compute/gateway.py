@@ -58,6 +58,7 @@ from rsiplat.compute.lease import (
     new_lease_id,
 )
 from rsiplat.compute.session import CommandDenied, Session
+from rsiplat.compute.device_runtime import ComputeDeviceRuntime, RuntimeBackend
 from rsiplat.generation import GenerationRegistry
 from rsiplat.spec import RolePolicySpec, TaskSpec
 from rsiplat.compute.execution import ExecutionRequest,TrackedExecutions
@@ -85,6 +86,75 @@ class SecretStore:
         return {n: self._v[n] for n in names}
 
 
+_MAX_SSH_GRANTS = 4
+_MAX_SSH_TUNNELS = 16
+_SSH_RECORD_LIMIT = 1 << 20
+_SSH_KEY_TYPES = frozenset({"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+                            "ssh-rsa"})
+
+
+def ssh_public_key(text: str) -> str:
+    """Canonical ``<type> <base64>`` OpenSSH public key; options and comments are dropped."""
+    import base64
+    import struct
+
+    if not isinstance(text, str) or "\n" in text.strip() or len(text) > 16384:
+        raise ValueError("public key must be one OpenSSH public key line")
+    parts = text.split()
+    if len(parts) < 2 or parts[0] not in _SSH_KEY_TYPES:
+        raise ValueError(f"public key type must be one of {sorted(_SSH_KEY_TYPES)}")
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+        (size,) = struct.unpack(">I", blob[:4])
+        declared = blob[4:4 + size].decode("ascii")
+    except Exception as error:  # noqa: BLE001
+        raise ValueError("public key is not valid OpenSSH base64") from error
+    if declared != parts[0] or len(blob) < 4 + size + 4:
+        raise ValueError("public key type does not match its encoding")
+    return f"{parts[0]} {parts[1]}"
+
+
+class SshTunnel:
+    """Gateway-tracked ``ByteTunnel``: counts bytes, feeds idle accounting, ledgers the close."""
+
+    def __init__(self, gateway: "PolicyGateway", live: "_Live", grant_id: str, tunnel):
+        self._gateway, self._live, self.grant_id, self._tunnel = gateway, live, grant_id, tunnel
+        self.bytes_in = self.bytes_out = 0
+        self._opened = time.monotonic()
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def send(self, data: bytes) -> None:
+        self._tunnel.send(data)
+        self.bytes_in += len(data)
+        self._live.ssh_activity = time.monotonic()
+
+    def recv(self, size: int) -> bytes:
+        data = self._tunnel.recv(size)
+        self.bytes_out += len(data)
+        self._live.ssh_activity = time.monotonic()
+        return data
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self._tunnel.close()
+        finally:
+            if self in self._live.ssh_tunnels:
+                self._live.ssh_tunnels.remove(self)
+            self._gateway.budget.ledger.record(
+                LedgerKind.SESSION_CMD, ref=str(self._live.rec.id), charged=False, note="ssh_connection",
+                data={"ssh": "connection", "grant_id": self.grant_id, "bytes_in": self.bytes_in,
+                      "bytes_out": self.bytes_out, "duration_s": round(time.monotonic() - self._opened, 3)})
+
+
 # Env keys an agent may never set on exec(); policy always wins.
 RESERVED_ENV_PREFIXES = ("RSIPLAT_", "LD_PRELOAD", "PYTHONSTARTUP", "SSH_", "AWS_", "HF_TOKEN", "OPENAI_", "ANTHROPIC_")
 
@@ -105,6 +175,9 @@ class _Live:
     retention_failed: bool = False
     retained_state_sha256: str | None = None
     service_owner: ServiceOwner | None = None
+    ssh_grants: dict = field(default_factory=dict)      # grant_id -> public key sha256
+    ssh_tunnels: list = field(default_factory=list)
+    ssh_activity: float | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -141,10 +214,18 @@ class PolicyGateway:
         protected_host_paths: list[str | Path] | None = None,
         accounting_group=None,
         retention_journal=None,
+        device_journal: str | Path | None = None,
     ):
         self.task = task
         from rsiplat.compute.role_images import configured_role_images
         self.role_images = configured_role_images(task)
+        # The backend is served as one SCP-Lab compute device (docs/SCP_LAB_COMPUTE_PROFILE.md);
+        # every backend call below becomes an execution record of that device.
+        if isinstance(backend, RuntimeBackend):
+            self.device = backend.runtime
+        else:
+            self.device = ComputeDeviceRuntime(f"compute:{task.run_id}", backend, journal=device_journal)
+            backend = RuntimeBackend(self.device)
         self.backend = backend
         self.budget = budget
         self.artifacts = artifacts
@@ -237,6 +318,7 @@ class PolicyGateway:
             idle_gpu_release_s=rp.idle_gpu_release_s,
             read_only_root=rp.read_only_root,
             writable_paths=tuple(rp.writable_paths),
+            direct_ssh=rp.direct_ssh,
         )
         return ResolvedLease(id=lid, spec=spec, policy=policy, requester=requester,
                              task_id=self.task.task_id, run_id=self.task.run_id)
@@ -656,8 +738,7 @@ class PolicyGateway:
     def _enforce_timeout(self, live: _Live) -> None:
         rec = live.rec
         if live.ready_deadline is not None and not rec.state.terminal and time.monotonic() > live.ready_deadline:
-            if live.session:
-                live.session.close()
+            self._close_interactive(live)
             usage = None
             try:
                 if live.handle:
@@ -1219,6 +1300,86 @@ class PolicyGateway:
         entry = self.machine_entry(lid, requester=requester)
         return session, entry
 
+    # ------------------------------------------------------------ direct ssh
+    def ssh_grant(self, lid: LeaseId, public_key: str, requester: Requester = Requester.HOST) -> dict:
+        """Authorize the agent's own public key for the unit's sshd (``Policy.direct_ssh``).
+
+        The private key stays with the agent; the adapter's credentials stay with the
+        Host. Connections reach the unit only through ``open_ssh_tunnel``, so a key is
+        usable only while this gateway holds its grant.
+        """
+        key = ssh_public_key(public_key)
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="ssh")
+        with live.lock:
+            h = self._require_ready(live)
+            if not live.resolved.policy.direct_ssh:
+                raise LeaseRejected(f"role {live.rec.spec.role.value} does not allow direct ssh", "policy")
+            if not self._caps.direct_ssh or not callable(getattr(self.backend, "ssh_grant", None)):
+                raise LeaseRejected("compute backend cannot offer direct ssh", "capability")
+            if len(live.ssh_grants) >= _MAX_SSH_GRANTS:
+                raise LeaseRejected(f"at most {_MAX_SSH_GRANTS} ssh keys per lease; revoke one first", "policy")
+            grant_id = "ssh-" + uuid.uuid4().hex[:16]
+            live.untracked_active = True
+            self._persist_retained(live)
+            entry = dict(self.backend.ssh_grant(h, grant_id, key) or {})
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            live.ssh_grants[grant_id] = digest
+            live.ssh_activity = time.monotonic()
+            if live.rec.state == LeaseState.READY:
+                live.rec.transition(LeaseState.RUNNING)
+            self.budget.ledger.record(LedgerKind.SESSION_CMD, ref=str(lid), charged=False, note="ssh_grant",
+                                      data={"ssh": "grant", "grant_id": grant_id, "key_sha256": digest})
+            return {"grant_id": grant_id, "key_sha256": digest, "user": str(entry.get("user") or "")}
+
+    def ssh_revoke(self, lid: LeaseId, grant_id: str, requester: Requester = Requester.HOST) -> None:
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="ssh")
+        with live.lock:
+            if grant_id not in live.ssh_grants:
+                raise LeaseRejected(f"unknown ssh grant {grant_id!r}", "policy")
+            self._revoke_ssh(live, grant_id)
+
+    def open_ssh_tunnel(self, lid: LeaseId, grant_id: str, requester: Requester = Requester.HOST) -> "SshTunnel":
+        """Byte tunnel to the unit's sshd for a granted key; closed when the lease ends."""
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="ssh")
+        with live.lock:
+            h = self._require_ready(live)
+            if grant_id not in live.ssh_grants:
+                raise LeaseRejected(f"unknown ssh grant {grant_id!r}", "policy")
+            if len(live.ssh_tunnels) >= _MAX_SSH_TUNNELS:
+                raise LeaseRejected(f"at most {_MAX_SSH_TUNNELS} open ssh connections per lease", "policy")
+            tunnel = SshTunnel(self, live, grant_id, self.backend.open_ssh_tunnel(h))
+            live.ssh_tunnels.append(tunnel)
+            live.ssh_activity = time.monotonic()
+            return tunnel
+
+    def _revoke_ssh(self, live: _Live, grant_id: str) -> None:
+        for tunnel in [t for t in live.ssh_tunnels if t.grant_id == grant_id]:
+            tunnel.close()
+        record = ""
+        try:
+            record = self.backend.ssh_revoke(live.handle, grant_id) or ""
+        finally:
+            live.ssh_grants.pop(grant_id, None)
+            self.budget.ledger.record(
+                LedgerKind.SESSION_CMD, ref=str(live.rec.id), charged=False, note="ssh_revoke",
+                data={"ssh": "revoke", "grant_id": grant_id, "record_sha256": hashlib.sha256(record.encode()).hexdigest(),
+                      "record": record[-_SSH_RECORD_LIMIT:], "record_truncated": len(record) > _SSH_RECORD_LIMIT})
+
+    def _close_interactive(self, live: _Live) -> None:
+        """Close the mediated session and every direct ssh grant before the unit goes away."""
+        if live.session:
+            live.session.close()
+        for grant_id in list(live.ssh_grants):
+            try:
+                self._revoke_ssh(live, grant_id)
+            except Exception:  # noqa: BLE001 - the unit is destroyed next; its keys go with it
+                pass
+        for tunnel in list(live.ssh_tunnels):
+            tunnel.close()
+
     def _on_session_cmd(self, lid: LeaseId, cmdline: str, res: ExecResult | None, denied: str | None) -> None:
         self.budget.ledger.record(
             LedgerKind.SESSION_CMD, ref=str(lid), charged=False, note=denied or "",
@@ -1273,8 +1434,7 @@ class PolicyGateway:
             rec = live.rec
             if rec.state.terminal:
                 return self._receipt(live, infra_failure=rec.state == LeaseState.FAILED, usage=None, record=False)
-            if live.session:
-                live.session.close()
+            self._close_interactive(live)
             if rec.state == LeaseState.PROVISIONING:
                 # never became READY: nothing is billed
                 try:
@@ -1304,8 +1464,7 @@ class PolicyGateway:
             rec = live.rec
             if rec.state.terminal:
                 return self._receipt(live, infra_failure=False, usage=None, record=False)
-            if live.session:
-                live.session.close()
+            self._close_interactive(live)
             usage = None
             try:
                 if live.handle:
@@ -1390,8 +1549,11 @@ class PolicyGateway:
                     idle = None
                     if self._caps.measures_gpu_idle and live.handle:
                         idle = self.backend.usage(live.handle).gpu_idle_s
-                    if idle is None and live.session is not None:
-                        idle = live.session.idle_s()
+                    if idle is None:
+                        quiet = [live.session.idle_s()] if live.session is not None else []
+                        if live.ssh_activity is not None:
+                            quiet.append(time.monotonic() - live.ssh_activity)
+                        idle = min(quiet) if quiet else None
                     if idle is not None and idle > idle_limit:
                         self.kill(lid, f"GPU idle for {idle:.0f}s > {idle_limit}s")
                         closed.append(lid)

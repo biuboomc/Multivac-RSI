@@ -244,6 +244,11 @@ class AgentGateHandler:
                 return self._op_entry(req)
             if op == "lease.connect":
                 return self._op_connect(req)
+            if op == "lease.ssh_grant":
+                return self._op_ssh_grant(req)
+            if op == "lease.ssh_revoke":
+                self._client.ssh_revoke(self._lease_id(req), str(req.get("grant_id") or ""))
+                return _ok({"id": str(self._lease_id(req)), "revoked": True})
             if op == "lease.handover_stop":
                 return self._op_handover_stop(req)
             if op == "generation.status":
@@ -472,6 +477,14 @@ class AgentGateHandler:
         lid = self._lease_id(req)
         entry = self._client.machine_entry(lid)
         return _ok({"id": str(lid), "entry": entry.to_dict() if self._as_host else _agent_entry(entry)})
+
+    def _op_ssh_grant(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        lid = self._lease_id(req)
+        key = req.get("public_key")
+        if not isinstance(key, str):
+            raise ValueError("lease.ssh_grant requires public_key (the private key never leaves the agent)")
+        grant = self._client.ssh_grant(lid, key)
+        return _ok({"id": str(lid), **grant})
 
     def _op_connect(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """One-shot connect (argv required). Interactive uses duplex shell mode."""
@@ -858,6 +871,9 @@ class AgentGateServer:
             )
             return
         op = str(raw.get("op") or "")
+        if op == "lease.ssh_tunnel":
+            self._handle_ssh_tunnel(conn, raw)
+            return
         # Interactive: Session-mediated REPL (unit isolation + denylist). Never Host bash -i.
         if op == "lease.connect" and (
             raw.get("mode") == "shell"
@@ -875,6 +891,59 @@ class AgentGateServer:
         resp = self._handler.handle(raw)
         self._audit(raw, resp)
         _send_json(conn, resp)
+
+    def _handle_ssh_tunnel(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
+        """Relay raw bytes between the agent's ssh client and the unit's sshd.
+
+        Protocol: one JSON ack line, then the ssh byte stream in both directions. The
+        Host sees only ciphertext; the unit-side record is collected on revoke.
+        """
+        tunnel = None
+        try:
+            lid = self._handler._lease_id(raw)  # noqa: SLF001
+            grant_id = str(raw.get("grant_id") or "")
+            requester = Requester.HOST if self._handler._as_host else Requester.AGENT  # noqa: SLF001
+            tunnel = self.gateway.open_ssh_tunnel(lid, grant_id, requester=requester)
+        except Exception as e:  # noqa: BLE001
+            resp = _err(e, typ=type(e).__name__, code=getattr(e, "code", None))
+            self._audit(raw, resp)
+            conn.sendall((json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+            return
+        self._audit(raw, {"ok": True, "result": {"mode": "ssh_tunnel"}})
+        self._journal_event("lease.ssh_tunnel", lease_id=str(lid), grant_id=grant_id, phase="open")
+        conn.sendall((json.dumps(_ok({"id": str(lid), "mode": "ssh_tunnel"}), separators=(",", ":")) + "\n")
+                     .encode("utf-8"))
+        conn.settimeout(None)
+
+        def upstream() -> None:
+            try:
+                while True:
+                    data = conn.recv(65536)
+                    tunnel.send(data)  # b"" closes the unit side's input
+                    if not data:
+                        return
+            except (OSError, ValueError):
+                tunnel.close()
+
+        pump = threading.Thread(target=upstream, name=f"ssh-up-{lid}", daemon=True)
+        pump.start()
+        try:
+            while True:
+                data = tunnel.recv(65536)
+                if not data:
+                    break
+                conn.sendall(data)
+        except (OSError, ValueError):
+            pass
+        finally:
+            tunnel.close()
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            pump.join(5)
+            self._journal_event("lease.ssh_tunnel", lease_id=str(lid), grant_id=grant_id, phase="close",
+                                bytes_in=tunnel.bytes_in, bytes_out=tunnel.bytes_out)
 
     def _handle_connect_shell(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
         """Interactive connect via Session / open_channel (not Host bash -i).

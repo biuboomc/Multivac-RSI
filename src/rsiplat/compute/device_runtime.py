@@ -14,9 +14,11 @@ the gateway keeps its interface while every call becomes an execution record.
 
 from __future__ import annotations
 
+import collections
 import copy
 import datetime
 import hashlib
+import inspect
 import json
 import os
 import threading
@@ -36,11 +38,14 @@ from rsiplat.compute.backend import (
     TransferCancelled,
     TransferControl,
 )
-from rsiplat.compute.lease import ExecResult, Usage
+from rsiplat.compute.lease import ExecResult, LeaseRejected, Role, Usage
+from rsiplat.compute.retention import ResourceAttachment
 from rsiplat.compute.scp_profile import ProtocolError
 
 # Capabilities that act on a unit and therefore need it to be unreleased.
-_LIVE_ONLY = frozenset({"compute.exec", "compute.copy_in", "compute.copy_out", "compute.session_entry"})
+_LIVE_ONLY = frozenset({"compute.exec", "compute.copy_in", "compute.copy_out", "compute.session_entry",
+                        "compute.ssh_grant"})
+_JOURNAL_RESULT_BYTES = 64 << 10
 _REQUEST_FIELDS = frozenset({"device_id", "capability_id", "arguments", "idempotency_key",
                              "expected_descriptor_revision"})
 
@@ -105,7 +110,8 @@ class DeviceJournal:
 class ComputeDeviceRuntime:
     def __init__(self, device_id: str, backend, *, options: Mapping | None = None,
                  execution_mode: str = "compute", max_concurrent_executions: int | None = None,
-                 journal: str | Path | None = None, display_name: str | None = None):
+                 journal: str | Path | None = None, display_name: str | None = None,
+                 retained_records: int = 1000):
         if not isinstance(device_id, str) or not device_id:
             raise ValueError("device_id is required")
         if max_concurrent_executions is not None and (type(max_concurrent_executions) is not int
@@ -126,7 +132,11 @@ class ComputeDeviceRuntime:
         self._cancel: dict[str, threading.Event] = {}
         self._failures: dict[str, BaseException] = {}
         self._resources: dict[str, dict] = {}
+        self._channels: dict[str, tuple[str, SessionChannel]] = {}  # channel id -> (handle, channel)
         self._unavailable: str | None = None
+        # Finished records kept for get()/idempotency; unknown outcomes are never dropped.
+        self._retained = max(1, int(retained_records))
+        self._finished: collections.deque[str] = collections.deque()
         self._journal = DeviceJournal(journal) if journal is not None else None
         if self._journal is not None:
             self._restore()
@@ -266,15 +276,26 @@ class ComputeDeviceRuntime:
         record = self.submit({"device_id": self.device_id, "capability_id": capability_id,
                               "arguments": dict(arguments), "idempotency_key": idempotency_key}, trusted=trusted)
         record = self.wait(record["run_id"])
+        failure = self._failures.pop(record["run_id"], None)
         if record["status"] == "succeeded":
             return record["result"]
-        failure = self._failures.get(record["run_id"])
         if failure is not None:
             raise failure
         if record["status"] == "cancelled":
             raise TransferCancelled(f"{capability_id} cancelled")
         error = record["error"] or {}
         raise BackendError(f"{capability_id} {record['status']}: {error.get('code')}: {error.get('message')}")
+
+    def register_channel(self, handle: str, channel: SessionChannel) -> str:
+        """Keep an interactive channel in-process; its commands are ``compute.exec`` records."""
+        channel_id = "session-" + uuid.uuid4().hex[:12]
+        with self._lock:
+            self._channels[channel_id] = (handle, channel)
+        return channel_id
+
+    def unregister_channel(self, channel_id: str) -> None:
+        with self._lock:
+            self._channels.pop(channel_id, None)
 
     def adopt_resource(self, handle: str, *, lease_id: str = "", role: str = "") -> None:
         """Register a unit this device did not provision in this process (retention attach)."""
@@ -325,6 +346,10 @@ class ComputeDeviceRuntime:
                 resource = self._resources.get(handle)
                 if resource is None or (resource["released"] and capability["capability_id"] in _LIVE_ONLY):
                     raise ProtocolError("unknown_resource", f"{handle!r} is not a live resource of this device")
+            channel_id = arguments.get("channel")
+            if channel_id is not None and (self._channels.get(channel_id, (None,))[0] != arguments.get("handle")
+                                           or arguments.get("env")):
+                raise ProtocolError("unknown_resource", "no open session channel of this unit with that id")
         return capability, dict(arguments), key
 
     def _execute(self, run_id: str, capability: Mapping, arguments: dict) -> None:
@@ -353,6 +378,11 @@ class ComputeDeviceRuntime:
         except BackendError as exc:
             status, failure = "failed", exc
             error = {"code": "backend_error", "message": str(exc), "details": {}}
+        except (LeaseRejected, PermissionError, ValueError) as exc:
+            # The adapter's own checks refused the request before acting.
+            status, failure = "failed", exc
+            error = {"code": "backend_rejected", "message": str(exc),
+                     "details": {"type": type(exc).__name__, "code": getattr(exc, "code", None)}}
         except Exception as exc:  # noqa: BLE001 - unexpected adapter failure: outcome unconfirmed
             status, failure = "unknown", exc
             error = {"code": "backend_error", "message": f"{type(exc).__name__}: {exc}", "details": {}}
@@ -371,11 +401,31 @@ class ComputeDeviceRuntime:
             if failure is not None:
                 self._failures[run_id] = failure
             self._persist_run(run_id)
+            self._finish(run_id)
             self._changed.notify_all()
 
-    def _transfer(self, run_id: str) -> dict:
+    def _finish(self, run_id: str) -> None:
+        if self._runs[run_id]["status"] == "unknown":
+            return
+        self._finished.append(run_id)
+        while len(self._finished) > self._retained:
+            old = self._finished.popleft()
+            record = self._runs.pop(old, None)
+            for table in (self._fingerprints, self._cancel, self._failures):
+                table.pop(old, None)
+            key = record and record["request"].get("idempotency_key")
+            if key is not None and self._keys.get(key, (None, None))[1] == old:
+                del self._keys[key]
+
+    def _transfer(self, run_id: str, method) -> dict:
         if not getattr(self.backend, "supports", lambda _: False)("transfer_control"):
             return {}
+        try:
+            parameters = inspect.signature(method).parameters
+        except (TypeError, ValueError):
+            return {}
+        if "control" not in parameters and not any(p.kind is p.VAR_KEYWORD for p in parameters.values()):
+            return {}  # e.g. a replaced method without transfer control
 
         def progress(done: int, total: int | None) -> None:
             with self._lock:
@@ -401,6 +451,15 @@ class ComputeDeviceRuntime:
             state = BackendState(backend.status(Handle(handle))).value
             self._observed(handle, state)
             return {"state": state}, {"kind": "scheduler_record", "details": {"state": state}}
+        if capability_id == "compute.exec" and arguments.get("channel"):
+            with self._lock:
+                owner, channel = self._channels.get(arguments["channel"], (None, None))
+            if channel is None:  # closed after the request was accepted
+                raise BackendError("session channel closed")
+            outcome = channel.run(list(arguments["argv"]), arguments["timeout_s"])
+            body = profile.exec_result_json(outcome)
+            return body, {"kind": "command_result", "details": {"exit_code": body["exit_code"],
+                                                                "channel": "session"}}
         if capability_id == "compute.exec":
             outcome = backend.exec(Handle(handle), list(arguments["argv"]), dict(arguments["env"]),
                                    arguments["timeout_s"])
@@ -408,7 +467,7 @@ class ComputeDeviceRuntime:
             return body, {"kind": "command_result", "details": {"exit_code": body["exit_code"]}}
         if capability_id in ("compute.copy_in", "compute.copy_out"):
             method = backend.copy_in if capability_id == "compute.copy_in" else backend.copy_out
-            method(Handle(handle), arguments["src"], arguments["dst"], **self._transfer(run_id))
+            method(Handle(handle), arguments["src"], arguments["dst"], **self._transfer(run_id, method))
             with self._lock:
                 moved = dict(self._runs[run_id]["progress"])
             return {}, {"kind": "transfer_complete", "details": moved}
@@ -433,6 +492,40 @@ class ComputeDeviceRuntime:
                 self._persist_resource(handle)
             return ({"final_state": final, "usage": profile.usage_json(report.usage), "resource_released": released},
                     {"kind": "scheduler_record", "details": {"final_state": final}})
+        if capability_id == "compute.execution_begin":
+            started = backend.begin_execution(Handle(handle), profile.execution_request(arguments))
+            body = profile.execution_handle_json(started)
+            return body, {"kind": "scheduler_submission", "details": dict(body)}
+        if capability_id == "compute.execution_lookup":
+            found = backend.lookup_execution(Handle(handle), arguments["request_id"])
+            return ({"execution": None if found is None else profile.execution_handle_json(found)},
+                    {"kind": "scheduler_record", "details": {}})
+        if capability_id in ("compute.execution_observe", "compute.execution_cancel"):
+            method = backend.observe_execution if capability_id == "compute.execution_observe" \
+                else backend.cancel_execution
+            seen = method(Handle(handle), profile.execution_handle(arguments))
+            body = profile.execution_observation_json(seen)
+            return body, {"kind": "scheduler_record", "details": {"state": body["state"]}}
+        if capability_id == "compute.attach":
+            attached = backend.attach_resource(handle, arguments["resolved_sha256"])
+            self.adopt_resource(str(attached.handle))
+            return ({"handle": str(attached.handle), "resolved_sha256": attached.resolved_sha256},
+                    {"kind": "scheduler_record", "details": {"handle": str(attached.handle)}})
+        if capability_id == "compute.workspace.restore":
+            backend.prepare_workspace_restore(Path(arguments["path"]), Role(arguments["role"]))
+            return {}, {"kind": "scheduler_record", "details": {}}
+        if capability_id == "compute.runtime.install":
+            outcome = backend.install_platform_runtime(Handle(handle), arguments["archive"], arguments["sha256"],
+                                                       arguments["destination"])
+            body = profile.exec_result_json(outcome)
+            return body, {"kind": "command_result", "details": {"exit_code": body["exit_code"]}}
+        if capability_id == "compute.ssh_grant":
+            entry = dict(backend.ssh_grant(Handle(handle), arguments["grant_id"], arguments["public_key"]) or {})
+            return {"user": str(entry.get("user") or "")}, {"kind": "scheduler_record", "details": {}}
+        if capability_id == "compute.ssh_revoke":
+            record = str(backend.ssh_revoke(Handle(handle), arguments["grant_id"]) or "")
+            return {"record": record}, {"kind": "scheduler_record",
+                                        "details": {"record_sha256": hashlib.sha256(record.encode()).hexdigest()}}
         if capability_id == "compute.session_entry":
             entry = dict(backend.machine_entry(Handle(handle), arguments.get("lease_id", "")))
             return entry, {"kind": "scheduler_record", "details": {}}
@@ -446,9 +539,16 @@ class ComputeDeviceRuntime:
                 self._persist_resource(handle)
 
     def _persist_run(self, run_id: str) -> None:
-        if self._journal is not None:
-            self._journal.append({"type": "run", "record": self._runs[run_id],
-                                  "fingerprint": self._fingerprints.get(run_id)})
+        """Journal effectful executions only; queries change nothing a restart must know."""
+        record = self._runs[run_id]
+        if self._journal is None or not self._occupies(record):
+            return
+        result = record["result"]
+        size = len(_canonical(result))
+        if size > _JOURNAL_RESULT_BYTES:  # e.g. large stdout: keep its digest, not its bytes
+            record = dict(record, result={"journal_omitted": True, "bytes": size,
+                                          "sha256": hashlib.sha256(_canonical(result)).hexdigest()})
+        self._journal.append({"type": "run", "record": record, "fingerprint": self._fingerprints.get(run_id)})
 
     def _persist_resource(self, handle: str) -> None:
         if self._journal is not None:
@@ -473,15 +573,44 @@ class ComputeDeviceRuntime:
                               error={"code": "execution_interrupted",
                                      "message": "runtime restarted before the outcome was observed", "details": {}})
                 self._persist_run(run_id)
+        for run_id in [r for r, record in self._runs.items() if record["status"] in profile.TERMINAL]:
+            self._finish(run_id)
+
+
+class RecordedChannel:
+    """A ``SessionChannel`` whose commands are ``compute.exec`` records (``channel = session-…``)."""
+
+    def __init__(self, proxy: "RuntimeBackend", handle: Handle, channel: SessionChannel):
+        self._proxy, self._handle, self._channel = proxy, handle, channel
+        self.channel_id = proxy.runtime.register_channel(str(handle), channel)
+
+    def run(self, argv: list[str], timeout_s: int, **kwargs) -> ExecResult:
+        if kwargs:  # e.g. stdin_text: not part of the profile; run directly
+            return self._channel.run(argv, timeout_s, **kwargs)
+        return profile.exec_result(self._proxy._call("compute.exec", {
+            "handle": self._handle, "argv": list(argv), "env": {}, "timeout_s": timeout_s,
+            "channel": self.channel_id}))
+
+    def close(self) -> None:
+        self._proxy.runtime.unregister_channel(self.channel_id)
+        self._channel.close()
+
+    def __getattr__(self, name: str):
+        return getattr(self.__dict__["_channel"], name)
 
 
 class RuntimeBackend:
     """The ``ComputeBackend`` interface over a ``ComputeDeviceRuntime``.
 
-    Every call is an execution record of the device. Interactive channels stay
-    in-process (``open_channel`` is not part of the profile yet), and adapter
-    methods outside the profile are delegated unchanged.
+    Every call is an execution record of the device. Interactive byte streams
+    (``open_channel``, ``open_ssh_tunnel``) stay in-process. Optional backend
+    methods exist on the proxy only when the backend has them, because callers
+    detect features with ``getattr``; methods outside the profile are delegated.
     """
+
+    _OPTIONAL = frozenset({"agent_logs", "machine_entry", "attach_resource", "ssh_grant", "ssh_revoke",
+                           "open_ssh_tunnel", "begin_execution", "lookup_execution", "observe_execution",
+                           "cancel_execution", "prepare_workspace_restore", "install_platform_runtime"})
 
     def __init__(self, runtime: ComputeDeviceRuntime):
         self.runtime = runtime
@@ -507,7 +636,7 @@ class RuntimeBackend:
 
     def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
         return profile.exec_result(self._call("compute.exec", {"handle": h, "argv": list(argv), "env": dict(env),
-                                                               "timeout_s": int(timeout_s)}))
+                                                               "timeout_s": timeout_s}))
 
     def copy_in(self, h: Handle, src: str, dst: str) -> None:
         self._call("compute.copy_in", {"handle": h, "src": str(src), "dst": str(dst)})
@@ -518,9 +647,6 @@ class RuntimeBackend:
     def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
         return iter(self._call("compute.logs", {"handle": h, "since": since})["lines"])
 
-    def agent_logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
-        return iter(self._call("compute.logs", {"handle": h, "since": since, "audience": "agent"})["lines"])
-
     def usage(self, h: Handle) -> Usage:
         return profile.usage(self._call("compute.usage", {"handle": h}))
 
@@ -529,16 +655,58 @@ class RuntimeBackend:
         return DestroyReport(handle=h, usage=profile.usage(body["usage"]),
                              final_state=BackendState(body["final_state"]))
 
-    def machine_entry(self, h: Handle, lease_id: str = "") -> dict:
+    def open_channel(self, h: Handle) -> SessionChannel:
+        return RecordedChannel(self, h, self.backend.open_channel(h))
+
+    # ------------------------------------------------- optional, when present
+    def _agent_logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        return iter(self._call("compute.logs", {"handle": h, "since": since, "audience": "agent"})["lines"])
+
+    def _machine_entry(self, h: Handle, lease_id: str = "") -> dict:
         return self._call("compute.session_entry", {"handle": h, "lease_id": lease_id})
 
-    def open_channel(self, h: Handle) -> SessionChannel:
-        return self.backend.open_channel(h)
+    def _attach_resource(self, handle: str, resolved_sha256: str):
+        body = self._call("compute.attach", {"handle": str(handle), "resolved_sha256": resolved_sha256})
+        return ResourceAttachment(body["handle"], body["resolved_sha256"])
 
-    def attach_resource(self, handle: str, resolved_sha256: str):
-        attached = self.backend.attach_resource(handle, resolved_sha256)
-        self.runtime.adopt_resource(handle)
-        return attached
+    def _prepare_workspace_restore(self, workspace, role) -> None:
+        self._call("compute.workspace.restore", {"path": str(workspace), "role": Role(role).value})
+
+    def _install_platform_runtime(self, h: Handle, archive: str, digest: str, destination: str) -> ExecResult:
+        return profile.exec_result(self._call("compute.runtime.install", {
+            "handle": h, "archive": str(archive), "sha256": digest, "destination": str(destination)}))
+
+    def _ssh_grant(self, h: Handle, grant_id: str, public_key: str) -> dict:
+        return self._call("compute.ssh_grant", {"handle": h, "grant_id": grant_id, "public_key": public_key})
+
+    def _ssh_revoke(self, h: Handle, grant_id: str) -> str:
+        return self._call("compute.ssh_revoke", {"handle": h, "grant_id": grant_id})["record"]
+
+    def _open_ssh_tunnel(self, h: Handle):
+        return self.backend.open_ssh_tunnel(h)
+
+    def _begin_execution(self, resource, request):
+        body = self._call("compute.execution_begin", {"handle": resource, **profile.execution_request_json(request)})
+        return profile.execution_handle(body)
+
+    def _lookup_execution(self, resource, request_id: str):
+        body = self._call("compute.execution_lookup", {"handle": resource, "request_id": request_id})
+        return None if body["execution"] is None else profile.execution_handle(body["execution"])
+
+    def _observe_execution(self, resource, handle):
+        return profile.execution_observation(self._call(
+            "compute.execution_observe", {"handle": resource, **profile.execution_handle_json(handle)}))
+
+    def _cancel_execution(self, resource, handle):
+        return profile.execution_observation(self._call(
+            "compute.execution_cancel", {"handle": resource, **profile.execution_handle_json(handle)}))
 
     def __getattr__(self, name: str):
-        return getattr(self.backend, name)
+        backend = self.__dict__.get("backend")
+        if backend is None:
+            raise AttributeError(name)
+        if name in RuntimeBackend._OPTIONAL:
+            if not callable(getattr(backend, name, None)):
+                raise AttributeError(name)
+            return getattr(self, "_" + name)
+        return getattr(backend, name)

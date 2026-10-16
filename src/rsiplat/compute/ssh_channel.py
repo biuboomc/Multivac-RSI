@@ -168,12 +168,18 @@ class SshSessionChannel:
             self._temp_identity = None
 
     def run_io(self, argv: list[str], timeout_s: int, *, input_path: Path | None = None,
-               output_path: Path | None = None) -> ExecResult:
-        """Stream binary artifacts without buffering model directories in RAM."""
+               output_path: Path | None = None, control=None) -> ExecResult:
+        """Stream binary artifacts without buffering model directories in RAM.
+
+        With ``control`` (``TransferControl``) bytes are reported as they pass and a
+        cancellation stops the stream; ``TransferCancelled`` is raised after ssh exits.
+        """
         if self._closed or not argv:
             raise RuntimeError("SSH binary stream requires an open channel and command")
         command = " ".join(shlex.quote(arg) for arg in argv)
         started = time.monotonic()
+        if control is not None:
+            return self._run_io_controlled(command, timeout_s, input_path, output_path, control, started)
         incoming = input_path.open("rb") if input_path is not None else subprocess.DEVNULL
         outgoing = output_path.open("wb") if output_path is not None else subprocess.DEVNULL
         try:
@@ -185,6 +191,72 @@ class SshSessionChannel:
         finally:
             if input_path is not None: incoming.close()
             if output_path is not None: outgoing.close()
+
+    def _run_io_controlled(self, command, timeout_s, input_path, output_path, control, started) -> ExecResult:
+        import threading
+
+        from rsiplat.compute.backend import TransferCancelled
+
+        chunk = 1 << 20
+        proc = subprocess.Popen(self._ssh_base() + [command],
+                                stdin=subprocess.PIPE if input_path is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE if output_path is not None else subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, env=_transport_environment(), start_new_session=True)
+        errors = bytearray()
+        stopped = threading.Event()
+        reason: list[str] = []
+
+        def drain() -> None:
+            for line in proc.stderr:
+                if len(errors) < 65536:
+                    errors.extend(line)
+
+        def watchdog() -> None:  # a blocked read or write cannot poll, so stop ssh from outside
+            while not stopped.wait(0.5):
+                try:
+                    control.check()
+                except TransferCancelled:
+                    reason.append("cancelled")
+                if not reason and time.monotonic() - started > max(1, timeout_s):
+                    reason.append("timeout")
+                if reason:
+                    proc.kill()
+                    return
+
+        threads = [threading.Thread(target=drain, daemon=True), threading.Thread(target=watchdog, daemon=True)]
+        for thread in threads:
+            thread.start()
+        moved = 0
+        try:
+            if input_path is not None:
+                total = input_path.stat().st_size
+                control.progress(0, total)
+                with input_path.open("rb") as source:
+                    while data := source.read(chunk):
+                        proc.stdin.write(data)
+                        moved += len(data)
+                        control.progress(moved, total)
+                proc.stdin.close()
+            if output_path is not None:
+                control.progress(0, None)
+                with output_path.open("wb") as target:
+                    while data := proc.stdout.read1(chunk):
+                        target.write(data)
+                        moved += len(data)
+                        control.progress(moved, None)
+            proc.wait()
+        except (BrokenPipeError, OSError, ValueError):
+            proc.kill()
+            proc.wait()
+        finally:
+            stopped.set()
+            threads[0].join(5)
+        if reason[:1] == ["cancelled"]:
+            raise TransferCancelled("artifact stream cancelled")
+        if reason[:1] == ["timeout"]:
+            return ExecResult(124, "", "artifact stream observation timed out", time.monotonic() - started,
+                              timed_out=True)
+        return ExecResult(proc.returncode, "", errors.decode("utf-8", "replace"), time.monotonic() - started)
 
 
 @dataclass
@@ -203,8 +275,9 @@ class ConfinedSshChannel:
         return self.inner.run(self._argv(argv),timeout_s,stdin_text=stdin_text)
 
     def run_io(self, argv: list[str], timeout_s: int, *, input_path: Path | None = None,
-               output_path: Path | None = None) -> ExecResult:
-        return self.inner.run_io(self._argv(argv),timeout_s,input_path=input_path,output_path=output_path)
+               output_path: Path | None = None, control=None) -> ExecResult:
+        return self.inner.run_io(self._argv(argv),timeout_s,input_path=input_path,output_path=output_path,
+                                 control=control)
 
     def close(self) -> None:
         self.inner.close()

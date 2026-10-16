@@ -1,6 +1,6 @@
 # 算力后端作为 SCP-Lab 设备（compute profile 设计）
 
-状态：设计稿，尚未实现。对照的上游版本为 SCP-Lab v0.1.0
+状态：已实现（第 9 节）。对照的上游版本为 SCP-Lab v0.1.0
 （`InternRobotics/SCP-Lab`，schema `scp-lab.*.v0.1`）。
 
 ## 1. 目标与边界
@@ -15,7 +15,7 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
   因此 rsiplat 自带一个按本 profile 实现的运行时，并以第 7 节的扩展补齐协议。
 - 网关（`PolicyGateway`）仍是唯一的策略决策点。设备的调用方是网关和 Host 服务，
   不是 Agent；Agent 继续只经过网关和 AgentGate。
-- 不在本稿范围：对外 MCP/HTTP 暴露（见 7.8）、交互会话的协议化（见 8）。
+- 不在本稿范围：对外 MCP/HTTP 暴露（见 7.8）。交互会话见第 8 节，Agent 直连 ssh 见 7.11。
 
 ## 2. 对象映射
 
@@ -42,34 +42,44 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 | capability_id | 对应方法 | 级别 | 输入（`input_schema` 要点） | 结果（`result_schema` 要点） |
 |---|---|---|---|---|
-| `compute.provision` | `provision` | L3 | `lease_id`、`spec`（`LeaseSpec` 字段）、`policy`（`Policy` 字段，调用方受限 7.6）、`requester`、`task_id`、`run_id` | `handle`、`state`（`BackendState`） |
+| `compute.provision` | `provision` | L3 | `lease_id`、`spec`（`LeaseSpec` 字段）、`policy`（`Policy` 字段，调用方受限 7.6）、`requester`、`task_id`、`run_id` | `handle` |
 | `compute.status` | `status` | L3 | `handle` | `state` |
-| `compute.exec` | `exec` / tracked `begin_execution` | L4 | `handle`、`argv`、`env`、`timeout_s` | `exit_code`、`stdout`、`stderr`、`duration_s`、`timed_out` |
+| `compute.exec` | `exec`；带 `channel` 时为交互会话通道的 `run` | L4 | `handle`、`argv`、`env`（敏感 7.9）、`timeout_s`、`channel`（可选，`session-…`） | `exit_code`、`stdout`、`stderr`、`duration_s`、`timed_out` |
 | `compute.copy_in` | `copy_in` | L3 | `handle`、`src`（Host 路径）、`dst`（单元内路径） | `{}` |
-| `compute.copy_out` | `copy_out` | L3 | `handle`、`src`（单元内路径）、`dst`（Host 目录） | `path` |
+| `compute.copy_out` | `copy_out` | L3 | `handle`、`src`（单元内路径）、`dst`（Host 目录） | `{}` |
 | `compute.logs` | `logs` / `agent_logs` | L3 | `handle`、`since`、`audience`（`host`/`agent`） | `lines[]` |
 | `compute.usage` | `usage` | L3 | `handle` | `Usage` 各字段，`null` = 未测量（不得为 0） |
 | `compute.release` | `destroy` | L3 | `handle` | `final_state`、`usage`、`resource_released` |
 | `compute.session_entry` *可选* | `machine_entry`（`sessions` 为真时） | L3 | `handle`、`lease_id` | `host`、`port`、`user`、`protocol`；不含密钥 |
-| `compute.attach` *可选* | `attach_resource`（retention） | L3 | `handle`、`resolved_sha256` | `handle`、`resolved_sha256` |
-| `compute.workspace.ensure` *可选* | `ensure_platform_rsi_dir` | L3 | `name`（可空） | `name` |
-| `compute.workspace.restore` *可选* | `prepare_workspace_restore` | L3 | `path`、`role` | `{}` |
-| `compute.runtime.install` *可选* | `install_platform_runtime` | L3 | `handle`、`archive`、`sha256`、`target` | `{}` |
+| `compute.attach` *可选* | `attach_resource`（retention） | L3 | `handle`、`resolved_sha256`（均为可信字段） | `handle`、`resolved_sha256`；该 handle 成为设备资源 |
+| `compute.workspace.restore` *可选* | `prepare_workspace_restore` | L3 | `path`（可信）、`role` | `{}` |
+| `compute.runtime.install` *可选* | `install_platform_runtime` | L3 | `handle`、`archive`（可信）、`sha256`、`destination`（可信） | 命令结果 |
+| `compute.execution_begin` *可选* | tracked `begin_execution` | L4 | `handle`、`request_id`、`argv`、`env`、`timeout_s` | `execution_id`、`request_sha256` |
+| `compute.execution_lookup` *可选* | `lookup_execution` | L3（查询） | `handle`、`request_id` | `execution` 或 `null` |
+| `compute.execution_observe` *可选* | `observe_execution` | L3（查询） | `handle`、`execution_id`、`request_sha256` | `state`、`result` |
+| `compute.execution_cancel` *可选* | `cancel_execution` | L4 | 同上 | 观察到的状态（不假定已取消） |
+| `compute.ssh_grant` *可选* | `ssh_grant`（`direct_ssh`，7.11） | L4 | `handle`、`grant_id`、`public_key` | `user` |
+| `compute.ssh_revoke` *可选* | `ssh_revoke` | L3 | `handle`、`grant_id` | `record`（单元侧会话记录） |
+
+`ensure_platform_rsi_dir` 是 Host 部署前的目录准备，不经网关，不属于设备能力。
 
 约定：
 
 - `compute.provision` 在调度器**接受**请求后即成功返回 `handle`，不等待 RUNNING；
   排队与启动过程通过 `compute.status` 和设备状态观察（`may_queue` 的后端可能长时间
   `pending`）。这样 provision 本身不会长时间占用运行时。
-- `compute.exec` 是唯一可能长时间运行的能力。后端声明 `tracked_executions` 时，
-  `idempotency_key` 即现有 `ExecutionRequest.request_id`，`run_id` 绑定现有
-  `ExecutionHandle.id`，取消走 `cancel_execution`；未声明时 exec 不支持取消。
+- `compute.exec` 同步等待命令结束，不可取消。后端声明 `tracked_executions` 时，长命令走
+  `compute.execution_begin/lookup/observe/cancel`：每个后端方法一一对应一条执行记录，
+  `request_id` 的幂等由后端保证（`TrackedExecutions` 不变），`execution_begin` 在后端绑定
+  命令身份后即返回。
 - 命令返回非零退出码是**执行成功**、结果里 `exit_code != 0`，不是 `failed`；
   `failed` 只表示基础设施失败（与 SCP-Lab "查询到的失败执行仍返回 ok" 一致）。
 - `compute.copy_out` 源文件不存在 → `failed`，`error.code = "source_not_found"`
   （调用方责任）；其它传输问题 → `backend_error`。
 - `compute.copy_in/out` 在后端声明 `transfer_control` 时可取消并上报进度（7.10），
-  `progress = {bytes_done, bytes_total}`；取消确认后部分写入的目标被删除。
+  `progress = {bytes_done, bytes_total}`。`local`：取消后删除部分写入的目标；`rjob`
+  （受限 tar 流）：下载在流结束后才解包，取消不留下任何东西；上传在单元内边收边写，
+  取消可能留下部分目标，与失败的上传相同。
 - 能力参数中的 `handle` 只能是本设备创建并尚未释放的资源（7.5）。
 
 ## 4. 设备状态
@@ -99,7 +109,8 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 | `BackendError`（基础设施失败） | `failed` | `backend_error` |
 | 查询类能力（`status/logs/usage`，不占用设备）遇 `BackendObservationError` | `failed` | `observation_unavailable` |
 | 有效果的能力遇 `BackendObservationError` / 结果无法确认 | `unknown` | `observation_unavailable` |
-| 适配器抛出非 `BackendError` 的异常 | `unknown` | `backend_error` |
+| 适配器自身检查拒绝（`ValueError`、`PermissionError`、`LeaseRejected`） | `failed` | `backend_rejected` |
+| 适配器抛出其它非 `BackendError` 异常 | `unknown` | `backend_error` |
 | 非可信调用方设置了 `x-scp-caller` 字段 | 拒绝 | `caller_not_trusted`（7.6） |
 | 运行时重启时执行未结束 | `unknown` | `execution_interrupted` |
 | 能力不满足（`Capabilities.unsupported` 非空） | 拒绝，不创建记录 | `invalid_arguments`，`details.reasons` |
@@ -118,9 +129,14 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 ## 6. 网关与现有契约
 
-- `PolicyGateway` 的 lease 状态机、预算、超时、空闲释放、密钥注入保持不变；它对后端的
-  十余处调用（`provision/status/exec/copy_in/copy_out/logs/open_channel/usage/destroy/
-  attach_resource`）改为通过设备运行时提交对应能力。
+- `PolicyGateway` 的 lease 状态机、预算、超时、空闲释放、密钥注入保持不变。构造时它把
+  后端包成 `ComputeDeviceRuntime`（设备 id `compute:<run_id>`）和 `RuntimeBackend`
+  （`gateway.device`、`gateway.backend`），所有后端调用都成为设备的执行记录；`call`
+  在失败时重新抛出后端原来的异常，所以网关行为不变。`Host.create` 把持久日志放在
+  `<run_dir>/compute_device.jsonl`（受保护的 Host 路径）。
+- `RuntimeBackend` 上的可选方法（`machine_entry`、`agent_logs`、tracked、retention、
+  `ssh_*` 等）只在被包装的后端实现了它们时存在，网关用 `getattr` 探测能力的写法不变；
+  不在 profile 中的方法直接委托。
 - `Capabilities.unsupported()` 的检查改由描述里的 `input_schema` 约束与 `compute` 扩展
   字段共同完成；网关在提交前仍做一次检查（拒绝，不降级）。
 - `TrackedExecutions`（`docs/TRACKED_COMPUTE_EXECUTIONS.md`）与 retention
@@ -149,8 +165,12 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
    `device_busy`。
 2. **持久化**：执行记录、幂等键（请求指纹）和资源表写入持久日志（v1 为运行时自己的
    追加式 JSONL，每条 fsync，末行损坏时忽略；与 `retention_journal` 的合并在第 4 步）；
-   新字段 `DeviceState.durability = "durable_journal"`（`scope` 不变）。进程重启时，未结束的执行若后端能重新
-   观察（tracked `lookup/observe`、retention `attach`）则恢复，否则置为 `unknown`。
+   新字段 `DeviceState.durability = "durable_journal"`（`scope` 不变）。只记有效果的能力
+   （查询不改变任何东西，重启不需要知道）；结果超过 64 KiB 时只记摘要。进程重启时未结束的
+   执行置为 `unknown / execution_interrupted`；tracked 命令由网关原有的
+   `TrackedExecutions.restore` 与 `compute.execution_lookup/observe` 重新观察，资源由
+   `compute.attach` 重新附着。内存中保留最近 1000 条已结束记录（`unknown` 不淘汰），
+   幂等键的有效期与之相同。
 3. **执行模式**：`execution_mode` 增加 `compute`——对真实资源有效果但非物理；与
    `hardware` 一样要求后端确认资源释放（`device_released` 不按"软件即释放"处理）。
    `DeviceDescriptor.compute` 携带 `Capabilities` 中无法写成 schema 约束的声明
@@ -178,13 +198,21 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
    计算，日志里只存指纹。
 10. **传输控制**：后端 `supports("transfer_control")` 时，`copy_in/copy_out` 接受
     `control: TransferControl`，按块调用 `control.check()`（取消时抛 `TransferCancelled`）
-    与 `control.progress(bytes_done, bytes_total)`。目前 `local` 实现；`rjob` 在第 4 步。
+    与 `control.progress(bytes_done, bytes_total)`。`local` 按 1 MiB 分块；`rjob` 的受限
+    tar 流（`SshSessionChannel.run_io(control=…)`）按块上报，取消或超时由看门狗结束 ssh；
+    service-account 模式的 scp 路径不声明。只有方法签名接受 `control` 时运行时才传入。
+11. **Agent 直连 ssh**：角色策略 `direct_ssh`（需 `allow_session`）且后端声明
+    `Capabilities.direct_ssh` 时，Agent 用自己生成的每 lease 密钥登录单元自己的 sshd：
+    `compute.ssh_grant` 安装公钥（带记录会话的强制命令），连接是 Host 经 AgentGate 中继
+    的字节流（`lease.ssh_tunnel`，不进执行记录），lease 结束或 `compute.ssh_revoke` 时
+    删除公钥并取回单元侧记录。详见 `docs/DIRECT_SSH.md`。
 
 ## 8. 已定事项与未决问题
 
-- **交互会话**（已定）：`open_channel` 返回的 `SessionChannel` 留在运行时进程内，由网关
-  包成带命令审计的 `Session`；会话中的每条命令在第 3 步记为一次 `compute.exec`
-  （`channel = "session"`），这样会话命令和普通命令有同样的执行记录。
+- **交互会话**（已定）：`open_channel` 返回的 `SessionChannel` 留在运行时进程内
+  （`RecordedChannel`，登记为 `session-<12 hex>`），由网关包成带命令审计的 `Session`；
+  会话中的每条命令是一次 `compute.exec`（`channel = session-…`，`env` 必须为空），
+  和普通命令有同样的执行记录。需要真正交互（PTY、scp、rsync）的角色改用直连 ssh（7.11）。
   `compute.session_entry` 只给出连接入口（不含密钥），仅声明 `sessions` 且实现
   `machine_entry` 的后端提供。
 - **大文件拷贝**（已定）：允许进度上报与取消，见 7.10。
@@ -198,9 +226,11 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 ## 9. 实施步骤
 
-状态：第 1、2 步已实现（`rsiplat.compute.scp_profile`、`rsiplat.compute.device_runtime`，
-测试 `tests/test_scp_compute_profile.py`）；上游 v0.1 的必需字段在测试中转录，未 vendor
-完整 schema。
+状态：第 1–4 步已实现。代码：`rsiplat.compute.scp_profile`、
+`rsiplat.compute.device_runtime`、`rsiplat.compute.direct_ssh`；测试：
+`tests/test_scp_compute_profile.py`（运行时）、`tests/test_scp_conformance.py`（每个适配器
+的描述与上游一致性、网关记录、tracked、会话、rjob 传输控制）、`tests/test_direct_ssh.py`
+（含真实 sshd 端到端）。上游 v0.1 的必需字段在测试中转录，未 vendor 完整 schema。
 
 1. 模型与 schema：`rsiplat.compute.scp_profile`，含描述构建（由 `Capabilities` 与解析后
    选项生成）、能力 schema、`ExecutionRecord`/`DeviceState` 数据类；vendored 上游 v0.1

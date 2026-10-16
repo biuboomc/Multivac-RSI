@@ -140,6 +140,9 @@ prefix any more.
 `rsiplat.site_profile` owns the schema: `load_site(path)` validates the
 profile and `rjob_options(site)` returns the backend options, failing with
 `site profile lacks rjob fields: …` when any `rjob_*` field is absent.
+The optional `rjob_direct_ssh_port` (the unit sshd port for Agent direct ssh,
+`docs/DIRECT_SSH.md`) has no default either: when absent the backend does not
+declare `direct_ssh`.
 `launch_example.py` applies them (`setdefault`, so a run config may still
 override one) to every section whose `backend` is `rjob`, including
 task-setup `evaluator_compute` / `formal_compute`.

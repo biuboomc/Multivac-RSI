@@ -504,6 +504,125 @@ def _connect_interactive(lease_id: str, *, raw: bool = False, timeout_s: int = 3
 
 
 
+def _ssh_dir(lease_id: str) -> Path:
+    base = Path(os.environ.get("RSIPLAT_SSH_DIR") or Path.home() / ".rsiplat" / "ssh")
+    if not lease_id or "/" in lease_id or lease_id.startswith("."):
+        raise ValueError("invalid lease id")
+    path = base / lease_id
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def ssh_setup(lease_id: str, *, regrant: bool = False) -> Path:
+    """Create this lease's key pair (private key stays here), get a grant, write an ssh config.
+
+    Returns the config path; ``ssh -F <config> rsi-<lease_id>`` then works for ssh, scp,
+    sftp and rsync. Bytes travel through the Host gate (``ssh-proxy``).
+    """
+    import shlex
+    import subprocess
+
+    folder = _ssh_dir(lease_id)
+    key = folder / "id_ed25519"
+    if not key.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"rsiplat-{lease_id}", "-f", str(key)],
+                       check=True, stdin=subprocess.DEVNULL)
+    grant_file = folder / "grant.json"
+    grant = None
+    if grant_file.exists() and not regrant:
+        grant = json.loads(grant_file.read_text(encoding="utf-8"))
+    if grant is None:
+        public = (folder / "id_ed25519.pub").read_text(encoding="utf-8").strip()
+        resp = _call("lease.ssh_grant", {"id": lease_id, "public_key": public})
+        if not resp.get("ok"):
+            err = resp.get("error") or {}
+            raise RuntimeError(f"ssh grant refused: {err.get('type')}[{err.get('code')}]: {err.get('message')}")
+        grant = resp["result"]
+        grant_file.write_text(json.dumps(grant), encoding="utf-8")
+    proxy = " ".join(shlex.quote(part) for part in
+                     [sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lease_id, grant["grant_id"]])
+    config = folder / "config"
+    config.write_text("\n".join([
+        f"Host rsi-{lease_id}",
+        f"  User {grant.get('user') or 'root'}",
+        "  HostName unit",
+        f"  IdentityFile {key}",
+        "  IdentitiesOnly yes",
+        f"  ProxyCommand {proxy}",
+        f"  UserKnownHostsFile {folder / 'known_hosts'}",
+        "  StrictHostKeyChecking accept-new",
+        "  ServerAliveInterval 30",
+        "",
+    ]), encoding="utf-8")
+    return config
+
+
+def cmd_ssh(args: argparse.Namespace) -> int:
+    try:
+        config = ssh_setup(args.id, regrant=args.regrant)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_REJECTED if "refused" in str(exc) else EXIT_ERROR
+    if args.setup_only:
+        print(config)
+        return EXIT_OK
+    argv = ["ssh", "-F", str(config), f"rsi-{args.id}", *args.argv]
+    sys.stdout.flush()
+    os.execvp("ssh", argv)
+    return EXIT_ERROR  # unreachable
+
+
+def cmd_ssh_proxy(args: argparse.Namespace) -> int:
+    """ProxyCommand: stdin/stdout <-> Host gate tunnel to the unit's sshd."""
+    import socket
+    import threading
+
+    req = {"op": "lease.ssh_tunnel", "id": args.id, "grant_id": args.grant_id}
+    conn = connect_gate(gate_endpoint_from_env(), 30.0, payload=req)
+    conn.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8"))
+    buf = bytearray()
+    while b"\n" not in buf:
+        chunk = conn.recv(65536)
+        if not chunk or len(buf) > 1 << 20:
+            print("Error: no ssh tunnel ack from agent gate", file=sys.stderr)
+            return EXIT_ERROR
+        buf.extend(chunk)
+    line, _, rest = bytes(buf).partition(b"\n")
+    ack = json.loads(line.decode("utf-8"))
+    if not ack.get("ok"):
+        err = ack.get("error") or {}
+        print(f"Error: ssh tunnel refused: {err.get('message')} (run `rsiplat ssh {args.id} --regrant`)",
+              file=sys.stderr)
+        return EXIT_REJECTED
+    conn.settimeout(None)
+    out = sys.stdout.buffer
+    if rest:
+        out.write(rest)
+        out.flush()
+
+    def upstream() -> None:
+        source = sys.stdin.buffer
+        try:
+            while True:
+                data = source.read1(65536) if hasattr(source, "read1") else source.read(65536)
+                if not data:
+                    conn.shutdown(socket.SHUT_WR)
+                    return
+                conn.sendall(data)
+        except OSError:
+            return
+
+    threading.Thread(target=upstream, daemon=True).start()
+    while True:
+        data = conn.recv(65536)
+        if not data:
+            break
+        out.write(data)
+        out.flush()
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="rsiplat",
@@ -532,6 +651,17 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true", help="print one-shot result JSON")
     c.add_argument("--quiet-entry", action="store_true", help="do not print entry metadata line")
     c.set_defaults(func=cmd_connect, argv=[])
+
+    sh = sub.add_parser("ssh", help="direct ssh with this agent's own key (roles with direct_ssh): ssh <id> [-- cmd…]")
+    sh.add_argument("id")
+    sh.add_argument("--regrant", action="store_true", help="request a new grant (e.g. after a Host restart)")
+    sh.add_argument("--setup-only", action="store_true",
+                    help="print the ssh config path (for scp/rsync -e 'ssh -F <config>') instead of connecting")
+    sh.set_defaults(func=cmd_ssh, argv=[])
+    sp = sub.add_parser("ssh-proxy", help=argparse.SUPPRESS)
+    sp.add_argument("id")
+    sp.add_argument("grant_id")
+    sp.set_defaults(func=cmd_ssh_proxy)
 
     lease = sub.add_parser("lease", help="compute lease lifecycle (mirrors ComputeClient)")
     lease_sub = lease.add_subparsers(dest="lease_cmd", required=True)
@@ -700,7 +830,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(argv_list) >= 2 and argv_list[0] == "lease" and argv_list[1] == "exec" and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, exec_argv = argv_list[:i], argv_list[i + 1 :]
-    elif len(argv_list) >= 1 and argv_list[0] == "connect" and "--" in argv_list:
+    elif len(argv_list) >= 1 and argv_list[0] in ("connect", "ssh") and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, connect_argv = argv_list[:i], argv_list[i + 1 :]
 
@@ -713,7 +843,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if exec_argv is not None and getattr(args, "lease_cmd", None) == "exec":
         args.argv = exec_argv
-    if connect_argv is not None and getattr(args, "command", None) == "connect":
+    if connect_argv is not None and getattr(args, "command", None) in ("connect", "ssh"):
         args.argv = connect_argv
 
     try:

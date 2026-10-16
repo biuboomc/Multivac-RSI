@@ -13,6 +13,7 @@ from rsiplat.compute.service_scope import ServiceOwner
 
 def resolved_fingerprint(resolved):
     body=asdict(resolved)
+    if not body['policy'].get('direct_ssh'):body['policy'].pop('direct_ssh',None)  # digests from before the field
     return hashlib.sha256(json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 

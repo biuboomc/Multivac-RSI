@@ -63,13 +63,22 @@ from rsiplat.compute.backend import (
     Handle,
     Mount,
     NetworkMode,
+    ProcessTunnel,
     ResolvedLease,
     SessionChannel,
+    TransferControl,
 )
 
 
 from rsiplat.compute.lease import ExecResult, Role, Usage, LeaseRejected
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget, ConfinedSshChannel
+from rsiplat.compute.ssh_channel import _transport_environment
+from rsiplat.compute.direct_ssh import (
+    DIRECT_SSH_RELAY,
+    direct_ssh_authorized_line,
+    direct_ssh_install_script,
+    direct_ssh_revoke_script,
+)
 from rsiplat.compute.transport import CommandTransport, LocalTransport
 
 
@@ -294,6 +303,7 @@ class RjobRlaunchBackend:
         gpfs_uri_base: str | None = None,
         workspace_mode: int = 0o755,
         transfer_temp_root: str | Path | None = None,
+        direct_ssh_port: int | None = None,
     ) -> None:
         self._transport = transport or LocalTransport()
         self._rjob = rjob_bin
@@ -366,6 +376,9 @@ class RjobRlaunchBackend:
         self._ssh_namespace = _required_option("ssh_namespace", ssh_namespace)
         self._ssh_cluster_user = _required_option("ssh_cluster_user", ssh_cluster_user)
         self._ssh_container_user = ssh_container_user
+        if direct_ssh_port is not None and (type(direct_ssh_port) is not int or not 0 < direct_ssh_port < 65536):
+            raise ValueError("direct_ssh_port must be a TCP port")
+        self._direct_ssh_port = direct_ssh_port
         ident = Path(identity_file).expanduser() if identity_file else _default_identity()
         self._identity_file = ident
         self._job_prefix = job_prefix
@@ -419,6 +432,8 @@ class RjobRlaunchBackend:
     def supports(self, feature: str) -> bool:
         if feature == "offline_loopback":
             return self._offline_loopback
+        if feature == "transfer_control":  # the confined tar stream; scp (service-account mode) has none
+            return not self._automount_service_account_token
         return feature in {
             "capabilities",
             "declare",
@@ -443,6 +458,7 @@ class RjobRlaunchBackend:
             retained_workspace_restore=True,
             env_injection=True,
             sessions=self._enable_sshd,
+            direct_ssh=self._enable_sshd and self._direct_ssh_port is not None,
             exclusive=True,
             measures_gpu_time=False,
             measures_gpu_idle=False,
@@ -728,6 +744,57 @@ class RjobRlaunchBackend:
             job.credential_boundary_checked = True
             self._log(job, "[credential boundary] known management credential reads denied/absent")
 
+    def _host_channel(self, job: _Job) -> SshSessionChannel:
+        """The adapter's own SSH channel, without the research process boundary (Host use only)."""
+        if not self._enable_sshd:
+            raise BackendError("sessions disabled (enable_sshd=False)")
+        if not job.ssh_user or not job.replica:
+            self._wait_running(job)
+        if not job.ssh_user:
+            raise BackendError(f"rjob {job.job_name} has no SSH user yet")
+        if self._identity_file is None or not Path(self._identity_file).is_file():
+            raise BackendError("adapter SSH identity missing on control plane (set RSIPLAT_RJOB_SSH_IDENTITY)")
+        return SshSessionChannel(SshTarget(host=job.ssh_host, user=job.ssh_user, port=22,
+                                           identity_file=Path(self._identity_file),
+                                           strict_host_key_checking=False))
+
+    # ----------------------------------------------------------- direct ssh
+    def _direct_ssh_ready(self, grant_id: str) -> None:
+        if self._direct_ssh_port is None:
+            raise BackendError("direct ssh is not configured (site profile rjob_direct_ssh_port)")
+        if not re.fullmatch(r"ssh-[a-f0-9]{16}", grant_id):
+            raise BackendError("invalid ssh grant id")
+
+    def ssh_grant(self, h: Handle, grant_id: str, public_key: str) -> dict[str, str]:
+        """Authorize the agent key with a recording forced command (``direct_ssh_record``)."""
+        self._direct_ssh_ready(grant_id)
+        job = self._job(h)
+        line = direct_ssh_authorized_line(grant_id, public_key)
+        script = direct_ssh_install_script(line)
+        res = self._host_channel(job).run(["sh", "-c", script], 60)
+        self._log(job, f"[ssh grant] {grant_id} rc={res.exit_code}")
+        if res.exit_code != 0:
+            raise BackendError(f"cannot install ssh key in {job.job_name}: rc={res.exit_code}")
+        return {"user": self._ssh_container_user}
+
+    def ssh_revoke(self, h: Handle, grant_id: str) -> str:
+        self._direct_ssh_ready(grant_id)
+        job = self._job(h)
+        res = self._host_channel(job).run(["sh", "-c", direct_ssh_revoke_script(grant_id)], 60)
+        self._log(job, f"[ssh revoke] {grant_id} rc={res.exit_code}")
+        if res.exit_code != 0:
+            raise BackendError(f"cannot remove ssh key from {job.job_name}: rc={res.exit_code}")
+        return res.stdout
+
+    def open_ssh_tunnel(self, h: Handle) -> ProcessTunnel:
+        if self._direct_ssh_port is None:
+            raise BackendError("direct ssh is not configured (site profile rjob_direct_ssh_port)")
+        job = self._job(h)
+        python = self._worker_python_by_image.get(getattr(job, "image", self._default_image), self._worker_python)
+        argv = self._host_channel(job)._ssh_base() + ["--", python or "python3", "-c", DIRECT_SSH_RELAY,
+                                                     str(self._direct_ssh_port)]
+        return ProcessTunnel(argv, env=_transport_environment())
+
     def _channel_for(self, job: _Job) -> SshSessionChannel:
         if not self._enable_sshd:
             raise BackendError("sessions disabled (enable_sshd=False)")
@@ -987,11 +1054,12 @@ class RjobRlaunchBackend:
         finally:
             ch.close()
 
-    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+    def copy_in(self, h: Handle, src: str, dst: str, control: TransferControl | None = None) -> None:
+        """With ``control``, a cancelled upload may leave a partial destination, as a failed one does."""
         job = self._job(h)
         self._wait_running(job)
         if not self._automount_service_account_token:
-            return self._confined_copy_in(job,Path(src),dst)
+            return self._confined_copy_in(job,Path(src),dst,control)
         if not Path(src).exists():
             raise BackendError(f"copy_in: source missing on control plane: {src}")
         if self._identity_file is None:
@@ -1027,11 +1095,12 @@ class RjobRlaunchBackend:
             raise BackendError(f"copy_in scp failed: {res.stderr or res.stdout}")
         self._log(job, f"[scp in] {src} -> {dst}")
 
-    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+    def copy_out(self, h: Handle, src: str, dst: str, control: TransferControl | None = None) -> None:
+        """A cancelled download leaves nothing: extraction happens after the stream completes."""
         job = self._job(h)
         self._wait_running(job)
         if not self._automount_service_account_token:
-            return self._confined_copy_out(job,src,Path(dst))
+            return self._confined_copy_out(job,src,Path(dst),control)
         if self._identity_file is None:
             raise BackendError("copy_out: adapter identity missing")
         Path(dst).mkdir(parents=True, exist_ok=True)
@@ -1076,7 +1145,7 @@ class RjobRlaunchBackend:
                 raise FileNotFoundError('artifact source is missing')
             raise BackendError('artifact stream failed; control-plane diagnostics required')
 
-    def _confined_copy_in(self, job: _Job, source: Path, destination: str) -> None:
+    def _confined_copy_in(self, job: _Job, source: Path, destination: str, control=None) -> None:
         self._stream_path(destination)
         if source.is_symlink() or not source.exists():
             raise LeaseRejected('artifact upload source must be a regular object','authz')
@@ -1090,20 +1159,22 @@ class RjobRlaunchBackend:
                 archive.add(source,arcname='payload',recursive=True,filter=regular)
             channel = self._channel_for(job)
             try:
-                result = channel.run_io(['python3','-c',_RECEIVE_FILE,destination],7200,input_path=packet)
+                result = channel.run_io(['python3','-c',_RECEIVE_FILE,destination],7200,input_path=packet,
+                                        **({} if control is None else {'control':control}))
             finally:
                 channel.close()
             self._stream_result(result)
         self._log(job,'[confined upload] '+destination)
 
-    def _confined_copy_out(self, job: _Job, source: str, destination: Path) -> None:
+    def _confined_copy_out(self, job: _Job, source: str, destination: Path, control=None) -> None:
         path = self._stream_path(source)
         destination.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='rsi-download-', dir=self._transfer_temp_root) as temporary:
             packet = Path(temporary)/'payload.tar'
             channel = self._channel_for(job)
             try:
-                result = channel.run_io(['python3','-c',_PACK_FILE,source],7200,output_path=packet)
+                result = channel.run_io(['python3','-c',_PACK_FILE,source],7200,output_path=packet,
+                                        **({} if control is None else {'control':control}))
             finally:
                 channel.close()
             self._stream_result(result)

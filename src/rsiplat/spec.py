@@ -54,9 +54,12 @@ class RolePolicySpec:
     idle_gpu_release_s: int | None = None
     read_only_root: bool = False
     writable_paths: tuple[str, ...] = ()
+    direct_ssh: bool = False                  # agent ssh with its own key; no per-command denylist
 
     def __post_init__(self) -> None:
         validate_filesystem_scope(self.read_only_root, self.writable_paths, self.ro_mounts + self.rw_mounts)
+        if self.direct_ssh and not self.allow_session:
+            raise ValueError("direct_ssh requires allow_session")
         object.__setattr__(self, "writable_paths", tuple(self.writable_paths))
 
 
@@ -221,6 +224,8 @@ class TaskSpec:
         d["compute_mode"] = self.compute_mode.value
         for p in d["roles"].values():
             p["network"] = NetworkMode(p["network"]).value
+            if not p["direct_ssh"]:
+                del p["direct_ssh"]  # specs and their digests from before the field stay unchanged
         return d
 
     @classmethod

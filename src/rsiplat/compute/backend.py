@@ -131,6 +131,7 @@ class Policy:
     idle_gpu_release_s: int | None = None                     # WORKER role: auto-release when GPU idle
     read_only_root: bool = False
     writable_paths: tuple[str, ...] = ()
+    direct_ssh: bool = False                                  # agent may ssh into the unit with its own key
 
     def __post_init__(self) -> None:
         validate_filesystem_scope(self.read_only_root, self.writable_paths, self.mounts)
@@ -172,6 +173,7 @@ class Capabilities:
     retained_workspace_restore: bool = False  # recreate a runtime on an existing workspace; not live reattachment
     tracked_executions: bool = False  # stable command identities and authoritative lookup/observation
     retained_resources: bool = False  # attach/fence an existing resource with original resolved policy
+    direct_ssh: bool = False  # agent-held per-lease keys; bytes relayed to the unit's sshd (DirectSshBackend)
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""
@@ -191,6 +193,8 @@ class Capabilities:
             why.append("needs env injection")
         if pol.allow_session and not self.sessions:
             why.append("needs interactive sessions")
+        if pol.direct_ssh and not self.direct_ssh:
+            why.append("needs direct ssh")
         if spec.exclusive and not self.exclusive:
             why.append("needs exclusive GPU, backend cannot guarantee")
         if pol.gpu_pool and not self.supports_pools:
@@ -231,6 +235,64 @@ class SessionChannel(Protocol):
 
     def run(self, argv: list[str], timeout_s: int) -> ExecResult: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class ByteTunnel(Protocol):
+    """Raw byte stream to a port inside a unit. Held by the Host; only bytes reach the agent."""
+
+    def send(self, data: bytes) -> None: ...
+    def recv(self, size: int) -> bytes: ...  # b"" at end of stream
+    def close(self) -> None: ...
+
+
+class ProcessTunnel:
+    """``ByteTunnel`` over a child process's stdin/stdout (e.g. ``ssh host -- relay``)."""
+
+    def __init__(self, argv: list[str], env: Mapping[str, str] | None = None):
+        import subprocess
+
+        self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env=None if env is None else dict(env),
+                                      bufsize=0, start_new_session=True)
+
+    def send(self, data: bytes) -> None:
+        if not data:
+            self._proc.stdin.close()
+            return
+        self._proc.stdin.write(data)
+
+    def recv(self, size: int) -> bytes:
+        return self._proc.stdout.read1(size) if hasattr(self._proc.stdout, "read1") else \
+            self._proc.stdout.read(size)
+
+    def close(self) -> None:
+        for stream in (self._proc.stdin, self._proc.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        if self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(5)
+            except Exception:  # noqa: BLE001
+                self._proc.kill()
+
+
+@runtime_checkable
+class DirectSshBackend(Protocol):
+    """Optional: ``Capabilities.direct_ssh``. The agent authenticates to the unit's sshd with
+    its own per-lease key; the Host installs only the public key and relays bytes, so the
+    adapter's own credentials never leave the Host."""
+
+    def ssh_grant(self, h: Handle, grant_id: str, public_key: str) -> Mapping[str, str]:
+        """Install the key for the unit's sshd; return ``{"user": <login user>}``."""
+        ...
+    def ssh_revoke(self, h: Handle, grant_id: str) -> str:
+        """Remove the key; return the unit-side session record (may be empty)."""
+        ...
+    def open_ssh_tunnel(self, h: Handle) -> ByteTunnel: ...
 
 
 @runtime_checkable

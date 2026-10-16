@@ -155,6 +155,13 @@ class ComputeClient:
         """Host initialization only; never exposed by AgentGate."""
         return self._gw.install_platform_runtime(lease,archive,digest,destination,requester=self._requester)
 
+    def ssh_grant(self, lease: LeaseId, public_key: str) -> dict:
+        """Authorize the caller's own public key for direct ssh (``Policy.direct_ssh``)."""
+        return self._gw.ssh_grant(lease, public_key, requester=self._requester)
+
+    def ssh_revoke(self, lease: LeaseId, grant_id: str) -> None:
+        self._gw.ssh_revoke(lease, grant_id, requester=self._requester)
+
     def open_session(self, lease: LeaseId, default_timeout_s: int = 3600) -> Session:
         return self._gw.open_session(lease, default_timeout_s, requester=self._requester)
 

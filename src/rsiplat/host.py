@@ -174,9 +174,11 @@ class Host:
             path_sandbox_roots=sandbox_roots,
             protected_host_paths=[run_dir / name for name in (
                 "control", "task_spec.json", "ledger.jsonl", "archive.jsonl", "monitor_trajectory.jsonl",
+                "compute_device.jsonl",
             )],
             accounting_group=accounting_root.gateway.accounting_group if accounting_root else None,
             retention_journal=cls._compute_retention_journal(run_dir,budget.ledger,authority,task),
+            device_journal=run_dir / "compute_device.jsonl",
         )
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
