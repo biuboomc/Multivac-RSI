@@ -61,13 +61,13 @@ def test_adapted_agent_source_is_the_exact_patch_and_replay_baseline(tmp_path):
 def test_runtime_and_source_digest_change_with_configuration(tmp_path):
     setup(tmp_path)
     upstream = tmp_path / 'upstream'
-    first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64)
-    assert build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64).bundle.sha256 == first.bundle.sha256
-    changed_model = build_dpo_runtime(upstream, _SOURCE_FILES, 'b' * 64)
+    first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model')
+    assert build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model').bundle.sha256 == first.bundle.sha256
+    changed_model = build_dpo_runtime(upstream, _SOURCE_FILES, 'b' * 64, policy_start='fixture/model')
     assert changed_model.bundle.sha256 != first.bundle.sha256
     shell = upstream / 'tasks/dpo_preference_alignment/solution/run.sh'
     shell.write_text('echo /workspace /assets /out\n')
-    alternate = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64,
+    alternate = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model',
         layout={'workspace': '/job/research', 'assets': '/job/inputs', 'output': '/job/results'})
     assert b'/job/research /job/inputs /job/results' in alternate.source_bytes['tasks/dpo_preference_alignment/solution/run.sh']
 
@@ -79,12 +79,12 @@ def test_frozen_upstream_loadability_validator_is_in_protected_bundle(tmp_path):
     name = 'orchestrator/container_harness/validate_checkpoint.py'
     source = upstream / name
     source.write_bytes(b'# pinned loader implementation\n')
-    first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64)
+    first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model')
     with tarfile.open(fileobj=io.BytesIO(first.bundle.payload)) as archive:
         blob = archive.extractfile('src/rsiplat/task_protocol/validate_checkpoint.py').read()
     assert blob == source.read_bytes() == first.source_bytes[name]
     source.write_bytes(b'# different loader implementation\n')
-    changed = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64)
+    changed = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model')
     assert changed.bundle.sha256 != first.bundle.sha256
     assert changed.protocol()['adapted_source_files'][name] != first.protocol()['adapted_source_files'][name]
 

@@ -33,7 +33,7 @@ def recovery(tmp_path,monkeypatch):
     weights=tmp_path/'weights';weights.mkdir();(weights/'model.safetensors').write_bytes(b'weights')
     output=store.add_path(weights)
     result=TrainResult(Candidate.new(CandidateKind.WEIGHTS,[output]),ExecResult(0,'','',1),receipt_for('lease-111111111111'),'')
-    monkeypatch.setattr(module,'validate_weights',lambda path:('digest',{'model.safetensors':'sha'}))
+    monkeypatch.setattr(module,'validate_weights',lambda path,architecture:('digest',{'model.safetensors':'sha'}))
     return SimpleNamespace(trainer=trainer,host=host,plan=plan,evidence=evidence,record=record,
         closure=closure,binding=binding,result=result,output=output)
 

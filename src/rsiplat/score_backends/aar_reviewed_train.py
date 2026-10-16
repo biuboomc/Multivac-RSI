@@ -35,6 +35,8 @@ class AarReviewedTrainSpec:
     base_model: Path
     adapter_config: Mapping[str,object]
     execution: Mapping[str,object]
+    # The frozen protocol's base-model architecture; trained outputs must keep it.
+    architecture: Mapping[str,object]
     # 'private' keeps worker output Host-only; 'agent' also mirrors it into
     # the Agent workspace so the researcher can debug its own method.
     execution_logs: str = 'private'
@@ -53,6 +55,9 @@ class AarReviewedTrainSpec:
         if policy.ready_timeout_s is None:raise ValueError('AAR TRAIN readiness deadline must be explicit')
         object.__setattr__(self,'adapter_config',freeze_json(self.adapter_config))
         object.__setattr__(self,'execution',freeze_json(self.execution))
+        if not isinstance(self.architecture,Mapping) or set(self.architecture)!={'architectures','model_type'}:
+            raise ValueError('AAR TRAIN requires the frozen base-model architecture')
+        object.__setattr__(self,'architecture',freeze_json(self.architecture))
 
 
 class AarReviewedTrainer:
@@ -63,6 +68,7 @@ class AarReviewedTrainer:
         self.agent_mount_root = Path(agent_mount_root).resolve(strict=True)
         self.adapter=training_adapter_from_config(spec.adapter_config)
         self.base=host.artifacts.add_path(spec.base_model)
+        self.architecture=thaw_json(spec.architecture)
         self.journal=host.trajectory_journal()
 
     def _operation_evidence(self,*,restore=False):
@@ -173,7 +179,7 @@ class AarReviewedTrainer:
         def retain(*,plan,lease,result,candidate):
             if candidate is None or not result.ok:return
             self.adapter.validate_result(TrainResult(candidate,result,None,''),artifacts=self.host.artifacts)
-            validate_weights(self.host.artifacts.resolve(candidate.artifacts[0]))
+            validate_weights(self.host.artifacts.resolve(candidate.artifacts[0]),self.architecture)
             path=operation.evidence.control_directory_for(operation.identifier)/'collection.json'
             payload={'training_plan_sha256':plan.sha256,'candidate':candidate.to_dict(),
                 'execution_result':asdict(ExecResult(result.exit_code,'','',result.duration_s,result.timed_out))}
@@ -212,14 +218,14 @@ class AarReviewedTrainer:
         expected=self.agent_mount_root/'self'/binding.method_id/'final_model'
         for parent in (expected.parent.parent,expected.parent,expected):
             if parent.is_symlink() or not parent.is_dir():raise ValueError('reviewed publication missing or linked')
-        digest,manifest=validate_weights(self.host.artifacts.resolve(output))
+        digest,manifest=validate_weights(self.host.artifacts.resolve(output),self.architecture)
         checks={'schema_version':'rsiplat.aar_reviewed_train.v1','method_id':binding.method_id,
             'binding_sha256':binding.sha256,'closure_sha256':binding.closure.sha256,
             'training_plan_sha256':plan.sha256,'artifact_sha256':output.sha256,
             'run_source_sha256':hashlib.sha256((Path(closure)/'run.py').read_bytes()).hexdigest(),
             'candidate_path':str(expected),'model_sha256':digest,'model_manifest':manifest}
         if (any(receipt.get(key)!=value for key,value in checks.items())
-            or validate_weights(expected)!=(digest,manifest)
+            or validate_weights(expected,self.architecture)!=(digest,manifest)
             or state.get('method_id')!=binding.method_id or state.get('review_binding_sha256')!=binding.sha256
             or state.get('training_plan_sha256')!=plan.sha256
             or receipt.get('resource_receipt') not in state['resource_receipts']
@@ -230,7 +236,7 @@ class AarReviewedTrainer:
         if result.receipt is None:raise ValueError('AAR training lacks a resource release receipt')
         output=result.candidate.artifacts[0]
         saved=self.host.artifacts.resolve(output)
-        model_digest,manifest=validate_weights(saved)
+        model_digest,manifest=validate_weights(saved,self.architecture)
         destination_root=self.agent_mount_root/'self'
         method_root=destination_root/binding.method_id
         if destination_root.is_symlink() or method_root.is_symlink():raise ValueError('AAR candidate publication root is unsafe')
@@ -239,7 +245,7 @@ class AarReviewedTrainer:
         if method_root.exists():
             if not recover or not method_root.is_dir() or published.is_symlink():
                 raise ValueError('AAR method output path already exists or differs')
-            if published.exists() and validate_weights(published)!=(model_digest,manifest):
+            if published.exists() and validate_weights(published,self.architecture)!=(model_digest,manifest):
                 raise ValueError('AAR method output path already exists or differs')
             if not published.exists() and any(not path.name.startswith('.publication-') for path in method_root.iterdir()):
                 raise ValueError('AAR incomplete publication directory contains unexpected files')
@@ -248,9 +254,9 @@ class AarReviewedTrainer:
         if not published.exists():
             staging=method_root/('.publication-'+uuid.uuid4().hex)
             shutil.copytree(saved,staging,symlinks=False)
-            if validate_weights(staging)!=(model_digest,manifest):raise ValueError('AAR staged candidate differs from trained artifact')
+            if validate_weights(staging,self.architecture)!=(model_digest,manifest):raise ValueError('AAR staged candidate differs from trained artifact')
             os.rename(staging,published)
-        if validate_weights(published)!=(model_digest,manifest):raise ValueError('AAR published candidate differs from trained artifact')
+        if validate_weights(published,self.architecture)!=(model_digest,manifest):raise ValueError('AAR published candidate differs from trained artifact')
         method_root.chmod(0o755);destination_root.chmod(0o755)
         receipt={'schema_version':'rsiplat.aar_reviewed_train.v1','method_id':binding.method_id,
             'closure_sha256':binding.closure.sha256,'binding_sha256':binding.sha256,

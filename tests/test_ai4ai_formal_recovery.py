@@ -25,7 +25,7 @@ def test_formal_recovery_verifies_trained_weights_before_original_finalization(t
     (model/'model.safetensors').write_bytes(b'fixed CPU model fixture')
     runner.expected_model_sha256=hashlib.sha256(b'fixed CPU model fixture').hexdigest()
     runner.final_file=tmp_path/'formal.jsonl';runner.final_file.write_bytes(b'fixed evaluation fixture')
-    monkeypatch.setattr('rsiplat.score_backends.ai4ai_dpo_lease.IFEVAL_SOURCE_SHA256',hashlib.sha256(b'fixed evaluation fixture').hexdigest())
+    runner.asset_sha256={'ultrafeedback_train':'0'*64,'proxy':'0'*64,'formal':hashlib.sha256(b'fixed evaluation fixture').hexdigest()}
     runner._verify_assets=lambda:None
     source=tmp_path/'source.tar.gz';source.write_bytes(b'frozen source fixture')
     training,scoring,raw=artifacts(tmp_path)

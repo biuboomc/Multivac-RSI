@@ -65,7 +65,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
                         lambda self, **kwargs: self.validate_files(kwargs['suite_dir']))
     model = tmp_path/'frozen-model'; model.mkdir()
     manifest = {'model.safetensors':'a'*64}
-    monkeypatch.setattr(module, 'validate_weights', lambda path: ('frozen-model-digest',manifest))
+    monkeypatch.setattr(module, 'validate_weights', lambda path,architecture: ('frozen-model-digest',manifest))
 
     class FakeJudge:
         def __init__(self, spec, **kwargs): self.calls=[]
@@ -134,6 +134,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
         contract_path=contract,platform_source=tmp_path/'platform-src',
         evaluation_protocol={'sample_counts':{name:1 for name in BENCHMARKS},
                              'composite_source_sha256':SOURCE_SHA256,
+                             'model_architecture':{'architectures':['A'],'model_type':'a'},
                              'judge_model_map':judge_map,
                              'judge_provider_fingerprint':provider.fingerprint(),
                              'judge_max_requests':2,

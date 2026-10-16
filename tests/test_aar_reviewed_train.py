@@ -18,7 +18,7 @@ def spec_for(base,queue=172800,mode='sync'):
         'arguments':['--base','{model}','--out','{output}'],'python':'/usr/bin/python3',
         'output_subdir':'final_model','nonempty_output_globs':['*.safetensors'],
         'lease':{'image':'registry.example/aar@sha256:'+'a'*64,'gpu':1,'timeout_s':1800}},
-        {'ready_timeout_s':queue,'mode':mode,'poll_interval_s':.001})
+        {'ready_timeout_s':queue,'mode':mode,'poll_interval_s':.001},{'architectures':['FixtureForCausalLM'],'model_type':'fixture'})
 
 
 def receipt_for(lease):
@@ -107,7 +107,7 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
     host=SimpleNamespace(run_dir=run,artifacts=store,host_compute=lambda:ObservedHostComputeFixture(compute,lambda spec:'lease-111111111111'),
         authority=SimpleNamespace(fingerprint='a'*64),
         task=task_for(),trajectory_journal=lambda:journal_for(events))
-    monkeypatch.setattr(module,'validate_weights',lambda path:('model-digest',{'model.safetensors':'hash'}))
+    monkeypatch.setattr(module,'validate_weights',lambda path,architecture:('model-digest',{'model.safetensors':'hash'}))
     spec=spec_for(base,mode=mode)
     binding=SimpleNamespace(method_id='method-1',closure=frozen_ref,sha256='binding-digest')
     agent_root=run/'agent-mount';agent_root.mkdir()
@@ -224,8 +224,10 @@ def test_agent_visible_logs_mirror_failed_execution(tmp_path):
     agent=run/'agent';agent.mkdir()
     base_spec=spec_for(base)
     with pytest.raises(ValueError,match='execution_logs'):
-        module.AarReviewedTrainSpec(base,base_spec.adapter_config,base_spec.execution,execution_logs='public')
-    spec=module.AarReviewedTrainSpec(base,base_spec.adapter_config,base_spec.execution,execution_logs='agent')
+        module.AarReviewedTrainSpec(base,base_spec.adapter_config,base_spec.execution,base_spec.architecture,
+                                    execution_logs='public')
+    spec=module.AarReviewedTrainSpec(base,base_spec.adapter_config,base_spec.execution,base_spec.architecture,
+                                     execution_logs='agent')
     with pytest.raises(TaskActionExecutionError):
         module.AarReviewedTrainer(host,spec,agent_mount_root=agent)(store.resolve(frozen),binding,{})
     [visible]=list((agent/'training_logs/visible-method').iterdir())

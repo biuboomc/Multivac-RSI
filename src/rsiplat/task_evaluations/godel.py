@@ -19,8 +19,8 @@ _OPTIONAL_POLICY_FIELDS = {"transport_retries", "blocked_prompts", "transport_ba
 class GodelSolverEvaluation:
     """Fixed solver evaluation: offline solver lease plus Host-side model calls."""
 
-    def __init__(self, *, evaluator_compute, image, policy_model, datasets, source="upstream",
-                 reference_id="initial-solver", execution_timeout_s=86400, cpu=2, mem_gb=8, python="python3",
+    def __init__(self, *, evaluator_compute, image, policy_model, datasets, reference_id, source="upstream",
+                 execution_timeout_s=86400, cpu=2, mem_gb=8, python="python3",
                  validation_rows=None, test_rows=None, test_repeats=None, choice_seed=0, row_concurrency=1):
         self.compute_config, self.image = evaluator_compute, image
         self.policy_model = dict(policy_model)

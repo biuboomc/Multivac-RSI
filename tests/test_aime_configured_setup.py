@@ -8,7 +8,6 @@ import pytest
 
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.task_package import load_task_package
-from rsiplat.task_evaluations import aime
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
 from rsiplat.score_backends.aime_model_identity import file_manifest
 from rsiplat.score_backends.aime_score_worker import validate_runtime_identity
@@ -33,8 +32,6 @@ def prepared(tmp_path, monkeypatch, *, loopback=True, backend=None):
     template.parent.mkdir(parents=True)
     template.write_bytes(b"template fixture")
     (upstream / "README.md").write_bytes(PROMPT)
-    monkeypatch.setattr("rsiplat.score_backends.aime_lease.EVALUATE_SHA256", hashlib.sha256(evaluator.read_bytes()).hexdigest())
-    monkeypatch.setattr("rsiplat.score_backends.aime_lease.TEMPLATE_SHA256", hashlib.sha256(template.read_bytes()).hexdigest())
     model = tmp_path / "base"
     model.mkdir()
     (model / "model.safetensors").write_bytes(b"weights fixture")
@@ -48,15 +45,19 @@ def prepared(tmp_path, monkeypatch, *, loopback=True, backend=None):
     (cache / "test.arrow").write_bytes(b"private test fixture")
     receipt = tmp_path / "asset.json"
     receipt.write_text(json.dumps({"dataset": "math-ai/aime25", "split": "test", "samples": 30,
-        "revision": aime.DATASET_REVISION, "row_sha256": aime.DATASET_ROWS_SHA256,
+        "revision": "fixture-revision", "row_sha256": "fixture-rows",
         "file_sha256": file_manifest(cache), "versions": {"inspect-ai": "fixture"}, "task_source_sha256": "fixed"}))
     if backend is None:
         backend = SimpleNamespace(capabilities=lambda: caps(loopback=loopback))
     options = json.loads(EXAMPLE.read_text())["task_setup"]["options"]
-    options["evaluation"]["options"].update(evaluator_compute={"backend": "fixture"}, image="fixture@sha256:" + "a" * 64)
+    options["evaluation"]["options"].update(evaluator_compute={"backend": "fixture"}, image="fixture@sha256:" + "a" * 64,
+        evaluate_sha256=hashlib.sha256(evaluator.read_bytes()).hexdigest(),
+        template_sha256=hashlib.sha256(template.read_bytes()).hexdigest(),
+        dataset_revision="fixture-revision", dataset_rows_sha256="fixture-rows")
     options["sources"] = {name: {"path": str(path)} for name, path in
         (("upstream", upstream), ("model", model), ("cache", cache), ("cache_receipt", receipt))}
     setup = ConfiguredTaskSetup(**options)
+    loadable(model)
     train_model(setup, model)
     from rsiplat.compute.resolver import ComputeBackendResolver
     setup.configure_compute(ComputeBackendResolver({'fixture': lambda **kwargs: backend}))

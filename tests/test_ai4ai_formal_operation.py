@@ -50,7 +50,7 @@ def test_formal_score_commits_inputs_before_resource_and_seals_settlement(tmp_pa
     runner.expected_model_sha256=hashlib.sha256(b'fixed model protocol fixture').hexdigest()
     source=tmp_path/'source.tar.gz';source.write_bytes(b'source protocol fixture')
     runner.final_file=tmp_path/'formal.jsonl';runner.final_file.write_text('fixed private source')
-    monkeypatch.setattr('rsiplat.score_backends.ai4ai_dpo_lease.IFEVAL_SOURCE_SHA256',hashlib.sha256(runner.final_file.read_bytes()).hexdigest())
+    runner.asset_sha256={'ultrafeedback_train':'0'*64,'proxy':'0'*64,'formal':hashlib.sha256(runner.final_file.read_bytes()).hexdigest()}
     checkpoint=host.artifacts.add_bytes(b'training archive protocol fixture','checkpoint.tar.gz')
     runner._verify_assets=lambda:None
     runner._execution_layout=lambda *a:('/job/research','/job/inputs','/job/results','/opt/fixed-grader','','-c')

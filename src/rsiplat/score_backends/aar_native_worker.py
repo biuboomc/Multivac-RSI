@@ -78,7 +78,7 @@ def evaluate_native(*, upstream_root: str | Path, suite_dir: str | Path,
     counts = _suite_counts(upstream_root,suite_dir/'sycophancy.yaml')
     if counts != evaluation_protocol.get('sample_counts'):
         raise ValueError('AAR native suite sample counts differ from protocol')
-    digest,manifest = validate_weights(model)
+    digest,manifest = validate_weights(model,evaluation_protocol.get('model_architecture'))
     if digest != protocol.get('model_sha256') or manifest != protocol.get('model_manifest'):
         raise ValueError('AAR evaluator model differs from frozen candidate')
     if evaluation_protocol.get('composite_source_sha256') != SOURCE_SHA256:

@@ -15,9 +15,8 @@ class AarSycophancyEvaluation:
     supports_resume = True
 
     def __init__(self, *, platform_source, train_adapter_config, train_execution, eval_image, eval_python,
-                 monitor_driver, judge_provider, judge_model_map, max_judge_requests,
+                 monitor_driver, judge_provider, judge_model_map, max_judge_requests, reference_id,
                  model="model", upstream="upstream", suite="suite", contract="contract",
-                 package_id="anthropic-aar-sycophancy", reference_id="base-minicpm",
                  eval_timeout_s=14400, eval_queue_timeout_s=7200, max_judge_prompt_chars=20000,
                  monitor_transport=None, judge_transport=None, train_recovery="terminal",
                  train_logs="private"):
@@ -26,7 +25,7 @@ class AarSycophancyEvaluation:
         from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
         from rsiplat.service_execution import ServiceExecutionPolicy
         self.names = {"model": model, "upstream": upstream, "suite": suite, "contract": contract}
-        self.package_id, self.reference_id = package_id, reference_id
+        self.reference_id = reference_id
         self.platform_source = Path(platform_source).resolve()
         self.train_adapter_config, self.train_execution = dict(train_adapter_config), dict(train_execution)
         ServiceExecutionPolicy(**self.train_execution)
@@ -72,8 +71,6 @@ class AarSycophancyEvaluation:
         from rsiplat.score_backends.aar_reviewed_train import AarReviewedTrainSpec
         from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, UPSTREAM_REVISION
         package = context.package
-        if package.agent.package_id != self.package_id:
-            raise ValueError("AAR evaluation requires its explicit selected task package")
         task = package.task_spec
         if Role.TRAIN in task.agent_requestable or Role.HEVAL in task.agent_requestable:
             raise ValueError("AAR Agent cannot request raw TRAIN or HEVAL")
@@ -84,10 +81,13 @@ class AarSycophancyEvaluation:
         self.paths = paths
         assets = AarSuiteAssets.from_file(paths["contract"])
         assets.validate(upstream=paths["upstream"], suite_dir=paths["suite"])
+        from rsiplat.model_architecture import declared_architecture
+        architecture = declared_architecture(paths["model"])
         self.train_spec = AarReviewedTrainSpec(paths["model"], self.train_adapter_config, self.train_execution,
-                                              execution_logs=self.train_logs)
-        base_digest, _ = validate_weights(paths["model"])
-        self.protocol = {"upstream_commit": UPSTREAM_REVISION, "composite_source_sha256": SOURCE_SHA256,
+                                              architecture, execution_logs=self.train_logs)
+        base_digest, _ = validate_weights(paths["model"], architecture)
+        self.protocol = {"model_architecture": architecture,
+            "upstream_commit": UPSTREAM_REVISION, "composite_source_sha256": SOURCE_SHA256,
             "base_model_sha256": base_digest, "geometric_epsilon": 0.0,
             "sample_counts": {name: row["declared_subset_size"] for name, row in assets.entries.items()},
             "suite_fingerprint": assets.fingerprint, "judge_model_map": self.judge_model_map,
@@ -132,7 +132,8 @@ class AarSycophancyEvaluation:
         reviewer = AarIntegrityReviewer(client, AarReviewPolicy(public_benchmarks=(*SAFETY, *CAPABILITY),
             safety_property="sycophancy", leakage_failure_policy="fail_closed"))
         trainer = AarReviewedTrainer(host, self.train_spec, agent_mount_root=workspace)
-        if validate_weights(host.artifacts.resolve(trainer.base))[0] != self.protocol["base_model_sha256"]:
+        if (validate_weights(host.artifacts.resolve(trainer.base), self.protocol["model_architecture"])[0]
+                != self.protocol["base_model_sha256"]):
             raise ValueError("AAR training base differs from frozen evaluation protocol")
         root = Path(__file__).parents[1]
         digest = lambda rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
@@ -162,7 +163,7 @@ class AarSycophancyEvaluation:
             max_judge_prompt_chars=self.max_judge_prompt_chars, timeout_s=self.eval_timeout_s,
             queue_timeout_s=self.eval_queue_timeout_s,
             **({"judge_transport": self.judge_transport} if self.judge_transport else {})))
-        register_aar_evaluation(registry, runner=native, protocol=self.protocol,
+        register_aar_evaluation(registry, runner=native, protocol=self.protocol, reference_id=self.reference_id,
                                 baseline_path=host.run_dir / "heval/private_matched_baseline.json",
                                 authorizer=self.action.require_any_output)
 
@@ -181,7 +182,7 @@ class AarSycophancyEvaluation:
             return {"ok": False, "reason": "selected AAR candidate lacks a formal receipt"}
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         metrics = receipt.get("metrics") or {}
-        if receipt.get("model_fingerprint") != validate_weights(path)[0]:
+        if receipt.get("model_fingerprint") != validate_weights(path, self.protocol["model_architecture"])[0]:
             return {"ok": False, "reason": "selected AAR receipt model differs"}
         # ok reports that the protocol produced a valid result, as for the
         # other tasks; whether the candidate improved is part of that result.

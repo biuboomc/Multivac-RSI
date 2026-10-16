@@ -30,11 +30,11 @@ def main():
     parser.add_argument("--protocol", type=Path, required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).parents[2]))
-    from rsiplat.score_backends.aime_model_identity import file_manifest, require_fixed_llama_model
+    from rsiplat.score_backends.aime_model_identity import file_manifest, require_configured_model
     from rsiplat.score_backends.aime_inspect_receipt import validate_inspect_log
     protocol = json.loads(args.protocol.read_text())
     runtime_identity = validate_runtime_identity(protocol)
-    manifest = require_fixed_llama_model(args.model)
+    manifest = require_configured_model(args.model, protocol["model_architecture"])
     if manifest != protocol["model_manifest"]:
         raise ValueError("worker model differs from frozen full-model manifest")
     programs = Path(__file__).parent / "aime_runtime"
@@ -85,7 +85,7 @@ def main():
     metrics = json.loads((args.output / "metrics.json").read_text())
     if metrics.get("accuracy") != summary["accuracy"]:
         raise ValueError("official metric output differs from complete Inspect samples")
-    if require_fixed_llama_model(args.model) != manifest:
+    if require_configured_model(args.model, protocol["model_architecture"]) != manifest:
         raise ValueError("worker scored model changed during evaluation")
     receipt = {"status": "passed", **summary, **runtime_identity, "model_manifest": manifest,
         "evaluator_fingerprint": protocol["evaluator_fingerprint"],

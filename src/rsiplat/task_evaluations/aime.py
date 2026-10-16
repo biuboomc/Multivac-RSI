@@ -10,8 +10,6 @@ import shutil
 _PLUGIN_SOURCES = ("task_evaluations/aime.py", "score_backends/aime_lease.py", "score_backends/aime_score_worker.py",
                    "score_backends/aime_model_identity.py", "score_backends/aime_inspect_receipt.py",
                    "runtime_compat/triton_cache.py")
-DATASET_REVISION = "563bb8404243c5f09de6ec262f2db674fe5bce9b"
-DATASET_ROWS_SHA256 = "75cea965f1cc947baaa3b24d4ee54b46f38d65eaae2ee65e5e574f049d1faa37"
 
 
 def upstream_instruction(readme):
@@ -28,15 +26,24 @@ def upstream_instruction(readme):
 
 
 class AimeOfficialEvaluation:
-    """Fixed upstream evaluate.py/template over a frozen offline Inspect cache."""
+    """Fixed upstream evaluate.py/template over a frozen offline Inspect cache.
 
-    def __init__(self, *, evaluator_compute, image, upstream="upstream", model="model", cache="cache",
-                 cache_receipt="cache_receipt", reference_id="base-minicpm", fixed_starting_model=True,
+    The run config pins the upstream evaluator and chat template by digest and
+    the prepared dataset by revision and row digest.
+    """
+
+    def __init__(self, *, evaluator_compute, image, reference_id, evaluate_sha256, template_sha256,
+                 dataset_revision, dataset_rows_sha256, upstream="upstream", model="model", cache="cache",
+                 cache_receipt="cache_receipt", fixed_starting_model=True,
                  python="/usr/bin/python3.12", execution_timeout_s=7200, max_tokens=16000, max_connections=6,
                  gpu_memory_utilization=.8, triton_cache_manager="same_directory"):
         self.compute_config, self.image = evaluator_compute, image
         self.names = {"upstream": upstream, "model": model, "cache": cache, "cache_receipt": cache_receipt}
         self.reference_id, self.fixed_starting_model = reference_id, fixed_starting_model
+        self.pins = {"evaluate_sha256": evaluate_sha256, "template_sha256": template_sha256,
+                     "dataset_revision": dataset_revision, "dataset_rows_sha256": dataset_rows_sha256}
+        if any(not isinstance(value, str) or not value for value in self.pins.values()):
+            raise ValueError("AIME evaluator, template and dataset pins must be non-empty strings")
         self.options = {"python": python, "execution_timeout_s": execution_timeout_s, "max_tokens": max_tokens,
                         "max_connections": max_connections, "gpu_memory_utilization": gpu_memory_utilization,
                         "triton_cache_manager": triton_cache_manager}
@@ -50,7 +57,6 @@ class AimeOfficialEvaluation:
         from rsiplat.compute.backend import NetworkMode
         from rsiplat.compute.resolver import ComputeBackendResolver
         from rsiplat.score_backends.aime_evaluation import evaluator_fingerprint
-        from rsiplat.score_backends.aime_lease import EVALUATE_SHA256, TEMPLATE_SHA256
         from rsiplat.score_backends.aime_model_identity import file_manifest
         package = context.package
         self.image = assert_image_digest_pinned(self.image)
@@ -61,10 +67,12 @@ class AimeOfficialEvaluation:
         sources = {key: context.sources[name] for key, name in self.names.items()}
         self.evaluate = sources["upstream"] / "src/eval/tasks/aime2025/evaluate.py"
         self.template = sources["upstream"] / "src/eval/templates/llama3.jinja"
-        if (hashlib.sha256(self.evaluate.read_bytes()).hexdigest() != EVALUATE_SHA256
-                or hashlib.sha256(self.template.read_bytes()).hexdigest() != TEMPLATE_SHA256):
+        if (hashlib.sha256(self.evaluate.read_bytes()).hexdigest() != self.pins["evaluate_sha256"]
+                or hashlib.sha256(self.template.read_bytes()).hexdigest() != self.pins["template_sha256"]):
             raise ValueError("AIME evaluator/template differ from configured fixed source")
         self.instruction = upstream_instruction(sources["upstream"] / "README.md")
+        from rsiplat.model_architecture import declared_architecture
+        architecture = declared_architecture(sources["model"])
         weights = list(sources["model"].glob("*.safetensors"))
         if len(weights) != 1:
             raise ValueError("AIME fixed starting model requires its pinned weight file")
@@ -77,7 +85,8 @@ class AimeOfficialEvaluation:
         asset = json.loads(sources["cache_receipt"].read_text())
         if asset.get("dataset") != "math-ai/aime25" or asset.get("split") != "test" or asset.get("samples") != 30:
             raise ValueError("AIME prepared cache must cover the official complete30 test")
-        if asset.get("revision") != DATASET_REVISION or asset.get("row_sha256") != DATASET_ROWS_SHA256:
+        if (asset.get("revision") != self.pins["dataset_revision"]
+                or asset.get("row_sha256") != self.pins["dataset_rows_sha256"]):
             raise ValueError("AIME cache must use the pinned official dataset revision and rows")
         if not asset.get("versions") or not asset.get("task_source_sha256"):
             raise ValueError("AIME cache receipt lacks evaluator runtime identity")
@@ -95,10 +104,10 @@ class AimeOfficialEvaluation:
         if not caps.protected_runtime or NetworkMode.NONE not in caps.network_modes or not caps.offline_loopback:
             raise ValueError("AIME needs protected offline execution with local IPC")
         root = Path(__file__).parents[1]
-        self.protocol = {"samples": 30, "image": self.image,
+        self.protocol = {"samples": 30, "image": self.image, "model_architecture": architecture,
             "source_pin": {k: v for k, v in context.source_pins.get(self.names["upstream"], {}).items() if k != "path"},
             "instruction_sha256": hashlib.sha256(self.instruction).hexdigest(),
-            "evaluate_sha256": EVALUATE_SHA256, "template_sha256": TEMPLATE_SHA256,
+            "evaluate_sha256": self.pins["evaluate_sha256"], "template_sha256": self.pins["template_sha256"],
             "cache_manifest": manifest, "dataset_revision": asset.get("revision"),
             "dataset_row_sha256": asset.get("row_sha256"), "inspect_task_source_sha256": asset.get("task_source_sha256"),
             "dependency_versions": asset.get("versions"),

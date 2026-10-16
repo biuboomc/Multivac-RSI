@@ -12,10 +12,7 @@ from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
 from rsiplat.evaluation_backend import EvaluationExecutionError
 from rsiplat.protected_runtime import build_protected_runtime
 from rsiplat.score_backends.aime_evaluation import validate_model_directory
-from rsiplat.score_backends.aime_model_identity import file_manifest, require_fixed_llama_model
-
-EVALUATE_SHA256 = "cc9415b6c0392e430d3cffdb2ff9b9a005d0614c762b9339aeaf3a3df90b3876"
-TEMPLATE_SHA256 = "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c"
+from rsiplat.score_backends.aime_model_identity import file_manifest, require_configured_model
 
 
 class AimeLeaseRunner:
@@ -25,9 +22,9 @@ class AimeLeaseRunner:
         self.forbidden_agent_root=Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.evaluator_source, self.template = Path(evaluator_source), Path(template)
         self.protocol, self.fingerprint = dict(protocol), fingerprint
-        if (hashlib.sha256(self.evaluator_source.read_bytes()).hexdigest() != EVALUATE_SHA256
-                or hashlib.sha256(self.template.read_bytes()).hexdigest() != TEMPLATE_SHA256):
-            raise ValueError("AIME runner requires fixed official source and adapted MiniCPM template")
+        if (hashlib.sha256(self.evaluator_source.read_bytes()).hexdigest() != self.protocol["evaluate_sha256"]
+                or hashlib.sha256(self.template.read_bytes()).hexdigest() != self.protocol["template_sha256"]):
+            raise ValueError("AIME runner requires the configured evaluator source and template")
         self.cache_manifest = file_manifest(self.cache)
         if self.cache_manifest != self.protocol["cache_manifest"]:
             raise ValueError("AIME cache differs from frozen preparation receipt")
@@ -39,12 +36,10 @@ class AimeLeaseRunner:
 
     def _run(self, candidate, *, run_dir):
         digest, weight_digest = validate_model_directory(candidate)
-        model_manifest = require_fixed_llama_model(candidate)
+        model_manifest = require_configured_model(candidate, self.protocol["model_architecture"])
         if file_manifest(self.cache) != self.cache_manifest:
             raise ValueError("AIME offline dataset changed after configuration freeze")
-        worker_protocol = {**self.protocol, "evaluate_sha256": EVALUATE_SHA256,
-            "template_sha256": TEMPLATE_SHA256, "model_manifest": model_manifest,
-            "evaluator_fingerprint": self.fingerprint}
+        worker_protocol = {**self.protocol, "model_manifest": model_manifest, "evaluator_fingerprint": self.fingerprint}
         files = {"src/rsiplat/__init__.py": b"", "src/rsiplat/score_backends/__init__.py": b"",
             "src/rsiplat/score_backends/aime_runtime/evaluate.py": self.evaluator_source.read_bytes(),
             "src/rsiplat/score_backends/aime_runtime/templates/llama3.jinja": self.template.read_bytes(),

@@ -105,7 +105,12 @@
           "max_tokens": 16000,
           "max_connections": 6,
           "gpu_memory_utilization": 0.8,
-          "triton_cache_manager": "same_directory"
+          "triton_cache_manager": "same_directory",
+          "reference_id": "base-minicpm",
+          "evaluate_sha256": "cc9415b6c0392e430d3cffdb2ff9b9a005d0614c762b9339aeaf3a3df90b3876",
+          "template_sha256": "cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
+          "dataset_revision": "563bb8404243c5f09de6ec262f2db674fe5bce9b",
+          "dataset_rows_sha256": "75cea965f1cc947baaa3b24d4ee54b46f38d65eaae2ee65e5e574f049d1faa37"
         }
       },
       "sources": {

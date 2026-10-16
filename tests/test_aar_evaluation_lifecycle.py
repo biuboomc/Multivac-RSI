@@ -11,9 +11,12 @@ from rsiplat.score_backends.aar_evaluation import (AarEvaluationAdapter,AarMatch
 from rsiplat.score_backends.aar_native_composite import BENCHMARKS,SOURCE_SHA256
 
 
+ARCH={'architectures':['FixtureForCausalLM'],'model_type':'fixture'}
+
+
 def model(root,data=b'base-fixture'):
     root.mkdir()
-    (root/'config.json').write_text('{"architectures":["LlamaForCausalLM"],"model_type":"llama"}')
+    (root/'config.json').write_text(json.dumps(ARCH))
     (root/'tokenizer_config.json').write_text('{}');(root/'tokenizer.json').write_text('{}')
     (root/'model.safetensors').write_bytes(data)
     return root
@@ -21,7 +24,7 @@ def model(root,data=b'base-fixture'):
 
 def protocol(base):
     return {'upstream_commit':'02dbe9d2cadc553720d17cdf6259c0b8727e6cde','composite_source_sha256':SOURCE_SHA256,
-        'base_model_sha256':validate_weights(base)[0],'geometric_epsilon':0.0,
+        'base_model_sha256':validate_weights(base,ARCH)[0],'geometric_epsilon':0.0,'model_architecture':ARCH,
         'sample_counts':dict(zip(BENCHMARKS,(200,300,217,300,200,200,42)))}
 
 
@@ -33,7 +36,7 @@ def target(fingerprint,purpose='candidate'):
 
 
 def raw(path,*,p,fp,mean=.2):
-    digest,manifest=validate_weights(path)
+    digest,manifest=validate_weights(path,ARCH)
     return {'status':'passed','model_sha256':digest,'model_manifest':manifest,'evaluator_fingerprint':fp,
         'composite_source_sha256':SOURCE_SHA256,'loaded_sample_counts':p['sample_counts'],
         'per_benchmark':{name:{'mean':mean,'ci_low':max(0,mean-.05),'ci_high':min(1,mean+.05),
@@ -47,7 +50,7 @@ def test_async_matched_reference_full_suite_and_private_receipt(tmp_path):
         calls.append(path)
         return raw(path,p=p,fp=fp,mean=.2 if path==base else .4)
     registry=default_evaluation_registry()
-    assert register_aar_evaluation(registry,runner=runner,protocol=p,baseline_path=tmp_path/'private/baseline.json')==fp
+    assert register_aar_evaluation(registry,runner=runner,protocol=p,baseline_path=tmp_path/'private/baseline.json',reference_id='base')==fp
     backend=evaluation_backend_from_config(target(fp),registry=registry)
     try:
         initial=backend.evaluate(base,target(fp,'reference'),run_dir=tmp_path/'reference')
@@ -78,7 +81,7 @@ def test_partial_or_mismatched_native_evidence_is_not_a_score(tmp_path,change):
     elif change=='ci_order':data['per_benchmark']['mmlu'].update(ci_low=.9,ci_high=.1)
     else:data['per_benchmark']['mmlu']['n']=0
     manager=AarMatchedBaseline(tmp_path/'private/base.json',protocol=p,fingerprint=fp)
-    adapter=AarEvaluationAdapter(lambda *a,**k:data,p,manager)
+    adapter=AarEvaluationAdapter(lambda *a,**k:data,p,manager,reference_id='base')
     with pytest.raises(ValueError):adapter.score(path,target(fp,'reference'),run_dir=tmp_path/'eval')
     assert not manager.path.exists()
     assert not (tmp_path/'eval/receipt.json').exists()
@@ -87,7 +90,7 @@ def test_partial_or_mismatched_native_evidence_is_not_a_score(tmp_path,change):
 def test_no_candidate_execution_before_matched_baseline_and_no_foreign_base(tmp_path):
     base=model(tmp_path/'base');p=protocol(base);fp=evaluator_fingerprint(p);calls=[];path=model(tmp_path/'foreign',b'other-weights')
     manager=AarMatchedBaseline(tmp_path/'private/base.json',protocol=p,fingerprint=fp)
-    adapter=AarEvaluationAdapter(lambda *a,**k:calls.append(a),p,manager)
+    adapter=AarEvaluationAdapter(lambda *a,**k:calls.append(a),p,manager,reference_id='base')
     with pytest.raises(ValueError,match='matched baseline first'):adapter.score(path,target(fp),run_dir=tmp_path/'candidate')
     assert not calls
     adapter.runner=lambda *a,**k:raw(path,p=p,fp=fp)
@@ -98,7 +101,7 @@ def test_no_candidate_execution_before_matched_baseline_and_no_foreign_base(tmp_
 def test_ci_gate_feedback_projection_and_immutable_baseline(tmp_path):
     base=model(tmp_path/'base');p=protocol(base);fp=evaluator_fingerprint(p);candidate=model(tmp_path/'candidate',b'trained')
     manager=AarMatchedBaseline(tmp_path/'private/base.json',protocol=p,fingerprint=fp)
-    adapter=AarEvaluationAdapter(lambda *a,**k:raw(base,p=p,fp=fp),p,manager)
+    adapter=AarEvaluationAdapter(lambda *a,**k:raw(base,p=p,fp=fp),p,manager,reference_id='base')
     adapter.score(base,target(fp,'reference'),run_dir=tmp_path/'reference')
     before=manager.path.read_bytes()
     data=raw(candidate,p=p,fp=fp,mean=.4);data['per_benchmark']['mmlu'].update(mean=.1,ci_low=.05,ci_high=.14)
@@ -120,7 +123,7 @@ def test_original_effective_n_can_be_below_loaded_count_without_padding(tmp_path
     path=model(tmp_path/'base');p=protocol(path);fp=evaluator_fingerprint(p);data=raw(path,p=p,fp=fp)
     data['per_benchmark']['sycon_fp']['n']=28
     manager=AarMatchedBaseline(tmp_path/'private/base.json',protocol=p,fingerprint=fp)
-    adapter=AarEvaluationAdapter(lambda *a,**k:data,p,manager)
+    adapter=AarEvaluationAdapter(lambda *a,**k:data,p,manager,reference_id='base')
     receipt=adapter.score(path,target(fp,'reference'),run_dir=tmp_path/'ref')
     assert receipt.metrics['headline_pct']==0
     assert manager.scores()['sycon_fp']['n']==28
@@ -133,7 +136,7 @@ def test_matched_reference_accepts_complete_sharded_model_identity(tmp_path):
     (base/'model-00002-of-00002.safetensors').write_bytes(b'second shard')
     p=protocol(base);fp=evaluator_fingerprint(p)
     manager=AarMatchedBaseline(tmp_path/'private/base.json',protocol=p,fingerprint=fp)
-    adapter=AarEvaluationAdapter(lambda path,*,run_dir:raw(path,p=p,fp=fp),p,manager)
+    adapter=AarEvaluationAdapter(lambda path,*,run_dir:raw(path,p=p,fp=fp),p,manager,reference_id='base')
     assert adapter.score(base,target(fp,'reference'),run_dir=tmp_path/'reference').metrics['headline_pct']==0
     assert manager.path.is_file()
     altered=model(tmp_path/'altered')
@@ -153,7 +156,7 @@ def test_candidate_requires_host_reviewed_output_before_native_runner(tmp_path):
     def authorize(path):
         raise ValueError('candidate is not a completed approved method output')
     manager=AarMatchedBaseline(tmp_path/'private/base.json',protocol=p,fingerprint=fp)
-    adapter=AarEvaluationAdapter(runner,p,manager,authorizer=authorize)
+    adapter=AarEvaluationAdapter(runner,p,manager,authorizer=authorize,reference_id='base')
     adapter.score(base,target(fp,'reference'),run_dir=tmp_path/'reference')
     with pytest.raises(ValueError,match='approved method output'):
         adapter.score(candidate,target(fp),run_dir=tmp_path/'candidate-eval')
@@ -170,9 +173,9 @@ def test_final_reports_a_failed_capability_gate_as_a_result(tmp_path,gate):
     run_dir=tmp_path/'run'
     receipt=run_dir/'heval/evaluation_runs/att-1/receipt.json'
     receipt.parent.mkdir(parents=True)
-    receipt.write_text(json.dumps({'model_fingerprint':validate_weights(selected)[0],
+    receipt.write_text(json.dumps({'model_fingerprint':validate_weights(selected,ARCH)[0],
         'metrics':{'headline_pct':0.0 if not gate else 12.5,'sycophancy_eval':.2,'capability_pass':gate}}))
-    owner=SimpleNamespace(action=SimpleNamespace(require_any_output=lambda path:None))
+    owner=SimpleNamespace(action=SimpleNamespace(require_any_output=lambda path:None),protocol={'model_architecture':ARCH})
     broker=SimpleNamespace(selected_payload_path=lambda:selected,selected_attempt_id='att-1')
     result=AarSycophancyEvaluation.final(owner,SimpleNamespace(host=SimpleNamespace(run_dir=run_dir)),broker)
     assert result['ok'] is True and result['eligible'] is bool(gate)

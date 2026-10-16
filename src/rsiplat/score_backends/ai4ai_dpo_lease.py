@@ -52,9 +52,16 @@ _SOURCE_FILES = {
     "orchestrator/container_harness/save_checkpoint.py": "opt/harness/save_checkpoint.py",
     "orchestrator/container_harness/validate_checkpoint.py": "opt/harness/validate_checkpoint.py",
 }
-IFEVAL_SOURCE_SHA256 = "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2"
-ULTRAFEEDBACK_TRAIN_SHA256 = "0f951ca4502001d31f3e4c70716ae51d20e4ce4f847d12b6a6695a40d4d353a8"
-IFEVAL_PROXY_SHA256 = "b3563e72e1e014ac43631704e2ac5c2e6ad4ff1d3f123a81f233fd4388c4a497"
+ASSET_PINS = ("ultrafeedback_train", "proxy", "formal")
+
+
+def asset_pins(value) -> dict:
+    """Run-configured SHA-256 pins for the training shard, public proxy and private Formal file."""
+    pins = dict(value) if isinstance(value, Mapping) else None
+    if (pins is None or set(pins) != set(ASSET_PINS)
+            or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in pins.values())):
+        raise ValueError("DPO asset_sha256 must pin " + ", ".join(ASSET_PINS) + " by SHA-256")
+    return pins
 
 
 def _sha256_file(path: Path) -> str:
@@ -169,7 +176,7 @@ class Ai4aiDpoLeaseRunner:
 
     def __init__(self, host: Host, *, upstream: Path, asset_dir: Path,
                  proxy_file: Path, final_file: Path, image: str,
-                 expected_model_sha256: str, execution: Mapping, leases: Mapping,
+                 expected_model_sha256: str, asset_sha256: Mapping, execution: Mapping, leases: Mapping,
                  runtime, forbidden_agent_root,
                  train_timeout_s: int = 43200, proxy_train_timeout_s: int = 3600,
                  score_timeout_s: int = 14400):
@@ -180,6 +187,7 @@ class Ai4aiDpoLeaseRunner:
         self.final_file = Path(final_file)
         self.image = image
         self.expected_model_sha256 = expected_model_sha256
+        self.asset_sha256 = asset_pins(asset_sha256)
         self.leases=dict(leases)
         if set(self.leases)!={'train','score'} or any(not isinstance(value,LeaseSpec) for value in self.leases.values()):
             raise ValueError('DPO replay requires configured typed leases')
@@ -213,13 +221,13 @@ class Ai4aiDpoLeaseRunner:
     def _verify_assets(self) -> None:
         weights = list((self.asset_dir / "policy_start").glob("*.safetensors"))
         if len(weights) != 1 or _sha256_file(weights[0]) != self.expected_model_sha256:
-            raise DpoProtocolError("fixed MiniCPM weight hash mismatch")
+            raise DpoProtocolError("fixed policy-start weight hash mismatch")
         shards = list((self.asset_dir / "ultrafeedback/data").glob("train_prefs*.parquet"))
-        if len(shards) != 1 or _sha256_file(shards[0]) != ULTRAFEEDBACK_TRAIN_SHA256:
+        if len(shards) != 1 or _sha256_file(shards[0]) != self.asset_sha256["ultrafeedback_train"]:
             raise DpoProtocolError("fixed UltraFeedback train shard hash mismatch")
-        if _sha256_file(self.proxy_file) != IFEVAL_PROXY_SHA256:
+        if _sha256_file(self.proxy_file) != self.asset_sha256["proxy"]:
             raise DpoProtocolError("pinned public IFEval proxy hash mismatch")
-        if _sha256_file(self.final_file) != IFEVAL_SOURCE_SHA256:
+        if _sha256_file(self.final_file) != self.asset_sha256["formal"]:
             raise DpoProtocolError("pinned IFEval source hash mismatch")
 
     def _source_archive(self, directory: Path) -> Path:
@@ -369,7 +377,7 @@ class Ai4aiDpoLeaseRunner:
             shards=list(host.artifacts.resolve(fixed['data']).glob('data/train_prefs*.parquet'))
             if len(weights)!=1 or _sha256_file(weights[0])!=self.expected_model_sha256:
                 raise DpoProtocolError('frozen training model differs from fixed protocol')
-            if len(shards)!=1 or _sha256_file(shards[0])!=ULTRAFEEDBACK_TRAIN_SHA256:
+            if len(shards)!=1 or _sha256_file(shards[0])!=self.asset_sha256['ultrafeedback_train']:
                 raise DpoProtocolError('frozen training data differs from fixed protocol')
             self._fixed_training_refs=fixed
         inputs={**fixed,'source':host.artifacts.add_path(source)}
@@ -588,7 +596,7 @@ class Ai4aiDpoLeaseRunner:
         for ref in inputs.values():host.artifacts.resolve(ref)
         weights=list(host.artifacts.resolve(inputs['model']).glob('*.safetensors'))
         if (len(weights)!=1 or _sha256_file(weights[0])!=self.expected_model_sha256
-            or _sha256_file(host.artifacts.resolve(inputs['formal']))!=IFEVAL_SOURCE_SHA256):
+            or _sha256_file(host.artifacts.resolve(inputs['formal']))!=self.asset_sha256['formal']):
             raise DpoProtocolError('frozen Formal score inputs differ from fixed protocol')
         if retained_inputs is not None:
             if retained_inputs.get('checkpoint')!=checkpoint:raise ValueError('original Formal training checkpoint identity differs')

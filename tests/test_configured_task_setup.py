@@ -151,8 +151,10 @@ def test_registered_plugins_satisfy_the_protocol():
     from rsiplat.task_evaluations.godel import GodelSolverEvaluation
     from rsiplat.task_evaluations.gpqa import GpqaWeightsEvaluation
     validate_task_evaluation(GpqaWeightsEvaluation())
-    validate_task_evaluation(GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={}, datasets={}))
-    validate_task_evaluation(AimeOfficialEvaluation(evaluator_compute={}, image="i"))
+    validate_task_evaluation(GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={}, datasets={},
+                                                  reference_id="initial"))
+    validate_task_evaluation(AimeOfficialEvaluation(evaluator_compute={}, image="i", reference_id="base",
+        evaluate_sha256="e", template_sha256="t", dataset_revision="r", dataset_rows_sha256="d"))
 
 
 @pytest.mark.parametrize("name", ["rsibench_gpqa_configured", "godel_gpqa_drop_configured",
@@ -232,7 +234,7 @@ def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
               "output_limit_parameter": "max_tokens"}
     def evaluation(extra=None, **kwargs):
         return GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={**policy, **(extra or {})},
-                                     datasets={}, **kwargs)
+                                     datasets={}, reference_id="initial", **kwargs)
     plain = evaluation()
     plain._validate_policy()
     assert "row_concurrency" not in plain.execution  # Unchanged default protocol identity.

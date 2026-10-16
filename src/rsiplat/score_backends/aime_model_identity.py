@@ -1,4 +1,4 @@
-"""Safe local model identity for the fixed MiniCPM/Llama AIME task binding."""
+"""Safe local model identity for the AIME task binding."""
 from __future__ import annotations
 
 import hashlib
@@ -21,13 +21,18 @@ def file_manifest(root):
     return manifest
 
 
-def require_fixed_llama_model(root):
-    """Candidate is weights/metadata, never evaluator-side executable code."""
+def require_configured_model(root, architecture):
+    """Candidate is weights/metadata, never evaluator-side executable code.
+
+    ``architecture`` is the configured base model's declared architectures and
+    model_type, frozen into the evaluation protocol.
+    """
     root = Path(root)
     config = json.loads((root / "config.json").read_text())
     tokenizer = json.loads((root / "tokenizer_config.json").read_text())
-    if config.get("architectures") != ["LlamaForCausalLM"] or config.get("model_type") != "llama":
-        raise ValueError("AIME binding requires the configured MiniCPM/Llama model")
+    if (not isinstance(architecture, dict)
+            or {"architectures": config.get("architectures"), "model_type": config.get("model_type")} != architecture):
+        raise ValueError("AIME candidate architecture differs from the configured base model")
     if config.get("auto_map") or tokenizer.get("auto_map"):
         raise ValueError("AIME weights may not install custom executable model/tokenizer code")
     if any(path.suffix in {".py", ".pyc", ".so", ".bin", ".pkl", ".pickle"} for path in root.rglob("*")):

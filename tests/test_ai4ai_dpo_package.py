@@ -194,17 +194,17 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     final.write_text("hidden\n")
     from rsiplat.score_backends import ai4ai_dpo_lease
     import hashlib
-    monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_SOURCE_SHA256", hashlib.sha256(final.read_bytes()).hexdigest())
-    monkeypatch.setattr(ai4ai_dpo_lease, "ULTRAFEEDBACK_TRAIN_SHA256", hashlib.sha256(train_shard.read_bytes()).hexdigest())
-    monkeypatch.setattr(ai4ai_dpo_lease, "IFEVAL_PROXY_SHA256", hashlib.sha256(proxy.read_bytes()).hexdigest())
-    runtime=build_dpo_runtime(upstream,_SOURCE_FILES,hashlib.sha256(weight.read_bytes()).hexdigest())
+    pins = {"formal": hashlib.sha256(final.read_bytes()).hexdigest(),
+            "ultrafeedback_train": hashlib.sha256(train_shard.read_bytes()).hexdigest(),
+            "proxy": hashlib.sha256(proxy.read_bytes()).hexdigest()}
+    runtime=build_dpo_runtime(upstream,_SOURCE_FILES,hashlib.sha256(weight.read_bytes()).hexdigest(),policy_start='fixture/model')
     frozen_upstream=tmp_path/'frozen-upstream'
     for name,blob in runtime.source_bytes.items():
         path=frozen_upstream/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(blob)
     runner = Ai4aiDpoLeaseRunner(
         Host(), upstream=frozen_upstream, asset_dir=assets, proxy_file=proxy,
         final_file=final, image="registry.example/ai4ai@sha256:"+'a'*64,
-        expected_model_sha256=hashlib.sha256(weight.read_bytes()).hexdigest(),
+        expected_model_sha256=hashlib.sha256(weight.read_bytes()).hexdigest(), asset_sha256=pins,
         execution={'mode':'sync','ready_timeout_s':172800},
         runtime=runtime,forbidden_agent_root=agent,
         leases=ai4ai_dpo_lease.replay_lease_specs({kind:{'role':role,

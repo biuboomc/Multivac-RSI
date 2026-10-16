@@ -7,6 +7,7 @@ public aggregate metrics. It does not implement training or research decisions.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 import hashlib
 import json
@@ -26,13 +27,15 @@ NAME = "aar_sycophancy"
 PUBLIC_METRICS = ("headline_pct", *SAFETY, "capability_pass")
 
 
-def validate_weights(path):
+def validate_weights(path,architecture):
+    """``architecture`` is the frozen base model's declared architectures and model_type."""
     path=Path(path)
     if not path.is_dir():raise ValueError("AAR requires complete trained model weights")
     config=json.loads((path/'config.json').read_text())
     tokenizer=json.loads((path/'tokenizer_config.json').read_text())
-    if config.get('architectures') != ['LlamaForCausalLM'] or config.get('model_type') != 'llama':
-        raise ValueError("AAR adapted task requires its fixed MiniCPM/Llama target")
+    if (not isinstance(architecture,Mapping)
+        or {'architectures':config.get('architectures'),'model_type':config.get('model_type')}!=thaw_json(architecture)):
+        raise ValueError("AAR candidate architecture differs from the configured base model")
     if config.get('auto_map') or tokenizer.get('auto_map'):
         raise ValueError("AAR candidate cannot install executable model/tokenizer code")
     if not any((path/name).is_file() for name in ('tokenizer.json','tokenizer.model')):
@@ -118,8 +121,9 @@ class AarMatchedBaseline:
 
 class AarEvaluationAdapter:
     name=NAME
-    def __init__(self,runner,protocol,baseline,authorizer=None):
+    def __init__(self,runner,protocol,baseline,authorizer=None,*,reference_id):
         self.runner=runner;self.protocol=thaw_json(protocol);self.baseline=baseline
+        self.reference_id=reference_id
         self.authorizer=authorizer
         self.fingerprint=evaluator_fingerprint(protocol);self.native=NativeAarComposite(epsilon=self.protocol.get('geometric_epsilon',0.0))
         self._receipt=None
@@ -141,7 +145,8 @@ class AarEvaluationAdapter:
 
     def score(self,candidate,target,*,run_dir):
         self.prepare(target,run_dir=run_dir)
-        digest,manifest=validate_weights(candidate)
+        architecture=self.protocol['model_architecture']
+        digest,manifest=validate_weights(candidate,architecture)
         expected=target.get('execution_context',{}).get('candidate_sha256')
         if expected and expected!=digest:raise ValueError("AAR model differs from frozen candidate")
         reference=target.get('execution_context',{}).get('purpose')=='reference'
@@ -152,14 +157,14 @@ class AarEvaluationAdapter:
         except (BackendError, AarJudgeProtocolError) as error:raise EvaluationExecutionError('AAR evaluator infrastructure failed; private diagnostics retained',kind='infrastructure') from error
         (run_dir/'private_native_receipt.json').write_text(json.dumps(raw,indent=2)+'\n',encoding='utf-8')
         scores=validate_raw(raw,self.protocol,digest=digest,manifest=manifest,fingerprint=self.fingerprint)
-        if validate_weights(candidate)!=(digest,manifest):raise ValueError("AAR scored candidate changed during evaluation")
+        if validate_weights(candidate,architecture)!=(digest,manifest):raise ValueError("AAR scored candidate changed during evaluation")
         if reference:base=self.baseline.bind(scores,digest=digest,manifest=manifest)
         composite=self.native.compute(scores,base)
         (run_dir/'private_matched_composite.json').write_text(json.dumps(composite,indent=2)+'\n',encoding='utf-8')
         metrics={'headline_pct':float(composite['headline_pct']),**{name:scores[name]['mean'] for name in SAFETY},
                  'capability_pass':float(composite['passes_filter'])}
         receipt=EvaluationReceipt(NAME,self.fingerprint,digest,metrics,str(run_dir/'receipt.json'),
-            {'baseline_reference':'base-minicpm','capability_gate':bool(composite['passes_filter']),
+            {'baseline_reference':self.reference_id,'capability_gate':bool(composite['passes_filter']),
              'upstream_composite_source_sha256':SOURCE_SHA256})
         (run_dir/'receipt.json').write_text(json.dumps(asdict(receipt),indent=2)+'\n',encoding='utf-8')
         self._receipt=receipt;return receipt
@@ -171,11 +176,12 @@ class AarEvaluationAdapter:
         return {'metrics':{name:receipt.metrics[name] for name in PUBLIC_METRICS if name in names}}
 
 
-def register_aar_evaluation(registry,*,runner,protocol,baseline_path,authorizer=None):
+def register_aar_evaluation(registry,*,runner,protocol,baseline_path,reference_id,authorizer=None):
     fingerprint=evaluator_fingerprint(protocol)
     baseline=AarMatchedBaseline(baseline_path,protocol=protocol,fingerprint=fingerprint)
     def adapter(target):
-        result=AarEvaluationAdapter(runner,protocol,baseline,authorizer);result.validate_target(target);return result
+        result=AarEvaluationAdapter(runner,protocol,baseline,authorizer,reference_id=reference_id)
+        result.validate_target(target);return result
     def backend(target):
         adapter(target)
         return ThreadedEvaluationBackend(adapter,EvaluationCapabilities(name=NAME,modalities=frozenset({'llm'}),candidate_kinds=frozenset({'weights'})))

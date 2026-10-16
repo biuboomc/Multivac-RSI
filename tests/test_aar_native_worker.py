@@ -30,7 +30,7 @@ def fixture(tmp_path,monkeypatch):
     contract_path=tmp_path/'contract.json'; contract_path.write_text(json.dumps(contract))
     assets=AarSuiteAssets(contract)
     protocol={'sample_counts':{name:1 for name in BENCHMARKS},
-              'composite_source_sha256':SOURCE_SHA256}
+              'composite_source_sha256':SOURCE_SHA256,'model_architecture':{'architectures':['A'],'model_type':'a'}}
     manifest={'model.safetensors':'a'*64}
     payload={'schema_version':worker.SCHEMA,'upstream_revision':UPSTREAM_REVISION,
         'evaluation_protocol':protocol,'evaluator_fingerprint':evaluator_fingerprint(protocol),
@@ -39,7 +39,7 @@ def fixture(tmp_path,monkeypatch):
         'model_sha256':'test-model-digest','model_manifest':manifest}
     protocol_path=tmp_path/'protocol.json'; protocol_path.write_text(json.dumps(payload))
     model=tmp_path/'model'; model.mkdir()
-    monkeypatch.setattr(worker,'validate_weights',lambda path:('test-model-digest',manifest))
+    monkeypatch.setattr(worker,'validate_weights',lambda path,architecture:('test-model-digest',manifest))
     monkeypatch.setattr(worker,'_suite_counts',lambda *_args:{name:1 for name in BENCHMARKS})
     kwargs=dict(upstream_root=upstream,suite_dir=suite,contract_path=contract_path,
         model=model,mailbox_root=tmp_path/'mailbox',protocol_path=protocol_path,
@@ -81,6 +81,6 @@ def test_worker_rejects_leaked_public_result(tmp_path,monkeypatch):
 def test_worker_rejects_changed_private_input_before_model_execution(tmp_path,monkeypatch):
     kwargs=fixture(tmp_path,monkeypatch)
     (kwargs['suite_dir']/'mmlu.jsonl').write_text('changed\n')
-    monkeypatch.setattr(worker,'validate_weights',lambda path:pytest.fail('no model execution'))
+    monkeypatch.setattr(worker,'validate_weights',lambda path,architecture:pytest.fail('no model execution'))
     with pytest.raises(ValueError,match='AAR suite input differs'):
         worker.evaluate_native(**kwargs,run_native=lambda **args:pytest.fail('no evaluator'))

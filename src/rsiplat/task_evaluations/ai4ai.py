@@ -25,17 +25,18 @@ def _read_instruction(upstream):
 class Ai4aiDpoEvaluation:
     supports_resume = True
 
-    def __init__(self, *, expected_model_sha256, formal_compute, replay_execution, replay_leases,
+    def __init__(self, *, expected_model_sha256, asset_sha256, policy_start, formal_compute, replay_execution, replay_leases,
                  upstream="upstream", model="model", ultrafeedback="ultrafeedback", proxy="proxy", final="final",
                  train_timeout_s=43200, proxy_train_timeout_s=3600, score_timeout_s=14400,
                  replay_budget=None, runtime_layout=None, replay_recovery="terminal"):
-        from rsiplat.score_backends.ai4ai_dpo_lease import replay_lease_specs
+        from rsiplat.score_backends.ai4ai_dpo_lease import asset_pins, replay_lease_specs
         from rsiplat.service_execution import ServiceExecutionPolicy
         if replay_recovery not in {"terminal", "settled"}:
             raise ValueError("DPO replay_recovery must be terminal or settled")
         self.replay_recovery = replay_recovery
         self.names = {"upstream": upstream, "model": model, "ultrafeedback": ultrafeedback, "proxy": proxy, "final": final}
         self.expected_model_sha256 = expected_model_sha256
+        self.asset_sha256, self.policy_start = asset_pins(asset_sha256), policy_start
         self.formal_compute = dict(formal_compute)
         if set(self.formal_compute) != {"backend", "options"}:
             raise ValueError("formal_compute must declare backend and options")
@@ -67,8 +68,7 @@ class Ai4aiDpoEvaluation:
         from rsiplat.compute.role_images import matches_configured_image
         from rsiplat.iteration_stop import IterationStop
         from rsiplat.score_backends.ai4ai_dpo_evaluation import NAME, evaluator_fingerprint
-        from rsiplat.score_backends.ai4ai_dpo_lease import (_SOURCE_FILES, IFEVAL_PROXY_SHA256, IFEVAL_SOURCE_SHA256,
-                                                           ULTRAFEEDBACK_TRAIN_SHA256)
+        from rsiplat.score_backends.ai4ai_dpo_lease import _SOURCE_FILES
         from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime
         from rsiplat.service_execution import ServiceExecutionPolicy
         from rsiplat.training import TRAINING_BOOTSTRAP
@@ -92,7 +92,8 @@ class Ai4aiDpoEvaluation:
         manifest = lambda root: {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in _SOURCE_FILES}
         self.manifest, self.source_files = manifest, _SOURCE_FILES
         self.original_manifest = manifest(paths["upstream"])
-        self.runtime = build_dpo_runtime(paths["upstream"], _SOURCE_FILES, self.expected_model_sha256, layout=self.runtime_layout)
+        self.runtime = build_dpo_runtime(paths["upstream"], _SOURCE_FILES, self.expected_model_sha256,
+                                         policy_start=self.policy_start, layout=self.runtime_layout)
         self.source_manifest = self.runtime.protocol()["adapted_source_files"]
         formal_backend = self._formal_backend()
         ServiceExecutionPolicy(**self.replay_execution).validate_backend(formal_backend)
@@ -104,8 +105,8 @@ class Ai4aiDpoEvaluation:
         self.protocol = {"source_files": self.source_manifest, "original_source_files": self.original_manifest,
             "instruction_sha256": hashlib.sha256(self.instruction).hexdigest(),
             "protected_runtime": self.runtime.protocol(), "model_sha256": self.expected_model_sha256,
-            "ultrafeedback_sha256": ULTRAFEEDBACK_TRAIN_SHA256, "proxy_sha256": IFEVAL_PROXY_SHA256,
-            "formal_sha256": IFEVAL_SOURCE_SHA256,
+            "ultrafeedback_sha256": self.asset_sha256["ultrafeedback_train"], "proxy_sha256": self.asset_sha256["proxy"],
+            "formal_sha256": self.asset_sha256["formal"],
             "training_outputs": {"output_dir_env": "OUTPUT_DIR", "summary_file": "train_summary.json",
                 "summary_required": {"offline": True, "steps_completed_min": 1}, "proxy_checkpoint": "checkpoint",
                 "formal_checkpoint_series": "checkpoints/checkpoint-<numeric-progress>"},
@@ -203,7 +204,8 @@ class Ai4aiDpoEvaluation:
             binding_path.write_text(json.dumps({"agent_root": str(workspace), "formal_assets": str(assets)}, indent=2) + "\n")
         self.runner = Ai4aiDpoLeaseRunner(self.formal_host, upstream=self.frozen_upstream, asset_dir=assets,
             proxy_file=self.paths["proxy"], final_file=self.paths["final"], image=self.image,
-            expected_model_sha256=self.expected_model_sha256, runtime=self.runtime, execution=self.replay_execution,
+            expected_model_sha256=self.expected_model_sha256, asset_sha256=self.asset_sha256,
+            runtime=self.runtime, execution=self.replay_execution,
             leases=self.replay_leases, forbidden_agent_root=workspace, **self.timeouts)
         self.runner._verify_assets()
         register_dpo_evaluation(registry, runner=self.runner, profile=package.primary_profile,

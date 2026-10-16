@@ -122,7 +122,7 @@ def test_missing_protected_runtime_or_agent_boundary_is_not_a_legacy_mode(tmp_pa
     with pytest.raises(ValueError,match='protected runtime' if missing=='runtime' else 'Agent workspace boundary'):
         Ai4aiDpoLeaseRunner(SimpleNamespace(),upstream=tmp_path,asset_dir=tmp_path,
             proxy_file=tmp_path/'proxy',final_file=tmp_path/'private',image=image,
-            expected_model_sha256='a'*64,execution={'ready_timeout_s':172800},leases=leases,
+            expected_model_sha256='a'*64,asset_sha256=plugin.asset_sha256,execution={'ready_timeout_s':172800},leases=leases,
             runtime=None if missing=='runtime' else plugin.runtime,
             forbidden_agent_root=tmp_path if missing=='runtime' else None)
 

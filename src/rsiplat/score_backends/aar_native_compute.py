@@ -109,8 +109,8 @@ class AarNativeComputeRunner:
                 raise ValueError('AAR staged evaluator source differs from the Host adapter')
         assets = AarSuiteAssets.from_file(spec.contract_path)
         assets.validate(upstream=spec.upstream_root, suite_dir=spec.suite_dir)
-        digest, manifest = validate_weights(candidate)
         protocol = dict(spec.evaluation_protocol)
+        digest, manifest = validate_weights(candidate, protocol['model_architecture'])
         if (protocol.get('composite_source_sha256') != SOURCE_SHA256
             or protocol.get('judge_model_map') != dict(spec.judge_model_map)
             or protocol.get('judge_provider_fingerprint') != spec.provider.fingerprint()
@@ -200,7 +200,7 @@ class AarNativeComputeRunner:
             shutil.copytree(source, destination)
             receipt = json.loads((destination / 'private_native_receipt.json').read_text(encoding='utf-8'))
             validate_raw(receipt, protocol, digest=digest, manifest=manifest, fingerprint=fingerprint)
-            if validate_weights(candidate) != (digest, manifest):
+            if validate_weights(candidate, protocol['model_architecture']) != (digest, manifest):
                 raise ValueError('AAR frozen model changed during native evaluation')
             usage = {'judge': service.private_usage(), 'provider': judge.private_usage(),
                      'lease_id': str(lease)}

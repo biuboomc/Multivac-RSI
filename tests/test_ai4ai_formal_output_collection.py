@@ -38,7 +38,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
     (assets/'policy_start/model.safetensors').write_bytes(b'fixture weights')
     (assets/'ultrafeedback/data').mkdir(parents=True)
     (assets/'ultrafeedback/data/train_prefs.parquet').write_bytes(b'fixture pairs')
-    monkeypatch.setattr('rsiplat.score_backends.ai4ai_dpo_lease.ULTRAFEEDBACK_TRAIN_SHA256',hashlib.sha256(b'fixture pairs').hexdigest())
+    pins={'ultrafeedback_train':hashlib.sha256(b'fixture pairs').hexdigest(),'proxy':'0'*64,'formal':'0'*64}
     source=tmp_path/'source.tar.gz';source.write_bytes(b'source transport fixture')
     released = []
     class Compute:
@@ -71,6 +71,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
     runner.runtime = SimpleNamespace(layout={'workspace':'/job/workspace','assets':'/job/assets','output':'/job/out'},
         harness='/unused-harness',bundle=SimpleNamespace(sha256='a'*64))
     runner.asset_dir=assets;runner.expected_model_sha256=hashlib.sha256(b'fixture weights').hexdigest()
+    runner.asset_sha256=pins
     runner.proxy_file=tmp_path/'proxy.jsonl';runner.proxy_file.write_text('fixture\n')
     runner.leases={'train':LeaseSpec(Role.TRAIN,'cpu-fixture',1,gpu=0)}
     runner.proxy_train_timeout_s = runner.train_timeout_s = runner.score_timeout_s = 60
