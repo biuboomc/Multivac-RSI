@@ -437,6 +437,14 @@ class Host:
                 raise
         return path
 
+    def monitor_resources(self):
+        """Read cached resource records across this accounting tree; no probes."""
+        rows = []
+        for owner in [self, *self._accounting_children]:
+            for row in owner.gateway.monitor_snapshot():
+                rows.append({**row, 'scope': owner.run_dir.name})
+        return rows
+
     def trajectory_journal(self):
         """Host-owned decision replay. Lives beside gate_audit, not in the agent workspace."""
         from rsiplat.monitor import TrajectoryJournal

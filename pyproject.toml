@@ -17,6 +17,7 @@ rsiplat = "rsiplat.agent_cli:main"
 rsiconnect = "rsiplat.agent_cli:rsiconnect_main"
 rsiplat-run = "rsiplat.run_config:main"
 rsiplat-images = "rsiplat.framework_images:main"
+rsiplat-monitor = "rsiplat.monitoring.server:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
@@ -40,6 +41,7 @@ declared-api-limits = "rsiplat.declared_driver_bounds:create"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"rsiplat.monitoring" = ["static/*.html", "static/*.css", "static/*.js"]
 "rsiplat.runner" = ["skills_data/*.md", "*.mjs"]
 "rsiplat" = ["eval_profiles/*.json"]
 "rsiplat.score_backends" = ["aar_composite_source.txt", "aar_integrity_source.txt"]

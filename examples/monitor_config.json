@@ -1,0 +1,23 @@
+{
+  "roots": ["/mnt/shared-storage-user/account/rsi/runs"],
+  "stale_s": 30,
+  "layout": {
+    "receipts": ["heval/evaluation_runs/*/receipt.json", "formal_host/**/receipt.json", "formal_evaluation/**/receipt.json"]
+  },
+  "score_views": [{
+    "pattern": "formal_evaluation/summary.json",
+    "evaluator_source": "formal_evaluation/selected/receipt.json",
+    "metric": "ifeval_strict_accuracy_hidden413",
+    "split": "formal413",
+    "phase": "formal"
+  }],
+  "metrics": {
+    "accuracy": {"direction": "maximize", "unit": "percent", "range": [0, 1]},
+    "invalid_answer_rate": {"direction": "minimize", "unit": "percent", "range": [0, 1]},
+    "gpqa_accuracy": {"direction": "maximize", "unit": "percent", "range": [0, 1]},
+    "drop_f1": {"direction": "maximize", "unit": "score", "range": [0, 1]},
+    "strict_accuracy": {"direction": "maximize", "unit": "percent", "range": [0, 1]},
+    "ifeval_strict_accuracy_public128": {"direction": "maximize", "unit": "percent", "range": [0, 1], "split": "public128"},
+    "ifeval_strict_accuracy_hidden413": {"direction": "maximize", "unit": "percent", "range": [0, 1], "split": "formal413"}
+  }
+}
