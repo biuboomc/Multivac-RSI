@@ -1,6 +1,7 @@
 """The execution boundary, as enforced by PolicyGateway."""
 
 import dataclasses
+import threading
 
 import pytest
 
@@ -68,6 +69,31 @@ def test_agent_workspace_mapping_uses_backend_value(gpu_host,monkeypatch):
     assert gpu_host.host_compute().agent_mount_path(lid)=='/custom/research'
     gpu_host.host_compute().release(lid)
 
+
+
+def test_monitor_snapshot_reports_a_busy_lease_from_its_record(gpu_host: Host):
+    lid = gpu_host.host_compute().request(_spec(Role.HEVAL, gpu=1))
+    live = gpu_host.gateway._live[lid]
+    held, done = threading.Event(), threading.Event()
+
+    def hold():  # e.g. a long exec holds the lease from another thread
+        with live.lock:
+            held.set()
+            done.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    held.wait(10)
+    try:
+        [row] = [r for r in gpu_host.gateway.monitor_snapshot() if r["lease_id"] == str(lid)]
+    finally:
+        done.set()
+        holder.join()
+    assert row["source"] == "busy_control_record"
+    assert (row["role"], row["state"], row["requested_gpu"]) == ("heval", "READY", 1)
+    [row] = [r for r in gpu_host.gateway.monitor_snapshot() if r["lease_id"] == str(lid)]
+    assert row["source"] == "cached_control_record" and row["state"] == "READY"
+    gpu_host.host_compute().release(lid)
 
 def test_worker_role_requires_interactive_mode(fake_backend, tmp_path):
     task = make_task(strict=True, compute_mode=ComputeMode.JOB)

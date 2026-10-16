@@ -1500,21 +1500,25 @@ class PolicyGateway:
         return True
 
     def monitor_snapshot(self):
-        """Cached control-state observations only; never contact the scheduler."""
+        """Cached control-state observations only; never contact the scheduler.
+
+        A lease running a long ``exec`` (the agent session) holds its lock for
+        hours, so a busy lease is reported from its record without the lock:
+        the spec is immutable and the state is the last one recorded.
+        """
         rows = []
         for live in self._live.copy().values():
-            if not live.lock.acquire(blocking=False):
-                rows.append({'lease_id': str(live.rec.id), 'state': 'unknown', 'source': 'busy_control_record'})
-                continue
+            busy = not live.lock.acquire(blocking=False)
             try:
                 rec = live.rec
                 rows.append({'lease_id': str(rec.id), 'role': rec.spec.role.value,
                     'state': rec.state.value, 'requested_gpu': rec.spec.gpu,
                     'cpu': rec.spec.cpu, 'mem_gb': rec.spec.mem_gb,
                     'gpu_utilization': None, 'gpu_memory_gb': None,
-                    'source': 'cached_control_record'})
+                    'source': 'busy_control_record' if busy else 'cached_control_record'})
             finally:
-                live.lock.release()
+                if not busy:
+                    live.lock.release()
         return rows
 
     def _receipt(self, live: _Live, *, infra_failure: bool, usage: Usage | None, record: bool = True) -> LeaseReceipt:
