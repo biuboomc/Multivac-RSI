@@ -5,6 +5,7 @@ so recursively summing child ledgers would double count shared receipts.
 """
 import json
 import math
+import time
 
 from rsiplat.budget import Budget, LedgerEntry, LedgerIntegrityError, LedgerKind
 from rsiplat.spec import BudgetSpec
@@ -93,6 +94,16 @@ def unknown_usage(reason):
             'queued_s', 'provisioning_s')), 'leases': []}
 
 
+# A file changed again within the filesystem's timestamp granularity can keep
+# the same (mtime, size, inode). Files modified this recently are re-read
+# instead of cached, so an equal-size rewrite is never served stale.
+RACY_WINDOW_NS = 2_000_000_000
+
+
+def cacheable(stat):
+    return time.time_ns() - stat.st_mtime_ns >= RACY_WINDOW_NS
+
+
 def read_usage(store, run):
     try:
         path = store._safe(run, run / 'ledger.jsonl')
@@ -108,6 +119,8 @@ def read_usage(store, run):
         if len(blob) > store.max_bytes:
             return unknown_usage('source_too_large')
         result = project_ledger(blob)
+        if not cacheable(stat):
+            return result
         with store._lock:
             store._cache[key] = result
             while len(store._cache) > 512:

@@ -15,7 +15,7 @@ import tarfile
 import threading
 import time
 
-from rsiplat.monitoring.usage import read_usage
+from rsiplat.monitoring.usage import cacheable, read_usage
 
 
 DEFAULT_LAYOUT = {
@@ -130,6 +130,8 @@ class RunStore:
             value = json.loads(path.read_bytes())
             if not isinstance(value, dict):
                 return {}, "invalid_source"
+            if not cacheable(stat):
+                return value, None
             with self._lock:
                 self._cache[key] = value
                 while len(self._cache) > 512:

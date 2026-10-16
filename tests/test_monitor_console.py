@@ -199,3 +199,19 @@ def test_links_cannot_escape_monitor_sources(observed, tmp_path):
     assert not any(s["path"] == "gate_audit.jsonl" for s in store.sources(key))
     with pytest.raises(ValueError):
         store.lines(run, target)
+
+
+def test_equal_size_rewrite_within_timestamp_granularity_is_not_stale(tmp_path):
+    import os
+    run = tmp_path / 'run'; run.mkdir()
+    (run / 'task_spec.json').write_text('{}')
+    path = run / 'control' / 'monitor_result.json'; path.parent.mkdir()
+    store = RunStore([tmp_path])
+    path.write_text(json.dumps({'stop': 'attempts'}))
+    stamp = path.stat().st_mtime_ns
+    assert store.read_json(run, path) == ({'stop': 'attempts'}, None)
+    # Coarse filesystem clock: the rewrite keeps mtime, size and inode.
+    with path.open('r+') as stream:
+        stream.write(json.dumps({'stop': 'wall_sec'}))
+    os.utime(path, ns=(stamp, stamp))
+    assert store.read_json(run, path) == ({'stop': 'wall_sec'}, None)
