@@ -507,3 +507,20 @@ def test_codex_model_turn_end_stays_error_without_done(tmp_path: Path, monkeypat
     h.start(workdir=tmp_path, config={})
     r = h.run_turn("do lease")
     assert r.status == "error"
+
+
+@pytest.mark.parametrize("engine", ["opencode", "pi"])
+def test_gateway_engine_requires_a_configured_model(tmp_path: Path, monkeypatch, engine):
+    from rsiplat.runner.engines import OpenCodeHarness, PiHarness
+    cls = OpenCodeHarness if engine == "opencode" else PiHarness
+    for name in ("RSI_OPENCODE_MODEL", "RSI_PI_MODEL", "OPENAI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gateway.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cls, "resolve_binary", lambda self: "/bin/" + engine)
+    monkeypatch.setattr(cls, "invoke", lambda *a, **k: pytest.fail("no engine without a configured model"))
+    h = cls()
+    h.start(workdir=tmp_path, config={})
+    result = h.run_turn("do it")
+    assert result.status == "error" and "MODEL" in result.error

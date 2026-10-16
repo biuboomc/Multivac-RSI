@@ -16,18 +16,8 @@ from typing import Callable, Mapping, Sequence
 from urllib.error import URLError
 from urllib.request import urlopen as _stdlib_urlopen
 
-# Example MiniCPM path for smokes/docs only — NOT a Host / platform default.
-# Host.copy_base_model_into requires ``source=`` or env ``RSI_BASE_MODEL_SOURCE``.
-EXAMPLE_BASE_MODEL_SOURCE = Path(
-    "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B"
-)
-
-# Example DEPLOY image for smokes/docs only — NOT welded as a platform default.
+# Host.copy_base_model_into requires ``source=`` or env ``RSI_BASE_MODEL_SOURCE``;
 # Host.request_deploy requires ``image=`` or env ``RSI_DEPLOY_IMAGE``.
-EXAMPLE_DEPLOY_IMAGE = (
-    "registry.example/project-gpu/account_image:ROLL_0722"
-)
-
 # Legacy names: no longer hold production paths. Prefer resolve_* helpers.
 DEFAULT_BASE_MODEL_SOURCE = None
 DEFAULT_DEPLOY_IMAGE = None
@@ -36,7 +26,7 @@ DEFAULT_DEPLOY_IMAGE = None
 def resolve_base_model_source(source: str | Path | None = None) -> Path:
     """Resolve base weights path: explicit ``source`` or ``RSI_BASE_MODEL_SOURCE``.
 
-    Raises ``ValueError`` when neither is set. MiniCPM EXAMPLE path is not used.
+    Raises ``ValueError`` when neither is set; there is no default model.
     """
     if source is not None:
         return Path(source)
@@ -52,7 +42,7 @@ def resolve_base_model_source(source: str | Path | None = None) -> Path:
 def resolve_deploy_image(image: str | None = None) -> str:
     """Resolve DEPLOY image: explicit ``image`` or ``RSI_DEPLOY_IMAGE``.
 
-    Raises ``ValueError`` when neither is set. EXAMPLE_DEPLOY_IMAGE is not used.
+    Raises ``ValueError`` when neither is set; there is no default image.
     """
     resolved = (image or os.environ.get("RSI_DEPLOY_IMAGE") or "").strip()
     if not resolved:
@@ -261,8 +251,6 @@ def harness_serve_config(
 __all__ = [
     "DEFAULT_BASE_MODEL_SOURCE",
     "DEFAULT_DEPLOY_IMAGE",
-    "EXAMPLE_BASE_MODEL_SOURCE",
-    "EXAMPLE_DEPLOY_IMAGE",
     "resolve_base_model_source",
     "resolve_deploy_image",
     "DEFAULT_VLLM_BIND_HOST",

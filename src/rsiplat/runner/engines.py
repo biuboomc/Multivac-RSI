@@ -807,7 +807,8 @@ class OpenCodeHarness(CliHarnessGlue):
         ).strip()
         if "/" in model:
             model = model.split("/", 1)[1]
-        model = model or "gemini-3.8-flash"
+        if not model:
+            raise ValueError("opencode gateway requires RSI_OPENCODE_MODEL or OPENAI_MODEL")
         cfg_home = Path(
             os.environ.get("XDG_CONFIG_HOME")
             or str(Path(self._workdir or ".") / ".xdg" / "config")
@@ -838,7 +839,10 @@ class OpenCodeHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
-        self._write_opencode_provider_config()
+        try:
+            self._write_opencode_provider_config()
+        except ValueError as e:
+            return HarnessTurnResult(messages=(), status="error", error=str(e))
         argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
         model = (os.environ.get("RSI_OPENCODE_MODEL") or os.environ.get("OPENAI_MODEL") or "").strip()
         if model:
@@ -922,7 +926,9 @@ class PiHarness(CliHarnessGlue):
         home = Path(os.environ.get("HOME") or str(self._workdir))
         agent = home / ".pi" / "agent"
         agent.mkdir(parents=True, exist_ok=True)
-        mid = model or "gemini-3.8-flash"
+        if not model:
+            raise ValueError("pi gateway requires RSI_PI_MODEL or OPENAI_MODEL")
+        mid = model
         responses = os.environ.get("RSI_AGENT_API_PROTOCOL") == "responses"
         cfg = {
             "providers": {
@@ -968,7 +974,10 @@ class PiHarness(CliHarnessGlue):
         provider = self._pi_provider()
         model = self._pi_model()
         if base_url:
-            self._write_pi_models_json(base_url=base_url, provider=provider, model=model)
+            try:
+                self._write_pi_models_json(base_url=base_url, provider=provider, model=model)
+            except ValueError as e:
+                return HarnessTurnResult(messages=(), status="error", error=str(e))
             argv.extend(["--provider", provider])
             if model:
                 argv.extend(["--model", model])

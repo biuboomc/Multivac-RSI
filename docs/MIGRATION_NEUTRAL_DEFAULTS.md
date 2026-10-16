@@ -42,8 +42,8 @@ python -m rsiplat.self_boot --run-dir /tmp/run \
   --model-source "$RSI_BASE_MODEL_SOURCE" --image "$RSI_DEPLOY_IMAGE"
 ```
 
-Helpers: `rsiplat.serve.resolve_base_model_source`, `resolve_deploy_image`,
-plus `EXAMPLE_BASE_MODEL_SOURCE` / `EXAMPLE_DEPLOY_IMAGE` for docs only.
+Helpers: `rsiplat.serve.resolve_base_model_source`, `resolve_deploy_image`.
+Neither has a default; site values belong in the run config or environment.
 
 ## 3. Product iteration = free exploration (not KeepGoal / own_loop)
 
