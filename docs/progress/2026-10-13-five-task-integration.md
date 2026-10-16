@@ -169,7 +169,30 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
 - ~~rjob后端的计费组、镜像、SSH网关、命名空间、GPFS根路径与回落用户名~~：已完成，
   均为rjob后端必填项，由site profile的 `rjob_*` 字段经 `scripts/launch_example.py`
   注入，缺失时构造即报错（见 `docs/MIGRATION_NEUTRAL_DEFAULTS.md` §6）；
-- 示例run config中的站点路径、镜像与网关地址，可改为site profile占位符。
+- 示例run config中的站点路径、镜像与网关地址，可改为site profile占位符；
+- smoke脚本 `e2e_deploy_init_smoke.py` / `e2e_deploy_handover_smoke.py` 自带的
+  `EXAMPLE_DEPLOY_IMAGE`（`--image`、`RSI_DEPLOY_IMAGE` 都未给时使用）；
+- `scripts/probe_native_trace_worker.py` 写死的 `transfer_temp_root`
+  （`/mnt/shared-storage-user/account/rsi/platform-transfer-20261008`）；
+- `src/rsiplat/compute/ssh_channel.py` 模块注释里的历史hold worker SSH地址
+  （仅为文档示例，不参与运行）。
+
+## rjob部署值改为site profile必填（2026-10-16，`55be904`）
+
+rjob后端不再带PJLab H集群的默认值：计费组、镜像、SSH网关、命名空间、集群用户名、
+`rsi_host_root` 均为必填项，GPFS挂载源来自 `rsi_gpfs_prefix` 或
+`gpfs_host_base`/`gpfs_uri_base`，缺失即报错并指出对应的site profile字段；
+不再从 `USER` / `RSIPLAT_RJOB_SSH_USER` 推断用户名。`src/rsiplat/site_profile.py`
+统一site profile的schema与 `rjob_*` 字段到后端选项的映射。用现有
+`pjlab_h_cluster.json` 启动五项示例，所有rjob段解析出的值与改动前一致。
+
+修复的问题：`launch_example.py` 原来只给 `compute` 与 `evaluator_compute` 注入计费组，
+漏掉了AI4AI的 `formal_compute`，该段此前一直使用后端默认计费组 `project_gpu`
+（与site profile值相同，所以已有运行结果不受影响）。现在凡是 `backend` 为 `rjob` 的段都会注入。
+
+使用变化：`python -m rsiplat.self_boot`、三个smoke脚本、两个probe脚本与
+`examples/minimal_agent_loop/prepare.py` 必须传 `--site`（后两者原来的 `--charged-group`
+由 `--site` 取代）。agent-runner wheel已在 `200658b` 按此重建。
 
 ## 轨迹审阅
 
