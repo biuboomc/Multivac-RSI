@@ -15,7 +15,7 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
   因此 rsiplat 自带一个按本 profile 实现的运行时，并以第 7 节的扩展补齐协议。
 - 网关（`PolicyGateway`）仍是唯一的策略决策点。设备的调用方是网关和 Host 服务，
   不是 Agent；Agent 继续只经过网关和 AgentGate。
-- 不在本稿范围：对外 MCP/HTTP 暴露（见 7.7）、交互会话的协议化（见 8）。
+- 不在本稿范围：对外 MCP/HTTP 暴露（见 7.8）、交互会话的协议化（见 8）。
 
 ## 2. 对象映射
 
@@ -124,12 +124,22 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 `rsiplat.scp-lab-compute.v0.1`；去掉扩展字段后，记录必须仍能通过上游 v0.1 schema 校验
 （用作一致性测试）。
 
+扩展分两类，一致性测试的处理不同：
+
+- **字段扩展**（新增字段，如 `max_concurrent_executions`、`active_run_ids`）：删除即可。
+- **取值扩展**：上游 schema 把 `DeviceState.scope` 定为常量 `this_server_process`，
+  把 `execution_mode` 限定为 `schema_validation/official_simulation/mock/hardware`，
+  所以第 2、3 项的新取值不能只靠删字段通过校验。为此，持久化范围放在新字段
+  `DeviceState.durability`（`scope` 保持上游常量）；`execution_mode = compute`
+  在一致性投影中按 `hardware` 校验（两者都要求后端确认资源释放）。
+  `active_run_ids` 与上游的 `active_run_id` 同时给出（后者取最早的未结束执行或 `null`）。
+
 1. **并发**：`DeviceDescriptor.max_concurrent_executions`（整数或 `null` 表示不限）；
    `Capability.occupies_device`（默认 `true`，查询类能力为 `false`）；
    `DeviceState.active_run_ids`（替代单值 `active_run_id`）。只有达到上限时才返回
    `device_busy`。
 2. **持久化**：执行记录、幂等键和资源表写入持久日志（复用 `retention_journal`）；
-   `DeviceState.scope` 增加取值 `durable_journal`。进程重启时，未结束的执行若后端能重新
+   新字段 `DeviceState.durability = "durable_journal"`（`scope` 不变）。进程重启时，未结束的执行若后端能重新
    观察（tracked `lookup/observe`、retention `attach`）则恢复，否则置为 `unknown`。
 3. **执行模式**：`execution_mode` 增加 `compute`——对真实资源有效果但非物理；与
    `hardware` 一样要求后端确认资源释放（`device_released` 不按"软件即释放"处理）。
@@ -143,7 +153,12 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
    `ExecutionRecord.resource_released` 表示资源（而非设备）已释放。
 6. **调用方受限参数**：注解 `"x-scp-caller": "trusted"` 标记只能由可信调用方（网关）
    设置的字段（`policy.*`、`requester`）。任何对外暴露层必须剔除或拒绝这些字段。
-7. **传输与鉴权**：v1 只做进程内调用；对外 MCP/HTTP 暴露需先定义鉴权与 7.6 的执行方式，
+7. **错误码**：上游 `ExecutionError.code` 是自由字符串，上游运行时使用
+   `backend_error`、`backend_unavailable`、`device_busy`、`invalid_arguments`、
+   `unknown_capability`、`unknown_device`、`unknown_run`、`cancellation_unsupported`、
+   `timeout` 等。本 profile 另行定义 `observation_unavailable`、`preempted`、
+   `source_not_found`、`unknown_resource`（见第 3、5 节），一致性测试不依赖上游识别它们。
+8. **传输与鉴权**：v1 只做进程内调用；对外 MCP/HTTP 暴露需先定义鉴权与 7.6 的执行方式，
    另行设计。
 
 ## 8. 未决问题
@@ -166,4 +181,4 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 3. 网关迁移：网关调用改走运行时；行为保持不变，现有测试全部通过。
 4. 适配器：`local`、`docker`、`mock-rjob`、`rjob` 声明描述；一致性测试覆盖
    每个后端的描述与记录。
-5. 可选：对外 MCP 暴露（依赖 7.6、7.7）。
+5. 可选：对外 MCP 暴露（依赖 7.6、7.8）。
