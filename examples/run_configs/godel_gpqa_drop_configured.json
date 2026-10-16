@@ -104,7 +104,9 @@
             "output_limit_parameter": "max_tokens",
             "timeout_s": 1200,
             "max_calls_per_row": 3,
-            "max_total_tokens": 12000000,
+            "max_total_tokens": 20000000,
+            "budget_scope": "evaluation",
+            "max_run_tokens": 60000000,
             "transport_retries": 10,
             "blocked_prompts": "score_wrong"
           },

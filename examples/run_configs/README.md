@@ -111,6 +111,13 @@ python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
 `RSI_DRIVER_RETRIES`/`RSI_DRIVER_RETRY_BACKOFF_S`/`RSI_DRIVER_RETRY_BACKOFF_CAP_S`，
 以及Agent的`session_grace_s`（省略时取min(900, timeout_s/10)）。
 
+Gödel被评策略模型的token预算也是配置。`budget_scope`为`run`（默认）时，
+`max_total_tokens`是整个run所有评测共用的上限；为`evaluation`时，它是
+每次评测（参考、每次尝试、最终协议的两个求解器）各自的上限，循环内的
+消耗不会挤占最终协议，`max_run_tokens`可另设整个run的总上限。示例配置
+使用`evaluation`：最终协议对单个求解器做GPQA 5遍加DROP 1遍，带投票的
+求解器一次就可能超过一千万token。
+
 ## 检查结果（2026-10-11）
 
 五个任务包load通过；五个远端示例及library_arc_cpu本地示例均通过

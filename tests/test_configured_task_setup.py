@@ -244,3 +244,21 @@ def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
                           ({"undeclared": 1}, {}), ({}, {"row_concurrency": 0}), ({}, {"row_concurrency": 65})):
         with pytest.raises(ValueError):
             evaluation(extra, **kwargs)._validate_policy()
+
+
+def test_godel_budget_scope_is_an_optional_validated_protocol_field():
+    from rsiplat.task_evaluations.godel import GodelSolverEvaluation
+    policy = {"base_url": "http://provider/v1", "model": "m", "api_key_env": "KEY", "temperature": 0.0,
+              "max_tokens": 8, "timeout_s": 60, "max_calls_per_row": 1, "max_total_tokens": 100,
+              "output_limit_parameter": "max_tokens"}
+    def evaluation(extra):
+        return GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={**policy, **extra},
+                                     datasets={}, reference_id="initial")
+    evaluation({"budget_scope": "run"})._validate_policy()
+    evaluation({"budget_scope": "evaluation"})._validate_policy()
+    evaluation({"budget_scope": "evaluation", "max_run_tokens": 100})._validate_policy()
+    for extra in ({"budget_scope": "trial"}, {"max_run_tokens": 1000},
+                  {"budget_scope": "evaluation", "max_run_tokens": 99},
+                  {"budget_scope": "evaluation", "max_run_tokens": "1000"}):
+        with pytest.raises(ValueError):
+            evaluation(extra)._validate_policy()

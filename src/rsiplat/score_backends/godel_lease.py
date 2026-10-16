@@ -154,6 +154,8 @@ class GodelLeaseRunner:
         self.gpqa_data, self.drop_data = Path(gpqa_data), Path(drop_data)
         self.protocol, self.model_call = protocol, model_call
         self._lock = threading.RLock()
+        # Tokens charged by the evaluation in progress; evaluations never overlap.
+        self._evaluation_tokens = 0
 
     def __call__(self, source, *, split, run_dir):
         # Validation and fixed final scoring never overlap on this evaluator mount.
@@ -161,6 +163,7 @@ class GodelLeaseRunner:
             return self._run(Path(source), split=split, run_dir=Path(run_dir))
 
     def _run(self, source, *, split, run_dir):
+        self._evaluation_tokens = 0
         digest = validate_solver_source(source)
         expected_rows = self.protocol[split + "_rows"]
         repeats = self.protocol["test_repeats"] if split == "test" else {"gpqa": 1, "drop": 1}
@@ -226,9 +229,14 @@ class GodelLeaseRunner:
                         raise GodelProtocolError("invalid solver prompt")
                     allowance = len(prompt.encode("utf-8")) + self.protocol["model"]["max_tokens"] + 256
                     remaining = self.host.budget.remaining()
+                    tokens = remaining.llm_tokens
+                    # budget_scope "evaluation": max_total_tokens bounds each
+                    # evaluation, so in-loop use cannot starve the final protocol.
+                    if self.protocol["model"].get("budget_scope", "run") == "evaluation":
+                        left = self.protocol["model"]["max_total_tokens"] - self._evaluation_tokens
+                        tokens = left if tokens is None else min(tokens, left)
                     # Concurrent calls are not yet charged; their allowances stay reserved.
-                    if remaining.wall_s <= 0 or (remaining.llm_tokens is not None
-                                                 and remaining.llm_tokens - inflight < allowance):
+                    if remaining.wall_s <= 0 or (tokens is not None and tokens - inflight < allowance):
                         raise GodelProtocolError("evaluated-policy inference budget exhausted")
                     inflight += allowance
                 try:
@@ -246,6 +254,7 @@ class GodelLeaseRunner:
                     usage.append({"index": index, "usage": provider_usage})
                     actual = provider_usage.get("total_tokens") if isinstance(provider_usage, dict) else None
                     measured = type(actual) is int and actual >= 0
+                    self._evaluation_tokens += actual if measured else allowance
                     self.host.budget.charge_tokens(actual if measured else allowance,
                         ref=f"solver-{token}-{index}-" + ("measured" if measured else "conservative"))
                 return answer

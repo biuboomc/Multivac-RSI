@@ -159,3 +159,76 @@ def test_solver_rpc_timeout_follows_configured_backoff_and_margin(tmp_path,monke
     # Backoff 2+3+3 s under the configured cap; margin from the protocol.
     assert provider_call_bound_s(runner.protocol['model'])==4*120+8
     assert int(argv[argv.index('--rpc-timeout')+1])==4*120+8+30
+
+
+def _budget_fixture(tmp_path,monkeypatch,*,model,host_tokens):
+    import json
+    from rsiplat.godel_eval import validate_solver_source
+    source=tmp_path/'solver.py';source.write_text('def solve(task, model_call): return model_call(task)\n')
+    shared=tmp_path/'private-solver';shared.mkdir()
+    handlers={}
+    output=tmp_path/'predictions.jsonl'
+    class Compute:
+        def request(self,spec):return 'private-lease'
+        def wait(self,lease,**kwargs):return LeaseState.READY
+        def host_mount_path(self,lease):return shared
+        def agent_mount_path(self,lease):return '/site/private-solver'
+        def put(self,*args):pass
+        def exec(self,lease,argv,**kwargs):
+            rows=[]
+            for i in range(3):
+                try:
+                    answer=handlers['model.complete']({'index':i,'prompt':'fixture A'})
+                except Exception:
+                    return SimpleNamespace(ok=False,stdout='',stderr='fixture rpc failure')
+                rows.append({'index':i,'answer':answer,'solver_sha256':validate_solver_source(source)})
+            output.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            return SimpleNamespace(ok=True,stdout='RSI_SOLVER_BOUNDARY {}\n',stderr='')
+        def get(self,lease,path):return SimpleNamespace(path=output,sha256='predictions-fixture')
+        def release(self,lease):pass
+    charged=[]
+    host=SimpleNamespace(host_compute=lambda:Compute(),
+        artifacts=SimpleNamespace(resolve=lambda artifact:artifact.path),
+        budget=SimpleNamespace(remaining=lambda:SimpleNamespace(wall_s=100,llm_tokens=host_tokens),
+                               charge_tokens=lambda amount,ref:charged.append(amount)),
+        trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
+    monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',
+        lambda programs:SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime'))
+    class Rpc:
+        def __init__(self,queue,private,table,**kwargs):handlers.update(table)
+        def serve(self,*args,**kwargs):pass
+        def close(self):pass
+    monkeypatch.setattr('rsiplat.score_backends.godel_lease.FileToolRpcHost',Rpc)
+    runner=GodelLeaseRunner(host,None,gpqa_data=tmp_path/'unused-gpqa',drop_data=tmp_path/'unused-drop',
+        protocol={'execution':{'image':'fixture','timeout_s':120,'cpu':2,'mem_gb':8,'python':'python3'},
+            'model':{'max_calls_per_row':1,'timeout_s':120,'max_tokens':64,**model}},
+        model_call=lambda prompt:('The answer is (A)',{'total_tokens':100}))
+    return runner,source,charged
+
+
+def test_evaluation_budget_scope_caps_each_evaluation_without_a_run_cap(tmp_path,monkeypatch):
+    from rsiplat.evaluation_backend import EvaluationExecutionError
+    # Each call reserves len('fixture A')+64+256=329 tokens and is charged 100.
+    runner,source,charged=_budget_fixture(tmp_path,monkeypatch,host_tokens=None,
+        model={'budget_scope':'evaluation','max_total_tokens':335})
+    with pytest.raises(EvaluationExecutionError,match='solver inference failed'):
+        runner._trial(source,[('fixture A','A')]*3,task='gpqa',repeat=0,run_dir=tmp_path/'trial')
+    assert charged==[100]
+    failures=(tmp_path/'trial/private_provider_failures.json').read_text()
+    assert 'inference budget exhausted' in failures
+
+
+def test_evaluation_budget_scope_resets_per_evaluation_and_run_scope_does_not_cap_by_evaluation(tmp_path,monkeypatch):
+    runner,source,charged=_budget_fixture(tmp_path,monkeypatch,host_tokens=None,
+        model={'budget_scope':'evaluation','max_total_tokens':700})
+    runner._trial(source,[('fixture A','A')]*3,task='gpqa',repeat=0,run_dir=tmp_path/'first')
+    assert runner._evaluation_tokens==300
+    runner._evaluation_tokens=0  # what _run does when the next evaluation starts
+    runner._trial(source,[('fixture A','A')]*3,task='gpqa',repeat=0,run_dir=tmp_path/'second')
+    assert charged==[100]*6
+    # Default scope: only the Host budget (here uncapped) applies.
+    (tmp_path/'run').mkdir()
+    runner,source,charged=_budget_fixture(tmp_path/'run',monkeypatch,host_tokens=None,
+        model={'max_total_tokens':1})
+    runner._trial(source,[('fixture A','A')]*3,task='gpqa',repeat=0,run_dir=tmp_path/'run/trial')
+    assert charged==[100]*3

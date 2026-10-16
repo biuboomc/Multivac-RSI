@@ -13,7 +13,8 @@ _PLUGIN_SOURCES = ("task_evaluations/godel.py", "score_backends/godel_lease.py",
 _POLICY_FIELDS = {"base_url", "model", "api_key_env", "temperature", "max_tokens", "timeout_s",
                   "max_calls_per_row", "max_total_tokens", "output_limit_parameter"}
 # Optional protocol fields; absent fields keep earlier evaluator fingerprints unchanged.
-_OPTIONAL_POLICY_FIELDS = {"transport_retries", "blocked_prompts", "transport_backoff_cap_s", "rpc_margin_s"}
+_OPTIONAL_POLICY_FIELDS = {"transport_retries", "blocked_prompts", "transport_backoff_cap_s", "rpc_margin_s",
+                           "budget_scope", "max_run_tokens"}
 
 
 class GodelSolverEvaluation:
@@ -57,6 +58,13 @@ class GodelSolverEvaluation:
                 raise ValueError("Gödel policy model limits must be positive integers")
         if policy["output_limit_parameter"] not in {"max_tokens", "max_completion_tokens"}:
             raise ValueError("unsupported policy-model output-limit parameter")
+        scope = policy.get("budget_scope", "run")
+        if scope not in {"run", "evaluation"}:
+            raise ValueError("Gödel budget_scope must be run or evaluation")
+        if "max_run_tokens" in policy:
+            cap = policy["max_run_tokens"]
+            if scope != "evaluation" or type(cap) is not int or cap < policy["max_total_tokens"]:
+                raise ValueError("Gödel max_run_tokens needs budget_scope evaluation and at least max_total_tokens")
         temperature = policy["temperature"]
         if temperature is not None and (type(temperature) not in {int, float} or not 0 <= temperature <= 2):
             raise ValueError("policy-model temperature must be omitted or a valid numeric value")
@@ -128,8 +136,13 @@ class GodelSolverEvaluation:
         from rsiplat.score_backends.godel_evaluation import register_godel_evaluation
         from rsiplat.score_backends.godel_lease import GodelLeaseRunner, provider_model_call
         package, host = context.package, context.host
-        task = replace(package.task_spec, budget=replace(package.task_spec.budget,
-                                                         llm_tokens=self.policy_model["max_total_tokens"]))
+        # "run" (default): one cap for every evaluation of the run. "evaluation":
+        # max_total_tokens per evaluation, optionally under a max_run_tokens cap.
+        if self.policy_model.get("budget_scope", "run") == "evaluation":
+            run_cap = self.policy_model.get("max_run_tokens")
+        else:
+            run_cap = self.policy_model["max_total_tokens"]
+        task = replace(package.task_spec, budget=replace(package.task_spec.budget, llm_tokens=run_cap))
         self.eval_host = Host.create(task, self.backend, host.run_dir / "evaluator_host")
         self.runner = GodelLeaseRunner(self.eval_host, None, gpqa_data=self.data["gpqa"], drop_data=self.data["drop"],
             protocol=self.protocol, forbidden_agent_root=workspace,
