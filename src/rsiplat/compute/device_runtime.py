@@ -1,0 +1,544 @@
+"""Runtime for the SCP-Lab compute profile: one compute backend served as one device.
+
+``ComputeDeviceRuntime`` accepts SCP-Lab execution requests for the backend's
+capabilities (``scp_profile.capability_catalog``) and keeps their execution
+records. Compared with the SCP-Lab v0.1 runtime it adds the profile
+extensions: concurrent executions up to ``max_concurrent_executions``, a
+durable journal, device-owned resources (lease handles), trusted-caller-only
+arguments, digests instead of sensitive values, and copy progress and
+cancellation.
+
+``RuntimeBackend`` presents the runtime as an ordinary ``ComputeBackend`` so
+the gateway keeps its interface while every call becomes an execution record.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime
+import hashlib
+import json
+import os
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Iterator, Mapping
+
+from rsiplat.compute import scp_profile as profile
+from rsiplat.compute.backend import (
+    BackendError,
+    BackendObservationError,
+    BackendState,
+    DestroyReport,
+    Handle,
+    ResolvedLease,
+    SessionChannel,
+    TransferCancelled,
+    TransferControl,
+)
+from rsiplat.compute.lease import ExecResult, Usage
+from rsiplat.compute.scp_profile import ProtocolError
+
+# Capabilities that act on a unit and therefore need it to be unreleased.
+_LIVE_ONLY = frozenset({"compute.exec", "compute.copy_in", "compute.copy_out", "compute.session_entry"})
+_REQUEST_FIELDS = frozenset({"device_id", "capability_id", "arguments", "idempotency_key",
+                             "expected_descriptor_revision"})
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def _get(body: Mapping, path: tuple[str, ...]) -> Any:
+    for name in path:
+        if not isinstance(body, Mapping) or name not in body:
+            return None
+        body = body[name]
+    return body
+
+
+def _redacted(arguments: Mapping, paths: list[tuple[str, ...]]) -> dict:
+    """Replace sensitive values by their digest; records and the journal never hold them."""
+    body = copy.deepcopy(dict(arguments))
+    for path in paths:
+        parent = _get(body, path[:-1]) if len(path) > 1 else body
+        if isinstance(parent, dict) and path[-1] in parent:
+            value = parent[path[-1]]
+            parent[path[-1]] = {"redacted": True, "sha256": hashlib.sha256(_canonical(value)).hexdigest(),
+                                **({"keys": sorted(value)} if isinstance(value, Mapping) else {})}
+    return body
+
+
+class DeviceJournal:
+    """Append-only JSON lines, flushed and fsynced per entry; the last entry per key wins."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        if self.path.is_symlink():
+            raise ValueError("device journal must not be a link")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def append(self, entry: Mapping) -> None:
+        line = _canonical(entry) + b"\n"
+        with self._lock, self.path.open("ab") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def load(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        entries = []
+        for line in self.path.read_bytes().splitlines():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:  # a torn final line from a crash
+                continue
+        return entries
+
+
+class ComputeDeviceRuntime:
+    def __init__(self, device_id: str, backend, *, options: Mapping | None = None,
+                 execution_mode: str = "compute", max_concurrent_executions: int | None = None,
+                 journal: str | Path | None = None, display_name: str | None = None):
+        if not isinstance(device_id, str) or not device_id:
+            raise ValueError("device_id is required")
+        if max_concurrent_executions is not None and (type(max_concurrent_executions) is not int
+                                                      or max_concurrent_executions < 1):
+            raise ValueError("max_concurrent_executions must be a positive integer or None")
+        self.device_id = device_id
+        self.backend = backend
+        self._descriptor = profile.describe(device_id, backend, options=options, execution_mode=execution_mode,
+                                            max_concurrent_executions=max_concurrent_executions,
+                                            display_name=display_name)
+        self._capabilities = {item["capability_id"]: item for item in self._descriptor["capabilities"]}
+        self._max = max_concurrent_executions
+        self._lock = threading.RLock()
+        self._changed = threading.Condition(self._lock)
+        self._runs: dict[str, dict] = {}
+        self._keys: dict[str, tuple[str, str]] = {}
+        self._fingerprints: dict[str, str] = {}
+        self._cancel: dict[str, threading.Event] = {}
+        self._failures: dict[str, BaseException] = {}
+        self._resources: dict[str, dict] = {}
+        self._unavailable: str | None = None
+        self._journal = DeviceJournal(journal) if journal is not None else None
+        if self._journal is not None:
+            self._restore()
+
+    # ------------------------------------------------------------- discovery
+    def describe(self) -> dict:
+        return copy.deepcopy(self._descriptor)
+
+    def state(self) -> dict:
+        with self._lock:
+            active = [run_id for run_id, record in self._runs.items() if not record["device_released"]]
+            occupying = [run_id for run_id in active if self._occupies(self._runs[run_id])]
+            unreleased = sorted(handle for handle, item in self._resources.items() if not item["released"])
+            attention = (any(self._runs[run_id]["status"] == "unknown" for run_id in active)
+                         or any(item.get("release_unconfirmed") for item in self._resources.values()))
+            if attention:
+                state = "needs_attention"
+            elif self._unavailable is not None:
+                state = "unavailable"
+            elif self._max is not None and len(occupying) >= self._max:
+                state = "busy"
+            else:
+                state = "idle"
+            now = _now()
+            return {
+                "schema_version": profile.STATE_SCHEMA,
+                "device_id": self.device_id,
+                "state": state,
+                "available": self._unavailable is None,
+                "availability_message": self._unavailable,
+                "active_run_id": active[0] if active else None,
+                "reported_at": now,
+                "source": "local_execution_runtime",
+                "scope": "this_server_process",
+                "durability": "durable_journal" if self._journal is not None else "this_server_process",
+                "observation": {
+                    "values": {"resources": copy.deepcopy(self._resources), "active_run_ids": active,
+                               "unreleased_resources": unreleased},
+                    "observed_at": now, "source": self.device_id, "kind": "device_reported"},
+                "profile": profile.PROFILE,
+                "active_run_ids": active,
+            }
+
+    # ------------------------------------------------------------- execution
+    def submit(self, request: Mapping, *, trusted: bool = False) -> dict:
+        """Accept a request and start it; returns the accepted (or idempotently existing) record."""
+        capability, arguments, key = self._validated(request, trusted)
+        fingerprint = hashlib.sha256(_canonical({name: request.get(name) for name in
+                                                 ("device_id", "capability_id", "arguments",
+                                                  "expected_descriptor_revision")})).hexdigest()
+        sensitive = profile.annotated_paths(capability["input_schema"], "x-scp-sensitive")
+        with self._lock:
+            if key is not None and key in self._keys:
+                known, run_id = self._keys[key]
+                if known != fingerprint:
+                    raise ProtocolError("idempotency_conflict", "idempotency key was used for a different request")
+                return copy.deepcopy(self._runs[run_id])
+            if capability["occupies_device"] and self._max is not None:
+                occupying = sum(1 for record in self._runs.values()
+                                if not record["device_released"] and self._occupies(record))
+                if occupying >= self._max:
+                    raise ProtocolError("device_busy", f"{occupying} executions occupy the device "
+                                                       f"(max_concurrent_executions={self._max})")
+            run_id = "run-" + uuid.uuid4().hex
+            now = _now()
+            stored = _redacted(arguments, sensitive)
+            record = {
+                "schema_version": profile.EXECUTION_SCHEMA,
+                "run_id": run_id,
+                "request": {"device_id": self.device_id, "capability_id": capability["capability_id"],
+                            "arguments": stored, "idempotency_key": key,
+                            "expected_descriptor_revision": request.get("expected_descriptor_revision")},
+                "descriptor_revision": self._descriptor["descriptor_revision"],
+                "capability_version": capability["version"],
+                "effective_arguments": copy.deepcopy(stored),
+                "backend_id": self._descriptor["backend_id"],
+                "execution_mode": self._descriptor["execution_mode"],
+                "physical_execution": False,
+                "status": "accepted",
+                "submitted_at": now,
+                "updated_at": now,
+                "started_at": None,
+                "finished_at": None,
+                "progress": {},
+                "result": {},
+                "completion_evidence": None,
+                "error": None,
+                "device_released": False,
+                "profile": profile.PROFILE,
+                "resource_released": None,
+            }
+            self._runs[run_id] = record
+            self._fingerprints[run_id] = fingerprint
+            self._cancel[run_id] = threading.Event()
+            if key is not None:
+                self._keys[key] = (fingerprint, run_id)
+            self._persist_run(run_id)
+            accepted = copy.deepcopy(record)
+        threading.Thread(target=self._execute, args=(run_id, capability, dict(arguments)),
+                         name=f"{self.device_id}:{run_id}", daemon=True).start()
+        return accepted
+
+    def get(self, run_id: str) -> dict:
+        with self._lock:
+            if run_id not in self._runs:
+                raise ProtocolError("unknown_run", f"unknown run {run_id!r}")
+            return copy.deepcopy(self._runs[run_id])
+
+    def wait(self, run_id: str, timeout: float | None = None) -> dict:
+        with self._changed:
+            if run_id not in self._runs:
+                raise ProtocolError("unknown_run", f"unknown run {run_id!r}")
+            self._changed.wait_for(lambda: self._runs[run_id]["status"] in profile.TERMINAL, timeout)
+            return copy.deepcopy(self._runs[run_id])
+
+    def cancel(self, run_id: str) -> dict:
+        with self._lock:
+            record = self._runs.get(run_id)
+            if record is None:
+                raise ProtocolError("unknown_run", f"unknown run {run_id!r}")
+            capability = self._capabilities.get(record["request"]["capability_id"], {})
+            if not capability.get("cancellation_supported"):
+                raise ProtocolError("cancellation_unsupported",
+                                    f"{record['request']['capability_id']} cannot be cancelled")
+            if record["status"] in profile.TERMINAL:
+                return copy.deepcopy(record)
+            record["status"] = "cancel_requested"
+            record["updated_at"] = _now()
+            self._cancel[run_id].set()
+            self._persist_run(run_id)
+            self._changed.notify_all()
+            return copy.deepcopy(record)
+
+    def call(self, capability_id: str, arguments: Mapping, *, trusted: bool = True,
+             idempotency_key: str | None = None) -> dict:
+        """Submit, wait, and return the result; re-raise the backend's own exception on failure."""
+        record = self.submit({"device_id": self.device_id, "capability_id": capability_id,
+                              "arguments": dict(arguments), "idempotency_key": idempotency_key}, trusted=trusted)
+        record = self.wait(record["run_id"])
+        if record["status"] == "succeeded":
+            return record["result"]
+        failure = self._failures.get(record["run_id"])
+        if failure is not None:
+            raise failure
+        if record["status"] == "cancelled":
+            raise TransferCancelled(f"{capability_id} cancelled")
+        error = record["error"] or {}
+        raise BackendError(f"{capability_id} {record['status']}: {error.get('code')}: {error.get('message')}")
+
+    def adopt_resource(self, handle: str, *, lease_id: str = "", role: str = "") -> None:
+        """Register a unit this device did not provision in this process (retention attach)."""
+        with self._lock:
+            self._resources[handle] = {"lease_id": lease_id, "role": role, "state": None, "created_at": _now(),
+                                       "released": False, "release_unconfirmed": False, "run_id": None}
+            self._persist_resource(handle)
+
+    # -------------------------------------------------------------- internals
+    def _occupies(self, record: Mapping) -> bool:
+        return self._capabilities.get(record["request"]["capability_id"], {}).get("occupies_device", True)
+
+    def _validated(self, request: Mapping, trusted: bool) -> tuple[dict, dict, str | None]:
+        if not isinstance(request, Mapping) or set(request) - _REQUEST_FIELDS:
+            raise ProtocolError("invalid_arguments", "request has unknown fields",
+                                {"fields": sorted(set(request) - _REQUEST_FIELDS) if isinstance(request, Mapping)
+                                 else []})
+        if request.get("device_id") != self.device_id:
+            raise ProtocolError("unknown_device", f"unknown device {request.get('device_id')!r}")
+        capability = self._capabilities.get(request.get("capability_id"))
+        if capability is None:
+            raise ProtocolError("unknown_capability", f"unknown capability {request.get('capability_id')!r}")
+        arguments = request.get("arguments")
+        if not isinstance(arguments, Mapping):
+            raise ProtocolError("invalid_arguments", "arguments must be an object")
+        key = request.get("idempotency_key")
+        if key is not None and (not isinstance(key, str) or not 1 <= len(key) <= 256):
+            raise ProtocolError("invalid_arguments", "idempotency_key must be 1-256 characters")
+        expected = request.get("expected_descriptor_revision")
+        if expected is not None and expected != self._descriptor["descriptor_revision"]:
+            raise ProtocolError("descriptor_changed", "descriptor revision differs",
+                                {"descriptor_revision": self._descriptor["descriptor_revision"]})
+        errors = profile.validate(capability["input_schema"], dict(arguments))
+        if errors:
+            raise ProtocolError("invalid_arguments", "arguments do not match the capability", {"errors": errors})
+        if not trusted:
+            restricted = [".".join(path) for path in profile.annotated_paths(capability["input_schema"],
+                                                                             "x-scp-caller")
+                          if _get(arguments, path) is not None]
+            if restricted:
+                raise ProtocolError("caller_not_trusted", "only a trusted caller may set these arguments",
+                                    {"fields": restricted})
+        with self._lock:
+            for path in profile.annotated_paths(capability["input_schema"], "x-scp-resource"):
+                handle = _get(arguments, path)
+                if handle is None:
+                    continue
+                resource = self._resources.get(handle)
+                if resource is None or (resource["released"] and capability["capability_id"] in _LIVE_ONLY):
+                    raise ProtocolError("unknown_resource", f"{handle!r} is not a live resource of this device")
+        return capability, dict(arguments), key
+
+    def _execute(self, run_id: str, capability: Mapping, arguments: dict) -> None:
+        with self._lock:
+            record = self._runs[run_id]
+            if record["status"] == "accepted":
+                record["status"] = "running"
+            record["started_at"] = record["updated_at"] = _now()
+            self._persist_run(run_id)
+            self._changed.notify_all()
+        status, result, evidence, error, failure = "succeeded", {}, None, None, None
+        try:
+            result, evidence = self._dispatch(run_id, capability["capability_id"], arguments)
+        except TransferCancelled as exc:
+            status, failure = "cancelled", exc
+        except FileNotFoundError as exc:
+            status, failure = "failed", exc
+            error = {"code": "source_not_found", "message": str(exc), "details": {}}
+        except BackendObservationError as exc:
+            # A read-only query changed nothing; an effectful call may have taken effect.
+            status = "unknown" if capability["occupies_device"] else "failed"
+            failure = exc
+            error = {"code": "observation_unavailable", "message": str(exc), "details": {}}
+            with self._lock:
+                self._unavailable = str(exc)
+        except BackendError as exc:
+            status, failure = "failed", exc
+            error = {"code": "backend_error", "message": str(exc), "details": {}}
+        except Exception as exc:  # noqa: BLE001 - unexpected adapter failure: outcome unconfirmed
+            status, failure = "unknown", exc
+            error = {"code": "backend_error", "message": f"{type(exc).__name__}: {exc}", "details": {}}
+        else:
+            with self._lock:
+                self._unavailable = None
+        with self._lock:
+            record = self._runs[run_id]
+            record["status"] = status
+            record["result"] = result
+            record["error"] = error
+            if evidence is not None:
+                record["completion_evidence"] = {"physical_completion_verified": False, **evidence}
+            record["finished_at"] = record["updated_at"] = _now()
+            record["device_released"] = status != "unknown"
+            if failure is not None:
+                self._failures[run_id] = failure
+            self._persist_run(run_id)
+            self._changed.notify_all()
+
+    def _transfer(self, run_id: str) -> dict:
+        if not getattr(self.backend, "supports", lambda _: False)("transfer_control"):
+            return {}
+
+        def progress(done: int, total: int | None) -> None:
+            with self._lock:
+                record = self._runs[run_id]
+                record["progress"] = {"bytes_done": done, "bytes_total": total}
+                record["updated_at"] = _now()
+                self._changed.notify_all()
+
+        return {"control": TransferControl(cancelled=self._cancel[run_id].is_set, progress=progress)}
+
+    def _dispatch(self, run_id: str, capability_id: str, arguments: dict) -> tuple[dict, dict]:
+        backend = self.backend
+        handle = arguments.get("handle")
+        if capability_id == "compute.provision":
+            created = str(backend.provision(profile.resolved_lease(arguments)))
+            with self._lock:
+                self._resources[created] = {"lease_id": arguments["lease_id"], "role": arguments["spec"]["role"],
+                                            "state": None, "created_at": _now(), "released": False,
+                                            "release_unconfirmed": False, "run_id": run_id}
+                self._persist_resource(created)
+            return {"handle": created}, {"kind": "scheduler_submission", "details": {"handle": created}}
+        if capability_id == "compute.status":
+            state = BackendState(backend.status(Handle(handle))).value
+            self._observed(handle, state)
+            return {"state": state}, {"kind": "scheduler_record", "details": {"state": state}}
+        if capability_id == "compute.exec":
+            outcome = backend.exec(Handle(handle), list(arguments["argv"]), dict(arguments["env"]),
+                                   arguments["timeout_s"])
+            body = profile.exec_result_json(outcome)
+            return body, {"kind": "command_result", "details": {"exit_code": body["exit_code"]}}
+        if capability_id in ("compute.copy_in", "compute.copy_out"):
+            method = backend.copy_in if capability_id == "compute.copy_in" else backend.copy_out
+            method(Handle(handle), arguments["src"], arguments["dst"], **self._transfer(run_id))
+            with self._lock:
+                moved = dict(self._runs[run_id]["progress"])
+            return {}, {"kind": "transfer_complete", "details": moved}
+        if capability_id == "compute.logs":
+            reader = backend.agent_logs if arguments.get("audience") == "agent" and hasattr(backend, "agent_logs") \
+                else backend.logs
+            lines = [str(line) for line in reader(Handle(handle), arguments.get("since"))]
+            return {"lines": lines}, {"kind": "scheduler_record", "details": {"lines": len(lines)}}
+        if capability_id == "compute.usage":
+            return profile.usage_json(backend.usage(Handle(handle))), {"kind": "scheduler_record", "details": {}}
+        if capability_id == "compute.release":
+            with self._lock:
+                self._resources[handle]["release_unconfirmed"] = True
+                self._persist_resource(handle)
+            report = backend.destroy(Handle(handle))
+            final = BackendState(report.final_state).value
+            released = final == BackendState.GONE.value
+            with self._lock:
+                resource = self._resources[handle]
+                resource.update(state=final, released=released, release_unconfirmed=not released)
+                self._runs[run_id]["resource_released"] = released
+                self._persist_resource(handle)
+            return ({"final_state": final, "usage": profile.usage_json(report.usage), "resource_released": released},
+                    {"kind": "scheduler_record", "details": {"final_state": final}})
+        if capability_id == "compute.session_entry":
+            entry = dict(backend.machine_entry(Handle(handle), arguments.get("lease_id", "")))
+            return entry, {"kind": "scheduler_record", "details": {}}
+        raise ProtocolError("unknown_capability", capability_id)
+
+    def _observed(self, handle: str, state: str) -> None:
+        with self._lock:
+            resource = self._resources.get(handle)
+            if resource is not None and resource["state"] != state:
+                resource["state"] = state
+                self._persist_resource(handle)
+
+    def _persist_run(self, run_id: str) -> None:
+        if self._journal is not None:
+            self._journal.append({"type": "run", "record": self._runs[run_id],
+                                  "fingerprint": self._fingerprints.get(run_id)})
+
+    def _persist_resource(self, handle: str) -> None:
+        if self._journal is not None:
+            self._journal.append({"type": "resource", "handle": handle, "data": self._resources[handle]})
+
+    def _restore(self) -> None:
+        for entry in self._journal.load():
+            if entry.get("type") == "run":
+                record = entry["record"]
+                self._runs[record["run_id"]] = record
+                self._fingerprints[record["run_id"]] = entry.get("fingerprint")
+            elif entry.get("type") == "resource":
+                self._resources[entry["handle"]] = entry["data"]
+        for run_id, record in self._runs.items():
+            self._cancel[run_id] = threading.Event()
+            key = record["request"].get("idempotency_key")
+            if key is not None and self._fingerprints.get(run_id):
+                self._keys[key] = (self._fingerprints[run_id], run_id)
+            if record["status"] not in profile.TERMINAL:
+                # The process ended before the outcome was observed; never assume either way.
+                record.update(status="unknown", updated_at=_now(), device_released=False,
+                              error={"code": "execution_interrupted",
+                                     "message": "runtime restarted before the outcome was observed", "details": {}})
+                self._persist_run(run_id)
+
+
+class RuntimeBackend:
+    """The ``ComputeBackend`` interface over a ``ComputeDeviceRuntime``.
+
+    Every call is an execution record of the device. Interactive channels stay
+    in-process (``open_channel`` is not part of the profile yet), and adapter
+    methods outside the profile are delegated unchanged.
+    """
+
+    def __init__(self, runtime: ComputeDeviceRuntime):
+        self.runtime = runtime
+        self.backend = runtime.backend
+
+    def _call(self, capability_id: str, arguments: Mapping) -> dict:
+        try:
+            return self.runtime.call(capability_id, arguments)
+        except ProtocolError as exc:
+            raise BackendError(f"{exc.code}: {exc.message}") from exc
+
+    def supports(self, feature: str) -> bool:
+        return bool(getattr(self.backend, "supports", lambda _: False)(feature))
+
+    def capabilities(self):
+        return self.backend.capabilities()
+
+    def provision(self, req: ResolvedLease) -> Handle:
+        return Handle(self._call("compute.provision", profile.lease_arguments(req))["handle"])
+
+    def status(self, h: Handle) -> BackendState:
+        return BackendState(self._call("compute.status", {"handle": h})["state"])
+
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+        return profile.exec_result(self._call("compute.exec", {"handle": h, "argv": list(argv), "env": dict(env),
+                                                               "timeout_s": int(timeout_s)}))
+
+    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+        self._call("compute.copy_in", {"handle": h, "src": str(src), "dst": str(dst)})
+
+    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+        self._call("compute.copy_out", {"handle": h, "src": str(src), "dst": str(dst)})
+
+    def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        return iter(self._call("compute.logs", {"handle": h, "since": since})["lines"])
+
+    def agent_logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
+        return iter(self._call("compute.logs", {"handle": h, "since": since, "audience": "agent"})["lines"])
+
+    def usage(self, h: Handle) -> Usage:
+        return profile.usage(self._call("compute.usage", {"handle": h}))
+
+    def destroy(self, h: Handle) -> DestroyReport:
+        body = self._call("compute.release", {"handle": h})
+        return DestroyReport(handle=h, usage=profile.usage(body["usage"]),
+                             final_state=BackendState(body["final_state"]))
+
+    def machine_entry(self, h: Handle, lease_id: str = "") -> dict:
+        return self._call("compute.session_entry", {"handle": h, "lease_id": lease_id})
+
+    def open_channel(self, h: Handle) -> SessionChannel:
+        return self.backend.open_channel(h)
+
+    def attach_resource(self, handle: str, resolved_sha256: str):
+        attached = self.backend.attach_resource(handle, resolved_sha256)
+        self.runtime.adopt_resource(handle)
+        return attached
+
+    def __getattr__(self, name: str):
+        return getattr(self.backend, name)

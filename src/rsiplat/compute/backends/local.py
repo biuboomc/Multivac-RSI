@@ -38,6 +38,8 @@ from rsiplat.compute.backend import (
     NetworkMode,
     ResolvedLease,
     SessionChannel,
+    TransferCancelled,
+    TransferControl,
 )
 from rsiplat.compute.lease import ExecResult, Usage
 
@@ -57,6 +59,47 @@ class _Unit:
     policy_env: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
+
+
+_CHUNK = 1 << 20
+
+
+def _copy_tree(src: Path, dst: Path, control: TransferControl | None) -> None:
+    """Copy a file or directory; with ``control``, report bytes and stop on cancellation."""
+    if control is None:
+        if src.is_dir():
+            shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst)
+        return
+    if src.is_file() and dst.is_dir():  # same target as shutil.copy2
+        dst = dst / src.name
+    files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())
+    total, done = sum(p.stat().st_size for p in files), 0
+    control.progress(0, total)
+    try:
+        if src.is_dir():
+            dst.mkdir(parents=True, exist_ok=True)
+            for folder in sorted(p for p in src.rglob("*") if p.is_dir()):
+                (dst / folder.relative_to(src)).mkdir(parents=True, exist_ok=True)
+        for path in files:
+            target = dst if src.is_file() else dst / path.relative_to(src)
+            with path.open("rb") as reader, target.open("wb") as writer:
+                while True:
+                    control.check()
+                    chunk = reader.read(_CHUNK)
+                    if not chunk:
+                        break
+                    writer.write(chunk)
+                    done += len(chunk)
+                    control.progress(done, total)
+            shutil.copystat(path, target)
+    except TransferCancelled:
+        if dst.is_dir():
+            shutil.rmtree(dst, ignore_errors=True)
+        else:
+            dst.unlink(missing_ok=True)
+        raise
 
 
 def _free_loopback_port() -> int:
@@ -83,6 +126,7 @@ class LocalProcessBackend:
             "copy",
             "destroy",
             "sessions",
+            "transfer_control",
         ):
             return True
         return False
@@ -203,31 +247,24 @@ class LocalProcessBackend:
     def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
         return self._run(self._unit(h), argv, env, timeout_s)
 
-    def copy_in(self, h: Handle, src: str, dst: str) -> None:
+    def copy_in(self, h: Handle, src: str, dst: str, control: TransferControl | None = None) -> None:
         u = self._unit(h)
         s, d = Path(src), self._map(u, dst)
         if not s.exists():
             raise BackendError(f"copy_in: {src} missing")
         d.parent.mkdir(parents=True, exist_ok=True)
-        if s.is_dir():
-            if d.exists():
-                shutil.rmtree(d)
-            shutil.copytree(s, d)
-        else:
-            shutil.copy2(s, d)
+        if s.is_dir() and d.exists():
+            shutil.rmtree(d)
+        _copy_tree(s, d, control)
 
-    def copy_out(self, h: Handle, src: str, dst: str) -> None:
+    def copy_out(self, h: Handle, src: str, dst: str, control: TransferControl | None = None) -> None:
         u = self._unit(h)
         s = self._map(u, src)
         if not s.exists():
             raise FileNotFoundError(f"copy_out: {src} not found in unit")  # agent's fault, not infra
         d = Path(dst)
         d.mkdir(parents=True, exist_ok=True)
-        target = d / s.name
-        if s.is_dir():
-            shutil.copytree(s, target)
-        else:
-            shutil.copy2(s, target)
+        _copy_tree(s, d / s.name, control)
 
     def logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
         u = self._units.get(h)

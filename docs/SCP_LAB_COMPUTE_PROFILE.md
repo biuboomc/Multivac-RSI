@@ -68,6 +68,8 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
   `failed` 只表示基础设施失败（与 SCP-Lab "查询到的失败执行仍返回 ok" 一致）。
 - `compute.copy_out` 源文件不存在 → `failed`，`error.code = "source_not_found"`
   （调用方责任）；其它传输问题 → `backend_error`。
+- `compute.copy_in/out` 在后端声明 `transfer_control` 时可取消并上报进度（7.10），
+  `progress = {bytes_done, bytes_total}`；取消确认后部分写入的目标被删除。
 - 能力参数中的 `handle` 只能是本设备创建并尚未释放的资源（7.5）。
 
 ## 4. 设备状态
@@ -81,8 +83,9 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 `observation`（`kind = device_reported`）的 `values`：
 
-- `resources`：`{handle: {state, lease_id, role, created_at}}`，`state` 取 `BackendState`
-  （`pending/starting/running/exited/gone/preempted`）。
+- `resources`：`{handle: {state, lease_id, role, created_at, released, release_unconfirmed,
+  run_id}}`，`state` 取最后观察到的 `BackendState`
+  （`pending/starting/running/exited/gone/preempted`），未观察过为 `null`。
 - `active_run_ids`、`unreleased_resources`。
 
 `BackendObservationError` 时设备状态为 `unavailable`，**不**改写任何资源的最后已知状态
@@ -94,18 +97,24 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 |---|---|---|
 | 正常返回（含非零退出码、`timed_out`） | `succeeded` | — |
 | `BackendError`（基础设施失败） | `failed` | `backend_error` |
-| `BackendObservationError` / 结果无法确认 | `unknown` | `observation_unavailable` |
+| 查询类能力（`status/logs/usage`，不占用设备）遇 `BackendObservationError` | `failed` | `observation_unavailable` |
+| 有效果的能力遇 `BackendObservationError` / 结果无法确认 | `unknown` | `observation_unavailable` |
+| 适配器抛出非 `BackendError` 的异常 | `unknown` | `backend_error` |
+| 非可信调用方设置了 `x-scp-caller` 字段 | 拒绝 | `caller_not_trusted`（7.6） |
+| 运行时重启时执行未结束 | `unknown` | `execution_interrupted` |
 | 能力不满足（`Capabilities.unsupported` 非空） | 拒绝，不创建记录 | `invalid_arguments`，`details.reasons` |
 | handle 不属于本设备或已释放 | 拒绝 | `unknown_resource`（7.5） |
 | 资源被调度器抢占 | 对后续能力调用：`failed` | `preempted` |
 | 取消已确认 | `cancelled` | — |
 
-`unknown` 不自动重试，相关资源保持占用并使设备进入 `needs_attention`，直到后端确认。
+查询没有效果，失败即失败；有效果的调用可能已经生效，只能记为 `unknown`。
+`unknown` 不自动重试（同一 `idempotency_key` 返回原记录），相关资源保持占用并使设备进入
+`needs_attention`，直到后端确认。
 
 完成证据 `completion_evidence.kind`：`scheduler_submission`（provision）、
 `scheduler_record`（status/release，`details` 带调度器作业名与最终状态）、
-`command_result`（exec）、`transfer_digest`（copy，`details` 带 sha256）、
-`mock_trace`（mock 后端）。`physical_completion_verified` 恒为 `false`。
+`command_result`（exec）、`transfer_complete`（copy，`details` 带已传输字节数；
+大文件不另算摘要）、`mock_trace`（mock 后端）。`physical_completion_verified` 恒为 `false`。
 
 ## 6. 网关与现有契约
 
@@ -138,7 +147,8 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
    `Capability.occupies_device`（默认 `true`，查询类能力为 `false`）；
    `DeviceState.active_run_ids`（替代单值 `active_run_id`）。只有达到上限时才返回
    `device_busy`。
-2. **持久化**：执行记录、幂等键和资源表写入持久日志（复用 `retention_journal`）；
+2. **持久化**：执行记录、幂等键（请求指纹）和资源表写入持久日志（v1 为运行时自己的
+   追加式 JSONL，每条 fsync，末行损坏时忽略；与 `retention_journal` 的合并在第 4 步）；
    新字段 `DeviceState.durability = "durable_journal"`（`scope` 不变）。进程重启时，未结束的执行若后端能重新
    观察（tracked `lookup/observe`、retention `attach`）则恢复，否则置为 `unknown`。
 3. **执行模式**：`execution_mode` 增加 `compute`——对真实资源有效果但非物理；与
@@ -147,7 +157,8 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
    （`exclusive`、`may_queue`、`may_preempt`、`measures_gpu_time`、`protected_runtime`、
    `offline_loopback`、`retained_workspace_restore` 等）。
 4. **能力级取消**：`Capability.cancellation_supported`，覆盖设备级同名字段
-   （只有 tracked 的 `compute.exec` 可取消）。
+   （tracked 的 `compute.exec`，以及后端声明 `transfer_control` 时的 `compute.copy_in/out`；
+   设备级字段为任一能力可取消）。
 5. **设备内资源**：`input_schema` 注解 `"x-scp-resource": "compute.lease"` 标记引用设备
    所建资源的参数；运行时校验归属与未释放；新增错误码 `unknown_resource`；
    `ExecutionRecord.resource_released` 表示资源（而非设备）已释放。
@@ -157,21 +168,39 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
    `backend_error`、`backend_unavailable`、`device_busy`、`invalid_arguments`、
    `unknown_capability`、`unknown_device`、`unknown_run`、`cancellation_unsupported`、
    `timeout` 等。本 profile 另行定义 `observation_unavailable`、`preempted`、
-   `source_not_found`、`unknown_resource`（见第 3、5 节），一致性测试不依赖上游识别它们。
+   `source_not_found`、`unknown_resource`、`caller_not_trusted`、`execution_interrupted`
+   （见第 3、5 节），一致性测试不依赖上游识别它们。
 8. **传输与鉴权**：v1 只做进程内调用；对外 MCP/HTTP 暴露需先定义鉴权与 7.6 的执行方式，
    另行设计。
+9. **敏感参数**：注解 `"x-scp-sensitive": true` 标记值不得进入记录与日志的参数
+   （`policy.env`、`compute.exec` 的 `env`）。后端收到原值；`request.arguments` 与
+   `effective_arguments` 中只保存 `{redacted: true, sha256, keys}`。幂等指纹在内存中按原值
+   计算，日志里只存指纹。
+10. **传输控制**：后端 `supports("transfer_control")` 时，`copy_in/copy_out` 接受
+    `control: TransferControl`，按块调用 `control.check()`（取消时抛 `TransferCancelled`）
+    与 `control.progress(bytes_done, bytes_total)`。目前 `local` 实现；`rjob` 在第 4 步。
 
-## 8. 未决问题
+## 8. 已定事项与未决问题
 
-- **交互会话**：`open_channel` 返回进程内 `SessionChannel`，由网关包成带命令审计的
-  `Session`，无法跨协议传递。候选：保持进程内扩展；或把会话命令也表示为
-  `compute.exec`（`channel = "session"`）。
-- **大文件拷贝**：`compute.copy_in/out` 是否需要进度上报与取消。
-- **`descriptor_revision` 的范围**：是否把镜像 digest 映射（`worker_python_by_image`）
-  算入；变更后正在运行的 lease 如何处理。
-- **上游协作**：第 7 节扩展以 issue/PR 形式提给 SCP-Lab 的时机与形式。
+- **交互会话**（已定）：`open_channel` 返回的 `SessionChannel` 留在运行时进程内，由网关
+  包成带命令审计的 `Session`；会话中的每条命令在第 3 步记为一次 `compute.exec`
+  （`channel = "session"`），这样会话命令和普通命令有同样的执行记录。
+  `compute.session_entry` 只给出连接入口（不含密钥），仅声明 `sessions` 且实现
+  `machine_entry` 的后端提供。
+- **大文件拷贝**（已定）：允许进度上报与取消，见 7.10。
+- **`descriptor_revision` 的范围**（已定）：`sha256(profile, backend_id, 非机密选项,
+  适配器源文件 sha256)`。非机密选项含镜像到解释器的映射（`worker_python_by_image`）
+  等站点配置；名字含 `identity/key/token/secret/password/credential/transport` 的选项
+  不进入描述与修订号。修订号对一个运行时实例固定；配置或适配器变更后，新进程有新修订号，
+  旧执行记录保留各自的 `descriptor_revision`，已存在的资源通过 retention 的
+  `resolved_sha256` 重新附着（`attach_resource`），不按新配置重建。
+- **上游协作**：暂不考虑。
 
 ## 9. 实施步骤
+
+状态：第 1、2 步已实现（`rsiplat.compute.scp_profile`、`rsiplat.compute.device_runtime`，
+测试 `tests/test_scp_compute_profile.py`）；上游 v0.1 的必需字段在测试中转录，未 vendor
+完整 schema。
 
 1. 模型与 schema：`rsiplat.compute.scp_profile`，含描述构建（由 `Capabilities` 与解析后
    选项生成）、能力 schema、`ExecutionRecord`/`DeviceState` 数据类；vendored 上游 v0.1

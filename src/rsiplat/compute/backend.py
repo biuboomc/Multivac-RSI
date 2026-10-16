@@ -205,6 +205,26 @@ class DestroyReport:
     final_state: BackendState
 
 
+class TransferCancelled(BackendError):
+    """A copy stopped because cancellation was requested; partial output was removed."""
+
+
+class TransferControl:
+    """Progress and cancellation for one copy. Offered only to backends whose
+    ``supports("transfer_control")`` is true; they pass it as ``control=``."""
+
+    def __init__(self, cancelled=lambda: False, progress=lambda done, total: None):
+        self._cancelled = cancelled
+        self._progress = progress
+
+    def check(self) -> None:
+        if self._cancelled():
+            raise TransferCancelled("transfer cancelled")
+
+    def progress(self, bytes_done: int, bytes_total: int | None) -> None:
+        self._progress(bytes_done, bytes_total)
+
+
 @runtime_checkable
 class SessionChannel(Protocol):
     """Raw interactive channel. Wrapped by ``Session``; never given to the agent."""
@@ -226,13 +246,15 @@ class ComputeBackend(Protocol):
     def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult: ...
 
     def copy_in(self, h: Handle, src: str, dst: str) -> None:
-        """``src`` is a host path; ``dst`` is a path inside the unit."""
+        """``src`` is a host path; ``dst`` is a path inside the unit. Backends that
+        support ``transfer_control`` also accept ``control: TransferControl``."""
         ...
 
     def copy_out(self, h: Handle, src: str, dst: str) -> None:
         """``src`` is a path inside the unit; ``dst`` a host *directory* that receives
         ``basename(src)``. Raise ``FileNotFoundError`` if ``src`` does not exist (that is
-        the agent's fault) and ``BackendError`` only for infrastructure problems."""
+        the agent's fault) and ``BackendError`` only for infrastructure problems.
+        ``control`` as for ``copy_in``."""
         ...
 
     def logs(self, h: Handle, since: float | None = None) -> Iterator[str]: ...
