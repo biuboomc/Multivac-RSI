@@ -133,6 +133,25 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
 [REPOSITORY_RESTRUCTURING.md](../REPOSITORY_RESTRUCTURING.md) 有意退役。
 没有需要合并的代码，分支保持原样不删除。
 
+## 旧路径退役（2026-10-16，`9506157`）
+
+五项任务的专用Task Setup（`rsibench-gpqa`、`posttrain-aime`、`ai4ai-dpo`、
+`godel-gpqa-drop`、`aar-sycophancy`）及其 `*_worker.json` 示例已移除，
+`configured` 是唯一入口。原先针对这些Setup的守卫测试改为加载已发布的
+`*_configured.json` 选项、替换为夹具来源后运行，覆盖不减。
+
+验收运行与入口的对应（来自各运行的 `launch.json`）：
+
+| 任务 | 旧路径验收 | configured验收 |
+|------|-----------|----------------|
+| RSIBench GPQA | r2-gpqa | cfg-gpqa |
+| PostTrainBench AIME | r3-aime | cfg-aime |
+| Gödel GPQA+DROP | — | px9-godel |
+| AI4AI DPO | r3-ai4ai | px5-ai4ai |
+| Anthropic AAR | — | s3-aar |
+
+每项任务都有configured路径的验收运行；旧路径运行仅作对照保留，旧代码可从git历史恢复。
+
 ## 待办
 
 1. Driver密钥可被Agent读取。已核实路径：deepseek-harness-sdk 0.1.5rc1 以
@@ -154,4 +173,4 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
    未擅自修改协议。
 2. ~~controller停止时取消在途exec并释放全部租约~~（`731897f`）。
 3. Agent可写的 `self/base` 仍是每次运行一份副本。
-4. 用 `*_configured.json` 重跑五项并与旧路径结果对比，之后再决定旧插件去留。
+4. ~~用 `*_configured.json` 重跑五项并与旧路径结果对比，之后再决定旧插件去留~~（已退役，见上节）。
