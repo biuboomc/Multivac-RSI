@@ -34,7 +34,7 @@ def harness(root):
 
 def exported(root):
     sdk = harness(root)
-    spec = AgentEvidenceSpec(native_trace="required")
+    spec = AgentEvidenceSpec(native_trace="required", trace_content="sanitized")
     archive = root / ARCHIVE_REL
     receipt = export_native_trace(sdk, session_id="one", destination=archive, spec=spec,
                                    secrets=("known-driver-secret", "scoped-gate-secret"))

@@ -26,8 +26,11 @@ class AgentEvidenceSpec:
     native_trace: str = "optional"
     max_bytes: int = 64 * 1024 * 1024
     native_checkpoint: str = "disabled"
+    trace_content: str = "original"
 
     def __post_init__(self):
+        if self.trace_content not in {"original", "sanitized"}:
+            raise ValueError("trace_content must select original or sanitized")
         if self.native_trace not in {"disabled", "optional", "required"}:
             raise ValueError("native_trace must select disabled, optional or required")
         if type(self.max_bytes) is not int or self.max_bytes < 1:
@@ -37,7 +40,7 @@ class AgentEvidenceSpec:
 
     @classmethod
     def from_mapping(cls, value):
-        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes", "native_checkpoint"}:
+        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes", "native_checkpoint", "trace_content"}:
             raise ValueError("invalid Agent evidence configuration")
         return cls(**dict(value))
 
@@ -184,13 +187,24 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
             raise TraceEvidenceError("native session exceeds total byte limit")
         # JSONL records are delimited by byte LF. Unicode line separators may
         # occur inside a JSON string and str.splitlines() would corrupt it.
-        rows = [json.loads(line) for line in decoded.split(b"\n") if line.strip()]
+        original_lines = decoded.split(b"\n")
+        selected_lines = [line for line in original_lines if line.strip()]
+        rows = [json.loads(line) for line in selected_lines]
         if any(not isinstance(row, dict) for row in rows):
             raise TraceEvidenceError("native trace records must be JSON objects")
         if source.kind == "sdk_events":
-            rows = [row for row in rows if row.get("session_id") == session_id]
-        sanitized = [_redact(row, secrets) for row in rows]
-        payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in sanitized) + "\n").encode()
+            selected = [(line, row) for line, row in zip(selected_lines, rows) if row.get("session_id") == session_id]
+            selected_lines, rows = [v[0] for v in selected], [v[1] for v in selected]
+        if spec.trace_content == "sanitized":
+            sanitized = [_redact(row, secrets) for row in rows]
+            payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in sanitized) + "\n").encode()
+        else:
+            # Preserve original session record bytes; do not regenerate JSON or
+            # truncate tool arguments/results to create the human full view.
+            payload = (b"\n".join(selected_lines) + b"\n") if source.kind == "sdk_events" else decoded
+            values = (payload.decode("utf-8"), *_text_values(rows))
+            if any(secret and secret in value for secret in secrets for value in values):
+                raise TraceEvidenceError("known credential in original trace; fix credential isolation before retaining")
         retained_total += len(payload)
         if retained_total > spec.max_bytes:
             raise TraceEvidenceError("sanitized native session exceeds total byte limit")
@@ -200,7 +214,7 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
     if not any(item["native_records"] > 0 for item in files):
         raise TraceEvidenceError("native trace contains no SDK/session events")
     manifest = {"schema_version": SCHEMA, "engine": engine, "session_id": session_id,
-                "sanitized": True, "files": files, "decoded_source_bytes": total}
+                "sanitized": spec.trace_content == "sanitized", "files": files, "decoded_source_bytes": total}
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     members["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
     with destination.open("xb") as stream:
@@ -226,7 +240,8 @@ def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes
         if manifest_item.size > 512 * 1024:
             raise TraceEvidenceError("native trace manifest exceeds limit")
         manifest = json.load(archive.extractfile(manifest_item))
-        if (manifest.get("schema_version"), manifest.get("engine"), manifest.get("session_id"), manifest.get("sanitized")) != (SCHEMA, engine, session_id, True):
+        if ((manifest.get("schema_version"), manifest.get("engine"), manifest.get("session_id")) != (SCHEMA, engine, session_id)
+                or type(manifest.get("sanitized")) is not bool):
             raise TraceEvidenceError("native trace identity or sanitization mismatch")
         files = manifest["files"]
         if {item["path"] for item in files} | {"manifest.json"} != {item.name for item in members} or len(files) + 1 != len(members):
@@ -245,7 +260,7 @@ def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes
             values = (text, *_text_values(rows))
             if any(secret and secret in value for secret in secrets for value in values):
                 raise TraceEvidenceError("configured credential remains in native trace")
-            if any(re.search(pattern, value) for pattern in (SK_TOKEN_PATTERN, BEARER_PATTERN) for value in values):
+            if manifest['sanitized'] and any(re.search(pattern, value) for pattern in (SK_TOKEN_PATTERN, BEARER_PATTERN) for value in values):
                 raise TraceEvidenceError("credential-shaped value remains in native trace")
             if any(not isinstance(row, dict) for row in rows) or len(rows) != item["rows"] or _native_records(rows, item["kind"]) != item["native_records"]:
                 raise TraceEvidenceError("native trace row metadata mismatch")

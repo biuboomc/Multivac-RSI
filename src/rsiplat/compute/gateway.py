@@ -1340,6 +1340,24 @@ class PolicyGateway:
             live.lock.release()
         return True
 
+    def monitor_snapshot(self):
+        """Cached control-state observations only; never contact the scheduler."""
+        rows = []
+        for live in self._live.copy().values():
+            if not live.lock.acquire(blocking=False):
+                rows.append({'lease_id': str(live.rec.id), 'state': 'unknown', 'source': 'busy_control_record'})
+                continue
+            try:
+                rec = live.rec
+                rows.append({'lease_id': str(rec.id), 'role': rec.spec.role.value,
+                    'state': rec.state.value, 'requested_gpu': rec.spec.gpu,
+                    'cpu': rec.spec.cpu, 'mem_gb': rec.spec.mem_gb,
+                    'gpu_utilization': None, 'gpu_memory_gb': None,
+                    'source': 'cached_control_record'})
+            finally:
+                live.lock.release()
+        return rows
+
     def _receipt(self, live: _Live, *, infra_failure: bool, usage: Usage | None, record: bool = True) -> LeaseReceipt:
         if live.final_receipt is not None:return live.final_receipt
         rec = live.rec

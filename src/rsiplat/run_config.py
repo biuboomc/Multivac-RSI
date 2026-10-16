@@ -373,6 +373,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     service = None
     episode = None
     failed = False
+    monitor_observer = None
+    report = None
     failure_type = None
     failure_frames = []
     try:
@@ -410,6 +412,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise ValueError("prepared local_process task must remain dev-open")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None)
+        from rsiplat.monitoring.runtime import RuntimeObserver
+        monitor_observer = RuntimeObserver(host).start()
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.
@@ -489,6 +493,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # Cleanup runs separately, including when Agent startup/execution fails.
         finalize = getattr(setup, "finalize", None)
         if callable(finalize):
+            if monitor_observer is not None:
+                monitor_observer.phase = 'finalizing'
             finalization = finalize(host, package, report)
             if not isinstance(finalization, Mapping) or not isinstance(finalization.get("ok"), bool):
                 raise TypeError("task finalization must return a report with boolean ok")
@@ -548,7 +554,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if service is not None:
                     service.close(host)
             finally:
-                setup.close(host)
+                try:
+                    setup.close(host)
+                finally:
+                    if monitor_observer is not None:
+                        import sys
+                        monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None)
             if episode is not None:
                 ready=(episode/'agent_lease_ready.json').is_file()
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',

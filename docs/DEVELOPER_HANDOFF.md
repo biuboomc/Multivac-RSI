@@ -1,5 +1,14 @@
 # 开发接手入口
 
+> 2026-10-16更新：用户指定以GitHub main为基准，当前开发分支
+> `dev/monitor-console-20261016`起于`bcee53b`。后续重点为Monitor完整原始轨迹/
+> 摘要双视图、可替换UI接口与跨层重放，以及把公共算力协议建模为SCP-Lab的
+> compute特例。用户随后将SCP-Lab重构交给另一位开发者，本分支只实现Monitor。
+> 已可运行的控制台、API、真实数据接入与边界见[Monitor说明](MONITOR_CONSOLE.md)。
+> 实施范围与验收见[当前开发目标](MONITOR_SCP_LAB_DEVELOPMENT.md)。
+> 以下10月13日交接信息为历史记录；其中GitHub未同步、五项无配置验收等状态
+> 已过时，最新任务记录见`docs/progress/2026-10-16-rsi-trajectory-review.md`。
+
 更新：2026-10-13。开发分支：`repro/platform-consolidation`。本文整理截至
 当前整合分支的代码和实际观察，并补充无 Windows 访问权的交接方式；不是新的实跑授权。
 原工作树是 `D:\test_for_skill\rsi-platform-posttrain`，接手不依赖访问它。
