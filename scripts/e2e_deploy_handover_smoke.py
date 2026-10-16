@@ -15,6 +15,7 @@ If NEW gen2 Unschedulable >10 min: rjob stop that new job only; leave gen1.
 
     source /etc/profile.d/ssh-init.sh
     python3 scripts/e2e_deploy_handover_smoke.py \\
+      --site examples/sites/pjlab_h_cluster.json \\
       --out artifacts/deploy-handover-gen2-20260919 \\
       --platform-rsi-name rsi-20260919-033935-6eb296a6 \\
       --prev-rjob-name rsi-20260919-090343-0f1334-23866135 \\
@@ -122,6 +123,8 @@ def _rjob_stop(name: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--site", type=Path, required=True,
+                    help="site profile (rsiplat.site.v1) supplying rjob deployment values and runs_root")
     ap.add_argument("--keep-gen2", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ready-timeout", type=float, default=900.0)
     ap.add_argument("--unschedulable-limit-s", type=float, default=600.0)
@@ -170,12 +173,8 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "src"))
 
-    from rsiplat.compute.backends.rjob_rlaunch import (
-        DEFAULT_CHARGED_GROUP,
-        RSI_HOST_ROOT as ADAPTER_RSI_ROOT,
-        RSI_MOUNT_DST,
-        RjobRlaunchBackend,
-    )
+    from rsiplat.compute.backends.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
+    from rsiplat.site_profile import load_site, rjob_options
     from rsiplat.compute.lease import LeaseState
     from rsiplat.host import Host
     from rsiplat.serve import harness_serve_config, worker_local_health_argv
@@ -187,6 +186,9 @@ def main() -> int:
         dev_open_role_table,
     )
 
+    site = load_site(args.site)
+    rjob = rjob_options(site)
+    ADAPTER_RSI_ROOT = Path(site["runs_root"])
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     run_dir = out / "run"
@@ -199,7 +201,7 @@ def main() -> int:
     evidence: dict = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "phase": "deploy_handover_gen2",
-        "charged_group": DEFAULT_CHARGED_GROUP,
+        "charged_group": rjob["charged_group"],
         "image": args.image,
         "gpu": 1,
         "generation_id": args.generation,
@@ -243,11 +245,12 @@ def main() -> int:
         return 2
 
     backend = RjobRlaunchBackend(
+        **{**rjob, "image": args.image},
+        rsi_host_root=ADAPTER_RSI_ROOT,
         ready_timeout_s=float(args.ready_timeout),
         max_gpu_per_lease=1,
         keep_job_on_destroy=bool(args.keep_gen2),
         delete_job_on_destroy=False,
-        image=args.image,
     )
     backend._platform_rsi_name = name
     evidence["platform_rsi_remount"] = True

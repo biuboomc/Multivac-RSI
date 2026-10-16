@@ -6,8 +6,9 @@ Usage:
 
 Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json``. The
 site profile supplies what differs per deployment: the control host workers
-dial back to, run and record directories, the rjob charged group, credential
-files and the controller's network and temporary-directory environment.
+dial back to, run and record directories, the rjob deployment values (charged
+group, image, SSH gateway/namespace/user, GPFS mapping), credential files and
+the controller's network and temporary-directory environment.
 
 The committed HEAD is archived into an immutable snapshot, so a running
 controller never sees later edits. Credentials are read from their files into
@@ -25,20 +26,11 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "src"))
+
+from rsiplat.site_profile import load_site, rjob_options  # noqa: E402
+
 PLACEHOLDERS = ("REPLACE_WITH_CONTROL_HOST", "NEW_RUN_ID")
-SITE_FIELDS = {"schema_version", "description", "control_host", "snapshots_root", "runs_root",
-               "records_root", "python", "rjob_charged_group", "credential_files",
-               "controller_profile", "no_proxy", "tmp_root"}
-
-
-def load_site(path: Path) -> dict:
-    site = json.loads(path.read_text(encoding="utf-8"))
-    if site.get("schema_version") != "rsiplat.site.v1" or not set(site) <= SITE_FIELDS:
-        raise ValueError("site profile must be rsiplat.site.v1 with known fields only")
-    for name in ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root"):
-        if not isinstance(site.get(name), str) or not site[name]:
-            raise ValueError(f"site profile requires {name}")
-    return site
 
 
 def snapshot(site: dict) -> tuple[Path, str]:
@@ -56,20 +48,22 @@ def snapshot(site: dict) -> tuple[Path, str]:
     return target, commit
 
 
-def _bind_rjob(section: dict, group: str | None) -> None:
-    if group:
-        section.setdefault("options", {}).setdefault("charged_group", group)
+def _bind_rjob(section: dict, site: dict) -> None:
+    options = section.setdefault("options", {})
+    for name, value in rjob_options(site).items():
+        options.setdefault(name, value)
 
 
-def _walk_compute(value, group):
+def _walk_compute(value, site):
+    """Bind every rjob section: the run compute and any task-setup evaluator compute."""
     if isinstance(value, dict):
-        for key, item in value.items():
-            if key in ("evaluator_compute", "compute") and isinstance(item, dict) and item.get("backend") == "rjob":
-                _bind_rjob(item, group)
-            _walk_compute(item, group)
+        if value.get("backend") == "rjob":
+            _bind_rjob(value, site)
+        for item in value.values():
+            _walk_compute(item, site)
     elif isinstance(value, list):
         for item in value:
-            _walk_compute(item, group)
+            _walk_compute(item, site)
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str) -> dict:
@@ -83,10 +77,7 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str) -> dic
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
     config["run_dir"] = str(run_dir)
-    group = site.get("rjob_charged_group")
-    if config["compute"].get("backend") == "rjob":
-        _bind_rjob(config["compute"], group)
-    _walk_compute(config.get("task_setup", {}), group)
+    _walk_compute(config, site)
     agent = config["agent"]
     agent["session_id"] = run_id
     agent["worker"]["runtime_source_root"] = str(snap)

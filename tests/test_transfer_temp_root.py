@@ -4,12 +4,13 @@ import tarfile
 from types import SimpleNamespace
 
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 from rsiplat.compute.lease import ExecResult
 
 
 def test_binary_transfers_use_configured_staging_and_clean_packets(tmp_path,monkeypatch):
     staging=tmp_path/'large-disk-staging'
-    backend=RjobRlaunchBackend(transfer_temp_root=staging)
+    backend=RjobRlaunchBackend(**rjob_site(transfer_temp_root=staging))
     source=tmp_path/'model.bin'
     source.write_bytes(b'weights')
     seen=[]

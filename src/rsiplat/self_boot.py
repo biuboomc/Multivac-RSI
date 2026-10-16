@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
+    from rsiplat.site_profile import load_site, rjob_options
     from rsiplat.spec import (
         BudgetSpec,
         ComputeMode,
@@ -40,6 +41,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p = argparse.ArgumentParser(prog="python -m rsiplat.self_boot")
     p.add_argument("--run-dir", type=Path, required=True)
+    p.add_argument(
+        "--site",
+        type=Path,
+        required=True,
+        help="site profile (rsiplat.site.v1); supplies rjob deployment values and runs_root",
+    )
     p.add_argument("--generation", default="gen1")
     p.add_argument("--rsi-id", default=None)
     p.add_argument("--mount-root", type=Path, default=None)
@@ -95,7 +102,8 @@ def main(argv: list[str] | None = None) -> int:
         default_image=image,
         isolation_label="self-referential-boot",
     )
-    backend = RjobRlaunchBackend()
+    site = load_site(args.site)
+    backend = RjobRlaunchBackend(**rjob_options(site), rsi_host_root=site["runs_root"])
     host, result = Host.start_self_referential(
         task,
         backend,

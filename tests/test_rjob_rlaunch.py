@@ -18,19 +18,16 @@ from rsiplat.compute.backend import (
 )
 from rsiplat.compute.backends import available, get_backend
 from rsiplat.compute.backends.rjob_rlaunch import (
-    DEFAULT_CHARGED_GROUP,
-    DEFAULT_RJOB_IMAGE,
-    RSI_GPFS_PREFIX,
     RSI_MOUNT_DST,
     RjobRlaunchBackend,
 )
-from rsiplat.compute.backends import rjob_rlaunch as rjob_module
+from rjob_site import RJOB_SITE, rjob_site
 from rsiplat.compute.backends.stubs import RjobRlaunchBackend as RjobRlaunchBackendStub
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Requester, Role, new_lease_id
 
 
 def test_rjob_env_is_sent_via_ssh_stdin(monkeypatch):
-    backend = RjobRlaunchBackend(transport=FakeTransport())
+    backend = RjobRlaunchBackend(**rjob_site(transport=FakeTransport()))
     seen = {}
 
     class Channel:
@@ -66,29 +63,32 @@ def test_rjob_log_queries_use_installed_cli_target(backend):
         adapter.destroy(handle)
 
 
-def test_run_scoped_rsi_host_root_maps_to_matching_gpfs_mount(tmp_path, monkeypatch):
+def test_run_scoped_rsi_host_root_maps_to_matching_gpfs_mount(tmp_path):
     shared = tmp_path / "shared"
     run = shared / "rsi" / "runs" / "configured-gpqa-001"
     run.mkdir(parents=True)
-    monkeypatch.setattr(rjob_module, "GPFS_HOST_BASE", shared)
-    backend = RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=run)
+    backend = RjobRlaunchBackend(**rjob_site(transport=FakeTransport(), rsi_host_root=run, rsi_gpfs_prefix=None,
+                                             gpfs_host_base=shared, gpfs_uri_base="gpfs://fixture-fs/share"))
     name = backend.ensure_platform_rsi_dir()
     assert (run / name).is_dir()
     assert backend._platform_rsi_mount(name).src == (
-        "gpfs://gpfs1/account/rsi/runs/configured-gpqa-001/" + name)
+        "gpfs://fixture-fs/share/rsi/runs/configured-gpqa-001/" + name)
     assert backend._platform_rsi_mount(name).dst == RSI_MOUNT_DST
+    with pytest.raises(ValueError, match="outside gpfs_host_base"):
+        RjobRlaunchBackend(**rjob_site(rsi_host_root=tmp_path / "elsewhere", rsi_gpfs_prefix=None,
+                                       gpfs_host_base=shared, gpfs_uri_base="gpfs://fixture-fs/share"))
 
 
 def test_external_rsi_host_root_accepts_explicit_gpfs_mapping(tmp_path):
     root = tmp_path / "another-share" / "run-001"
     root.mkdir(parents=True)
-    backend = RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=root,
-                                rsi_gpfs_prefix="gpfs://other/site/runs/run-001")
+    backend = RjobRlaunchBackend(**rjob_site(transport=FakeTransport(), rsi_host_root=root,
+                                rsi_gpfs_prefix="gpfs://other/site/runs/run-001"))
     name = backend.ensure_platform_rsi_dir()
     assert backend._platform_rsi_mount(name).src == "gpfs://other/site/runs/run-001/" + name
     with pytest.raises(ValueError, match="canonical GPFS"):
-        RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=root,
-                           rsi_gpfs_prefix="gpfs://other/site/../escaped")
+        RjobRlaunchBackend(**rjob_site(transport=FakeTransport(), rsi_host_root=root,
+                           rsi_gpfs_prefix="gpfs://other/site/../escaped"))
 
 
 def test_heval_mount_does_not_replace_research_remount_target(backend):
@@ -180,13 +180,13 @@ def backend(identity: Path, tmp_path: Path, monkeypatch) -> tuple[RjobRlaunchBac
     tr = FakeTransport()
     root = tmp_path / "rsi"
     root.mkdir()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         rsi_host_root=root,
-    )
+    ))
     monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
         run=lambda *args, **kwargs: ExecResult(0,"","",0), close=lambda:None))
     return b, tr
@@ -199,7 +199,7 @@ def _assert_one_platform_mount(submit: list[str], backend: RjobRlaunchBackend) -
     spec = mounts[0][len("--mount="):]
     src, dst = spec.rsplit(":", 1)
     assert dst == RSI_MOUNT_DST
-    assert src.startswith(RSI_GPFS_PREFIX + "/")
+    assert src.startswith(RJOB_SITE["rsi_gpfs_prefix"] + "/")
     name = src.rsplit("/", 1)[-1]
     assert name != "test_mount"
     assert "/" not in name
@@ -213,7 +213,7 @@ def _assert_one_platform_mount(submit: list[str], backend: RjobRlaunchBackend) -
 
 def test_registry_points_rjob_at_real_adapter(identity: Path):
     assert "rjob" in available() and "rjob-stub" in available()
-    real = get_backend("rjob", transport=FakeTransport(), identity_file=identity)
+    real = get_backend("rjob", **rjob_site(transport=FakeTransport(), identity_file=identity))
     stub = get_backend("rjob-stub")
     assert isinstance(real, RjobRlaunchBackend)
     assert isinstance(stub, RjobRlaunchBackendStub)
@@ -285,10 +285,11 @@ def test_provision_wait_entry_destroy(backend):
     assert b.status(h) == BackendState.RUNNING
     entry = b.machine_entry(h, lease_id="lease-abc")
     assert entry["protocol"] == "ssh"
-    assert entry["host"] == "cluster.example"
+    assert entry["host"] == RJOB_SITE["ssh_gateway"]
     assert "key" not in str(entry).lower()
     assert "PRIVATE" not in str(entry)
-    assert entry["user"].endswith(".ailab-project.pod")
+    assert entry["user"].endswith(".fixture-namespace.pod")
+    assert ".fixture-user+root." in entry["user"]
     assert "+root." in entry["user"]
     usage = b.usage(h)
     assert usage.gpu_s is None and usage.gpu_idle_s is None
@@ -300,19 +301,19 @@ def test_provision_wait_entry_destroy(backend):
     assert not any(c[1] == "delete" for c in tr.calls)
     submit = next(c for c in tr.calls if c[1] == "submit")
     joined = " ".join(submit)
-    assert f"--charged-group={DEFAULT_CHARGED_GROUP}" in joined
+    assert f"--charged-group={RJOB_SITE['charged_group']}" in joined
     assert "--enable-sshd" in joined
     assert "--gpu=0" in joined
     _assert_one_platform_mount(submit, b)
 
 
 def test_plan_compile_prefers_real_rjob_over_stub(identity: Path, tmp_path: Path):
-    real = RjobRlaunchBackend(
+    real = RjobRlaunchBackend(**rjob_site(
         transport=FakeTransport(),
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
-    )
+    ))
     stub = RjobRlaunchBackendStub()
     plan = compile_cycle_plan(
         LogicalCycleIntent(preferred_medium="rjob"),
@@ -323,9 +324,26 @@ def test_plan_compile_prefers_real_rjob_over_stub(identity: Path, tmp_path: Path
         compile_cycle_plan(LogicalCycleIntent(preferred_medium="rjob"), [stub])
 
 
-def test_defaults_match_red_line():
-    assert "ROLL_0722" in DEFAULT_RJOB_IMAGE
-    assert DEFAULT_CHARGED_GROUP == "project_gpu"
+@pytest.mark.parametrize("option", ["charged_group", "image", "ssh_gateway", "ssh_namespace",
+                                    "ssh_cluster_user", "rsi_host_root"])
+@pytest.mark.parametrize("missing", [None, "", "  "])
+def test_deployment_values_have_no_platform_default(option, missing):
+    options = rjob_site(transport=FakeTransport())
+    options.pop(option)
+    with pytest.raises(ValueError, match=f"requires option '{option}'.*no platform default"):
+        RjobRlaunchBackend(**options)
+    with pytest.raises(ValueError, match=f"requires option '{option}'"):
+        RjobRlaunchBackend(**{**options, option: missing})
+
+
+def test_rsi_gpfs_location_has_no_platform_default(tmp_path):
+    options = rjob_site(transport=FakeTransport(), rsi_host_root=tmp_path, rsi_gpfs_prefix=None)
+    with pytest.raises(ValueError, match="rsi_gpfs_prefix, or gpfs_host_base and gpfs_uri_base"):
+        RjobRlaunchBackend(**options)
+    with pytest.raises(ValueError, match="rsi_gpfs_prefix, or gpfs_host_base and gpfs_uri_base"):
+        RjobRlaunchBackend(**options, gpfs_host_base=tmp_path)
+    with pytest.raises(ValueError, match="gpfs_uri_base must be a canonical GPFS"):
+        RjobRlaunchBackend(**options, gpfs_host_base=tmp_path, gpfs_uri_base="/not/gpfs")
 
 def test_destroy_default_argv_is_stop_not_delete(backend):
     """Default release argv is rjob stop <job>, never delete, no extra flags."""
@@ -347,14 +365,14 @@ def test_destroy_delete_only_when_explicit_switch(identity: Path):
     tr = FakeTransport()
     root = identity.parent / "rsi-delete"
     root.mkdir()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         delete_job_on_destroy=True,
         rsi_host_root=root,
-    )
+    ))
     assert b._delete_job_on_destroy is True
     h = b.provision(_req())
     tr.calls.clear()
@@ -368,14 +386,14 @@ def test_keep_job_on_destroy_skips_stop_and_delete(identity: Path):
     tr = FakeTransport()
     root = identity.parent / "rsi-keep"
     root.mkdir()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         keep_job_on_destroy=True,
         rsi_host_root=root,
-    )
+    ))
     h = b.provision(_req())
     tr.calls.clear()
     b.destroy(h)
@@ -384,12 +402,12 @@ def test_keep_job_on_destroy_skips_stop_and_delete(identity: Path):
 
 def test_delete_and_keep_are_mutually_exclusive(identity: Path):
     with pytest.raises(ValueError, match="mutually exclusive"):
-        RjobRlaunchBackend(
+        RjobRlaunchBackend(**rjob_site(
             transport=FakeTransport(),
             identity_file=identity,
             keep_job_on_destroy=True,
             delete_job_on_destroy=True,
-        )
+        ))
 
 
 def test_provision_returns_while_starting(identity: Path) -> None:
@@ -413,13 +431,13 @@ def test_provision_returns_while_starting(identity: Path) -> None:
     tr = Starting()
     root = identity.parent / "rsi-starting"
     root.mkdir()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=30,
         poll_interval_s=0.05,
         rsi_host_root=root,
-    )
+    ))
     t0 = time.monotonic()
     h = b.provision(_req(timeout_s=7200))
     assert time.monotonic() - t0 < 2
@@ -439,13 +457,13 @@ def test_provision_failure_stops_not_deletes(identity: Path):
     )
     root = identity.parent / "rsi-fail"
     root.mkdir()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.01,
         rsi_host_root=root,
-    )
+    ))
     with pytest.raises(BackendError):
         b.provision(_req())
     assert any(c[1] == "stop" for c in tr.calls)
@@ -476,7 +494,7 @@ def test_reject_mounts_allows_only_the_directory_this_call_created(backend):
         b._reject_mounts((mount,))
     with pytest.raises(BackendError, match="cannot set a GPFS path"):
         b._reject_mounts(
-            (Mount(src=f"{RSI_GPFS_PREFIX}/test_mount", dst=RSI_MOUNT_DST, read_only=False),),
+            (Mount(src=f"{RJOB_SITE['rsi_gpfs_prefix']}/test_mount", dst=RSI_MOUNT_DST, read_only=False),),
             platform_name=name,
         )
 
@@ -510,7 +528,7 @@ def test_ensure_platform_rsi_dir_then_train_remounts(backend):
     h = b.provision(_role_req(Role.TRAIN, gpu=1))
     submit = next(c for c in tr.calls if c[1] == "submit")
     mount = next(p for p in submit if p.startswith("--mount="))
-    assert f"{RSI_GPFS_PREFIX}/{name}:{RSI_MOUNT_DST}" in mount
+    assert f"{RJOB_SITE['rsi_gpfs_prefix']}/{name}:{RSI_MOUNT_DST}" in mount
     kids1 = sorted(p.name for p in b._rsi_host_root.iterdir())
     assert kids1 == kids0
     b.destroy(h)
@@ -521,7 +539,7 @@ def test_ensure_platform_rsi_dir_then_train_remounts(backend):
 def test_workspace_mode_overrides_umask_only_for_fresh_directories(tmp_path):
     import os
     import stat
-    backend = RjobRlaunchBackend(rsi_host_root=tmp_path, workspace_mode=0o777)
+    backend = RjobRlaunchBackend(**rjob_site(rsi_host_root=tmp_path, workspace_mode=0o777))
     previous = os.umask(0o077)
     try:
         name = backend.ensure_platform_rsi_dir()
@@ -543,7 +561,7 @@ def test_workspace_mode_overrides_umask_only_for_fresh_directories(tmp_path):
 @pytest.mark.parametrize("mode", [True, -1, 0o1777, "777"])
 def test_workspace_mode_rejects_invalid_config(mode):
     with pytest.raises(ValueError, match="workspace_mode"):
-        RjobRlaunchBackend(workspace_mode=mode)
+        RjobRlaunchBackend(**rjob_site(workspace_mode=mode))
 
 
 def test_train_and_infer_remount_existing_not_new_child(backend):

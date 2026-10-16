@@ -5,6 +5,7 @@ import pytest
 
 from rsiplat.compute.backend import BackendError
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 from rsiplat.compute.lease import ExecResult
 
 
@@ -27,7 +28,7 @@ class Channel:
 def backend(tmp_path, monkeypatch, channel, **options):
     key = tmp_path / 'identity'
     key.write_bytes(b'fixture-key')
-    result = RjobRlaunchBackend(identity_file=key, **options)
+    result = RjobRlaunchBackend(**rjob_site(identity_file=key, **options))
     monkeypatch.setattr('rsiplat.compute.backends.rjob_rlaunch.SshSessionChannel', lambda target: channel)
     return result, SimpleNamespace(ssh_host='owned-worker', ssh_user='operator', replica='owned-replica', boundary_python=None)
 
@@ -54,7 +55,7 @@ def test_auto_discovery_preserved_but_validates_actual_python(tmp_path, monkeypa
 @pytest.mark.parametrize('path', ['', '/', '//opt/python', 'python3', '/opt/../workspace/python', '/opt//python', '/workspace/python', '/tmp/python', '/opt/python\n', True])
 def test_invalid_or_research_interpreter_rejected_before_resource_allocation(path):
     with pytest.raises(ValueError, match='worker_python'):
-        RjobRlaunchBackend(worker_python=path)
+        RjobRlaunchBackend(**rjob_site(worker_python=path))
 
 
 def test_symlink_into_research_tree_rejected_before_executing_it(tmp_path, monkeypatch):

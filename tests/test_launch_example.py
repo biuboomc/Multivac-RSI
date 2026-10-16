@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from rsiplat.site_profile import RJOB_FIELDS
+
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
 EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS]
@@ -15,6 +17,17 @@ def launcher():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def rjob_sections(value):
+    if isinstance(value, dict):
+        if value.get("backend") == "rjob":
+            yield value
+        for item in value.values():
+            yield from rjob_sections(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from rjob_sections(item)
 
 
 def site(tmp_path):
@@ -34,7 +47,12 @@ def test_site_binding_fills_every_placeholder_without_changing_task_settings(tmp
     assert config["agent"]["worker"]["runtime_source_root"] == str(ROOT)
     assert config["agent"]["worker"]["gate"]["advertise_host"] == profile["control_host"]
     assert config["agent"]["driver_transport"]["advertise_host"] == profile["control_host"]
-    assert config["compute"]["options"]["charged_group"] == profile["rjob_charged_group"]
+    # Every rjob section, including task-setup evaluator compute, gets the site's deployment values.
+    sections = list(rjob_sections(config))
+    assert len(sections) == len(list(rjob_sections(raw))) >= 1
+    for section in sections:
+        for name, option in RJOB_FIELDS.items():
+            assert section["options"][option] == profile[name]
     # Driver, retries, transport bounds and evidence come from the task config.
     for field in ("driver", "env", "evidence", "timeout_s"):
         assert config["agent"][field] == raw["agent"][field]
@@ -64,6 +82,15 @@ def test_site_profile_rejects_unknown_fields(tmp_path):
     path.write_text(json.dumps({**site(tmp_path), "driver_model": "x"}), encoding="utf-8")
     with pytest.raises(ValueError, match="known fields"):
         module.load_site(path)
+
+
+@pytest.mark.parametrize("field", sorted(RJOB_FIELDS))
+def test_rjob_examples_require_every_site_rjob_field(tmp_path, field):
+    module = launcher()
+    profile = site(tmp_path)
+    profile.pop(field)
+    with pytest.raises(ValueError, match=f"lacks rjob fields: {field}"):
+        module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
 
 
 def test_credentials_reach_the_controller_environment_only(tmp_path):

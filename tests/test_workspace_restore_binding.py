@@ -5,6 +5,7 @@ import pytest
 
 from conftest import make_task
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.lease import Requester,Role,LeaseRejected
 from rsiplat.host import Host
@@ -13,7 +14,7 @@ from rsiplat.host import Host
 def test_rjob_runtime_restore_is_one_shot_and_does_not_overwrite_workspace(tmp_path):
     root=tmp_path/'run';root.mkdir()
     old=root/'rsi-20261010-retained';old.mkdir();(old/'method.py').write_text('Agent research')
-    backend=RjobRlaunchBackend(rsi_host_root=root)
+    backend=RjobRlaunchBackend(**rjob_site(rsi_host_root=root))
     assert backend.capabilities().retained_workspace_restore
     backend.prepare_workspace_restore(old,Role.AGENT)
     with pytest.raises(Exception,match='already prepared'):backend.prepare_workspace_restore(old,Role.AGENT)
@@ -25,7 +26,7 @@ def test_rjob_runtime_restore_is_one_shot_and_does_not_overwrite_workspace(tmp_p
 
 
 def test_agent_cannot_request_host_workspace_restore(tmp_path):
-    run=tmp_path/'run';backend=RjobRlaunchBackend(rsi_host_root=run)
+    run=tmp_path/'run';backend=RjobRlaunchBackend(**rjob_site(rsi_host_root=run))
     host=Host.create(make_task(strict=False,train_gpu=0),backend,run)
     try:
         old=run/'rsi-20261010-retained';old.mkdir()

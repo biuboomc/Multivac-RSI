@@ -10,6 +10,7 @@ from pathlib import Path
 from rsiplat.artifacts import path_identity
 from rsiplat.evaluation_execution import runtime_source_identity
 from rsiplat.monitor import payload_digest
+from rsiplat.site_profile import load_site, rjob_options
 
 
 def save(path, value):
@@ -25,7 +26,8 @@ def main():
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--control-host", required=True)
-    parser.add_argument("--charged-group", required=True)
+    parser.add_argument("--site", type=Path, required=True,
+                        help="site profile (rsiplat.site.v1) supplying the rjob deployment values")
     parser.add_argument("--runner-image", required=True)
     parser.add_argument("--driver-model", required=True)
     parser.add_argument("--driver-kind", choices=("openai_compatible", "local_serve"), default="openai_compatible")
@@ -43,6 +45,7 @@ def main():
     parser.add_argument("--train-gpu", type=int, choices=(0, 1), default=1)
     parser.add_argument("--no-infer", action="store_true")
     args = parser.parse_args()
+    site_rjob = rjob_options(load_site(args.site))
     if args.max_tokens < 1:
         parser.error("--max-tokens must be positive")
     if args.operation_timeout_s < 1:
@@ -92,7 +95,7 @@ def main():
                           max_gpu_per_lease=1, max_concurrent_gpus=1)
     for role in ("train", "infer", "heval"):
         spec["roles"][role]["max_gpu"] = 1
-        spec["roles"][role]["gpu_pool"] = args.charged_group
+        spec["roles"][role]["gpu_pool"] = site_rjob["charged_group"]
     spec["agent_requestable"] = ["train", "worker"] if args.no_infer else ["train", "infer", "worker"]
     extra = spec.setdefault("extra", {})
     policies = extra.setdefault("service_execution", {})
@@ -187,7 +190,7 @@ def main():
     config = {
         "schema_version": "rsiplat.run_config.v1", "package": str(package), "run_dir": str(run),
         "compute": {"backend": "rjob", "options": {
-            "charged_group": args.charged_group, "automount_service_account_token": False,
+            **site_rjob, "automount_service_account_token": False,
             "control_python": "/usr/bin/python3", "workspace_mode": 511,
             "proc_runtime_writes": True, "rsi_host_root": "{run_dir}",
             "transfer_temp_root": "{run_dir}/transfer_temp", "ready_timeout_s": args.queue_timeout_s}},

@@ -4,6 +4,7 @@ from types import ModuleType
 import pytest
 
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
+from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport
 
 
@@ -31,19 +32,19 @@ def test_sdk_bootstrap_capability_is_explicit_and_preserves_token_isolation(monk
 
 def test_loopback_requires_controlled_network_and_boolean_config():
     with pytest.raises(ValueError, match="boolean"):
-        RjobRlaunchBackend(offline_loopback="true")
+        RjobRlaunchBackend(**rjob_site(offline_loopback="true"))
     with pytest.raises(ValueError, match="enforced"):
-        RjobRlaunchBackend(offline_loopback=True)
-    backend = RjobRlaunchBackend(enforce_network_policy=True, offline_loopback=True)
+        RjobRlaunchBackend(**rjob_site(offline_loopback=True))
+    backend = RjobRlaunchBackend(**rjob_site(enforce_network_policy=True, offline_loopback=True))
     assert backend.capabilities().offline_loopback
     assert backend.supports("offline_loopback")
-    assert not RjobRlaunchBackend().capabilities().offline_loopback
-    assert not RjobRlaunchBackend().supports("offline_loopback")
+    assert not RjobRlaunchBackend(**rjob_site()).capabilities().offline_loopback
+    assert not RjobRlaunchBackend(**rjob_site()).supports("offline_loopback")
 
 
 def test_capability_patch_is_only_used_by_selected_submit():
     transport = FakeTransport()
-    backend = RjobRlaunchBackend(transport=transport, enforce_network_policy=True, offline_loopback=True)
+    backend = RjobRlaunchBackend(**rjob_site(transport=transport, enforce_network_policy=True, offline_loopback=True))
     backend._run_rjob(["submit", "--gpu=0"], timeout_s=30, offline_loopback=True)
     assert "OFFLINE_LOOPBACK = True" in transport.wire_calls[-1][2]
     backend._run_rjob(["get", "owned-job"], timeout_s=30)
@@ -53,14 +54,14 @@ def test_capability_patch_is_only_used_by_selected_submit():
 @pytest.mark.parametrize('value', [None, 'SYS_ADMIN', ['SYS_ADMIN','SYS_ADMIN'], ['SYS_PTRACE'], [{}]])
 def test_invalid_bootstrap_capabilities_rejected_before_submission(value):
     with pytest.raises(ValueError, match='bootstrap capabilities'):
-        RjobRlaunchBackend(worker_bootstrap_capabilities=value)
+        RjobRlaunchBackend(**rjob_site(worker_bootstrap_capabilities=value))
 
 
 def test_configured_bootstrap_capabilities_are_private_sdk_configuration():
     transport = FakeTransport()
-    backend = RjobRlaunchBackend(transport=transport, worker_bootstrap_capabilities=['SYS_ADMIN'])
+    backend = RjobRlaunchBackend(**rjob_site(transport=transport, worker_bootstrap_capabilities=['SYS_ADMIN']))
     backend._run_rjob(['submit','--gpu=0'], timeout_s=30)
     assert 'BOOTSTRAP_CAPABILITIES = ["SYS_ADMIN"]' in transport.wire_calls[-1][2]
     assert not backend.capabilities().tracked_executions and not backend.capabilities().retained_resources
     with pytest.raises(ValueError, match='no service account'):
-        RjobRlaunchBackend(worker_bootstrap_capabilities=['SYS_ADMIN'],automount_service_account_token=True)
+        RjobRlaunchBackend(**rjob_site(worker_bootstrap_capabilities=['SYS_ADMIN'],automount_service_account_token=True))

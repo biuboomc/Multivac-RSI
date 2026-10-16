@@ -2,10 +2,11 @@
 """Real rjob × AgentGate smoke — run on control-host (control plane).
 
 Red-line (Dean 2026-09-17):
-  charged-group=project_gpu · gpu=0 · zero mounts · ROLL_0722 · enable-sshd
+  charged group and image from the site profile · gpu=0 · zero mounts · enable-sshd
   destroy after test (default). Keys stay on the control plane.
 
-    python scripts/e2e_real_rjob_gate_smoke.py --out artifacts/real-rjob-gate-smoke
+    python scripts/e2e_real_rjob_gate_smoke.py --site examples/sites/pjlab_h_cluster.json \
+        --out artifacts/real-rjob-gate-smoke
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ def _loads_result(stdout: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("artifacts/real-rjob-gate-smoke"))
+    ap.add_argument("--site", type=Path, required=True,
+                    help="site profile (rsiplat.site.v1) supplying rjob deployment values")
     ap.add_argument("--keep", action="store_true", help="hold: do not rjob stop (needs group approval)")
     ap.add_argument("--ready-timeout", type=float, default=480.0)
     args = ap.parse_args()
@@ -43,12 +46,9 @@ def main() -> int:
     sys.path.insert(0, str(root / "src"))
 
     from rsiplat.agent_gate import AGENT_GATE_ENV
-    from rsiplat.compute.backends.rjob_rlaunch import (
-        DEFAULT_CHARGED_GROUP,
-        DEFAULT_RJOB_IMAGE,
-        RjobRlaunchBackend,
-    )
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rsiplat.host import Host
+    from rsiplat.site_profile import load_site, rjob_options
     from rsiplat.spec import (
         BudgetSpec,
         ComputeMode,
@@ -57,6 +57,9 @@ def main() -> int:
         dev_open_role_table,
     )
 
+    site = load_site(args.site)
+    rjob = rjob_options(site)
+    image = rjob["image"]
     out: Path = args.out
     if out.exists():
         shutil.rmtree(out)
@@ -65,8 +68,8 @@ def main() -> int:
 
     evidence: dict = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "charged_group": DEFAULT_CHARGED_GROUP,
-        "image": DEFAULT_RJOB_IMAGE,
+        "charged_group": rjob["charged_group"],
+        "image": image,
         "gpu": 0,
         "mounts": [],
         "keep": bool(args.keep),
@@ -74,6 +77,8 @@ def main() -> int:
     }
 
     backend = RjobRlaunchBackend(
+        **rjob,
+        rsi_host_root=site["runs_root"],
         ready_timeout_s=float(args.ready_timeout),
         max_gpu_per_lease=0,
         keep_job_on_destroy=bool(args.keep),
@@ -93,7 +98,7 @@ def main() -> int:
             max_concurrent_leases=2,
         ),
         roles=dev_open_role_table(train_gpu=0),
-        default_image=DEFAULT_RJOB_IMAGE,
+        default_image=image,
         isolation_label="dev-open-rjob-redline",
     )
     host = Host.create(task, backend, run_dir)
@@ -121,7 +126,7 @@ def main() -> int:
                 "--role",
                 "worker",
                 "--image",
-                DEFAULT_RJOB_IMAGE,
+                image,
                 "--gpu",
                 "0",
                 "--timeout",

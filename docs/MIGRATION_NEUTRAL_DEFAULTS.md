@@ -1,8 +1,9 @@
 # Migration: neutral Host defaults
 
 This change removes silent Host production defaults that baked in a specific
-eval benchmark (stub GPQA) and a specific model/image (MiniCPM / ROLL_0722).
-Callers must configure explicitly.
+eval benchmark (stub GPQA), a specific model/image (MiniCPM / ROLL_0722) and a
+specific rjob deployment (PJLab H cluster, see §6). Callers must configure
+explicitly.
 
 ## 1. Eval profile (no stub GPQA Host default)
 
@@ -38,7 +39,7 @@ constants — not platform defaults)::
 ```bash
 export RSI_BASE_MODEL_SOURCE=/path/to/weights
 export RSI_DEPLOY_IMAGE=registry.example/org/image:tag
-python -m rsiplat.self_boot --run-dir /tmp/run \
+python -m rsiplat.self_boot --run-dir /tmp/run --site examples/sites/<site>.json \
   --model-source "$RSI_BASE_MODEL_SOURCE" --image "$RSI_DEPLOY_IMAGE"
 ```
 
@@ -110,3 +111,49 @@ Missing eval profile / backend name raises — never falls back to stub GPQA.
 
 See field table in `docs/HEVAL_ISOLATION.md` (agent-visible vs Host-only).
 KeepGoal / own_loop / TemplatePlan remain non-product (see §3).
+
+## 6. rjob deployment values (no PJLab H-cluster defaults)
+
+`RjobRlaunchBackend` no longer carries a charged group, image, SSH gateway,
+pod namespace, cluster user or GPFS location. They come only from backend
+options, which `scripts/launch_example.py` fills from the site profile
+(`examples/sites/<site>.json`, `rsiplat.site.v1`). Construction without them
+raises `ValueError` naming the option and its site field.
+
+| Removed constant / fallback | Backend option | Site profile field |
+|-----------------------------|----------------|--------------------|
+| `DEFAULT_CHARGED_GROUP` (`project_gpu`) | `charged_group` | `rjob_charged_group` |
+| `DEFAULT_RJOB_IMAGE` (`…/account_images:ROLL_0722`) | `image` | `rjob_image` |
+| `DEFAULT_SSH_GATEWAY` (`cluster.example`); `_Job.ssh_host` default | `ssh_gateway` | `rjob_ssh_gateway` |
+| `DEFAULT_SSH_NAMESPACE` (`ailab-project`) | `ssh_namespace` | `rjob_ssh_namespace` |
+| cluster user from `RSIPLAT_RJOB_SSH_USER` / `USER` / `LOGNAME` / `"account"` | `ssh_cluster_user` | `rjob_ssh_cluster_user` |
+| `GPFS_HOST_BASE` (`/mnt/shared-storage-user/account`) | `gpfs_host_base` | `rjob_gpfs_host_base` |
+| `GPFS_URI_BASE` (`gpfs://gpfs1/account`) | `gpfs_uri_base` | `rjob_gpfs_uri_base` |
+| `RSI_HOST_ROOT` (`…/account/rsi/runs`) | `rsi_host_root` | run config (`"{run_dir}"`) or `runs_root` |
+| `RSI_GPFS_PREFIX` fallback for roots outside GPFS | `rsi_gpfs_prefix` | — |
+
+GPFS mount source: `rsi_gpfs_prefix` if given; otherwise `rsi_host_root` must
+lie under `gpfs_host_base` and maps to `gpfs_uri_base/<relative path>`.
+Missing both, or a root outside the base, is refused; there is no fallback
+prefix any more.
+
+`rsiplat.site_profile` owns the schema: `load_site(path)` validates the
+profile and `rjob_options(site)` returns the backend options, failing with
+`site profile lacks rjob fields: …` when any `rjob_*` field is absent.
+`launch_example.py` applies them (`setdefault`, so a run config may still
+override one) to every section whose `backend` is `rjob`, including
+task-setup `evaluator_compute` / `formal_compute`.
+
+Entry points that build the backend directly now take `--site`:
+`python -m rsiplat.self_boot` (`rsi_host_root` = `runs_root`), the smokes
+`scripts/e2e_real_rjob_gate_smoke.py`, `e2e_deploy_init_smoke.py`,
+`e2e_deploy_handover_smoke.py`, `scripts/probe_native_trace_worker.py`,
+`tests/conformance/rjob_boundary_probe.py` (replaces `--charged-group`) and
+`examples/minimal_agent_loop/prepare.py` (replaces `--charged-group`).
+
+Tests use the explicit fixture values in `tests/rjob_site.py`:
+
+```python
+from rjob_site import rjob_site
+backend = RjobRlaunchBackend(**rjob_site(transport=FakeTransport(), rsi_host_root=root))
+```

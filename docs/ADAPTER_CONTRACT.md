@@ -217,7 +217,7 @@ Canonical capability `name` should match `ExecutionMedium` /
 | Registry id | Class | Lifecycle | Notes |
 |---|---|---|---|
 | `mock-rjob` | `MockRjobBackend` | yes | local staging; `protocol=local` |
-| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; red-line: project_gpu, **gpu≤1 per lease** (Gateway concurrent default 4; Host may hold multiple deploys for handover), one platform RSI dir mount (deploy remounts existing; other mounts refused), ROLL_0722; `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
+| `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; charged group, image, SSH gateway/namespace/user and GPFS mapping are required options from the site profile (no defaults); red-line: **gpu≤1 per lease** (Gateway concurrent default 4; Host may hold multiple deploys for handover), one platform RSI dir mount (deploy remounts existing; other mounts refused); `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `rjob-stub` | `RjobRlaunchBackend` (stubs) | **no** | caps-only checklist |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |
 ## 配置化资源模板补充

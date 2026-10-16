@@ -6,6 +6,7 @@ import pytest
 
 from rsiplat.compute.backend import BackendError, NetworkMode
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 from rsiplat.compute import process_boundary
 from test_rjob_rlaunch import FakeTransport, _req
 from test_rjob_worker_python import Channel, backend
@@ -55,12 +56,12 @@ def test_mapped_symlink_failure_does_not_fall_back(tmp_path, monkeypatch):
 @pytest.mark.parametrize('mapping', [[], {ROLL: '/tmp/python'}, {ROLL: '/opt/../workspace/python'}, {ROLL: True}, {ROLL: 'python3'}, {'registry.example/roll:latest': '/opt/python'}, {1: '/opt/python'}])
 def test_invalid_image_mapping_refused_before_allocation(mapping):
     with pytest.raises(ValueError, match='worker_python_by_image'):
-        RjobRlaunchBackend(worker_python_by_image=mapping)
+        RjobRlaunchBackend(**rjob_site(worker_python_by_image=mapping))
 
 
 def test_network_none_requires_explicit_capability_before_any_submission():
     transport = FakeTransport()
-    instance = RjobRlaunchBackend(transport=transport)
+    instance = RjobRlaunchBackend(**rjob_site(transport=transport))
     request = _req()
     request = replace(request, policy=replace(request.policy, network=NetworkMode.NONE))
     with pytest.raises(BackendError, match='cannot honour'):
@@ -81,7 +82,7 @@ def test_offline_role_reaches_controlled_channel_without_exposing_privileges(tmp
 def test_network_policy_saved_on_exact_lease(tmp_path):
     root = tmp_path / 'rsi'
     root.mkdir()
-    instance = RjobRlaunchBackend(transport=FakeTransport(), rsi_host_root=root, enforce_network_policy=True)
+    instance = RjobRlaunchBackend(**rjob_site(transport=FakeTransport(), rsi_host_root=root, enforce_network_policy=True))
     request = _req()
     request = replace(request, policy=replace(request.policy, network=NetworkMode.NONE))
     handle = instance.provision(request)
@@ -91,7 +92,7 @@ def test_network_policy_saved_on_exact_lease(tmp_path):
 @pytest.mark.parametrize('options', [dict(enforce_network_policy='yes'), dict(enforce_network_policy=True, automount_service_account_token=True), dict(process_boundary_policy={'network': 'none'})])
 def test_unsupported_network_configuration_refused(options):
     with pytest.raises(ValueError, match='network'):
-        RjobRlaunchBackend(**options)
+        RjobRlaunchBackend(**rjob_site(**options))
 
 
 def test_open_network_does_not_require_namespace_privilege(monkeypatch):

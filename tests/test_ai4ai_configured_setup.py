@@ -10,6 +10,7 @@ from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
 from rsiplat.score_backends.ai4ai_dpo_lease import _SOURCE_FILES
 from test_ai4ai_dpo_evaluation import PACKAGE, patch, receipt
+from rjob_site import rjob_site
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/run_configs/ai4ai_dpo_configured.json"
 INSTRUCTION = 'Full upstream task: preserve read-only inputs.\nThe submitted source must encode a long-running Formal recipe, not a short fixed endpoint.\n'
@@ -40,7 +41,7 @@ def setup(tmp_path, *, replay_budget=None):
     evaluation = options["evaluation"]["options"]
     evaluation.pop("replay_budget")
     evaluation.update(expected_model_sha256="b" * 64,
-        formal_compute={"backend": "rjob", "options": {'enforce_network_policy': True}},
+        formal_compute={"backend": "rjob", "options": rjob_site(enforce_network_policy=True)},
         replay_execution={'mode': 'sync', 'ready_timeout_s': 172800},
         replay_leases={kind: {'role': role, 'image': image, 'gpu': 1, 'cpu': 8, 'mem_gb': 128}
                        for kind, role in (('train', 'train'), ('score', 'heval'))},

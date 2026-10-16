@@ -5,12 +5,19 @@ Runs ``rjob`` on a PJLab control plane (prefer ``control-host``) and opens
 worker sessions via ``SshSessionChannel`` with an **adapter-held** SSH
 identity. Keys never enter agent workspaces, gate payloads, or artifacts.
 
+Deployment values have no platform default. ``charged_group``, ``image``,
+``ssh_gateway``, ``ssh_namespace``, ``ssh_cluster_user`` and ``rsi_host_root``
+are required options, and the GPFS location of ``rsi_host_root`` comes from
+``rsi_gpfs_prefix`` or the ``gpfs_host_base``/``gpfs_uri_base`` pair.
+``scripts/launch_example.py`` fills them from the site profile's ``rjob_*``
+fields; a missing value raises ``ValueError`` at construction.
+
 Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
 ----------------------------------------------------------
-* ``--charged-group=project_gpu``
+* ``--charged-group`` from the site profile
 * ``gpu<=1`` per lease (``max_gpu_per_lease`` defaults to **1**; Gateway concurrent default **4**)
 * **zero mounts** — capabilities declare mounts=false; policy mounts refused
-* image default ``.../account_images:ROLL_0722``
+* default image from the site profile
 * ``--enable-sshd`` + gate-mediated connect
 * release calls ``destroy``. Default cluster verb is ``rjob stop <name>``
   (workload stops, job record remains). ``delete_job_on_destroy`` defaults
@@ -165,17 +172,6 @@ with tarfile.open(fileobj=sys.stdin.buffer,mode='r|') as archive:
             os.chmod(path,member.mode & 0o777)
 """
 
-DEFAULT_RJOB_IMAGE = (
-    "registry.example/project-gpu/account_images:ROLL_0722"
-)
-DEFAULT_CHARGED_GROUP = "project_gpu"
-DEFAULT_SSH_GATEWAY = "cluster.example"
-DEFAULT_SSH_NAMESPACE = "ailab-project"
-# Platform-owned RSI directory. The agent never supplies this path.
-RSI_HOST_ROOT = Path("/mnt/shared-storage-user/account/rsi/runs")
-RSI_GPFS_PREFIX = "gpfs://gpfs1/account/rsi/runs"
-GPFS_HOST_BASE = Path("/mnt/shared-storage-user/account")
-GPFS_URI_BASE = "gpfs://gpfs1/account"
 RSI_MOUNT_DST = "/workspace/mount_space"
 RSI_FUSE_ARG = ("--custom-resources", "brainpp.cn/fuse=1")
 _FORBIDDEN_RSI_NAMES = frozenset({"", ".", "..", "test_mount"})
@@ -213,13 +209,24 @@ def _default_identity() -> Path | None:
     return None
 
 
-def _default_cluster_user() -> str:
-    return (
-        os.environ.get("RSIPLAT_RJOB_SSH_USER")
-        or os.environ.get("USER")
-        or os.environ.get("LOGNAME")
-        or "account"
-    )
+def _required_option(name: str, value: object, source: str | None = None) -> str:
+    """Deployment values come from backend options or the site profile only."""
+    if isinstance(value, Path):
+        value = str(value)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"rjob backend requires option {name!r} "
+            f"({source or f'site profile field rjob_{name}'}); there is no platform default"
+        )
+    return value.strip()
+
+
+def _gpfs_uri(name: str, value: str) -> str:
+    prefix = value.rstrip("/")
+    if (not prefix.startswith("gpfs://") or ":" in prefix[7:] or "//" in prefix[7:]
+            or ".." in prefix.split("/") or any(char in prefix for char in ("\\", "\x00", "\n", "\r"))):
+        raise ValueError(f"{name} must be a canonical GPFS path")
+    return prefix
 
 
 @dataclass
@@ -232,7 +239,7 @@ class _Job:
     platform_rsi_name: str = ""
     replica: str | None = None
     ssh_user: str | None = None
-    ssh_host: str = DEFAULT_SSH_GATEWAY
+    ssh_host: str = ""
     state: BackendState = BackendState.PENDING
     log_lines: list[tuple[float, str]] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -261,8 +268,8 @@ class RjobRlaunchBackend:
         worker_bootstrap_capabilities: Sequence[str] = (),
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
-        charged_group: str = DEFAULT_CHARGED_GROUP,
-        image: str = DEFAULT_RJOB_IMAGE,
+        charged_group: str | None = None,
+        image: str | None = None,
         max_gpu_per_lease: int = 1,
         enable_sshd: bool = True,
         private_machine: str = "group",
@@ -270,8 +277,8 @@ class RjobRlaunchBackend:
         auto_restart: str = "false",
         default_cpu: float = 4.0,
         default_memory_mb: int = 8192,
-        ssh_gateway: str = DEFAULT_SSH_GATEWAY,
-        ssh_namespace: str = DEFAULT_SSH_NAMESPACE,
+        ssh_gateway: str | None = None,
+        ssh_namespace: str | None = None,
         ssh_cluster_user: str | None = None,
         ssh_container_user: str = "root",
         identity_file: str | Path | None = None,
@@ -283,6 +290,8 @@ class RjobRlaunchBackend:
         extra_submit_args: Sequence[str] = (),
         rsi_host_root: str | Path | None = None,
         rsi_gpfs_prefix: str | None = None,
+        gpfs_host_base: str | Path | None = None,
+        gpfs_uri_base: str | None = None,
         workspace_mode: int = 0o755,
         transfer_temp_root: str | Path | None = None,
     ) -> None:
@@ -344,8 +353,8 @@ class RjobRlaunchBackend:
                for root in self._process_boundary_policy['writable_roots']):
             raise ValueError('worker_python_by_image must be outside research writable roots')
         self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
-        self._charged_group = charged_group
-        self._default_image = image
+        self._charged_group = _required_option("charged_group", charged_group)
+        self._default_image = _required_option("image", image)
         self._max_gpu = max(0, int(max_gpu_per_lease))
         self._enable_sshd = bool(enable_sshd)
         self._private_machine = private_machine
@@ -353,9 +362,9 @@ class RjobRlaunchBackend:
         self._auto_restart = auto_restart
         self._default_cpu = float(default_cpu)
         self._default_memory_mb = int(default_memory_mb)
-        self._ssh_gateway = ssh_gateway
-        self._ssh_namespace = ssh_namespace
-        self._ssh_cluster_user = ssh_cluster_user or _default_cluster_user()
+        self._ssh_gateway = _required_option("ssh_gateway", ssh_gateway)
+        self._ssh_namespace = _required_option("ssh_namespace", ssh_namespace)
+        self._ssh_cluster_user = _required_option("ssh_cluster_user", ssh_cluster_user)
         self._ssh_container_user = ssh_container_user
         ident = Path(identity_file).expanduser() if identity_file else _default_identity()
         self._identity_file = ident
@@ -371,22 +380,26 @@ class RjobRlaunchBackend:
         self._keep_job_on_destroy = bool(keep_job_on_destroy)
         self._delete_job_on_destroy = bool(delete_job_on_destroy)
         self._extra_submit_args = tuple(extra_submit_args)
-        self._rsi_host_root = Path(rsi_host_root).resolve() if rsi_host_root else RSI_HOST_ROOT
+        # Platform-owned RSI directory. The agent never supplies this path.
+        self._rsi_host_root = Path(_required_option(
+            "rsi_host_root", rsi_host_root, "run config compute options, e.g. {run_dir}")).resolve()
         if rsi_gpfs_prefix is not None:
-            prefix = str(rsi_gpfs_prefix).rstrip("/")
-            if (not prefix.startswith("gpfs://") or ":" in prefix[7:] or "//" in prefix[7:]
-                or ".." in prefix.split("/") or any(char in prefix for char in ("\\", "\x00", "\n", "\r"))):
-                raise ValueError("rsi_gpfs_prefix must be a canonical GPFS path")
-            self._rsi_gpfs_prefix = prefix
+            self._rsi_gpfs_prefix = _gpfs_uri("rsi_gpfs_prefix", str(rsi_gpfs_prefix))
+        elif gpfs_host_base is None or gpfs_uri_base is None:
+            raise ValueError(
+                "rjob backend requires rsi_gpfs_prefix, or gpfs_host_base and gpfs_uri_base "
+                "(site profile fields rjob_gpfs_host_base/rjob_gpfs_uri_base) to mount "
+                "rsi_host_root; there is no platform default")
         else:
+            uri_base = _gpfs_uri("gpfs_uri_base", str(gpfs_uri_base))
             try:
-                relative = self._rsi_host_root.relative_to(GPFS_HOST_BASE)
+                relative = self._rsi_host_root.relative_to(Path(gpfs_host_base).resolve())
             except ValueError:
-                # Preserve existing local/fake backends; a different production
-                # filesystem must declare its GPFS prefix explicitly.
-                self._rsi_gpfs_prefix = RSI_GPFS_PREFIX
-            else:
-                self._rsi_gpfs_prefix = GPFS_URI_BASE + "/" + relative.as_posix()
+                raise ValueError(
+                    f"rsi_host_root {str(self._rsi_host_root)!r} is outside gpfs_host_base "
+                    f"{str(gpfs_host_base)!r}; set rsi_gpfs_prefix explicitly") from None
+            relative_path = relative.as_posix()
+            self._rsi_gpfs_prefix = uri_base if relative_path == "." else uri_base + "/" + relative_path
         if isinstance(workspace_mode, bool) or not isinstance(workspace_mode, int) or not 0 <= workspace_mode <= 0o777:
             raise ValueError("workspace_mode must be an integer permission mode between 0 and 0o777")
         self._workspace_mode = workspace_mode
@@ -1181,7 +1194,5 @@ class RjobRlaunchBackend:
 
 
 __all__ = [
-    "DEFAULT_CHARGED_GROUP",
-    "DEFAULT_RJOB_IMAGE",
     "RjobRlaunchBackend",
 ]

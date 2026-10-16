@@ -5,6 +5,7 @@ from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway
 from rsiplat.compute.lease import Requester, LeaseRejected
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 from rsiplat.compute.backend import BackendError
 from test_rjob_rlaunch import FakeTransport
 
@@ -18,7 +19,7 @@ def test_agent_cannot_call_runtime_installer_even_with_valid_identifiers():
 
 
 def test_installer_rejects_unscoped_paths_before_touching_worker(monkeypatch):
-    backend=RjobRlaunchBackend(transport=FakeTransport())
+    backend=RjobRlaunchBackend(**rjob_site(transport=FakeTransport()))
     monkeypatch.setattr(backend,'_job',lambda _:object())
     with pytest.raises(BackendError,match='checksummed'):
         backend.install_platform_runtime('lease','/tmp/user.tar.gz','a'*64,'/etc/replacement')

@@ -2,6 +2,7 @@ from types import SimpleNamespace
 import tarfile
 import pytest
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 from rsiplat.compute.lease import ExecResult
 from test_rjob_rlaunch import FakeTransport
 
@@ -17,7 +18,7 @@ def test_copy_in_transfers_full_frozen_model_directory(tmp_path,monkeypatch,dire
         (source/'model.safetensors').write_bytes(b'weights')
     else:
         source.write_bytes(b'weights')
-    backend=RjobRlaunchBackend(transport=transport,identity_file=key)
+    backend=RjobRlaunchBackend(**rjob_site(transport=transport,identity_file=key))
     monkeypatch.setattr(backend,'_job',lambda _:SimpleNamespace(ssh_user='worker',ssh_host='cluster'))
     monkeypatch.setattr(backend,'_wait_running',lambda _:None)
     seen = {}
@@ -39,7 +40,7 @@ def test_copy_in_transfers_full_frozen_model_directory(tmp_path,monkeypatch,dire
 
 def test_agent_logs_do_not_include_adapter_control_history(tmp_path,monkeypatch):
     transport=FakeTransport()
-    backend=RjobRlaunchBackend(transport=transport)
+    backend=RjobRlaunchBackend(**rjob_site(transport=transport))
     monkeypatch.setattr(backend,'_job',lambda _:SimpleNamespace(job_name='private-job'))
     monkeypatch.setattr(backend,'_run_rjob',lambda *a,**k:('loss=0.2\nworker completed',''))
     assert list(backend.agent_logs('lease')) == ['loss=0.2','worker completed']

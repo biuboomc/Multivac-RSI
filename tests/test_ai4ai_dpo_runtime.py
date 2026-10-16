@@ -18,6 +18,7 @@ def isolated_scoring_record(runner,compute):
 from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
 from rsiplat.candidate import ArtifactRef
+from rjob_site import rjob_site
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.task_package import load_task_package
 from test_ai4ai_configured_setup import setup
@@ -99,7 +100,7 @@ def test_bad_runtime_layout_rejected(layout):
 
 def test_configured_replay_requires_offline_and_protected_capabilities_before_staging(tmp_path):
     task = setup(tmp_path)
-    task.plugin.formal_compute['options'] = {}
+    task.plugin.formal_compute['options'] = rjob_site()
     with pytest.raises(ValueError, match='protected runtime installation and offline'):
         task.prepare_package(load_task_package(PACKAGE))
     assert not (tmp_path / 'host').exists()

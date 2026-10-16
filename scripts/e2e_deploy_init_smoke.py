@@ -15,7 +15,8 @@ KEEP: default --keep so destroy is hold (no rjob stop). Do NOT rjob delete.
 Do NOT touch Sep18 rsi-ssh-probe / rsi-gate-client jobs.
 
     source /etc/profile.d/ssh-init.sh   # required before rjob
-    python scripts/e2e_deploy_init_smoke.py --out artifacts/deploy-init-smoke-20260919
+    python scripts/e2e_deploy_init_smoke.py --site examples/sites/pjlab_h_cluster.json \
+        --out artifacts/deploy-init-smoke-20260919
 """
 
 from __future__ import annotations
@@ -40,7 +41,6 @@ EXAMPLE_DEPLOY_IMAGE = (
 EXAMPLE_MODEL_SOURCE = Path(
     "/mnt/shared-storage-user/account/rsi/models/models--openbmb--MiniCPM5-2B"
 )
-RSI_HOST_ROOT = Path("/mnt/shared-storage-user/account/rsi")
 GEN_ID = "gen1"
 
 
@@ -49,6 +49,8 @@ def main() -> int:
     ap.add_argument("--legacy-steps", action="store_true",
                     help="use pre-step2 manual step sequence instead of Host.run_self_referential_boot")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--site", type=Path, required=True,
+                    help="site profile (rsiplat.site.v1) supplying rjob deployment values and runs_root")
     ap.add_argument(
         "--keep",
         action=argparse.BooleanOptionalAction,
@@ -99,12 +101,8 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "src"))
 
-    from rsiplat.compute.backends.rjob_rlaunch import (
-        DEFAULT_CHARGED_GROUP,
-        RSI_HOST_ROOT as ADAPTER_RSI_ROOT,
-        RSI_MOUNT_DST,
-        RjobRlaunchBackend,
-    )
+    from rsiplat.compute.backends.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
+    from rsiplat.site_profile import load_site, rjob_options
     from rsiplat.host import Host
     from rsiplat.spec import (
         BudgetSpec,
@@ -114,6 +112,9 @@ def main() -> int:
         dev_open_role_table,
     )
 
+    site = load_site(args.site)
+    rjob = rjob_options(site)
+    ADAPTER_RSI_ROOT = Path(site["runs_root"])
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     run_dir = out / "run"
@@ -124,7 +125,7 @@ def main() -> int:
     evidence: dict = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "phase": "deploy_init",
-        "charged_group": DEFAULT_CHARGED_GROUP,
+        "charged_group": rjob["charged_group"],
         "image": args.image,
         "gpu": 1,
         "generation_id": args.generation,
@@ -153,11 +154,12 @@ def main() -> int:
         return 2
 
     backend = RjobRlaunchBackend(
+        **{**rjob, "image": args.image},
+        rsi_host_root=ADAPTER_RSI_ROOT,
         ready_timeout_s=float(args.ready_timeout),
         max_gpu_per_lease=1,
         keep_job_on_destroy=bool(args.keep),
         delete_job_on_destroy=False,
-        image=args.image,
     )
     if args.platform_rsi_name:
         name = str(args.platform_rsi_name).strip().strip("/")

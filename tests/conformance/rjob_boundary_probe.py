@@ -9,13 +9,14 @@ from rsiplat.compute.backend import BackendState, BackendObservationError, Polic
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rsiplat.compute.lease import LeaseSpec, Role, Requester, new_lease_id
 from rsiplat.protected_runtime import build_protected_runtime
+from rsiplat.site_profile import load_site, rjob_options
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--run-dir', required=True)
     parser.add_argument('--image', required=True)
-    parser.add_argument('--charged-group', required=True)
+    parser.add_argument('--site', required=True, help='site profile supplying rjob deployment values')
     args = parser.parse_args()
     run = Path(args.run_dir)
     run.mkdir(mode=0o700)  # Refuse overwriting any prior validation/run.
@@ -27,7 +28,7 @@ def main():
         temporary = run/'status.tmp'
         temporary.write_text(json.dumps(document, indent=2)+'\n')
         os.replace(temporary, run/'status.json')
-    backend = RjobRlaunchBackend(image=args.image, charged_group=args.charged_group,
+    backend = RjobRlaunchBackend(**{**rjob_options(load_site(args.site)), 'image': args.image},
         rsi_host_root=run, ready_timeout_s=172800, worker_python='/usr/bin/python3',
         max_gpu_per_lease=0, worker_bootstrap_capabilities=['SYS_ADMIN'])
     request = ResolvedLease(new_lease_id(), LeaseSpec(Role.ENV,args.image,7200,gpu=0,cpu=2,mem_gb=4),

@@ -172,7 +172,8 @@ def test_ready_status_queries_do_not_extend_the_lease_deadline(tmp_path):
 
 def test_rjob_status_failure_is_not_a_successful_cached_running_state(monkeypatch):
     from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend,_Job
-    backend=RjobRlaunchBackend()
+    from rjob_site import rjob_site
+    backend=RjobRlaunchBackend(**rjob_site())
     job=_Job('owned-test-handle','lease-test',time.time(),'test-image',0)
     job.state=BackendState.RUNNING
     backend._jobs[job.job_name]=job

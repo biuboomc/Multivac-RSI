@@ -166,8 +166,9 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
 `gemini-3.8-flash`，`serve.py` 删除未使用的站点路径常量。
 
 仍留在代码中的部署级默认值（不是任务配置，列为后续工作）：
-- rjob后端的计费组、镜像、SSH网关、命名空间、GPFS根路径与回落用户名，
-  需改为由site profile注入（约15个测试文件、3个smoke脚本受影响）；
+- ~~rjob后端的计费组、镜像、SSH网关、命名空间、GPFS根路径与回落用户名~~：已完成，
+  均为rjob后端必填项，由site profile的 `rjob_*` 字段经 `scripts/launch_example.py`
+  注入，缺失时构造即报错（见 `docs/MIGRATION_NEUTRAL_DEFAULTS.md` §6）；
 - 示例run config中的站点路径、镜像与网关地址，可改为site profile占位符。
 
 ## 轨迹审阅

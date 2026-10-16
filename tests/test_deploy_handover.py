@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.rjob_rlaunch import RSI_GPFS_PREFIX, RSI_MOUNT_DST, RjobRlaunchBackend
+from rsiplat.compute.backends.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
+from rjob_site import RJOB_SITE, rjob_site
 from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
 from rsiplat.generation import PLATFORM_MOUNT_ROOT, GenerationRegistry
 from rsiplat.host import Host
@@ -224,20 +225,20 @@ def test_deploy_second_machine_remounts_existing_not_new_child(tmp_path):
     root = tmp_path / "rsi"
     root.mkdir()
     tr = FakeTransport()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         rsi_host_root=root,
-    )
+    ))
     h1 = b.provision(_deploy_req())
     submit1 = next(c for c in tr.calls if c[1] == "submit")
     mount1 = next(p for p in submit1 if p.startswith("--mount="))
     kids1 = sorted(p.name for p in root.iterdir())
     assert len(kids1) == 1
     name = kids1[0]
-    assert f"{RSI_GPFS_PREFIX}/{name}:{RSI_MOUNT_DST}" in mount1
+    assert f"{RJOB_SITE['rsi_gpfs_prefix']}/{name}:{RSI_MOUNT_DST}" in mount1
 
     tr.calls.clear()
     h2 = b.provision(_deploy_req())
@@ -259,13 +260,13 @@ def test_agent_still_cannot_pass_mount_path_on_deploy(tmp_path):
     root = tmp_path / "rsi"
     root.mkdir()
     tr = FakeTransport()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         rsi_host_root=root,
-    )
+    ))
     bad = ResolvedLease(
         id=new_lease_id(),
         spec=LeaseSpec(role=Role.DEPLOY, image="registry.example/img:1", timeout_s=60, gpu=1),
@@ -289,13 +290,13 @@ def test_destroy_default_still_stop_not_delete(tmp_path):
     root = tmp_path / "rsi"
     root.mkdir()
     tr = FakeTransport()
-    b = RjobRlaunchBackend(
+    b = RjobRlaunchBackend(**rjob_site(
         transport=tr,
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
         rsi_host_root=root,
-    )
+    ))
     assert b._delete_job_on_destroy is False
     h = b.provision(_deploy_req(gpu=0))
     tr.calls.clear()

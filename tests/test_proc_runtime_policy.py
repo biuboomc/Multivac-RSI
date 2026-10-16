@@ -4,16 +4,17 @@ import pytest
 
 from rsiplat.compute import process_boundary
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rjob_site import rjob_site
 
 
 def test_proc_runtime_writes_are_explicit_and_do_not_expand_filesystem_roots():
-    ordinary = RjobRlaunchBackend()
-    enabled = RjobRlaunchBackend(proc_runtime_writes=True)
+    ordinary = RjobRlaunchBackend(**rjob_site())
+    enabled = RjobRlaunchBackend(**rjob_site(proc_runtime_writes=True))
     assert not ordinary._process_boundary_policy.get('proc_runtime_writes', False)
     assert enabled._process_boundary_policy['proc_runtime_writes'] is True
     assert enabled._process_boundary_policy['writable_roots'] == ordinary._process_boundary_policy['writable_roots']
     with pytest.raises(ValueError, match='boolean'):
-        RjobRlaunchBackend(proc_runtime_writes='true')
+        RjobRlaunchBackend(**rjob_site(proc_runtime_writes='true'))
 
 
 @pytest.mark.parametrize('unsafe', ['/proc/sys', '/proc/sysrq-trigger', '/proc/irq', '/proc/fs', '/proc/bus'])
