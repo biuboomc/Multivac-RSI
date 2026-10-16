@@ -18,23 +18,33 @@ from rsiplat.candidate import Candidate
 from rsiplat.training import TrainingPlan
 from rsiplat.evaluation_handoff import EvaluationHandoffs
 from rsiplat.operation_jobs import OPERATION_ID_PATTERN, operation_submit_schema
+from rsiplat.provider_errors import redact_provider_text
 
 
 def _digest(value):
     return hashlib.sha256(json.dumps(thaw_json(value),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
+# What a failed job shows the Agent: only the failure code, or also a bounded,
+# credential-redacted stderr tail of its own job (for tasks whose training
+# lease runs Agent code on Agent and public inputs only).
+FAILURE_FEEDBACK=('code','stderr_tail')
+
+
 class TrainingAction:
     def __init__(self,*,adapter,service,artifacts,model,policy,workroot,run_dir,journal,startup_authority,
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
                  max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304,
-                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None):
+                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
+                 failure_feedback='code'):
         if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if type(restore_running) is not bool or restore_running and (ledger is None or recovery_host is None):
             raise ValueError('running restoration requires the original Host and ledger')
         if restore_running and not recovery_host.resumed:raise ValueError('running restoration requires a resumed Host')
         if not isinstance(policy,TrainingRecipePolicy):raise ValueError('training requires a recipe policy')
         if type(allow_model_evolution) is not bool:raise ValueError('model evolution flag must be boolean')
+        if failure_feedback not in FAILURE_FEEDBACK:raise ValueError('training failure_feedback must be code or stderr_tail')
+        self.failure_feedback=failure_feedback
         if any(type(value) is not int or value<1 for value in (max_data_bytes,max_request_bytes,max_parallel)):
             raise ValueError('training limits must be positive integers')
         self.adapter,self.service,self.artifacts=adapter,service,artifacts
@@ -183,6 +193,7 @@ class TrainingAction:
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
             'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution,
+            'failure_feedback':self.failure_feedback,
             'resume_terminal':True,'resume_running':self._running_restore_selected}
 
     def bind_evaluator(self,evaluator):
@@ -247,6 +258,13 @@ class TrainingAction:
         future=entry.get('future')
         if entry['state']=='running' and future is not None and future.done() and future.exception() is not None:
             result['state']='unresolved';result['failure']={'code':'evidence_unresolved','retryable':False}
+        return result
+
+    def _agent_view(self,entry):
+        """Status for the Agent: the sealed projection plus any configured failure feedback."""
+        result=self._project(entry)
+        if result.get('failure',{}).get('code')=='training_failed' and entry.get('failure_feedback'):
+            result['failure']={**result['failure'],**entry['failure_feedback']}
         return result
 
     def _persist(self,entry):
@@ -314,6 +332,9 @@ class TrainingAction:
               'log_tail':tail(getattr(result,'log_tail',''))}
         try:(self.root/entry['id']/'private_failure.json').write_text(json.dumps(body),encoding='utf-8')
         except OSError:pass  # Diagnostics never change the recorded training outcome.
+        if self.failure_feedback=='stderr_tail':
+            entry['failure_feedback']={'exit_code':body['exit_code'],'timed_out':body['timed_out'],
+                                       'stderr_tail':redact_provider_text(body['stderr_tail'])}
 
     def _run(self,entry,restored=None):
         if restored is None:service,capture=self.service.with_receipt_capture()
@@ -362,8 +383,8 @@ class TrainingAction:
             if type(timeout) not in (int,float) or not 0<timeout<=120:raise TaskActionError('training observation timeout must be between zero and 120 seconds')
             try:future.result(timeout=timeout)
             except FutureTimeout:
-                with self._lock:return {**self._project(entry),'observation_timed_out':True}
-        with self._lock:return self._project(entry)
+                with self._lock:return {**self._agent_view(entry),'observation_timed_out':True}
+        with self._lock:return self._agent_view(entry)
 
     def close(self):
         with self._lock:self._closed=True

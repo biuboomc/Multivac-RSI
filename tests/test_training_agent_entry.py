@@ -310,3 +310,30 @@ def test_failed_training_retains_private_command_text_outside_agent_result(entry
     assert private['schema_version']=='rsiplat.training_failure.v1'
     assert private['exit_code']==7 and private['timed_out'] is False
     assert 'fixture-private-stderr' in private['stderr_tail']
+
+
+def test_stderr_tail_feedback_shows_the_agent_its_own_failure_without_changing_sealed_state(entry,prepared):
+    host,action,cli,write=entry
+    script=prepared[3]
+    script.write_text(script.read_text()+"\nimport sys\nprint('fixture-own-stderr sk-'+'A'*24,file=sys.stderr)\nraise SystemExit(7)\n")
+    action.fixed_inputs={'fixture':host.artifacts.add_path(script.parent)}
+    action.failure_feedback='stderr_tail'
+    assert cli('describe')['result']['failure_feedback']=='stderr_tail'
+    write('request.json');cli('submit','--path','request.json','--request-id','exits')
+    result=cli('wait','exits')['result']
+    failure=result['failure']
+    assert failure['code']=='training_failed' and failure['exit_code']==7 and failure['timed_out'] is False
+    assert 'fixture-own-stderr' in failure['stderr_tail'] and 'A'*24 not in failure['stderr_tail']
+    assert cli('status','exits')['result']['failure']==failure
+    persisted=json.loads((action.root/'exits/state.json').read_text())
+    assert persisted['failure']=={'code':'training_failed','retryable':False}
+
+
+def test_failure_feedback_is_a_validated_training_launch_field(tmp_path):
+    from rsiplat.training_launch import parse_training_launch
+    base={'adapter_config':{'adapter':'python_method'},'recipe':{},'mutable_fields':[],
+          'model':{'path':'model','sha256':'0'*64}}
+    assert 'failure_feedback' not in parse_training_launch(base,tmp_path)
+    assert parse_training_launch({**base,'failure_feedback':'stderr_tail'},tmp_path)['failure_feedback']=='stderr_tail'
+    with pytest.raises(ValueError,match='failure_feedback'):
+        parse_training_launch({**base,'failure_feedback':'all'},tmp_path)

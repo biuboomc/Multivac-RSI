@@ -111,6 +111,11 @@ python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
 `RSI_DRIVER_RETRIES`/`RSI_DRIVER_RETRY_BACKOFF_S`/`RSI_DRIVER_RETRY_BACKOFF_CAP_S`，
 以及Agent的`session_grace_s`（省略时取min(900, timeout_s/10)）。
 
+训练失败时Agent默认只看到`training_failed`；训练配置`failure_feedback`设为
+`stderr_tail`时，状态里另带退出码和其训练作业stderr的末尾（有界、去除凭据）。
+只应在训练租约里只有Agent代码、Agent数据和公开输入的任务上启用；AIME示例
+启用，因为原PostTrainBench的Agent本就直接看到自己训练的输出。
+
 Gödel被评策略模型的token预算也是配置。`budget_scope`为`run`（默认）时，
 `max_total_tokens`是整个run所有评测共用的上限；为`evaluation`时，它是
 每次评测（参考、每次尝试、最终协议的两个求解器）各自的上限，循环内的

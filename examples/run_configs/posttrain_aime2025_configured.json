@@ -227,6 +227,7 @@
     "data_roots": [
       "methods"
     ],
-    "allow_model_evolution": false
+    "allow_model_evolution": false,
+    "failure_feedback": "stderr_tail"
   }
 }

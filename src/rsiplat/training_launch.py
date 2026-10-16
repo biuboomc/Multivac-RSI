@@ -6,14 +6,15 @@ import re
 from rsiplat.config_snapshot import thaw_json, freeze_json
 from rsiplat.training import TrainingRecipePolicy
 from rsiplat.training_runtime import training_adapter_from_config, default_training_registry
-from rsiplat.training_action import TrainingAction
+from rsiplat.training_action import FAILURE_FEEDBACK, TrainingAction
 from rsiplat.workspace_inputs import workspace_relative
 from rsiplat.operation_startup import startup_sources
 
 
 def parse_training_launch(value,config_dir):
     allowed={'adapter_config','model','recipe','mutable_fields','data_roots','assets','max_parallel',
-             'max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes'}
+             'max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes',
+             'failure_feedback'}
     if not isinstance(value,Mapping) or set(value)-allowed:raise ValueError('unknown training launch fields')
     if not isinstance(value.get('adapter_config'),Mapping) or not isinstance(value['adapter_config'].get('adapter'),str):
         raise ValueError('training adapter_config must select an adapter')
@@ -42,6 +43,9 @@ def parse_training_launch(value,config_dir):
     evolution=value.get('allow_model_evolution',False)
     if type(evolution) is not bool:raise ValueError('allow_model_evolution must be boolean')
     result['allow_model_evolution']=evolution
+    if 'failure_feedback' in value:
+        if value['failure_feedback'] not in FAILURE_FEEDBACK:raise ValueError('training failure_feedback must be code or stderr_tail')
+        result['failure_feedback']=value['failure_feedback']
     result['mutable_fields']=list(value.get('mutable_fields',[]))
     return result
 
@@ -66,7 +70,8 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
-        fixed_inputs=fixed,**{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
+        fixed_inputs=fixed,failure_feedback=configuration.get('failure_feedback','code'),
+        **{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)
     host.trajectory_journal().append('training_configured',recipe_policy_sha256=action.policy.sha256,
