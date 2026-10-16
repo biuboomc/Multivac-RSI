@@ -66,6 +66,28 @@ def test_timeout_returns_actual_exit_and_output_overflow_is_not_accepted(worker)
     assert exceeded.state=='failed' and exceeded.result is None
 
 
+def test_admitted_command_is_pending_until_its_process_is_registered(tmp_path):
+    import threading
+    released,launched=threading.Event(),threading.Event()
+    def launch(resource,request):
+        launched.set();assert released.wait(5)
+        return subprocess.Popen(list(request.argv),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,start_new_session=True)
+    supervisor=WorkerExecutionSupervisor(DurableExecutionAdmission(tmp_path,authority_sha256='a'*64),launcher=launch)
+    request=ExecutionRequest('slow-start',(sys.executable,'-c','pass'),{},5)
+    began=[]
+    thread=threading.Thread(target=lambda:began.append(supervisor.begin('worker-one',request)))
+    try:
+        thread.start();assert launched.wait(5)
+        handle=supervisor.lookup('worker-one','slow-start')
+        assert supervisor.observe('worker-one',handle).state=='pending'
+        with pytest.raises(BackendObservationError):supervisor.observe('different-worker',handle)
+        released.set();thread.join(5)
+        assert began==[handle] and terminal(supervisor,'worker-one',handle).state=='completed'
+    finally:
+        released.set();thread.join(5);supervisor.close()
+
+
 def test_lost_supervisor_does_not_restart_admitted_work(worker):
     supervisor,calls,root=worker
     request=ExecutionRequest('one',(sys.executable,'-c','pass'),{},5)

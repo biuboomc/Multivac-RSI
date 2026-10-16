@@ -32,6 +32,9 @@ class DurableExecutionAdmission:
         if folder.is_symlink():raise ValueError('execution admission resource directory is linked')
         return folder/(request_id+'.json'),digest
 
+    def handle_id(self,resource,request_id):
+        return 'command-'+self._identity(resource,request_id)[1]+'-'+request_id
+
     @staticmethod
     def _encoded(body):
         return json.dumps(body,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode('utf-8')

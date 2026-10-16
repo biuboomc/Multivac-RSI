@@ -44,6 +44,8 @@ class WorkerExecutionSupervisor:
         self.admission,self.launcher=admission,launcher
         self.max_output_bytes=max_output_bytes
         self._entries={};self._threads=[];self._lock=threading.RLock()
+        # Handles whose admission may be visible while begin has not yet registered the process.
+        self._dispatching={}
 
     def begin(self,resource,request):
         def dispatch(resource,request,handle):
@@ -58,7 +60,16 @@ class WorkerExecutionSupervisor:
             thread=threading.Thread(target=self._monitor,args=(entry,),daemon=True)
             with self._lock:self._entries[handle.id]=entry;self._threads.append(thread)
             thread.start()
-        return self.admission.begin(resource,request,dispatch)
+        key=self.admission.handle_id(resource,request.request_id)
+        with self._lock:
+            count=self._dispatching.get(key,(0,))[0]
+            self._dispatching[key]=(count+1,resource,request.sha256)
+        try:return self.admission.begin(resource,request,dispatch)
+        finally:
+            with self._lock:
+                count,*identity=self._dispatching[key]
+                if count==1:del self._dispatching[key]
+                else:self._dispatching[key]=(count-1,*identity)
 
     def lookup(self,resource,request_id):return self.admission.lookup(resource,request_id)
 
@@ -70,6 +81,11 @@ class WorkerExecutionSupervisor:
         return entry
 
     def observe(self,resource,handle):
+        if isinstance(handle,ExecutionHandle):
+            with self._lock:
+                dispatching=handle.id not in self._entries and self._dispatching.get(handle.id)
+            if dispatching and dispatching[1:]==(resource,handle.request_sha256):
+                return ExecutionObservation(handle,'pending')
         entry=self._entry(resource,handle)
         with entry.lock:
             if entry.failure is not None:raise BackendObservationError(entry.failure)
