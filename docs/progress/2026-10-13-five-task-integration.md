@@ -152,6 +152,28 @@ SIGTERM后退出但未释放3个rjob worker，需人工 `rjob delete`。`731897f
 
 每项任务都有configured路径的验收运行；旧路径运行仅作对照保留，旧代码可从git历史恢复。
 
+## 任务绑定移出插件代码（2026-10-16，`8c6264d`）
+
+评测插件和打分后端里残留的任务专属常量全部改为run config的必填项，换模型或数据集只需改配置：
+
+- AAR、AIME、Gödel 的最终对比使用 `reference_id`（AAR去掉了 `package_id` 校验）；
+- AIME 的评测器、模板与数据集摘要，AI4AI 的资产摘要与 `policy_start`；
+- 模型架构从reference模型的 `config.json` 读取（`model_architecture.declared_architecture`），
+  不再写死Llama；真实MiniCPM声明的仍是 `LlamaForCausalLM`，验收运行的行为不变，
+  只有新运行的评测器指纹会变。
+
+同时去掉了平台代码里的模型与站点默认值：OpenCode/Pi网关未配置模型时报错而不是回落到
+`gemini-3.8-flash`，`serve.py` 删除未使用的站点路径常量。
+
+仍留在代码中的部署级默认值（不是任务配置，列为后续工作）：
+- rjob后端的计费组、镜像、SSH网关、命名空间、GPFS根路径与回落用户名，
+  需改为由site profile注入（约15个测试文件、3个smoke脚本受影响）；
+- 示例run config中的站点路径、镜像与网关地址，可改为site profile占位符。
+
+## 轨迹审阅
+
+五项验收运行的RSI过程审阅见 `2026-10-16-rsi-trajectory-review.md`。
+
 ## 待办
 
 1. Driver密钥可被Agent读取。已核实路径：deepseek-harness-sdk 0.1.5rc1 以
