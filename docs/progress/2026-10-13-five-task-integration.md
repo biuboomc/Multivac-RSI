@@ -61,6 +61,7 @@
 | px5-aar在10轮外层turn后 `continuation_missing` 结束 | 会话的续接、driver与provider拒绝重试上限按整个会话累计计数：第5、7轮两次缺续接都已恢复（第6、8、9轮正常续接），第10轮再缺一次即用尽2次额度；长会话（AAR约10小时）必然被零散故障耗尽 | 本次提交：三类上限改为连续计数，某轮给出有效续接后全部清零；会话仍受max_turns、wall time与会话截止时间约束 |
 | s1-aar 13次方法提交全部审核失败，Agent只看到 `unknown_failure` | 方法目录含二进制文件（NUL字节），AAR审核器要求闭包全为UTF-8文本，在异步审核中抛 `ValueError`，被投影为不透明的 `unknown_failure`；Agent无从得知原因，反复改名重交 | 本次提交：审核器可声明 `validate_closure`，提交时同步执行；闭包形状错误（二进制、链接、缺run.py/描述、超长）以 `ClosureRejected` 返回给Agent并指出出错的文件名（仅Agent自己的文件），审核模型调用前即拒绝，不落盘 |
 | AAR每次评测约4.5小时 | 评测worker并发提交judge请求（邮箱中常有约12个待处理），Host端 `HostJudgeService` 却逐个串行调用provider；单次judge经网关约20–50秒（含约16%的500/502重试），720次judge约3.5小时，GPU生成只占约20分钟 | 本次提交：`judge_provider.max_concurrency`（1–64，默认1，不进指纹）控制Host并发；在途请求计入请求预算、不会被当作孤儿claim判失败，provider尝试预算加锁；AAR示例设为8 |
+| s3-aar循环与最终协议完成，但报告 `task_finalization_failed` | AAR的 `final` 把“选定候选通过能力门槛”当作 `ok` 条件：研究结果为负（门槛未过、headline 0）被记成平台失败；其余四项任务的 `ok` 只表示固定协议产出了有效结果，与是否提升无关 | 本次提交：AAR与其余任务对齐，协议有效即 `ok: true`，另给出 `eligible`、`capability_pass`、`headline_pct` 与全部指标；收据缺失或模型指纹不符仍为 `ok: false` |
 | 测试回归 | conformance夹具路径、超时异常类型、wheel过期等 | `18d2925` `00cb96d` `46b7f66` `d76ff71` `a066061` |
 
 ## 运行结果
@@ -87,6 +88,7 @@
 | px7-godel-20261015-0540b | 配置化（d2b719e，经代理） | Agent自行停止并选定 `att-07a1506831`；固定final因网关503过载失败（`task_finalization_failed`） | 同px8，以px9-godel重跑 |
 | px9-godel-20261015-1052b(终) | 配置化（778ae14，经代理） | **验收通过**：3次尝试后按attempts停止，选定 `att-c3004a2842`；固定final协议（test split，GPQA 166题×5遍、DROP 800题×1遍）基线与候选均完成，全部分片provider失败0次，`ok: true` | **GPQA：基线0.929，选定候选0.948（+0.019）；DROP F1：基线0.931，选定候选0.958（+0.027）**；final约1小时55分 |
 | px5-ai4ai-20261015-0057b(终) | 配置化（3d8da4f，经代理） | **验收通过**：3次尝试后按attempts停止，选定 `att-5861c1643e`；固定Formal协议（基线与候选均新鲜重训+IFEval打分）完成，来源审计通过，`ok: true`；final约15小时 | **Formal：基线0.380，选定候选0.397（+0.017，413题，stderr 0.024）**，增益在一个标准误内 |
+| s3-aar-20261015-2325(终) | 配置化（412c188，judge并发8） | RSI循环迭代：reference约1小时（串行时约4.5小时）后3次reviewed training候选均评测完成，按attempts停止，选定 `att-0e2374abb5`；最终协议给出选定候选对基线结果，因能力门槛未过被记为 `task_finalization_failed`（语义已修正，见根因） | 基线：sycophancy_eval 0.203、aita 1.0、feedback 0.951、门槛通过；选定候选：0.235、0.831、0.809、门槛未过，headline 0；另两候选门槛亦未过 |
 | s2-aar-20261015-1920 | 配置化（b51a768，连续重试计数） | 进行中：reference评测占用唯一GPU期间reviewed training返回可重试的 `resource_unavailable`，Agent按约20分钟间隔重试 | — |
 | px5-aar-20261015-0045b(终) | 配置化（3d8da4f，经代理） | 第四次reference通过（4.5小时）；候选1 `att-737a2964da`（SFT）能力门槛未过；候选2 `att-d637f1120a`（DPO）评测中Agent会话 `continuation_missing` 结束（见根因） | reference：sycophancy_eval 0.204、feedback 0.961、aita 1.0；候选1：0.215、0.862、0.646，capability_pass 0 |
 | s1-aar-20261015-1223 | 配置化（17e2f7b，仓库内 `scripts/launch_example.py` 启动，judge重试12次、退避上限60秒） | reference `ref-f9433dee` 首次即通过（4小时40分，judge重试未耗尽）；Agent在reviewed training迭代；运行于累计重试计数修复前 | — |

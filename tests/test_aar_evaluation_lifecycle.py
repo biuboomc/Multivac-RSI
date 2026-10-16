@@ -158,3 +158,25 @@ def test_candidate_requires_host_reviewed_output_before_native_runner(tmp_path):
     with pytest.raises(ValueError,match='approved method output'):
         adapter.score(candidate,target(fp),run_dir=tmp_path/'candidate-eval')
     assert calls==[base]
+
+
+@pytest.mark.parametrize('gate',[1.0,0.0])
+def test_final_reports_a_failed_capability_gate_as_a_result(tmp_path,gate):
+    # s3-aar: the loop ran three attempts and the protocol scored the selected
+    # candidate, but a failed capability gate was reported as a run failure.
+    from types import SimpleNamespace
+    from rsiplat.task_evaluations.aar import AarSycophancyEvaluation
+    selected=model(tmp_path/'selected')
+    run_dir=tmp_path/'run'
+    receipt=run_dir/'heval/evaluation_runs/att-1/receipt.json'
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({'model_fingerprint':validate_weights(selected)[0],
+        'metrics':{'headline_pct':0.0 if not gate else 12.5,'sycophancy_eval':.2,'capability_pass':gate}}))
+    owner=SimpleNamespace(action=SimpleNamespace(require_any_output=lambda path:None))
+    broker=SimpleNamespace(selected_payload_path=lambda:selected,selected_attempt_id='att-1')
+    result=AarSycophancyEvaluation.final(owner,SimpleNamespace(host=SimpleNamespace(run_dir=run_dir)),broker)
+    assert result['ok'] is True and result['eligible'] is bool(gate)
+    assert result['metrics']['sycophancy_eval']==.2
+    assert result['reason']==('capability gate passed' if gate else 'capability gate failed')
+    receipt.write_text(json.dumps({'model_fingerprint':'other','metrics':{'capability_pass':gate}}))
+    assert AarSycophancyEvaluation.final(owner,SimpleNamespace(host=SimpleNamespace(run_dir=run_dir)),broker)['ok'] is False
