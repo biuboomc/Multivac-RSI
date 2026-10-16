@@ -35,10 +35,10 @@ class MonitorIndex:
                         break
                     signature = []
                     for name in ("monitor_trajectory.jsonl", "gate_audit.jsonl", "control/monitor_runtime.json",
-                                 "control/monitor_result.json", "heval/broker_state.json"):
+                                 "control/monitor_result.json", "heval/broker_state.json", "ledger.jsonl", "task_spec.json"):
                         try:
                             stat = (run / name).stat()
-                            signature.append((stat.st_mtime_ns, stat.st_size))
+                            signature.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
                         except OSError:
                             signature.append(None)
                     if signature[2] is not None:

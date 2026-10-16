@@ -14,6 +14,18 @@
     return data;
   }
   function info(container, label, value) { const row = node('div', undefined, 'info'); row.append(node('span', label, 'muted'), node('span', value == null ? '未知' : String(value))); container.append(row); }
+  const number = v => typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString(undefined, {maximumFractionDigits: 2}) : '未知';
+  const hours = v => v == null ? '未知' : number(v / 3600) + ' GPU·h';
+  function renderUsageOverview() {
+    const box = $('usage-overview'); box.replaceChildren();
+    const known = state.runs.filter(r => r.usage?.status === 'recorded');
+    const total = field => known.length ? known.reduce((sum, r) => sum + r.usage[field], 0) : null;
+    [['已记账 Token', number(total('settled_tokens'))], ['未决预留上界', number(total('reserved_tokens'))],
+      ['累计已结算卡时', hours(total('gpu_s'))]].forEach(([label, value]) => {
+      const card = node('div', undefined, 'usage-card'); card.append(node('span', label, 'muted'), node('strong', value)); box.append(card);
+    });
+    box.append(node('p', `覆盖 ${known.length} / ${state.runs.length} 个运行的有效账本；合计包含历史运行。预留含结果不明请求，卡时为持有时长，不是 GPU 利用率。`, 'muted'));
+  }
   async function select(id) { state.selected = id; state.metric = null; state.source = null; $('raw-rows').replaceChildren(); $('score-receipt').hidden=true; render();
     try {const detail=await api('/api/runs/'+id);if(state.selected!==id)return;state.runs=state.runs.map(r=>r.id===id?detail:r);render();if(state.tab==='raw')loadSources();}catch(e){error(e);}}
   function error(e) { $('error').hidden = false; $('error').textContent = '观测不可用：' + e.message + '。保留最后画面，不推断任务停止。'; }
@@ -36,9 +48,12 @@
       const rounds = node('td', String(r.completed_attempts ?? '—') + ' 次完成评测'); rounds.append(node('div', r.selected_attempt ? '选择 ' + r.selected_attempt : '尚无最终选择', 'muted'));
       const heartbeat = node('td', r.heartbeat_age_s == null ? '未接入心跳' : Math.round(r.heartbeat_age_s) + ' 秒前');
       heartbeat.append(node('div', r.historical ? '未接心跳；动作时间 '+date(r.latest_action_at) : date(r.observed_at), 'muted'));
-      tr.append(name, action, rounds, heartbeat); $('runs').append(tr);
+      const usage = node('td', number(r.usage?.settled_tokens) + ' tokens');
+      usage.append(node('div', hours(r.usage?.gpu_s), 'muted'));
+      if (r.usage?.reserved_tokens) usage.append(node('div', '预留 ≤ ' + number(r.usage.reserved_tokens), 'muted'));
+      tr.append(name, action, rounds, usage, heartbeat); $('runs').append(tr);
     });
-    renderDetail(); renderScores(); renderEvents();
+    renderUsageOverview(); renderDetail(); renderScores(); renderEvents();
   }
   function renderDetail() {
     const r = active(), detail = $('detail'); detail.replaceChildren();
@@ -49,6 +64,7 @@
     if (!r) return;
     if (state.tab === 'summary') {
       info(detail, '当前状态', statuses[r.status]); info(detail, 'Agent 会话', r.agent_status);
+      info(detail, '已记账 Token / 已结算卡时', number(r.usage?.settled_tokens) + ' / ' + hours(r.usage?.gpu_s));
       info(detail, '最新动作', r.latest_action); info(detail, '动作时间', date(r.latest_action_at));
       info(detail, '研究层', r.layer); info(detail, '所选候选', r.selected_attempt);
       const recent = (r.recent_events || []).filter(e => e.rationale || e.changed_surface).slice(-1)[0];
@@ -57,13 +73,34 @@
       if (r.report && r.report.task_finalization) { const p = node('pre'); p.textContent = JSON.stringify(r.report.task_finalization, null, 2); detail.append(p); }
     } else if (state.tab === 'resources') {
       info(detail, '控制进程', r.controller_pid); info(detail, '最近心跳', date(r.observed_at));
+      const u = r.usage || {}, limits = u.limits || {};
+      detail.append(node('h3', 'Token 用量与预算'));
+      info(detail, '已结算 Token（输入 + 输出）', number(u.settled_tokens));
+      info(detail, '未决预留上界（含结果不明）', number(u.reserved_tokens));
+      info(detail, '未决请求数 / 结果不明数', number(u.pending_requests) + ' / ' + number(u.uncertain_requests));
+      info(detail, '结果不明请求的预留上界', number(u.uncertain_tokens_bound));
+      info(detail, '累计 Token 上限', Object.hasOwn(limits, 'llm_tokens') && limits.llm_tokens === null ? '未设累计上限' : number(limits.llm_tokens));
+      info(detail, '剩余额度（扣除预留）', Object.hasOwn(limits, 'llm_tokens') && limits.llm_tokens === null ? '未设累计上限' : number(u.remaining_tokens));
+      detail.append(node('p', 'Token 为账本记录的总量；输入、输出、推理的独立明细未记录时不推算。结果不明请求的实际用量仍未知。', 'muted'));
+      if (u.issue) info(detail, '账本观测异常', u.issue);
+      if (u.partial_tail) detail.append(node('p', '有一条尚未写完的记录，当前合计只包含完整记录。', 'muted'));
+      detail.append(node('h3', '算力持有与预算'));
+      info(detail, '累计已结算卡时（含基础设施故障）', hours(u.gpu_s));
+      info(detail, '计入任务预算的卡时', hours(u.charged_gpu_s));
+      info(detail, 'GPU 卡时预算', hours(limits.gpu_s));
+      info(detail, '并发 GPU 上限 / 单租约 GPU 上限', number(limits.max_concurrent_gpus) + ' / ' + number(limits.max_gpu_per_lease));
+      info(detail, '累计排队 / 配置时长（小时）', number(u.queued_s == null ? null : u.queued_s / 3600) + ' / ' + number(u.provisioning_s == null ? null : u.provisioning_s / 3600));
+      detail.append(node('p', '卡时在租约结算后入账，尚未结束的持有时长未计入。以下规格是申请值；缓存状态与心跳时间一起阅读，旧记录不能证明当前分配。', 'muted'));
+      detail.append(node('h3', '算力申请与租约'));
       if (!(r.resources || []).length) detail.append(node('p', '暂无已记录资源观测；不表示 GPU 使用量为 0。', 'muted'));
       (r.resources || []).forEach(resource => { const block = node('div', undefined, 'resource');
         block.append(node('strong', resource.role || '资源'));
         info(block, '租约', resource.lease_id); info(block, '缓存状态', resource.state);
         info(block, '申请形状', `${resource.requested_gpu ?? '?'} GPU / ${resource.cpu ?? '?'} CPU / ${resource.mem_gb ?? '?'} GB`);
+        if (resource.gpu_s != null) info(block, '已结算卡时', hours(resource.gpu_s));
+        if (resource.held_s != null) info(block, '已结算持有时长（小时）', number(resource.held_s / 3600));
         info(block, 'GPU 利用率', resource.gpu_utilization == null ? '未测量' : resource.gpu_utilization + '%');
-        info(block, '观测来源', resource.source); detail.append(block);
+        info(block, '观测来源', resource.request_source || resource.source); detail.append(block);
       });
     } else { detail.append(node('p', '逐条查看已记录事件。历史原生归档如已脱敏会明确标注，不将其称为无损原件。', 'muted')); }
   }

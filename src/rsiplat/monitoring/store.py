@@ -15,8 +15,11 @@ import tarfile
 import threading
 import time
 
+from rsiplat.monitoring.usage import read_usage
+
 
 DEFAULT_LAYOUT = {
+    "compute_requests": ["control/*/*/compute/*/lease.json", "*/control/*/*/compute/*/lease.json"],
     "events": ["monitor_trajectory.jsonl", "gate_audit.jsonl"],
     "broker": ["heval/broker_state.json"],
     "receipts": ["heval/evaluation_runs/*/receipt.json", "formal_host/**/receipt.json"],
@@ -234,6 +237,42 @@ class RunStore:
         if failure and not heartbeat and not outcome:
             status = "failed"
         brokers = [self.read_json(run, p)[0] for p in self.paths(run, "broker")]
+        usage = dict(read_usage(self, run))
+        budget = task.get('budget') or {}
+        usage['limits'] = {name: budget[name] for name in ('llm_tokens', 'gpu_s', 'wall_s',
+            'lease_count', 'max_concurrent_gpus', 'max_concurrent_leases', 'max_gpu_per_lease') if name in budget}
+        cap = budget.get('llm_tokens')
+        usage['remaining_tokens'] = (cap - usage['settled_tokens'] - usage['reserved_tokens']
+            if type(cap) is int and usage['status'] == 'recorded' else None)
+        resources = {r['lease_id']: dict(r) for r in usage['leases']}
+        for path in self.paths(run, 'compute_requests'):
+            envelope, issue = self.read_json(run, path)
+            body = envelope.get('binding', {})
+            payload = body.get('payload', {}) if isinstance(body, dict) else {}
+            if not isinstance(payload, dict):
+                continue
+            lid = payload.get('lease_id')
+            anchor = usage.get('compute_links', {}).get(lid)
+            if issue or not anchor or envelope.get('sha256') != anchor:
+                continue
+            from rsiplat.operation_compute import encoded
+            if hashlib.sha256(encoded(body)).hexdigest() != anchor or body.get('phase') != 'lease_request':
+                continue
+            spec = payload.get('spec', {})
+            if not isinstance(spec, dict):
+                continue
+            row = resources.setdefault(lid, {'lease_id': lid, 'state': 'unknown'})
+            row.update({'role': payload.get('role'), 'requested_gpu': spec.get('gpu'),
+                'cpu': spec.get('cpu'), 'mem_gb': spec.get('mem_gb'),
+                'request_source': path.relative_to(run).as_posix()})
+        for row in heartbeat.get('resources', []):
+            if isinstance(row, dict) and row.get('lease_id'):
+                existing = resources.setdefault(row['lease_id'], {})
+                recorded_state = existing.get('state')
+                existing.update(row)
+                if recorded_state in {'RELEASED', 'FAILED', 'TIMEOUT', 'KILLED', 'REJECTED'}:
+                    existing['state'] = recorded_state
+        usage.pop('compute_links', None)
         return {"id": key, "name": run.name, "task": task.get("task_id", run.name),
                 "parent_run_id": task.get("extra", {}).get("parent_run_id"),
                 "layer": task.get("extra", {}).get("rsi_depth"),
@@ -244,7 +283,8 @@ class RunStore:
                 "latest_action": last.get("event", last.get("op")), "latest_action_at": last.get("ts"),
                 "completed_attempts": sum(len(b.get("history", [])) for b in brokers),
                 "selected_attempt": next((b.get("selected_attempt_id") for b in brokers if b.get("selected_attempt_id")), None),
-                "resources": heartbeat.get("resources", []), "phase": heartbeat.get("phase"),
+                "resources": list(resources.values()), "phase": heartbeat.get("phase"),
+                "usage": usage,
                 "observation_error": heartbeat.get("observation_error"),
                 "report": outcome, "recent_events": events[-25:],
                 "historical": not bool(heartbeat), "score_series": self.scores(run, brokers)}
