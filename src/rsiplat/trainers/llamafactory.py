@@ -12,6 +12,49 @@ from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.training import TrainingCapabilities, TrainingInputError, TrainingPlan
 
 
+# LlamaFactory's default column names per formatting.
+_DEFAULT_COLUMNS={'alpaca':('instruction','output'),'sharegpt':('conversations',)}
+
+
+def _first_record(path:Path):
+    with path.open(encoding='utf-8') as stream:
+        if path.suffix=='.jsonl':
+            line=next((line for line in stream if line.strip()),None)
+            return None if line is None else json.loads(line)
+        rows=json.load(stream)
+    return rows[0] if isinstance(rows,list) and rows else None
+
+
+def _check_local_dataset(root:Path,name:str,entry)->None:
+    """Refuse an entry LlamaFactory cannot load before a GPU is leased."""
+    if not isinstance(entry,Mapping) or not isinstance(entry.get('file_name'),str) or not entry['file_name']:
+        raise TrainingInputError(f'dataset_info.json entry {name!r} must be an object with "file_name", '
+                                 'a file in the data directory')
+    relative=Path(entry['file_name'])
+    if relative.is_absolute() or '..' in relative.parts or not (root/relative).is_file():
+        raise TrainingInputError(f'dataset_info.json entry {name!r} file_name {entry["file_name"]!r} '
+                                 'is not a file in the data directory')
+    formatting=entry.get('formatting','alpaca')
+    if formatting not in _DEFAULT_COLUMNS:
+        raise TrainingInputError(f'dataset_info.json entry {name!r} formatting must be alpaca or sharegpt')
+    columns=entry.get('columns',{})
+    if not isinstance(columns,Mapping):
+        raise TrainingInputError(f'dataset_info.json entry {name!r} columns must be an object')
+    if formatting=='alpaca':
+        required=(columns.get('prompt','instruction'),columns.get('response','output'))
+    else:
+        required=(columns.get('messages','conversations'),)
+    try:
+        record=_first_record(root/relative)
+    except (UnicodeDecodeError,json.JSONDecodeError):
+        raise TrainingInputError(f'dataset {name!r} file must be JSON or JSON Lines') from None
+    if not isinstance(record,Mapping):
+        raise TrainingInputError(f'dataset {name!r} file must hold at least one JSON object record')
+    absent=[column for column in required if column not in record]
+    if absent:
+        raise TrainingInputError(f'dataset {name!r} records lack the {formatting} columns '+', '.join(map(repr,absent))
+                                 +'; rename the fields or map them with "columns" in dataset_info.json')
+
 @dataclass(frozen=True)
 class LlamaFactoryAdapter:
     lease: LeaseSpec
@@ -66,6 +109,8 @@ class LlamaFactoryAdapter:
         if missing:
             raise TrainingInputError('dataset_info.json must have a top-level entry for each recipe dataset; missing: '
                                      +', '.join(missing))
+        for name in (name.strip() for name in names.split(',') if name.strip()):
+            _check_local_dataset(dataset,name,declared[name])
         prepared.update({'model_name_or_path':'{input:model}','dataset_dir':'{input:data}',
                          'output_dir':'{output}','do_train':True,'overwrite_output_dir':False})
         document=json.dumps(prepared,ensure_ascii=False,allow_nan=False)
