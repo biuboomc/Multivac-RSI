@@ -139,5 +139,8 @@ RunConfig.check和显式check_plugins。没有检查私有资产内容或访问�
 端点（`initial.driver`），Agent 改写 `self/harness`，由同一 Driver 驱动的真实 DSH 会话
 评分（评测插件 `rsibench-gpqa-harness`，会话经 Host 计量 proxy 访问外部端点）。`task_setup.options.overrides` 为本次运行替换
 包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
-下一代用 `scripts/launch_example.py ... --parent-run <上一代 run_id>` 启动。
+`self_iteration.generations` 是一次运行内的代数上限：控制器在 `<run_dir>/generations/gen<k>`
+依次运行各代，后一代从前一代的晋升产物开始（权重：托管 Driver 部署晋升的 checkpoint；
+harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停止，无需再次启动。
+`--parent-run <run_id>[/generations/gen<k>]` 只用于从一次已结束运行的某一代接着跑。
 细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。

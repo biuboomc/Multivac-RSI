@@ -10,9 +10,10 @@ dial back to, run and record directories, the rjob deployment values (charged
 group, image, SSH gateway/namespace/user, GPFS mapping), credential files and
 the controller's network and temporary-directory environment.
 
-``--parent-run`` starts the next self-iteration generation from a finished run
-under the site's runs root; the parent's promotion decision selects the model
-or harness this run begins from.
+A self-iteration run advances its generations itself (``self_iteration.generations``).
+``--parent-run`` only continues from a finished run, or one of its generations
+(``RUN_ID/generations/gen<k>``), under the site's runs root; that run's promotion
+decision selects the model or harness this run begins from.
 
 The committed HEAD is archived into an immutable snapshot, so a running
 controller never sees later edits. Credentials are read from their files into

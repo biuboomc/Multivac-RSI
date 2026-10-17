@@ -201,6 +201,7 @@
       "reference": "generation_harness",
       "metric": "accuracy",
       "min_delta": 0.0
-    }
+    },
+    "generations": 3
   }
 }

@@ -7,13 +7,14 @@ external endpoint; its harness evaluation sessions reach it through a metered
 Host proxy. A run seeds it into the Agent's own DSH
 profile and into the writable candidate `self/harness`. When a selected
 candidate beats the generation on the fixed final evaluation, it is promoted to
-`<run_dir>/self_iteration/generation/harness` and a child run started with
-`--parent-run <run_dir>` uses it as its generation.
+`self_iteration/generation/harness` of that generation, and the same run goes on
+to the next generation with it: `self_iteration.generations` bounds how many
+generations one launch runs, in `<run_dir>/generations/gen<k>`.
 
 `examples/run_configs/self_weights_gpqa.json` iterates the Driver weights
 instead: the managed vLLM Driver serves the generation model, the Agent trains
-it, and a promoted checkpoint is what the child run's Driver serves.
+it, and a promoted checkpoint is what the next generation's Driver serves.
 
 `examples/run_configs/self_weights_gpqa_chain.json` checks the weights chain
 end to end with the prepared round in `gpqa_weights_chain/` and `always`
-promotion, so the trained checkpoint drives the child run whatever its score.
+promotion, so the trained checkpoint drives generation 1 whatever its score.

@@ -330,3 +330,90 @@ def test_run_config_names_the_external_driver_once(tmp_path):
     config = RunConfig.load(path)
     assert config.agent["driver"]["base_url"] == EXTERNAL["base_url"]
     assert config.agent["driver"]["model"] == EXTERNAL["model"]
+
+
+def _chain_config(tmp_path, generations, mode="always"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path, raw = setup_config(tmp_path)
+    _harness(tmp_path / "harness0")
+    raw["self_iteration"] = {"subject": "harness", "initial": {"driver": dict(EXTERNAL), "harness": "harness0"},
+                             "promotion": {"mode": mode, "reference": "generation", "metric": "accuracy"}
+                             if mode == "after_final" else {"mode": mode}, "generations": generations}
+    path.write_text(json.dumps(raw))
+    return RunConfig.load(path)
+
+
+def _fake_generation(tmp_path, promote_until):
+    """A configured run of one generation: begin, edit the harness, promote."""
+    from rsiplat.config_snapshot import thaw_json
+    seen = []
+
+    def run(config, *, adapter_registry=None, resume=None):
+        assert resume is None and not config.run_dir.exists()
+        section, state = thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"])
+        host = _host(config.run_dir)
+        self_iteration.begin(host, section, state)
+        index = state["generation"]["index"]
+        seen.append((index, state["generation"]["harness"]["path"], section["parent"]))
+        if isinstance(promote_until, Exception) and index == 1:
+            raise promote_until
+        candidate = _harness(tmp_path / f"candidate{index}", f"Generation {index + 1} instructions.")
+        finalization = {"ok": isinstance(promote_until, Exception) or index < promote_until, "selected_attempt_id": "a"}
+        record = self_iteration.promote(host, section, state, finalization, candidate)
+        return {"ok": True, "self_iteration": {key: record.get(key) for key in ("generation_id", "promoted", "reason")}}
+    return run, seen
+
+
+def test_a_run_iterates_its_generations_without_another_launch(tmp_path, monkeypatch):
+    from rsiplat import run_config
+    config = _chain_config(tmp_path, 3)
+    run, seen = _fake_generation(tmp_path, promote_until=99)
+    monkeypatch.setattr(run_config, "_run_from_config", run)
+    report = run_config.run_from_config(config)
+    root = config.run_dir / "generations"
+    assert [index for index, _, _ in seen] == [0, 1, 2]
+    assert seen[0][1:] == (str(tmp_path / "harness0"), None)
+    assert seen[1][1:] == (str(root / "gen0/self_iteration/generation/harness"), str(root / "gen0"))
+    assert seen[2][1:] == (str(root / "gen1/self_iteration/generation/harness"), str(root / "gen1"))
+    assert (root / "gen1/self_iteration/generation/harness/AGENTS.md").read_text() == "Generation 2 instructions."
+    chain = json.loads((config.run_dir / "control/self_iteration/chain.json").read_text())
+    assert chain["stop"] == report["stop"] == "max_generations" and report["ok"] is True
+    assert [entry["generation_id"] for entry in chain["generations"]] == ["gen0", "gen1", "gen2"]
+    assert all(entry["promoted"] for entry in chain["generations"])
+
+
+def test_the_chain_stops_at_the_first_generation_without_promotion(tmp_path, monkeypatch):
+    from rsiplat import run_config
+    config = _chain_config(tmp_path, 5)
+    run, seen = _fake_generation(tmp_path, promote_until=2)
+    monkeypatch.setattr(run_config, "_run_from_config", run)
+    report = run_config.run_from_config(config)
+    assert [index for index, _, _ in seen] == [0, 1, 2]
+    chain = report["self_iteration_chain"]
+    assert chain["stop"] == "not_promoted" and chain["generations"][-1]["reason"] == "no finalized selected candidate"
+    with pytest.raises(ValueError, match="not empty"):
+        run_config.run_from_config(config)
+
+
+def test_a_failed_generation_is_recorded_and_stops_the_chain(tmp_path, monkeypatch):
+    from rsiplat import run_config
+    config = _chain_config(tmp_path, 3)
+    run, _ = _fake_generation(tmp_path, promote_until=RuntimeError("worker lost"))
+    monkeypatch.setattr(run_config, "_run_from_config", run)
+    with pytest.raises(RuntimeError, match="worker lost"):
+        run_config.run_from_config(config)
+    chain = json.loads((config.run_dir / "control/self_iteration/chain.json").read_text())
+    assert chain["stop"] == "generation_failed"
+    assert chain["generations"][-1] == {"generation_id": "gen1", "run_dir": str(config.run_dir / "generations/gen1"),
+                                        "parent": str(config.run_dir / "generations/gen0"), "error_type": "RuntimeError"}
+
+
+def test_a_chain_needs_promotion_and_is_not_resumed(tmp_path):
+    from rsiplat import run_config
+    with pytest.raises(ValueError, match="requires a promotion mode"):
+        _chain_config(tmp_path / "a", 2, mode="never")
+    for value in (0, True, 1.5):
+        with pytest.raises(ValueError, match="positive integer"):
+            _chain_config(tmp_path / f"b{value}", value)
+    with pytest.raises(ValueError, match="not resumed"):
+        run_config.run_from_config(_chain_config(tmp_path / "c", 2), resume=object())

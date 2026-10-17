@@ -142,7 +142,8 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   "initial": {"driver": {"base_url": "http://203.0.113.10:3888/v1", "model": "glm-5.3-flash"},
               "harness": "../self_iteration/gpqa_harness_gen0"},
   "parent": null,
-  "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "accuracy", "min_delta": 0.0}
+  "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "accuracy", "min_delta": 0.0},
+  "generations": 3
 }
 ```
 
@@ -151,9 +152,16 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   `base_url` + `model`，不用 `driver_service`）。`{self_model}`、`{self_model_sha256}`、
   `{self_driver_base_url}`、`{self_driver_model}`、`{self_harness}` 在 run config 其它段
   （含 `agent.driver`）中展开为本代输入；Agent 的 Driver 必须就是本代 Driver。
+* `generations`：一次运行内自动迭代的代数上限（默认 1）。大于 1 时控制器在
+  `<run_dir>/generations/gen<k>` 依次运行各代，每代是完整的 Agent 会话（各自的 final 评测与
+  晋升）；第 k+1 代以第 k 代为 `parent` 重新载入同一份配置，因此托管 Driver 部署的就是晋升的
+  checkpoint（上一代的部署租约随上一代结束释放），或晋升的 harness 写入新 Agent 的 profile。
+  某代未晋升或达到上限即停止，`<run_dir>/control/self_iteration/chain.json` 记录各代结果与
+  停止原因。需要晋升策略（`never` 不能多代）；多代运行不支持 `--resume`。
 * `parent`：上一代 run 目录。其 `control/self_iteration/promotion.json` 决定本代：
   已晋升则用晋升产物（代数 +1），否则沿用上一代（`origin: inherited`）。
-  晋升产物按记录的摘要复核，被改动即拒绝启动。启动器用 `--parent-run <run_id>` 设置。
+  晋升产物按记录的摘要复核，被改动即拒绝启动。多代运行内部自动设置；要从一次已结束运行
+  的某一代接着跑，启动器用 `--parent-run <run_id>[/generations/gen<k>]`。
 * `promotion.mode`：`never` 只记录；`after_final` 在固定 final 评测后比较
   `selected` 与 `reference` 的 `metric`，增益大于 `min_delta` 时把选中候选固定到
   `<run_dir>/self_iteration/generation/<model|harness>`；`always` 只要有已完成并选中的

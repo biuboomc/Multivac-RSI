@@ -20,6 +20,14 @@ a promoted artifact is copied to ``self_iteration/generation/<part>``. A child
 run names its parent run directory and starts from the parent's promoted
 generation, or keeps the parent's generation when nothing was promoted.
 
+A run iterates on its own: with ``generations`` N > 1 the controller runs the
+generations in sequence inside the run directory, ``generations/gen<k>``, each
+a complete Agent session with its own final protocol. Generation k+1 starts
+from generation k's promotion: the promoted checkpoint is what the managed
+Driver serves, or the promoted harness is the Agent's profile. The chain stops
+after N generations or at the first generation that promotes nothing;
+``control/self_iteration/chain.json`` in the run directory records it.
+
 Promotion ``mode`` is ``never``, ``after_final`` (the selected candidate must
 beat ``reference`` on ``metric`` by more than ``min_delta``) or ``always`` (any
 finalized selected candidate is promoted; for validating the generation chain,
@@ -40,6 +48,8 @@ from typing import Mapping
 
 LINEAGE_SCHEMA = "rsiplat.self_iteration.lineage.v1"
 PROMOTION_SCHEMA = "rsiplat.self_iteration.promotion.v1"
+CHAIN_SCHEMA = "rsiplat.self_iteration.chain.v1"
+GENERATIONS_DIR = "generations"
 SUBJECTS = {"driver_weights": "model", "harness": "harness"}
 PROMOTION_MODES = ("never", "after_final", "always")
 HARNESS_INSTRUCTIONS = "AGENTS.md"
@@ -109,7 +119,7 @@ def validate_harness(path) -> list[str]:
 def parse_section(raw, config_dir: Path) -> dict:
     """Validate the run-config section; resolve paths against the config file."""
     section = _object(raw, "self_iteration")
-    _fields(section, ("subject", "initial", "parent", "promotion"), "self_iteration")
+    _fields(section, ("subject", "initial", "parent", "promotion", "generations"), "self_iteration")
     if section.get("subject") not in SUBJECTS:
         raise ValueError("self_iteration.subject must be driver_weights or harness")
     initial = _object(section.get("initial"), "self_iteration.initial")
@@ -154,8 +164,14 @@ def parse_section(raw, config_dir: Path) -> dict:
         if ("reference" in promotion) != ("metric" in promotion) or not all(
                 isinstance(promotion.get(key, ""), str) for key in ("reference", "metric")):
             raise ValueError("always promotion records a reference and metric together or neither")
+    generations = section.get("generations", 1)
+    if isinstance(generations, bool) or not isinstance(generations, int) or generations < 1:
+        raise ValueError("self_iteration.generations must be a positive integer")
+    if generations > 1 and promotion["mode"] == "never":
+        raise ValueError("self_iteration.generations > 1 requires a promotion mode")
     return {"subject": section["subject"], "initial": initial,
-            "parent": resolve(parent) if parent is not None else None, "promotion": promotion}
+            "parent": resolve(parent) if parent is not None else None, "promotion": promotion,
+            "generations": generations}
 
 
 def resolve_generation(section: Mapping) -> dict:
@@ -368,3 +384,14 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
         subject=record["subject"], promoted=record["promoted"], reason=record["reason"],
         gain=record.get("gain"), artifact_sha256=(record.get("artifact") or {}).get("sha256"))
     return record
+
+
+def record_chain(run_dir: Path, chain: Mapping) -> None:
+    """Replace the run's generation-chain record."""
+    path = Path(run_dir) / "control/self_iteration/chain.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as output:
+        json.dump(chain, output, indent=2)
+        output.write("\n")
+    os.replace(temporary, path)

@@ -228,6 +228,7 @@
       "reference": "pristine_model",
       "metric": "accuracy",
       "min_delta": 0.0
-    }
+    },
+    "generations": 3
   }
 }

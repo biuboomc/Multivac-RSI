@@ -111,9 +111,15 @@ class RunConfig:
         object.__setattr__(self, "self_iteration", freeze_json(self.self_iteration))
 
     @classmethod
-    def load(cls, path: str | Path):
+    def load(cls, path: str | Path, *, generation: tuple[Path, str | None] | None = None):
+        """Load a run config; ``generation`` is ``(run_dir, parent)`` for one generation of a chain."""
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
+        if generation is not None:
+            if not isinstance(raw.get("self_iteration"), Mapping):
+                raise ValueError("a generation needs a self_iteration section")
+            raw["run_dir"] = str(generation[0])
+            raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
         _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
@@ -363,7 +369,60 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from rsiplat.artifacts import object_store_scope
     with object_store_scope(config.artifact_object_store):
+        if config.self_iteration and config.self_iteration["section"].get("generations", 1) > 1:
+            if resume is not None:
+                raise ValueError("a generation chain is not resumed; continue it from its last generation")
+            return _run_generations(config, adapter_registry=adapter_registry)
         return _run_from_config(config, adapter_registry=adapter_registry, resume=resume)
+
+
+def _run_generations(config: RunConfig, *, adapter_registry=None):
+    """Run self-iteration generations in sequence inside one run directory.
+
+    Each generation is a complete configured run in ``generations/gen<k>``;
+    the next one is loaded from the same config with the previous generation
+    as its parent, so it starts from what that generation promoted.
+    """
+    from rsiplat import self_iteration
+    if config.source_path is None:
+        raise ValueError("a generation chain reloads its run config file")
+    if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
+        raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
+    section = config.self_iteration["section"]
+    limit = section["generations"]
+    chain = {"schema_version": self_iteration.CHAIN_SCHEMA, "run_id": config.run_dir.name,
+             "subject": section["subject"], "max_generations": limit, "generations": [], "stop": None}
+    parent = section["parent"]
+    index = config.self_iteration["state"]["generation"]["index"]
+    for step in range(limit):
+        run_dir = config.run_dir / self_iteration.GENERATIONS_DIR / ("gen" + str(index))
+        entry = {"generation_id": "gen" + str(index), "run_dir": str(run_dir), "parent": parent}
+        chain["generations"].append(entry)
+        self_iteration.record_chain(config.run_dir, chain)
+        try:
+            generation = RunConfig.load(config.source_path, generation=(run_dir, parent))
+            if generation.self_iteration["state"]["generation"]["index"] != index:
+                raise ValueError("generation chain lost its predecessor's promotion")
+            report = _run_from_config(generation, adapter_registry=adapter_registry)
+        except BaseException as error:
+            entry["error_type"] = type(error).__name__
+            chain["stop"] = "controller_signal" if isinstance(error, ControllerStop) else "generation_failed"
+            self_iteration.record_chain(config.run_dir, chain)
+            raise
+        promotion = report.get("self_iteration") or {}
+        entry.update({"ok": report.get("ok") is True, "stop": report.get("stop"),
+                      "promoted": promotion.get("promoted") is True, "reason": promotion.get("reason"),
+                      "gain": promotion.get("gain")})
+        if not entry["promoted"]:
+            chain["stop"] = "not_promoted"
+        elif step + 1 == limit:
+            chain["stop"] = "max_generations"
+        self_iteration.record_chain(config.run_dir, chain)
+        if chain["stop"] is not None:
+            break
+        parent, index = str(run_dir), index + 1
+    return {"ok": all(entry["ok"] for entry in chain["generations"]), "stop": chain["stop"],
+            "self_iteration_chain": chain, "generation_report": report}
 
 
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):

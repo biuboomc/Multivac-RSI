@@ -246,6 +246,7 @@
       "mode": "always",
       "reference": "pristine_model",
       "metric": "accuracy"
-    }
+    },
+    "generations": 2
   }
 }
