@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver, driver_env
-from rsiplat.runner.cli_glue import CliHarnessGlue
+from rsiplat.runner.engines import PiHarness
 
 
 class _Response:
@@ -133,7 +133,7 @@ def test_driver_from_env_does_not_require_a_key_for_local_serve(monkeypatch):
 
 
 def test_harness_receives_explicit_driver_without_using_target_serve_url(tmp_path):
-    harness = CliHarnessGlue()
+    harness = PiHarness()
     harness.start(
         workdir=tmp_path,
         config={
@@ -158,7 +158,7 @@ def test_harness_keeps_complete_driver_contract_over_conflicting_ambient_default
     spec = AgentDriverSpec(kind="openai_compatible", base_url="http://controller/v1",
         model="any-reasoning-model", timeout_s=7200, api_protocol="responses",
         output_limit_parameter="max_output_tokens", health_path="/custom-models")
-    harness = CliHarnessGlue()
+    harness = PiHarness()
     harness.start(workdir=tmp_path, config={"agent_driver": spec.to_dict()})
     env = harness._engine_env()
     assert env["RSI_AGENT_API_PROTOCOL"] == "responses"

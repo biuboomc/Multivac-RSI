@@ -1,7 +1,7 @@
 # Reviewed vLLM driver bounds (pending live acceptance)
 
-This separate plugin uses the existing `rsiplat.driver_bounds` entry-point API.
-Install its package in the Host environment and select `vllm-reviewed-context`
+This plugin (`rsiplat.driver_services.vllm_bounds`) uses the existing
+`rsiplat.driver_bounds` entry-point API and ships in the core package. Select `vllm-reviewed-context`
 in `agent.driver_transport.bounds_plugin`. Kernel changes are not needed.
 
 It covers local-serve Chat Completions, one textual chat sequence and ordinary
@@ -55,7 +55,7 @@ The capability declaration means the reviewed deployment's bound is selected;
 it is not a blanket guarantee about all vLLM versions or third-party endpoints.
 This example passed request/receipt contracts and actual SDK/real-inference
 acceptance for one reviewed pinned deployment. See
-`../../docs/progress/2026-10-11-live-vllm-bounds-sdk-proof.md`. That verification
+`progress/2026-10-11-live-vllm-bounds-sdk-proof.md`. That verification
 service was stopped after proof; its receipt does not attest any replacement.
 Do not activate it for paid production runs without fresh deployment evidence
 and managed-service lifecycle review.

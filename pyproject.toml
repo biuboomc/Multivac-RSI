@@ -29,6 +29,7 @@ configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 
 [project.entry-points."rsiplat.task_evaluations"]
 rsibench-gpqa-weights = "rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation"
+rsibench-gpqa-harness = "rsiplat.task_evaluations.gpqa_harness:GpqaHarnessEvaluation"
 godel-solver = "rsiplat.task_evaluations.godel:GodelSolverEvaluation"
 posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation"
 aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation"
@@ -36,6 +37,10 @@ ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"
 
 [project.entry-points."rsiplat.driver_bounds"]
 declared-api-limits = "rsiplat.declared_driver_bounds:create"
+vllm-reviewed-context = "rsiplat.driver_services.vllm_bounds:create"
+
+[project.entry-points."rsiplat.driver_services"]
+managed-vllm = "rsiplat.driver_services.vllm:ManagedVllmService"
 
 [tool.setuptools.packages.find]
 where = ["src"]

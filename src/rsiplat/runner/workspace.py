@@ -72,7 +72,9 @@ class HarnessSurface:
         *,
         mount_root: Path | str | None = None,
     ):
-        self.engine = (engine or "stub").strip().lower()
+        self.engine = (engine or "").strip().lower()
+        if not self.engine:
+            raise ValueError("harness surface requires an engine id")
         self.workdir = Path(workdir)
         # Injectable; default None → workdir/harness (safe for unit tests).
         # Production callers pass PLATFORM_MOUNT_ROOT (/workspace/mount_space).

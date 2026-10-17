@@ -1,0 +1,149 @@
+"""Host-only GPQA scoring of a submitted Agent harness.
+
+The candidate is a harness directory (``AGENTS.md`` plus ``skills/*.md``). A
+Host-owned evaluation lease from the Agent runner image runs one real DSH
+session per question with that harness, driven by the run's managed Driver
+service, i.e. the generation model the harness belongs to. Gold answers stay
+on the Host; the Agent receives EvalBroker's projection.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import time
+import uuid
+
+from rsiplat.eval_contract import EvalProfile
+from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+from rsiplat.score_backends.rsibench_gpqa_evaluation import GpqaEvaluationAdapter
+from rsiplat.score_backends.rsibench_gpqa_weights import extract_letter
+
+ADAPTER = "rsibench_gpqa_harness"
+CANDIDATE_KIND = "agent_harness"
+PROMPT_SUFFIX = "\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X."
+_SOURCES = ("score_backends/rsibench_gpqa_harness.py", "score_backends/dsh_harness_worker.py",
+            "score_backends/rsibench_gpqa_evaluation.py", "self_iteration.py", "runner/engines.py")
+
+
+def harness_fingerprint(profile: EvalProfile, image: str, protocol: dict) -> str:
+    root = Path(__file__).parents[1]
+    manifest = {"sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in _SOURCES},
+                "items": [asdict(item) for item in profile.items], "image": image, "protocol": protocol,
+                "prompt_suffix": PROMPT_SUFFIX}
+    return "rsibench-gpqa-harness@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+
+
+class GpqaHarnessScorer:
+    """Callable for the GPQA adapter: candidate harness -> answer letters."""
+
+    def __init__(self, host, *, image, runtime_source_root, service, protocol, forbidden_agent_root=None):
+        self.host, self.image, self.service = host, image, service
+        self.runtime_source_root = Path(runtime_source_root)
+        self.protocol = dict(protocol)
+        self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root else None
+        self.baseline_reference: Path | None = None
+        self.runtime_fingerprint_options = self.protocol
+
+    def _endpoint(self):
+        from rsiplat.compute.lease import LeaseState
+        binding = getattr(self.host, "_driver_service_bindings", {}).get(self.service)
+        if binding is None:
+            raise ValueError("harness evaluation requires the bound managed Driver service")
+        live = self.host.gateway._live.get(binding.lease_id)
+        if live is None or live.rec.state not in {LeaseState.READY, LeaseState.RUNNING}:
+            raise RuntimeError("managed Driver service is not running")
+        return binding.base_url, binding.model
+
+    def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False, provenance=None) -> dict[str, str]:
+        from rsiplat.agent_cpu import stage_platform_runtime
+        from rsiplat.compute.lease import LeaseSpec, Role
+        from rsiplat.compute.readiness import wait_compute_ready
+        from rsiplat.self_iteration import validate_harness
+        candidate = Path(path).resolve()
+        if baseline and (self.baseline_reference is None or candidate != self.baseline_reference.resolve()):
+            raise ValueError("baseline must be the Host-bound reference harness")
+        if not baseline and self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
+            raise ValueError("score the Host-frozen candidate, never the live Agent tree")
+        validate_harness(candidate)
+        base_url, model = self._endpoint()
+        evaluation = "gpqa-harness-" + uuid.uuid4().hex[:10]
+        evidence = self.host.run_dir / "heval" / evaluation
+        evidence.mkdir(parents=True)
+        protocol = self.protocol
+        compute = self.host.host_compute()
+        lease = compute.request(LeaseSpec(Role.ENV, self.image, int(protocol["execution_timeout_s"]), gpu=0,
+                                          cpu=protocol["cpu"], mem_gb=protocol["mem_gb"], label="harness-evaluation"))
+        try:
+            wait_compute_ready(compute, lease, protocol["queue_timeout_s"])
+            runtime = stage_platform_runtime(compute, lease, self.runtime_source_root)
+            compute.put(lease, candidate, "/job/harness")
+            config = {"harness": "/job/harness", "questions": "/job/questions.json", "output": "/job/out/answers.jsonl",
+                      "workroot": "/job/sessions", "concurrency": protocol["concurrency"],
+                      "session_timeout_s": protocol["session_timeout_s"],
+                      "driver": {"kind": "local_serve", "base_url": base_url, "model": model,
+                                 "timeout_s": protocol["request_timeout_s"], "api_protocol": "chat_completions",
+                                 "output_limit_parameter": "max_tokens"}}
+            with tempfile.TemporaryDirectory(prefix="rsi-harness-eval-") as temporary:
+                # Questions only: answers never leave the Host.
+                questions = Path(temporary) / "questions.json"
+                questions.write_text(json.dumps([{"id": item.id, "prompt": item.question + PROMPT_SUFFIX}
+                                                 for item in profile.items]), encoding="utf-8")
+                settings = Path(temporary) / "config.json"
+                settings.write_text(json.dumps(config), encoding="utf-8")
+                compute.put(lease, questions, "/job/questions.json")
+                compute.put(lease, settings, "/job/config.json")
+            environment = {**protocol["environment"], "PYTHONPATH": runtime["PYTHONPATH"],
+                           "NO_PROXY": "localhost,127.0.0.1," + base_url.split("//", 1)[1].split(":", 1)[0].split("/", 1)[0]}
+            environment["no_proxy"] = environment["NO_PROXY"]
+            started = time.monotonic()
+            result = compute.connect_exec(lease, ["env", *[f"{k}={v}" for k, v in sorted(environment.items())],
+                protocol["python"], "-m", "rsiplat.score_backends.dsh_harness_worker", "/job/config.json"],
+                timeout_s=int(protocol["execution_timeout_s"]))
+            (evidence / "worker.json").write_text(json.dumps({"exit_code": result.exit_code,
+                "timed_out": result.timed_out, "stdout_tail": result.stdout[-4000:], "stderr_tail": result.stderr[-8000:],
+                "elapsed_s": round(time.monotonic() - started, 3), "lease_id": str(lease)}, indent=2) + "\n",
+                encoding="utf-8")
+            if result.exit_code != 0 or result.timed_out:
+                raise RuntimeError("harness evaluation worker failed; see Host worker.json")
+            artifact = compute.get(lease, "/job/out/answers.jsonl")
+            rows = [json.loads(line) for line in self.host.artifacts.resolve(artifact).read_text(encoding="utf-8").splitlines() if line]
+        finally:
+            compute.release(lease)
+        if [row.get("id") for row in rows] != [item.id for item in profile.items]:
+            raise RuntimeError("harness evaluation returned a different question set")
+        answers = {row["id"]: extract_letter(row.get("final") or "") for row in rows}
+        (evidence / "sessions.jsonl").write_text("".join(json.dumps({**row, "letter": answers[row["id"]]},
+            ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        (evidence / "candidate.json").write_text(json.dumps({"harness": str(candidate),
+            "purpose": "reference" if baseline else "candidate", "n_items": len(rows),
+            "sessions_ok": sum(row.get("status") == "ok" for row in rows), "driver_model": model,
+            "evaluated_at": time.time()}, indent=2) + "\n", encoding="utf-8")
+        return answers
+
+
+class GpqaHarnessAdapter(GpqaEvaluationAdapter):
+    name = ADAPTER
+
+
+def register_gpqa_harness_evaluation(registry, *, scorer, profile: EvalProfile, fingerprint: str,
+                                     baseline_receipt_path: Path) -> str:
+    def adapter(target):
+        if target.get("evaluator_runtime", {}).get("fingerprint") != fingerprint:
+            raise ValueError("GPQA harness evaluator fingerprint differs from the bound protocol")
+        if target.get("split") != profile.official_eval.dataset_order:
+            raise ValueError("configured GPQA split differs from the private profile")
+        if any(metric.get("id") not in {"accuracy", "invalid_answer_rate", "accuracy_gain"}
+               for metric in target.get("metrics", ())):
+            raise ValueError("unsupported GPQA harness metric")
+        return GpqaHarnessAdapter(scorer, profile, fingerprint, None, baseline_receipt_path)
+
+    def backend(target):
+        adapter(target)
+        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=ADAPTER,
+            modalities=frozenset({"llm"}), candidate_kinds=frozenset({CANDIDATE_KIND})))
+    registry.register("evaluation", ADAPTER, adapter)
+    registry.register("evaluation_backend", ADAPTER, backend)
+    return fingerprint

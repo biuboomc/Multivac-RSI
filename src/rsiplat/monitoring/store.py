@@ -210,6 +210,11 @@ class RunStore:
         task, _ = self.read_json(run, run / "task_spec.json")
         heartbeat, _ = self.read_json(run, run / "control/monitor_runtime.json")
         outcome, _ = self.read_json(run, run / "control/monitor_result.json")
+        lineage, _ = (self.read_json(run, run / "control/self_iteration/lineage.json")
+                      if (run / "control/self_iteration/lineage.json").is_file() else ({}, None))
+        lineage = lineage if isinstance(lineage, dict) else {}
+        promotion, _ = (self.read_json(run, run / "control/self_iteration/promotion.json")
+                        if (run / "control/self_iteration/promotion.json").is_file() else ({}, None))
         for report_path in self.paths(run, 'reports'):
             reported, report_issue = self.read_json(run, report_path)
             if not report_issue and type(reported.get('ok')) is bool:
@@ -276,8 +281,12 @@ class RunStore:
                     existing['state'] = recorded_state
         usage.pop('compute_links', None)
         return {"id": key, "name": run.name, "task": task.get("task_id", run.name),
-                "parent_run_id": task.get("extra", {}).get("parent_run_id"),
-                "layer": task.get("extra", {}).get("rsi_depth"),
+                "parent_run_id": (lineage.get("parent") or {}).get("run_id", task.get("extra", {}).get("parent_run_id")),
+                "layer": lineage.get("depth", task.get("extra", {}).get("rsi_depth")),
+                "self_iteration": {"subject": lineage.get("subject"),
+                                   "generation": (lineage.get("generation") or {}).get("index"),
+                                   "promoted": promotion.get("promoted") if isinstance(promotion, dict) else None}
+                                  if lineage else None,
                 "status": status, "heartbeat_age_s": age,
                 "activity_age_s": action_age,
                 "observed_at": heartbeat.get("observed_at"), "controller_pid": heartbeat.get("pid"),

@@ -18,7 +18,6 @@ from rsiplat.generation_limits import DEFAULT_MAX_TOKENS, resolve_max_tokens
 from rsiplat.runner.cli_glue import CliHarnessGlue
 from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_discoverable_skills, seed_platform_skills
 from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
-from rsiplat.runner.stub import StubHarness
 
 
 def _dsh_sdk_available() -> bool:
@@ -227,8 +226,6 @@ class DshHarness(CliHarnessGlue):
         )
 
     def resolve_binary(self) -> str | None:
-        if (os.environ.get("RSI_HARNESS_SURFACE_ONLY") or "").strip().lower() in {"1", "true", "yes"}:
-            return None
         if _dsh_sdk_available():
             return "deepseek_harness.sdk"
         return super().resolve_binary()
@@ -991,10 +988,9 @@ class PiHarness(CliHarnessGlue):
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
-KNOWN_ENGINES = ("stub", "dsh", "codex", "opencode", "pi")
+KNOWN_ENGINES = ("dsh", "codex", "opencode", "pi")
 
 ENGINE_CLASSES = {
-    "stub": StubHarness,
     "dsh": DshHarness,
     "codex": CodexHarness,
     "opencode": OpenCodeHarness,

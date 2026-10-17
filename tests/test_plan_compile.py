@@ -9,11 +9,6 @@ import pytest
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.backends.docker import DockerSiblingBackend
 from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backends.stubs import (
-    ApptainerSlurmBackend,
-    KubernetesBackend,
-    RjobRlaunchBackend,
-)
 from rsiplat.host import Host
 from rsiplat.plan_compile import (
     ExecutionMedium,
@@ -26,6 +21,7 @@ from rsiplat.plan_compile import (
 )
 from rsiplat.runner import HarnessExecutor
 
+from backend_doubles import declared_only
 from conftest import make_task
 
 
@@ -41,13 +37,13 @@ def test_normalize_medium_aliases():
         normalize_medium("quantum-cluster")
 
 
-def test_stub_backends_refuse_lifecycle():
-    """Stubs advertise Capabilities but honestly cannot provision/exec."""
-    for stub in (RjobRlaunchBackend(), ApptainerSlurmBackend(), KubernetesBackend()):
-        assert stub.capabilities().name
-        assert backend_supports(stub, "capabilities") is True
-        assert backend_supports(stub, "lifecycle") is False
-        assert stub.supports("provision") is False
+def test_declared_only_backends_refuse_lifecycle():
+    """A backend that only declares Capabilities cannot provision/exec."""
+    for backend in (declared_only("rjob-rlaunch"), declared_only("apptainer-slurm"), declared_only("k8s")):
+        assert backend.capabilities().name
+        assert backend_supports(backend, "capabilities") is True
+        assert backend_supports(backend, "lifecycle") is False
+        assert backend.supports("provision") is False
 
 
 def test_local_and_docker_support_lifecycle(tmp_path: Path):
@@ -95,11 +91,11 @@ def test_docker_plan_when_docker_sibling(tmp_path: Path):
     assert plan.steps[0].meta.get("image") == "rsiplat-agent-runner:full"
 
 
-def test_refuse_rjob_when_stub_cannot(tmp_path: Path):
+def test_refuse_rjob_when_backend_cannot_run(tmp_path: Path):
     with pytest.raises(MediumUnsupportedError) as ei:
         compile_cycle_plan(
             LogicalCycleIntent(preferred_medium="rjob"),
-            [RjobRlaunchBackend(), _local(tmp_path)],
+            [declared_only("rjob-rlaunch"), _local(tmp_path)],
         )
     err = ei.value
     assert err.requested == ExecutionMedium.RJOB.value
@@ -122,7 +118,7 @@ def test_no_silent_downgrade_docker_to_local(tmp_path: Path):
 def test_opt_in_fallback_allows_substitution(tmp_path: Path):
     plan = compile_cycle_plan(
         LogicalCycleIntent(preferred_medium="rjob"),
-        [RjobRlaunchBackend(), _local(tmp_path)],
+        [declared_only("rjob-rlaunch"), _local(tmp_path)],
         allow_fallback=True,
     )
     assert plan.backend_id == "local-process"
@@ -163,11 +159,11 @@ def test_human_confirm_step(tmp_path: Path):
 
 
 
-def test_refuse_slurm_and_k8s_stubs(tmp_path: Path):
-    for medium, stub in (
-        ("slurm", ApptainerSlurmBackend()),
-        ("k8s", KubernetesBackend()),
+def test_refuse_declared_only_slurm_and_k8s(tmp_path: Path):
+    for medium, backend in (
+        ("slurm", declared_only("apptainer-slurm")),
+        ("k8s", declared_only("k8s")),
     ):
         with pytest.raises(MediumUnsupportedError) as ei:
-            compile_cycle_plan(LogicalCycleIntent(preferred_medium=medium), [stub, _local(tmp_path)])
+            compile_cycle_plan(LogicalCycleIntent(preferred_medium=medium), [backend, _local(tmp_path)])
         assert "lifecycle" in ei.value.reason

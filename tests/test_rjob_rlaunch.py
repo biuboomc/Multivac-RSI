@@ -22,7 +22,7 @@ from rsiplat.compute.backends.rjob_rlaunch import (
     RjobRlaunchBackend,
 )
 from rjob_site import RJOB_SITE, rjob_site
-from rsiplat.compute.backends.stubs import RjobRlaunchBackend as RjobRlaunchBackendStub
+from backend_doubles import declared_only
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Requester, Role, new_lease_id
 
 
@@ -212,13 +212,10 @@ def _assert_one_platform_mount(submit: list[str], backend: RjobRlaunchBackend) -
 
 
 def test_registry_points_rjob_at_real_adapter(identity: Path):
-    assert "rjob" in available() and "rjob-stub" in available()
+    assert "rjob" in available() and "rjob-stub" not in available()
     real = get_backend("rjob", **rjob_site(transport=FakeTransport(), identity_file=identity))
-    stub = get_backend("rjob-stub")
     assert isinstance(real, RjobRlaunchBackend)
-    assert isinstance(stub, RjobRlaunchBackendStub)
     assert real.supports("lifecycle") is True
-    assert stub.supports("lifecycle") is False
 
 
 def test_honest_capabilities_zero_mount_gpu1(backend):
@@ -307,21 +304,21 @@ def test_provision_wait_entry_destroy(backend):
     _assert_one_platform_mount(submit, b)
 
 
-def test_plan_compile_prefers_real_rjob_over_stub(identity: Path, tmp_path: Path):
+def test_plan_compile_selects_only_a_runnable_rjob(identity: Path, tmp_path: Path):
     real = RjobRlaunchBackend(**rjob_site(
         transport=FakeTransport(),
         identity_file=identity,
         ready_timeout_s=5,
         poll_interval_s=0.05,
     ))
-    stub = RjobRlaunchBackendStub()
+    declared = declared_only("rjob-rlaunch")
     plan = compile_cycle_plan(
         LogicalCycleIntent(preferred_medium="rjob"),
         [real],
     )
     assert plan.backend_id == "rjob-rlaunch"
     with pytest.raises(MediumUnsupportedError):
-        compile_cycle_plan(LogicalCycleIntent(preferred_medium="rjob"), [stub])
+        compile_cycle_plan(LogicalCycleIntent(preferred_medium="rjob"), [declared])
 
 
 @pytest.mark.parametrize("option", ["charged_group", "image", "ssh_gateway", "ssh_namespace",

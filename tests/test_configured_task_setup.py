@@ -136,6 +136,8 @@ def test_pinned_source_digest_mismatch_fails_before_host(tmp_path, plugin):
     (lambda o: o["workspace"].update(extra=True), "unknown fields"),
     (lambda o: o["final"].update(candidates=["missing"]), "final.candidates"),
     (lambda o: o["workspace"]["seed"].append({"from": "package:solver.txt", "to": "y", "verify": "other"}), "verify"),
+    (lambda o: o["agent"].update(package_brief="no"), "package_brief must be a boolean"),
+    (lambda o: o["agent"].update(package_brief=False, brief=[]), "requires a configured agent.brief"),
 ])
 def test_invalid_configuration_is_rejected_before_plugin_load(tmp_path, plugin, change, message):
     options = _options(tmp_path)
@@ -159,7 +161,7 @@ def test_registered_plugins_satisfy_the_protocol():
 
 @pytest.mark.parametrize("name", ["rsibench_gpqa_configured", "godel_gpqa_drop_configured",
                                   "posttrain_aime2025_configured", "aar_sycophancy_configured",
-                                  "ai4ai_dpo_configured"])
+                                  "ai4ai_dpo_configured", "self_weights_gpqa", "self_harness_gpqa"])
 def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
     from rsiplat.config_snapshot import thaw_json
     source = Path(__file__).resolve().parents[1] / "examples/run_configs" / (name + ".json")
@@ -262,3 +264,43 @@ def test_godel_budget_scope_is_an_optional_validated_protocol_field():
                   {"budget_scope": "evaluation", "max_run_tokens": "1000"}):
         with pytest.raises(ValueError):
             evaluation(extra)._validate_policy()
+
+
+def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin):
+    config, package = _package(tmp_path)
+    options = {**_options(tmp_path), "overrides": {"budget": {"gpu_s": 172800, "lease_count": 200},
+                                                   "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}}}
+    prepared = ConfiguredTaskSetup(**options).prepare_package(package)
+    assert prepared.task_spec.budget.gpu_s == 172800 and prepared.task_spec.budget.lease_count == 200
+    assert prepared.task_spec.budget.wall_s == package.task_spec.budget.wall_s
+    stop = {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}
+    assert dict(prepared.host.run_intent.stop) == stop
+    assert prepared.task_spec.extra["iteration_stop"] == stop
+    assert prepared.agent.task["extra"]["iteration_stop"] == stop
+    assert prepared.agent.budget_summary["gpu_s"] == 172800
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"budget": {"gpus": 1}}, "unknown fields"),
+    ({"budget": {"gpu_s": -1}}, "non-negative"),
+    ({"stop": {"mode": "attempts", "min_attempts": 3, "max_attempts": 1}}, "max_attempts"),
+    ({"limits": {}}, "unknown fields"),
+])
+def test_invalid_overrides_are_rejected(tmp_path, plugin, overrides, message):
+    with pytest.raises(ValueError, match=message):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+
+
+def test_configured_brief_can_replace_the_package_brief(tmp_path, plugin):
+    config, package = _package(tmp_path)
+    options = _options(tmp_path)
+    options["agent"]["package_brief"] = False
+    setup = ConfiguredTaskSetup(**options)
+    package = setup.prepare_package(package)
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), config.run_dir, defer_evaluation=True)
+    try:
+        brief = (setup.prepare_agent(host, package) / ".rsi/opening_brief.md").read_text()
+        assert "Improve a code candidate" not in brief and "select a final attempt" in brief
+    finally:
+        host.close()
+        setup.close(host)

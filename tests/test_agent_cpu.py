@@ -117,7 +117,7 @@ def test_agent_cpu_worker_is_one_gpu0_lease(gpu_host, tmp_path: Path):
     assert "InnerLoop" not in src
     assert "rjob submit" not in src
 
-    res = run_agent_cpu_worker(gpu_host.host_compute(), prompt="improve the task metric", timeout_s=60)
+    res = run_agent_cpu_worker(gpu_host.host_compute(), harness="dsh", prompt="improve the task metric", timeout_s=60)
     assert isinstance(res, ExecResult)
     assert res.exit_code == 0
     provisioned = gpu_host.backend.provisioned
@@ -125,19 +125,19 @@ def test_agent_cpu_worker_is_one_gpu0_lease(gpu_host, tmp_path: Path):
     assert provisioned[-1].spec.gpu == 0
     assert provisioned[-1].spec.image == TEST_RUNNER_IMAGE
     assert provisioned[-1].requester.value == "host"
-    assert "--harness stub" in res.stdout
+    assert "--harness dsh" in res.stdout
     assert "--own-loop" not in res.stdout
     assert "rsiplat.runner.main" in res.stdout
     assert "rjob" not in res.stdout
     assert all(u.state is BackendState.GONE for u in gpu_host.backend.units.values())
-    argv = agent_cpu_argv(prompt="improve the task metric")
+    argv = agent_cpu_argv(harness="dsh", prompt="improve the task metric")
     assert "--own-loop" not in argv
     assert argv[3] == "--harness"
 
 
 def test_agent_cpu_worker_refuses_missing_compute():
     with pytest.raises(RuntimeError, match="compute"):
-        run_agent_cpu_worker(None, prompt="x")
+        run_agent_cpu_worker(None, harness="dsh", prompt="x")
 
 
 def test_container_gate_endpoint_is_dialable_tcp():
@@ -214,7 +214,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
     with pytest.raises(ValueError, match="tcp://"):
         run_agent_cpu_worker(
             compute,
-            prompt="x",
+            harness="dsh", prompt="x",
             gate_endpoint=str(home / "agent.gate.sock"),
             gate_token="t",
             host_home=home,
@@ -225,7 +225,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
     with pytest.raises(ValueError, match="home"):
         run_agent_cpu_worker(
             compute,
-            prompt="x",
+            harness="dsh", prompt="x",
             gate_endpoint="tcp://10.1.2.3:9400",
             gate_token="t",
             host_home=home,
@@ -236,7 +236,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
     with pytest.raises(ValueError, match="home"):
         run_agent_cpu_worker(
             compute,
-            prompt="x",
+            harness="dsh", prompt="x",
             workdir=str(home / "ws"),
             gate_endpoint="tcp://10.1.2.3:9",
             gate_token="t",
@@ -247,7 +247,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
     with pytest.raises(ValueError, match="home"):
         run_agent_cpu_worker(
             compute,
-            prompt="x",
+            harness="dsh", prompt="x",
             env={"HOME": str(home)},
             gate_endpoint="tcp://10.1.2.3:9",
             gate_token="t",
@@ -258,7 +258,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
     with pytest.raises(ValueError, match="token"):
         run_agent_cpu_worker(
             compute,
-            prompt="x",
+            harness="dsh", prompt="x",
             gate_endpoint="tcp://10.1.2.3:9",
             gate_token="  ",
             host_home=home,
@@ -267,7 +267,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
 
     sock = gpu_host.start_agent_gate(home / "agent.gate.sock")
     with pytest.raises(ValueError, match="tcp://"):
-        run_agent_cpu_worker(compute, prompt="x", host_home=home)
+        run_agent_cpu_worker(compute, harness="dsh", prompt="x", host_home=home)
     assert len(gpu_host.backend.provisioned) == before
     assert gpu_host.gateway._extra_policy_env[AGENT_GATE_ENV] == str(sock)
 
@@ -305,7 +305,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
 
     res = run_agent_cpu_worker(
         gpu_host.host_compute(),
-        prompt="Read AGENTS.md",
+        harness="dsh", prompt="Read AGENTS.md",
         timeout_s=60,
         gate_endpoint="tcp://10.1.2.3:9400",
         gate_token="sekrit-token",
@@ -370,7 +370,7 @@ def test_run_agent_cpu_seeds_git_without_stage_dir(gpu_host, tmp_path: Path):
     home.mkdir()
     res = run_agent_cpu_worker(
         gpu_host.host_compute(),
-        prompt="explore",
+        harness="dsh", prompt="explore",
         timeout_s=60,
         gate_endpoint="tcp://10.1.2.3:9400",
         gate_token="sekrit-token",
@@ -415,7 +415,7 @@ def test_missing_runner_image_refused_before_resource_allocation(gpu_host, monke
     monkeypatch.delenv("RSI_AGENT_RUNNER_IMAGE", raising=False)
     before = len(gpu_host.backend.provisioned)
     with pytest.raises(ValueError, match="image is required"):
-        run_agent_cpu_worker(gpu_host.host_compute(), prompt="work")
+        run_agent_cpu_worker(gpu_host.host_compute(), harness="dsh", prompt="work")
     assert len(gpu_host.backend.provisioned) == before
 
 

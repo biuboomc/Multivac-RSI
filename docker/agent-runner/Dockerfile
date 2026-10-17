@@ -19,7 +19,7 @@ LABEL rsi.tip_sha=$RSI_TIP_SHA
 # Proxy and physical network settings are supplied by run configuration.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    RSI_HARNESS=stub \
+    RSI_HARNESS=dsh \
     RSI_WORKDIR=/workspace \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PATH="/opt/harness/bin:${PATH}"
@@ -90,6 +90,6 @@ ENV LD_LIBRARY_PATH="/opt/harness/lib:${LD_LIBRARY_PATH}"
 
 USER root
 WORKDIR /workspace
-ENV RSI_HARNESS=stub
+ENV RSI_HARNESS=dsh
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["--health"]

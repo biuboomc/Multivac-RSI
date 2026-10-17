@@ -128,3 +128,15 @@ Gödel被评策略模型的token预算也是配置。`budget_scope`为`run`（�
 五个任务包load通过；五个远端示例及library_arc_cpu本地示例均通过
 RunConfig.check和显式check_plugins。没有检查私有资产内容或访问集群，
 没有下载镜像、创建资源或调用模型；检查不证明部署、训练或预算路由可用。
+
+## 自我迭代配置
+
+`self_weights_gpqa.json` 与 `self_harness_gpqa.json` 在 GPQA 上迭代 Agent 自身：
+顶层 `self_iteration` 选择迭代对象（`driver_weights` 或 `harness`）、第 0 代输入、
+父代 run 和晋升策略。两者都用 `driver_service: managed-vllm` 在启动时把本代
+MiniCPM 部署为 Agent 的 Driver。权重迭代中 Agent 训练驱动它的模型；harness 迭代中
+Agent 改写 `self/harness`，由同一代模型驱动的真实 DSH 会话评分
+（评测插件 `rsibench-gpqa-harness`）。`task_setup.options.overrides` 为本次运行替换
+包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
+下一代用 `scripts/launch_example.py ... --parent-run <上一代 run_id>` 启动。
+细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。

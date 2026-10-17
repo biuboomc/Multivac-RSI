@@ -16,7 +16,7 @@ from rsiplat.compute.backend import (
 )
 from rsiplat.compute.backends import available, get_backend
 from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
-from rsiplat.compute.backends.stubs import HarborSandboxBackend, RjobRlaunchBackend
+from backend_doubles import declared_only
 from rsiplat.compute.lease import LeaseId, LeaseSpec, Requester, Role, new_lease_id
 from rsiplat.plan_compile import (
     ExecutionMedium,
@@ -63,7 +63,7 @@ def _wait_running(backend, h) -> None:
 def test_registry_keys():
     names = available()
     assert "mock-rjob" in names and "mock-sandbox" in names
-    assert "rjob" in names and "harbor" in names
+    assert "rjob" in names and "harbor" not in names
     r = get_backend("mock-rjob", root="/tmp/rsi-mock-rjob-reg")
     s = get_backend("mock-sandbox", root="/tmp/rsi-mock-sbx-reg")
     assert r.capabilities().name == "mock-rjob"
@@ -248,19 +248,14 @@ def test_sandbox_env_reuse_same_config(tmp_path: Path):
     b.destroy(h2)
 
 
-# ---- stubs still refuse; mocks selectable ------------------------------------
+# ---- declared-only backends refuse; mocks selectable --------------------------
 
 
-def test_stubs_still_refuse_lifecycle():
-    assert RjobRlaunchBackend().supports("lifecycle") is False
-    assert HarborSandboxBackend().supports("lifecycle") is False
-
-
-def test_plan_compile_stub_refuses_mock_selectable(tmp_path: Path):
+def test_declared_only_refuses_mock_selectable(tmp_path: Path):
     with pytest.raises(MediumUnsupportedError) as ei:
         compile_cycle_plan(
             LogicalCycleIntent(preferred_medium="rjob"),
-            [RjobRlaunchBackend()],
+            [declared_only("rjob-rlaunch")],
         )
     assert "lifecycle" in ei.value.reason
 

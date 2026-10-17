@@ -9,7 +9,6 @@
   "evaluation_config": "evaluation.json",
   "monitor_rules": "monitor_rules.json",
   "readable_files": [".rsi/inventory.json"],
-  "self_modify_agent": false,
   "harness_model": "platform-owned",
   "target_model": "MiniCPM5-2B"
 }

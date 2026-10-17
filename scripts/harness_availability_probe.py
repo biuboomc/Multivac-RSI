@@ -43,10 +43,10 @@ def _probe_one(engine_id: str, *, with_gate: bool) -> dict:
         h = cls()
         caps = h.capabilities()
         row["notes"].append(f"caps={caps.name} open_source={caps.open_source}")
-        binary = h.resolve_binary() if hasattr(h, "resolve_binary") else "n/a-stub"
+        binary = h.resolve_binary() if hasattr(h, "resolve_binary") else "sdk"
         row["binary_or_sdk"] = binary
-        if binary is None and engine_id != "stub":
-            row["notes"].append("binary missing — surface-ready path expected")
+        if binary is None:
+            row["notes"].append("binary missing — engine turns will report not installed")
 
         gate_path = stage / "agent.gate.sock"
         cfg: dict = {}
@@ -68,7 +68,7 @@ def _probe_one(engine_id: str, *, with_gate: bool) -> dict:
 
         if with_gate:
             row["gate_env_seen"] = os.environ.get("RSI_AGENT_GATE") == str(gate_path)
-            # Codex/OpenCode setdefault RSI_AGENT_GATE in start(); stub uses skill path.
+            # Codex/OpenCode setdefault RSI_AGENT_GATE in start(); others seed skills.
             row["gate_inject_ok"] = row["gate_env_seen"] or (
                 (ws / "AGENTS.md").is_file() if engine_id == "codex" else False
             ) or (
@@ -81,14 +81,11 @@ def _probe_one(engine_id: str, *, with_gate: bool) -> dict:
 
         # Avoid live model calls in default probe unless RSI_HAVAIL_LIVE=1
         live = os.environ.get("RSI_HAVAIL_LIVE", "").strip() in {"1", "true", "yes"}
-        if engine_id == "stub" or binary is None or not live:
-            if engine_id != "stub" and binary is not None and not live:
-                # Force surface-ready by clearing binary for non-live probe.
-                h._binary = None
-                row["notes"].append("non-live: cleared binary → surface_ready diagnostic")
-            r = h.run_turn("availability-ping", session_id="havail")
-        else:
-            r = h.run_turn("Reply with exactly PONG and stop.", session_id="havail")
+        if not live:
+            row["notes"].append("non-live: start and surface checked; set RSI_HAVAIL_LIVE=1 for a model turn")
+            h.stop()
+            return row
+        r = h.run_turn("Reply with exactly PONG and stop.", session_id="havail")
 
         row["run_turn_status"] = r.status
         row["run_turn_ok"] = r.status == "ok"
@@ -112,10 +109,6 @@ def _real_rjob_annotations(row: dict) -> dict:
     eng = row["engine"]
     # Defaults: untested unless prior artifacts / env declare otherwise.
     known = {
-        "stub": (
-            "n/a",
-            "stub does not drive real rjob; use Host CLI or non-stub harness",
-        ),
         "codex": (
             "tested_elsewhere",
             "see artifacts/real-rjob-harness-smoke-codex-turnend/ (+ gpu1-turnend); needs bwrap+codex from :full, NewAPI, workspace-write+network_access",

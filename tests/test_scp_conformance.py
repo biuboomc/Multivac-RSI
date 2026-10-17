@@ -20,12 +20,6 @@ from rsiplat.compute.backends.docker import DockerSiblingBackend
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.backends.stubs import (
-    ApptainerSlurmBackend,
-    HarborSandboxBackend,
-    KubernetesBackend,
-    TrainingApiBackend,
-)
 from rsiplat.compute.device_runtime import RuntimeBackend
 from rsiplat.compute.execution import ExecutionHandle, ExecutionObservation
 from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
@@ -41,10 +35,6 @@ ADAPTERS = {
     "mock-sandbox": lambda tmp: MockOpenSandboxBackend(tmp / "sbx"),
     "rjob": lambda tmp: RjobRlaunchBackend(**rjob_site()),
     "rjob-direct-ssh": lambda tmp: RjobRlaunchBackend(**rjob_site(direct_ssh_port=2222)),
-    "apptainer-slurm": lambda tmp: ApptainerSlurmBackend(),
-    "kubernetes": lambda tmp: KubernetesBackend(),
-    "harbor": lambda tmp: HarborSandboxBackend(),
-    "training-api": lambda tmp: TrainingApiBackend(),
 }
 
 

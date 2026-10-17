@@ -36,7 +36,6 @@ from rsiplat.runner.loop_exec import (
     run_check,
 )
 from rsiplat.runner.persist import restore_surface, snapshot_all_surfaces, snapshot_surface
-from rsiplat.runner.stub import StubHarness
 from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
 from rsiplat.runner.skills import (
     PLATFORM_COMPUTE_SKILL,
@@ -52,7 +51,9 @@ HARNESS_REGISTRY = dict(ENGINE_CLASSES)
 
 
 def load_harness(name: str):
-    key = (name or "stub").strip().lower()
+    key = (name or "").strip().lower()
+    if not key:
+        raise ValueError("a harness adapter id is required")
     try:
         cls = HARNESS_REGISTRY[key]
     except KeyError as e:
@@ -72,7 +73,6 @@ __all__ = [
     "HarnessMessage",
     "HarnessSession",
     "HarnessTurnResult",
-    "StubHarness",
     "HarnessSurface",
     "HARNESS_REGISTRY",
     "KNOWN_ENGINES",

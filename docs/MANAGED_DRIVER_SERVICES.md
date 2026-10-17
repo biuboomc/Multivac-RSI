@@ -29,9 +29,12 @@ selected model, generation allowance, timeouts, task policy or iteration stop.
 }
 ```
 
-The optional example lives in `examples/vllm_driver_bounds`. Install its wheel
-on the trusted controller and explicitly select `vllm-reviewed-context` in
-`agent.driver_transport.bounds_plugin`. The Agent Driver must select
+The service (`managed-vllm`, `rsiplat.driver_services.vllm`) and its bounds
+plugin (`vllm-reviewed-context`, `rsiplat.driver_services.vllm_bounds`) ship in
+the core package. Select `vllm-reviewed-context` in
+`agent.driver_transport.bounds_plugin`. Set `tool_parser` (for example
+`"minicpm5"`) to serve models whose tool-call format vLLM does not parse
+natively; the parser plugin is staged with the platform runtime. The Agent Driver must select
 `local_serve`, the served model name, Chat Completions and `max_tokens`. The
 configured initial endpoint is a placeholder replaced by the plugin; the
 effective endpoint/evidence is frozen in `control/managed_driver.json`.

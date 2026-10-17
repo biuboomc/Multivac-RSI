@@ -1,15 +1,12 @@
 """Receipt/request contracts only; no claim of real vLLM enforcement."""
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 from rsiplat.agent_driver import AgentDriverSpec
 
-module_path=Path(__file__).parents[1]/'examples/vllm_driver_bounds/vllm_driver_bounds.py'
-spec=importlib.util.spec_from_file_location('vllm_bounds_example',module_path)
-module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+from rsiplat.driver_services import vllm_bounds as module
 
 
 def bound(tmp_path,**changes):

@@ -198,7 +198,6 @@
       "triton_cache_manager": "same_directory"
     },
     "example_base_model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
-    "self_modify_agent": false,
     "harness_model": "platform-owned",
     "target_locked": true,
     "agent_runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",

@@ -1,7 +1,9 @@
-"""Optional vLLM deployment plugin; model, image, resources and runtime are config.
+"""Managed vLLM Driver service; model, image, resources and runtime are config.
 
 This supplies one managed Driver to any task, through Host Compute and the
 existing budget/identity guard. It does not train, evaluate or select candidates.
+Selected as ``driver_service.plugin: managed-vllm``; a self-iteration run
+supplies the generation's weights as ``model_source``.
 """
 import hashlib
 import json
@@ -10,13 +12,17 @@ from pathlib import Path
 import time
 import urllib.request
 
-from linux_process_identity import LinuxProcessIdentityObserver
+from rsiplat.driver_services.process_identity import LinuxProcessIdentityObserver
+
+# Parsers shipped with the staged platform runtime, selectable by name.
+TOOL_PARSER_PLUGINS = {'minicpm5': 'rsiplat/runtime_adapters/minicpm5_tool_parser.py'}
 
 
 class ManagedVllmService:
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, cpu=8, mem_gb=128, python='/usr/bin/python3.12',
-                 port=8000, identity_profile='executable', environment=None, server_args=None):
+                 port=8000, identity_profile='executable', environment=None, server_args=None,
+                 tool_parser=None):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         self.image = assert_image_digest_pinned(image)
         self.model_source = Path(model_source)
@@ -35,6 +41,13 @@ class ManagedVllmService:
         if any(not isinstance(k,str) or not isinstance(v,str) for k,v in self.environment.items()):
             raise ValueError('service environment must be strings')
         reserved={'--model','--served-model-name','--max-model-len','--port','--host'}
+        if tool_parser is not None:
+            # A platform-shipped parser is resolved inside the staged runtime;
+            # free-form server args cannot select a different one alongside it.
+            if tool_parser not in TOOL_PARSER_PLUGINS:
+                raise ValueError('unknown platform tool parser')
+            reserved|={'--tool-call-parser','--tool-parser-plugin','--enable-auto-tool-choice'}
+        self.tool_parser=tool_parser
         if any(not isinstance(a,str) or a.split('=',1)[0] in reserved for a in self.args):
             raise ValueError('server args cannot override service identity or bounds')
         self.lease=None
@@ -61,6 +74,9 @@ class ManagedVllmService:
         argv=['env',*[k+'='+v for k,v in environment.items()],self.python,'-m','vllm.entrypoints.openai.api_server',
               '--model','/job/model','--served-model-name',driver.model,'--host','0.0.0.0','--port',str(self.port),
               '--max-model-len',str(self.context),*self.args]
+        if self.tool_parser is not None:
+            argv+=['--enable-auto-tool-choice','--tool-call-parser',self.tool_parser,
+                   '--tool-parser-plugin',env['PYTHONPATH']+'/'+TOOL_PARSER_PLUGINS[self.tool_parser]]
         endpoint=host.launch_vllm_serve(self.lease,weight_dir='/job/model',public_host=address.stdout.strip(),argv=argv,port=self.port)+'/v1'
         # Host transport must reach the internal service directly even when
         # its control shell inherits a download proxy. Preserve both dialects.
@@ -85,7 +101,7 @@ class ManagedVllmService:
         pid_file=f'/tmp/vllm-serve-{self.port}.pid'
         observer=LinuxProcessIdentityObserver(self.compute,self.lease,pid_file=pid_file,python=self.python,identity_profile=self.identity_profile)
         identity_before=observer()
-        self.compute.put(self.lease,Path(__file__).with_name('service_bound_probe.py'),'/job/service_bound_probe.py')
+        self.compute.put(self.lease,Path(__file__).with_name('vllm_bound_probe.py'),'/job/service_bound_probe.py')
         proof=self.compute.connect_exec(self.lease,[self.python,'/job/service_bound_probe.py',f'http://127.0.0.1:{self.port}',
             driver.model,str(self.context),str(self.output),pid_file,'/job/service_bounds'],timeout_s=300)
         if proof.exit_code or proof.timed_out or observer()!=identity_before:
@@ -144,8 +160,15 @@ class ManagedVllmService:
         host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
             infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values()),
             gpu=1,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
+        self.endpoint=endpoint
         return {'base_url':endpoint,'service_binding':'configured-driver','bounds_options':
             {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
+
+    def served_model(self):
+        """The weights and endpoint this service actually serves, after prepare."""
+        if self.lease is None or getattr(self,'endpoint',None) is None:
+            raise ValueError('managed Driver is not prepared')
+        return {'lease_id':self.lease,'weight_dir':str(self.model_source),'serve_url':self.endpoint}
 
     def close(self, host):
         # Host.close drains fixed evaluations and releases all its own leases.

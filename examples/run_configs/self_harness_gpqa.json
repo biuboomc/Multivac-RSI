@@ -1,0 +1,218 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_gpqa_diamond",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/self-harness-gpqa-NEW_RUN_ID",
+  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "self-harness-gpqa"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 259200,
+    "session_id": "self-harness-agent",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://managed-driver.invalid/v1",
+      "model": "minicpm-driver",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072"
+    },
+    "worker": {
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "vllm-reviewed-context",
+      "options": {},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "rsibench-gpqa-harness",
+        "options": {
+          "worker_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+          "runtime_source_root": "{config_dir}/../..",
+          "reference_id": "generation_harness",
+          "concurrency": 8,
+          "session_timeout_s": 1800,
+          "request_timeout_s": 1800,
+          "execution_timeout_s": 21600,
+          "queue_timeout_s": 7200,
+          "cpu": 8,
+          "mem_gb": 32,
+          "environment": {
+            "DSH_PERMISSION_MODE": "danger-full-access",
+            "RSI_DSH_FILE_TOOLS": "shell",
+            "RSI_MAX_TOKENS": "16384",
+            "RSI_DSH_CONTEXT_WINDOW": "131072"
+          }
+        }
+      },
+      "sources": {
+        "harness": {
+          "path": "{self_harness}"
+        }
+      },
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol_harness.md"
+        ],
+        "inventory": {
+          "goal": "Improve the Agent harness (AGENTS.md and skills) that this Agent runs under, measured by DSH sessions on GPQA driven by the same model; a selected harness that beats the generation becomes the next generation.",
+          "candidate_kind": "agent_harness",
+          "candidate": "/workspace/mount_space/self/harness",
+          "generation_harness": "the harness you run under; reference id generation_harness",
+          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "eval_profile": "rsibench_gpqa_harness"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:harness",
+            "to": "self/harness"
+          }
+        ],
+        "writable": [
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/skills",
+            "mode": "777"
+          }
+        ]
+      },
+      "references": {
+        "generation_harness": {
+          "from": "source:harness",
+          "as": "harness"
+        }
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "generation_harness"
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 259200,
+          "gpu_s": 600000,
+          "lease_count": 80,
+          "max_concurrent_leases": 4,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 4
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 3
+        }
+      }
+    }
+  },
+  "driver_service": {
+    "plugin": "managed-vllm",
+    "options": {
+      "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 131072,
+      "output_allowance": 32768,
+      "ttl_s": 259200,
+      "ready_timeout_s": 7200,
+      "cpu": 8,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3.12",
+      "identity_profile": "lifecycle",
+      "tool_parser": "minicpm5",
+      "server_args": [
+        "--reasoning-parser",
+        "qwen3",
+        "--default-chat-template-kwargs",
+        "{\"enable_thinking\": true}",
+        "--gpu-memory-utilization",
+        "0.85"
+      ],
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/rsiplat-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+      }
+    }
+  },
+  "self_iteration": {
+    "subject": "harness",
+    "initial": {
+      "model": {
+        "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
+        "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
+      },
+      "harness": "../self_iteration/gpqa_harness_gen0"
+    },
+    "promotion": {
+      "mode": "after_final",
+      "reference": "generation_harness",
+      "metric": "accuracy",
+      "min_delta": 0.0
+    }
+  }
+}

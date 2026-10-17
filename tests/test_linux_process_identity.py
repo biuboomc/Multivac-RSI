@@ -1,5 +1,4 @@
 """Actual Linux process probe; deployment wiring separately uses contract fakes."""
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,9 +7,7 @@ import sys
 
 import pytest
 
-path=Path(__file__).parents[1]/'examples/vllm_driver_bounds/linux_process_identity.py'
-spec=importlib.util.spec_from_file_location('linux_identity_example',path)
-module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+from rsiplat.driver_services import process_identity as module
 
 
 @pytest.mark.skipif(not Path('/proc/self/stat').is_file(),reason='actual Linux procfs required')

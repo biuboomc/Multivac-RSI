@@ -207,8 +207,8 @@ def _provider_refusal_retries() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rsi-agent-runner", description="RSI agent runner (pluggable open-source harness)")
-    p.add_argument("--harness", default=os.environ.get("RSI_HARNESS", "stub"),
-                   help="open-source harness adapter id (default: stub)")
+    p.add_argument("--harness", default=os.environ.get("RSI_HARNESS"),
+                   help="open-source harness adapter id (default: RSI_HARNESS)")
     p.add_argument("--workdir", default=os.environ.get("RSI_WORKDIR", "/workspace"),
                    help="agent work directory inside the container")
     p.add_argument("--prompt", default=None, help="optional one-shot prompt for smoke tests")
@@ -216,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--health", action="store_true", help="print harness capabilities as JSON and exit")
     p.add_argument("--list", action="store_true", help="list known open-source harness ids")
     p.add_argument("--init-surfaces", action="store_true",
-                   help="create harness/{stub,dsh,codex,opencode,pi}/ trees and exit")
+                   help="create harness/{dsh,codex,opencode,pi}/ trees and exit")
     args = p.parse_args(argv)
 
     if args.list:

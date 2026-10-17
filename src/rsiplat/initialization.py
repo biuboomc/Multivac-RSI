@@ -342,7 +342,11 @@ def build_opening_brief(
 
     eng = (engine_id or "").strip() or None
     if eng is None:
-        eng = (os.environ.get("RSI_HARNESS") or "stub").strip() or "stub"
+        eng = (os.environ.get("RSI_HARNESS") or "").strip() or None
+    if eng is None:
+        # Host-side workplace init runs before an engine is selected; the
+        # harness session rewrites the brief with its id when it starts.
+        eng = "<engine>"
 
     if inventory is None and ctx is not None:
         try:

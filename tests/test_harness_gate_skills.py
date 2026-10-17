@@ -25,24 +25,24 @@ def test_harness_session_env_injects_gate(monkeypatch, tmp_path):
     assert full[AGENT_GATE_ENV].endswith("agent.gate.sock")
 
 
-def test_seed_platform_skills_stub_and_opencode(tmp_path: Path):
+def test_seed_platform_skills_double_and_opencode(tmp_path: Path):
     body = load_platform_compute_skill()
     assert "rsiplat lease" in body
     assert "connect" in body
     assert "release" in body
 
-    stub = HarnessSurface(tmp_path, "stub")
+    double = HarnessSurface(tmp_path, "double")
     oc = HarnessSurface(tmp_path, "opencode")
     codex = HarnessSurface(tmp_path, "codex")
-    assert seed_platform_skills(stub)
+    assert seed_platform_skills(double)
     assert seed_platform_skills(oc)
     assert seed_platform_skills(codex)
-    assert skill_loaded(stub)
+    assert skill_loaded(double)
     assert skill_loaded(oc)
     assert skill_loaded(codex)
-    assert (stub.paths.skills / PLATFORM_COMPUTE_SKILL).read_text(encoding="utf-8") == body
+    assert (double.paths.skills / PLATFORM_COMPUTE_SKILL).read_text(encoding="utf-8") == body
     for name in PLATFORM_SKILLS:
-        assert skill_loaded(stub, name)
+        assert skill_loaded(double, name)
         assert skill_loaded(codex, name)
     docs = seed_workspace_skill_docs(tmp_path)
     assert len(docs) == len(PLATFORM_SKILLS)
@@ -52,13 +52,13 @@ def test_seed_platform_skills_stub_and_opencode(tmp_path: Path):
     )
 
 
-def test_stub_and_opencode_start_load_skill(tmp_path: Path):
-    stub = load_harness("stub")
-    stub.start(workdir=tmp_path, config={})
-    assert skill_loaded(stub._surface)  # type: ignore[attr-defined]
-    files = stub._surface.list_files()  # type: ignore[attr-defined]
+def test_double_and_opencode_start_load_skill(tmp_path: Path):
+    double = load_harness("double")
+    double.start(workdir=tmp_path, config={})
+    assert skill_loaded(double._surface)  # type: ignore[attr-defined]
+    files = double._surface.list_files()  # type: ignore[attr-defined]
     assert f"skills/{PLATFORM_COMPUTE_SKILL}" in files
-    stub.stop()
+    double.stop()
 
     oc = load_harness("opencode")
     oc.start(workdir=tmp_path, config={})
@@ -81,7 +81,7 @@ def test_harness_executor_injects_gate_on_start(tmp_path, monkeypatch):
         def log(self, *a, **k):
             return None
 
-    ex = build_executor("stub")
+    ex = build_executor("double")
     assert isinstance(ex, HarnessExecutor)
     r = ex.run_turn(_Ctx(), "hello")
     assert r.status == "ok"

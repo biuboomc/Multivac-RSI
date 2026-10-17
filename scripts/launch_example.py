@@ -2,13 +2,17 @@
 
 Usage:
     python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
-        EXAMPLE_NAME RUN_ID [--check-only]
+        EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID]
 
 Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json``. The
 site profile supplies what differs per deployment: the control host workers
 dial back to, run and record directories, the rjob deployment values (charged
 group, image, SSH gateway/namespace/user, GPFS mapping), credential files and
 the controller's network and temporary-directory environment.
+
+``--parent-run`` starts the next self-iteration generation from a finished run
+under the site's runs root; the parent's promotion decision selects the model
+or harness this run begins from.
 
 The committed HEAD is archived into an immutable snapshot, so a running
 controller never sees later edits. Credentials are read from their files into
@@ -66,7 +70,7 @@ def _walk_compute(value, site):
             _walk_compute(item, site)
 
 
-def derive_launch(site: dict, snap: Path, example_name: str, run_id: str) -> dict:
+def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None) -> dict:
     example = snap / "examples/run_configs" / f"{example_name}.json"
     text = example.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
     for placeholder, value in zip(PLACEHOLDERS, (site["control_host"], run_id)):
@@ -77,6 +81,19 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str) -> dic
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
     config["run_dir"] = str(run_dir)
+    iteration = config.get("self_iteration")
+    if iteration is not None:
+        # launch.json lives in the records directory; keep paths relative to the example.
+        initial = iteration.get("initial", {})
+        if isinstance(initial.get("harness"), str):
+            initial["harness"] = str((example.parent / initial["harness"]).resolve())
+        if parent_run is not None:
+            parent = Path(site["runs_root"]) / parent_run
+            if not (parent / "control/self_iteration/promotion.json").is_file():
+                raise ValueError(f"parent run has no promotion decision: {parent}")
+            iteration["parent"] = str(parent)
+    elif parent_run is not None:
+        raise ValueError("--parent-run requires an example with a self_iteration section")
     _walk_compute(config, site)
     agent = config["agent"]
     agent["session_id"] = run_id
@@ -109,10 +126,11 @@ def main(argv=None) -> int:
     parser.add_argument("run_id")
     parser.add_argument("--check-only", action="store_true",
                         help="write launch.json and run --check-plugins without starting the controller")
+    parser.add_argument("--parent-run", help="run id of the finished generation this run continues")
     args = parser.parse_args(argv)
     site = load_site(args.site)
     snap, commit = snapshot(site)
-    config = derive_launch(site, snap, args.example, args.run_id)
+    config = derive_launch(site, snap, args.example, args.run_id, args.parent_run)
     launch_dir = Path(site["records_root"]) / args.run_id
     launch_dir.mkdir(parents=True, exist_ok=False)
     (launch_dir / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
@@ -125,7 +143,8 @@ def main(argv=None) -> int:
         checked = subprocess.run(shell + command + ["--check-plugins"], cwd=launch_dir, env=env,
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
-               "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0}
+               "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
+               "parent_run": args.parent_run}
     if checked.returncode != 0 or args.check_only:
         print(json.dumps(summary))
         return 0 if checked.returncode == 0 else 1

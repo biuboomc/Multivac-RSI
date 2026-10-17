@@ -106,7 +106,7 @@ from rsiplat.plan_compile import (
     compile_cycle_plan,
 )
 from rsiplat.runner import (
-    load_harness, list_harnesses, StubHarness, HarnessSurface, KNOWN_ENGINES,
+    load_harness, list_harnesses, HarnessSurface, KNOWN_ENGINES,
     HarnessAdapterBridge, HarnessSession,
 )
 from rsiplat.conformance import assert_platform_conformance
@@ -215,7 +215,6 @@ __all__ = [
     "PlanStepKind",
     "compile_cycle_plan",
     "load_harness",
-    "StubHarness",
     "HarnessAdapterBridge",
     "HarnessSession",
     "list_harnesses",

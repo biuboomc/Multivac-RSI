@@ -139,7 +139,7 @@ def test_handover_stop_rejected_unless_served_and_attached(tmp_path):
         with pytest.raises(LeaseRejected, match="harness not attached"):
             h.handover_stop(prev, next_generation="gen-1")
 
-        h.attach_harness("gen-1")
+        h.generations.attach_harness("gen-1")
         receipt = h.handover_stop(prev, next_generation="gen-1")
         assert receipt.final_state.value in ("RELEASED", "FAILED", "KILLED")
         host_c.release(nxt)
@@ -309,19 +309,19 @@ def test_destroy_default_still_stop_not_delete(tmp_path):
 def test_harness_self_mod_without_mount_writes_workdir(tmp_path):
     """Default test run: mount_root omitted → workdir/harness (even if prod path exists)."""
     assert resolve_harness_base(tmp_path, mount_root=None) == tmp_path / "harness"
-    h = load_harness("stub")
+    h = load_harness("double")
     h.start(workdir=tmp_path, config={})  # no mount_root
     body = "# probe\nTOKEN=no-mount\n"
     r1 = h.run_turn(
-        "t1\n[[SELF_MOD_WRITE:skills/nomount.md]]\n" + body + "[[/SELF_MOD_WRITE]]",
+        "t1\n[[WRITE:skills/nomount.md]]\n" + body + "[[/WRITE]]",
         session_id="s",
     )
     assert r1.status == "ok"
-    written = tmp_path / "harness" / "stub" / "skills" / "nomount.md"
+    written = tmp_path / "harness" / "double" / "skills" / "nomount.md"
     assert written.is_file()
     assert "no-mount" in written.read_text()
     # Must not have redirected to production mount.
-    assert not (PLATFORM_MOUNT_ROOT / "harness" / "stub" / "skills" / "nomount.md").exists()
+    assert not (PLATFORM_MOUNT_ROOT / "harness" / "double" / "skills" / "nomount.md").exists()
     h.stop()
 
 
@@ -334,21 +334,21 @@ def test_harness_self_mod_with_mount_writes_mount_harness(tmp_path):
     # Documented production root: /workspace/mount_space/harness
     assert (PLATFORM_MOUNT_ROOT / "harness").as_posix() == "/workspace/mount_space/harness"
 
-    surf = HarnessSurface(wd, "stub", mount_root=mount)
-    assert surf.root == mount / "harness" / "stub"
+    surf = HarnessSurface(wd, "double", mount_root=mount)
+    assert surf.root == mount / "harness" / "double"
 
-    h = load_harness("stub")
+    h = load_harness("double")
     h.start(workdir=wd, config={"mount_root": str(mount)})
     body = "# probe\nTOKEN=with-mount\n"
     r1 = h.run_turn(
-        "t1\n[[SELF_MOD_WRITE:skills/mounted.md]]\n" + body + "[[/SELF_MOD_WRITE]]",
+        "t1\n[[WRITE:skills/mounted.md]]\n" + body + "[[/WRITE]]",
         session_id="s",
     )
     assert r1.status == "ok"
-    written = mount / "harness" / "stub" / "skills" / "mounted.md"
+    written = mount / "harness" / "double" / "skills" / "mounted.md"
     assert written.is_file()
     assert "with-mount" in written.read_text()
-    assert not (wd / "harness" / "stub" / "skills" / "mounted.md").exists()
+    assert not (wd / "harness" / "double" / "skills" / "mounted.md").exists()
     h.stop()
 
 
@@ -451,42 +451,6 @@ def test_mark_served_requires_health_when_serve_url_given(tmp_path):
         )
         assert rec.served is True
         assert rec.serve_url == "http://deploy.example:8000"
-    finally:
-        h.close()
-
-
-def test_harness_config_for_exposes_serve_url(tmp_path):
-    h = _host(tmp_path)
-    try:
-        h.register_generation("gen-s")
-        h.generations.set_serve_url("gen-s", "http://10.0.0.2:8000")
-        cfg = h.harness_config_for("gen-s")
-        assert cfg["serve_url"] == "http://10.0.0.2:8000"
-        assert cfg.get("generation_id") == "gen-s"
-        assert cfg.get("harness_attached") is not True
-        h.attach_harness("gen-s", workdir=tmp_path / "attach-wd", start_harness=True)
-        # after attach: registry + on-disk evidence
-        assert h.generations.harness_generation == "gen-s"
-        assert h.generations.get("gen-s").harness_attached is True
-        aw = tmp_path / "attach-wd"
-        assert (aw / ".rsi" / "harness_generation").read_text().strip() == "gen-s"
-        assert (aw / ".rsi" / "harness_attached").read_text().strip() == "true"
-        assert (aw / ".rsi" / "serve_url").read_text().strip() == "http://10.0.0.2:8000"
-        cfg2 = h.harness_config_for("gen-s")
-        assert cfg2.get("harness_attached") is True
-        assert cfg2.get("harness_generation") == "gen-s"
-        # stub harness accepts serve_url + attach markers
-        from rsiplat.runner import load_harness
-
-        harness = load_harness("stub")
-        wd = tmp_path / "wd"
-        wd.mkdir()
-        harness.start(workdir=wd, config=cfg2)
-        assert harness._serve_url == "http://10.0.0.2:8000"
-        assert (wd / ".rsi" / "serve_url").read_text().strip() == "http://10.0.0.2:8000"
-        assert (wd / ".rsi" / "harness_generation").read_text().strip() == "gen-s"
-        assert (wd / ".rsi" / "harness_attached").read_text().strip() == "true"
-        harness.stop()
     finally:
         h.close()
 
@@ -668,33 +632,6 @@ def test_request_deploy_raises_when_wait_fails(tmp_path, monkeypatch):
         h.close()
 
 
-def test_attach_harness_disk_evidence_required_for_handover_claim(tmp_path):
-    """Review: URL-only is not attach; need harness_attached + harness_generation on disk."""
-    h = _host(tmp_path)
-    try:
-        h.register_generation("gen2")
-        h.generations.set_serve_url("gen2", "http://worker:8000")
-        h.mark_generation_served("gen2")
-        # URL recorded but not attached yet
-        assert h.generations.harness_generation is None
-        wd = tmp_path / "harness-home"
-        h.attach_harness("gen2", workdir=wd)
-        assert h.generations.harness_generation == "gen2"
-        assert h.generations.get("gen2").harness_attached is True
-        rsi = wd / ".rsi"
-        assert (rsi / "harness_generation").read_text().strip() == "gen2"
-        assert (rsi / "harness_attached").read_text().strip() == "true"
-        snap = __import__("json").loads((rsi / "generation_snapshot.json").read_text())
-        assert snap["harness_generation"] == "gen2"
-        gens = {g["generation_id"]: g for g in snap["generations"]}
-        assert gens["gen2"]["harness_attached"] is True
-        assert gens["gen2"]["served"] is True
-        ok, reason = h.generations.can_handover_stop(next_generation="gen2", initiator="platform")
-        assert ok, reason
-    finally:
-        h.close()
-
-
 def test_overlap_requires_matching_rsi_id(tmp_path):
     """Different rsi_id must not get the deploy overlap exception under concurrent=1."""
     h = _host(tmp_path, max_concurrent_gpus=1)
@@ -721,7 +658,7 @@ def test_handover_stop_rejects_wrong_initiator(tmp_path):
         nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
         h.generations.bind_deploy_lease("gen-1", nxt)
         h.mark_generation_served("gen-1")
-        h.attach_harness("gen-1")
+        h.generations.attach_harness("gen-1")
         with pytest.raises(LeaseRejected, match="initiator"):
             h.handover_stop(prev, next_generation="gen-1", initiator="gen-0")
         # next generation as initiator is allowed
@@ -754,7 +691,7 @@ def test_agent_gate_handover_stop_requires_initiator_eq_next_gen(tmp_path):
         nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
         h.generations.bind_deploy_lease("gen-1", nxt)
         h.mark_generation_served("gen-1")
-        h.attach_harness("gen-1")
+        h.generations.attach_harness("gen-1")
 
         h.start_agent_gate()
         handler = h._agent_gate._handler  # noqa: SLF001
@@ -822,7 +759,7 @@ def test_host_handover_stop_still_defaults_platform_initiator(tmp_path):
         nxt = host_c.request(_spec(Role.DEPLOY, gpu=1))
         h.generations.bind_deploy_lease("gen-1", nxt)
         h.mark_generation_served("gen-1")
-        h.attach_harness("gen-1")
+        h.generations.attach_harness("gen-1")
         receipt = h.handover_stop(prev, next_generation="gen-1")
         assert receipt is not None
         host_c.release(nxt)

@@ -5,6 +5,9 @@ workspace seeds, references, the final protocol and a registered evaluation
 plugin (rsiplat.task_evaluations). The setup never launches research turns or
 chooses the Agent's next experiment.
 
+``overrides`` replaces package budget fields and the iteration stop policy for
+this run; the effective values are part of the frozen run authority.
+
 Path references inside options use explicit roots:
   package:<rel>    file inside the selected task package
   source:<name>[/<rel>]  a pinned source declared under ``sources``
@@ -73,13 +76,28 @@ class ConfiguredTaskSetup:
     finalization_phases = ("final",)
 
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
-                 final=None, research_services=(), staging_prefix="/workspace/mount_space"):
+                 final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None):
         _keys(evaluation, ("plugin", "options"), "evaluation")
+        self.overrides = _keys(dict(overrides or {}), ("budget", "stop"), "overrides")
+        if "budget" in self.overrides:
+            from dataclasses import fields
+            from rsiplat.spec import BudgetSpec
+            budget = _keys(dict(self.overrides["budget"]), {f.name for f in fields(BudgetSpec)}, "overrides.budget")
+            if any(value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0)
+                   for value in budget.values()):
+                raise ValueError("overrides.budget values must be non-negative numbers")
+        if "stop" in self.overrides:
+            from rsiplat.iteration_stop import IterationStop
+            IterationStop.from_mapping(self.overrides["stop"])
         self.sources_config = {name: _keys(spec, ("path", "git_commit", "files"), "sources." + name)
                                for name, spec in dict(sources or {}).items()}
         if any("/" in name or not name for name in self.sources_config):
             raise ValueError("source names must be non-empty and contain no '/'")
-        self.agent_config = _keys(dict(agent or {}), ("brief", "inventory", "files"), "agent")
+        self.agent_config = _keys(dict(agent or {}), ("brief", "inventory", "files", "package_brief"), "agent")
+        if not isinstance(self.agent_config.get("package_brief", True), bool):
+            raise ValueError("agent.package_brief must be a boolean")
+        if self.agent_config.get("package_brief") is False and not self.agent_config.get("brief"):
+            raise ValueError("agent.package_brief=false requires a configured agent.brief")
         self.workspace_config = _keys(dict(workspace or {}), ("seed", "writable"), "workspace")
         self.references_config = {name: _keys(spec, ("from", "as"), "references." + name)
                                   for name, spec in dict(references or {}).items()}
@@ -194,9 +212,13 @@ class ConfiguredTaskSetup:
         for seed in self.workspace_config.get("seed", ()):
             if seed.get("verify") == "training_model":
                 self._check_training_source(seed)
+        package = self._override(package)
+        self.context.package = package
         fields = dict(self.plugin.prepare(self.context))
         raw = package.host.run_intent.to_dict()
         raw["evaluation"].update(fields)
+        if "stop" in self.overrides:
+            raw["stop"] = thaw_json(self.overrides["stop"])
         if "candidate_kind" in fields and "candidate_kind" in raw:
             raw["candidate_kind"] = fields["candidate_kind"]
         intent = from_mapping(raw)
@@ -207,6 +229,19 @@ class ConfiguredTaskSetup:
             package = adapt(self.context, package)
         self.context.package = package
         return package
+
+    def _override(self, package):
+        from rsiplat.task_package import _budget_summary
+        spec = package.task_spec
+        if "budget" in self.overrides:
+            spec = replace(spec, budget=replace(spec.budget, **thaw_json(self.overrides["budget"])))
+        task = dict(package.agent.task)
+        if "stop" in self.overrides:
+            stop = thaw_json(self.overrides["stop"])
+            spec = replace(spec, extra={**spec.extra, "iteration_stop": stop})
+            task["extra"] = {**dict(task.get("extra", {})), "iteration_stop": stop}
+        return replace(package, host=replace(package.host, task_spec=spec),
+                       agent=replace(package.agent, task=task, budget_summary=_budget_summary(spec)))
 
     def restore_package(self, package, run_dir):
         """Re-derive the protocol and require the retained evaluator identity."""
@@ -242,7 +277,9 @@ class ConfiguredTaskSetup:
         (rsi / "inventory.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         (rsi / "run_intent.json").write_text(json.dumps(package.host.run_intent.agent_projection(), indent=2) + "\n",
                                              encoding="utf-8")
-        parts = [package.agent.opening_brief.rstrip()]
+        # A run config that selects a different research mode of the package
+        # replaces the package's own opening brief with its configured one.
+        parts = [package.agent.opening_brief.rstrip()] if self.agent_config.get("package_brief", True) else []
         parts += [self._resolve(ref).read_text(encoding="utf-8").rstrip() for ref in self.agent_config.get("brief", ())]
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         return stage
@@ -337,6 +374,12 @@ class ConfiguredTaskSetup:
         from rsiplat.artifacts import path_identity
         hook = getattr(self.plugin, "candidate_digest", None)
         return hook(path) if hook is not None else path_identity(path)["sha256"]
+
+    def selected_candidate(self):
+        """The Host-frozen payload of the Agent's selected attempt, if any."""
+        if self.broker is None or not self.broker.selected_attempt_id:
+            return None
+        return self.broker.selected_payload_path()
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config

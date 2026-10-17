@@ -91,5 +91,4 @@ Same AgentGate / `rsiplat lease|connect` surface as mock-rjob. Differences:
 | Caps name | `mock-rjob` | `rjob-rlaunch` |
 | destroy | local teardown; log says `[rjob stop]` (no CLI) | `rjob stop <job>` by default; `rjob delete` only if `delete_job_on_destroy` |
 
-Do **not** treat stub `rjob-stub` as runnable. See `docs/TEST_SAFETY.md` and
-`docs/ADAPTER_CONTRACT.md`.
+See `docs/TEST_SAFETY.md` and `docs/ADAPTER_CONTRACT.md`.

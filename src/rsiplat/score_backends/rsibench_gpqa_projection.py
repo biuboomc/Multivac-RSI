@@ -35,7 +35,7 @@ _BROKER_EXTRA: frozenset[str] = frozenset(
     {"evidence_ok", "monitor", "capability_ok", "datasets"}
 )
 
-# §1.D diagnostic slots — always present; null when stub has no telemetry.
+# §1.D diagnostic slots — always present; null when the scorer has no telemetry.
 RSIBENCH_DIAGNOSTIC_FIELDS: frozenset[str] = frozenset(
     {
         "invalid_answer",

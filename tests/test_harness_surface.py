@@ -15,7 +15,7 @@ from rsiplat.runner.workspace import HarnessSurface
 
 def test_known_engines_include_opencode_pi():
     names = set(list_harnesses())
-    assert {"stub", "dsh", "codex", "opencode", "pi"} <= names
+    assert {"dsh", "codex", "opencode", "pi"} <= names
 
 
 def test_surface_layout_and_snapshot_restore(tmp_path: Path):
@@ -37,18 +37,6 @@ def test_ensure_all_surfaces(tmp_path: Path):
         assert (tmp_path / "harness" / eng / "profile").is_dir()
         assert (tmp_path / "harness" / eng / "plugins").is_dir()
         assert (tmp_path / "harness" / eng / "skills").is_dir()
-
-
-def test_cli_engines_start_without_binary(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("RSI_HARNESS_SURFACE_ONLY", "1")
-    monkeypatch.delenv("DSH_PROVIDER", raising=False)
-    for name in ("dsh", "codex", "opencode", "pi"):
-        h = load_harness(name)
-        h.start(workdir=tmp_path, config={})
-        result = h.run_turn("ping", session_id="t")
-        assert result.status == "ok"
-        assert name in result.messages[-1].content
-        h.stop()
 
 
 def test_main_list_and_init(tmp_path: Path, capsys):

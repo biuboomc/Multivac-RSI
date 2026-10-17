@@ -96,6 +96,8 @@ class RunConfig:
     inference: Mapping = field(default_factory=dict)
     framework_images: Mapping = field(default_factory=dict)
     artifact_object_store: Path | None = None
+    #: ``{"section": ..., "state": ...}`` from ``rsiplat.self_iteration``.
+    self_iteration: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -106,12 +108,13 @@ class RunConfig:
         object.__setattr__(self, "training", freeze_json(self.training))
         object.__setattr__(self, "inference", freeze_json(self.inference))
         object.__setattr__(self, "framework_images", freeze_json(self.framework_images))
+        object.__setattr__(self, "self_iteration", freeze_json(self.self_iteration))
 
     @classmethod
     def load(cls, path: str | Path):
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -125,9 +128,19 @@ class RunConfig:
         if not isinstance(backend, str) or not backend.strip():
             raise ValueError("compute.backend is required")
         options = _object(compute.get("options", {}), "compute.options")
+        self_iteration = {}
+        values = {"{run_dir}": str(run_dir), "{config_dir}": str(source.parent)}
+        if "self_iteration" in raw:
+            from rsiplat import self_iteration as iteration
+            section = iteration.parse_section(raw["self_iteration"], source.parent)
+            state = iteration.resolve_generation(section)
+            self_iteration = {"section": section, "state": state}
+            values.update(iteration.placeholders(state))
         def expand(value):
             if isinstance(value, str):
-                return value.replace("{run_dir}", str(run_dir)).replace("{config_dir}", str(source.parent))
+                for placeholder, replacement in values.items():
+                    value = value.replace(placeholder, replacement)
+                return value
             if isinstance(value, dict): return {key: expand(item) for key, item in value.items()}
             if isinstance(value, list): return [expand(item) for item in value]
             return value
@@ -217,7 +230,7 @@ class RunConfig:
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -235,6 +248,7 @@ class RunConfig:
         if self.inference:raw['inference']=thaw_json(self.inference)
         if self.framework_images:raw['framework_images']=thaw_json(self.framework_images)
         if self.artifact_object_store is not None:raw['artifact_object_store']=str(self.artifact_object_store)
+        if self.self_iteration:raw['self_iteration']=thaw_json(self.self_iteration)
         return raw
 
     def check(self):
@@ -242,6 +256,12 @@ class RunConfig:
         from rsiplat.task_package import load_task_package
         package = load_task_package(self.package)
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
+        if self.self_iteration:
+            # The generation model drives the Agent through the managed service.
+            if not self.driver_service or self.transport != "compute_worker":
+                raise ValueError("self-iteration requires a managed Driver service and a Compute worker")
+            if self.self_iteration["state"]["generation"].get("harness") and spec.harness != "dsh":
+                raise ValueError("a generation harness requires the DSH harness")
         if spec.driver_transport:
             from rsiplat.driver_transport import selected_bound_entry
             selected_bound_entry(spec.driver_transport['bounds_plugin'])
@@ -421,6 +441,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             with path.open("x", encoding="utf-8") as stream:
                 json.dump(config.to_dict(), stream, ensure_ascii=False, indent=2)
                 stream.write("\n")
+            if config.self_iteration:
+                from rsiplat import self_iteration
+                self_iteration.begin(host, config.self_iteration["section"], config.self_iteration["state"])
             stage = Path(setup.prepare_agent(host, package))
             episode=None
         else:
@@ -437,6 +460,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             from rsiplat.managed_driver import prepare_managed_driver
             service = launch_factories["driver_service"](**thaw_json(config.driver_service.get('options', {})))
             spec = prepare_managed_driver(host, service, spec)
+            if config.self_iteration:
+                from rsiplat import self_iteration
+                self_iteration.attach_driver(host, service, config.self_iteration["state"])
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
@@ -451,6 +477,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             from rsiplat.agent_worker import run_configured_worker
             def on_ready(compute, lease):
                 if resume is None:
+                    if config.self_iteration:
+                        from rsiplat import self_iteration
+                        self_iteration.seed_harness(config.self_iteration["state"],
+                                                    Path(compute.host_mount_path(lease)), spec.harness)
                     setup.bind_worker(host, package, compute, lease)
                 else:
                     if Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
@@ -501,6 +531,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             report = {**report, "task_finalization": dict(finalization)}
             if finalization["ok"] is False:
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+        if config.self_iteration:
+            from rsiplat import self_iteration
+            selected = getattr(setup, "selected_candidate", None)
+            promotion = self_iteration.promote(host, config.self_iteration["section"], config.self_iteration["state"],
+                report.get("task_finalization") or {"ok": False}, selected() if callable(selected) else None)
+            report = {**report, "self_iteration": {key: promotion.get(key) for key in
+                ("subject", "generation_id", "promoted", "reason", "gain", "artifact")}}
         if resume is not None:
             (episode/'report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         return report

@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.compute.lease import LeaseState, Role
+from rsiplat.eval_contract import load_eval_profile
+from rsiplat.score_backends import dsh_harness_worker, rsibench_gpqa_harness
+from rsiplat.score_backends.rsibench_gpqa_harness import GpqaHarnessScorer
+
+SKILL = "---\nname: careful\ndescription: Careful answers.\n---\nCheck units.\n"
+PROTOCOL = {"python": "python3", "concurrency": 2, "session_timeout_s": 60, "request_timeout_s": 60,
+            "execution_timeout_s": 600, "queue_timeout_s": 60, "cpu": 2, "mem_gb": 4,
+            "environment": {"DSH_PERMISSION_MODE": "danger-full-access"}, "service": "configured-driver"}
+
+
+def _profile():
+    package = Path(__file__).resolve().parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
+    return load_eval_profile(package / "eval/profile_smoke_n2.json")
+
+
+def _harness(root):
+    (root / "skills").mkdir(parents=True)
+    (root / "AGENTS.md").write_text("End with FINAL: X.")
+    (root / "skills/careful.md").write_text(SKILL)
+    return root
+
+
+class FakeCompute:
+    def __init__(self, tmp_path, profile, replies):
+        self.tmp, self.profile, self.replies = tmp_path, profile, replies
+        self.puts, self.released, self.specs = {}, [], []
+
+    def request(self, spec):
+        self.specs.append(spec)
+        return "L1"
+
+    def put(self, lease, src, dst):
+        source = Path(src)
+        self.puts[dst] = source.read_text() if source.is_file() else sorted(p.name for p in source.rglob("*"))
+
+    def connect_exec(self, lease, argv, timeout_s=60):
+        self.argv = argv
+        questions = json.loads(self.puts["/job/questions.json"])
+        out = self.tmp / "answers.jsonl"
+        out.write_text("".join(json.dumps({"id": q["id"], "status": "ok", "final": self.replies[i]}) + "\n"
+                               for i, q in enumerate(questions)))
+        return SimpleNamespace(exit_code=0, timed_out=False, stdout="", stderr="")
+
+    def get(self, lease, src):
+        assert src == "/job/out/answers.jsonl"
+        return self.tmp / "answers.jsonl"
+
+    def release(self, lease):
+        self.released.append(lease)
+
+
+def _host(tmp_path, compute, *, state=LeaseState.RUNNING):
+    binding = SimpleNamespace(lease_id="D1", base_url="http://10.1.2.3:8000/v1", model="minicpm-driver")
+    return SimpleNamespace(run_dir=tmp_path / "run", host_compute=lambda: compute,
+                           _driver_service_bindings={"configured-driver": binding},
+                           gateway=SimpleNamespace(_live={"D1": SimpleNamespace(rec=SimpleNamespace(state=state))}),
+                           artifacts=SimpleNamespace(resolve=lambda ref: Path(ref)))
+
+
+@pytest.fixture
+def staged(monkeypatch):
+    import rsiplat.agent_cpu as agent_cpu
+    import rsiplat.compute.readiness as readiness
+    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root: {"PYTHONPATH": "/opt/rt/src"})
+    monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
+
+
+def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged):
+    profile = _profile()
+    gold = [item.answer for item in profile.items]
+    wrong = next(letter for letter in "ABCD" if letter != gold[1])
+    compute = FakeCompute(tmp_path, profile, [f"reasoning\nFINAL: {gold[0]}", f"FINAL: {wrong}"])
+    host = _host(tmp_path, compute)
+    (host.run_dir / "heval").mkdir(parents=True)
+    scorer = GpqaHarnessScorer(host, image="img@sha256:" + "0" * 64, runtime_source_root=tmp_path,
+                               service="configured-driver", protocol=PROTOCOL, forbidden_agent_root=tmp_path / "live")
+    answers = scorer(_harness(tmp_path / "frozen"), profile)
+    assert answers == {profile.items[0].id: gold[0], profile.items[1].id: wrong}
+    sent = json.loads(compute.puts["/job/questions.json"])
+    assert [set(row) for row in sent] == [{"id", "prompt"}] * 2
+    config = json.loads(compute.puts["/job/config.json"])
+    assert config["driver"] == {"kind": "local_serve", "base_url": "http://10.1.2.3:8000/v1", "model": "minicpm-driver",
+                                "timeout_s": 60, "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens"}
+    assert compute.specs[0].role is Role.ENV and compute.specs[0].gpu == 0
+    assert "NO_PROXY=localhost,127.0.0.1,10.1.2.3" in compute.argv
+    assert compute.argv[-2:] == ["rsiplat.score_backends.dsh_harness_worker", "/job/config.json"]
+    assert compute.released == ["L1"]
+    evidence = next((host.run_dir / "heval").glob("gpqa-harness-*"))
+    rows = [json.loads(line) for line in (evidence / "sessions.jsonl").read_text().splitlines()]
+    assert [row["letter"] for row in rows] == [gold[0], wrong]
+
+
+def test_scorer_never_scores_the_live_tree_or_a_stopped_driver(tmp_path, staged):
+    profile = _profile()
+    compute = FakeCompute(tmp_path, profile, ["", ""])
+    live = _harness(tmp_path / "live/candidate")
+    scorer = GpqaHarnessScorer(_host(tmp_path, compute), image="i", runtime_source_root=tmp_path,
+                               service="configured-driver", protocol=PROTOCOL, forbidden_agent_root=tmp_path / "live")
+    with pytest.raises(ValueError, match="live Agent tree"):
+        scorer(live, profile)
+    with pytest.raises(ValueError, match="reference harness"):
+        scorer(_harness(tmp_path / "other"), profile, baseline=True)
+    stopped = GpqaHarnessScorer(_host(tmp_path, compute, state=LeaseState.RELEASED), image="i",
+                                runtime_source_root=tmp_path, service="configured-driver", protocol=PROTOCOL)
+    with pytest.raises(RuntimeError, match="not running"):
+        stopped(_harness(tmp_path / "frozen"), profile)
+    assert compute.specs == []
+
+
+def test_session_runs_one_dsh_turn_with_the_candidate_profile(tmp_path, monkeypatch, capsys):
+    import rsiplat.runner.engines as engines
+    seen = {}
+
+    class FakeDsh:
+        def start(self, *, workdir, config):
+            seen["profile"] = sorted(p.relative_to(workdir).as_posix() for p in (workdir / "harness/dsh/profile").rglob("*.md"))
+            seen["config"] = config
+
+        def run_turn(self, prompt, *, session_id=None):
+            seen["prompt"], seen["session"] = prompt, session_id
+            return SimpleNamespace(status="ok", error=None, messages=(
+                SimpleNamespace(role="user", content=prompt, meta={}),
+                SimpleNamespace(role="assistant", content="FINAL: B", meta={"finish_reason": "stop"})))
+
+        def stop(self):
+            seen["stopped"] = True
+
+    monkeypatch.setattr(engines, "DshHarness", FakeDsh)
+    _harness(tmp_path / "harness")
+    (tmp_path / "questions.json").write_text(json.dumps([{"id": "q1", "prompt": "Pick one."}]))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"harness": str(tmp_path / "harness"), "questions": str(tmp_path / "questions.json"),
+                                  "workroot": str(tmp_path / "sessions"), "driver": {"kind": "local_serve"}}))
+    assert dsh_harness_worker.main(["--session", str(config), "0"]) == 0
+    row = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert row == {"status": "ok", "final": "FINAL: B", "error": None, "finish_reason": "stop", "trace_events": 0}
+    assert seen["profile"] == ["harness/dsh/profile/AGENTS.md", "harness/dsh/profile/skills/careful.md"]
+    assert seen["config"] == {"agent_driver": {"kind": "local_serve"}}
+    assert seen["prompt"] == "Pick one." and seen["session"] == "harness-eval-0000" and seen["stopped"]
+
+
+def test_plugin_declares_harness_candidates_and_generation_baseline(tmp_path):
+    from rsiplat.task_evaluations.gpqa_harness import GpqaHarnessEvaluation
+    (tmp_path / "src/rsiplat").mkdir(parents=True)
+    plugin = GpqaHarnessEvaluation(worker_image="img@sha256:" + "1" * 64, runtime_source_root=str(tmp_path),
+                                   reference_id="generation_harness")
+    fields = plugin.prepare(SimpleNamespace(package=SimpleNamespace(primary_profile=_profile())))
+    assert fields["candidate_kind"] == "agent_harness" and fields["adapter"] == "rsibench_gpqa_harness"
+    assert fields["baseline"]["reference_id"] == "generation_harness"
+    assert fields["evaluator_runtime"]["fingerprint"].startswith("rsibench-gpqa-harness@sha256:")
+    with pytest.raises(ValueError, match="environment cannot replace"):
+        GpqaHarnessEvaluation(worker_image="i", runtime_source_root=".", reference_id="r",
+                              environment={"PYTHONPATH": "/x"})

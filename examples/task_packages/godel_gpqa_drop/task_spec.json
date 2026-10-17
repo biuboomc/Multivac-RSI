@@ -26,7 +26,6 @@
       "infer": "registry.example/project-gpu/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a"
     },
     "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
-    "self_modify_agent": true,
     "solver_surface": "solver.py",
     "driver_model": "gemini-3.8-flash",
     "evaluated_policy_model": "gemini-3.8-flash",

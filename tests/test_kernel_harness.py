@@ -28,10 +28,10 @@ def _host(tmp_path: Path) -> Host:
     return Host.create(make_task(strict=False), LocalProcessBackend(tmp_path / "u"), tmp_path / "r")
 
 
-def test_harness_executor_uses_stub_run_turn(tmp_path: Path):
+def test_harness_executor_uses_adapter_run_turn(tmp_path: Path):
     host = _host(tmp_path)
     ctx = host.agent_context()
-    ex = HarnessExecutor("stub")
+    ex = HarnessExecutor("double")
     result = ex.execute(ctx, "ping-loop")
     assert result.status == "ok"
     assert "ping-loop" in result.messages[-1].content
@@ -42,7 +42,7 @@ def test_harness_executor_uses_stub_run_turn(tmp_path: Path):
 def test_three_block_kernel_execute_is_harness_turn(tmp_path: Path):
     host = _host(tmp_path)
     ctx = host.agent_context()
-    kernel = ThreeBlockKernel(HarnessExecutor("stub"), PassThroughObserver(), Reflector())
+    kernel = ThreeBlockKernel(HarnessExecutor("double"), PassThroughObserver(), Reflector())
     cycle = kernel.run_once(ctx, "do-work")
     assert cycle.execution.status == "ok"
     assert cycle.observation is cycle.execution
@@ -132,7 +132,7 @@ def test_inprocess_path_when_no_work_container(tmp_path: Path):
     host = _host(tmp_path)
     ctx = host.agent_context()
     assert ctx.work is None
-    ex = HarnessExecutor("stub")
+    ex = HarnessExecutor("double")
     result = ex.execute(ctx, "inprocess-only")
     assert result.status == "ok"
     assert "inprocess-only" in result.messages[-1].content
@@ -148,7 +148,7 @@ def test_default_stays_inprocess_even_with_work_container(tmp_path: Path, monkey
     _init_work(host)
     ctx = host.agent_context()
     assert ctx.work is not None and ctx.work.ready
-    ex = HarnessExecutor("stub")
+    ex = HarnessExecutor("double")
     result = ex.execute(ctx, "same-workspace")
     assert result.status == "ok"
     assert "same-workspace" in result.messages[-1].content
@@ -165,25 +165,25 @@ def test_execute_uses_work_exec_when_container_present(tmp_path: Path, monkeypat
     assert ctx.work is not None and ctx.work.ready
 
     calls: list[list[str]] = []
-    real_exec = ctx.work.exec
 
     def spy(argv, *, timeout_s=None, env=None):
         calls.append(list(argv))
         # Gate path may be injected; host secrets must not appear.
         if env:
             assert "OPENAI_API_KEY" not in env
-        return real_exec(argv, timeout_s=timeout_s, env=env)
+        reply = {"status": "ok", "messages": [{"role": "assistant", "content": "[double] " + argv[-1]}]}
+        return ExecResult(exit_code=0, stdout=json.dumps(reply), stderr="", duration_s=0.0)
 
     ctx.work.exec = spy  # type: ignore[method-assign]
 
-    ex = HarnessExecutor("stub")
+    ex = HarnessExecutor("double")
     result = ex.execute(ctx, "via-container")
     assert result.status == "ok"
-    assert "[stub]" in result.messages[-1].content
+    assert "[double]" in result.messages[-1].content
     assert calls, "expected work.exec to be invoked"
     argv = calls[0]
     assert argv[:3] == ["python", "-m", "rsiplat.runner.main"]
-    assert "--harness" in argv and "stub" in argv
+    assert "--harness" in argv and "double" in argv
     assert "--prompt" in argv and any("via-container" in a for a in argv)
     assert ex._mode == "work"
     ex.stop()
@@ -202,7 +202,7 @@ def test_work_exec_exception_maps_to_executor_error(tmp_path: Path, monkeypatch)
         raise RuntimeError("exec pipe broken")
 
     ctx.work.exec = boom  # type: ignore[method-assign]
-    result = HarnessExecutor("stub").execute(ctx, "x")
+    result = HarnessExecutor("double").execute(ctx, "x")
     assert result.status == "error"
     assert "exec pipe broken" in (result.error or "")
     host.close()

@@ -20,6 +20,17 @@ from rsiplat.spec import (
 )
 
 from fakes import FakeGpuBackend
+from harness_double import ENGINE as DOUBLE_ENGINE, DoubleHarness
+
+
+@pytest.fixture(autouse=True)
+def _register_harness_double(monkeypatch):
+    """Expose the test-only ``double`` adapter next to the real engines."""
+    import rsiplat.runner as runner
+    from rsiplat.runner import engines, skills
+    monkeypatch.setitem(engines.ENGINE_CLASSES, DOUBLE_ENGINE, DoubleHarness)
+    monkeypatch.setitem(runner.HARNESS_REGISTRY, DOUBLE_ENGINE, DoubleHarness)
+    monkeypatch.setattr(skills, "_SKILL_ENGINES", skills._SKILL_ENGINES | {DOUBLE_ENGINE})
 
 
 def pytest_collection_modifyitems(items):

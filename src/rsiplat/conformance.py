@@ -1,12 +1,13 @@
 """Platform conformance checklist (Phase 7).
 
-Agents and CI can call ``assert_platform_conformance(host_factory)`` to verify
+Agents and CI can call ``assert_platform_conformance(host_factory, executor=...)`` to verify
 that a Host wiring supports:
 
 * ``WorkContainer`` lifecycle (start / exec / close)
 * ``WorkplaceInitializer`` bootstrap layout
 * ``TargetCatalog`` / ``TargetDescriptor`` capability filtering
-* supplied ThreeBlockKernel callbacks (no default research planner)
+* a supplied Execute block driving ThreeBlockKernel (no default research
+  planner or built-in harness)
 
 Backend-level adapter checks remain in ``tests/conformance/test_backend_conformance.py``.
 """
@@ -22,7 +23,6 @@ from rsiplat.host import Host
 from rsiplat.initialization import CHECKS_REL, INVENTORY_REL
 from rsiplat.kernel import ThreeBlockKernel
 from rsiplat.runner import (
-    HarnessExecutor,
     ImprovementPlan,
     Observation,
 )
@@ -97,10 +97,10 @@ def assert_target_capabilities() -> None:
     assert {t.id for t in viable_gpu} == {"code", "weights"}
 
 
-def assert_three_block_kernel_cycle(host: Host) -> None:
-    """Supplied kernel callbacks complete one typed cycle."""
+def assert_three_block_kernel_cycle(host: Host, executor) -> None:
+    """The supplied Execute block completes one typed kernel cycle."""
     ctx = host.agent_context()
-    kernel = ThreeBlockKernel(HarnessExecutor("stub"), PassThroughObserver(), Reflector())
+    kernel = ThreeBlockKernel(executor, PassThroughObserver(), Reflector())
     cycle = kernel.run_once(ctx, "conformance-ping")
     assert cycle.execution.status == "ok"
 
@@ -108,7 +108,7 @@ def assert_three_block_kernel_cycle(host: Host) -> None:
 
 
 
-def assert_platform_conformance(host_factory: HostFactory) -> None:
+def assert_platform_conformance(host_factory: HostFactory, *, executor) -> None:
     """Run the Phase 7 platform checklist against ``host_factory(path) -> Host``.
 
     The factory must return a fresh ``Host`` rooted under ``path`` (run dir /
@@ -135,6 +135,6 @@ def assert_platform_conformance(host_factory: HostFactory) -> None:
 
         host_k = host_factory(root / "kernel")
         try:
-            assert_three_block_kernel_cycle(host_k)
+            assert_three_block_kernel_cycle(host_k, executor)
         finally:
             host_k.close()

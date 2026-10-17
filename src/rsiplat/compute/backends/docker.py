@@ -583,7 +583,7 @@ class DockerSiblingBackend:
         u = self._units.get(h)
         if u is None:
             return Usage()
-        # wall only; GPU metering intentionally stubbed (see capabilities notes).
+        # wall only; GPU time is not metered by this backend (see capabilities notes).
         return Usage(
             wall_s=time.monotonic() - u.created,
             gpu_s=None,

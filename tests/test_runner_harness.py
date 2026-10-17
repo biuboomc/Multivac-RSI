@@ -7,8 +7,8 @@ from rsiplat.runner.harness import require_open_source
 from rsiplat.runner.main import main
 
 
-def test_stub_harness_roundtrip(tmp_path: Path):
-    h = load_harness("stub")
+def test_harness_adapter_roundtrip(tmp_path: Path):
+    h = load_harness("double")
     caps = h.capabilities()
     assert caps.open_source is True
     require_open_source(caps)
@@ -26,31 +26,20 @@ def test_unknown_harness_rejected():
 
 
 def test_cli_health(capsys):
-    assert main(["--health", "--harness", "stub"]) == 0
+    assert main(["--health", "--harness", "double"]) == 0
     out = capsys.readouterr().out
-    assert '"open_source": true' in out.replace("True", "true") or '"open_source": true' in out.lower() or "stub" in out
+    assert '"open_source": true' in out.replace("True", "true") or '"open_source": true' in out.lower() or "double" in out
 
 
-def test_engine_surface_without_binary(tmp_path: Path, monkeypatch):
-    # Force missing binaries; dsh may still use deepseek_harness SDK if installed.
+def test_engine_without_binary_reports_not_installed(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin")
-    for name in ("dsh", "codex", "opencode", "pi"):
+    for name in ("codex", "opencode", "pi"):
         h = load_harness(name)
-        if name != "dsh":
-            monkeypatch.setattr(type(h), "resolve_binary", lambda self: None)
+        monkeypatch.setattr(type(h), "resolve_binary", lambda self: None)
         h.start(workdir=tmp_path, config={})
-        # Re-clear after start() cached resolve_binary.
-        if name != "dsh":
-            h._binary = None
+        h._binary = None
         r = h.run_turn("hello", session_id="s1")
-        assert r.status == "ok"
-        content = (r.messages[-1].content if r.messages else "") or ""
-        # surface-ready diagnostic OR real SDK reply (dsh) — both ok for this probe.
-        assert (
-            "surface_ready" in content
-            or "hello" in content.lower()
-            or r.messages[-1].meta.get("binary") in (None, "sdk")
-        )
+        assert r.status == "error" and r.error == f"{name} engine is not installed"
         h.stop()
 
 
@@ -431,14 +420,14 @@ def test_worker_entrypoint_preserves_complete_driver_protocol(tmp_path, monkeypa
     from types import SimpleNamespace
     from rsiplat.agent_driver import AgentDriverSpec
     from rsiplat.runner.main import _run_harness
-    from rsiplat.runner.stub import StubHarness
+    from harness_double import DoubleHarness
 
     selected = AgentDriverSpec(kind="openai_compatible", base_url="http://controller/v1",
         model="reasoning-driver", timeout_s=7200, api_protocol="responses",
         output_limit_parameter="max_output_tokens", health_path="/custom-models")
     seen = {}
     class CapturedStartup(RuntimeError): pass
-    class CaptureHarness(StubHarness):
+    class CaptureHarness(DoubleHarness):
         def start(self, *, workdir, config):
             seen.update(config)
             raise CapturedStartup()

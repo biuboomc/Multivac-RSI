@@ -8,7 +8,7 @@ reflect → persist) plus the ``ComputeBackend`` instances (or their
 
 Honesty rules
 -------------
-* Adapters must advertise real capabilities; stubs that only declare
+* Adapters must advertise real capabilities; an adapter that only declares
   ``Capabilities`` but cannot provision/exec must return
   ``supports("lifecycle") is False``.
 * If the caller requests a medium the available backends cannot honour,
@@ -178,9 +178,9 @@ def normalize_medium(name: str) -> str:
 def backend_supports(backend: object, feature: str) -> bool:
     """Honest capability probe.
 
-    Prefers an adapter's ``supports(feature)`` method.  Backends without that
-    method are treated as operational for ``lifecycle`` only if they are not
-    known stub classes (conservative: require the method for stubs).
+    Prefers an adapter's ``supports(feature)`` method. Capabilities-only
+    snapshots have no lifecycle; other backends without the method are treated
+    as operational adapters.
     """
     probe = getattr(backend, "supports", None)
     if callable(probe):
@@ -286,7 +286,7 @@ def _pick_backend(
             raise MediumUnsupportedError(
                 canonical,
                 "backend declares capabilities but does not support lifecycle "
-                "(stub / not implemented)",
+                "(not implemented)",
                 available=available_names,
                 details=[caps.notes] if caps.notes else (),
             )
@@ -374,7 +374,7 @@ def compile_cycle_plan(
         to prefer.
     backends:
         Available ``ComputeBackend`` instances (preferred) or bare
-        ``Capabilities`` snapshots.  Stubs that return
+        ``Capabilities`` snapshots.  Backends that return
         ``supports("lifecycle") is False`` are refused for cycle compute.
     allow_fallback:
         When False (default), a ``preferred_medium`` that is missing or

@@ -87,7 +87,7 @@ def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | N
     env["RSI_AGENT_API_KEY_ENV"] = runtime_driver["api_key_env"]
     env["RSI_TURN_TIMEOUT_S"] = str(spec.timeout_s)
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
-    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"require_engine": True, "agent_driver": runtime_driver, "loop_ownership": "agent_owned"})
+    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"agent_driver": runtime_driver, "loop_ownership": "agent_owned"})
     env[CONFIG_ENV] = json.dumps(spec.evidence.to_dict())
     return env
 

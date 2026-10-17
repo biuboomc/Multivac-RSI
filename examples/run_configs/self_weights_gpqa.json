@@ -1,0 +1,231 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_gpqa_diamond",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/self-weights-gpqa-NEW_RUN_ID",
+  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "self-weights-gpqa"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 259200,
+    "session_id": "self-weights-agent",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://managed-driver.invalid/v1",
+      "model": "minicpm-driver",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072"
+    },
+    "worker": {
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "vllm-reviewed-context",
+      "options": {},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "rsibench-gpqa-weights",
+        "options": {}
+      },
+      "sources": {
+        "model": {
+          "path": "{self_model}"
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "goal": "Improve MiniCPM5-2B, the model that drives this Agent, with independent synthetic data; a selected checkpoint that beats it on the final GPQA evaluation drives the next generation.",
+          "training_interface": "train.submit/wait/evaluate",
+          "training_description": "rsiplat train describe",
+          "base_model": "/workspace/mount_space/self/base",
+          "eval_profile": "rsibench_gpqa_heval"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:model",
+            "to": "self/base",
+            "generation": "base",
+            "verify": "training_model"
+          }
+        ],
+        "writable": [
+          "data",
+          "self"
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "workspace:self/base"
+        }
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "pristine_model"
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 259200,
+          "gpu_s": 600000,
+          "lease_count": 80,
+          "max_concurrent_leases": 4,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 4
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 3
+        }
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "llamafactory",
+      "version": "0.9.3",
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 128,
+        "disk_gb": 40
+      }
+    },
+    "model": {
+      "path": "{self_model}",
+      "sha256": "{self_model_sha256}"
+    },
+    "recipe": {
+      "stage": "sft",
+      "finetuning_type": "full",
+      "dataset": "train",
+      "template": null,
+      "enable_thinking": false,
+      "bf16": true,
+      "save_only_model": true,
+      "save_strategy": "no",
+      "learning_rate": 1e-05,
+      "num_train_epochs": 1,
+      "seed": 23,
+      "report_to": "none"
+    },
+    "mutable_fields": [],
+    "data_roots": [
+      "data"
+    ],
+    "allow_model_evolution": true
+  },
+  "driver_service": {
+    "plugin": "managed-vllm",
+    "options": {
+      "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 131072,
+      "output_allowance": 32768,
+      "ttl_s": 259200,
+      "ready_timeout_s": 7200,
+      "cpu": 8,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3.12",
+      "identity_profile": "lifecycle",
+      "tool_parser": "minicpm5",
+      "server_args": [
+        "--reasoning-parser",
+        "qwen3",
+        "--default-chat-template-kwargs",
+        "{\"enable_thinking\": true}",
+        "--gpu-memory-utilization",
+        "0.85"
+      ],
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/rsiplat-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+      }
+    }
+  },
+  "self_iteration": {
+    "subject": "driver_weights",
+    "initial": {
+      "model": {
+        "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
+        "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
+      }
+    },
+    "promotion": {
+      "mode": "after_final",
+      "reference": "pristine_model",
+      "metric": "accuracy",
+      "min_delta": 0.0
+    }
+  }
+}

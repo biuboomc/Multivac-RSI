@@ -35,10 +35,12 @@ def test_resolve_execute_mode(monkeypatch):
 
 def test_build_executor_default_harness(monkeypatch):
     monkeypatch.delenv(EXECUTE_MODE_ENV, raising=False)
-    assert isinstance(build_executor("stub"), HarnessExecutor)
-    assert isinstance(build_executor(None), HarnessExecutor)
+    assert isinstance(build_executor("double"), HarnessExecutor)
+    monkeypatch.delenv("RSI_HARNESS", raising=False)
+    with pytest.raises(ValueError, match="harness adapter id is required"):
+        build_executor(None)
     monkeypatch.setenv(EXECUTE_MODE_ENV, "connect-cli")
-    assert isinstance(build_executor("stub"), ConnectCliExecutor)
+    assert isinstance(build_executor("double"), ConnectCliExecutor)
     monkeypatch.setenv(EXECUTE_MODE_ENV, "legacy-prompt")
     with pytest.raises(ValueError, match="removed|harness session"):
-        build_executor("stub")
+        build_executor("double")

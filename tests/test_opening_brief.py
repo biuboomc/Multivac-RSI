@@ -22,7 +22,7 @@ from rsiplat.targets import TargetDescriptor
 from conftest import make_task
 
 
-@pytest.mark.parametrize("engine", ["stub", "dsh", "codex", "opencode", "pi", "custom-plugin"])
+@pytest.mark.parametrize("engine", ["double", "dsh", "codex", "opencode", "pi", "custom-plugin"])
 def test_startup_skill_delivered_with_custom_brief_once(tmp_path, engine):
     from rsiplat.runner.skills import PLATFORM_STARTUP_SKILL, load_platform_skill
 
@@ -65,9 +65,9 @@ def _host(tmp_path: Path) -> Host:
 
 
 def test_build_opening_brief_names_inventory():
-    text = build_opening_brief(goal="demo goal", engine_id="stub")
+    text = build_opening_brief(goal="demo goal", engine_id="double")
     assert ".rsi/inventory.json" in text
-    assert "harness/stub/skills/" in text
+    assert "harness/double/skills/" in text
     assert "docs/skill/" in text
 
 
@@ -95,7 +95,7 @@ def test_harness_executor_first_turn_user_message_contains_brief(tmp_path: Path)
     if marker.is_file():
         marker.unlink()
 
-    ex = HarnessExecutor("stub")
+    ex = HarnessExecutor("double")
     result = ex.run_turn(ctx, "caller follow-up")
     assert result.status == "ok"
     assert result.messages
@@ -115,9 +115,9 @@ def test_harness_executor_first_turn_user_message_contains_brief(tmp_path: Path)
 def test_prepare_turn_prompt_once(tmp_path: Path):
     ws = tmp_path / "ws"
     ws.mkdir()
-    first = prepare_turn_prompt(ws, None, goal="g", engine_id="stub")
+    first = prepare_turn_prompt(ws, None, goal="g", engine_id="double")
     assert ".rsi/inventory.json" in first
-    second = prepare_turn_prompt(ws, "next", engine_id="stub")
+    second = prepare_turn_prompt(ws, "next", engine_id="double")
     assert second == "next"
 
 
@@ -138,7 +138,7 @@ def test_runner_main_injects_brief(tmp_path: Path, capsys):
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    rc = main(["--harness", "stub", "--workdir", str(ws), "--prompt", "ping-brief"])
+    rc = main(["--harness", "double", "--workdir", str(ws), "--prompt", "ping-brief"])
     assert rc == 0
     out = capsys.readouterr().out
     assert ".rsi/inventory.json" in out

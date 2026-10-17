@@ -84,7 +84,7 @@ def test_agent_cpu_promotes_nails_into_policy_env(gpu_host, tmp_path: Path):
     before = len(gpu_host.backend.provisioned)
     res = run_agent_cpu_worker(
         gpu_host.host_compute(),
-        prompt="nail probe",
+        harness="dsh", prompt="nail probe",
         timeout_s=120,
         gate_endpoint="tcp://127.0.0.1:9400",
         gate_token="tok",
@@ -194,7 +194,7 @@ def test_main_writes_live_env_before_harness(tmp_path: Path, monkeypatch, capsys
     rc = main(
         [
             "--harness",
-            "stub",
+            "double",
             "--workdir",
             str(tmp_path),
             "--prompt",
@@ -283,7 +283,7 @@ def test_agent_cpu_pulls_live_env_before_release(gpu_host, tmp_path: Path):
     home.mkdir()
     res = run_agent_cpu_worker(
         gpu_host.host_compute(),
-        prompt="nail pull",
+        harness="dsh", prompt="nail pull",
         timeout_s=120,
         gate_endpoint="tcp://127.0.0.1:9400",
         gate_token="tok",
@@ -353,7 +353,7 @@ def test_agent_cpu_lease_refuses_unpinned_image_before_lease(gpu_host, tmp_path:
     with pytest.raises(ValueError, match="@sha256"):
         run_agent_cpu_worker(
             gpu_host.host_compute(),
-            prompt="no pin",
+            harness="dsh", prompt="no pin",
             timeout_s=60,
             image="registry.example/project-gpu/"
             "rsiplat-agent-runner:root_v2",
@@ -372,7 +372,7 @@ def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
     with pytest.raises(RuntimeError, match="worker_live_env|ENV_NAIL"):
         run_agent_cpu_worker(
             gpu_host.host_compute(),
-            prompt="miss live_env",
+            harness="dsh", prompt="miss live_env",
             timeout_s=120,
             gate_endpoint="tcp://127.0.0.1:9400",
             gate_token="tok",
@@ -424,7 +424,7 @@ def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, 
     monkeypatch.setattr(backend, "exec", killed_at_limit)
     began = time.time()
     res = run_agent_cpu_worker(
-        gpu_host.host_compute(), prompt="killed at limit", timeout_s=1200,
+        gpu_host.host_compute(), harness="dsh", prompt="killed at limit", timeout_s=1200,
         gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
         host_home=home, evidence_dir=tmp_path / "evid", require_live_env=True,
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
@@ -450,7 +450,7 @@ def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: P
     monkeypatch.setattr(backend, "exec", capture)
     began = time.time()
     run_agent_cpu_worker(
-        gpu_host.host_compute(), prompt="grace", timeout_s=1200, session_grace_s=300,
+        gpu_host.host_compute(), harness="dsh", prompt="grace", timeout_s=1200, session_grace_s=300,
         gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
         host_home=home, evidence_dir=tmp_path / "evid",
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},

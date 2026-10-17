@@ -221,33 +221,6 @@ def worker_local_health_argv(port: int = DEFAULT_VLLM_PORT) -> list[str]:
     return ["python3", "-c", code]
 
 
-def harness_serve_config(
-    serve_url: str | None,
-    *,
-    generation_id: str | None = None,
-    harness_attached: bool = False,
-) -> dict[str, object]:
-    """Small harness ``start(config=…)`` fragment for the attached generation.
-
-    Engines that speak NewAPI/Codex still use their own base-URL env today;
-    this field is the Host→harness plumbing so a future engine (or wrapper)
-    can prefer the local vLLM endpoint without rewriting every engine.
-
-    When ``generation_id`` / ``harness_attached`` are set (Host.attach_harness),
-    adapters persist them under ``.rsi/`` so Review can verify attach is not
-    URL-only.
-    """
-    out: dict[str, object] = {}
-    if serve_url:
-        out["serve_url"] = str(serve_url)
-    if generation_id:
-        out["generation_id"] = str(generation_id)
-        out["harness_generation"] = str(generation_id)
-    if harness_attached:
-        out["harness_attached"] = True
-    return out
-
-
 __all__ = [
     "DEFAULT_BASE_MODEL_SOURCE",
     "DEFAULT_DEPLOY_IMAGE",
@@ -259,7 +232,6 @@ __all__ = [
     "UrlOpener",
     "build_vllm_serve_argv",
     "copy_model_tree",
-    "harness_serve_config",
     "health_check_serve",
     "serve_url_for",
     "wait_serve_healthy",

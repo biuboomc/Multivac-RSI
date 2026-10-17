@@ -1,4 +1,4 @@
-"""Optional Linux deployment observer, via Host's existing Compute interface.
+"""Linux deployment observer, via Host's existing Compute interface.
 
 No raw command line, environment or credentials leave the worker. PID file
 must be in trusted deployment storage. The observer does not authenticate an

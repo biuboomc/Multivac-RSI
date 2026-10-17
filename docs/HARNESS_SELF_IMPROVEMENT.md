@@ -100,7 +100,7 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 
 - **引擎二进制**：由镜像预装，人偶尔升级；**不**作为每轮可迭代手段。
 - **行为与配置**：快变，走通道 A；多套引擎可共享改进后的 skills/规范，或分树 `harness/dsh`、`harness/codex`。
-- 切换引擎仍用 `RSI_HARNESS`；自改对象是树，不是「把 stub 写死进内核」。
+- 切换引擎仍用 `RSI_HARNESS`；自改对象是树，不是把某个引擎写死进内核。
 
 ## 6. 递归层级（可选）
 
@@ -126,84 +126,54 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 - 无内测/无 archive 的原地覆盖导致不可回滚。  
 - 闭源 harness 内核（与开源约束冲突）。
 
-## 9. Reality check (Option A weld-back): harness is product main path
+## 9. 主路径：run config 的 `self_iteration`
 
-Verification:
+自我迭代由 run config 的顶层 `self_iteration` 段选择，走 `rsiplat.run_config` 主路径，
+没有单独的 smoke 或 stub 通道。迭代对象二选一：
 
-| Layer | Path |
-|---|---|
-| Unit | `tests/test_harness_consciousness.py`, `tests/test_harness_gate_skills.py` |
-| Gate smoke | `scripts/e2e-harness-gate-smoke.sh` |
-| **Self-mod smoke** | `scripts/e2e-harness-self-mod-smoke.sh` → `artifacts/harness-self-mod-smoke/` |
-
-### Same session / workspace: surface edits on next turn
-
-**On the HarnessExecutor product path: 能.**
-
-`StubHarness` / `CliHarnessGlue.run_turn` re-lists `harness/<id>/` from disk each
-turn (`list_files()`); profile/plugins/skills paths are Path-backed, not a
-cached blob. An agent edit under `harness/<id>/` is visible on the **next turn
-without stop/start**, same `session_id` / same started adapter instance.
-
-**Stub in-session write (stronger):** prompt may carry
-
-```text
-[[SELF_MOD_WRITE:skills/<name>.md]]
-…body…
-[[/SELF_MOD_WRITE]]
-```
-
-`StubHarness` applies the write *after* that turn's `list_files`, so turn *N*
-baseline excludes the new file and turn *N+1* both lists it and opens the body
-into `meta.skills_digest` (proves「被读到」, not only path presence).
-
-Reproduce:
-
-```bash
-bash scripts/e2e-harness-self-mod-smoke.sh
-# artifacts/harness-self-mod-smoke/summary.json + stub-turn{1,2}.txt
-```
-
-### Process / session model (honest — do not overclaim)
-
-| Model | What this smoke proves |
-|---|---|
-| **Same process + same `HarnessExecutor` instance + same started adapter** | Yes (box in-process path; default when `RSI_HARNESS_IN_WORK` unset) |
-| Same **workdir** multi-turn with surface re-list | Yes |
-| Host edits files then spawns a **new** process, labeled「同会话」 | **Forbidden / not claimed** |
-| `RSI_HARNESS_IN_WORK=1` (`work.exec` per turn) | **Not run here**; disk surface still reloads; engine session continuity depends on `RSI_SESSION_ID` |
-
-Summary JSON always marks `path: HarnessExecutor` and `execute_mode: harness`
-(not ConnectCli-only).
-
-### Engines: proven vs unproven (this queue)
-
-| Engine | Proven here | Unproven / boundary |
+| `subject` | 迭代对象 | 生成方式 |
 |---|---|---|
-| **stub** | HarnessExecutor; same-instance next-turn pickup; in-session `SELF_MOD_WRITE`; `skills_digest` body read | — |
-| **opencode** | HarnessExecutor; CliHarnessGlue `list_files` next-turn pickup (surface; `RSI_HARNESS_SURFACE_ONLY=1`) | Engine-native skill/runtime consuming markdown / live CLI turn |
-| **codex** | Same as opencode (surface re-list; `RSI_HARNESS_SURFACE_ONLY=1`) | Same; real Codex skill loader / NewAPI turn not required for this item |
-| **dsh / pi** | Same glue class as opencode — **not separately smoked** | Treat surface contract as shared; binary turns unproven here |
-| real rjob / `control-host` | Out of scope (queue ② box stub/codex surface) | See real-rjob harness smokes elsewhere |
+| `driver_weights` | 驱动本 Agent 的模型权重 | 托管 vLLM Driver（`driver_service: managed-vllm`）在启动时加载本代模型并接入 harness；Agent 训练该模型，选中的 checkpoint 可成为下一代 Driver |
+| `harness` | 本 Agent 运行所用的 harness（`AGENTS.md` + `skills/*.md`） | 本代 harness 写入 Agent 自己的 DSH profile；Agent 在 `self/harness` 改写并提交 `agent_harness` 候选，由同一代模型驱动的真实 DSH 会话在 GPQA 上评分 |
 
-### `RSI_HARNESS` switch (stub ↔ opencode ↔ codex …)
+```json
+"self_iteration": {
+  "subject": "harness",
+  "initial": {"model": {"path": "...", "sha256": "..."}, "harness": "../self_iteration/gpqa_harness_gen0"},
+  "parent": null,
+  "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "accuracy", "min_delta": 0.0}
+}
+```
 
-Same **workspace consciousness** keeps:
+* `initial`：第 0 代的模型（路径 + 目录摘要）和可选 harness。`{self_model}`、
+  `{self_model_sha256}`、`{self_harness}` 在 run config 其它段中展开为本代输入。
+* `parent`：上一代 run 目录。其 `control/self_iteration/promotion.json` 决定本代：
+  已晋升则用晋升产物（代数 +1），否则沿用上一代（`origin: inherited`）。
+  晋升产物按记录的摘要复核，被改动即拒绝启动。启动器用 `--parent-run <run_id>` 设置。
+* `promotion.mode`：`never` 只记录；`after_final` 在固定 final 评测后比较
+  `selected` 与 `reference` 的 `metric`，增益大于 `min_delta` 时把选中候选固定到
+  `<run_dir>/self_iteration/generation/<model|harness>`。
 
-| Retained | Lost / not shared |
-|---|---|
-| `<workspace>/.rsi/` (cycles, checks, inventory, connect markers) | Engine-internal session across different adapters |
-| All sibling trees `harness/<id>/` already on disk | Skills/plugins of engine A when running engine B (separate trees) |
-| Archive snapshots of surfaces (via `persist.snapshot_*`) | `HarnessExecutor.engine_id` fixed at construct — env change alone does not retarget a live executor |
+运行时记录：`control/self_iteration/lineage.json`（本代、父代、深度）、
+`promotion.json`（决定与理由）；轨迹日志含 `self_iteration_generation`、
+`self_iteration_driver_attached`、`self_iteration_promotion`。托管 Driver 必须实际
+加载本代模型（`served_model().weight_dir` 校验），并在 GenerationRegistry 中标记
+served / harness attached。
 
-`RSI_HARNESS` selects which adapter/binary; it does **not** wipe `.rsi/` or other engines' surfaces.
-Evidence: `artifacts/harness-self-mod-smoke/engine-switch-retention.json`.
+示例：`examples/run_configs/self_weights_gpqa.json`、`self_harness_gpqa.json`，
+说明见 `examples/self_iteration/README.md`。
 
-### Default execute = harness session (Option A)
+### 同会话的 harness 面拾取
 
-`build_executor` / `KernelCycleImprover` **default** to `HarnessExecutor`.
-`RSI_AGENT_GATE` is injected into the harness session so the agent itself runs
-`rsiplat lease|wait|connect|release`. Platform skill `rsiplat-compute` is
-seeded on stub / opencode / codex surfaces. Host `ConnectCliExecutor` remains
-**scaffold / smoke only** (`RSI_EXECUTE_MODE=connect-cli`). See
-`docs/RSI_CORE.md` §Execute and `docs/AGENT_CLI.md`.
+`CliHarnessGlue.run_turn` 每轮从磁盘重新列出 `harness/<id>/`；Agent 在会话中对该树的
+修改在下一轮可见，无需重启适配器。引擎二进制缺失时 turn 直接报
+`<engine> engine is not installed`，不再有 surface-only 诊断回复。单元测试使用
+`tests/harness_double.py` 的测试替身，它不属于产品。
+
+### 默认执行 = harness 会话
+
+`build_executor` / `KernelCycleImprover` 默认使用 `HarnessExecutor`，且必须指定 harness
+（参数或 `RSI_HARNESS`）。`RSI_AGENT_GATE` 注入 harness 会话，由 Agent 自己执行
+`rsiplat lease|wait|connect|release`；平台 skill 种入 dsh / codex / opencode / pi 的
+surface。`ConnectCliExecutor` 仅在 `RSI_EXECUTE_MODE=connect-cli` 时使用。见
+`docs/RSI_CORE.md` §Execute 与 `docs/AGENT_CLI.md`。

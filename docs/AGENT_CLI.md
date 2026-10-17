@@ -64,7 +64,6 @@ Host `ConnectCliExecutor` (**scaffold / smoke only**). `legacy-prompt` **raises*
 
 Optional scaffold knobs: `RSI_CONNECT_ROLE` (default `env`),
 `RSI_CONNECT_IMAGE` (default `local:connect-cli`).
-Harness smoke with `RSI_STUB_COMPUTE_SMOKE=1` makes stub initiate the CLI flow.
 
 ## Rejected / non-primary paths
 
@@ -205,20 +204,12 @@ adapter/gate memory only.
 pytest tests/test_agent_cli.py tests/test_connect_cli_executor.py \
        tests/test_harness_gate_skills.py tests/test_harness_consciousness.py
 bash scripts/agent-cli-smoke.sh
-bash scripts/e2e-harness-gate-smoke.sh                    # Option A product path
-RSI_E2E_BACKEND=mock-rjob bash scripts/e2e-harness-gate-smoke.sh
-bash scripts/e2e-connect-harness-smoke.sh                 # ConnectCli scaffold
 ```
 
-**Product E2E** (`e2e-harness-gate-smoke`): Host+gate + workplace; default
-`KernelCycleImprover` → `HarnessExecutor(stub)`; stub (with
-`RSI_STUB_COMPUTE_SMOKE=1` + seeded `rsiplat-compute` skill) itself runs
-lease→wait→connect→release and writes `.rsi/last_connect.json` with
-`execute_mode=harness` / `initiated_from=stub-harness`. **Mock/local only** —
-no real rjob, sandboxctl, or PJLab keys.
-
-**Scaffold E2E** (`e2e-connect-harness-smoke`): still exercises Host
-`ConnectCliExecutor` explicitly.
+The product path is a real harness session started from a run config
+(`python -m rsiplat.run_config`); the Agent itself runs
+lease→wait→connect→release through the gate. Unit tests drive the executor
+with the test-only adapter in `tests/harness_double.py`.
 
 See also `docs/RSI_CORE.md` (pointer) and `docs/MOCK_PJLAB.md` (mock backends
 behind the same CLI).

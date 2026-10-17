@@ -33,15 +33,9 @@ as fixtures/examples only.
 | `Host.copy_base_model_into(gen)` without source | Raises `ValueError` |
 | `Host.request_deploy(gen)` without image | Raises `ValueError` |
 
-Example (smokes may still document MiniCPM / ROLL as **script EXAMPLE**
-constants — not platform defaults)::
-
-```bash
-export RSI_BASE_MODEL_SOURCE=/path/to/weights
-export RSI_DEPLOY_IMAGE=registry.example/org/image:tag
-python -m rsiplat.self_boot --run-dir /tmp/run --site examples/sites/<site>.json \
-  --model-source "$RSI_BASE_MODEL_SOURCE" --image "$RSI_DEPLOY_IMAGE"
-```
+The model and image a run serves come from its run config: a managed Driver
+(`driver_service`) names `model_source` and `image` explicitly, and
+`self_iteration.initial.model` names the generation model with its digest.
 
 Helpers: `rsiplat.serve.resolve_base_model_source`, `resolve_deploy_image`.
 Neither has a default; site values belong in the run config or environment.
@@ -148,9 +142,7 @@ override one) to every section whose `backend` is `rjob`, including
 task-setup `evaluator_compute` / `formal_compute`.
 
 Entry points that build the backend directly now take `--site`:
-`python -m rsiplat.self_boot` (`rsi_host_root` = `runs_root`), the smokes
-`scripts/e2e_real_rjob_gate_smoke.py`, `e2e_deploy_init_smoke.py`,
-`e2e_deploy_handover_smoke.py`, `scripts/probe_native_trace_worker.py`,
+the smoke `scripts/e2e_real_rjob_gate_smoke.py`, `scripts/probe_native_trace_worker.py`,
 `tests/conformance/rjob_boundary_probe.py` (replaces `--charged-group`) and
 `examples/minimal_agent_loop/prepare.py` (replaces `--charged-group`).
 

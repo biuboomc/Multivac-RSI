@@ -1,6 +1,6 @@
 # Research protocol (main Agent in CPU worker)
 
-Target: MiniCPM5-2B weights; do not modify this Agent. Read .rsi/inventory.json and call
+Target: MiniCPM5-2B weights; the candidate is a trained checkpoint, not this Agent's code. Read .rsi/inventory.json and call
 `rsiplat eval task-view` and `rsiplat train describe`. The training description declares the
 selected adapter input_contract, data_roots, base_recipe, mutable_fields and model evolution
 permission. GPQA evaluation questions and gold are Host-only.

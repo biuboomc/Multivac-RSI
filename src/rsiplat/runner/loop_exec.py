@@ -347,7 +347,6 @@ def harness_session_env(
         "RSI_AGENT_BASE_URL",
         "RSI_AGENT_MODEL",
         "RSI_AGENT_API_KEY_ENV",
-        "RSI_STUB_COMPUTE_SMOKE",
         "RSI_CONNECT_ROLE",
         "RSI_CONNECT_IMAGE",
         "PATH",
@@ -386,7 +385,9 @@ class HarnessExecutor:
 
     def __init__(self, engine_id: str | None = None, *, timeout_s: int | None = None,
                  agent_driver: object | None = None):
-        self.engine_id = (engine_id or os.environ.get("RSI_HARNESS") or "stub").strip().lower()
+        self.engine_id = (engine_id or os.environ.get("RSI_HARNESS") or "").strip().lower()
+        if not self.engine_id:
+            raise ValueError("a harness adapter id is required")
         self.timeout_s = timeout_s
         # Optional AgentDriverSpec/dict.  This is deliberately independent of
         # the target model's Host generation/serve_url.
@@ -407,7 +408,7 @@ class HarnessExecutor:
                 ) from e
             self._harness = cls()
             self._workdir = _workspace_of(ctx)
-            # Ensure process-visible gate for in-session CLI / stub smoke.
+            # Ensure process-visible gate for in-session CLI.
             gate = os.environ.get(AGENT_GATE_ENV)
             config: dict[str, object] = {}
             if gate:

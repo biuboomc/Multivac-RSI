@@ -7,16 +7,16 @@ import pytest
 
 from rsiplat.agent_driver import AgentDriverSpec
 from rsiplat.agent_process import AgentProcessSpec, run_agent_process
-from rsiplat.runner.cli_glue import CliHarnessGlue
+from rsiplat.runner.engines import CodexHarness
 from test_eval_broker_adapter import _external_package
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
 
 
-def test_required_engine_cannot_succeed_as_a_surface_diagnostic(tmp_path, monkeypatch):
-    harness = CliHarnessGlue()
+def test_missing_engine_cannot_succeed_as_a_surface_diagnostic(tmp_path, monkeypatch):
+    harness = CodexHarness()
     monkeypatch.setattr(harness, "resolve_binary", lambda: None)
-    harness.start(workdir=tmp_path, config={"require_engine": True})
+    harness.start(workdir=tmp_path, config={})
     result = harness.run_turn("do research")
     assert result.status == "error"
     assert "not installed" in result.error
@@ -24,7 +24,7 @@ def test_required_engine_cannot_succeed_as_a_surface_diagnostic(tmp_path, monkey
 
 def test_driver_configuration_error_does_not_fall_back_to_ambient_provider(tmp_path):
     with pytest.raises(ValueError, match="invalid agent driver"):
-        CliHarnessGlue().start(workdir=tmp_path, config={"agent_driver": {"base_url": ""}})
+        CodexHarness().start(workdir=tmp_path, config={"agent_driver": {"base_url": ""}})
 
 
 @pytest.mark.parametrize("kind", ["local_serve", "openai_compatible"])
@@ -47,7 +47,7 @@ def test_dsh_uses_selected_driver_and_named_credential(tmp_path, monkeypatch, ki
     monkeypatch.setenv("DSH_API_KEY", "ambient-key")
     monkeypatch.setenv("CONTROLLER_KEY", "selected-key")
     harness = DshHarness()
-    harness.start(workdir=tmp_path, config={"require_engine": True, "agent_driver": {
+    harness.start(workdir=tmp_path, config={"agent_driver": {
         "kind": kind, "base_url": "http://selected/v1", "model": "selected-model",
         "api_key_env": "CONTROLLER_KEY", "timeout_s": 7200}})
     assert harness.run_turn("goal").status == "ok"
@@ -84,7 +84,7 @@ def test_process_launches_once_with_declared_driver_and_records_worker_report(tm
         assert "rsiplat.runner.main" in argv
         assert "--prompt" not in argv  # Worker loads the initial configured brief.
         assert env["OPENAI_API_KEY"] == "selected-secret"
-        assert json.loads(env["RSI_AGENT_RUNTIME_CONFIG"])["require_engine"] is True
+        assert "require_engine" not in json.loads(env["RSI_AGENT_RUNTIME_CONFIG"])
         assert "selected-secret" not in (host.run_dir / "agent_process/report.json").read_text()
         assert "selected-secret" not in host.trajectory_journal().path.read_text()
     finally:

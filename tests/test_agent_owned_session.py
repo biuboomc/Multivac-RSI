@@ -141,8 +141,8 @@ def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate
 @pytest.mark.parametrize('selection,expected_ok', [(None, False), ('chosen', True), ('unavailable', False)])
 def test_runner_deadline_success_requires_authoritative_selection(tmp_path, monkeypatch, capsys, selection, expected_ok):
     from rsiplat.runner.main import _run_harness
-    from rsiplat.runner.stub import StubHarness
-    class Harness(StubHarness):
+    from harness_double import DoubleHarness
+    class Harness(DoubleHarness):
         def start(self, *, workdir, config): pass
         def stop(self): pass
     monkeypatch.setattr('rsiplat.runner.main.load_harness', lambda name: Harness())
@@ -153,7 +153,7 @@ def test_runner_deadline_success_requires_authoritative_selection(tmp_path, monk
         return {'completed_attempts': 1, 'selected_attempt_id': selection}
     monkeypatch.setattr('rsiplat.runner.main.owned_progress_from_gate', progress)
     monkeypatch.setenv('RSI_AGENT_RUNTIME_CONFIG', json.dumps({'iteration_stop': {'mode': 'wall_time', 'wall_s': 60}}))
-    args = SimpleNamespace(harness='stub', prompt='goal', session_id='agent')
+    args = SimpleNamespace(harness='double', prompt='goal', session_id='agent')
     assert _run_harness(args, tmp_path) == (0 if expected_ok else 1)
     report = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert report['ok'] is expected_ok
@@ -285,8 +285,8 @@ def test_session_deadline_ends_research_before_the_exec_limit(tmp_path):
 @pytest.mark.parametrize('selection,expected_ok', [(None, False), ('chosen', True)])
 def test_session_deadline_success_requires_selection(tmp_path, monkeypatch, capsys, selection, expected_ok):
     from rsiplat.runner.main import _run_harness
-    from rsiplat.runner.stub import StubHarness
-    class Harness(StubHarness):
+    from harness_double import DoubleHarness
+    class Harness(DoubleHarness):
         def start(self, *, workdir, config): pass
         def stop(self): pass
     seen = {}
@@ -300,7 +300,7 @@ def test_session_deadline_success_requires_selection(tmp_path, monkeypatch, caps
     monkeypatch.setenv('RSI_AGENT_RUNTIME_CONFIG', json.dumps({'iteration_stop':
                        {'mode': 'attempts', 'min_attempts': 2, 'max_attempts': 3}}))
     monkeypatch.setenv('RSI_SESSION_DEADLINE_AT', '1234.5')
-    args = SimpleNamespace(harness='stub', prompt='goal', session_id='agent')
+    args = SimpleNamespace(harness='double', prompt='goal', session_id='agent')
     assert _run_harness(args, tmp_path) == (0 if expected_ok else 1)
     assert seen['session_deadline_at'] == 1234.5
     report = json.loads(capsys.readouterr().out.splitlines()[-1])

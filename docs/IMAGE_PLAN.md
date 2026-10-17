@@ -61,15 +61,15 @@
 | 用户 | 非 root `rsi` uid 10001 |
 | 工作目录 | `/workspace` |
 | 必装 | `rsiplat`（含 `runner` 契约）、入口 `rsi-agent-runner` |
-| 默认 | `RSI_HARNESS=stub` |
+| 默认 | `RSI_HARNESS=dsh` |
 | 禁止 | Docker socket、密钥、宿主机 bind mount |
 | 构建 | 预构建 wheel + 离线 `pip install`（control-host 常无外网 PyPI） |
 | 构建机 | 经 Mac → `control-host`（或其它有 Docker 的控制机） |
 
 **变体策略（已定：单镜像多 harness 共存）**：
 
-- **B. 单镜像同时打入多个开源 harness 运行时**（至少 stub + DeepSeek Harness + Codex + OpenCode + Pi）：
-  运行时用 `RSI_HARNESS=stub|dsh|codex|opencode|pi` 选择适配器；库与 CLI 共存于同一文件系统。
+- **B. 单镜像同时打入多个开源 harness 运行时**（DeepSeek Harness + Codex + OpenCode + Pi）：
+  运行时用 `RSI_HARNESS=dsh|codex|opencode|pi` 选择适配器；库与 CLI 共存于同一文件系统。
 - **A. 多 tag 瘦身变体** 仍可作为可选优化（只拉某一 harness 的场景），不是默认。
 
 共存注意：依赖冲突时用分离前缀路径 / 独立 virtualenv 或独立目录（如 `/opt/harness/dsh`、`/opt/harness/codex`），

@@ -2,11 +2,8 @@
 
 ``LocalProcessBackend``, ``DockerSiblingBackend``, the PJLab mocks
 (``MockRjobBackend``, ``MockOpenSandboxBackend``), and the real
-``RjobRlaunchBackend`` (``rjob_rlaunch``) are functional.
-
-Scheduler stubs in ``stubs`` keep ``supports("lifecycle") is False`` so plan
-compilation can refuse them without silent downgrade. Register the stub under
-``rjob-stub`` when you need that refusal behavior explicitly.
+``RjobRlaunchBackend`` (``rjob_rlaunch``) are functional. Only implemented
+backends are registered; other schedulers are added as real adapters.
 
 Register new adapters with ``register("name", factory)`` or the
 ``rsiplat.backends`` entry-point group.
@@ -21,25 +18,13 @@ from rsiplat.compute.backends.docker import DockerSiblingBackend
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.backends.stubs import (
-    ApptainerSlurmBackend,
-    HarborSandboxBackend,
-    KubernetesBackend,
-    RjobRlaunchBackend as RjobRlaunchBackendStub,
-    TrainingApiBackend,
-)
 
 _REGISTRY: dict[str, Callable[..., ComputeBackend]] = {
     "local": LocalProcessBackend,
     "docker": DockerSiblingBackend,
-    "apptainer-slurm": ApptainerSlurmBackend,
     "rjob": RjobRlaunchBackend,
-    "rjob-stub": RjobRlaunchBackendStub,
     "mock-rjob": MockRjobBackend,
     "mock-sandbox": MockOpenSandboxBackend,
-    "k8s": KubernetesBackend,
-    "harbor": HarborSandboxBackend,
-    "training-api": TrainingApiBackend,
 }
 
 
@@ -65,7 +50,6 @@ __all__ = [
     "MockOpenSandboxBackend",
     "MockRjobBackend",
     "RjobRlaunchBackend",
-    "RjobRlaunchBackendStub",
     "available",
     "get_backend",
     "register",

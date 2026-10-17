@@ -111,10 +111,10 @@ sudo docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --list
 ```bash
 docker run --rm rsiplat-agent-runner:dev --health
 docker run --rm rsiplat-agent-runner:full --health
-docker run --rm -e RSI_HARNESS=stub rsiplat-agent-runner:full --prompt "hello"
+docker run --rm -e RSI_HARNESS=dsh rsiplat-agent-runner:full --prompt "hello"
 ```
 
-默认 `RSI_HARNESS=stub`。`:full` 里可切 `dsh`/`codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
+默认 `RSI_HARNESS=dsh`。`:full` 里可切 `codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
 
 ```bash
 docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"

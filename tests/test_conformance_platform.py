@@ -13,6 +13,7 @@ from pathlib import Path
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.conformance import assert_platform_conformance
 from rsiplat.host import Host
+from rsiplat.runner import HarnessExecutor
 
 from conftest import make_task
 
@@ -27,4 +28,4 @@ def _local_host_factory(path: Path) -> Host:
 
 
 def test_assert_platform_conformance_local():
-    assert_platform_conformance(_local_host_factory)
+    assert_platform_conformance(_local_host_factory, executor=HarnessExecutor("double"))

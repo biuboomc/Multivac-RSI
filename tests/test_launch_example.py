@@ -9,7 +9,7 @@ from rsiplat.site_profile import RJOB_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
-EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS]
+EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_harness_gpqa"]
 
 
 def launcher():
@@ -103,3 +103,21 @@ def test_credentials_reach_the_controller_environment_only(tmp_path):
     assert env["TMPDIR"] == str(tmp_path / "tmp/rsi-run-x") and "203.0.113.10" in env["no_proxy"]
     config = module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
     assert "sk-private" not in json.dumps(config)
+
+
+def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
+    module = launcher()
+    config = module.derive_launch(site(tmp_path), ROOT, "self_harness_gpqa", "gen0")
+    iteration = config["self_iteration"]
+    assert iteration["initial"]["harness"] == str(ROOT / "examples/self_iteration/gpqa_harness_gen0")
+    assert "parent" not in iteration
+    assert config["driver_service"]["options"]["runtime_source_root"] == str(ROOT / "examples/run_configs/../..")
+    with pytest.raises(ValueError, match="no promotion decision"):
+        module.derive_launch(site(tmp_path), ROOT, "self_harness_gpqa", "gen1", "gen0")
+    decided = tmp_path / "runs/gen0/control/self_iteration"
+    decided.mkdir(parents=True)
+    (decided / "promotion.json").write_text("{}")
+    child = module.derive_launch(site(tmp_path), ROOT, "self_weights_gpqa", "gen1", "gen0")
+    assert child["self_iteration"]["parent"] == str(tmp_path / "runs/gen0")
+    with pytest.raises(ValueError, match="requires an example with a self_iteration"):
+        module.derive_launch(site(tmp_path), ROOT, EXAMPLES[0], "other", "gen0")

@@ -58,7 +58,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
 class CliHarnessGlue:
     """Base adapter that binds an engine id to a command and a surface tree."""
 
-    engine_id: str = "stub"
+    engine_id: str = ""
     open_source: bool = True
     license_note: str = "MIT/Apache-2.0 (verify per package)"
     # Candidate executables searched on PATH / optional install prefixes.
@@ -75,13 +75,12 @@ class CliHarnessGlue:
         self._binary: str | None = None
         self._serve_url: str | None = None
         self._agent_driver_env: dict[str, str] = {}
-        self._require_engine = False
 
     def capabilities(self) -> HarnessCapabilities:
         present = self.resolve_binary() is not None
         notes = [self.license_note, f"surface=harness/{self.engine_id}"]
         if not present:
-            notes.append("engine binary not installed in this image yet; surface still iterable")
+            notes.append("engine binary not installed in this image")
         return HarnessCapabilities(
             name=self.engine_id,
             open_source=self.open_source,
@@ -92,11 +91,6 @@ class CliHarnessGlue:
         )
 
     def resolve_binary(self) -> str | None:
-        # Surface-iteration smoke / CI: skip live CLI (avoids PTY hangs / API).
-        if (os.environ.get("RSI_HARNESS_SURFACE_ONLY") or "").strip().lower() in {
-            "1", "true", "yes",
-        }:
-            return None
         prefixes: list[Path] = []
         if self.install_env and os.environ.get(self.install_env):
             prefixes.append(Path(os.environ[self.install_env]))
@@ -124,7 +118,6 @@ class CliHarnessGlue:
         self._surface = HarnessSurface(self._workdir, self.engine_id, mount_root=mr)  # type: ignore[arg-type]
         self._surface.ensure()
         self._binary = self.resolve_binary()
-        self._require_engine = config.get("require_engine") is True
         # Host-attached generation serve_url (config field only; engines keep
         # their own OPENAI_BASE_URL / provider wiring unless a wrapper sets it).
         serve_url = config.get("serve_url") if config else None
@@ -181,23 +174,7 @@ class CliHarnessGlue:
         files = self._surface.list_files()
         binary = self._binary
         if binary is None:
-            if self._require_engine:
-                return HarnessTurnResult(messages=(), status="error", error=f"{self.engine_id} engine is not installed")
-            # Surface-first: still succeed with a diagnostic turn so RSI can
-            # iterate configs before the engine binary is present in the image.
-            reply = (
-                f"[{self.engine_id}] surface_ready files={len(files)} "
-                f"binary=missing session={session_id or '-'} "
-                f"echo={prompt[:160]}"
-            )
-            return HarnessTurnResult(
-                messages=(
-                    HarnessMessage(role="user", content=prompt),
-                    HarnessMessage(role="assistant", content=reply,
-                                   meta={"surface_files": files, "binary": None}),
-                ),
-                status="ok",
-            )
+            return HarnessTurnResult(messages=(), status="error", error=f"{self.engine_id} engine is not installed")
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
     def turn_timeout_s(self) -> int | None:
