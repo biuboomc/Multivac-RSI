@@ -443,7 +443,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 stream.write("\n")
             if config.self_iteration:
                 from rsiplat import self_iteration
-                self_iteration.begin(host, config.self_iteration["section"], config.self_iteration["state"])
+                self_iteration.begin(host, thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"]))
             stage = Path(setup.prepare_agent(host, package))
             episode=None
         else:
@@ -462,7 +462,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             spec = prepare_managed_driver(host, service, spec)
             if config.self_iteration:
                 from rsiplat import self_iteration
-                self_iteration.attach_driver(host, service, config.self_iteration["state"])
+                self_iteration.attach_driver(host, service, thaw_json(config.self_iteration["state"]))
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
@@ -479,7 +479,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if resume is None:
                     if config.self_iteration:
                         from rsiplat import self_iteration
-                        self_iteration.seed_harness(config.self_iteration["state"],
+                        self_iteration.seed_harness(thaw_json(config.self_iteration["state"]),
                                                     Path(compute.host_mount_path(lease)), spec.harness)
                     setup.bind_worker(host, package, compute, lease)
                 else:
@@ -534,7 +534,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)
-            promotion = self_iteration.promote(host, config.self_iteration["section"], config.self_iteration["state"],
+            promotion = self_iteration.promote(host, thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"]),
                 report.get("task_finalization") or {"ok": False}, selected() if callable(selected) else None)
             report = {**report, "self_iteration": {key: promotion.get(key) for key in
                 ("subject", "generation_id", "promoted", "reason", "gain", "artifact")}}

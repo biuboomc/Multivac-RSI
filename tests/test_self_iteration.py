@@ -226,3 +226,20 @@ def test_run_config_expands_generation_placeholders_and_requires_managed_driver(
     assert config.to_dict()["self_iteration"]["state"]["generation"]["index"] == 0
     with pytest.raises(ValueError, match="managed Driver service and a Compute worker"):
         config.check()
+
+
+def test_main_path_hooks_accept_the_frozen_run_config_state(tmp_path):
+    from rsiplat.config_snapshot import thaw_json
+    path, raw = setup_config(tmp_path)
+    model = _model(tmp_path / "model")
+    _harness(tmp_path / "harness0")
+    raw["self_iteration"] = {"subject": "harness", "initial": {"model": model, "harness": "harness0"},
+                             "promotion": {"mode": "after_final", "reference": "generation", "metric": "accuracy"}}
+    path.write_text(json.dumps(raw))
+    frozen = RunConfig.load(path).self_iteration
+    section, state = thaw_json(frozen["section"]), thaw_json(frozen["state"])
+    host = _host(tmp_path / "runs/r0")
+    assert self_iteration.begin(host, section, state)["generation"]["index"] == 0
+    assert self_iteration.seed_harness(state, tmp_path / "mount", "dsh") == ["AGENTS.md", "skills/careful-answers.md"]
+    record = self_iteration.promote(host, section, state, {"ok": False}, None)
+    assert json.loads((host.run_dir / "control/self_iteration/promotion.json").read_text())["promoted"] is record["promoted"] is False
