@@ -189,6 +189,9 @@ def test_generation_harness_is_the_agents_own_dsh_profile(tmp_path):
     files = self_iteration.seed_harness(state, mount, "dsh")
     assert files == ["AGENTS.md", "skills/careful-answers.md"]
     assert (mount / "harness/dsh/profile/AGENTS.md").read_text() == "Reason step by step."
+    for directory in ("harness", "harness/dsh", "harness/dsh/profile", "harness/dsh/profile/skills"):
+        assert (mount / directory).stat().st_mode & 0o777 == 0o777
+    assert (mount / "harness/dsh/profile/skills/careful-answers.md").stat().st_mode & 0o777 == 0o666
     with pytest.raises(ValueError, match="DSH"):
         self_iteration.seed_harness(state, mount, "codex")
 

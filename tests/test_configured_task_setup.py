@@ -65,6 +65,7 @@ def _options(tmp_path):
         "agent": {"brief": ["package:agent_protocol.md"], "inventory": {"candidate_kind": "code"},
                   "files": {"solver.txt": "package:solver.txt"}},
         "workspace": {"seed": [{"from": "package:solver.txt", "to": "solver.txt", "mode": "666"},
+                               {"from": "source:upstream/datasets", "to": "edit/datasets", "file_mode": "666"},
                                {"from": "source:upstream/datasets/data.txt", "to": "data/data.txt"}],
                       "writable": ["data"]},
         "references": {"initial": {"from": "package:solver.txt", "as": "solver.txt"}},
@@ -102,6 +103,7 @@ def test_configured_lifecycle_stages_seeds_binds_and_runs_final_protocol(tmp_pat
                                                          agent_mount_path=lambda lease: "/research/work"), "lease")
         assert (mount / "solver.txt").stat().st_mode & 0o777 == 0o666
         assert (mount / "data/data.txt").read_text() == "public rows"
+        assert (mount / "edit/datasets/data.txt").stat().st_mode & 0o777 == 0o666
         assert (mount / "data").stat().st_mode & 0o777 == 0o777
         assert (host.run_dir / "control/references/initial/solver.txt").read_text() == "initial solver"
         calls = plugin[0].calls

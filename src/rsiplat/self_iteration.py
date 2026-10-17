@@ -245,11 +245,17 @@ def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
     if engine != "dsh":
         raise ValueError("harness self-iteration supports the DSH harness profile")
     files = validate_harness(harness["path"])
-    profile = Path(mount_root) / "harness" / engine / "profile"
+    root = Path(mount_root)
+    profile = root / "harness" / engine / "profile"
+    # The worker may run as a squashed root that cannot create entries in
+    # Host-owned directories; the engine adds its own state beside these.
+    for directory in (root / "harness", root / "harness" / engine, profile, profile / "skills"):
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o777)
     for relative in files:
         target = profile / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(harness["path"]) / relative, target)
+        target.chmod(0o666)
     return files
 
 

@@ -117,7 +117,8 @@
         "seed": [
           {
             "from": "source:harness",
-            "to": "self/harness"
+            "to": "self/harness",
+            "file_mode": "666"
           }
         ],
         "writable": [

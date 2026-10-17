@@ -110,7 +110,7 @@ class ConfiguredTaskSetup:
             _relative(destination, "agent.files destination")
             _split_ref(ref, "agent.files source", ("package", "source", "private"))
         for seed in self.workspace_config.get("seed", ()):
-            _keys(seed, ("from", "to", "generation", "verify", "mode"), "workspace.seed")
+            _keys(seed, ("from", "to", "generation", "verify", "mode", "file_mode"), "workspace.seed")
             _relative(seed["to"], "workspace.seed.to")
             _split_ref(seed["from"], "workspace.seed.from", ("package", "source", "private"))
             if seed.get("verify") not in (None, "training_model"):
@@ -336,6 +336,11 @@ class ConfiguredTaskSetup:
                 raise ValueError("workspace seed differs from the configured training model")
             if "mode" in seed:
                 destination.chmod(int(str(seed["mode"]), 8))
+            if "file_mode" in seed:
+                # Seeds copy source modes; an Agent-edited seed needs writable files.
+                for path in [destination, *destination.rglob("*")] if destination.is_dir() else [destination]:
+                    if path.is_file() and not path.is_symlink():
+                        path.chmod(int(str(seed["file_mode"]), 8))
         # GPFS may squash container root; Host creates writable surfaces first.
         for rel, mode in self.writable:
             (mount / rel).mkdir(parents=True, exist_ok=True)
