@@ -368,8 +368,10 @@ class ConfiguredTaskSetup:
                 elif frozen.is_symlink() or not frozen.exists():
                     raise ValueError("retained reference is missing: " + reference_id)
                 source = frozen
-            self.reference_paths[reference_id] = source
             bound = self.broker.bind_reference(reference_id, source)
+            # The final protocol scores the Host-frozen copy, as reference
+            # requests do; evaluators accept a baseline only at that path.
+            self.reference_paths[reference_id] = bound
             hook = getattr(self.plugin, "reference_bound", None)
             if hook is not None:
                 hook(reference_id, bound)
@@ -410,7 +412,9 @@ class ConfiguredTaskSetup:
             for label in self.final_config.get("candidates", ["selected"]):
                 source = selected if label == "selected" else self.reference_paths[label]
                 context = {"purpose": label, "requester": "host", "candidate_sha256": self._digest(source)}
-                if label == "selected" and identity.get("provenance"):
+                if label != "selected":
+                    context.update(purpose="reference", reference_id=label)
+                elif identity.get("provenance"):
                     context["artifact_source"] = identity["provenance"]
                 configured = {**target, "execution_context": context}
                 handle = backend.evaluate(source, configured, run_dir=host.run_dir / "final_evaluation" / label)

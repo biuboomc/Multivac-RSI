@@ -109,6 +109,8 @@ def test_configured_lifecycle_stages_seeds_binds_and_runs_final_protocol(tmp_pat
         calls = plugin[0].calls
         assert calls[0] == ("prepare", ["upstream"]) and calls[1] == ("bind", "agent-child", "initial solver", False)
         assert calls[2][:2] == ("reference", "initial")
+        assert setup.reference_paths["initial"].name == calls[2][2]  # the Broker-frozen copy
+        assert setup.reference_paths["initial"].is_relative_to(host.run_dir / "heval")
         assert "/research/work" in (stage / ".rsi/opening_brief.md").read_text()
         (mount / "solver.txt").write_text("improved solver")
         ack = host._eval_broker.submit_attempt({"kind": "code", "path": "solver.txt"}, requester=Requester.AGENT)
@@ -155,8 +157,9 @@ def test_final_protocol_carries_the_selected_handoff_provenance(tmp_path, plugin
         monkeypatch.setattr(host._eval_broker, "submission_identity",
                             lambda attempt_id: {"attempt_id": attempt_id, "provenance": provenance})
         assert setup.finalize(host, package, {"ok": True})["ok"] is True
-        assert [context["purpose"] for context in contexts] == ["initial", "selected"]
-        assert "artifact_source" not in contexts[0] and contexts[1]["artifact_source"] == provenance
+        assert [context["purpose"] for context in contexts] == ["reference", "selected"]
+        assert contexts[0]["reference_id"] == "initial" and "artifact_source" not in contexts[0]
+        assert contexts[1]["artifact_source"] == provenance
     finally:
         host.close()
         setup.close(host)
