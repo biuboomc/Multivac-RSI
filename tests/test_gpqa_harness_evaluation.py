@@ -166,6 +166,81 @@ def test_scorer_never_scores_the_live_tree_or_a_stopped_driver(tmp_path, staged)
     assert compute.specs == []
 
 
+EXTERNAL_DRIVER = {"kind": "openai_compatible", "base_url": "http://gateway.test:3888/v1", "model": "external-model",
+                   "api_key_env": "RSI_TEST_UPSTREAM_KEY", "timeout_s": 900}
+EXTERNAL_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits",
+                      "options": {"max_output_tokens": 32768}, "listen_host": "0.0.0.0", "advertise_host": "10.9.9.9"}
+
+
+def test_external_driver_sessions_go_through_a_scoped_host_proxy(tmp_path, staged, monkeypatch):
+    import contextlib
+    import rsiplat.driver_proxy as driver_proxy
+    import rsiplat.driver_transport as driver_transport
+    proxies, clients = [], []
+
+    @contextlib.contextmanager
+    def client(host, spec, transport):
+        clients.append((spec.model, spec.api_key_env, transport["bounds_plugin"]))
+        yield SimpleNamespace(spec=spec)
+
+    class Proxy:
+        def __init__(self, driver, *, host, port, on_failure):
+            self.listen, self.api_key, self.scope_id = host, "scoped-proxy-credential", "scope-1"
+            self.server, self.closed = SimpleNamespace(server_port=4321), False
+            proxies.append(self)
+
+        def start(self):
+            return self
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(driver_transport, "configured_model_client", client)
+    monkeypatch.setattr(driver_proxy, "DriverStreamProxy", Proxy)
+    profile = _profile()
+    gold = [item.answer for item in profile.items]
+    compute = FakeCompute(tmp_path, profile, [f"FINAL: {letter}" for letter in gold])
+    host = _host(tmp_path, compute)
+    host.trajectory_journal = lambda: SimpleNamespace(append=lambda *a, **k: None)
+    (host.run_dir / "heval").mkdir(parents=True)
+    protocol = {**PROTOCOL, "service": None, "driver": EXTERNAL_DRIVER, "driver_transport": EXTERNAL_TRANSPORT}
+    scorer = GpqaHarnessScorer(host, image="i", runtime_source_root=tmp_path, service=None, protocol=protocol)
+    assert scorer(_harness(tmp_path / "frozen"), profile) == dict(zip([item.id for item in profile.items], gold))
+    assert clients == [("external-model", "RSI_TEST_UPSTREAM_KEY", "declared-api-limits")]
+    assert proxies[0].listen == "0.0.0.0" and proxies[0].closed
+    config = json.loads(compute.puts["/job/config.json"])
+    assert config["driver"] == {"kind": "openai_compatible", "base_url": "http://10.9.9.9:4321/v1", "model": "external-model",
+                                "api_key_env": "RSI_AGENT_DRIVER_API_KEY", "timeout_s": 900,
+                                "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens"}
+    assert config["credential_file"] == "/job/driver_credential"
+    assert compute.puts["/job/driver_credential"] == "scoped-proxy-credential"
+    assert "RSI_DRIVER_PROXY_SCOPE_ID=scope-1" in compute.argv
+    assert "NO_PROXY=localhost,127.0.0.1,10.9.9.9" in compute.argv
+    assert not any("scoped-proxy-credential" in part for part in compute.argv)
+
+
+def test_worker_exports_the_session_credential_from_its_file(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        import os
+        seen.append(os.environ.get("RSI_AGENT_DRIVER_API_KEY"))
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"status": "ok", "final": "FINAL: A"}) + "\n", stderr="")
+
+    monkeypatch.setattr(dsh_harness_worker.subprocess, "run", fake_run)
+    monkeypatch.delenv("RSI_AGENT_DRIVER_API_KEY", raising=False)
+    (tmp_path / "credential").write_text("scoped\n")
+    (tmp_path / "questions.json").write_text(json.dumps([{"id": "q0", "prompt": "?"}]))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"questions": str(tmp_path / "questions.json"), "workroot": str(tmp_path / "s"),
+                                  "output": str(tmp_path / "out.jsonl"), "concurrency": 1, "session_timeout_s": 60,
+                                  "credential_file": str(tmp_path / "credential"),
+                                  "driver": {"api_key_env": "RSI_AGENT_DRIVER_API_KEY"}}))
+    monkeypatch.setattr(dsh_harness_worker.os, "environ", dict(__import__("os").environ))
+    assert dsh_harness_worker.main([str(config)]) == 0
+    assert dsh_harness_worker.os.environ["RSI_AGENT_DRIVER_API_KEY"] == "scoped"
+
+
 def test_session_runs_one_dsh_turn_with_the_candidate_profile(tmp_path, monkeypatch, capsys):
     import rsiplat.runner.engines as engines
     seen = {}
@@ -207,6 +282,16 @@ def test_plugin_declares_harness_candidates_and_generation_baseline(tmp_path):
     assert fields["candidate_kind"] == "agent_harness" and fields["adapter"] == "rsibench_gpqa_harness"
     assert fields["baseline"]["reference_id"] == "generation_harness"
     assert fields["evaluator_runtime"]["fingerprint"].startswith("rsibench-gpqa-harness@sha256:")
+    external = GpqaHarnessEvaluation(worker_image="img@sha256:" + "1" * 64, runtime_source_root=str(tmp_path),
+                                     reference_id="generation_harness", driver=EXTERNAL_DRIVER,
+                                     driver_transport=EXTERNAL_TRANSPORT)
+    assert external.service is None and external.protocol["driver"]["model"] == "external-model"
+    assert external.protocol["driver_transport"]["advertise_host"] == "10.9.9.9"
+    with pytest.raises(ValueError, match="together"):
+        GpqaHarnessEvaluation(worker_image="i", runtime_source_root=".", reference_id="r", driver=EXTERNAL_DRIVER)
+    with pytest.raises(ValueError, match="advertise_host"):
+        GpqaHarnessEvaluation(worker_image="i", runtime_source_root=".", reference_id="r", driver=EXTERNAL_DRIVER,
+                              driver_transport={k: v for k, v in EXTERNAL_TRANSPORT.items() if k != "advertise_host"})
     with pytest.raises(ValueError, match="environment cannot replace"):
         GpqaHarnessEvaluation(worker_image="i", runtime_source_root=".", reference_id="r",
                               environment={"PYTHONPATH": "/x"})

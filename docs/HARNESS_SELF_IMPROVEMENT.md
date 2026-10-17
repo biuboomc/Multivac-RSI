@@ -134,25 +134,30 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 | `subject` | 迭代对象 | 生成方式 |
 |---|---|---|
 | `driver_weights` | 驱动本 Agent 的模型权重 | 托管 vLLM Driver（`driver_service: managed-vllm`）在启动时加载本代模型并接入 harness；Agent 训练该模型，选中的 checkpoint 可成为下一代 Driver |
-| `harness` | 本 Agent 运行所用的 harness（`AGENTS.md` + `skills/*.md`） | 本代 harness 写入 Agent 自己的 DSH profile；Agent 在 `self/harness` 改写并提交 `agent_harness` 候选，由同一代模型驱动的真实 DSH 会话在 GPQA 上评分 |
+| `harness` | 本 Agent 运行所用的 harness（`AGENTS.md` + `skills/*.md`） | 本代 harness 写入 Agent 自己的 DSH profile；Agent 在 `self/harness` 改写并提交 `agent_harness` 候选，由本代 Driver 驱动的真实 DSH 会话在 GPQA 上评分。本代 Driver 可以是托管模型，也可以是外部端点 |
 
 ```json
 "self_iteration": {
   "subject": "harness",
-  "initial": {"model": {"path": "...", "sha256": "..."}, "harness": "../self_iteration/gpqa_harness_gen0"},
+  "initial": {"driver": {"base_url": "http://203.0.113.10:3888/v1", "model": "glm-5.3-flash"},
+              "harness": "../self_iteration/gpqa_harness_gen0"},
   "parent": null,
   "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "accuracy", "min_delta": 0.0}
 }
 ```
 
-* `initial`：第 0 代的模型（路径 + 目录摘要）和可选 harness。`{self_model}`、
-  `{self_model_sha256}`、`{self_harness}` 在 run config 其它段中展开为本代输入。
+* `initial`：第 0 代的 Driver 和可选 harness。Driver 二选一：`model`（路径 + 目录摘要，
+  由托管 Driver 服务加载，`driver_weights` 必须用它）或 `driver`（外部 OpenAI 兼容端点的
+  `base_url` + `model`，不用 `driver_service`）。`{self_model}`、`{self_model_sha256}`、
+  `{self_driver_base_url}`、`{self_driver_model}`、`{self_harness}` 在 run config 其它段
+  （含 `agent.driver`）中展开为本代输入；Agent 的 Driver 必须就是本代 Driver。
 * `parent`：上一代 run 目录。其 `control/self_iteration/promotion.json` 决定本代：
   已晋升则用晋升产物（代数 +1），否则沿用上一代（`origin: inherited`）。
   晋升产物按记录的摘要复核，被改动即拒绝启动。启动器用 `--parent-run <run_id>` 设置。
 * `promotion.mode`：`never` 只记录；`after_final` 在固定 final 评测后比较
   `selected` 与 `reference` 的 `metric`，增益大于 `min_delta` 时把选中候选固定到
-  `<run_dir>/self_iteration/generation/<model|harness>`。
+  `<run_dir>/self_iteration/generation/<model|harness>`；`always` 只要有已完成并选中的
+  候选就晋升（用于验证代际链路），配置了 `reference`/`metric` 时仍记录增益。
 
 运行时记录：`control/self_iteration/lineage.json`（本代、父代、深度）、
 `promotion.json`（决定与理由）；轨迹日志含 `self_iteration_generation`、
@@ -160,8 +165,13 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 加载本代模型（`served_model().weight_dir` 校验），并在 GenerationRegistry 中标记
 served / harness attached。
 
-示例：`examples/run_configs/self_weights_gpqa.json`、`self_harness_gpqa.json`，
-说明见 `examples/self_iteration/README.md`。
+harness 评测会话的 Driver：托管模型时用插件选项 `service`；外部端点时在插件选项中给出
+`driver` 与 `driver_transport`（`budgeted_proxy`）。每次评测在 Host 上开一个计量预算的
+proxy，会话只拿到随评测关闭失效的 proxy 凭据（经文件传入，不进 argv），上游 key 不离开 Host。
+
+示例：`examples/run_configs/self_weights_gpqa.json`（研究版）、
+`self_weights_gpqa_chain.json`（链路验证：预置一轮数据、`always` 晋升）、
+`self_harness_gpqa.json`（外部 Driver），说明见 `examples/self_iteration/README.md`。
 
 ### 同会话的 harness 面拾取
 

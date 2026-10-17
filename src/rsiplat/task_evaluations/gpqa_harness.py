@@ -7,15 +7,34 @@ from pathlib import Path
 class GpqaHarnessEvaluation:
     """Private GPQA profile answered by DSH sessions under a candidate harness.
 
-    The candidate kind is ``agent_harness``. Sessions use the managed Driver
-    service named by ``service`` so a harness is always measured with the
-    generation model it will drive.
+    The candidate kind is ``agent_harness``. Sessions use the generation's
+    Driver so a harness is measured with the model it will drive: the managed
+    Driver service named by ``service``, or, with ``driver`` and
+    ``driver_transport``, an external endpoint reached through a Host-owned
+    metered proxy (the upstream credential stays on the Host; sessions get a
+    proxy credential that dies with the evaluation).
     """
 
     def __init__(self, *, worker_image, runtime_source_root, reference_id, service="configured-driver",
+                 driver=None, driver_transport=None,
                  python="python3", concurrency=4, session_timeout_s=1800, request_timeout_s=1800,
                  execution_timeout_s=21600, queue_timeout_s=7200, cpu=8, mem_gb=32, environment=None):
         self.image, self.runtime_source_root, self.service = worker_image, Path(runtime_source_root), service
+        if (driver is None) != (driver_transport is None):
+            raise ValueError("an external session driver requires driver and driver_transport together")
+        if driver is not None:
+            from rsiplat.agent_driver import AgentDriverSpec
+            from rsiplat.driver_transport import validate_transport
+            if not isinstance(driver, dict):
+                raise ValueError("harness evaluation driver must be an object")
+            spec = AgentDriverSpec(**driver)
+            if spec.kind != "openai_compatible":
+                raise ValueError("an external session driver is openai_compatible")
+            transport = validate_transport(driver_transport)
+            if not transport or not transport.get("advertise_host") or transport.get("service_binding"):
+                raise ValueError("an external session driver needs a metered transport with advertise_host")
+            driver, driver_transport = spec.to_dict(), dict(transport)
+            service = self.service = None
         self.reference_id = reference_id
         if not isinstance(reference_id, str) or not reference_id:
             raise ValueError("GPQA harness evaluation requires a baseline reference_id")
@@ -31,6 +50,8 @@ class GpqaHarnessEvaluation:
                          "request_timeout_s": request_timeout_s, "execution_timeout_s": execution_timeout_s,
                          "queue_timeout_s": queue_timeout_s, "cpu": cpu, "mem_gb": int(mem_gb),
                          "environment": environment, "service": service}
+        if driver is not None:
+            self.protocol.update({"driver": driver, "driver_transport": driver_transport})
         self.scorer = None
 
     def prepare(self, context):

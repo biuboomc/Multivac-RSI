@@ -9,8 +9,9 @@ which owns the answers and scoring.
     python -m rsiplat.score_backends.dsh_harness_worker CONFIG.json
 
 CONFIG names ``harness``, ``questions`` (JSON list of ``{id, prompt}``),
-``output`` (JSONL path), ``driver`` (AgentDriverSpec fields), ``concurrency``
-and ``session_timeout_s``. Each session runs in its own process so a stuck
+``output`` (JSONL path), ``driver`` (AgentDriverSpec fields), ``concurrency``,
+``session_timeout_s`` and optionally ``credential_file`` holding the key for
+the driver's ``api_key_env``. Each session runs in its own process so a stuck
 session is killed at its deadline without affecting the others; the first
 runs alone so the DSH runtime's native cache is complete before the rest.
 """
@@ -57,6 +58,10 @@ def _session(config_path: Path, index: int) -> int:
 
 def _run(config_path: Path) -> int:
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    if config.get("credential_file"):
+        # The Host's scoped proxy credential reaches each session through the
+        # environment variable the driver names, never through argv.
+        os.environ[config["driver"]["api_key_env"]] = Path(config["credential_file"]).read_text(encoding="utf-8").strip()
     questions = json.loads(Path(config["questions"]).read_text(encoding="utf-8"))
     Path(config["workroot"]).mkdir(parents=True, exist_ok=True)
     timeout = float(config["session_timeout_s"])

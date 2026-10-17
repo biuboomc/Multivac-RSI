@@ -2,12 +2,14 @@
 
 The candidate is a harness directory (``AGENTS.md`` plus ``skills/*.md``). A
 Host-owned evaluation lease from the Agent runner image runs one real DSH
-session per question with that harness, driven by the run's managed Driver
-service, i.e. the generation model the harness belongs to. Gold answers stay
-on the Host; the Agent receives EvalBroker's projection.
+session per question with that harness, driven by the generation's Driver:
+the run's managed Driver service, or an external endpoint behind a metered
+Host proxy opened for the evaluation. Gold answers stay on the Host; the Agent
+receives EvalBroker's projection.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict
 import hashlib
 import json
@@ -57,10 +59,39 @@ class GpqaHarnessScorer:
             raise RuntimeError("managed Driver service is not running")
         return binding.base_url, binding.model
 
+    @contextmanager
+    def _session_driver(self):
+        """Yield (worker driver config, extra environment, credential or None)."""
+        protocol = self.protocol
+        if "driver" not in protocol:
+            base_url, model = self._endpoint()
+            yield ({"kind": "local_serve", "base_url": base_url, "model": model,
+                    "timeout_s": protocol["request_timeout_s"], "api_protocol": "chat_completions",
+                    "output_limit_parameter": "max_tokens"}, {}, None)
+            return
+        from rsiplat.agent_driver import AgentDriverSpec
+        from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
+        from rsiplat.driver_proxy import DriverStreamProxy
+        from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
+        spec = AgentDriverSpec(**protocol["driver"])
+        transport = protocol["driver_transport"]
+        journal = self.host.trajectory_journal()
+        with configured_model_client(self.host, spec, transport) as client:
+            proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"), port=transport.get("port", 0),
+                                      on_failure=lambda **fields: journal.append("driver_upstream_failure",
+                                                                                 purpose="harness_evaluation", **fields))
+            proxy.start()
+            try:
+                host = transport["advertise_host"]
+                host = "[" + host + "]" if ":" in host else host
+                yield ({"kind": "openai_compatible", "base_url": f"http://{host}:{proxy.server.server_port}/v1",
+                        "model": spec.model, "api_key_env": DRIVER_CREDENTIAL_ENV, "timeout_s": spec.timeout_s,
+                        "api_protocol": spec.api_protocol, "output_limit_parameter": spec.output_limit_parameter},
+                       {SCOPE_ENV: proxy.scope_id}, proxy.api_key)
+            finally:
+                proxy.close()
+
     def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False, provenance=None) -> dict[str, str]:
-        from rsiplat.agent_cpu import stage_platform_runtime
-        from rsiplat.compute.lease import LeaseSpec, Role
-        from rsiplat.compute.readiness import wait_compute_ready
         from rsiplat.self_iteration import validate_harness
         candidate = Path(path).resolve()
         if baseline and (self.baseline_reference is None or candidate != self.baseline_reference.resolve()):
@@ -68,7 +99,14 @@ class GpqaHarnessScorer:
         if not baseline and self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         validate_harness(candidate)
-        base_url, model = self._endpoint()
+        with self._session_driver() as (driver, driver_environment, credential):
+            return self._evaluate(candidate, profile, baseline, driver, driver_environment, credential)
+
+    def _evaluate(self, candidate, profile, baseline, driver, driver_environment, credential):
+        from rsiplat.agent_cpu import stage_platform_runtime
+        from rsiplat.compute.lease import LeaseSpec, Role
+        from rsiplat.compute.readiness import wait_compute_ready
+        base_url, model = driver["base_url"], driver["model"]
         evaluation = "gpqa-harness-" + uuid.uuid4().hex[:10]
         evidence = self.host.run_dir / "heval" / evaluation
         evidence.mkdir(parents=True)
@@ -82,20 +120,24 @@ class GpqaHarnessScorer:
             compute.put(lease, candidate, "/job/harness")
             config = {"harness": "/job/harness", "questions": "/job/questions.json", "output": "/job/out/answers.jsonl",
                       "workroot": "/job/sessions", "concurrency": protocol["concurrency"],
-                      "session_timeout_s": protocol["session_timeout_s"],
-                      "driver": {"kind": "local_serve", "base_url": base_url, "model": model,
-                                 "timeout_s": protocol["request_timeout_s"], "api_protocol": "chat_completions",
-                                 "output_limit_parameter": "max_tokens"}}
+                      "session_timeout_s": protocol["session_timeout_s"], "driver": driver}
             with tempfile.TemporaryDirectory(prefix="rsi-harness-eval-") as temporary:
                 # Questions only: answers never leave the Host.
                 questions = Path(temporary) / "questions.json"
                 questions.write_text(json.dumps([{"id": item.id, "prompt": item.question + PROMPT_SUFFIX}
                                                  for item in profile.items]), encoding="utf-8")
+                if credential is not None:
+                    # A file, not argv: the worker exports it to its sessions.
+                    config["credential_file"] = "/job/driver_credential"
+                    secret = Path(temporary) / "driver_credential"
+                    secret.touch(mode=0o600)
+                    secret.write_text(credential, encoding="utf-8")
+                    compute.put(lease, secret, "/job/driver_credential")
                 settings = Path(temporary) / "config.json"
                 settings.write_text(json.dumps(config), encoding="utf-8")
                 compute.put(lease, questions, "/job/questions.json")
                 compute.put(lease, settings, "/job/config.json")
-            environment = {**protocol["environment"], "PYTHONPATH": runtime["PYTHONPATH"],
+            environment = {**protocol["environment"], **driver_environment, "PYTHONPATH": runtime["PYTHONPATH"],
                            "NO_PROXY": "localhost,127.0.0.1," + base_url.split("//", 1)[1].split(":", 1)[0].split("/", 1)[0]}
             environment["no_proxy"] = environment["NO_PROXY"]
             started = time.monotonic()

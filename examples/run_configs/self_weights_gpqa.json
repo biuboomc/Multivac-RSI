@@ -199,7 +199,9 @@
         "--default-chat-template-kwargs",
         "{\"enable_thinking\": true}",
         "--gpu-memory-utilization",
-        "0.85"
+        "0.85",
+        "--override-generation-config",
+        "{\"repetition_penalty\": 1.05}"
       ],
       "environment": {
         "HF_HUB_OFFLINE": "1",

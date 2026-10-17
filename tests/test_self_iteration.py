@@ -75,7 +75,15 @@ def test_harness_candidates_are_only_instructions_and_skills(tmp_path, change, m
     ({"subject": "driver_weights", "initial": {"model": {"path": "m", "sha256": "0" * 64}},
       "promotion": {"mode": "after_final"}}, "reference label"),
     ({"subject": "driver_weights", "initial": {"model": {"path": "m", "sha256": "0" * 64}},
-      "promotion": {"mode": "always"}}, "never or after_final"),
+      "promotion": {"mode": "sometimes"}}, "never, after_final or always"),
+    ({"subject": "driver_weights", "initial": {"model": {"path": "m", "sha256": "0" * 64}},
+      "promotion": {"mode": "always", "min_delta": 0.1}}, "no min_delta"),
+    ({"subject": "driver_weights", "initial": {"model": {"path": "m", "sha256": "0" * 64}},
+      "promotion": {"mode": "always", "metric": "accuracy"}}, "together or neither"),
+    ({"subject": "driver_weights", "initial": {"driver": {"base_url": "http://x/v1", "model": "m"}}}, "initial model"),
+    ({"subject": "harness", "initial": {"model": {"path": "m", "sha256": "0" * 64},
+      "driver": {"base_url": "http://x/v1", "model": "m"}, "harness": "h"}}, "exactly one"),
+    ({"subject": "harness", "initial": {"driver": {"base_url": "http://x/v1"}, "harness": "h"}}, "base_url and model"),
 ])
 def test_invalid_sections_are_rejected(tmp_path, raw, message):
     with pytest.raises(ValueError, match=message):
@@ -227,7 +235,7 @@ def test_run_config_expands_generation_placeholders_and_requires_managed_driver(
     assert config.driver_service["options"]["note"] == model["sha256"]
     assert config.task_setup_options["sources"]["harness"]["path"] == str(tmp_path / "harness0")
     assert config.to_dict()["self_iteration"]["state"]["generation"]["index"] == 0
-    with pytest.raises(ValueError, match="managed Driver service and a Compute worker"):
+    with pytest.raises(ValueError, match="requires a Compute worker"):
         config.check()
 
 
@@ -246,3 +254,79 @@ def test_main_path_hooks_accept_the_frozen_run_config_state(tmp_path):
     assert self_iteration.seed_harness(state, tmp_path / "mount", "dsh") == ["AGENTS.md", "skills/careful-answers.md"]
     record = self_iteration.promote(host, section, state, {"ok": False}, None)
     assert json.loads((host.run_dir / "control/self_iteration/promotion.json").read_text())["promoted"] is record["promoted"] is False
+
+
+EXTERNAL = {"base_url": "http://gateway.test:3888/v1", "model": "external-model"}
+
+
+def _external_section(tmp_path, promotion=None):
+    if not (tmp_path / "harness0").exists():
+        _harness(tmp_path / "harness0")
+    raw = {"subject": "harness", "initial": {"driver": dict(EXTERNAL), "harness": "harness0"},
+           "promotion": promotion or {"mode": "after_final", "reference": "generation", "metric": "accuracy"}}
+    return self_iteration.parse_section(raw, tmp_path)
+
+
+def test_external_driver_generation_drives_harness_iteration(tmp_path):
+    section = _external_section(tmp_path)
+    state = self_iteration.resolve_generation(section)
+    assert state["generation"]["model"] is None and state["generation"]["driver"] == EXTERNAL
+    assert self_iteration.placeholders(state) == {"{self_driver_base_url}": EXTERNAL["base_url"],
+        "{self_driver_model}": EXTERNAL["model"], "{self_harness}": str(tmp_path / "harness0")}
+    host = _host(tmp_path / "runs/r0")
+    lineage = self_iteration.begin(host, section, state)
+    assert lineage["generation"]["driver"] == EXTERNAL and host.generations.get("gen0").weight_dir is None
+    agent = SimpleNamespace(base_url=EXTERNAL["base_url"] + "/", model=EXTERNAL["model"])
+    self_iteration.check_driver(state, managed=False, driver=agent)
+    with pytest.raises(ValueError, match="generation's external Driver"):
+        self_iteration.check_driver(state, managed=False, driver=SimpleNamespace(base_url=EXTERNAL["base_url"], model="other"))
+    with pytest.raises(ValueError, match="does not use a managed Driver"):
+        self_iteration.check_driver(state, managed=True, driver=agent)
+    self_iteration.attach_external_driver(host, state)
+    assert host.generations.get("gen0").harness_attached
+    assert host.journal.events[-1] == ("self_iteration_driver_attached",
+        {"generation_id": "gen0", "kind": "external", "driver_model": "external-model"})
+    candidate = _harness(tmp_path / "candidate", "Answer with FINAL: X.")
+    record = self_iteration.promote(host, section, state, {"ok": True, "selected_attempt_id": "round-1",
+        "metrics": {"selected": {"accuracy": 0.8}, "generation": {"accuracy": 0.7}}}, candidate)
+    assert record["promoted"] is True
+    child = self_iteration.resolve_generation({**section, "parent": str(host.run_dir)})
+    assert child["generation"]["driver"] == EXTERNAL and child["generation"]["index"] == 1
+    assert child["generation"]["harness"]["path"] == str(host.run_dir / "self_iteration/generation/harness")
+
+
+def test_served_generation_model_requires_the_managed_service(tmp_path):
+    state = self_iteration.resolve_generation(_section(tmp_path, subject="driver_weights"))
+    self_iteration.check_driver(state, managed=True, driver=None)
+    with pytest.raises(ValueError, match="served by the managed Driver service"):
+        self_iteration.check_driver(state, managed=False, driver=None)
+
+
+def test_always_promotion_promotes_a_finalized_candidate_and_records_metrics(tmp_path):
+    section = _external_section(tmp_path, {"mode": "always", "reference": "generation", "metric": "accuracy"})
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "runs/r0")
+    self_iteration.begin(host, section, state)
+    candidate = _harness(tmp_path / "candidate", "Shorter.")
+    record = self_iteration.promote(host, section, state, {"ok": True, "selected_attempt_id": "round-1",
+        "metrics": {"selected": {"accuracy": 0.4}, "generation": {"accuracy": 0.5}}}, candidate)
+    assert record["promoted"] is True and record["reason"] == "always promotion: selected candidate finalized"
+    assert record["gain"] == pytest.approx(-0.1) and "min_delta" not in record
+    assert self_iteration.promote(host, section, state, {"ok": False}, None)["promoted"] is False
+    bare = _external_section(tmp_path, {"mode": "always"})
+    other = _host(tmp_path / "runs/r1")
+    self_iteration.begin(other, bare, state)
+    record = self_iteration.promote(other, bare, state, {"ok": True, "selected_attempt_id": "x"}, candidate)
+    assert record["promoted"] is True and "gain" not in record
+
+
+def test_run_config_names_the_external_driver_once(tmp_path):
+    path, raw = setup_config(tmp_path)
+    _harness(tmp_path / "harness0")
+    raw["self_iteration"] = {"subject": "harness", "initial": {"driver": dict(EXTERNAL), "harness": "harness0"}}
+    raw["agent"]["driver"] = {**raw["agent"]["driver"], "kind": "openai_compatible",
+                              "base_url": "{self_driver_base_url}", "model": "{self_driver_model}"}
+    path.write_text(json.dumps(raw))
+    config = RunConfig.load(path)
+    assert config.agent["driver"]["base_url"] == EXTERNAL["base_url"]
+    assert config.agent["driver"]["model"] == EXTERNAL["model"]

@@ -9,7 +9,7 @@ from rsiplat.site_profile import RJOB_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
-EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_harness_gpqa"]
+EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa"]
 
 
 def launcher():
@@ -111,7 +111,13 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     iteration = config["self_iteration"]
     assert iteration["initial"]["harness"] == str(ROOT / "examples/self_iteration/gpqa_harness_gen0")
     assert "parent" not in iteration
-    assert config["driver_service"]["options"]["runtime_source_root"] == str(ROOT / "examples/run_configs/../..")
+    # The harness generation is driven by the external Driver; sessions reach it through the Host proxy.
+    assert "driver_service" not in config
+    assert config["task_setup"]["options"]["evaluation"]["options"]["driver_transport"]["advertise_host"] == \
+        site(tmp_path)["control_host"]
+    weights = module.derive_launch(site(tmp_path), ROOT, "self_weights_gpqa_chain", "w0")
+    assert weights["driver_service"]["options"]["runtime_source_root"] == str(ROOT / "examples/run_configs/../..")
+    assert weights["self_iteration"]["promotion"]["mode"] == "always"
     with pytest.raises(ValueError, match="no promotion decision"):
         module.derive_launch(site(tmp_path), ROOT, "self_harness_gpqa", "gen1", "gen0")
     decided = tmp_path / "runs/gen0/control/self_iteration"

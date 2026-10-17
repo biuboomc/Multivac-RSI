@@ -131,12 +131,13 @@ RunConfig.check和显式check_plugins。没有检查私有资产内容或访问�
 
 ## 自我迭代配置
 
-`self_weights_gpqa.json` 与 `self_harness_gpqa.json` 在 GPQA 上迭代 Agent 自身：
-顶层 `self_iteration` 选择迭代对象（`driver_weights` 或 `harness`）、第 0 代输入、
-父代 run 和晋升策略。两者都用 `driver_service: managed-vllm` 在启动时把本代
-MiniCPM 部署为 Agent 的 Driver。权重迭代中 Agent 训练驱动它的模型；harness 迭代中
-Agent 改写 `self/harness`，由同一代模型驱动的真实 DSH 会话评分
-（评测插件 `rsibench-gpqa-harness`）。`task_setup.options.overrides` 为本次运行替换
+`self_weights_gpqa.json`、`self_weights_gpqa_chain.json` 与 `self_harness_gpqa.json`
+在 GPQA 上迭代 Agent 自身：顶层 `self_iteration` 选择迭代对象（`driver_weights` 或
+`harness`）、第 0 代输入、父代 run 和晋升策略。权重迭代用 `driver_service: managed-vllm`
+在启动时把本代 MiniCPM 部署为 Agent 的 Driver，Agent 训练驱动它的模型；`_chain` 版本
+预置一轮训练数据并用 `always` 晋升，只验证代际链路。harness 迭代的本代 Driver 是外部
+端点（`initial.driver`），Agent 改写 `self/harness`，由同一 Driver 驱动的真实 DSH 会话
+评分（评测插件 `rsibench-gpqa-harness`，会话经 Host 计量 proxy 访问外部端点）。`task_setup.options.overrides` 为本次运行替换
 包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
 下一代用 `scripts/launch_example.py ... --parent-run <上一代 run_id>` 启动。
 细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。

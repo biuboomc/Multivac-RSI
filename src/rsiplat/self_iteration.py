@@ -1,14 +1,17 @@
 """Self-iteration: a run improves the model or harness that drives it.
 
-A generation is the pair (driver model, Agent harness). The ``self_iteration``
-run-config section selects which part the run iterates:
+A generation is the pair (Driver, Agent harness). Its Driver is either a model
+checkpoint served by the run's managed Driver service (``model``) or an
+external OpenAI-compatible endpoint (``driver``: ``base_url`` and ``model``).
+The ``self_iteration`` run-config section selects which part the run iterates:
 
 * ``driver_weights`` — the managed Driver serves the generation's model, the
   Agent trains a successor checkpoint, and the selected checkpoint may become
   the next generation's Driver;
 * ``harness`` — the generation's harness (``AGENTS.md`` plus ``skills/*.md``)
   is the Agent's own DSH profile, the Agent submits an edited copy, and the
-  selected copy may become the next generation's harness.
+  selected copy may become the next generation's harness. Its Driver may be a
+  served model or an external endpoint.
 
 Each run records its generation in ``control/self_iteration/lineage.json``.
 After the fixed final protocol, promotion compares the selected candidate with
@@ -17,8 +20,15 @@ a promoted artifact is copied to ``self_iteration/generation/<part>``. A child
 run names its parent run directory and starts from the parent's promoted
 generation, or keeps the parent's generation when nothing was promoted.
 
+Promotion ``mode`` is ``never``, ``after_final`` (the selected candidate must
+beat ``reference`` on ``metric`` by more than ``min_delta``) or ``always`` (any
+finalized selected candidate is promoted; for validating the generation chain,
+metrics are still recorded when configured).
+
 The section supplies placeholders to the rest of the run config:
-``{self_model}``, ``{self_model_sha256}`` and ``{self_harness}``.
+``{self_model}`` and ``{self_model_sha256}`` (served model),
+``{self_driver_base_url}`` and ``{self_driver_model}`` (external Driver) and
+``{self_harness}``.
 """
 from __future__ import annotations
 
@@ -31,7 +41,7 @@ from typing import Mapping
 LINEAGE_SCHEMA = "rsiplat.self_iteration.lineage.v1"
 PROMOTION_SCHEMA = "rsiplat.self_iteration.promotion.v1"
 SUBJECTS = {"driver_weights": "model", "harness": "harness"}
-PROMOTION_MODES = ("never", "after_final")
+PROMOTION_MODES = ("never", "after_final", "always")
 HARNESS_INSTRUCTIONS = "AGENTS.md"
 HARNESS_SKILLS = "skills"
 #: Upper bound for one harness candidate; it is instructions, not data.
@@ -103,13 +113,25 @@ def parse_section(raw, config_dir: Path) -> dict:
     if section.get("subject") not in SUBJECTS:
         raise ValueError("self_iteration.subject must be driver_weights or harness")
     initial = _object(section.get("initial"), "self_iteration.initial")
-    _fields(initial, ("model", "harness"), "self_iteration.initial")
-    model = _object(initial.get("model"), "self_iteration.initial.model")
-    _fields(model, ("path", "sha256"), "self_iteration.initial.model")
-    if not isinstance(model.get("path"), str) or not isinstance(model.get("sha256"), str) or len(model["sha256"]) != 64:
-        raise ValueError("self_iteration.initial.model requires path and sha256")
+    _fields(initial, ("model", "driver", "harness"), "self_iteration.initial")
+    if ("model" in initial) == ("driver" in initial):
+        raise ValueError("self_iteration.initial names exactly one of model or driver")
     resolve = lambda value: str((config_dir / value).resolve())  # noqa: E731
-    initial = {"model": {"path": resolve(model["path"]), "sha256": model["sha256"]},
+    model = driver = None
+    if "model" in initial:
+        model = _object(initial["model"], "self_iteration.initial.model")
+        _fields(model, ("path", "sha256"), "self_iteration.initial.model")
+        if not isinstance(model.get("path"), str) or not isinstance(model.get("sha256"), str) or len(model["sha256"]) != 64:
+            raise ValueError("self_iteration.initial.model requires path and sha256")
+        model = {"path": resolve(model["path"]), "sha256": model["sha256"]}
+    else:
+        driver = _object(initial["driver"], "self_iteration.initial.driver")
+        _fields(driver, ("base_url", "model"), "self_iteration.initial.driver")
+        if not all(isinstance(driver.get(key), str) and driver[key].strip() for key in ("base_url", "model")):
+            raise ValueError("self_iteration.initial.driver requires base_url and model")
+    if section["subject"] == "driver_weights" and model is None:
+        raise ValueError("driver_weights self-iteration requires an initial model")
+    initial = {"model": model, "driver": driver,
                "harness": resolve(initial["harness"]) if initial.get("harness") is not None else None}
     if section["subject"] == "harness" and initial["harness"] is None:
         raise ValueError("harness self-iteration requires an initial harness")
@@ -119,13 +141,19 @@ def parse_section(raw, config_dir: Path) -> dict:
     promotion = _object(section.get("promotion", {"mode": "never"}), "self_iteration.promotion")
     _fields(promotion, ("mode", "reference", "metric", "min_delta"), "self_iteration.promotion")
     if promotion.get("mode") not in PROMOTION_MODES:
-        raise ValueError("self_iteration.promotion.mode must be never or after_final")
+        raise ValueError("self_iteration.promotion.mode must be never, after_final or always")
     if promotion["mode"] == "after_final":
         if not isinstance(promotion.get("reference"), str) or not isinstance(promotion.get("metric"), str):
             raise ValueError("after_final promotion requires a reference label and metric")
         delta = promotion.setdefault("min_delta", 0.0)
         if isinstance(delta, bool) or not isinstance(delta, (int, float)) or delta < 0:
             raise ValueError("self_iteration.promotion.min_delta must be a non-negative number")
+    if promotion["mode"] == "always":
+        if "min_delta" in promotion:
+            raise ValueError("always promotion has no min_delta")
+        if ("reference" in promotion) != ("metric" in promotion) or not all(
+                isinstance(promotion.get(key, ""), str) for key in ("reference", "metric")):
+            raise ValueError("always promotion records a reference and metric together or neither")
     return {"subject": section["subject"], "initial": initial,
             "parent": resolve(parent) if parent is not None else None, "promotion": promotion}
 
@@ -140,8 +168,10 @@ def resolve_generation(section: Mapping) -> dict:
     """
     parent_dir = section.get("parent")
     if parent_dir is None:
-        generation = {"index": 0, "origin": "initial", "model": dict(section["initial"]["model"]),
-                      "harness": None}
+        initial = section["initial"]
+        generation = {"index": 0, "origin": "initial",
+                      "model": dict(initial["model"]) if initial.get("model") else None,
+                      "driver": dict(initial["driver"]) if initial.get("driver") else None, "harness": None}
         if section["initial"]["harness"] is not None:
             harness = section["initial"]["harness"]
             validate_harness(harness)
@@ -158,7 +188,9 @@ def resolve_generation(section: Mapping) -> dict:
     if promotion.get("schema_version") != PROMOTION_SCHEMA:
         raise ValueError("parent promotion record is invalid")
     inherited = lineage["generation"]
-    generation = {"index": inherited["index"], "origin": "inherited", "model": dict(inherited["model"]),
+    generation = {"index": inherited["index"], "origin": "inherited",
+                  "model": dict(inherited["model"]) if inherited.get("model") else None,
+                  "driver": dict(inherited["driver"]) if inherited.get("driver") else None,
                   "harness": dict(inherited["harness"]) if inherited.get("harness") else None}
     if promotion.get("promoted") is True:
         part = SUBJECTS[promotion["subject"]]
@@ -184,7 +216,12 @@ def resolve_generation(section: Mapping) -> dict:
 
 def placeholders(state: Mapping) -> dict[str, str]:
     generation = state["generation"]
-    values = {"{self_model}": generation["model"]["path"], "{self_model_sha256}": generation["model"]["sha256"]}
+    values = {}
+    if generation.get("model"):
+        values.update({"{self_model}": generation["model"]["path"], "{self_model_sha256}": generation["model"]["sha256"]})
+    if generation.get("driver"):
+        values.update({"{self_driver_base_url}": generation["driver"]["base_url"],
+                       "{self_driver_model}": generation["driver"]["model"]})
     if generation.get("harness"):
         values["{self_harness}"] = generation["harness"]["path"]
     return values
@@ -196,7 +233,8 @@ def generation_id(state: Mapping) -> str:
 
 def begin(host, section: Mapping, state: Mapping) -> dict:
     """Verify and record this run's generation and register it with the Host."""
-    if _identity(state["generation"]["model"]["path"]) != state["generation"]["model"]["sha256"]:
+    model = state["generation"].get("model")
+    if model and _identity(model["path"]) != model["sha256"]:
         raise ValueError("generation model differs from its recorded identity")
     directory = host.run_dir / "control/self_iteration"
     directory.mkdir(parents=True)
@@ -208,14 +246,37 @@ def begin(host, section: Mapping, state: Mapping) -> dict:
         output.write("\n")
     gid = generation_id(state)
     host.generations.register(gid)
-    host.generations.set_weight_dir(gid, state["generation"]["model"]["path"])
+    if model:
+        host.generations.set_weight_dir(gid, model["path"])
     host.set_rsi_id(host.run_dir.name)
     host.trajectory_journal().append("self_iteration_generation", generation_id=gid, subject=section["subject"],
         origin=state["generation"]["origin"], depth=state["depth"],
         parent_run_id=(state["parent"] or {}).get("run_id"),
-        model_sha256=state["generation"]["model"]["sha256"],
+        model_sha256=(model or {}).get("sha256"),
+        driver_model=(state["generation"].get("driver") or {}).get("model"),
         harness_sha256=(state["generation"].get("harness") or {}).get("sha256"))
     return lineage
+
+
+def check_driver(state: Mapping, *, managed: bool, driver) -> None:
+    """Refuse a run whose Agent Driver is not the generation's Driver."""
+    generation = state["generation"]
+    if generation.get("model"):
+        if not managed:
+            raise ValueError("a generation model is served by the managed Driver service")
+    elif managed:
+        raise ValueError("an external generation Driver does not use a managed Driver service")
+    elif (driver.base_url.rstrip("/"), driver.model) != (generation["driver"]["base_url"].rstrip("/"),
+                                                       generation["driver"]["model"]):
+        raise ValueError("the Agent Driver must be the generation's external Driver")
+
+
+def attach_external_driver(host, state: Mapping) -> None:
+    """Record that the generation's external Driver drives this Agent."""
+    gid = generation_id(state)
+    host.generations.attach_harness(gid)
+    host.trajectory_journal().append("self_iteration_driver_attached", generation_id=gid, kind="external",
+        driver_model=state["generation"]["driver"]["model"])
 
 
 def attach_driver(host, service, state: Mapping) -> None:
@@ -270,25 +331,31 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
     elif not finalization.get("ok") or selected is None:
         record["reason"] = "no finalized selected candidate"
     else:
-        metrics = finalization.get("metrics") or {}
-        name, reference = policy["metric"], policy["reference"]
-        candidate_value = (metrics.get("selected") or {}).get(name)
-        reference_value = (metrics.get(reference) or {}).get(name)
-        if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                   for value in (candidate_value, reference_value)):
-            raise ValueError("final protocol lacks the promotion metric for selected and reference")
-        gain = candidate_value - reference_value
-        record.update({"metric": name, "reference": reference, "selected_value": candidate_value,
-                       "reference_value": reference_value, "gain": gain, "min_delta": policy["min_delta"],
-                       "selected_attempt_id": finalization.get("selected_attempt_id")})
-        if gain > policy["min_delta"]:
+        record["selected_attempt_id"] = finalization.get("selected_attempt_id")
+        exceeded = None
+        if "metric" in policy:
+            metrics = finalization.get("metrics") or {}
+            name, reference = policy["metric"], policy["reference"]
+            candidate_value = (metrics.get("selected") or {}).get(name)
+            reference_value = (metrics.get(reference) or {}).get(name)
+            if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                       for value in (candidate_value, reference_value)):
+                raise ValueError("final protocol lacks the promotion metric for selected and reference")
+            gain = candidate_value - reference_value
+            record.update({"metric": name, "reference": reference, "selected_value": candidate_value,
+                           "reference_value": reference_value, "gain": gain})
+            if "min_delta" in policy:
+                record["min_delta"] = policy["min_delta"]
+                exceeded = gain > policy["min_delta"]
+        if policy["mode"] == "always" or exceeded:
             part = SUBJECTS[section["subject"]]
             if part == "harness":
                 validate_harness(selected)
             destination = host.run_dir / "self_iteration/generation" / part
             link_or_copy_tree(selected, destination)
-            record.update({"promoted": True, "reason": "selected candidate exceeded the reference",
-                           "artifact": {"path": str(destination), "sha256": _identity(destination)}})
+            record.update({"promoted": True, "artifact": {"path": str(destination), "sha256": _identity(destination)},
+                           "reason": "selected candidate exceeded the reference" if exceeded
+                           else "always promotion: selected candidate finalized"})
         else:
             record["reason"] = "selected candidate did not exceed the reference by min_delta"
     path = host.run_dir / "control/self_iteration/promotion.json"

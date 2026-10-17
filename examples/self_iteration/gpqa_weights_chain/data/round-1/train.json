@@ -1,0 +1,322 @@
+[
+ {
+  "instruction": "What is 49 + 22?\nA) 80\nB) 78\nC) 71\nD) 74\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "49 + 22 = 71, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 13 * 40?\nA) 520\nB) 518\nC) 527\nD) 521\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "13 * 40 = 520, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 57 + 19?\nA) 64\nB) 66\nC) 76\nD) 87\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "57 + 19 = 76, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 85 * 48?\nA) 4072\nB) 4090\nC) 4068\nD) 4080\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "85 * 48 = 4080, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 98 + 94?\nA) 189\nB) 182\nC) 192\nD) 203\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "98 + 94 = 192, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 66 * 16?\nA) 1056\nB) 1066\nC) 1058\nD) 1061\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "66 * 16 = 1056, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 45 + 31?\nA) 76\nB) 64\nC) 85\nD) 80\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "45 + 31 = 76, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 61 - 33?\nA) 28\nB) 35\nC) 25\nD) 27\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "61 - 33 = 28, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 40 * 19?\nA) 754\nB) 772\nC) 753\nD) 760\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "40 * 19 = 760, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 21 - 45?\nA) -24\nB) -32\nC) -26\nD) -20\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "21 - 45 = -24, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 44 - 24?\nA) 19\nB) 23\nC) 26\nD) 20\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "44 - 24 = 20, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 81 - 49?\nA) 27\nB) 31\nC) 32\nD) 37\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "81 - 49 = 32, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 43 * 33?\nA) 1419\nB) 1413\nC) 1427\nD) 1415\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "43 * 33 = 1419, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 60 + 15?\nA) 79\nB) 87\nC) 72\nD) 75\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "60 + 15 = 75, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 47 * 73?\nA) 3431\nB) 3422\nC) 3436\nD) 3427\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "47 * 73 = 3431, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 14 - 98?\nA) -77\nB) -79\nC) -84\nD) -78\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "14 - 98 = -84, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 65 - 97?\nA) -39\nB) -23\nC) -32\nD) -20\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "65 - 97 = -32, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 76 + 59?\nA) 145\nB) 135\nC) 137\nD) 136\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "76 + 59 = 135, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 43 * 84?\nA) 3613\nB) 3616\nC) 3612\nD) 3614\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "43 * 84 = 3612, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 91 + 23?\nA) 114\nB) 119\nC) 104\nD) 124\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "91 + 23 = 114, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 35 + 14?\nA) 59\nB) 37\nC) 49\nD) 57\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "35 + 14 = 49, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 53 + 15?\nA) 61\nB) 64\nC) 68\nD) 70\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "53 + 15 = 68, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 80 - 87?\nA) 1\nB) -19\nC) -7\nD) 2\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "80 - 87 = -7, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 51 - 17?\nA) 40\nB) 34\nC) 30\nD) 23\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "51 - 17 = 34, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 19 - 17?\nA) 10\nB) -8\nC) 2\nD) 8\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "19 - 17 = 2, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 97 - 49?\nA) 58\nB) 41\nC) 49\nD) 48\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "97 - 49 = 48, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 68 * 36?\nA) 2459\nB) 2449\nC) 2450\nD) 2448\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "68 * 36 = 2448, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 16 - 65?\nA) -52\nB) -37\nC) -59\nD) -49\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "16 - 65 = -49, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 20 - 66?\nA) -46\nB) -55\nC) -57\nD) -44\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "20 - 66 = -46, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 56 - 51?\nA) 12\nB) 14\nC) 5\nD) 11\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "56 - 51 = 5, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 20 * 29?\nA) 585\nB) 570\nC) 580\nD) 568\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "20 * 29 = 580, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 73 + 92?\nA) 161\nB) 165\nC) 170\nD) 176\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "73 + 92 = 165, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 34 - 39?\nA) -17\nB) -10\nC) -15\nD) -5\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "34 - 39 = -5, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 17 + 93?\nA) 111\nB) 107\nC) 104\nD) 110\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "17 + 93 = 110, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 53 * 48?\nA) 2541\nB) 2539\nC) 2534\nD) 2544\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "53 * 48 = 2544, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 33 * 78?\nA) 2564\nB) 2574\nC) 2585\nD) 2572\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "33 * 78 = 2574, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 57 + 20?\nA) 65\nB) 74\nC) 77\nD) 83\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "57 + 20 = 77, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 70 + 39?\nA) 103\nB) 109\nC) 106\nD) 99\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "70 + 39 = 109, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 93 + 16?\nA) 104\nB) 110\nC) 109\nD) 121\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "93 + 16 = 109, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 50 - 23?\nA) 36\nB) 29\nC) 27\nD) 34\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "50 - 23 = 27, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 15 - 16?\nA) -1\nB) -3\nC) -8\nD) 6\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "15 - 16 = -1, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 78 * 81?\nA) 6308\nB) 6329\nC) 6318\nD) 6325\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "78 * 81 = 6318, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 13 - 55?\nA) -49\nB) -42\nC) -50\nD) -36\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "13 - 55 = -42, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 26 * 14?\nA) 364\nB) 368\nC) 353\nD) 358\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "26 * 14 = 364, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 39 + 99?\nA) 130\nB) 144\nC) 138\nD) 150\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "39 + 99 = 138, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 87 * 66?\nA) 5730\nB) 5748\nC) 5742\nD) 5740\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "87 * 66 = 5742, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 35 - 26?\nA) 12\nB) -2\nC) 9\nD) 15\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "35 - 26 = 9, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 91 * 38?\nA) 3458\nB) 3467\nC) 3447\nD) 3468\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "91 * 38 = 3458, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 70 - 81?\nA) -14\nB) -10\nC) 0\nD) -11\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "70 - 81 = -11, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 96 * 36?\nA) 3456\nB) 3454\nC) 3451\nD) 3464\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "96 * 36 = 3456, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 74 - 78?\nA) 3\nB) -6\nC) -4\nD) -14\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "74 - 78 = -4, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 64 * 27?\nA) 1728\nB) 1731\nC) 1732\nD) 1724\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "64 * 27 = 1728, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 77 - 37?\nA) 40\nB) 39\nC) 44\nD) 37\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "77 - 37 = 40, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 12 - 35?\nA) -32\nB) -11\nC) -23\nD) -35\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "12 - 35 = -23, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 92 + 22?\nA) 113\nB) 115\nC) 114\nD) 112\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "92 + 22 = 114, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 23 * 68?\nA) 1573\nB) 1564\nC) 1563\nD) 1572\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "23 * 68 = 1564, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 76 - 91?\nA) -25\nB) -15\nC) -11\nD) -5\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "76 - 91 = -15, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 74 + 58?\nA) 127\nB) 143\nC) 132\nD) 137\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "74 + 58 = 132, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 95 + 16?\nA) 122\nB) 123\nC) 105\nD) 111\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "95 + 16 = 111, which is option D.\nFINAL: D"
+ },
+ {
+  "instruction": "What is 77 + 32?\nA) 109\nB) 102\nC) 101\nD) 100\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "77 + 32 = 109, which is option A.\nFINAL: A"
+ },
+ {
+  "instruction": "What is 21 + 61?\nA) 83\nB) 82\nC) 81\nD) 85\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "21 + 61 = 82, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 55 + 31?\nA) 87\nB) 89\nC) 86\nD) 80\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "55 + 31 = 86, which is option C.\nFINAL: C"
+ },
+ {
+  "instruction": "What is 41 + 85?\nA) 129\nB) 126\nC) 127\nD) 130\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "41 + 85 = 126, which is option B.\nFINAL: B"
+ },
+ {
+  "instruction": "What is 81 + 69?\nA) 142\nB) 156\nC) 150\nD) 161\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X.",
+  "input": "",
+  "output": "81 + 69 = 150, which is option C.\nFINAL: C"
+ }
+]

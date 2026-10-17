@@ -146,6 +146,9 @@ class RunConfig:
             return value
         agent = _object(raw.get("agent"), "agent")
         _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport"), "agent")
+        if "driver" in agent:
+            # An external generation Driver is named once, in self_iteration.
+            agent["driver"] = expand(_object(agent["driver"], "agent.driver"))
         transport = agent.pop("transport", None)
         if transport not in {"local_process", "compute_worker"}:
             raise ValueError("agent.transport must select explicit local_process or compute_worker")
@@ -257,9 +260,12 @@ class RunConfig:
         package = load_task_package(self.package)
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
         if self.self_iteration:
-            # The generation model drives the Agent through the managed service.
-            if not self.driver_service or self.transport != "compute_worker":
-                raise ValueError("self-iteration requires a managed Driver service and a Compute worker")
+            # The generation's Driver drives the Agent: a served model through
+            # the managed service, or the external endpoint itself.
+            if self.transport != "compute_worker":
+                raise ValueError("self-iteration requires a Compute worker")
+            from rsiplat import self_iteration as iteration
+            iteration.check_driver(self.self_iteration["state"], managed=bool(self.driver_service), driver=spec.driver)
             if self.self_iteration["state"]["generation"].get("harness") and spec.harness != "dsh":
                 raise ValueError("a generation harness requires the DSH harness")
         if spec.driver_transport:
@@ -463,6 +469,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if config.self_iteration:
                 from rsiplat import self_iteration
                 self_iteration.attach_driver(host, service, thaw_json(config.self_iteration["state"]))
+        elif config.self_iteration:
+            from rsiplat import self_iteration
+            self_iteration.attach_external_driver(host, thaw_json(config.self_iteration["state"]))
         if config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
