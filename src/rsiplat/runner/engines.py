@@ -137,6 +137,10 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
     return path
 
 
+# Not a credential: sent only to a local serve configured without api_key_env.
+KEYLESS_LOCAL_SERVE_KEY = "rsiplat-keyless-local-serve"
+
+
 def _toml_string(value: str) -> str:
     """Quote a value for Codex ``-c key=...`` TOML overrides."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
@@ -328,6 +332,10 @@ class DshHarness(CliHarnessGlue):
             or engine_env.get("OPENAI_API_KEY")
             or ""
         ).strip()
+        if not api_key and engine_env.get("RSI_AGENT_DRIVER") == "local_serve":
+            # A keyless local serve accepts any bearer, but DSH providers
+            # refuse to send a request without one.
+            api_key = KEYLESS_LOCAL_SERVE_KEY
         if api_key:
             kwargs["api_key"] = api_key
         # Preserve the configured allowance, including reasoning.

@@ -24,6 +24,14 @@ def _training_path(value):
     return path
 
 
+class TrainingInputError(ValueError):
+    """The Agent's data or recipe does not satisfy the adapter input contract.
+
+    Messages describe only the Agent's own submission, so the training service
+    returns them to the Agent; other adapter failures stay Host-private.
+    """
+
+
 @dataclass(frozen=True)
 class TrainingCapabilities:
     name: str

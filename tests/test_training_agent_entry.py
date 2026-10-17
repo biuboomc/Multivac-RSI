@@ -337,3 +337,21 @@ def test_failure_feedback_is_a_validated_training_launch_field(tmp_path):
     assert parse_training_launch({**base,'failure_feedback':'stderr_tail'},tmp_path)['failure_feedback']=='stderr_tail'
     with pytest.raises(ValueError,match='failure_feedback'):
         parse_training_launch({**base,'failure_feedback':'all'},tmp_path)
+
+
+@pytest.mark.parametrize('info, message', [
+    ({'dataset': 'round1', 'train_path': 'sample.jsonl'}, 'missing: train'),
+    (None, 'must include dataset_info.json'),
+])
+def test_input_contract_rejection_tells_the_agent_what_to_fix(entry, info, message):
+    host, action, cli, write = entry
+    registry = host.workspace / 'data/round1/dataset_info.json'
+    if info is None:
+        registry.unlink()
+    else:
+        registry.write_text(json.dumps(info), encoding='utf-8')
+    write('request.json')
+    response = cli('submit', '--path', 'request.json', '--request-id', 'bad-data', ok=False)
+    assert not response['ok'] and 'input contract' in json.dumps(response) and message in json.dumps(response)
+    assert 'private diagnostics' not in json.dumps(response)
+    assert not action._jobs and not host.gateway._live

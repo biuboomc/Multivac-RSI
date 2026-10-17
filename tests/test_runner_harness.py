@@ -331,6 +331,45 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
     assert "sk-test" not in body
 
 
+@pytest.mark.parametrize("api_key_env", [None, "RSI_TEST_DRIVER_KEY"])
+def test_dsh_keyless_local_serve_sends_a_placeholder_bearer(tmp_path: Path, monkeypatch, api_key_env):
+    import sys
+    import types
+    from rsiplat.runner.engines import DshHarness, KEYLESS_LOCAL_SERVE_KEY
+
+    captured = {}
+
+    class FakeHarness:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def run(self, prompt, session_id=None):
+            class R:
+                final_response = "PONG"
+                finish_reason = "stop"
+            return R()
+
+    mod = types.ModuleType("deepseek_harness")
+    mod.DeepSeekHarness = FakeHarness
+    monkeypatch.setitem(sys.modules, "deepseek_harness", mod)
+    for name in ("OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "DSH_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RSI_DSH_CONTEXT_WINDOW", "131072")
+    monkeypatch.setenv("RSI_MAX_TOKENS", "16384")
+    monkeypatch.setenv("RSI_TEST_DRIVER_KEY", "sk-test-real")
+    driver = {"kind": "local_serve", "base_url": "http://10.1.2.3:8000/v1", "model": "minicpm-driver"}
+    if api_key_env:
+        driver["api_key_env"] = api_key_env
+    h = DshHarness()
+    h.start(workdir=tmp_path, config={"agent_driver": driver})
+    assert h.run_turn("hi").status == "ok"
+    assert captured["provider"] == "rsiplat-compatible"
+    assert captured["api_key"] == ("sk-test-real" if api_key_env else KEYLESS_LOCAL_SERVE_KEY)
+
+
 def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
     from rsiplat.runner.engines import DshHarness
     monkeypatch.setenv("DSH_PROVIDER", "openai")

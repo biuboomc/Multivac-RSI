@@ -9,7 +9,7 @@ from typing import Mapping
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.lease import LeaseSpec, Role
 from rsiplat.config_snapshot import freeze_json, thaw_json
-from rsiplat.training import TrainingCapabilities, TrainingPlan
+from rsiplat.training import TrainingCapabilities, TrainingInputError, TrainingPlan
 
 
 @dataclass(frozen=True)
@@ -49,19 +49,23 @@ class LlamaFactoryAdapter:
             raise ValueError('LlamaFactory requires model and dataset directory artifacts')
         artifacts.resolve(model);dataset=Path(artifacts.resolve(data))
         info=dataset/'dataset_info.json'
-        if not info.is_file():raise ValueError('LlamaFactory dataset must include dataset_info.json')
+        if not info.is_file():raise TrainingInputError('the data directory must include dataset_info.json')
         if not isinstance(recipe,Mapping):raise ValueError('LlamaFactory recipe must be an object')
         prepared=thaw_json(freeze_json(recipe))
         managed={'model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'}
-        if set(prepared)&managed:raise ValueError('model, data and output paths are bound by the adapter')
+        if set(prepared)&managed:raise TrainingInputError('model, data and output paths are bound by the adapter')
         algorithm=prepared.get('stage')
         if not isinstance(algorithm,str) or algorithm not in self.capabilities().algorithms:raise ValueError('LlamaFactory algorithm is not declared')
         if prepared.get('finetuning_type')!='full':raise ValueError('initial LlamaFactory adapter requires full weights; LoRA export is not implemented')
         names=prepared.get('dataset')
-        if not isinstance(names,str) or not names.strip():raise ValueError('recipe dataset names are required')
-        declared=json.loads(info.read_text(encoding='utf-8'))
-        if not isinstance(declared,dict) or any(name.strip() not in declared for name in names.split(',')):
-            raise ValueError('recipe datasets differ from the frozen dataset registry')
+        if not isinstance(names,str) or not names.strip():raise TrainingInputError('recipe dataset names are required')
+        try:declared=json.loads(info.read_text(encoding='utf-8'))
+        except (UnicodeDecodeError,json.JSONDecodeError):raise TrainingInputError('dataset_info.json must be a JSON object') from None
+        if not isinstance(declared,dict):raise TrainingInputError('dataset_info.json must be a JSON object')
+        missing=[name.strip() for name in names.split(',') if name.strip() not in declared]
+        if missing:
+            raise TrainingInputError('dataset_info.json must have a top-level entry for each recipe dataset; missing: '
+                                     +', '.join(missing))
         prepared.update({'model_name_or_path':'{input:model}','dataset_dir':'{input:data}',
                          'output_dir':'{output}','do_train':True,'overwrite_output_dir':False})
         document=json.dumps(prepared,ensure_ascii=False,allow_nan=False)

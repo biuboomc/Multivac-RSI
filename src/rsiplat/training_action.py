@@ -11,7 +11,7 @@ import traceback
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.controller_stop import close_pool
 from rsiplat.task_actions import TaskActionCapabilities, TaskActionError
-from rsiplat.training import TrainingRecipePolicy, prepare_training_request
+from rsiplat.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
 from rsiplat.workspace_inputs import workspace_relative, snapshot_workspace_input
 from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.candidate import Candidate
@@ -307,8 +307,11 @@ class TrainingAction:
                 existing=self._jobs[identifier]
                 if existing['binding']!=binding:raise TaskActionError('training request identity already binds different inputs')
                 return self._project(existing)
-            plan=prepare_training_request(self.adapter,policy=self.policy,changes=body.get('changes',{}),
-                model=model,data=data,artifacts=self.artifacts)
+            try:
+                plan=prepare_training_request(self.adapter,policy=self.policy,changes=body.get('changes',{}),
+                    model=model,data=data,artifacts=self.artifacts)
+            except TrainingInputError as error:
+                raise TaskActionError('training data or recipe does not satisfy the adapter input contract: '+str(error)) from None
             plan=replace(plan,inputs={**plan.input_refs(),**self.fixed_inputs})
             entry={'id':identifier,'state':'queued','plan':plan,'binding':binding,'candidate':None,'usage':None,'parent':parent}
             entry['manifest_sha256']=self.evidence.commit(identifier,binding,

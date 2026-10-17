@@ -97,6 +97,58 @@ def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged):
     assert [row["letter"] for row in rows] == [gold[0], wrong]
 
 
+def test_scorer_fails_closed_when_no_session_reached_the_model(tmp_path, staged):
+    profile = _profile()
+    compute = FakeCompute(tmp_path, profile, ["", ""])
+    original = compute.connect_exec
+
+    def all_errors(lease, argv, timeout_s=60):
+        result = original(lease, argv, timeout_s)
+        out = tmp_path / "answers.jsonl"
+        rows = [dict(json.loads(line), status="error", error="session exited 1") for line in out.read_text().splitlines()]
+        out.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return result
+
+    compute.connect_exec = all_errors
+    host = _host(tmp_path, compute)
+    (host.run_dir / "heval").mkdir(parents=True)
+    scorer = GpqaHarnessScorer(host, image="i", runtime_source_root=tmp_path, service="configured-driver",
+                               protocol=PROTOCOL)
+    with pytest.raises(RuntimeError, match="no harness evaluation session completed"):
+        scorer(_harness(tmp_path / "frozen"), profile)
+    evidence = next((host.run_dir / "heval").glob("gpqa-harness-*"))
+    assert json.loads((evidence / "candidate.json").read_text())["sessions_ok"] == 0
+    assert compute.released == ["L1"]
+
+
+def test_worker_runs_the_first_session_alone(tmp_path, monkeypatch):
+    import threading
+    calls, active, peak = [], [0], [0]
+    lock = threading.Lock()
+
+    def fake_run(argv, **kwargs):
+        index = int(argv[-1])
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            calls.append((index, active[0]))
+        import time
+        time.sleep(0.05)
+        with lock:
+            active[0] -= 1
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"status": "ok", "final": "FINAL: A"}) + "\n", stderr="")
+
+    monkeypatch.setattr(dsh_harness_worker.subprocess, "run", fake_run)
+    (tmp_path / "questions.json").write_text(json.dumps([{"id": f"q{i}", "prompt": "?"} for i in range(5)]))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"questions": str(tmp_path / "questions.json"), "workroot": str(tmp_path / "s"),
+                                  "output": str(tmp_path / "out.jsonl"), "concurrency": 4, "session_timeout_s": 60}))
+    assert dsh_harness_worker.main([str(config)]) == 0
+    assert calls[0] == (0, 1) and peak[0] > 1
+    rows = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text().splitlines()]
+    assert [row["id"] for row in rows] == [f"q{i}" for i in range(5)]
+
+
 def test_scorer_never_scores_the_live_tree_or_a_stopped_driver(tmp_path, staged):
     profile = _profile()
     compute = FakeCompute(tmp_path, profile, ["", ""])

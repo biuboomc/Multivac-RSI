@@ -117,10 +117,14 @@ class GpqaHarnessScorer:
         answers = {row["id"]: extract_letter(row.get("final") or "") for row in rows}
         (evidence / "sessions.jsonl").write_text("".join(json.dumps({**row, "letter": answers[row["id"]]},
             ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        sessions_ok = sum(row.get("status") == "ok" for row in rows)
         (evidence / "candidate.json").write_text(json.dumps({"harness": str(candidate),
             "purpose": "reference" if baseline else "candidate", "n_items": len(rows),
-            "sessions_ok": sum(row.get("status") == "ok" for row in rows), "driver_model": model,
+            "sessions_ok": sessions_ok, "driver_model": model,
             "evaluated_at": time.time()}, indent=2) + "\n", encoding="utf-8")
+        if rows and not sessions_ok:
+            # No session reached the model: that measures the setup, not the harness.
+            raise RuntimeError("no harness evaluation session completed; see Host sessions.jsonl")
         return answers
 
 

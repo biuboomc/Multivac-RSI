@@ -11,7 +11,8 @@ which owns the answers and scoring.
 CONFIG names ``harness``, ``questions`` (JSON list of ``{id, prompt}``),
 ``output`` (JSONL path), ``driver`` (AgentDriverSpec fields), ``concurrency``
 and ``session_timeout_s``. Each session runs in its own process so a stuck
-session is killed at its deadline without affecting the others.
+session is killed at its deadline without affecting the others; the first
+runs alone so the DSH runtime's native cache is complete before the rest.
 """
 from __future__ import annotations
 
@@ -77,8 +78,12 @@ def _run(config_path: Path) -> int:
         row["elapsed_s"] = round(time.monotonic() - started, 3)
         return row
 
+    # The DSH runtime unpacks native modules into a shared cache on first use;
+    # concurrent first uses race on partly written files. One session runs
+    # alone first so the parallel ones find the cache complete.
+    rows = [answer(0)] if questions else []
     with ThreadPoolExecutor(max_workers=int(config["concurrency"])) as pool:
-        rows = list(pool.map(answer, range(len(questions))))
+        rows += list(pool.map(answer, range(1, len(questions))))
     output = Path(config["output"])
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
