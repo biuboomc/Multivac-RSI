@@ -397,7 +397,8 @@ def test_dsh_context_window_sets_the_compaction_capacity(tmp_path):
     patch = _dsh_compatible_provider_patch(tmp_path, base_url="http://example.test/v1", model="glm-5.3-flash",
         max_tokens=65536, timeout_s=7200, output_limit_parameter="max_tokens", context_window=262144)
     route = json.loads(patch.read_text())[0]["config"]["providers"]["rsiplat-compatible"]
-    assert route["models"] == [{"id": "glm-5.3-flash", "maxTokens": 65536, "contextWindow": 262144}]
+    # Input capacity: the window less the output allowance every request reserves.
+    assert route["models"] == [{"id": "glm-5.3-flash", "maxTokens": 65536, "contextWindow": 196608}]
     for invalid in (65536, 1000, "262144", True):
         with pytest.raises(ValueError):
             _dsh_compatible_provider_patch(tmp_path, base_url="http://example.test/v1", model="glm-5.3-flash",
