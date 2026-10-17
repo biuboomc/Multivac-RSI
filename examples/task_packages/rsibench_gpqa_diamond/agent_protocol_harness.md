@@ -17,11 +17,12 @@ OUTER LOOP STOP: follow `iteration_stop` in .rsi/inventory.json. Do not stop aft
 first score.
 
 For each round, revise `self/harness` (instructions, skills, or both) based on the
-previous aggregate feedback; do not use evaluation questions as a source. Submit with
-`rsiplat eval submit-attempt --kind agent_harness --path self/harness --attempt-id
-round-r --rationale <your-reason> --changed-surface harness --async`, wait with
-`rsiplat eval wait round-r --timeout 30` until completed, then read `rsiplat eval
-last-result`. Include the `required_submission_fields` listed in the inventory.
+previous aggregate feedback; do not use evaluation questions as a source. Submit round
+r (round-1, round-2, ...) with `rsiplat eval submit-attempt --kind agent_harness --path
+self/harness --attempt-id round-r --rationale <your-reason> --changed-surface harness
+--async`, wait with `rsiplat eval wait round-r --timeout 30` until completed, then read
+`rsiplat eval last-result`. Paths are relative to the workspace root, the directory
+holding .rsi/. Include the `required_submission_fields` listed in the inventory.
 
 You own continuation: after each harness turn write .rsi/agent_next.json as
 {"prompt":"your next action"} to continue or {"stop":true} to stop. Select your final

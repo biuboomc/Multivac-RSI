@@ -284,6 +284,21 @@ def test_reused_attempt_id_cannot_reuse_receipt_or_replace_frozen_candidate(tmp_
     assert broker.selected_payload_path().read_text(encoding="utf-8") == "first"
 
 
+def test_missing_candidate_path_is_explained_and_keeps_the_attempt_id_free(tmp_path):
+    script = tmp_path / "eval.py"
+    script.write_text("import json,sys; json.dump({'metrics': {'score': 0.8}}, open(sys.argv[1], 'w'))", encoding="utf-8")
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"], "fingerprint": "eval@sha256:test"}}
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
+    request = {"attempt_id": "round-1", "kind": "code", "path": "mount_space/solver.py", "rationale": "r", "changed_surface": "solver"}
+    with pytest.raises(EvalBrokerError, match="candidate path does not exist: 'mount_space/solver.py'; paths are relative"):
+        broker.submit_attempt(request)
+    (tmp_path / "solver.py").write_text("first", encoding="utf-8")
+    assert broker.submit_attempt({**request, "path": "solver.py"})["accepted"] is True
+    with pytest.raises(EvalBrokerError, match="needs a new attempt_id"):
+        broker.submit_attempt({**request, "path": "solver.py"})
+
+
 @pytest.mark.parametrize("metrics", [{"different_metric": 0.8}, {"score": float("nan")}])
 def test_configured_evaluation_rejects_missing_or_invalid_metric_receipts(tmp_path, metrics):
     script = tmp_path / "eval.py"

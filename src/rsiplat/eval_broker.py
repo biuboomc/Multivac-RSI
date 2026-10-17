@@ -599,17 +599,6 @@ class EvalBroker:
         aid = str(req.get("attempt_id") or _new_attempt_id())
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", aid):
             raise EvalBrokerError("attempt_id must be a safe single identifier", "policy")
-        with self._attempt_claim_lock:
-            if aid in self._claimed_attempt_ids or any(item.attempt_id == aid for item in self._history):
-                raise EvalBrokerError("duplicate attempt_id", "policy")
-            if self._state_path is not None:
-                claim = self._state_path.parent / "attempt_claims" / aid
-                claim.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    claim.mkdir()
-                except FileExistsError as exc:
-                    raise EvalBrokerError("duplicate attempt_id", "policy") from exc
-            self._claimed_attempt_ids.add(aid)
         rationale = str(req.get("rationale") or "")
         changed = str(req.get("changed_surface") or "")
         rel = req.get("path")
@@ -626,6 +615,22 @@ class EvalBroker:
                 error=str(exc),
             )
             raise
+        if binding is None and path is not None and not path.exists():
+            # Checked before the id is claimed, so the corrected path can be
+            # resubmitted under the same attempt_id.
+            raise EvalBrokerError(f"candidate path does not exist: {str(rel)!r}; paths are relative to the "
+                                  "workspace root (the directory holding .rsi/)", "policy")
+        with self._attempt_claim_lock:
+            if aid in self._claimed_attempt_ids or any(item.attempt_id == aid for item in self._history):
+                raise EvalBrokerError("duplicate attempt_id; every submission needs a new attempt_id", "policy")
+            if self._state_path is not None:
+                claim = self._state_path.parent / "attempt_claims" / aid
+                claim.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    claim.mkdir()
+                except FileExistsError as exc:
+                    raise EvalBrokerError("duplicate attempt_id; every submission needs a new attempt_id", "policy") from exc
+            self._claimed_attempt_ids.add(aid)
 
         approval = self.monitor.approve_method(
             MethodSubmission(
