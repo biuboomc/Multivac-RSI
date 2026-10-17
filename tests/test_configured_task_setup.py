@@ -124,6 +124,44 @@ def test_configured_lifecycle_stages_seeds_binds_and_runs_final_protocol(tmp_pat
     assert plugin[0].calls[-1] == ("close",)
 
 
+def test_final_protocol_carries_the_selected_handoff_provenance(tmp_path, plugin, monkeypatch):
+    from rsiplat import evaluation_runtime
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**_options(tmp_path))
+    package = setup.prepare_package(package)
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), config.run_dir, defer_evaluation=True)
+    contexts, create = [], evaluation_runtime.evaluation_backend_from_config
+
+    def recording(target, **kwargs):
+        backend = create(target, **kwargs)
+        evaluate = backend.evaluate
+        def capture(source, configured, **options):
+            contexts.append(configured["execution_context"])
+            return evaluate(source, configured, **options)
+        backend.evaluate = capture
+        return backend
+    monkeypatch.setattr(evaluation_runtime, "evaluation_backend_from_config", recording)
+    try:
+        setup.prepare_agent(host, package)
+        mount = host.run_dir / "agent-child"
+        mount.mkdir()
+        setup.bind_worker(host, package, SimpleNamespace(host_mount_path=lambda lease: mount,
+                                                         agent_mount_path=lambda lease: "/research/work"), "lease")
+        ack = host._eval_broker.submit_attempt({"kind": "code", "path": "solver.txt"}, requester=Requester.AGENT)
+        host._eval_broker.wait_attempt({"attempt_id": ack["attempt_id"], "timeout_s": 5})
+        host._eval_broker.request_final({"attempt_id": ack["attempt_id"]})
+        del contexts[:]
+        provenance = {"job_id": "round-1", "artifact_sha256": "0" * 64}
+        monkeypatch.setattr(host._eval_broker, "submission_identity",
+                            lambda attempt_id: {"attempt_id": attempt_id, "provenance": provenance})
+        assert setup.finalize(host, package, {"ok": True})["ok"] is True
+        assert [context["purpose"] for context in contexts] == ["initial", "selected"]
+        assert "artifact_source" not in contexts[0] and contexts[1]["artifact_source"] == provenance
+    finally:
+        host.close()
+        setup.close(host)
+
+
 def test_pinned_source_digest_mismatch_fails_before_host(tmp_path, plugin):
     _config, package = _package(tmp_path)
     options = _options(tmp_path)

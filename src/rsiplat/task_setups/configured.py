@@ -401,13 +401,18 @@ class ConfiguredTaskSetup:
             attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
         target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
                   "feedback": "none"}
+        # A handed-off artifact (a trained checkpoint) keeps the provenance its
+        # trusted handoff recorded; the evaluator re-authorizes it as before.
+        identity = self.broker.submission_identity(self.broker.selected_attempt_id) or {}
         backend = evaluation_backend_from_config(target, registry=self.registry)
         metrics = {}
         try:
             for label in self.final_config.get("candidates", ["selected"]):
                 source = selected if label == "selected" else self.reference_paths[label]
-                configured = {**target, "execution_context": {"purpose": label, "requester": "host",
-                                                              "candidate_sha256": self._digest(source)}}
+                context = {"purpose": label, "requester": "host", "candidate_sha256": self._digest(source)}
+                if label == "selected" and identity.get("provenance"):
+                    context["artifact_source"] = identity["provenance"]
+                configured = {**target, "execution_context": context}
                 handle = backend.evaluate(source, configured, run_dir=host.run_dir / "final_evaluation" / label)
                 if backend.wait(handle).state != "completed":
                     return {"ok": False, "reason": "fixed final evaluation failed", "phase": label}
