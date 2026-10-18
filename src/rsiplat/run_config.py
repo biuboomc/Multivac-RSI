@@ -169,7 +169,11 @@ class RunConfig:
                 for placeholder, replacement in values.items():
                     value = value.replace(placeholder, replacement)
                 return value
-            if isinstance(value, dict): return {key: expand(item) for key, item in value.items()}
+            if isinstance(value, dict):
+                # An inline child run config and its patches hold the child's own
+                # placeholders ({run_dir} is the child's); they expand when it loads.
+                nested = ("child_config", "patch") if isinstance(value.get("child_config"), dict) else ()
+                return {key: item if key in nested else expand(item) for key, item in value.items()}
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")

@@ -151,6 +151,11 @@ def test_multilayer_examples_bind_every_layer_inline(tmp_path, depth, example):
     config = module.derive_launch(site(tmp_path), ROOT, example, "run-x")
     text = json.dumps(config)
     assert "REPLACE_WITH_CONTROL_HOST" not in text and "NEW_RUN_ID" not in text and "{config_dir}" not in text
+    path = tmp_path / "launch.json"
+    path.write_text(json.dumps(config))
+    from rsiplat.config_snapshot import thaw_json
+    loaded = thaw_json(RunConfig.load(path).task_setup_options)["evaluation"]["options"]
+    assert "{run_dir}" in json.dumps(loaded["child_config"]["compute"])
     layers = _layers(config)
     assert len(layers) == depth
     assert layers[-1]["package"].endswith("rsibench_gpqa_diamond") and layers[-1]["training"]
@@ -159,6 +164,8 @@ def test_multilayer_examples_bind_every_layer_inline(tmp_path, depth, example):
         assert layer["agent"]["worker"]["runtime_source_root"] == str(ROOT)
         assert all(section["options"]["charged_group"] for section in rjob_sections(layer))
         options = layer["task_setup"]["options"]
+        if index:  # the parent's placeholders never reach its inline child config
+            assert "{run_dir}" in json.dumps(layer["compute"])
         if index:  # a child starts from the bound object with its parent's overlay
             path = tmp_path / f"layer{index}.json"
             path.write_text(json.dumps(layer))
