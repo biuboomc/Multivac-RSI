@@ -83,11 +83,25 @@ gen0（初始harness `examples/self_iteration/gpqa_harness_gen0`），每次评�
   先求解再对选项、逐项排除、校验单位与数量级、用python算数且限制工具调用、
   严格的 `FINAL: X` 格式。同时细化了 `skills/multiple-choice.md`。
 - **gen1自动开始**：控制器自动开始gen1，晋升的harness写入新Agent的profile，
-  也作为gen1的参照 `generation_harness`。gen1运行中。
+  也作为gen1的参照 `generation_harness`。
 - **噪声**：同一参照两次评分为0.83与0.82，差值与增益同量级，单次0.03的增益不足以说明显著提升。
+
+gen1（gen0晋升的harness，同一Driver）：
+
+| 评分 | accuracy | invalid |
+| --- | --- | --- |
+| 候选round-1 | 0.83 | — |
+| 候选round-2 | 0.84 | — |
+| 候选round-3 | 0.81 | — |
+| **final**：本代harness | 0.85 | 0.12 |
+| **final**：选中候选 | 0.85 | 0.13 |
+
+- **未晋升**：final上选中候选与本代harness同为0.85，未超过 `min_delta`，链按
+  `not_promoted` 停止（`chain.json`: stop `not_promoted`），共2代，无需人工介入。
+- 结论：gen0→gen1 的自动迭代链路完整；gen0 的改动在第二次评分中保持（0.85），
+  gen1 的再次修改没有带来可测的提升，变化都在同一参照约 ±0.01–0.02 的噪声内。
 
 ## 待办
 
-- harness运行gen1/gen2结束后补充结果。
 - 清理（由用户执行）：旧运行目录与 `platform-snapshot-*`、`/var/tmp` 下的测试目录。
 - 推送GitHub前需确认。
