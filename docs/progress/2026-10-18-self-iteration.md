@@ -13,7 +13,7 @@ run config顶层 `self_iteration` 段选择迭代对象，其余段不变：
 | `driver_weights` | 托管vLLM（`driver_service: managed-vllm`）启动时部署本代模型，接为Agent的Driver | 训练本代模型得到的checkpoint | 下一代的Driver服务该checkpoint |
 | `harness` | 本代harness（`AGENTS.md` + `skills/*.md`）写入Agent自己的DSH profile；Driver为托管模型或外部端点 | 改写后的harness，由本代Driver驱动的真实DSH会话在GPQA上评分 | 下一代Agent的profile |
 
-- **代际在一次运行内自动推进**（`generations`，`77ccdcc`）。控制器在
+- **代际在一次运行内自动推进**（`generations`，`fea67a0`）。控制器在
   `<run_dir>/generations/gen<k>` 依次运行各代，每代是完整的Agent会话，有自己的
   final评测与晋升。第k+1代以第k代为parent重新载入同一份配置，所以 `{self_model}` /
   `{self_harness}` 自动指向晋升产物。达到上限或某代未晋升即停止，记录在
@@ -23,26 +23,29 @@ run config顶层 `self_iteration` 段选择迭代对象，其余段不变：
   多于 `min_delta`），以及 `always`（任何完成final的选中候选，用于验证链路，仍记录增益）。
 - **校验**：晋升产物按记录的摘要复核；托管Driver必须实际加载本代模型
   （`served_model().weight_dir`），并在GenerationRegistry中标记served与harness attached。
-- **stub已从产品代码移除**（`3957968`）：StubHarness、stub计算后端、self-boot路径、
+- **stub已从产品代码移除**（`afec359`）：StubHarness、stub计算后端、self-boot路径、
   surface-only模式与stub冒烟脚本。测试使用测试专用替身。
 
 ## 运行中发现并修复的问题
 
 | 提交 | 现象 | 修复 |
 | --- | --- | --- |
-| `0013669` | harness评测会话全部报错 | local_serve无key时用占位bearer；首个会话串行；会话全失败时评测失败而非计0分 |
-| `88880f2` | 候选路径不存在时报错含糊，且已消耗attempt_id | 先校验路径（相对工作区根），再占用id |
-| `7515bd7` | LlamaFactory `KeyError 'file_name'` 在租GPU之后才暴露 | 租约前检查dataset_info条目、格式、列映射与首条记录 |
-| `a7572a0` | harness自改需要外部Driver验证 | 本代可用外部端点；harness评测经Host计量proxy访问，proxy凭据经文件传入 |
-| `f8da081` | final评测选中的checkpoint时未带交接溯源，权重评测拒绝（"training artifact provenance is missing"） | 选中候选的执行上下文带上Broker记录的交接溯源 |
-| `f389ce8` | final评测把参照模型当普通候选，再次要求训练溯源 | 参照按参照评测：Broker冻结副本、purpose `reference` |
-| `15a3a48` | gen1对话涨到约98k输入token时vLLM返回400（输入+预留32768输出超过131072窗口），会话中断 | DSH的contextWindow设为窗口减输出额度，提前压缩 |
+| `8a246de` | harness评测会话全部报错 | local_serve无key时用占位bearer；首个会话串行；会话全失败时评测失败而非计0分 |
+| `bd77507` | 候选路径不存在时报错含糊，且已消耗attempt_id | 先校验路径（相对工作区根），再占用id |
+| `9cfb8e1` | LlamaFactory `KeyError 'file_name'` 在租GPU之后才暴露 | 租约前检查dataset_info条目、格式、列映射与首条记录 |
+| `718c1ac` | harness自改需要外部Driver验证 | 本代可用外部端点；harness评测经Host计量proxy访问，proxy凭据经文件传入 |
+| `26a451f` | final评测选中的checkpoint时未带交接溯源，权重评测拒绝（"training artifact provenance is missing"） | 选中候选的执行上下文带上Broker记录的交接溯源 |
+| `639e18e` | final评测把参照模型当普通候选，再次要求训练溯源 | 参照按参照评测：Broker冻结副本、purpose `reference` |
+| `5aed2a0` | gen1对话涨到约98k输入token时vLLM返回400（输入+预留32768输出超过131072窗口），会话中断 | DSH的contextWindow设为窗口减输出额度，提前压缩 |
 
 每次修复后全量测试通过（最终2381 passed，13 skipped），agent-runner wheel已重建。
 
 ## 运行结果
 
-### 权重：`self-weights-chain-auto-20261017d`（`15a3a48`）
+运行使用推送GitHub前的提交（与推送版本只差CI配置一行），快照目录按原提交号命名：`5aed2a0` 对应
+`platform-snapshot-15a3a48`，`fea67a0` 对应 `platform-snapshot-77ccdcc`。
+
+### 权重：`self-weights-chain-auto-20261017d`（`5aed2a0`）
 
 配置 `self_weights_gpqa_chain.json`：预置一轮训练数据，`always` 晋升，2代。
 目的是验证代际链路，分数不代表研究质量。
@@ -56,10 +59,10 @@ run config顶层 `self_iteration` 段选择迭代对象，其余段不变：
   校验加载的确为该模型后接为Driver（`self_iteration_driver_attached`），gen1的Agent
   再训练这个驱动自己的模型。
 - **结束**：`stop: max_generations`。两代的rjob作业均已释放。
-- **前几次运行的停止点**：`-auto`、`-b`、`-c` 分别停在上表 `f8da081`、`f389ce8`、`15a3a48`
+- **前几次运行的停止点**：`-auto`、`-b`、`-c` 分别停在上表 `26a451f`、`639e18e`、`5aed2a0`
   对应的问题处。每次都如实记录为未晋升或失败，没有继续往下跑。
 
-### harness：`self-harness-auto-20261017`（`77ccdcc`，外部Driver glm-5.3-flash）
+### harness：`self-harness-auto-20261017`（`fea67a0`，外部Driver glm-5.3-flash）
 
 配置 `self_harness_gpqa.json`：`after_final` 晋升（选中harness须超过本代harness），3代。
 
