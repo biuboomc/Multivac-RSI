@@ -147,9 +147,8 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 
 ## 多层 RSI 配置
 
-`multilayer_gpqa_l0.json` … `multilayer_gpqa_l3.json` 组成 1–4 层的 GPQA 多层 RSI：
-L0 是 GPQA 权重任务（Agent 造数据、训练 MiniCPM），开放 `parent_mutable` 并带 final
-协议；L1 以上用元任务包 `rsi_child_harness` 和评测插件 `child-run`，候选是下一层 Agent 的
-harness，分数来自 Host 启动的完整下层运行。`l1` 为研究质量（每候选 2 次 L0 运行、final 比较
-候选与参考）；`l2`、`l3` 是链路检查（下层各 1 轮、无 final、按 selected_attempt 计分）。
-启动器把 `child_config` 递归绑定为内联配置。细节见 `docs/MULTILAYER_RSI.md`。
+`layered_gpqa.json` 是四层栈：L0 为 `layered_gpqa_base.json`（GPQA 权重任务，Agent 造数据、
+训练 MiniCPM），L1–L3 用元任务包 `rsi_layer` 和评测插件 `layer`，每层一个 Agent。只有 L0 的
+5–10 轮被评测；每轮结束后被激活的上层自上而下审视轨迹并修改下一层 harness（L1 每轮、L2 每
+2 轮、L3 每 3 轮，均可配置），改动可回滚、可向上作用。启动器把 `base_config` 绑定为内联配置。
+细节见 `docs/MULTILAYER_RSI.md`。

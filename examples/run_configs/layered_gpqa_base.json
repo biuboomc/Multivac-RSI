@@ -1,12 +1,8 @@
 {
   "schema_version": "rsiplat.run_config.v1",
   "package": "../task_packages/rsibench_gpqa_diamond",
-  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/multilayer-gpqa-l0-NEW_RUN_ID",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/layered-gpqa-base-NEW_RUN_ID",
   "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
-  "parent_mutable": [
-    "/agent/env/RSI_MAX_TOKENS",
-    "/agent/env/RSI_AGENT_CONTINUATION_RETRIES"
-  ],
   "compute": {
     "backend": "rjob",
     "options": {
@@ -24,7 +20,7 @@
     "harness": "dsh",
     "python": "python3",
     "timeout_s": 1983600,
-    "session_id": "gpqa-agent",
+    "session_id": "layered-gpqa-base-agent",
     "evidence": {
       "native_trace": "required",
       "native_checkpoint": "required",

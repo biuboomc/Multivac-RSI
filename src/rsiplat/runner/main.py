@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+import time
 from pathlib import Path
 
 from rsiplat.generation import PLATFORM_MOUNT_ROOT
@@ -205,6 +206,48 @@ def _provider_refusal_retries() -> int:
     return _retry_bound("RSI_PROVIDER_REFUSAL_RETRIES")
 
 
+def _gate_call(call_gate, endpoint, request):
+    try:
+        return call_gate(endpoint, request, timeout_s=120)
+    except (RuntimeError, OSError) as error:
+        return {"ok": False, "error": {"type": type(error).__name__}}
+
+
+def _layer_hold(sleep=time.sleep):
+    """For a base task run in a layer stack: hold after a finished round until the layers above release it.
+
+    Returns None outside a stack (the gate reports no layer configured).
+    """
+    from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
+    try:
+        endpoint = gate_endpoint_from_env()
+        described = call_gate(endpoint, {"op": "layer.describe"}, timeout_s=60)
+    except (RuntimeError, OSError):
+        return None
+    if not described.get("ok") or (described.get("result") or {}).get("role") != "base":
+        return None
+
+    def call(request):
+        while True:
+            try:
+                return call_gate(endpoint, request, timeout_s=120)
+            except (RuntimeError, OSError):
+                sleep(10)
+
+    def hold():
+        ended = call({"op": "layer.turn_end"})
+        if not ended.get("ok") or not ended["result"].get("hold"):
+            return None
+        round_ = ended["result"]["round"]
+        while True:
+            response = call({"op": "layer.resume", "round": round_, "timeout": 45})
+            if response.get("ok") and response["result"].get("released"):
+                return response["result"].get("notice") or None
+            if not response.get("ok"):
+                sleep(10)
+    return hold
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rsi-agent-runner", description="RSI agent runner (pluggable open-source harness)")
     p.add_argument("--harness", default=os.environ.get("RSI_HARNESS"),
@@ -343,6 +386,22 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
             except (OSError, ValueError):
                 inventory = {}
         iteration_raw = start_cfg.get("iteration_stop", inventory.get("iteration_stop") if isinstance(inventory, dict) else None)
+        layer_role = (inventory.get("layer") or {}).get("role") if isinstance(inventory, dict) else None
+        if layer_role == "layer":
+            from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
+            from rsiplat.runner.own_loop import run_layer_session
+            endpoint = gate_endpoint_from_env()
+            report = run_layer_session(
+                harness, prompt=prompt, workdir=workdir, session_id=args.session_id,
+                call=lambda request: _gate_call(call_gate, endpoint, request),
+                session_deadline_at=_session_deadline_at(),
+                driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
+                driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
+                driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
+            )
+            ok = report.get("stop") == "lower_finished"
+            print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
+            return 0 if ok else 1
         if iteration_raw:
             from rsiplat.iteration_stop import IterationStop
 
@@ -361,6 +420,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
+                layer_hold=_layer_hold(),
             )
             ok = (
                 report.get("stop") in {"attempts", "wall_time", "session_time", "agent"}

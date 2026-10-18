@@ -99,19 +99,19 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
 
 
 def _bind_children(value, site: dict, snap: Path, run_id: str) -> None:
-    """Replace each ``child_config`` path with the child config bound for this site.
+    """Replace each ``base_config`` path (a layer stack's base task) with that config bound for this site.
 
-    A child run starts from that object with its parent's overlay (its run
-    directory, harness and settings); the child config file is never re-read.
+    The lowest layer run starts from that object with its parent's overlay (its
+    run directory and harness); the base config file is never re-read.
     """
     if isinstance(value, dict):
         for key, item in value.items():
-            if key == "child_config" and isinstance(item, str):
+            if key == "base_config" and isinstance(item, str):
                 path = Path(item).resolve()
                 if not path.is_relative_to(snap / "examples/run_configs") or path.suffix != ".json":
-                    raise ValueError(f"child_config must name an example run config: {item}")
-                child = _bind_config(site, snap, path, run_id + "-child")
-                # The parent overlay sets the run directory of every child it starts.
+                    raise ValueError(f"base_config must name an example run config: {item}")
+                child = _bind_config(site, snap, path, run_id + "-base")
+                # The layer above sets the run directory of the run it starts.
                 child["run_dir"] = str(Path(site["runs_root"]) / run_id / "children" / "unbound")
                 value[key] = child
             else:

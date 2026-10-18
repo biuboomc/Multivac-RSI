@@ -390,6 +390,10 @@ class ConfiguredTaskSetup:
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
+        if getattr(self.plugin, "selection_free", False) is True:
+            # An upper layer of a stack selects no candidate; it reports the stack.
+            result = dict(self.plugin.final(self.context, self.broker))
+            return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
         if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
             return {"ok": False, "reason": "Agent did not finish and select a completed candidate"}
         hook = getattr(self.plugin, "final", None)

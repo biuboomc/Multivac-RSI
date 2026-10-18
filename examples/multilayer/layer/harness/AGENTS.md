@@ -1,15 +1,20 @@
 # Agent instructions
 
-You improve the harness of a lower-layer research Agent. The task protocol in
-your opening prompt and `.rsi/inventory.json` define the lower task, the
-commands and the stop policy; these instructions describe how to work.
+You are one layer of a stack of Agents that improve a research Agent. You
+improve the harness (`AGENTS.md` and `skills/*.md`) of the layer directly
+below you. The stack activates you between rounds of the base task; each
+activation brief lists the base task's round scores, your earlier decisions
+and the harness version the layer below runs now.
 
-- Evidence first: before each revision, read how the lower Agent actually
-  worked in at least one child run (`rsiplat child trace`, `rsiplat child
-  trajectory`, `rsiplat child files` / `read`).
-- Name the failure you saw (for example: weak training data, wasted turns,
-  tool errors, stopping early) and change the harness to address it.
-- Keep each revision small and write what you changed and why in
-  `child/NOTES.md`; one hypothesis per submitted attempt.
-- The harness is guidance for an Agent, not a solution: never copy evaluation
+- Evidence first: before deciding, read what the layer below actually did
+  since your last change (`rsiplat layer trace`, `rsiplat layer trajectory`,
+  `rsiplat layer files` / `read`).
+- Judge your earlier changes by what followed them: the scores of the rounds
+  since then and whether the behaviour you targeted changed. Decide for
+  yourself how much a score difference means.
+- Name the problem you saw and keep each change small and targeted. Passing is
+  a valid decision when the evidence does not support a change.
+- Write each decision and its reason in `layer/NOTES.md`; it is your memory
+  across activations.
+- The harness is guidance for an Agent, not a solution: never put evaluation
   material or answers into it.

@@ -1,4 +1,4 @@
-"""Child runs: overlays, the child control socket, parent views and ssh, and child-run scoring."""
+"""Child runs: overlays, the child control socket with layer ops, ssh to the lower layer, the child service."""
 import base64
 import io
 import json
@@ -19,9 +19,8 @@ from fakes import TEST_RUNNER_IMAGE
 from rsiplat import child_runs
 from rsiplat.agent_gate import call_gate
 from rsiplat.budget import Budget, LedgerKind
-from rsiplat.child_runs import (ChildAction, ChildControlClient, ChildControlServer, ChildLimits, ChildRunError,
-                                ChildRunService, merge_overlay, project_trace_line, settings_overlay,
-                                validate_mutable)
+from rsiplat.child_runs import (ChildControlClient, ChildControlServer, ChildLimits, ChildRunError,
+                                ChildRunService, merge_overlay, project_trace_line)
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Requester, Role
 from rsiplat.host import Host
@@ -31,8 +30,6 @@ from conftest import make_task
 from test_direct_ssh import _KEY, EchoServer, SshLocalBackend, _task
 from test_run_config import setup_config, worker_settings
 from test_self_iteration import _harness
-
-MUTABLE = ["/agent/env/RSI_MAX_TOKENS", "/agent/env/RSI_AGENT_CONTINUATION_RETRIES"]
 
 #: A stand-in for ``python -m rsiplat.run_config CONFIG --overlay OVERLAY``.
 #: AGENTS.md drives it: ``score=<x>`` sets the final metric, SLEEP waits for a
@@ -123,7 +120,6 @@ def _child_source(tmp_path, name="child-config"):
     root.mkdir()
     path, raw = setup_config(root)
     raw["agent"].update(transport="compute_worker", worker=worker_settings(), env={"RSI_MAX_TOKENS": "32768"})
-    raw["parent_mutable"] = MUTABLE
     path.write_text(json.dumps(raw))
     return path
 
@@ -137,7 +133,7 @@ def parent(tmp_path):
 
 
 def _service(parent, tmp_path, **kw):
-    limits = kw.pop("limits", {"max_concurrent": 2, "max_exploration": 2, "stop_grace_s": 5})
+    limits = kw.pop("limits", {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5})
     return ChildRunService(parent, source=_child_source(tmp_path), limits=ChildLimits.from_mapping(limits),
                            python=_fake_python(tmp_path), poll_s=0.05, **kw)
 
@@ -151,29 +147,7 @@ def _running(service, child_id):
 
 
 # ------------------------------------------------------------------ overlays
-def test_parent_mutable_never_opens_evaluation_budget_or_identity():
-    assert validate_mutable(MUTABLE) == tuple(MUTABLE)
-    for pointer in ("/task_setup/options/evaluation", "/task_setup/options/overrides/budget", "/agent/driver/model",
-                    "/compute", "/agent", "/task_setup", "/run_dir", "/child_control/ssh", "/agent/harness_profile"):
-        with pytest.raises(ValueError, match="cannot open"):
-            validate_mutable([pointer])
-    for bad in ("agent/env", "/", "/agent/env/0", "/agent//env"):
-        with pytest.raises(ValueError):
-            validate_mutable([bad])
-    with pytest.raises(ValueError, match="unique"):
-        validate_mutable(MUTABLE + MUTABLE[:1])
-
-
-def test_settings_overlay_only_sets_opened_fields_and_merges_objects():
-    overlay = settings_overlay({"/agent/env/RSI_MAX_TOKENS": 4096}, MUTABLE)
-    assert overlay == {"agent": {"env": {"RSI_MAX_TOKENS": 4096}}}
-    with pytest.raises(ChildRunError, match="not open") as error:
-        settings_overlay({"/agent/env/OTHER": 1}, MUTABLE)
-    assert error.value.code == "policy"
-    with pytest.raises(ChildRunError, match="protected"):
-        settings_overlay({"/agent/driver/model": "x"}, ["/agent/driver/model"])
-    with pytest.raises(ChildRunError, match="JSON"):
-        settings_overlay({MUTABLE[0]: float("nan")}, MUTABLE)
+def test_merge_overlay_merges_objects_and_null_removes():
     base = {"agent": {"env": {"A": "1", "RSI_MAX_TOKENS": "32768"}, "harness": "dsh"}, "list": [1, 2]}
     assert merge_overlay(base, {"agent": {"env": {"RSI_MAX_TOKENS": 4096}}, "list": [3]}) == {
         "agent": {"env": {"A": "1", "RSI_MAX_TOKENS": 4096}, "harness": "dsh"}, "list": [3]}
@@ -187,7 +161,7 @@ def test_run_config_overlay_harness_profile_and_child_control(tmp_path):
     harness = _harness(tmp_path / "h")
     folder = Path(tempfile.mkdtemp(prefix="rsic-", dir="/tmp"))
     try:
-        control = {"child_id": "s001-abcdef", "purpose": "scoring", "socket": str(folder / "c.sock"),
+        control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(folder / "c.sock"),
                    "parent_pid": os.getpid()}
         overlay = {"agent": {"harness_profile": str(harness), "env": {"RSI_MAX_TOKENS": "4096"}},
                    "run_dir": str(tmp_path / "child-run"), "child_control": control}
@@ -195,12 +169,13 @@ def test_run_config_overlay_harness_profile_and_child_control(tmp_path):
         config.check()
         assert config.harness_profile == harness.resolve()
         assert config.agent["env"]["RSI_MAX_TOKENS"] == "4096"
-        assert config.parent_mutable == tuple(MUTABLE)
         assert config.child_control["ssh"] is False and config.run_dir == (tmp_path / "child-run").resolve()
         raw = config.to_dict()
-        assert raw["agent"]["harness_profile"] == str(harness.resolve()) and raw["parent_mutable"] == MUTABLE
-        with pytest.raises(ValueError, match="only exploration"):
-            RunConfig.load(path, overlay={**overlay, "child_control": {**control, "ssh": True}})
+        assert raw["agent"]["harness_profile"] == str(harness.resolve()) and "parent_mutable" not in raw
+        assert RunConfig.load(path, overlay={**overlay, "child_control": {**control, "ssh": True}}).child_control["ssh"]
+        for bad in ({"purpose": "scoring"}, {"ssh": "yes"}):
+            with pytest.raises(ValueError):
+                RunConfig.load(path, overlay={**overlay, "child_control": {**control, **bad}})
         (harness / "notes.txt").write_text("x")
         with pytest.raises(ValueError, match="only AGENTS.md"):
             RunConfig.load(path, overlay=overlay).check()
@@ -219,7 +194,7 @@ def test_child_usage_is_charged_once_and_replayed_on_resume(parent):
     budget = parent.budget
     before = budget.remaining()
     for _ in range(2):  # a replayed finish is charged once
-        budget.charge_child("child:s001-abcdef", gpu_s=120.0, tokens=700, wall_s=30.0, data={"purpose": "scoring"})
+        budget.charge_child("child:l0-abcdef", gpu_s=120.0, tokens=700, wall_s=30.0, data={"purpose": "layer"})
     after = budget.remaining()
     assert before.gpu_s - after.gpu_s == pytest.approx(120.0)
     assert before.llm_tokens - after.llm_tokens == 700
@@ -316,7 +291,7 @@ def test_child_control_serves_status_and_live_trace(parent, socket_folder):
     trace = b'{"event":"run_turn"}\n{"event":"partial'
     parent.gateway.backend.exec(live.handle, ["sh", "-c", "mkdir -p workspace/.rsi && printf '%s' \"$1\" > "
                                               "workspace/.rsi/harness_trajectory.jsonl", "x", trace.decode()], {}, 30)
-    control = {"child_id": "s001-abcdef", "purpose": "scoring", "socket": str(socket_folder / "c.sock"),
+    control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
                "parent_pid": os.getppid()}
     server = ChildControlServer(parent, control, workdir="/workspace", poll_s=0.05).start()
     try:
@@ -335,6 +310,10 @@ def test_child_control_serves_status_and_live_trace(parent, socket_folder):
             client.call("ssh_grant", lease=str(lid), public_key=_KEY)
         with pytest.raises(ChildRunError, match="unknown child control op"):
             client.call("shell")
+        assert status["layer"] is None
+        with pytest.raises(ChildRunError) as unlinked:
+            client.call("layer_release", round=1)
+        assert unlinked.value.code == "not_configured"
         assert oct(os.stat(control["socket"]).st_mode & 0o777) == "0o600"
     finally:
         server.close()
@@ -344,12 +323,12 @@ def test_child_control_serves_status_and_live_trace(parent, socket_folder):
         ChildControlServer(parent, control, workdir="/workspace").start()
 
 
-def test_exploration_control_grants_and_tunnels_to_its_units(tmp_path, socket_folder):
+def test_layer_control_grants_and_tunnels_to_its_units(tmp_path, socket_folder):
     home = tmp_path / "unit-home"
     home.mkdir()
     echo = EchoServer()
     host = Host.create(_task(direct_ssh=False), SshLocalBackend(tmp_path / "units", home, echo.port), tmp_path / "run")
-    control = {"child_id": "e001-abcdef", "purpose": "exploration", "socket": str(socket_folder / "c.sock"),
+    control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
                "parent_pid": os.getppid(), "ssh": True}
     server = ChildControlServer(host, control, workdir="/workspace", poll_s=0.05).start()
     try:
@@ -376,24 +355,20 @@ def test_exploration_control_grants_and_tunnels_to_its_units(tmp_path, socket_fo
 
 
 # ------------------------------------------------------------ child service
-def test_scoring_child_runs_as_its_own_controller_and_is_charged(parent, tmp_path):
+def test_lower_layer_runs_as_its_own_controller_and_is_charged(parent, tmp_path):
     service = _service(parent, tmp_path)
     harness = _harness(tmp_path / "candidate", "score=0.62")
     before = parent.budget.remaining()
-    child_id = service.start(purpose="scoring", harness=harness, settings={MUTABLE[0]: "4096"})
-    assert child_id.startswith("s001-")
+    child_id = service.start(purpose="layer", harness=harness, name="l0")
+    assert child_id.startswith("l0-")
     record = service.wait(child_id, timeout_s=30)
     assert record["state"] == "completed" and record["returncode"] == 0
-    assert record["result"] == {"ok": True, "stop": "agent_finished", "task_finalization": {
-        "ok": True, "selected_attempt_id": "a1", "metrics": {"selected": {"accuracy": 0.62},
-                                                               "pristine_model": {"accuracy": 0.25}}}}
+    assert record["result"]["task_finalization"]["metrics"]["selected"] == {"accuracy": 0.62}
     assert record["usage"] == {"gpu_s": 100.0, "tokens": 500}
-    assert child_runs.selected_attempt_value(Path(record["run_dir"])) == pytest.approx(0.72)
     seen = json.loads((Path(record["run_dir"]) / "seen_overlay.json").read_text())
     overlay = seen["overlay"]
-    assert overlay["agent"]["env"] == {"RSI_MAX_TOKENS": "4096"}
     assert overlay["agent"]["session_id"] == "child-" + child_id
-    assert overlay["child_control"]["purpose"] == "scoring" and overlay["child_control"]["ssh"] is False
+    assert overlay["child_control"]["purpose"] == "layer" and overlay["child_control"]["ssh"] is True
     assert overlay["child_control"]["parent_pid"] == os.getpid() and seen["gate"] == []
     frozen = parent.run_dir / "children" / child_id / "harness"
     assert overlay["agent"]["harness_profile"] == str(frozen) and (frozen / "AGENTS.md").read_text() == "score=0.62"
@@ -404,21 +379,24 @@ def test_scoring_child_runs_as_its_own_controller_and_is_charged(parent, tmp_pat
     journal = [json.loads(line)["event"] for line in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
     assert "child_run_started" in journal and "child_run_finished" in journal
     assert json.loads((parent.run_dir / "children" / child_id / "child.json").read_text())["state"] == "completed"
+    with pytest.raises(ChildRunError, match="invalid child name"):
+        service.start(purpose="layer", harness=harness, name="L0")
+    with pytest.raises(ChildRunError, match="unknown child purpose"):
+        service.start(purpose="scoring", harness=harness)
     service.close()
 
 
-def test_author_patches_apply_in_order_before_the_agent_settings(parent, tmp_path):
+def test_author_patches_apply_in_order_before_the_platform_binding(parent, tmp_path):
     from rsiplat.child_runs import apply_overlays
     patches = [{"agent": {"env": {"RSI_MAX_TOKENS": "1024", "EXTRA": "1"}}}, {"agent": {"env": {"EXTRA": None}}}]
     service = _service(parent, tmp_path, patch=patches)
-    child = service.start(purpose="scoring", harness=_harness(tmp_path / "h", "score=0.2"),
-                          settings={MUTABLE[1]: "4"})
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "h", "score=0.2"))
     record = service.wait(child, 30)
     overlays = json.loads((parent.run_dir / "children" / child / "overlay.json").read_text())
-    assert overlays[:2] == patches and overlays[2] == {"agent": {"env": {MUTABLE[1].rsplit("/", 1)[1]: "4"}}}
+    assert overlays[:2] == patches and set(overlays[2]) == {"run_dir", "child_control", "agent"}
     source = _child_source(tmp_path, "again")
     effective = apply_overlays(json.loads(source.read_text()), overlays)
-    assert effective["agent"]["env"] == {"RSI_MAX_TOKENS": "1024", "RSI_AGENT_CONTINUATION_RETRIES": "4"}
+    assert effective["agent"]["env"] == {"RSI_MAX_TOKENS": "1024"}
     assert RunConfig.load(source, overlay=overlays).agent["env"] == effective["agent"]["env"]
     assert record["state"] == "completed"
     service.close()
@@ -426,41 +404,38 @@ def test_author_patches_apply_in_order_before_the_agent_settings(parent, tmp_pat
         ChildRunService(parent, source=source, patch={"run_dir": "/tmp/x"})
 
 
-def test_children_are_admitted_within_limits_and_settings_policy(parent, tmp_path):
-    service = _service(parent, tmp_path, limits={"max_children": 3, "max_concurrent": 1, "max_exploration": 1,
-                                                 "stop_grace_s": 5})
+def test_children_are_admitted_within_limits(parent, tmp_path):
+    service = _service(parent, tmp_path, limits={"max_children": 3, "max_concurrent": 1, "stop_grace_s": 5})
     sleeper = _harness(tmp_path / "sleep", "SLEEP")
-    with pytest.raises(ChildRunError, match="not open"):
-        service.start(purpose="scoring", harness=sleeper, settings={"/agent/env/OTHER": 1})
     bad = _harness(tmp_path / "bad")
     (bad / "run.sh").write_text("x")
     with pytest.raises(ValueError):
-        service.start(purpose="scoring", harness=bad)
+        service.start(purpose="layer", harness=bad)
     assert not (parent.run_dir / "children").exists() or not any((parent.run_dir / "children").iterdir())
-    first = service.start(purpose="exploration", harness=sleeper)
+    first = service.start(purpose="layer", harness=sleeper)
     _running(service, first)
     with pytest.raises(ChildRunError) as busy:
-        service.start(purpose="scoring", harness=sleeper)
+        service.start(purpose="layer", harness=sleeper)
     assert busy.value.code == "busy"
     service.stop(first)
     record = service.wait(first, timeout_s=30)
     assert record["state"] == "stopped" and record["result"]["stop"] == "operator"
-    with pytest.raises(ChildRunError, match="exploration child limit"):
-        service.start(purpose="exploration", harness=sleeper)
-    crashed = service.wait(service.start(purpose="scoring", harness=_harness(tmp_path / "crash", "CRASH")), 30)
+    crashed = service.wait(service.start(purpose="layer", harness=_harness(tmp_path / "crash", "CRASH")), 30)
     assert crashed["state"] == "failed" and crashed["returncode"] == 3 and crashed["result"] == {}
-    service.wait(service.start(purpose="scoring", harness=_harness(tmp_path / "ok", "score=0.1")), 30)
+    service.wait(service.start(purpose="layer", harness=_harness(tmp_path / "ok", "score=0.1")), 30)
     with pytest.raises(ChildRunError, match="child run limit"):
-        service.start(purpose="scoring", harness=sleeper)
+        service.start(purpose="layer", harness=sleeper)
     service.close()
     with pytest.raises(ChildRunError) as stopping:
-        service.start(purpose="scoring", harness=sleeper)
+        service.start(purpose="layer", harness=sleeper)
     assert stopping.value.code in {"stopping", "budget"}
+    with pytest.raises(ValueError, match="unknown child limits"):
+        ChildLimits.from_mapping({"max_exploration": 1})
 
 
 def test_closing_the_parent_stops_running_children(parent, tmp_path):
     service = _service(parent, tmp_path)
-    child = service.start(purpose="scoring", harness=_harness(tmp_path / "sleep", "SLEEP"))
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "sleep", "SLEEP"))
     _running(service, child)
     service.close()
     assert service.get(child).state == "stopped"
@@ -473,11 +448,10 @@ def test_budget_carving_refuses_children_the_parent_cannot_afford(parent, tmp_pa
     raw = json.loads(source.read_text())
     raw["task_setup"] = {"plugin": "configured", "options": {}}  # budget overrides go to the task setup
     source.write_text(json.dumps(raw))
-    service = ChildRunService(parent, source=source, budget={"gpu_s": remaining.gpu_s * 0.6},
+    service = ChildRunService(parent, source=source, budget={"gpu_s": remaining.gpu_s * 1.5},
                               limits=ChildLimits(stop_grace_s=5), python=_fake_python(tmp_path), poll_s=0.05)
     with pytest.raises(ChildRunError, match="GPU budget"):
-        for _ in range(2):
-            service.start(purpose="scoring", harness=_harness(tmp_path / f"h{_}", "SLEEP"))
+        service.start(purpose="layer", harness=_harness(tmp_path / "h", "SLEEP"))
     service.close()
 
 
@@ -493,73 +467,18 @@ def test_trace_projection_keeps_reasoning_and_tools_and_redacts():
     assert project_trace_line(json.dumps({"event": "sdk_event", "data": "__import__('os')"})) is None
 
 
-def test_parent_agent_views_of_a_finished_child(parent, tmp_path):
-    service = _service(parent, tmp_path)
-    workspace = tmp_path / "parent-workspace"
-    workspace.mkdir()
-    action = ChildAction(service, workspace)
-    child = service.start(purpose="scoring", harness=_harness(tmp_path / "c", "score=0.5"))
-    service.wait(child, 30)
-    listing = action.call("list", {})["children"]
-    assert [(c["child_id"], c["state"], c["ok"]) for c in listing] == [(child, "completed", True)]
-    assert "result" not in listing[0] and "usage" not in listing[0]
-    trajectory = action.call("trajectory", {"child": child, "after": 1, "limit": 1})
-    assert [e["event"] for e in trajectory["events"]] == ["submit"] and trajectory["next"] == 2
-    tail = action.call("trajectory", {"child": child, "after": 2})["events"][0]
-    assert tail["note"] == "[REDACTED]"
-    trace = action.call("trace", {"child": child})
-    assert trace["source"] == "retained"
-    assert [e.get("type") or e.get("event") for e in trace["events"]] == ["assistant/message", "tool/result", "run_turn"]
-    assert trace["events"][0]["reasoning"] == "I will build a dataset."
-    assert "sk-" not in json.dumps(trace)
-    resumed = action.call("trace", {"child": child, "offset": trace["next_offset"]})
-    assert resumed["events"] == [] and resumed["next_offset"] == trace["size"]
-    raw = action.call("trace", {"child": child, "raw": True, "limit": 40})
-    assert raw["text"] == "" and raw["next_offset"] == 0  # no complete line in the first 40 bytes
-    files = {e["name"]: e["type"] for e in action.call("files", {"child": child})["entries"]}
-    assert files == {"data": "dir", "gold-link": "link"}
-    read = action.call("read", {"child": child, "path": "data/notes.md"})
-    assert read["text"] == "child made data; key [REDACTED]\n"
-    for path, message in (("gold-link", "link"), ("../heval/gold.json", "relative"), ("/etc/passwd", "relative")):
-        with pytest.raises(ChildRunError, match=message):
-            action.call("read", {"child": child, "path": path})
-    with pytest.raises(ChildRunError, match="observed only"):
-        action.call("ssh_grant", {"child": child, "lease": "x", "public_key": _KEY})
-    with pytest.raises(ChildRunError, match="observed only"):
-        action.call("stop", {"child": child})
-    with pytest.raises(ChildRunError, match="unknown child"):
-        action.call("status", {"child": "s009-zzzzzz"})
-    with pytest.raises(ChildRunError, match="unknown child operation"):
-        action.call("delete", {})
-    service.close()
-
-
-def test_parent_agent_starts_exploration_children_from_its_workspace(parent, tmp_path):
-    service = _service(parent, tmp_path, limits={"max_exploration": 1, "stop_grace_s": 5})
-    workspace = tmp_path / "parent-workspace"
-    _harness(workspace / "harness-v2", "score=0.3")
-    action = ChildAction(service, workspace)
-    described = action.call("describe", {})
-    assert described["parent_mutable"] == MUTABLE and described["max_exploration"] == 1
-    for harness in ("/etc", "../outside", "missing"):
-        with pytest.raises(ChildRunError):
-            action.call("start", {"harness": harness})
-    started = action.call("start", {"harness": "harness-v2", "settings": {MUTABLE[1]: "6"}})
-    assert started["purpose"] == "exploration" and started["ssh"] is True
-    service.wait(started["child_id"], 30)
-    seen = json.loads((parent.run_dir / "children" / started["child_id"] / "run/seen_overlay.json").read_text())
-    assert seen["overlay"]["child_control"]["ssh"] is True
-    assert seen["overlay"]["agent"]["env"] == {"RSI_AGENT_CONTINUATION_RETRIES": "6"}
-    service.close()
-
-
 # ------------------------------------------------------------ gate and CLI
-class _EchoChildAction:
+class _EchoLayerAction:
     def __init__(self):
         self.calls, self.closed = [], False
 
     def describe(self):
         return {"operations": []}
+
+    def check_round_start(self, op):
+        if op == "train.submit":
+            from rsiplat.layers import LayerError
+            raise LayerError("review pending", "layer_review")
 
     def call(self, op, payload):
         self.calls.append((op, payload))
@@ -583,22 +502,23 @@ class _EchoChildAction:
         return left
 
 
-def test_gate_routes_child_ops_for_the_agent_only(parent):
-    action = _EchoChildAction()
-    parent.bind_child_action(action)
+def test_gate_routes_layer_ops_for_the_agent_only(parent):
+    action = _EchoLayerAction()
+    parent.bind_layer_action(action)
     sock = parent.start_agent_gate()
-    assert call_gate(sock, {"op": "child.list"}) == {"ok": True, "result": {"op": "list"}}
-    refused = call_gate(sock, {"op": "child.fail", "child": "x"})
+    assert call_gate(sock, {"op": "layer.status"}) == {"ok": True, "result": {"op": "status"}}
+    refused = call_gate(sock, {"op": "layer.fail"})
     assert not refused["ok"] and refused["error"]["code"] == "policy"
-    hidden = call_gate(sock, {"op": "child.boom"})
+    hidden = call_gate(sock, {"op": "layer.boom"})
     assert not hidden["ok"] and "sk-" not in json.dumps(hidden)
-    assert not parent._agent_gate._handler.host_handle({"op": "child.list"})["ok"]
+    held = call_gate(sock, {"op": "train.submit", "path": "x", "request_id": "r1"})
+    assert not held["ok"] and held["error"]["code"] == "layer_review"
+    assert not parent._agent_gate._handler.host_handle({"op": "layer.status"})["ok"]
     with pytest.raises(ValueError):
-        parent.bind_child_action(_EchoChildAction())
+        parent.bind_layer_action(_EchoLayerAction())
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(str(sock))
-    conn.sendall((json.dumps({"op": "child.ssh_tunnel", "child": "e001-abcdef", "lease": "l", "grant_id": "g"})
-                  + "\n").encode())
+    conn.sendall((json.dumps({"op": "layer.ssh_tunnel", "lease": "l", "grant_id": "g"}) + "\n").encode())
     reader = conn.makefile("rb")
     assert json.loads(reader.readline())["ok"]
     conn.sendall(b"through the parent gate")
@@ -609,120 +529,19 @@ def test_gate_routes_child_ops_for_the_agent_only(parent):
     assert action.closed
 
 
-def test_child_cli_builds_requests(monkeypatch, capsys):
+def test_layer_cli_builds_requests(monkeypatch, capsys):
     from rsiplat import agent_cli
     sent = []
     monkeypatch.setattr(agent_cli, "_call", lambda op, payload=None, timeout_s=120.0: sent.append((op, payload))
                         or {"ok": True, "result": {}})
-    assert agent_cli.main(["child", "start", "--harness", "h2", "--set", MUTABLE[0] + "=4096",
-                           "--set", MUTABLE[1] + "=many"]) == 0
-    assert agent_cli.main(["child", "trace", "s001-abcdef", "--offset", "10", "--raw-lines"]) == 0
-    assert agent_cli.main(["child", "read", "s001-abcdef", "data/notes.md"]) == 0
-    assert sent == [("child.start", {"harness": "h2", "settings": {MUTABLE[0]: 4096, MUTABLE[1]: "many"}}),
-                    ("child.trace", {"child": "s001-abcdef", "offset": 10, "limit": 262144, "max_chars": 2000,
-                                     "raw": True}),
-                    ("child.read", {"child": "s001-abcdef", "path": "data/notes.md", "offset": 0, "limit": 65536})]
-    assert agent_cli.main(["child", "start", "--harness", "h", "--set", "novalue"]) != 0
-
-
-# --------------------------------------------------------- child-run plugin
-def _plugin(tmp_path, monkeypatch, **kw):
-    from rsiplat.task_evaluations.child_run import ChildRunEvaluation
-
-    class FastService(ChildRunService):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, poll_s=0.05, **kwargs)
-    monkeypatch.setattr(child_runs, "ChildRunService", FastService)
-    defaults = {"child_config": str(_child_source(tmp_path)), "reference_id": "reference_harness",
-                "score": {"source": "final", "candidate": "selected", "metric": "accuracy"}, "repeats": 2,
-                "limits": {"max_concurrent": 2, "stop_grace_s": 5}, "python": _fake_python(tmp_path)}
-    return ChildRunEvaluation(**{**defaults, **kw})
-
-
-def _candidate(root, text, settings=None):
-    _harness(root / "harness", text)
-    if settings is not None:
-        (root / "settings.json").write_text(json.dumps(settings))
-    return root
-
-
-def _bound(plugin, parent, tmp_path):
-    registry = SimpleNamespace(items={})
-    registry.register = lambda kind, name, value: registry.items.__setitem__((kind, name), value)
-    target = plugin.prepare(SimpleNamespace())
-    workspace = tmp_path / "parent-workspace"
-    workspace.mkdir(exist_ok=True)
-    plugin.bind(SimpleNamespace(host=parent), registry, workspace)
-    scorer = registry.items[("evaluation", "child_run")](target)
-    return target, scorer
-
-
-def test_child_run_plugin_scores_candidates_against_the_reference(parent, tmp_path, monkeypatch):
-    from rsiplat.task_evaluations.child_run import validate_candidate
-    plugin = _plugin(tmp_path, monkeypatch)
-    target, scorer = _bound(plugin, parent, tmp_path)
-    assert target["candidate_kind"] == "child_harness" and target["baseline"]["reference_id"] == "reference_harness"
-    assert plugin.fingerprint.startswith("child-run@sha256:")
-    reference = _candidate(tmp_path / "frozen-reference", "score=0.40")
-    plugin.reference_bound("reference_harness", reference)
-    base = scorer.score(reference, {"execution_context": {"purpose": "reference", "reference_id": "reference_harness"}},
-                        run_dir=tmp_path / "eval-ref")
-    assert base.metrics == {"child_score": 0.4, "child_score_min": 0.4, "child_score_max": 0.4, "child_runs": 2.0,
-                            "child_score_gain": 0.0}
-    candidate = _candidate(tmp_path / "frozen-candidate", "score=0.55", {MUTABLE[0]: "8192"})
-    receipt = scorer.score(candidate, {"execution_context": {"purpose": "candidate"}}, run_dir=tmp_path / "eval-1")
-    assert receipt.metrics["child_score"] == pytest.approx(0.55)
-    assert receipt.metrics["child_score_gain"] == pytest.approx(0.15)
-    assert len(receipt.metadata["children"]) == 2 and json.loads((tmp_path / "eval-1/receipt.json").read_text())
-    children = [parent.run_dir / "children" / c / "run/seen_overlay.json" for c in receipt.metadata["children"]]
-    assert all(json.loads(p.read_text())["overlay"]["agent"]["env"] == {"RSI_MAX_TOKENS": "8192"} for p in children)
-    with pytest.raises(ValueError, match="Host-bound reference"):
-        scorer.score(candidate, {"execution_context": {"purpose": "reference"}}, run_dir=tmp_path / "eval-2")
-    live = _candidate(tmp_path / "parent-workspace" / "live", "score=0.9")
-    with pytest.raises(ValueError, match="Host-frozen"):
-        scorer.score(live, {"execution_context": {"purpose": "candidate"}}, run_dir=tmp_path / "eval-3")
-    (candidate / "extra.txt").write_text("x")
-    with pytest.raises(ValueError, match="optionally settings.json"):
-        validate_candidate(candidate)
-    with pytest.raises(ValueError, match="cannot change"):
-        _bound(plugin, parent, tmp_path)  # the Host binds one child service per run
-    plugin.close(None)
-
-
-def test_child_run_plugin_selected_attempt_and_failed_children(parent, tmp_path, monkeypatch):
-    from rsiplat.evaluation_backend import EvaluationExecutionError
-    plugin = _plugin(tmp_path, monkeypatch, score={"source": "selected_attempt"}, repeats=1, failed_child_score=0.0)
-    _target, scorer = _bound(plugin, parent, tmp_path)
-    context = {"execution_context": {"purpose": "candidate"}}
-    assert scorer.score(_candidate(tmp_path / "a", "score=0.3"), context,
-                        run_dir=tmp_path / "e1").metrics["child_score"] == pytest.approx(0.4)
-    assert scorer.score(_candidate(tmp_path / "b", "FAIL"), context, run_dir=tmp_path / "e2").metrics["child_score"] == 0.0
-    with pytest.raises(EvaluationExecutionError):
-        scorer.score(_candidate(tmp_path / "c", "CRASH"), context, run_dir=tmp_path / "e3")
-    plugin.close(None)
-
-
-def test_child_run_plugin_scores_gain_over_a_child_reference(parent, tmp_path, monkeypatch):
-    plugin = _plugin(tmp_path, monkeypatch, repeats=1, failed_child_score=0.0, score={
-        "source": "final", "candidate": "selected", "metric": "accuracy", "relative_to": "pristine_model"})
-    _target, scorer = _bound(plugin, parent, tmp_path)
-    context = {"execution_context": {"purpose": "candidate"}}
-    assert scorer.score(_candidate(tmp_path / "a", "score=0.40"), context,
-                        run_dir=tmp_path / "e1").metrics["child_score"] == pytest.approx(0.15)
-    assert scorer.score(_candidate(tmp_path / "b", "FAIL"), context, run_dir=tmp_path / "e2").metrics["child_score"] == 0.0
-    plugin.close(None)
-
-
-@pytest.mark.parametrize("change, message", [
-    ({"reference_id": ""}, "reference_id"),
-    ({"score": {"source": "final", "candidate": "selected", "metric": "accuracy", "relative_to": 1}}, "relative_to"),
-    ({"score": {"source": "final"}}, "names the child's final"),
-    ({"score": {"source": "selected_attempt", "metric": "x"}}, "final or selected_attempt"),
-    ({"repeats": 0}, "repeats"),
-    ({"budget": {"gpu_hours": 1}}, "unknown child budget"),
-    ({"child_config": "relative.json"}, "absolute"),
-    ({"limits": {"max_concurrent": 0}}, "positive"),
-])
-def test_child_run_plugin_options_are_checked(tmp_path, monkeypatch, change, message):
-    with pytest.raises(ValueError, match=message):
-        _plugin(tmp_path, monkeypatch, **change)
+    assert agent_cli.main(["layer", "commit", "-m", "tighten the data checks"]) == 0
+    assert agent_cli.main(["layer", "revert", "v002", "-m", "v003 hurt round 4"]) == 0
+    assert agent_cli.main(["layer", "trace", "--offset", "10", "--raw-lines"]) == 0
+    assert agent_cli.main(["layer", "read", "data/notes.md", "--layer", "0"]) == 0
+    assert agent_cli.main(["layer", "history"]) == 0
+    assert sent == [("layer.commit", {"message": "tighten the data checks"}),
+                    ("layer.revert", {"message": "v003 hurt round 4", "version": "v002"}),
+                    ("layer.trace", {"offset": 10, "limit": 262144, "max_chars": 2000, "raw": True}),
+                    ("layer.read", {"layer": 0, "path": "data/notes.md", "offset": 0, "limit": 65536}),
+                    ("layer.history", {})]
+    assert agent_cli.main(["layer", "pass"]) != 0

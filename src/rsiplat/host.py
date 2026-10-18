@@ -89,7 +89,11 @@ class Host:
     _task_actions: object | None = field(default=None, repr=False)
     _training_action: object | None = field(default=None, repr=False)
     _inference_action: object | None = field(default=None, repr=False)
-    _child_action: object | None = field(default=None, repr=False)
+    _layer_action: object | None = field(default=None, repr=False)
+    #: This run's link to the layer above it in a layer stack (``rsiplat.layers``).
+    layer_link: object | None = field(default=None, repr=False)
+    #: The run configuration this Host was started from (``rsiplat.run_config``).
+    run_config: object | None = field(default=None, repr=False)
     _trajectory: object | None = field(default=None, repr=False)
 
     @classmethod
@@ -409,8 +413,8 @@ class Host:
         if self._training_action is not None:
             gate.set_training_action(self._training_action)
         if self._inference_action is not None:gate.set_inference_action(self._inference_action)
-        if self._child_action is not None:
-            gate.set_child_action(self._child_action)
+        if self._layer_action is not None:
+            gate.set_layer_action(self._layer_action)
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
@@ -469,15 +473,16 @@ class Host:
         self._inference_action=action
         if self._agent_gate is not None:self._agent_gate.set_inference_action(action)
 
-    def bind_child_action(self, action):
-        """Trusted startup binds this run's child runs (``rsiplat.child_runs.ChildAction``)."""
-        if any(not callable(getattr(action, name, None)) for name in ("describe", "call", "close", "open_ssh_tunnel")):
-            raise TypeError("child action must provide describe, call, open_ssh_tunnel and close")
-        if self._child_action is not None and self._child_action is not action:
-            raise ValueError("child run binding cannot change during a live run")
-        self._child_action = action
+    def bind_layer_action(self, action):
+        """Trusted startup binds this run's place in a layer stack (``rsiplat.layers``)."""
+        if any(not callable(getattr(action, name, None))
+               for name in ("describe", "call", "close", "open_ssh_tunnel", "check_round_start")):
+            raise TypeError("layer action must provide describe, call, check_round_start, open_ssh_tunnel and close")
+        if self._layer_action is not None and self._layer_action is not action:
+            raise ValueError("layer binding cannot change during a live run")
+        self._layer_action = action
         if self._agent_gate is not None:
-            self._agent_gate.set_child_action(action)
+            self._agent_gate.set_layer_action(action)
 
     @property
     def agent_gate_path(self) -> Path | None:
@@ -713,10 +718,10 @@ class Host:
 
     def close(self) -> None:
         from rsiplat.controller_stop import stop_requested
-        if self._child_action is not None and stop_requested():
-            # An operator stop reaches children before draining their evaluations.
+        if self._layer_action is not None and stop_requested():
+            # An operator stop reaches the lower layer before draining evaluations.
             try:
-                self._child_action.close()
+                self._layer_action.close()
             except Exception:
                 pass
         if self._agent_gate is not None:
@@ -744,7 +749,7 @@ class Host:
                     try:
                         if self._task_actions is not None:self._task_actions.close()
                     finally:
-                        if self._child_action is not None:self._child_action.close()
+                        if self._layer_action is not None:self._layer_action.close()
             finally:
                 try:
                     if self.accounting_root is None:

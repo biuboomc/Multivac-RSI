@@ -48,6 +48,14 @@ CONTINUATION_NOTICE = (
 )
 
 
+# Protocol status only: an upper layer activation ends with a decision.
+LAYER_DECISION_NOTICE = (
+    "[platform notice] Your activation is still open. End it with "
+    "`rsiplat layer commit -m \"<what you changed and why>\"` or "
+    "`rsiplat layer pass -m \"<why no change>\"`."
+)
+
+
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
     return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable',
@@ -129,8 +137,13 @@ def run_owned_session(
     driver_backoff_s: float = 5,
     driver_backoff_cap_s: float = 60,
     sleep: Callable[[float], None] = time.sleep,
+    layer_hold: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
+
+    ``layer_hold`` (a base task run in a layer stack) is called before each
+    continued turn; it returns once the layers above released a finished
+    round, with their notice for the next prompt, if any.
 
     ``provider_refusal_retries`` bounds how many refusal-coded provider finishes
     the session tolerates; each one continues the same session with
@@ -270,3 +283,69 @@ def run_owned_session(
             return report
         refusals_retried = continuations_retried = driver_retried = 0
         current = decision.prompt
+        if layer_hold is not None:
+            notice = layer_hold()
+            if notice:
+                current = notice + "\n\n[your own continuation]\n" + current
+
+
+def run_layer_session(
+    harness: Any,
+    *,
+    prompt: str,
+    workdir: Path,
+    call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    session_id: str = "agent",
+    session_deadline_at: float | None = None,
+    driver_retries: int = 0,
+    driver_backoff_s: float = 5,
+    driver_backoff_cap_s: float = 60,
+    wall_clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """An upper layer Agent's session: turns happen only inside activations.
+
+    The session waits (without model calls) until the stack activates this
+    layer, then runs turns until the activation is closed by the Agent's
+    decision or by the Host, and waits again. It ends when the lower layer has
+    finished and its final review is done. ``prompt`` (the opening brief) leads
+    the first activation; the session stays one native session throughout.
+    """
+    clock = wall_clock or time.time
+    turns = activations = 0
+    opening = prompt
+    while True:
+        if session_deadline_at is not None and clock() >= session_deadline_at:
+            return {"stop": "session_time", "turns": turns, "activations": activations}
+        response = call({"op": "layer.await", "timeout": 45})
+        if not response.get("ok"):
+            sleep(10)
+            continue
+        state = response["result"]
+        if state.get("state") == "finished":
+            return {"stop": "lower_finished", "turns": turns, "activations": activations,
+                    "lower": state.get("lower")}
+        if state.get("state") != "activation":
+            continue
+        activations += 1
+        current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
+        opening = None
+        driver_retried = 0
+        while True:
+            result = harness.run_turn(current, session_id=session_id)
+            turns += 1
+            if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
+                driver_retried += 1
+                _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
+                sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
+                current = DRIVER_RETRY_NOTICE
+                continue
+            ended = call({"op": "layer.turn_end"})
+            if getattr(result, "status", None) != "ok" and getattr(result, "error_kind", None) in {
+                    "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable"}:
+                return {"stop": _failure_stop(result), "turns": turns, "activations": activations,
+                        "error": getattr(result, "error", None)}
+            if not ended.get("ok") or not ended["result"].get("activation_open"):
+                break
+            decision = continuation_from_turn(result, workdir)
+            current = decision.prompt if decision.state == "continue" and decision.prompt else LAYER_DECISION_NOTICE

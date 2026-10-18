@@ -1,9 +1,9 @@
 {
-  "task_id": "rsi-child-harness",
-  "run_id": "run-rsi-child-harness",
-  "goal": "Improve the harness (AGENTS.md and skills) of a lower-layer research Agent, scored by complete child runs of the lower layer under the candidate harness, and iterate autonomously according to the configured stop policy.",
+  "task_id": "rsi-layer",
+  "run_id": "run-rsi-layer",
+  "goal": "Improve the harness (AGENTS.md and skills) of the layer directly below in a stack of Agents built on one base task run. The base task's rounds are the only evaluation; act when the stack activates you.",
   "domain": "recursive_self_improvement",
-  "feedback": "aggregate",
+  "feedback": "none",
   "compute_mode": "interactive_worker",
   "budget": {
     "wall_s": 2592000,
@@ -159,15 +159,14 @@
     "seeds": [
       0
     ],
-    "condition_label": "child_runs",
+    "condition_label": "layer",
     "audit_rules_ref": ""
   },
   "extra": {
-    "metric": "child_score",
+    "metric": "base_score",
     "iteration_stop": {
-      "mode": "attempts",
-      "min_attempts": 2,
-      "max_attempts": 3
+      "mode": "agent_decides",
+      "min_attempts": 1
     },
     "harness_model": "platform-owned",
     "lease_images": {

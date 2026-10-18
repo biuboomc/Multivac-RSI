@@ -1,28 +1,22 @@
-"""Child runs: a configured run that launches and observes runs of the layer below.
+"""Child runs: a layer run starts and observes the run of the layer below it.
 
-A parent run improves what a child run configuration leaves open to it: the
-child Agent's harness (``agent.harness_profile``) and the fields the child
-config lists in ``parent_mutable``. Each child is a complete configured run with
-its own controller process, Host, budget and Monitor files in
-``<parent run_dir>/children/<child_id>/run``.
+In a layer stack (``rsiplat.layers``) every upper layer run has exactly one
+child: the run of the layer below, a complete configured run with its own
+controller process, Host, budget and Monitor files in
+``<parent run_dir>/children/<child_id>/run``. The child's control socket serves
+the parent its status (including the layer boundary), its Agent's live event
+log, the boundary release and harness installation, and ssh to the child's
+units when the stack allows it.
 
-* Scoring children are started by the parent's Host to score a submitted
-  candidate. The parent Agent may read their Monitor trajectory, Agent trace and
-  workspace, but cannot connect to their units.
-* Exploration children are started by the parent Agent (``rsiplat child start``).
-  Their units also accept the parent Agent's own ssh key, granted and relayed
-  through the child's control socket.
-
-The parent charges each finished child's ledger usage to its own budget and
-admits a child only while its declared budget fits. A child controller stops when
-its parent controller is gone; the parent stops its children when it stops.
+The parent charges the finished child's ledger usage to its own budget. A child
+controller stops when its parent controller is gone; the parent stops its child
+when it stops.
 """
 from __future__ import annotations
 
 import ast
 import base64
 from dataclasses import dataclass, field
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -41,22 +35,12 @@ import uuid
 
 CHILD_SCHEMA = "rsiplat.child_run.v1"
 CHILDREN_DIR = "children"
-PURPOSES = ("scoring", "exploration")
+PURPOSES = ("layer",)
 TRACE_FILE = ".rsi/harness_trajectory.jsonl"
-#: Fields a parent never sets, whatever a child config declares.
-PROTECTED_POINTERS = (
-    "/schema_version", "/package", "/run_dir", "/compute", "/plugins", "/driver_service", "/training",
-    "/inference", "/framework_images", "/artifact_object_store", "/self_iteration", "/parent_mutable",
-    "/child_control", "/task_setup/plugin", "/task_setup/options/evaluation", "/task_setup/options/overrides",
-    "/task_setup/options/final", "/task_setup/options/references", "/task_setup/options/sources",
-    "/agent/driver", "/agent/driver_transport", "/agent/worker", "/agent/harness_profile", "/agent/transport",
-    "/agent/evidence", "/agent/timeout_s", "/agent/session_id",
-)
 #: Child unit roles a parent may ssh into; evaluator units are never reachable.
 SSH_ROLES = frozenset({"agent", "worker", "train", "infer"})
 _ID = re.compile(r"[a-z][a-z0-9-]{2,40}")
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})")
-_MAX_SETTING_BYTES = 16384
 _READ_LIMIT = 262144
 
 
@@ -73,59 +57,6 @@ def scrub(text: str) -> str:
 
 
 # ------------------------------------------------------------------ overlays
-def pointer_parts(pointer: str) -> list[str]:
-    """RFC 6901 object keys; list indexes and empty keys are not settable."""
-    if not isinstance(pointer, str) or not pointer.startswith("/") or pointer == "/":
-        raise ValueError("a child setting is a JSON pointer such as /agent/env/NAME")
-    parts = [part.replace("~1", "/").replace("~0", "~") for part in pointer[1:].split("/")]
-    if any(not part or part.isdigit() for part in parts):
-        raise ValueError("child setting pointers name object keys only")
-    return parts
-
-
-def _covers(outer: str, inner: str) -> bool:
-    return inner == outer or inner.startswith(outer.rstrip("/") + "/")
-
-
-def validate_mutable(entries) -> tuple[str, ...]:
-    """A child config's ``parent_mutable`` list, rejecting protected fields."""
-    if not isinstance(entries, (list, tuple)):
-        raise ValueError("parent_mutable must be a list of JSON pointers")
-    out = []
-    for entry in entries:
-        pointer_parts(entry)
-        if any(_covers(entry, protected) or _covers(protected, entry) for protected in PROTECTED_POINTERS):
-            raise ValueError("parent_mutable cannot open evaluation, budget, compute or identity fields: " + entry)
-        out.append(entry)
-    if len(set(out)) != len(out):
-        raise ValueError("parent_mutable entries must be unique")
-    return tuple(out)
-
-
-def settings_overlay(settings: Mapping[str, Any] | None, mutable) -> dict:
-    """Nested overlay for ``{pointer: value}`` settings the child config opened."""
-    overlay: dict = {}
-    for pointer, value in dict(settings or {}).items():
-        parts = pointer_parts(pointer)
-        if not any(_covers(entry, pointer) for entry in mutable):
-            raise ChildRunError("child setting is not open to the parent: " + pointer, "policy")
-        if any(_covers(protected, pointer) for protected in PROTECTED_POINTERS):
-            raise ChildRunError("child setting is protected: " + pointer, "policy")
-        try:
-            encoded = json.dumps(value, allow_nan=False)
-        except (TypeError, ValueError):
-            raise ChildRunError("child setting values must be JSON", "invalid") from None
-        if len(encoded) > _MAX_SETTING_BYTES:
-            raise ChildRunError("child setting value is too large", "invalid")
-        cursor = overlay
-        for part in parts[:-1]:
-            cursor = cursor.setdefault(part, {})
-            if not isinstance(cursor, dict):
-                raise ChildRunError("child settings conflict: " + pointer, "invalid")
-        cursor[parts[-1]] = json.loads(encoded)
-    return overlay
-
-
 def merge_overlay(base, overlay):
     """JSON Merge Patch (RFC 7396): objects merge key by key, ``null`` removes a key,
     any other overlay value replaces the base value."""
@@ -169,15 +100,15 @@ def parse_child_control(raw: Mapping) -> dict:
     if not isinstance(raw["child_id"], str) or not _ID.fullmatch(raw["child_id"]):
         raise ValueError("child_control.child_id is not a child id")
     if raw["purpose"] not in PURPOSES:
-        raise ValueError("child_control.purpose must be scoring or exploration")
+        raise ValueError("child_control.purpose must be layer")
     path = raw["socket"]
     if not isinstance(path, str) or not Path(path).is_absolute() or len(path) > 100:
         raise ValueError("child_control.socket must be a short absolute path")
     if type(raw["parent_pid"]) is not int or raw["parent_pid"] < 2:
         raise ValueError("child_control.parent_pid must be a process id")
     ssh = raw.get("ssh", False)
-    if type(ssh) is not bool or (ssh and raw["purpose"] != "exploration"):
-        raise ValueError("only exploration children accept parent ssh")
+    if type(ssh) is not bool:
+        raise ValueError("child_control.ssh must be a boolean")
     return {**dict(raw), "ssh": ssh}
 
 
@@ -244,11 +175,13 @@ def _pump(left: socket.socket, right, on_bytes=None) -> None:
 
 # ------------------------------------------------------------- child side
 class ChildControlServer:
-    """The child's end of its parent link: observation, stop on parent loss, optional ssh.
+    """The child's end of its parent link: observation, boundaries, stop on parent loss, optional ssh.
 
     Listens on the Unix socket the parent chose (in a 0700 directory). Ops:
-    ``status``, ``trace`` (the Agent's live event log), and with ``ssh`` the
-    ``ssh_grant``/``ssh_revoke``/``ssh_tunnel`` ops on this run's own units.
+    ``status`` (with this run's layer boundary), ``trace`` (the Agent's live
+    event log), ``layer_release`` and ``layer_apply_harness`` (the parent's
+    decision at a boundary), and with ``ssh`` the ``ssh_grant``/``ssh_revoke``/
+    ``ssh_tunnel`` ops on this run's own units.
     """
 
     def __init__(self, host, control: Mapping, *, workdir: str, poll_s: float = 15.0):
@@ -347,10 +280,21 @@ class ChildControlServer:
         if op == "status":
             ready = self.host.run_dir / "control/agent_lease_ready.json"
             agent = json.loads(ready.read_text(encoding="utf-8"))["lease_id"] if ready.is_file() else None
+            link = getattr(self.host, "layer_link", None)
             return {"child_id": self.control["child_id"], "purpose": self.control["purpose"],
                     "ssh": self.control["ssh"], "agent_lease": agent,
                     "units": [{key: row[key] for key in ("lease_id", "role", "state")}
-                              for row in gateway.monitor_snapshot()]}
+                              for row in gateway.monitor_snapshot()],
+                    "layer": link.status() if link is not None else None}
+        if op in {"layer_release", "layer_apply_harness"}:
+            link = getattr(self.host, "layer_link", None)
+            if link is None:
+                raise ChildRunError("this run is not a layer of a stack", "not_configured")
+            if op == "layer_release":
+                notice = request.get("notice")
+                return link.release(int(request.get("round") or 0), notice if isinstance(notice, str) else None)
+            return link.apply_harness(str(request.get("path") or ""), str(request.get("version") or ""),
+                                      str(request.get("note") or ""))
         if op == "trace":
             offset, limit = int(request.get("offset", 0)), int(request.get("limit", _READ_LIMIT))
             observed = gateway.observe_unit_file(self._agent_lease(), str(PurePosixPath(self.workdir) / TRACE_FILE),
@@ -419,10 +363,9 @@ class ChildControlClient:
 # ------------------------------------------------------------ parent side
 @dataclass(frozen=True)
 class ChildLimits:
-    max_children: int = 8              # all children of this run, scoring and exploration
-    max_concurrent: int = 2
-    max_exploration: int = 0           # children the parent Agent may start itself
-    exploration_ssh: bool = True       # exploration units accept the parent Agent's ssh
+    max_children: int = 1              # a layer run has one lower layer
+    max_concurrent: int = 1
+    ssh: bool = True                   # the child's units accept the parent Agent's ssh
     timeout_s: float = 172800.0        # wall limit of one child controller
     stop_grace_s: float = 900.0        # SIGTERM to SIGKILL when stopping a child
 
@@ -433,12 +376,12 @@ class ChildLimits:
         if unknown:
             raise ValueError("unknown child limits: " + ", ".join(sorted(unknown)))
         limits = cls(**raw)
-        for name in ("max_children", "max_concurrent", "max_exploration"):
+        for name in ("max_children", "max_concurrent"):
             value = getattr(limits, name)
-            if type(value) is not int or value < 0 or (name != "max_exploration" and value < 1):
+            if type(value) is not int or value < 1:
                 raise ValueError("child limit " + name + " must be a positive integer")
-        if type(limits.exploration_ssh) is not bool:
-            raise ValueError("child limit exploration_ssh must be a boolean")
+        if type(limits.ssh) is not bool:
+            raise ValueError("child limit ssh must be a boolean")
         for name in ("timeout_s", "stop_grace_s"):
             value = getattr(limits, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
@@ -452,7 +395,6 @@ class _Child:
     purpose: str
     root: Path
     harness_sha256: str
-    settings: dict
     socket: str
     started_at: float
     process: subprocess.Popen | None = None
@@ -470,7 +412,7 @@ class _Child:
 
     def record(self) -> dict:
         return {"schema_version": CHILD_SCHEMA, "child_id": self.id, "purpose": self.purpose,
-                "state": self.state, "harness_sha256": self.harness_sha256, "settings": self.settings,
+                "state": self.state, "harness_sha256": self.harness_sha256,
                 "started_at": self.started_at, "ended_at": self.ended_at, "returncode": self.returncode,
                 "pid": self.process.pid if self.process is not None else None,
                 "result": self.result, "usage": self.usage, "run_dir": str(self.run_dir)}
@@ -506,25 +448,6 @@ def child_result(run_dir: Path) -> dict:
     return {key: value.get(key) for key in ("ok", "stop", "task_finalization")} if isinstance(value, dict) else {}
 
 
-def selected_attempt_value(run_dir: Path) -> float | None:
-    """The primary metric the child's Broker recorded for its selected attempt."""
-    selected = (child_result(run_dir).get("task_finalization") or {}).get("selected_attempt_id")
-    trajectory = Path(run_dir) / "monitor_trajectory.jsonl"
-    if not selected or not trajectory.is_file():
-        return None
-    value = None
-    for line in trajectory.read_text(encoding="utf-8").splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if event.get("event") == "submit" and event.get("attempt_id") == selected and event.get("ok"):
-            aggregate = event.get("aggregate")
-            if isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
-                value = float(aggregate)
-    return value
-
-
 class ChildRunService:
     """Start, watch, stop and account for this run's children.
 
@@ -547,7 +470,6 @@ class ChildRunService:
         else:
             self.source_path = Path(source).resolve()
             self.source_raw = json.loads(self.source_path.read_text(encoding="utf-8"))
-        self.mutable = validate_mutable(self.source_raw.get("parent_mutable", []))
         if any(key in item for item in self.patches for key in ("run_dir", "child_control")):
             raise ValueError("a child patch cannot set run_dir or child_control")
         self._RunConfig = RunConfig
@@ -567,8 +489,6 @@ class ChildRunService:
             raise ChildRunError("child run limit reached", "budget")
         if sum(child.state in {"starting", "running"} for child in children) >= self.limits.max_concurrent:
             raise ChildRunError("concurrent child limit reached; wait for a child to finish", "busy")
-        if purpose == "exploration" and sum(c.purpose == "exploration" for c in children) >= self.limits.max_exploration:
-            raise ChildRunError("exploration child limit reached", "budget")
         remaining = self.host.budget.remaining()
         running = [c for c in children if c.state in {"starting", "running"}]
         need_gpu = float(self.budget.get("gpu_s") or 0.0)
@@ -582,18 +502,18 @@ class ChildRunService:
             raise ChildRunError("the run's wall budget is exhausted", "budget")
 
     # ---- lifecycle
-    def start(self, *, purpose: str, harness: Path, settings: Mapping | None = None) -> str:
+    def start(self, *, purpose: str, harness: Path, name: str | None = None) -> str:
         from rsiplat.artifacts import path_identity
         from rsiplat.self_iteration import validate_harness
         if purpose not in PURPOSES:
             raise ChildRunError("unknown child purpose", "invalid")
-        settings = dict(settings or {})
-        opened = settings_overlay(settings, self.mutable)
         validate_harness(harness)
         with self._lock:
             self._admit(purpose)
             index = len(self._children) + 1
-            child_id = f"{purpose[0]}{index:03d}-{uuid.uuid4().hex[:6]}"
+            child_id = f"{name or purpose[0] + format(index, '03d')}-{uuid.uuid4().hex[:6]}"
+            if not _ID.fullmatch(child_id):
+                raise ChildRunError("invalid child name", "invalid")
             root = self.host.run_dir / CHILDREN_DIR / child_id
             root.mkdir(parents=True)
             frozen = root / "harness"
@@ -601,14 +521,13 @@ class ChildRunService:
             validate_harness(frozen)
             folder = _socket_folder()
             control = {"child_id": child_id, "purpose": purpose, "socket": str(folder / "control.sock"),
-                       "parent_pid": os.getpid(),
-                       "ssh": purpose == "exploration" and self.limits.exploration_ssh}
+                       "parent_pid": os.getpid(), "ssh": self.limits.ssh}
             platform = {"run_dir": str(root / "run"), "child_control": control,
                         "agent": {"harness_profile": str(frozen), "session_id": "child-" + child_id}}
             if self.budget:
                 platform["task_setup"] = {"options": {"overrides": {"budget": self.budget}}}
-            # The author's patches, then the parent Agent's settings, then this platform binding.
-            overlay = [*self.patches, opened, platform]
+            # The config author's patches, then this platform binding.
+            overlay = [*self.patches, platform]
             source = self.source_path
             if source is None:
                 source = root / "source.json"
@@ -619,8 +538,7 @@ class ChildRunService:
             except (ValueError, KeyError, TypeError, OSError) as error:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise ChildRunError("child configuration rejected: " + scrub(str(error))[:500], "invalid") from None
-            child = _Child(child_id, purpose, root, path_identity(frozen)["sha256"], settings,
-                           control["socket"], time.time())
+            child = _Child(child_id, purpose, root, path_identity(frozen)["sha256"], control["socket"], time.time())
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith("RSI_AGENT_GATE") and key != "RSIPLAT_SSH_DIR"}
             with (root / "controller.out").open("w") as out, (root / "controller.log").open("w") as err:
@@ -631,8 +549,7 @@ class ChildRunService:
             self._children[child_id] = child
             self._write(child)
         self.host.trajectory_journal().append("child_run_started", child_id=child_id, purpose=purpose,
-                                              harness_sha256=child.harness_sha256, settings=sorted(settings),
-                                              pid=child.process.pid)
+                                              harness_sha256=child.harness_sha256, pid=child.process.pid)
         self.host.ledger.record(_note_kind(), ref="child:" + child_id, charged=False, note="child_run_started",
                                 data={"purpose": purpose, "harness_sha256": child.harness_sha256})
         return child_id
@@ -730,13 +647,10 @@ class ChildRunService:
         return [self.public(child) for child in children]
 
     def public(self, child: _Child) -> dict:
-        """What the parent Agent sees of a child: no scores of exploration children."""
-        view = {"child_id": child.id, "purpose": child.purpose, "state": child.state,
-                "harness_sha256": child.harness_sha256, "settings": child.settings,
-                "started_at": child.started_at, "ended_at": child.ended_at,
-                "ok": child.result.get("ok"), "stop": child.result.get("stop"),
-                "ssh": child.purpose == "exploration" and self.limits.exploration_ssh}
-        return view
+        """What the parent Agent sees of its child run."""
+        return {"child_id": child.id, "purpose": child.purpose, "state": child.state,
+                "harness_sha256": child.harness_sha256, "started_at": child.started_at, "ended_at": child.ended_at,
+                "ok": child.result.get("ok"), "stop": child.result.get("stop"), "ssh": self.limits.ssh}
 
     def control(self, child_id: str) -> ChildControlClient:
         child = self.get(child_id)
@@ -819,195 +733,3 @@ def retained_trace(run_dir: Path) -> bytes | None:
         if not member.isfile():
             return None
         return bundle.extractfile(member).read()
-
-
-class ChildAction:
-    """Parent Agent operations on its own children (``rsiplat child ...``).
-
-    Views read a child's Agent-visible material only: its Monitor trajectory,
-    its Agent's harness event log, and files in its Agent workspace. Evaluator
-    state (``heval``, references, private task files) is never served.
-    """
-
-    OPERATIONS = ("list", "status", "trajectory", "trace", "files", "read", "start", "stop",
-                  "ssh_grant", "ssh_revoke")
-
-    def __init__(self, service: ChildRunService, workspace: Path):
-        self.service, self.workspace = service, Path(workspace).resolve()
-
-    def describe(self):
-        limits = self.service.limits
-        return {"operations": list(self.OPERATIONS), "max_children": limits.max_children,
-                "max_concurrent": limits.max_concurrent, "max_exploration": limits.max_exploration,
-                "exploration_ssh": limits.exploration_ssh, "parent_mutable": list(self.service.mutable)}
-
-    def close(self):
-        self.service.close()
-
-    def call(self, op: str, payload: Mapping) -> Any:
-        if op == "describe":
-            return self.describe()
-        if op not in self.OPERATIONS:
-            raise ChildRunError("unknown child operation", "invalid")
-        return getattr(self, "_" + op)(dict(payload))
-
-    # -- views
-    def _list(self, payload):
-        return {"children": self.service.list()}
-
-    def _status(self, payload):
-        child = self.service.get(payload.get("child"))
-        view = self.service.public(child)
-        if child.state == "running":
-            try:
-                view["live"] = self.service.control(child.id).call("status")
-            except ChildRunError as error:
-                view["live"] = {"unavailable": error.code}
-        return view
-
-    def _trajectory_file(self, child) -> Path:
-        run = child.run_dir
-        generations = sorted((run / "generations").glob("gen*"), key=lambda p: int(p.name[3:] or 0))
-        return (generations[-1] if generations and not (run / "monitor_trajectory.jsonl").is_file()
-                else run) / "monitor_trajectory.jsonl"
-
-    def _trajectory(self, payload):
-        child = self.service.get(payload.get("child"))
-        after, limit = int(payload.get("after", 0)), min(int(payload.get("limit", 100)), 500)
-        path = self._trajectory_file(child)
-        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        events = []
-        for line in lines[after:after + limit]:
-            try:
-                events.append(json.loads(scrub(line)))
-            except json.JSONDecodeError:
-                continue
-        return {"child": child.id, "events": events, "next": after + len(lines[after:after + limit]),
-                "total": len(lines)}
-
-    def _trace(self, payload):
-        child = self.service.get(payload.get("child"))
-        offset = int(payload.get("offset", 0))
-        limit = min(int(payload.get("limit", _READ_LIMIT)), 1 << 20)
-        raw = bool(payload.get("raw", False))
-        if child.state == "running":
-            observed = self.service.control(child.id).call("trace", offset=offset, limit=limit)
-            data, size, source = base64.b64decode(observed["data"]), observed["size"], "live"
-        else:
-            whole = retained_trace(child.run_dir)
-            if whole is None:
-                return {"child": child.id, "source": "none", "events": [], "next_offset": offset, "size": -1}
-            data, size, source = whole[offset:offset + limit], len(whole), "retained"
-        # Only whole lines; the next call resumes at the first incomplete one.
-        cut = data[:data.rfind(b"\n") + 1]
-        complete = scrub(cut.decode("utf-8", "replace"))
-        result = {"child": child.id, "source": source, "size": size, "next_offset": offset + len(cut)}
-        if raw:
-            result["text"] = complete
-        else:
-            max_chars = min(int(payload.get("max_chars", 2000)), 20000)
-            result["events"] = [event for line in complete.splitlines()
-                                if (event := project_trace_line(line, max_chars)) is not None]
-        return result
-
-    def _workspace(self, child) -> Path:
-        mount = child.run_dir / "rsi_mount.json"
-        if not mount.is_file():
-            raise ChildRunError("the child workspace is not bound yet", "not_ready")
-        return Path(json.loads(mount.read_text(encoding="utf-8"))["agent_root"]).resolve()
-
-    def _child_path(self, child, relative) -> Path:
-        root = self._workspace(child)
-        relative = str(relative or ".")
-        if PurePosixPath(relative).is_absolute() or ".." in PurePosixPath(relative).parts:
-            raise ChildRunError("child paths are relative to its workspace", "invalid")
-        path = root / relative
-        cursor = root
-        for part in PurePosixPath(relative).parts:
-            cursor = cursor / part
-            if cursor.is_symlink():
-                raise ChildRunError("child path crosses a link", "policy")
-        if not path.resolve().is_relative_to(root):
-            raise ChildRunError("child path leaves its workspace", "policy")
-        return path
-
-    def _files(self, payload):
-        child = self.service.get(payload.get("child"))
-        path = self._child_path(child, payload.get("path"))
-        if not path.is_dir():
-            raise ChildRunError("not a directory in the child workspace", "invalid")
-        entries = []
-        try:
-            items = sorted(path.iterdir())[:1000]
-        except PermissionError:
-            raise ChildRunError("directory is not readable", "policy") from None
-        for item in items:
-            try:
-                info = item.lstat()
-            except OSError:
-                continue
-            entries.append({"name": item.name, "type": "link" if item.is_symlink() else "dir" if item.is_dir() else "file",
-                            "size": info.st_size})
-        return {"child": child.id, "path": str(payload.get("path") or "."), "entries": entries}
-
-    def _read(self, payload):
-        child = self.service.get(payload.get("child"))
-        path = self._child_path(child, payload.get("path"))
-        if path.is_symlink() or not path.is_file():
-            raise ChildRunError("not a file in the child workspace", "invalid")
-        offset, limit = int(payload.get("offset", 0)), min(int(payload.get("limit", 65536)), _READ_LIMIT)
-        try:
-            with path.open("rb") as stream:
-                stream.seek(offset)
-                data = stream.read(limit)
-        except PermissionError:
-            raise ChildRunError("file is not readable", "policy") from None
-        return {"child": child.id, "path": payload.get("path"), "offset": offset, "size": path.stat().st_size,
-                "text": scrub(data.decode("utf-8", "replace"))}
-
-    # -- exploration
-    def _start(self, payload):
-        relative = payload.get("harness")
-        if not isinstance(relative, str) or PurePosixPath(relative).is_absolute() or ".." in PurePosixPath(relative).parts:
-            raise ChildRunError("start needs a harness directory relative to your workspace", "invalid")
-        harness = (self.workspace / relative).resolve()
-        if not harness.is_relative_to(self.workspace):
-            raise ChildRunError("harness path leaves your workspace", "policy")
-        try:
-            child_id = self.service.start(purpose="exploration", harness=harness, settings=payload.get("settings"))
-        except ValueError as error:
-            raise ChildRunError("harness rejected: " + str(error), "invalid") from None
-        return self.service.public(self.service.get(child_id))
-
-    def _exploration(self, payload):
-        child = self.service.get(payload.get("child"))
-        if child.purpose != "exploration":
-            raise ChildRunError("scoring children are observed only", "policy")
-        return child
-
-    def _stop(self, payload):
-        child = self._exploration(payload)
-        self.service.stop(child.id, reason="parent_agent")
-        return self.service.public(child)
-
-    def _ssh_grant(self, payload):
-        child = self._exploration(payload)
-        grant = self.service.control(child.id).call("ssh_grant", lease=str(payload.get("lease") or ""),
-                                                    public_key=str(payload.get("public_key") or ""))
-        self.service.host.ledger.record(_note_kind(), ref="child:" + child.id, charged=False, note="child_ssh_grant",
-                                        data={"lease": payload.get("lease"), "grant_id": grant.get("grant_id"),
-                                              "key_sha256": grant.get("key_sha256")})
-        return grant
-
-    def _ssh_revoke(self, payload):
-        child = self._exploration(payload)
-        result = self.service.control(child.id).call("ssh_revoke", lease=str(payload.get("lease") or ""),
-                                                     grant_id=str(payload.get("grant_id") or ""))
-        self.service.host.ledger.record(_note_kind(), ref="child:" + child.id, charged=False, note="child_ssh_revoke",
-            data={"lease": payload.get("lease"), "grant_id": payload.get("grant_id"),
-                  "record_sha256": hashlib.sha256(result.get("record", "").encode()).hexdigest()})
-        return {"revoked": True}
-
-    def open_ssh_tunnel(self, payload) -> socket.socket:
-        child = self._exploration(payload)
-        return self.service.control(child.id).tunnel(str(payload.get("lease") or ""), str(payload.get("grant_id") or ""))

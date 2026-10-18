@@ -121,7 +121,7 @@ class AgentGateHandler:
         task_actions: Any | None = None,
         training_action: Any | None = None,
         inference_action: Any | None = None,
-        child_action: Any | None = None,
+        layer_action: Any | None = None,
     ):
         self._client = client
         self._resolve = artifacts_resolve
@@ -132,7 +132,7 @@ class AgentGateHandler:
         self._task_actions = task_actions
         self._training_action = training_action
         self._inference_action = inference_action
-        self._child_action = child_action
+        self._layer_action = layer_action
         self._as_host = False
 
     def set_eval_broker(self, broker: Any | None) -> None:
@@ -146,8 +146,8 @@ class AgentGateHandler:
 
     def set_inference_action(self,action):self._inference_action=action
 
-    def set_child_action(self, action) -> None:
-        self._child_action = action
+    def set_layer_action(self, action) -> None:
+        self._layer_action = action
 
     def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Host enters through this gate. Sealed roles such as HEVAL are allowed.
@@ -167,7 +167,7 @@ class AgentGateHandler:
             task_actions=self._task_actions,
             training_action=self._training_action,
             inference_action=self._inference_action,
-            child_action=self._child_action,
+            layer_action=self._layer_action,
         )
         host._as_host = True
         return host._dispatch(req)
@@ -179,6 +179,12 @@ class AgentGateHandler:
         op = str(req.get("op") or "").strip()
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
+        if self._layer_action is not None and not self._as_host:
+            from rsiplat.layers import LayerError
+            try:
+                self._layer_action.check_round_start(op)
+            except LayerError as error:
+                return _err(error, typ="LayerError", code=error.code)
         if op in {"eval.task_view", "eval.submit_attempt", "eval.submit_reference", "eval.last_result", "eval.request_final", "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel"}:
             try:
                 return self._op_eval(op, req)
@@ -207,19 +213,19 @@ class AgentGateHandler:
                 except TaskActionError:raise
                 except Exception as error:
                     raise TaskActionError('research operation failed; private diagnostics retained') from error
-            if op.startswith("child."):
+            if op.startswith("layer."):
                 from rsiplat.child_runs import ChildRunError
                 if self._as_host:
-                    raise PermissionError("child run operations require an Agent request")
-                if self._child_action is None:
-                    raise ChildRunError("this run has no child runs configured", "not_configured")
+                    raise PermissionError("layer operations require an Agent request")
+                if self._layer_action is None:
+                    raise ChildRunError("this run is not a layer of a stack", "not_configured")
                 try:
-                    return _ok(self._child_action.call(op.split(".", 1)[1],
+                    return _ok(self._layer_action.call(op.split(".", 1)[1],
                                                        {key: value for key, value in req.items() if key != "op"}))
                 except ChildRunError as error:
-                    return _err(error, typ="ChildRunError", code=error.code)
+                    return _err(error, typ="LayerError", code=error.code)
                 except Exception as error:
-                    raise ChildRunError("child run operation failed; diagnostics retained by Host") from error
+                    raise ChildRunError("layer operation failed; diagnostics retained by Host") from error
             if op.startswith("action."):
                 from rsiplat.task_actions import TaskActionError
                 if self._task_actions is None:
@@ -626,8 +632,8 @@ class AgentGateServer:
 
     def set_inference_action(self,action):self._handler.set_inference_action(action)
 
-    def set_child_action(self, action) -> None:
-        self._handler.set_child_action(action)
+    def set_layer_action(self, action) -> None:
+        self._handler.set_layer_action(action)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""
@@ -896,8 +902,8 @@ class AgentGateServer:
         if op == "lease.ssh_tunnel":
             self._handle_ssh_tunnel(conn, raw)
             return
-        if op == "child.ssh_tunnel":
-            self._handle_child_ssh_tunnel(conn, raw)
+        if op == "layer.ssh_tunnel":
+            self._handle_layer_ssh_tunnel(conn, raw)
             return
         # Interactive: Session-mediated REPL (unit isolation + denylist). Never Host bash -i.
         if op == "lease.connect" and (
@@ -970,37 +976,36 @@ class AgentGateServer:
             self._journal_event("lease.ssh_tunnel", lease_id=str(lid), grant_id=grant_id, phase="close",
                                 bytes_in=tunnel.bytes_in, bytes_out=tunnel.bytes_out)
 
-    def _handle_child_ssh_tunnel(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
-        """Relay the parent Agent's ssh bytes to a unit of one of its exploration children.
+    def _handle_layer_ssh_tunnel(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
+        """Relay the Agent's ssh bytes to a unit of the layer below it.
 
-        Same protocol as ``lease.ssh_tunnel``; the child's control socket opens the
-        unit side through the child's own gateway and grant.
+        Same protocol as ``lease.ssh_tunnel``; the lower layer's control socket
+        opens the unit side through that run's own gateway and grant.
         """
         from rsiplat.child_runs import ChildRunError, _pump
-        action = self._handler._child_action  # noqa: SLF001
+        action = self._handler._layer_action  # noqa: SLF001
         try:
             if action is None:
-                raise ChildRunError("this run has no child runs configured", "not_configured")
+                raise ChildRunError("this run is not a layer of a stack", "not_configured")
             upstream = action.open_ssh_tunnel({key: value for key, value in raw.items() if key != "op"})
         except ChildRunError as error:
-            resp = _err(error, typ="ChildRunError", code=error.code)
+            resp = _err(error, typ="LayerError", code=error.code)
             self._audit(raw, resp)
             conn.sendall((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
             return
         except Exception as error:  # noqa: BLE001
-            resp = _err(RuntimeError("child ssh tunnel failed"), typ=type(error).__name__)
+            resp = _err(RuntimeError("layer ssh tunnel failed"), typ=type(error).__name__)
             self._audit(raw, resp)
             conn.sendall((json.dumps(resp, separators=(",", ":")) + "\n").encode("utf-8"))
             return
-        self._audit(raw, {"ok": True, "result": {"mode": "child_ssh_tunnel"}})
-        fields = {"child": str(raw.get("child") or ""), "lease_id": str(raw.get("lease") or ""),
-                  "grant_id": str(raw.get("grant_id") or "")}
-        self._journal_event("child.ssh_tunnel", phase="open", **fields)
+        self._audit(raw, {"ok": True, "result": {"mode": "layer_ssh_tunnel"}})
+        fields = {"lease_id": str(raw.get("lease") or ""), "grant_id": str(raw.get("grant_id") or "")}
+        self._journal_event("layer.ssh_tunnel", phase="open", **fields)
         conn.sendall((json.dumps(_ok({"mode": "ssh_tunnel"}), separators=(",", ":")) + "\n").encode("utf-8"))
         conn.settimeout(None)
         counted = [0]
         _pump(conn, upstream, on_bytes=lambda n: counted.__setitem__(0, counted[0] + n))
-        self._journal_event("child.ssh_tunnel", phase="close", bytes_out=counted[0], **fields)
+        self._journal_event("layer.ssh_tunnel", phase="close", bytes_out=counted[0], **fields)
 
     def _handle_connect_shell(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
         """Interactive connect via Session / open_channel (not Host bash -i).

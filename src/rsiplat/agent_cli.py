@@ -579,16 +579,16 @@ def cmd_ssh(args: argparse.Namespace) -> int:
     return EXIT_ERROR  # unreachable
 
 
-def child_ssh_setup(child: str, lease: str, *, regrant: bool = False) -> Path:
-    """``ssh_setup`` for a unit of one of this run's exploration children; alias ``rsi-<child>-<lease>``."""
-    return _ssh_config(f"{child}--{lease}", f"rsi-{child}-{lease}", lambda public: _call(
-        "child.ssh_grant", {"child": child, "lease": lease, "public_key": public}),
-        lambda grant: ["child-ssh-proxy", child, lease, grant["grant_id"]], regrant=regrant)
+def layer_ssh_setup(lease: str, *, regrant: bool = False) -> Path:
+    """``ssh_setup`` for a unit of the layer below this one; alias ``rsi-lower-<lease>``."""
+    return _ssh_config(f"lower--{lease}", f"rsi-lower-{lease}", lambda public: _call(
+        "layer.ssh_grant", {"lease": lease, "public_key": public}),
+        lambda grant: ["layer-ssh-proxy", lease, grant["grant_id"]], regrant=regrant)
 
 
-def cmd_child_ssh(args: argparse.Namespace) -> int:
+def cmd_layer_ssh(args: argparse.Namespace) -> int:
     try:
-        config = child_ssh_setup(args.child, args.lease, regrant=args.regrant)
+        config = layer_ssh_setup(args.lease, regrant=args.regrant)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_REJECTED if "refused" in str(exc) else EXIT_ERROR
@@ -596,20 +596,20 @@ def cmd_child_ssh(args: argparse.Namespace) -> int:
         print(config)
         return EXIT_OK
     sys.stdout.flush()
-    os.execvp("ssh", ["ssh", "-F", str(config), f"rsi-{args.child}-{args.lease}", *getattr(args, "argv", [])])
+    os.execvp("ssh", ["ssh", "-F", str(config), f"rsi-lower-{args.lease}", *getattr(args, "argv", [])])
     return EXIT_ERROR  # unreachable
 
 
-def cmd_child_ssh_proxy(args: argparse.Namespace) -> int:
-    return _ssh_proxy({"op": "child.ssh_tunnel", "child": args.child, "lease": args.lease, "grant_id": args.grant_id},
-                      f"rsiplat child ssh {args.child} {args.lease} --regrant")
+def cmd_layer_ssh_proxy(args: argparse.Namespace) -> int:
+    return _ssh_proxy({"op": "layer.ssh_tunnel", "lease": args.lease, "grant_id": args.grant_id},
+                      f"rsiplat layer ssh {args.lease} --regrant")
 
 
-def cmd_child(args: argparse.Namespace) -> int:
-    op = args.child_cmd
+def cmd_layer(args: argparse.Namespace) -> int:
+    op = args.layer_cmd
     payload: dict[str, Any] = {}
-    if getattr(args, "child", None):
-        payload["child"] = args.child
+    if getattr(args, "layer", None) is not None:
+        payload["layer"] = args.layer
     if op == "trajectory":
         payload.update(after=args.after, limit=args.limit)
     elif op == "trace":
@@ -618,19 +618,11 @@ def cmd_child(args: argparse.Namespace) -> int:
         payload["path"] = args.path
         if op == "read":
             payload.update(offset=args.offset, limit=args.limit)
-    elif op == "start":
-        settings = {}
-        for item in args.set or ():
-            pointer, sep, value = item.partition("=")
-            if not sep:
-                print("Error: --set takes POINTER=JSON", file=sys.stderr)
-                return EXIT_USAGE
-            try:
-                settings[pointer] = json.loads(value)
-            except json.JSONDecodeError:
-                settings[pointer] = value
-        payload.update(harness=args.harness, settings=settings)
-    return _emit_response(_call("child." + op, payload, timeout_s=float(args.timeout)), raw=args.raw)
+    elif op in {"commit", "pass", "revert"}:
+        payload["message"] = args.message
+        if op == "revert":
+            payload["version"] = args.version
+    return _emit_response(_call("layer." + op, payload, timeout_s=float(args.timeout)), raw=args.raw)
 
 
 def cmd_ssh_proxy(args: argparse.Namespace) -> int:
@@ -869,19 +861,23 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument('--changed-surface',required=True)
         operation.add_argument('--timeout',type=float,default=30)
         operation.set_defaults(func=cmd_training)
-    child = sub.add_parser("child", help="this run's child runs (lower layer): observe, explore, ssh")
-    child_sub = child.add_subparsers(dest="child_cmd", required=True)
-    for command, text in (("describe", "child-run limits and the settings open to you"),
-                          ("list", "children of this run"), ("status", "one child and its live units"),
-                          ("trajectory", "the child's Monitor trajectory events"),
-                          ("trace", "the child Agent's harness events (reasoning, tool calls, results)"),
-                          ("files", "list a directory of the child's Agent workspace"),
-                          ("read", "read a file of the child's Agent workspace"),
-                          ("start", "start an exploration child with a harness from your workspace"),
-                          ("stop", "stop an exploration child")):
-        operation = child_sub.add_parser(command, help=text)
-        if command not in {"describe", "list", "start"}:
-            operation.add_argument("child")
+    layer = sub.add_parser("layer", help="this layer's place in a layer stack: observe the layers below, "
+                           "decide at an activation")
+    layer_sub = layer.add_subparsers(dest="layer_cmd", required=True)
+    for command, text in (("describe", "your layer index and the operations open to you"),
+                          ("status", "the lower layer run, its live units and your open activation"),
+                          ("history", "base task round scores, your activations and the lower harness versions"),
+                          ("trajectory", "a lower layer's Monitor trajectory events"),
+                          ("trace", "a lower layer Agent's harness events (reasoning, tool calls, results)"),
+                          ("files", "list a directory of a lower layer's Agent workspace"),
+                          ("read", "read a file of a lower layer's Agent workspace"),
+                          ("commit", "apply your edited lower harness and end this activation"),
+                          ("pass", "end this activation without a change"),
+                          ("revert", "give the lower layer an earlier harness version and end this activation")):
+        operation = layer_sub.add_parser(command, help=text)
+        if command in {"trajectory", "trace", "files", "read"}:
+            operation.add_argument("--layer", type=int, default=None,
+                                   help="which layer below (default: the one directly below you)")
         if command == "trajectory":
             operation.add_argument("--after", type=int, default=0)
             operation.add_argument("--limit", type=int, default=100)
@@ -895,22 +891,21 @@ def build_parser() -> argparse.ArgumentParser:
         if command == "read":
             operation.add_argument("--offset", type=int, default=0)
             operation.add_argument("--limit", type=int, default=65536)
-        if command == "start":
-            operation.add_argument("--harness", required=True, help="harness directory (AGENTS.md, skills/) in your workspace")
-            operation.add_argument("--set", action="append", metavar="POINTER=JSON",
-                                   help="a child setting the child config opens (rsiplat child describe)")
-        operation.add_argument("--timeout", type=float, default=120)
-        operation.set_defaults(func=cmd_child)
-    child_ssh = child_sub.add_parser("ssh", help="ssh into a unit of an exploration child: ssh <child> <lease> [-- cmd…]")
-    child_ssh.add_argument("child")
-    child_ssh.add_argument("lease", help="unit lease id from `rsiplat child status <child>`")
-    child_ssh.add_argument("--setup-only", action="store_true", help="print the ssh config path (for scp/rsync)")
-    child_ssh.add_argument("--regrant", action="store_true")
-    child_ssh.set_defaults(func=cmd_child_ssh, argv=[])
-    child_proxy = sub.add_parser("child-ssh-proxy", help=argparse.SUPPRESS)
-    for name in ("child", "lease", "grant_id"):
-        child_proxy.add_argument(name)
-    child_proxy.set_defaults(func=cmd_child_ssh_proxy)
+        if command == "revert":
+            operation.add_argument("version", help="an earlier version such as v002 (rsiplat layer history)")
+        if command in {"commit", "pass", "revert"}:
+            operation.add_argument("-m", "--message", required=True, help="what you decided and why")
+        operation.add_argument("--timeout", type=float, default=300)
+        operation.set_defaults(func=cmd_layer)
+    layer_ssh = layer_sub.add_parser("ssh", help="ssh into a unit of the layer below: ssh <lease> [-- cmd…]")
+    layer_ssh.add_argument("lease", help="unit lease id from `rsiplat layer status`")
+    layer_ssh.add_argument("--setup-only", action="store_true", help="print the ssh config path (for scp/rsync)")
+    layer_ssh.add_argument("--regrant", action="store_true")
+    layer_ssh.set_defaults(func=cmd_layer_ssh, argv=[])
+    layer_proxy = sub.add_parser("layer-ssh-proxy", help=argparse.SUPPRESS)
+    for name in ("lease", "grant_id"):
+        layer_proxy.add_argument(name)
+    layer_proxy.set_defaults(func=cmd_layer_ssh_proxy)
     action = sub.add_parser("action", help="configured task actions selected before startup")
     action_sub = action.add_subparsers(dest="action_cmd", required=True)
     listing = action_sub.add_parser("list", help="declared actions and actual capabilities")
@@ -935,7 +930,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(argv_list) >= 2 and argv_list[0] == "lease" and argv_list[1] == "exec" and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, exec_argv = argv_list[:i], argv_list[i + 1 :]
-    elif len(argv_list) >= 1 and (argv_list[0] in ("connect", "ssh") or argv_list[:2] == ["child", "ssh"]) \
+    elif len(argv_list) >= 1 and (argv_list[0] in ("connect", "ssh") or argv_list[:2] == ["layer", "ssh"]) \
             and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, connect_argv = argv_list[:i], argv_list[i + 1 :]
@@ -949,7 +944,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if exec_argv is not None and getattr(args, "lease_cmd", None) == "exec":
         args.argv = exec_argv
-    if connect_argv is not None and getattr(args, "command", None) in ("connect", "ssh", "child"):
+    if connect_argv is not None and getattr(args, "command", None) in ("connect", "ssh", "layer"):
         args.argv = connect_argv
 
     try:

@@ -408,7 +408,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
 
     if "recursive_rsi" in manifest:
         raise TaskPackageError("manifest recursive_rsi was retired; a multi-layer run is a run config "
-                               "whose evaluation is the child-run plugin (docs/MULTILAYER_RSI.md)")
+                               "whose evaluation is the layer plugin (docs/MULTILAYER_RSI.md)")
 
     run_intent: RunIntent
     run_intent_rel = manifest.get("run_intent")

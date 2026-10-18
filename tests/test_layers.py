@@ -1,0 +1,512 @@
+"""Layer stacks: activation policies, harness versions, boundaries, the top-down cascade, runners, the plugin."""
+import json
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.child_runs import ChildRunError
+from rsiplat.layers import (AgentProfile, BaseLayerAction, HarnessVersions, LayerAction, LayerCoordinator,
+                            LayerError, LayerLink, ScheduleActivation, StalledActivation, base_notice,
+                            harness_diff, load_activation, round_scores)
+
+
+def _harness(root: Path, text: str = "# Agent\nwork carefully\n", skills=None) -> Path:
+    (root / "skills").mkdir(parents=True, exist_ok=True)
+    (root / "AGENTS.md").write_text(text)
+    for name, body in (skills or {"base": "first skill"}).items():
+        (root / "skills" / f"{name}.md").write_text(f"---\nname: {name}\ndescription: {name} skill\n---\n{body}\n")
+    return root
+
+
+class _Journal:
+    def __init__(self):
+        self.events = []
+
+    def append(self, event, **fields):
+        self.events.append((event, fields))
+
+
+class _Broker:
+    def __init__(self, maximum=10):
+        self.completed, self.maximum = 0, maximum
+
+    def iteration_status(self):
+        return {"completed_attempts": self.completed,
+                "iteration_stop": {"mode": "attempts", "max_attempts": self.maximum, "min_attempts": 1}}
+
+
+class _Host:
+    def __init__(self, root: Path, *, broker=None):
+        self.run_dir = root / "run"
+        self.workspace = root / "workspace"
+        (self.run_dir / "control").mkdir(parents=True)
+        self.workspace.mkdir(parents=True)
+        (self.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(self.workspace)}))
+        self.journal = _Journal()
+        self.broker = broker
+        self.layer_link = None
+
+    def trajectory_journal(self):
+        return self.journal
+
+    def evaluation_session(self):
+        return self.broker
+
+    def profile_text(self, name="AGENTS.md"):
+        path = self.workspace / "harness/dsh/profile" / name
+        return path.read_text() if path.is_file() else None
+
+
+# ------------------------------------------------------------ activation
+def test_schedule_and_stalled_policies():
+    schedule = ScheduleActivation(first_round=2, every=3, max_activations=2)
+    assert [r for r in range(1, 12) if schedule.active({"round": r, "activations": []})] == [2, 5, 8, 11]
+    assert not schedule.active({"round": 5, "activations": [2, 5]})
+    stalled = StalledActivation(patience=2, min_gap=2)
+    rows = lambda *scores: [{"score": s} for s in scores]  # noqa: E731
+    assert not stalled.active({"round": 2, "rounds": rows(0.3, 0.4)})
+    assert stalled.active({"round": 3, "rounds": rows(0.4, 0.3, 0.35)})
+    assert not stalled.active({"round": 3, "rounds": rows(0.3, 0.3, 0.5)})
+    assert not stalled.active({"round": 4, "rounds": rows(0.4, 0.3, 0.35, 0.2), "last_activation_round": 3})
+    assert isinstance(load_activation(None), ScheduleActivation)
+    assert isinstance(load_activation({"plugin": "stalled", "options": {"patience": 3}}), StalledActivation)
+    for bad in ({"plugin": "nope"}, {"plugin": "schedule", "options": {"every": 0}}, {"plugin": "schedule", "x": 1}):
+        with pytest.raises(ValueError):
+            load_activation(bad)
+
+
+# ------------------------------------------------------------ harness files
+def test_versions_are_append_only_and_applied_before_logging(tmp_path):
+    versions = HarnessVersions(tmp_path / "versions")
+    first = versions.add(_harness(tmp_path / "h0"), round_=0, kind="initial", note="start", author="config")
+    assert first["version"] == "v000" and first["parent"] is None and first["files"] == ["AGENTS.md", "skills/base.md"]
+
+    def refuse(path, version):
+        raise ChildRunError("lower not held", "policy")
+    with pytest.raises(ChildRunError):
+        versions.add(_harness(tmp_path / "h1", "# v1"), round_=1, kind="commit", note="x", author="L1", apply=refuse)
+    assert [r["version"] for r in versions.records()] == ["v000"]
+    applied = []
+    second = versions.add(_harness(tmp_path / "h2", "# v1"), round_=1, kind="commit", note="sk-abcdefghijklmnopq",
+                          author="L1", apply=lambda path, version: applied.append((path.name, version)))
+    assert second["version"] == "v001" and second["parent"] == "v000" and applied == [("v001", "v001")]
+    assert "sk-" not in second["note"] and any(p.name.startswith("v001.unapplied-") for p in versions.root.iterdir())
+    assert versions.current()["version"] == "v001"
+    for bad in ("v9", "x001", "v010"):
+        with pytest.raises(LayerError):
+            versions.path(bad)
+    bad = _harness(tmp_path / "bad")
+    (bad / "run.sh").write_text("x")
+    with pytest.raises(ValueError):
+        versions.add(bad, round_=2, kind="commit", note="x", author="L1")
+    assert "+# v1" in harness_diff(versions.path("v000"), versions.path("v001"))
+
+
+def test_profile_install_replaces_only_harness_files(tmp_path):
+    host = _Host(tmp_path / "base")
+    initial = _harness(tmp_path / "h0", skills={"old": "x", "keep": "y"})
+    profile = AgentProfile(host, "dsh", initial)
+    root = host.workspace / "harness/dsh/profile"
+    (root / "skills").mkdir(parents=True)
+    for name in ("old", "keep", "rsiplat-startup"):
+        (root / "skills" / f"{name}.md").write_text(name)
+    (root / "sessions").mkdir()
+    files = profile.install(_harness(tmp_path / "h1", "# new", skills={"keep": "z"}), "v001")
+    assert files == ["AGENTS.md", "skills/keep.md"] and profile.version == "v001"
+    assert sorted(p.name for p in (root / "skills").iterdir()) == ["keep.md", "rsiplat-startup.md"]
+    assert (root / "AGENTS.md").read_text() == "# new" and (root / "sessions").is_dir()
+
+
+def test_round_scores_read_the_base_runs_evaluated_submissions(tmp_path):
+    (tmp_path / "monitor_trajectory.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [
+        {"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3, "rationale": "Bearer abcdefghijkl"},
+        {"event": "submit", "ok": False, "attempt_id": "bad"},
+        {"event": "eval.wait"},
+        {"event": "submit", "ok": True, "attempt_id": "eval-2", "aggregate": True}]) + "not json\n")
+    rows = round_scores(tmp_path)
+    assert [(r["round"], r["attempt_id"], r["score"]) for r in rows] == [(1, "eval-1", 0.3), (2, "eval-2", None)]
+    assert "Bearer abc" not in rows[0]["rationale"]
+    assert round_scores(tmp_path / "missing") == []
+
+
+# ------------------------------------------------------------ base run
+def test_base_run_holds_after_each_round_until_released(tmp_path):
+    broker = _Broker(maximum=3)
+    host = _Host(tmp_path / "base", broker=broker)
+    link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "h0")), index=0)
+    action = BaseLayerAction(link, host)
+    assert action.call("describe", {})["role"] == "base"
+    assert action.call("turn_end", {}) == {"hold": False}
+    action.check_round_start("train.submit")
+    broker.completed = 1
+    with pytest.raises(LayerError) as review:
+        action.check_round_start("train.evaluate")
+    assert review.value.code == "layer_review"
+    action.check_round_start("eval.request_final")
+    action.check_round_start("eval.wait")
+    assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+    assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+    assert action.call("resume", {"round": 1, "timeout": 0.05}) == {"released": False, "round": 1}
+    with pytest.raises(LayerError):
+        link.release(2, None)
+    new = _harness(tmp_path / "h1", "# round two rules", skills={"base": "x", "extra": "y"})
+    assert link.apply_harness(str(new), "v001", "stop retrying ids")["installed"] == "v001"
+    assert host.profile_text() == "# round two rules"
+    released = {}
+    threading.Timer(0.1, lambda: link.release(1, "keep going")).start()
+    released.update(action.call("resume", {"round": 1, "timeout": 5}))
+    assert released["released"] is True
+    assert "v001" in released["notice"] and "# round two rules" in released["notice"]
+    assert "skills/extra.md" in released["notice"] and released["notice"].endswith("keep going")
+    action.check_round_start("train.submit")
+    assert action.call("turn_end", {}) == {"hold": False}
+    with pytest.raises(LayerError, match="only while"):
+        link.apply_harness(str(new), "v002", "late")
+    broker.completed = 3  # the final round: nothing follows, so no hold
+    assert action.call("turn_end", {}) == {"hold": False}
+    assert base_notice({"round": 2}) == ""
+    events = [event for event, _ in host.journal.events]
+    assert events == ["layer_boundary_held", "layer_harness_installed", "layer_boundary_released"]
+
+
+# ------------------------------------------------------------ the stack
+class _Child:
+    def __init__(self, host, finished):
+        self.id, self.host, self._finished = "lx-" + host.run_dir.parent.name, host, finished
+        self.run_dir = host.run_dir
+
+    @property
+    def state(self):
+        return "completed" if self._finished() else "running"
+
+    def record(self):
+        return {"state": self.state, "returncode": 0, "run_dir": str(self.run_dir),
+                "result": {"ok": True, "stop": "attempts", "task_finalization": {"ok": True, "metrics": {"m": 1}}},
+                "usage": {}}
+
+
+class _Control:
+    def __init__(self, host):
+        self.host = host
+
+    def call(self, op, **fields):
+        link = self.host.layer_link
+        if op == "status":
+            return {"layer": link.status()}
+        if op == "layer_release":
+            return link.release(fields["round"], fields.get("notice"))
+        if op == "layer_apply_harness":
+            return link.apply_harness(fields["path"], fields["version"], fields["note"])
+        if op == "trace":
+            raise ChildRunError("no live trace here", "not_ready")
+        raise AssertionError(op)
+
+
+class _Service:
+    """In-process stand-in for ChildRunService: the lower layer is a Host in this process."""
+
+    def __init__(self, lower, finished):
+        self.lower, self.child = lower, _Child(lower, finished)
+        self.started, self.closed = [], False
+
+    def start(self, *, purpose, harness, name=None):
+        self.started.append((purpose, Path(harness).name, name))
+        return self.child.id
+
+    def get(self, child_id):
+        assert child_id == self.child.id
+        return self.child
+
+    def control(self, child_id):
+        return _Control(self.lower)
+
+    def public(self, child):
+        return {"child_id": child.id, "state": child.state}
+
+    def close(self):
+        self.closed = True
+
+
+class _Stack:
+    """L0 (base) under L1..L3, each upper layer with a scripted Agent thread."""
+
+    def __init__(self, tmp_path, schedules, *, propagate_up=True, rounds=6):
+        self.order, self.notes = [], []
+        self.broker = _Broker(maximum=rounds)
+        self.base = _Host(tmp_path / "L0", broker=self.broker)
+        base_initial = _harness(tmp_path / "base-h", "# base v0")
+        self.base.layer_link = LayerLink(self.base, AgentProfile(self.base, "dsh", base_initial), index=0)
+        self.base_action = BaseLayerAction(self.base.layer_link, self.base)
+        self.base_done = False
+        layer_initial = _harness(tmp_path / "layer-h", "# layer v0")
+        self.hosts, self.coordinators, lower, lower_done = {}, {}, self.base, lambda: self.base_done
+        for index in (1, 2, 3):
+            host = _Host(tmp_path / f"L{index}")
+            if index < 3:
+                host.layer_link = LayerLink(host, AgentProfile(host, "dsh", layer_initial))
+            profile = host.layer_link.profile if host.layer_link else AgentProfile(host, "dsh", layer_initial)
+            coordinator = LayerCoordinator(
+                host, index=index, service=_Service(lower, lower_done),
+                lower_harness=base_initial if index == 1 else layer_initial, lower_is_layer=index > 1,
+                workspace=host.workspace, profile=profile, link=host.layer_link, policy=schedules[index],
+                propagate_up=propagate_up, max_turns=5, activation_timeout_s=30, poll_s=0.02)
+            self.hosts[index], self.coordinators[index] = host, coordinator
+            lower, lower_done = host, (lambda c=coordinator: c.finished)
+        self.plans = {}  # (index, round) -> ("commit", text) | ("pass",) | ("revert", version)
+        self.stop = threading.Event()
+        for coordinator in self.coordinators.values():
+            coordinator.start()
+            threading.Thread(target=self._agent, args=(coordinator,), daemon=True).start()
+
+    def _agent(self, coordinator):
+        while not self.stop.is_set():
+            state = coordinator.await_activation(0.1)
+            if state["state"] == "finished":
+                return
+            if state["state"] != "activation":
+                continue
+            self.order.append((coordinator.index, state["round"], state["kind"]))
+            self.notes.append((coordinator.index, state["round"], state["prompt"]))
+            assert coordinator.turn_end() == {"activation_open": True, "turns": 1}
+            plan = self.plans.get((coordinator.index, state["round"]), ("pass",))
+            if state["kind"] == "final":
+                with pytest.raises(LayerError, match="final review"):
+                    coordinator.commit("too late")
+                coordinator.pass_("retrospective written")
+            elif plan[0] == "commit":
+                act = coordinator.current
+                (coordinator.workspace / act["workdir"] / "AGENTS.md").write_text(plan[1])
+                coordinator.commit(f"L{coordinator.index} change after round {state['round']}")
+            elif plan[0] == "revert":
+                coordinator.revert(plan[1], "undo")
+            else:
+                coordinator.pass_("no evidence for a change")
+
+    def round(self, number, timeout=20):
+        self.broker.completed = number
+        held = self.base_action.call("turn_end", {})
+        assert held == {"hold": True, "round": number}
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            released = self.base_action.call("resume", {"round": number, "timeout": 0.2})
+            if released["released"]:
+                return released["notice"]
+        raise AssertionError(f"round {number} was never released; order so far {self.order}")
+
+    def finish(self, timeout=20):
+        self.base_done = True
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not self.coordinators[3].finished:
+            time.sleep(0.05)
+        assert self.coordinators[3].finished
+        self.stop.set()
+
+
+def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
+    schedules = {1: ScheduleActivation(first_round=1, every=1), 2: ScheduleActivation(first_round=2, every=2),
+                 3: ScheduleActivation(first_round=3, every=3)}
+    stack = _Stack(tmp_path, schedules)
+    stack.plans = {(1, 1): ("commit", "# base v1"), (2, 2): ("commit", "# layer by L2"),
+                   (3, 3): ("commit", "# layer by L3"), (1, 3): ("revert", "v000"), (1, 4): ("commit", "# base v3")}
+    notices = {n: stack.round(n) for n in range(1, 5)}
+    stack.finish()
+    rounds = [entry for entry in stack.order if entry[2] == "round"]
+    assert rounds == [(1, 1, "round"), (2, 2, "round"), (1, 2, "round"), (3, 3, "round"), (1, 3, "round"),
+                      (2, 4, "round"), (1, 4, "round")]
+    assert [entry for entry in stack.order if entry[2] == "final"] == [(1, 4, "final"), (2, 4, "final"),
+                                                                       (3, 4, "final")]
+    # L1's decisions reach the base Agent before its next round; the revert restores v0.
+    assert "v001" in notices[1] and "# base v1" in notices[1]
+    assert notices[2] == "" and "v002" in notices[3] and "# base v0" in notices[3]
+    assert stack.base.profile_text() == "# base v3"
+    c1, c2, c3 = (stack.coordinators[i] for i in (1, 2, 3))
+    assert [r["kind"] for r in c1.versions.records()] == ["initial", "commit", "revert", "commit"]
+    assert c1.versions.records()[2]["reverts"] == "v000"
+    # L2's change to L1 also became L2's and L3's harness; then L3's change to L2 moved to L2 and L3.
+    assert stack.hosts[1].profile_text() == "# layer by L2"
+    assert stack.hosts[2].profile_text() == "# layer by L3" and stack.hosts[3].profile_text() == "# layer by L3"
+    # L2 saw L3's change to its own harness in its next brief, and L1 saw L2's.
+    l2_round4 = next(text for index, round_, text in stack.notes if index == 2 and round_ == 4 and "Round" in text)
+    assert "# layer by L3" in l2_round4 and "L3" in l2_round4
+    l1_round2 = next(text for index, round_, text in stack.notes if index == 1 and round_ == 2)
+    assert "# layer by L2" in l1_round2
+    # Every layer saw the base scores (none recorded here) and records its history.
+    history = json.loads((stack.hosts[2].workspace / "layer/history.json").read_text())
+    assert [a["round"] for a in history["activations"]] == [2, 4, 4] and history["finished"] is True
+    assert (stack.hosts[1].workspace / "layer/versions/v003/AGENTS.md").read_text() == "# base v3"
+    assert c3.service.started == [("layer", "v000", None)]
+
+
+def test_propagation_can_be_switched_off(tmp_path):
+    schedules = {1: ScheduleActivation(first_round=99), 2: ScheduleActivation(first_round=1),
+                 3: ScheduleActivation(first_round=99)}
+    stack = _Stack(tmp_path, schedules, propagate_up=False)
+    stack.plans = {(2, 1): ("commit", "# layer by L2")}
+    stack.round(1)
+    stack.coordinators[1].final_review = stack.coordinators[2].final_review = False
+    stack.coordinators[3].final_review = False
+    stack.finish()
+    assert stack.hosts[1].profile_text() == "# layer by L2"
+    # Nothing installed into L2 or L3 (their workers install their initial profile).
+    assert stack.hosts[2].profile_text() is None and stack.hosts[3].profile_text() is None
+
+
+def test_activation_decisions_are_checked_and_bounded(tmp_path):
+    schedules = {1: ScheduleActivation(), 2: ScheduleActivation(first_round=99), 3: ScheduleActivation(first_round=99)}
+    stack = _Stack.__new__(_Stack)
+    stack.order, stack.notes, stack.plans = [], [], {}
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    finished = []
+    coordinator = LayerCoordinator(
+        host, index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
+        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        policy=schedules[1], max_turns=3, activation_timeout_s=30, poll_s=0.02, final_review=False)
+    action = LayerAction(coordinator)
+    coordinator.start()
+    with pytest.raises(LayerError, match="no activation is open"):
+        action.call("commit", {"message": "x"})
+    assert action.call("await", {"timeout": 0.05}) == {"state": "waiting"}
+    broker.completed = 1
+    BaseLayerAction(base.layer_link, base).call("turn_end", {})
+    state = action.call("await", {"timeout": 5})
+    assert state["state"] == "activation" and state["round"] == 1 and "Round 1" in state["prompt"]
+    again = action.call("await", {"timeout": 1})
+    assert again["activation"] == state["activation"] and "still open" in again["prompt"]
+    work = host.workspace / coordinator.current["workdir"]
+    (work / "notes.txt").write_text("x")
+    with pytest.raises(LayerError, match="harness rejected"):
+        action.call("commit", {"message": "with a stray file"})
+    (work / "notes.txt").unlink()
+    with pytest.raises(LayerError, match="-m"):
+        action.call("commit", {"message": " "})
+    with pytest.raises(LayerError, match="unknown harness version"):
+        action.call("revert", {"version": "v007", "message": "x"})
+    assert action.call("turn_end", {})["activation_open"] is True
+    assert action.call("turn_end", {})["activation_open"] is True
+    assert action.call("turn_end", {}) == {"activation_open": False}  # max_turns closes it
+    assert coordinator.activations[-1]["decision"]["auto"] is True
+    status = action.call("status", {})
+    assert status["index"] == 1 and status["lower_version"] == "v000" and status["open_activation"] is None
+    assert action.describe()["lower"] == "L0"
+    with pytest.raises(LayerError):
+        action.call("files", {"path": "../x"})
+    with pytest.raises(LayerError, match="layers below you"):
+        action.call("trajectory", {"layer": 1})
+    (base.workspace / "data").mkdir()
+    (base.workspace / "data" / "n.md").write_text("token sk-abcdefghijklmnopq")
+    assert action.call("files", {"path": "data"})["entries"][0]["name"] == "n.md"
+    assert "sk-" not in action.call("read", {"path": "data/n.md"})["text"]
+    with pytest.raises(LayerError, match="does not open"):
+        coordinator.lower_ssh = False
+        action.call("ssh_grant", {"lease": "x", "public_key": "k"})
+    finished.append(True)
+    deadline = time.monotonic() + 10
+    while not coordinator.finished and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert action.call("await", {"timeout": 1})["state"] == "finished"
+
+
+# ------------------------------------------------------------ runners
+class _Harness:
+    def __init__(self, workdir, nexts):
+        self.workdir, self.nexts, self.prompts = workdir, list(nexts), []
+
+    def run_turn(self, prompt, session_id=None):
+        self.prompts.append(prompt)
+        (self.workdir / ".rsi").mkdir(exist_ok=True)
+        if self.nexts:
+            (self.workdir / ".rsi/agent_next.json").write_text(json.dumps(self.nexts.pop(0)))
+        return SimpleNamespace(status="ok", error=None, error_kind=None, messages=())
+
+
+def test_base_runner_carries_the_layer_notice_into_the_next_turn(tmp_path):
+    from rsiplat.iteration_stop import IterationStop
+    from rsiplat.runner.own_loop import run_owned_session
+    harness = _Harness(tmp_path, [{"prompt": "next A"}, {"prompt": "next B"}, {"stop": True}])
+    holds = iter(["[layer notice] harness v001", None])
+    report = run_owned_session(harness, prompt="start", workdir=tmp_path, stop=IterationStop(mode="agent_decides"),
+                               progress_reader=lambda: {"completed_attempts": 1, "selected_attempt_id": "a1"},
+                               layer_hold=lambda: next(holds))
+    assert report["stop"] == "agent"
+    assert harness.prompts == ["start", "[layer notice] harness v001\n\n[your own continuation]\nnext A", "next B"]
+
+
+def test_layer_runner_turns_happen_only_inside_activations(tmp_path):
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _Harness(tmp_path, [{"prompt": "keep looking"}, {}, {}])
+    replies = iter([
+        {"ok": True, "result": {"state": "waiting"}},
+        {"ok": False, "error": {}},
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": True}},
+        {"ok": True, "result": {"activation_open": True}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 2", "round": 2}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    calls = []
+    report = run_layer_session(harness, prompt="opening", workdir=tmp_path,
+                               call=lambda request: calls.append(request["op"]) or next(replies), sleep=lambda s: None)
+    assert report == {"stop": "lower_finished", "turns": 4, "activations": 2, "lower": {"state": "completed"}}
+    assert harness.prompts[0] == "opening\n\nbrief 1" and harness.prompts[1] == "keep looking"
+    assert "still open" in harness.prompts[2] and harness.prompts[3] == "brief 2"
+    assert calls.count("layer.await") == 5
+
+
+# ------------------------------------------------------------ plugin
+def test_layer_plugin_options_lower_layer_and_final(tmp_path):
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    base_h = _harness(tmp_path / "bh")
+    base = {"agent": {"harness_profile": str(base_h)}}
+    layers = [{"activation": {"plugin": "schedule", "options": {"every": 1}}}, {"max_turns_per_activation": 3}]
+    plugin = LayerEvaluation(base_config=base, layers=layers, layer_harness=str(_harness(tmp_path / "lh")))
+    assert plugin.index == 2
+    assert plugin.freeze(None) == {"layer": {"role": "layer", "index": 2, "lower": "L1"}}
+    fields = plugin.prepare(None)
+    assert fields["adapter"] == "layer" and fields["evaluator_runtime"]["fingerprint"].startswith("layer@sha256:")
+    source = tmp_path / "launch.json"
+    source.write_text("{}")
+    host = SimpleNamespace(run_config=SimpleNamespace(source_path=source, source_overlay=({"run_dir": "/x"},)))
+    lower_source, patches, harness, is_layer = plugin._lower(host)
+    assert lower_source == source and is_layer and harness == tmp_path / "lh"
+    assert patches[0] == {"run_dir": "/x"}
+    assert patches[1]["task_setup"]["options"]["evaluation"]["options"]["layers"] == layers[:1]
+    one = LayerEvaluation(base_config=base, layers=layers[:1], base_patch={"a": 1})
+    assert one._lower(host) == (base, [{"a": 1}], base_h, False)
+    with pytest.raises(ValueError, match="harness_profile"):
+        LayerEvaluation(base_config={"agent": {}}, layers=layers[:1])._lower(host)
+    for kwargs, message in (({"layers": []}, "layers lists"), ({"layers": [{"x": 1}]}, "unknown fields"),
+                            ({"layers": layers}, "layer_harness"), ({"base_config": "relative.json"}, "absolute"),
+                            ({"layers": [{"activation": {"plugin": "nope"}}]}, "not registered"),
+                            ({"propagate_up": "yes"}, "boolean"), ({"budget": {"cpu": 1}}, "unknown lower"),
+                            ({"limits": {"max_children": 2}}, "limits sets")):
+        options = {"base_config": base, "layers": layers[:1], **kwargs}
+        with pytest.raises(ValueError, match=message):
+            LayerEvaluation(**options)
+    one.coordinator = SimpleNamespace(
+        lower_result={"state": "completed", "result": {"ok": True, "stop": "attempts",
+                                                       "task_finalization": {"ok": True, "metrics": {"s": 1}}}},
+        lower_is_layer=False, index=1, rounds=[{"round": 1, "score": 0.3}],
+        activations=[{"id": "a001", "round": 1, "kind": "round", "decision": {"kind": "pass"}, "brief": "x"}],
+        versions=SimpleNamespace(records=lambda: [{"version": "v000"}]))
+    final = one.final(None, None)
+    assert final["ok"] is True and final["base"] == {"ok": True, "metrics": {"s": 1}}
+    assert final["activations"] == [{"id": "a001", "round": 1, "kind": "round", "decision": {"kind": "pass"}}]
+    one.coordinator.lower_is_layer = True
+    one.coordinator.lower_result["result"]["task_finalization"] = {"ok": True, "base": {"metrics": {"s": 2}}}
+    assert one.final(None, None)["base"] == {"metrics": {"s": 2}}
+
+
+def test_configured_finalize_reports_a_selection_free_layer(tmp_path):
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=True, final=lambda context, broker: {"ok": True, "layer": 2})
+    setup.context = setup.broker = None
+    assert setup.finalize(None, None, {"ok": True}) == {"ok": True, "layer": 2}
+    assert setup.finalize(None, None, {"ok": False}) == {"ok": False, "layer": 2}

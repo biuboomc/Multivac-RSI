@@ -100,9 +100,7 @@ class RunConfig:
     self_iteration: Mapping = field(default_factory=dict)
     #: Harness directory installed as the Agent's DSH profile (``agent.harness_profile``).
     harness_profile: Path | None = None
-    #: JSON pointers a parent run may set when it runs this config as a child.
-    parent_mutable: tuple[str, ...] = ()
-    #: Set by a parent run for one of its children (``rsiplat.child_runs``).
+    #: Set by the layer above for its lower layer run (``rsiplat.child_runs``).
     child_control: Mapping = field(default_factory=dict)
     #: The overlays this config was loaded with; generations reload with them.
     source_overlay: tuple | None = field(default=None, repr=False, compare=False)
@@ -142,7 +140,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "parent_mutable", "child_control"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -170,9 +168,9 @@ class RunConfig:
                     value = value.replace(placeholder, replacement)
                 return value
             if isinstance(value, dict):
-                # An inline child run config and its patches hold the child's own
-                # placeholders ({run_dir} is the child's); they expand when it loads.
-                nested = ("child_config", "patch") if isinstance(value.get("child_config"), dict) else ()
+                # An inline lower layer config and its patches hold that run's own
+                # placeholders ({run_dir} is the lower run's); they expand when it loads.
+                nested = ("base_config", "base_patch") if isinstance(value.get("base_config"), dict) else ()
                 return {key: item if key in nested else expand(item) for key, item in value.items()}
             if isinstance(value, list): return [expand(item) for item in value]
             return value
@@ -262,8 +260,7 @@ class RunConfig:
         if isinstance(framework_images, str):
             framework_images = json.loads((source.parent / framework_images).read_text(encoding="utf-8"))
         framework_images = _object(framework_images, "framework_images")
-        from rsiplat.child_runs import parse_child_control, validate_mutable
-        parent_mutable = validate_mutable(raw.get("parent_mutable", []))
+        from rsiplat.child_runs import parse_child_control
         child_control = parse_child_control(raw["child_control"]) if "child_control" in raw else {}
         object_store = resolve(raw["artifact_object_store"], "artifact_object_store") if "artifact_object_store" in raw else None
         if object_store is not None and (object_store == run_dir or object_store.is_relative_to(run_dir)):
@@ -272,7 +269,7 @@ class RunConfig:
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
-                   harness_profile, parent_mutable, child_control, overlay)
+                   harness_profile, child_control, overlay)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -293,8 +290,6 @@ class RunConfig:
         if self.self_iteration:raw['self_iteration']=thaw_json(self.self_iteration)
         if self.harness_profile is not None:
             raw["agent"]["harness_profile"] = str(self.harness_profile)
-        if self.parent_mutable:
-            raw["parent_mutable"] = list(self.parent_mutable)
         if self.child_control:
             raw["child_control"] = thaw_json(self.child_control)
         return raw
@@ -549,8 +544,17 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None)
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
+        host.run_config = config
         if config.child_control:
             from rsiplat.child_runs import ChildControlServer
+            if config.child_control["purpose"] == "layer":
+                from rsiplat.layers import AgentProfile, BaseLayerAction, LayerLink
+                host.layer_link = LayerLink(host, AgentProfile(host, config.agent.get("harness", "dsh"),
+                                                               config.harness_profile))
+                if not getattr(getattr(setup, "plugin", None), "is_layer", False):
+                    # The base task run: its rounds are the stack's boundaries.
+                    host.layer_link.index = 0
+                    host.bind_layer_action(BaseLayerAction(host.layer_link, host))
             child_control = ChildControlServer(host, thaw_json(config.child_control),
                                                workdir=config.worker.get("workdir", "/workspace")).start()
         path = config.run_dir / "control" / "run_config.json"

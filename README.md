@@ -50,7 +50,7 @@ Driver 模型与被训练/评测的 Target 独立配置。ComputeBackend 接入�
 | evaluation_backend / evaluators / eval_broker | 评测生命周期、候选冻结和反馈 |
 | task_setups / score_backends | 任务适配和固定评测实现 |
 | monitor / budget / execution_accounting | 轨迹、审计、预算和资源归属 |
-| child_runs / task_evaluations.child_run | 多层 RSI：子运行（下层完整运行）的启动、观察、ssh 与评分（docs/MULTILAYER_RSI.md） |
+| layers / child_runs / task_evaluations.layer | 多层 RSI：每层一个 Agent 的分层栈，按 L0 轮次自上而下改进下层 harness（docs/MULTILAYER_RSI.md） |
 
 ThreeBlockKernel 保留领域无关的执行/观察/反思协议，不提供 Host 研究规划器。
 
