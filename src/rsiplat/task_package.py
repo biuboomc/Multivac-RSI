@@ -15,7 +15,6 @@ from typing import Any, Mapping
 
 from rsiplat.eval_contract import EvalProfile, load_eval_profile
 from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config, validate_ownership_config
-from rsiplat.recursive_runtime import RecursiveRunConfig, load_recursive_config
 from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
 from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
 from rsiplat.spec import AgentTaskView, TaskSpec
@@ -69,7 +68,6 @@ AGENT_VISIBLE_PACKAGE_KEYS: frozenset[str] = frozenset(
         "compute_mode",
         "isolation_label",
         "evaluation_goals",
-        "recursive_plan",
         "run_intent",
     }
 )
@@ -133,7 +131,6 @@ class TaskPackageHostView:
     monitor_rules: MonitorRuleSet
     role_policy_present: bool
     evaluation_config: UnifiedEvaluationConfig | None = None
-    recursive_config: RecursiveRunConfig | None = None
     run_intent: RunIntent | None = None
 
     @property
@@ -160,7 +157,6 @@ class TaskPackageAgentView:
     compute_mode: str
     isolation_label: str
     evaluation_goals: Mapping[str, Any] = field(default_factory=dict)
-    recursive_plan: Mapping[str, Any] = field(default_factory=dict)
     run_intent: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -178,7 +174,6 @@ class TaskPackageAgentView:
             "compute_mode": self.compute_mode,
             "isolation_label": self.isolation_label,
             "evaluation_goals": dict(self.evaluation_goals),
-            "recursive_plan": dict(self.recursive_plan),
             "run_intent": dict(self.run_intent),
         }
         return {k: v for k, v in d.items() if k in AGENT_VISIBLE_PACKAGE_KEYS}
@@ -244,7 +239,6 @@ def _synthesize_run_intent(
     manifest: Mapping[str, Any],
     task_spec: TaskSpec,
     evaluation_config: UnifiedEvaluationConfig | None,
-    recursive_config: RecursiveRunConfig | None,
     monitor_rules: MonitorRuleSet,
 ) -> RunIntent:
     """Build the generic startup intent from existing package declarations."""
@@ -291,7 +285,6 @@ def _synthesize_run_intent(
         candidate_kind = str(evaluation["candidate_kind"])
         stop = dict(task_spec.extra.get("iteration_stop") or {"mode": "agent_decides"})
         evaluation_adapter = str(evaluation["adapter"])
-    recursive = recursive_config.agent_projection() if recursive_config is not None else {}
     adapters: dict[str, object] = {
         "evaluation": {"name": evaluation_adapter},
     }
@@ -312,7 +305,6 @@ def _synthesize_run_intent(
         ]},
         "adapters": adapters,
         "stop": stop,
-        "recursive": recursive,
         "monitor": {"required": True, "configured": bool(monitor_rules),
             **({'required_submission_fields':list(monitor_rules.required_submission_fields)}
                 if monitor_rules.required_submission_fields else {})},
@@ -414,14 +406,9 @@ def load_task_package(path: str | Path) -> TaskPackage:
     elif isinstance(manifest.get("monitor_rules"), dict):
         rules = load_monitor_rules(manifest["monitor_rules"])
 
-    recursive_config: RecursiveRunConfig | None = None
-    recursive_rel = manifest.get("recursive_rsi")
-    if isinstance(recursive_rel, str) and recursive_rel.strip():
-        recursive_config = load_recursive_config(
-            _resolve_rel(root, recursive_rel, label="recursive_rsi")
-        )
-    elif isinstance(recursive_rel, dict):
-        recursive_config = load_recursive_config(recursive_rel)
+    if "recursive_rsi" in manifest:
+        raise TaskPackageError("manifest recursive_rsi was retired; a multi-layer run is a run config "
+                               "whose evaluation is the child-run plugin (docs/MULTILAYER_RSI.md)")
 
     run_intent: RunIntent
     run_intent_rel = manifest.get("run_intent")
@@ -441,7 +428,6 @@ def load_task_package(path: str | Path) -> TaskPackage:
                 manifest=manifest,
                 task_spec=task_spec,
                 evaluation_config=evaluation_config,
-                recursive_config=recursive_config,
                 monitor_rules=rules,
             )
         except (RunIntentError, ValueError) as exc:
@@ -476,13 +462,6 @@ def load_task_package(path: str | Path) -> TaskPackage:
         extra = dict(task_spec.extra)
         extra["evaluation_goals"] = evaluation_config.agent_projection()
         extra["run_intent"] = run_intent.agent_projection()
-        if recursive_config is not None:
-            extra["recursive_plan"] = recursive_config.agent_projection()
-        task_spec = replace(task_spec, extra=extra)
-    elif recursive_config is not None:
-        extra = dict(task_spec.extra)
-        extra["recursive_plan"] = recursive_config.agent_projection()
-        extra["run_intent"] = run_intent.agent_projection()
         task_spec = replace(task_spec, extra=extra)
     else:
         extra = dict(task_spec.extra)
@@ -511,7 +490,6 @@ def load_task_package(path: str | Path) -> TaskPackage:
         monitor_rules=rules,
         role_policy_present=bool(task_spec.roles),
         evaluation_config=evaluation_config,
-        recursive_config=recursive_config,
         run_intent=run_intent,
     )
     agent = TaskPackageAgentView(
@@ -528,7 +506,6 @@ def load_task_package(path: str | Path) -> TaskPackage:
         compute_mode=agent_view.compute_mode.value,
         isolation_label=agent_view.isolation_label,
         evaluation_goals=(evaluation_config.agent_projection() if evaluation_config else {}),
-        recursive_plan=(recursive_config.agent_projection() if recursive_config else {}),
         run_intent=run_intent.agent_projection(),
     )
     # Enforce agent/host split at load time (Review gate): reject packages that

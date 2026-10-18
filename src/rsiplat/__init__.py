@@ -44,18 +44,6 @@ from rsiplat.eval_config import (
     validate_evaluation_config,
 )
 from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
-from rsiplat.recursive_runtime import (
-    AdapterWorker,
-    ComputeAdapterWorkerSpawner,
-    RecursiveLevelSpec,
-    RecursiveRunConfig,
-    RecursiveWorkerCoordinator,
-    RecursiveWorkerPlan,
-    build_worker_plan,
-    load_recursive_config,
-    project_monitor_rows,
-    replay_monitor_trajectory,
-)
 from rsiplat.adapters import (
     ADAPTER_METHODS,
     AdapterRegistry,
@@ -145,16 +133,6 @@ __all__ = [
     "RunIntent",
     "RunIntentError",
     "load_run_intent",
-    "RecursiveLevelSpec",
-    "AdapterWorker",
-    "ComputeAdapterWorkerSpawner",
-    "RecursiveRunConfig",
-    "RecursiveWorkerCoordinator",
-    "RecursiveWorkerPlan",
-    "build_worker_plan",
-    "load_recursive_config",
-    "project_monitor_rows",
-    "replay_monitor_trajectory",
     "AdapterRegistry",
     "ADAPTER_METHODS",
     "ArtifactAdapter",

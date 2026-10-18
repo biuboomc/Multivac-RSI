@@ -9,7 +9,6 @@
   "target_scope": "targets.json",
   "score_backend": "harbor",
   "evaluation_config": "evaluation.json",
-  "recursive_rsi": "recursive.json",
   "monitor_rules": "monitor_rules.json",
   "readable_files": [
     ".rsi/inventory.json"
