@@ -18,7 +18,7 @@ class MonitorIndex:
         self.store, self.rows, self.signatures = store, {}, {}
         self.lock = threading.RLock()
         self.stop = threading.Event()
-        self.rows = {key: {"id": key, "name": run.name, "status": "unknown", "indexing": True}
+        self.rows = {key: {"id": key, "name": store.name(run), "status": "unknown", "indexing": True}
                      for key, run in store.runs().items()}
         self.thread = threading.Thread(target=self.loop, daemon=True, name="monitor-index")
         self.thread.start()
@@ -28,7 +28,7 @@ class MonitorIndex:
             try:
                 runs = self.store.runs()
                 with self.lock:
-                    self.rows = {key: self.rows.get(key, {"id": key, "name": run.name,
+                    self.rows = {key: self.rows.get(key, {"id": key, "name": self.store.name(run),
                         "status": "unknown", "indexing": True}) for key, run in runs.items()}
                 for key, run in runs.items():
                     if self.stop.is_set():
@@ -50,7 +50,7 @@ class MonitorIndex:
                     try:
                         summary = self.store.summary(key, run)
                     except (ValueError, OSError, TypeError, KeyError) as error:
-                        summary = {"id": key, "name": run.name, "status": "unknown",
+                        summary = {"id": key, "name": self.store.name(run), "status": "unknown",
                                    "observation_error": type(error).__name__}
                     with self.lock:
                         self.rows[key] = summary

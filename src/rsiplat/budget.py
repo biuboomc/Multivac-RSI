@@ -66,6 +66,7 @@ class LedgerKind(str, enum.Enum):
     VERIFY = "verify"
     ROLLBACK = "rollback"
     NOTE = "note"
+    CHILD_RUN = "child_run"  # a finished child run's own charged usage
 
 
 @dataclass(frozen=True)
@@ -284,6 +285,9 @@ class Budget:
                 elif entry.kind == LedgerKind.LLM:
                     if entry.charged:
                         budget._tokens += entry.tokens
+                elif entry.kind == LedgerKind.CHILD_RUN and entry.charged:
+                    budget._gpu_s += float(entry.gpu_s)
+                    budget._tokens += entry.tokens
                 budget._remember_charge(entry)
         return budget
 
@@ -311,6 +315,8 @@ class Budget:
             return ('lease',entry.ref)
         if entry.kind==LedgerKind.LLM and entry.data.get('charge_id'):
             return ('llm',entry.data['charge_id'])
+        if entry.kind==LedgerKind.CHILD_RUN and entry.ref:
+            return ('child',entry.ref)
         return None
 
     def _already_charged(self,entry):
@@ -345,6 +351,20 @@ class Budget:
             self.ledger.append(entry)
             self._leases += 1
             if charged:self._gpu_s += gpu_s
+            self._remember_charge(entry)
+
+    def charge_child(self, ref: str, *, gpu_s: float, tokens: int, wall_s: float, data=None) -> None:
+        """Charge a finished child run's own usage (its ledger) to this run, once per child."""
+        if not ref or gpu_s < 0 or tokens < 0 or wall_s < 0:
+            raise ValueError("child usage needs a child id and non-negative amounts")
+        entry = LedgerEntry(ts=time.time(), kind=LedgerKind.CHILD_RUN, ref=ref, wall_s=wall_s, gpu_s=gpu_s,
+                            tokens=int(tokens), data=dict(data or {}))
+        with self._lock:
+            if self._already_charged(entry):
+                return
+            self.ledger.append(entry)
+            self._gpu_s += gpu_s
+            self._tokens += int(tokens)
             self._remember_charge(entry)
 
     def charge_tokens(self, n: int, ref: str = "", *, charge_id: str | None = None) -> None:

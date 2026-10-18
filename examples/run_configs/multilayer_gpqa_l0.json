@@ -1,0 +1,172 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_gpqa_diamond",
+  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/multilayer-gpqa-l0-NEW_RUN_ID",
+  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "parent_mutable": [
+    "/agent/env/RSI_MAX_TOKENS",
+    "/agent/env/RSI_AGENT_CONTINUATION_RETRIES"
+  ],
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 1983600,
+    "session_id": "gpqa-agent",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "http://203.0.113.10:3888/v1",
+      "model": "glm-5.3-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/gpqa_l0/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "rsibench-gpqa-weights",
+        "options": {}
+      },
+      "sources": {
+        "model": {
+          "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B"
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "goal": "Improve MiniCPM5-2B weights with independent synthetic data, then evaluate the trained checkpoint on GPQA.",
+          "training_interface": "train.submit/wait/evaluate",
+          "training_description": "rsiplat train describe",
+          "base_model": "/workspace/mount_space/self/base",
+          "eval_profile": "rsibench_gpqa_heval"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:model",
+            "to": "self/base",
+            "generation": "base",
+            "verify": "training_model"
+          }
+        ],
+        "writable": [
+          "data",
+          "self"
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "workspace:self/base"
+        }
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "pristine_model"
+        ]
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "llamafactory",
+      "version": "0.9.3",
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "registry.example/project-gpu/account_images@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 128,
+        "disk_gb": 40
+      }
+    },
+    "model": {
+      "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
+      "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
+    },
+    "recipe": {
+      "stage": "sft",
+      "finetuning_type": "full",
+      "dataset": "train",
+      "template": null,
+      "enable_thinking": false,
+      "bf16": true,
+      "save_only_model": true,
+      "save_strategy": "no",
+      "learning_rate": 1e-05,
+      "num_train_epochs": 1,
+      "seed": 23,
+      "report_to": "none"
+    },
+    "mutable_fields": [],
+    "data_roots": [
+      "data"
+    ],
+    "allow_model_evolution": true
+  }
+}

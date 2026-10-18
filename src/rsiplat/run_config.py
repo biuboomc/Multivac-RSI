@@ -98,6 +98,14 @@ class RunConfig:
     artifact_object_store: Path | None = None
     #: ``{"section": ..., "state": ...}`` from ``rsiplat.self_iteration``.
     self_iteration: Mapping = field(default_factory=dict)
+    #: Harness directory installed as the Agent's DSH profile (``agent.harness_profile``).
+    harness_profile: Path | None = None
+    #: JSON pointers a parent run may set when it runs this config as a child.
+    parent_mutable: tuple[str, ...] = ()
+    #: Set by a parent run for one of its children (``rsiplat.child_runs``).
+    child_control: Mapping = field(default_factory=dict)
+    #: The overlays this config was loaded with; generations reload with them.
+    source_overlay: tuple | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -109,18 +117,32 @@ class RunConfig:
         object.__setattr__(self, "inference", freeze_json(self.inference))
         object.__setattr__(self, "framework_images", freeze_json(self.framework_images))
         object.__setattr__(self, "self_iteration", freeze_json(self.self_iteration))
+        object.__setattr__(self, "child_control", freeze_json(self.child_control))
+        if self.source_overlay is not None:
+            object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
 
     @classmethod
-    def load(cls, path: str | Path, *, generation: tuple[Path, str | None] | None = None):
-        """Load a run config; ``generation`` is ``(run_dir, parent)`` for one generation of a chain."""
+    def load(cls, path: str | Path, *, generation: tuple[Path, str | None] | None = None,
+             overlay=None):
+        """Load a run config.
+
+        ``overlay`` (a merge patch, or a list applied in order) is merged into
+        the file first: a parent run's settings for a child. Relative paths
+        still resolve against the file's directory.
+        ``generation`` is ``(run_dir, parent)`` for one generation of a chain.
+        """
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
+        if overlay is not None:
+            from rsiplat.child_runs import apply_overlays, overlay_list
+            overlay = overlay_list(overlay, "run config overlay")
+            raw = _object(apply_overlays(raw, overlay), "run config")
         if generation is not None:
             if not isinstance(raw.get("self_iteration"), Mapping):
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "parent_mutable", "child_control"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -151,7 +173,10 @@ class RunConfig:
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")
-        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport"), "agent")
+        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport", "harness_profile"), "agent")
+        harness_profile = agent.pop("harness_profile", None)
+        if harness_profile is not None:
+            harness_profile = resolve(expand(harness_profile), "agent.harness_profile")
         if "driver" in agent:
             # An external generation Driver is named once, in self_iteration.
             agent["driver"] = expand(_object(agent["driver"], "agent.driver"))
@@ -233,13 +258,17 @@ class RunConfig:
         if isinstance(framework_images, str):
             framework_images = json.loads((source.parent / framework_images).read_text(encoding="utf-8"))
         framework_images = _object(framework_images, "framework_images")
+        from rsiplat.child_runs import parse_child_control, validate_mutable
+        parent_mutable = validate_mutable(raw.get("parent_mutable", []))
+        child_control = parse_child_control(raw["child_control"]) if "child_control" in raw else {}
         object_store = resolve(raw["artifact_object_store"], "artifact_object_store") if "artifact_object_store" in raw else None
         if object_store is not None and (object_store == run_dir or object_store.is_relative_to(run_dir)):
             raise ValueError("artifact_object_store must be shared outside a single run_dir")
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
-                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration)
+                   transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
+                   harness_profile, parent_mutable, child_control, overlay)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -258,6 +287,12 @@ class RunConfig:
         if self.framework_images:raw['framework_images']=thaw_json(self.framework_images)
         if self.artifact_object_store is not None:raw['artifact_object_store']=str(self.artifact_object_store)
         if self.self_iteration:raw['self_iteration']=thaw_json(self.self_iteration)
+        if self.harness_profile is not None:
+            raw["agent"]["harness_profile"] = str(self.harness_profile)
+        if self.parent_mutable:
+            raw["parent_mutable"] = list(self.parent_mutable)
+        if self.child_control:
+            raw["child_control"] = thaw_json(self.child_control)
         return raw
 
     def check(self):
@@ -274,6 +309,15 @@ class RunConfig:
             iteration.check_driver(self.self_iteration["state"], managed=bool(self.driver_service), driver=spec.driver)
             if self.self_iteration["state"]["generation"].get("harness") and spec.harness != "dsh":
                 raise ValueError("a generation harness requires the DSH harness")
+        if self.harness_profile is not None:
+            from rsiplat.self_iteration import validate_harness
+            if self.transport != "compute_worker" or spec.harness != "dsh":
+                raise ValueError("agent.harness_profile requires the DSH harness on a Compute worker")
+            if self.self_iteration and self.self_iteration["state"]["generation"].get("harness"):
+                raise ValueError("agent.harness_profile and a self-iteration harness both select the Agent harness")
+            validate_harness(self.harness_profile)
+        if self.child_control and self.transport != "compute_worker":
+            raise ValueError("a child run runs its Agent on a Compute worker")
         if spec.driver_transport:
             from rsiplat.driver_transport import selected_bound_entry
             selected_bound_entry(spec.driver_transport['bounds_plugin'])
@@ -400,7 +444,8 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
         chain["generations"].append(entry)
         self_iteration.record_chain(config.run_dir, chain)
         try:
-            generation = RunConfig.load(config.source_path, generation=(run_dir, parent))
+            generation = RunConfig.load(config.source_path, generation=(run_dir, parent),
+                                        overlay=thaw_json(config.source_overlay) if config.source_overlay else None)
             if generation.self_iteration["state"]["generation"]["index"] != index:
                 raise ValueError("generation chain lost its predecessor's promotion")
             report = _run_from_config(generation, adapter_registry=adapter_registry)
@@ -459,6 +504,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     episode = None
     failed = False
     monitor_observer = None
+    child_control = None
     report = None
     failure_type = None
     failure_frames = []
@@ -499,6 +545,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None)
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
+        if config.child_control:
+            from rsiplat.child_runs import ChildControlServer
+            child_control = ChildControlServer(host, thaw_json(config.child_control),
+                                               workdir=config.worker.get("workdir", "/workspace")).start()
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.
@@ -549,6 +599,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                         from rsiplat import self_iteration
                         self_iteration.seed_harness(thaw_json(config.self_iteration["state"]),
                                                     Path(compute.host_mount_path(lease)), spec.harness)
+                    if config.harness_profile is not None:
+                        from rsiplat.self_iteration import install_harness
+                        install_harness(config.harness_profile, Path(compute.host_mount_path(lease)), spec.harness)
                     setup.bind_worker(host, package, compute, lease)
                 else:
                     if Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
@@ -649,6 +702,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     # Evidence I/O must not mask the original error or bypass
                     # draining authorized evaluation and releasing resources.
                     pass
+            if child_control is not None:
+                child_control.close()
             # Evaluators can own task-plugin leases. Drain already-authorized
             # asynchronous requests before destroying those dependencies,
             # including when the research driver fails mid-turn.
@@ -680,9 +735,11 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")
     parser.add_argument("--check-plugins", action="store_true", help="also import selected task/service factories and validate arguments, without constructing services")
     parser.add_argument('--resume',type=Path,help='explicit native checkpoint continuation manifest; recreates a worker')
+    parser.add_argument("--overlay", type=Path, help="JSON merge patch, or list of them, applied to the config (a parent run's child settings)")
     args = parser.parse_args(argv)
     try:
-        config = RunConfig.load(args.config)
+        overlay = json.loads(args.overlay.read_text(encoding="utf-8")) if args.overlay is not None else None
+        config = RunConfig.load(args.config, overlay=overlay)
         from rsiplat.run_resume import RunResume
         resume=RunResume.load(args.resume) if args.resume is not None else None
         if args.check or args.check_plugins:

@@ -144,3 +144,12 @@ RunConfig.check和显式check_plugins。没有检查私有资产内容或访问�
 harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停止，无需再次启动。
 `--parent-run <run_id>[/generations/gen<k>]` 只用于从一次已结束运行的某一代接着跑。
 细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。
+
+## 多层 RSI 配置
+
+`multilayer_gpqa_l0.json` … `multilayer_gpqa_l3.json` 组成 1–4 层的 GPQA 多层 RSI：
+L0 是 GPQA 权重任务（Agent 造数据、训练 MiniCPM），开放 `parent_mutable` 并带 final
+协议；L1 以上用元任务包 `rsi_child_harness` 和评测插件 `child-run`，候选是下一层 Agent 的
+harness，分数来自 Host 启动的完整下层运行。`l1` 为研究质量（每候选 2 次 L0 运行、final 比较
+候选与参考）；`l2`、`l3` 是链路检查（下层各 1 轮、无 final、按 selected_attempt 计分）。
+启动器把 `child_config` 递归绑定为内联配置。细节见 `docs/MULTILAYER_RSI.md`。

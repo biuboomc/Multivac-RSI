@@ -42,6 +42,7 @@
     rows.slice(state.page*8,(state.page+1)*8).forEach(r => {
       const tr = node('tr'); tr.classList.toggle('selected', r.id === state.selected);
       const name = node('td'), button = node('button', r.task || r.name, 'run-name'); button.onclick = () => select(r.id);
+      if (r.layer) name.style.paddingLeft = (Math.min(r.layer, 6) * 1.2) + 'em';
       name.append(button, node('div', r.name, 'run-id'));
       if (r.parent_run_id) name.append(node('div', '父运行：' + r.parent_run_id, 'muted'));
       const action = node('td'); action.append(node('div', r.indexing ? '正在索引历史记录' : statuses[r.status] || r.status, 'status ' + r.status), node('div', r.latest_action || '没有已记录动作'));

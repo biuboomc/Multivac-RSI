@@ -77,17 +77,47 @@ class RunStore:
         self._cache = OrderedDict()
         self._lock = threading.RLock()
 
+    #: Child runs of a multi-layer run (``rsiplat.child_runs``), discovered to this depth.
+    MAX_CHILD_DEPTH = 6
+
     def runs(self):
         result = {}
         for index, root in enumerate(self.roots):
             for path in root.iterdir():
-                if not path.is_dir() or path.is_symlink() or not path.resolve().is_relative_to(root):
-                    continue
-                if not any((path / f).is_file() for f in ("task_spec.json", "monitor_trajectory.jsonl")):
-                    continue
-                key = hashlib.sha256((str(index) + ":" + path.name).encode()).hexdigest()[:20]
-                result[key] = path
+                self._discover(result, index, root, path, 0)
         return result
+
+    def _discover(self, result, index, root, path, depth):
+        if not path.is_dir() or path.is_symlink() or not path.resolve().is_relative_to(root):
+            return
+        if not any((path / f).is_file() for f in ("task_spec.json", "monitor_trajectory.jsonl")):
+            return
+        result[self._key(index, root, path)] = path
+        if depth < self.MAX_CHILD_DEPTH and (path / "children").is_dir() and not (path / "children").is_symlink():
+            for child in sorted((path / "children").glob("*/run")):
+                if not child.parent.is_symlink():
+                    self._discover(result, index, root, child, depth + 1)
+
+    @staticmethod
+    def _key(index, root, path):
+        return hashlib.sha256((str(index) + ":" + path.relative_to(root).as_posix()).encode()).hexdigest()[:20]
+
+    def name(self, run):
+        """A run's display name: its path under the monitor root (child runs nest)."""
+        run = Path(run)
+        for root in self.roots:
+            if run.is_relative_to(root):
+                return run.relative_to(root).as_posix()
+        return run.name
+
+    def _parent(self, run):
+        """``(parent name, depth)`` of a child run, else ``(None, None)``."""
+        name = self.name(run)
+        parts = name.split("/")
+        depth = sum(1 for i in range(1, len(parts) - 1, 3) if parts[i] == "children")
+        if len(parts) >= 4 and parts[-3] == "children" and parts[-1] == "run":
+            return "/".join(parts[:-3]), depth
+        return None, None
 
     def run(self, key):
         try:
@@ -280,9 +310,11 @@ class RunStore:
                 if recorded_state in {'RELEASED', 'FAILED', 'TIMEOUT', 'KILLED', 'REJECTED'}:
                     existing['state'] = recorded_state
         usage.pop('compute_links', None)
-        return {"id": key, "name": run.name, "task": task.get("task_id", run.name),
-                "parent_run_id": (lineage.get("parent") or {}).get("run_id", task.get("extra", {}).get("parent_run_id")),
-                "layer": lineage.get("depth", task.get("extra", {}).get("rsi_depth")),
+        parent, depth = self._parent(run)
+        return {"id": key, "name": self.name(run), "task": task.get("task_id", run.name),
+                "parent_run_id": parent or (lineage.get("parent") or {}).get("run_id",
+                                                                             task.get("extra", {}).get("parent_run_id")),
+                "layer": depth if parent else lineage.get("depth", task.get("extra", {}).get("rsi_depth")),
                 "self_iteration": {"subject": lineage.get("subject"),
                                    "generation": (lineage.get("generation") or {}).get("index"),
                                    "promoted": promotion.get("promoted") if isinstance(promotion, dict) else None}

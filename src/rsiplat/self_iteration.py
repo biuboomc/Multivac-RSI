@@ -310,18 +310,23 @@ def attach_driver(host, service, state: Mapping) -> None:
 
 
 def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
-    """Install the generation harness as the Agent's own harness profile.
+    """Install the generation harness as the Agent's own harness profile."""
+    harness = state["generation"].get("harness")
+    if harness is None:
+        return []
+    return install_harness(harness["path"], mount_root, engine)
+
+
+def install_harness(path, mount_root: Path, engine: str) -> list[str]:
+    """Install a harness directory as the Agent's harness profile.
 
     The runner's harness surface for ``engine`` lives at
     ``<mount>/harness/<engine>/profile``; DSH reads ``AGENTS.md`` and
     ``skills/`` from there. Runner seeding keeps existing files.
     """
-    harness = state["generation"].get("harness")
-    if harness is None:
-        return []
     if engine != "dsh":
-        raise ValueError("harness self-iteration supports the DSH harness profile")
-    files = validate_harness(harness["path"])
+        raise ValueError("a configured harness profile supports the DSH harness")
+    files = validate_harness(path)
     root = Path(mount_root)
     profile = root / "harness" / engine / "profile"
     # The worker may run as a squashed root that cannot create entries in
@@ -331,7 +336,7 @@ def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
         directory.chmod(0o777)
     for relative in files:
         target = profile / relative
-        shutil.copyfile(Path(harness["path"]) / relative, target)
+        shutil.copyfile(Path(path) / relative, target)
         target.chmod(0o666)
     return files
 

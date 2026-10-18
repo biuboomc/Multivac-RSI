@@ -179,6 +179,7 @@ class _Live:
     ssh_tunnels: list = field(default_factory=list)
     ssh_activity: float | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
+    ssh_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 _LIVE_GATEWAYS: "weakref.WeakSet[PolicyGateway]" = weakref.WeakSet()
@@ -1301,50 +1302,83 @@ class PolicyGateway:
         return session, entry
 
     # ------------------------------------------------------------ direct ssh
-    def ssh_grant(self, lid: LeaseId, public_key: str, requester: Requester = Requester.HOST) -> dict:
+    #: A child run's control socket sets this for its parent run's Agent:
+    #: Host-mediated grants on any of this run's leases, whatever the role policy.
+    parent_ssh = False
+
+    @contextmanager
+    def _ssh_state(self, live: _Live):
+        """Hold the lease for an ssh change; yield whether its lock was taken.
+
+        A lease running a long Host exec (an Agent session) holds its lock for
+        the whole session. ssh state then changes under the ssh lock alone: the
+        lease is already RUNNING and recorded, and the exec never touches ssh state.
+        """
+        if live.lock.acquire(blocking=False):
+            try:
+                with live.ssh_lock:
+                    yield True
+            finally:
+                live.lock.release()
+            return
+        if live.rec.state is not LeaseState.RUNNING:
+            with live.lock, live.ssh_lock:
+                yield True
+            return
+        with live.ssh_lock:
+            yield False
+
+    def ssh_grant(self, lid: LeaseId, public_key: str, requester: Requester = Requester.HOST, *,
+                  parent: bool = False) -> dict:
         """Authorize the agent's own public key for the unit's sshd (``Policy.direct_ssh``).
 
         The private key stays with the agent; the adapter's credentials stay with the
         Host. Connections reach the unit only through ``open_ssh_tunnel``, so a key is
-        usable only while this gateway holds its grant.
+        usable only while this gateway holds its grant. ``parent`` is a grant for the
+        parent run's Agent, allowed only when this run's control socket enables it.
         """
         key = ssh_public_key(public_key)
         live = self._live_of(lid)
         self._authorize(live, requester, op="ssh")
-        with live.lock:
+        if parent and (requester is not Requester.HOST or not self.parent_ssh):
+            raise LeaseRejected("parent ssh is not enabled for this run", "policy")
+        with self._ssh_state(live) as locked:
             h = self._require_ready(live)
-            if not live.resolved.policy.direct_ssh:
+            if not parent and not live.resolved.policy.direct_ssh:
                 raise LeaseRejected(f"role {live.rec.spec.role.value} does not allow direct ssh", "policy")
             if not self._caps.direct_ssh or not callable(getattr(self.backend, "ssh_grant", None)):
                 raise LeaseRejected("compute backend cannot offer direct ssh", "capability")
             if len(live.ssh_grants) >= _MAX_SSH_GRANTS:
                 raise LeaseRejected(f"at most {_MAX_SSH_GRANTS} ssh keys per lease; revoke one first", "policy")
             grant_id = "ssh-" + uuid.uuid4().hex[:16]
-            live.untracked_active = True
-            self._persist_retained(live)
+            if locked:
+                live.untracked_active = True
+                self._persist_retained(live)
             entry = dict(self.backend.ssh_grant(h, grant_id, key) or {})
             digest = hashlib.sha256(key.encode()).hexdigest()
             live.ssh_grants[grant_id] = digest
             live.ssh_activity = time.monotonic()
-            if live.rec.state == LeaseState.READY:
+            if locked and live.rec.state == LeaseState.READY:
                 live.rec.transition(LeaseState.RUNNING)
             self.budget.ledger.record(LedgerKind.SESSION_CMD, ref=str(lid), charged=False, note="ssh_grant",
-                                      data={"ssh": "grant", "grant_id": grant_id, "key_sha256": digest})
+                                      data={"ssh": "grant", "grant_id": grant_id, "key_sha256": digest,
+                                            **({"for": "parent"} if parent else {})})
             return {"grant_id": grant_id, "key_sha256": digest, "user": str(entry.get("user") or "")}
 
-    def ssh_revoke(self, lid: LeaseId, grant_id: str, requester: Requester = Requester.HOST) -> None:
+    def ssh_revoke(self, lid: LeaseId, grant_id: str, requester: Requester = Requester.HOST) -> str:
+        """Remove a grant; returns the unit-side record of its commands."""
         live = self._live_of(lid)
         self._authorize(live, requester, op="ssh")
-        with live.lock:
+        with self._ssh_state(live):
             if grant_id not in live.ssh_grants:
                 raise LeaseRejected(f"unknown ssh grant {grant_id!r}", "policy")
-            self._revoke_ssh(live, grant_id)
+            return self._revoke_ssh(live, grant_id)
 
     def open_ssh_tunnel(self, lid: LeaseId, grant_id: str, requester: Requester = Requester.HOST) -> "SshTunnel":
         """Byte tunnel to the unit's sshd for a granted key; closed when the lease ends."""
         live = self._live_of(lid)
         self._authorize(live, requester, op="ssh")
-        with live.lock:
+        with self._ssh_state(live):
             h = self._require_ready(live)
             if grant_id not in live.ssh_grants:
                 raise LeaseRejected(f"unknown ssh grant {grant_id!r}", "policy")
@@ -1355,7 +1389,7 @@ class PolicyGateway:
             live.ssh_activity = time.monotonic()
             return tunnel
 
-    def _revoke_ssh(self, live: _Live, grant_id: str) -> None:
+    def _revoke_ssh(self, live: _Live, grant_id: str) -> str:
         for tunnel in [t for t in live.ssh_tunnels if t.grant_id == grant_id]:
             tunnel.close()
         record = ""
@@ -1367,6 +1401,32 @@ class PolicyGateway:
                 LedgerKind.SESSION_CMD, ref=str(live.rec.id), charged=False, note="ssh_revoke",
                 data={"ssh": "revoke", "grant_id": grant_id, "record_sha256": hashlib.sha256(record.encode()).hexdigest(),
                       "record": record[-_SSH_RECORD_LIMIT:], "record_truncated": len(record) > _SSH_RECORD_LIMIT})
+        return record
+
+    def observe_unit_file(self, lid: LeaseId, path: str, offset: int, limit: int,
+                          requester: Requester = Requester.HOST) -> dict:
+        """Host-only read of part of a file on a live unit, without the lease lock.
+
+        For observing a unit busy with a long exec (an Agent session writing its
+        event log). Returns ``{"size": <bytes or -1>, "data": <bytes>}``.
+        """
+        if requester is not Requester.HOST:
+            raise LeaseRejected("unit file observation is Host-only", "authz")
+        if type(offset) is not int or type(limit) is not int or offset < 0 or not 0 < limit <= 8 << 20:
+            raise ValueError("observation needs offset >= 0 and 0 < limit <= 8 MiB")
+        if not isinstance(path, str) or not PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
+            raise ValueError("observation path must be an absolute unit path")
+        live = self._live_of(lid)
+        if live.rec.state not in (LeaseState.READY, LeaseState.RUNNING) or live.handle is None:
+            raise RuntimeError(f"lease {live.rec.id} is {live.rec.state.value}, not live")
+        script = ('f="$1"; if [ -f "$f" ]; then wc -c < "$f"; tail -c +"$2" -- "$f" | head -c "$3" | base64 | tr -d "\\n"; '
+                  'else echo -1; fi')
+        result = self.backend.exec(live.handle, ["sh", "-c", script, "observe", path, str(offset + 1), str(limit)], {}, 120)
+        if result.exit_code != 0:
+            raise RuntimeError("unit file observation failed")
+        import base64
+        head, _, body = result.stdout.partition("\n")
+        return {"size": int(head.strip() or -1), "data": base64.b64decode(body.strip() or b"")}
 
     def _close_interactive(self, live: _Live) -> None:
         """Close the mediated session and every direct ssh grant before the unit goes away."""

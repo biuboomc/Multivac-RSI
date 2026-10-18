@@ -215,3 +215,27 @@ def test_equal_size_rewrite_within_timestamp_granularity_is_not_stale(tmp_path):
         stream.write(json.dumps({'stop': 'wall_sec'}))
     os.utime(path, ns=(stamp, stamp))
     assert store.read_json(run, path) == ({'stop': 'wall_sec'}, None)
+
+
+def test_child_runs_of_a_multilayer_run_are_listed_under_their_parent(tmp_path):
+    top = tmp_path / "multilayer-l2"
+    child = top / "children/s001-abcdef/run"
+    grandchild = child / "children/s001-123456/run"
+    for run, task in ((top, "rsi-child-harness"), (child, "rsi-child-harness"), (grandchild, "rsibench-gpqa-diamond")):
+        put(run / "task_spec.json", {"task_id": task})
+        (run / "monitor_trajectory.jsonl").write_text("", encoding="utf-8")
+    put(top / "children/e002-zzzzzz/child.json", {"state": "starting"})  # not a run yet
+    linked = top / "children/s003-linked"
+    linked.mkdir()
+    (linked / "run").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    store = RunStore([tmp_path])
+    names = {store.name(path): key for key, path in store.runs().items()}
+    assert set(names) == {"multilayer-l2", "multilayer-l2/children/s001-abcdef/run",
+                          "multilayer-l2/children/s001-abcdef/run/children/s001-123456/run"}
+    rows = {name: store.summary(key) for name, key in names.items()}
+    assert rows["multilayer-l2"]["parent_run_id"] is None
+    assert (rows["multilayer-l2/children/s001-abcdef/run"]["parent_run_id"],
+            rows["multilayer-l2/children/s001-abcdef/run"]["layer"]) == ("multilayer-l2", 1)
+    deepest = rows["multilayer-l2/children/s001-abcdef/run/children/s001-123456/run"]
+    assert deepest["parent_run_id"] == "multilayer-l2/children/s001-abcdef/run" and deepest["layer"] == 2
+    assert deepest["task"] == "rsibench-gpqa-diamond"

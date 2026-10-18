@@ -10,6 +10,9 @@ dial back to, run and record directories, the rjob deployment values (charged
 group, image, SSH gateway/namespace/user, GPFS mapping), credential files and
 the controller's network and temporary-directory environment.
 
+A ``child_config`` (a multi-layer run's lower layer) names another example and is
+bound the same way, inline, so each child starts from the snapshot.
+
 A self-iteration run advances its generations itself (``self_iteration.generations``).
 ``--parent-run`` only continues from a finished run, or one of its generations
 (``RUN_ID/generations/gen<k>``), under the site's runs root; that run's promotion
@@ -71,23 +74,62 @@ def _walk_compute(value, site):
             _walk_compute(item, site)
 
 
-def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None) -> dict:
-    example = snap / "examples/run_configs" / f"{example_name}.json"
+def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
+    """An example config with its site values, placeholders and paths bound."""
     text = example.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
     for placeholder, value in zip(PLACEHOLDERS, (site["control_host"], run_id)):
         text = text.replace(placeholder, value)
     config = json.loads(text)
     config["package"] = str((example.parent / config["package"]).resolve())
+    initial = (config.get("self_iteration") or {}).get("initial", {})
+    if isinstance(initial.get("harness"), str):
+        # launch.json lives in the records directory; keep paths relative to the example.
+        initial["harness"] = str((example.parent / initial["harness"]).resolve())
+    agent = config["agent"]
+    if isinstance(agent.get("harness_profile"), str):
+        agent["harness_profile"] = str((example.parent / agent["harness_profile"]).resolve())
+    _walk_compute(config, site)
+    agent["session_id"] = run_id
+    agent["worker"]["runtime_source_root"] = str(snap)
+    _bind_children(config, site, snap, run_id)
+    leftover = [p for p in PLACEHOLDERS if p in json.dumps(config)]
+    if leftover:
+        raise ValueError(f"unbound placeholders: {leftover}")
+    return config
+
+
+def _bind_children(value, site: dict, snap: Path, run_id: str) -> None:
+    """Replace each ``child_config`` path with the child config bound for this site.
+
+    A child run starts from that object with its parent's overlay (its run
+    directory, harness and settings); the child config file is never re-read.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "child_config" and isinstance(item, str):
+                path = Path(item).resolve()
+                if not path.is_relative_to(snap / "examples/run_configs") or path.suffix != ".json":
+                    raise ValueError(f"child_config must name an example run config: {item}")
+                child = _bind_config(site, snap, path, run_id + "-child")
+                # The parent overlay sets the run directory of every child it starts.
+                child["run_dir"] = str(Path(site["runs_root"]) / run_id / "children" / "unbound")
+                value[key] = child
+            else:
+                _bind_children(item, site, snap, run_id)
+    elif isinstance(value, list):
+        for item in value:
+            _bind_children(item, site, snap, run_id)
+
+
+def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None) -> dict:
+    example = snap / "examples/run_configs" / f"{example_name}.json"
+    config = _bind_config(site, snap, example, run_id)
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
     config["run_dir"] = str(run_dir)
     iteration = config.get("self_iteration")
     if iteration is not None:
-        # launch.json lives in the records directory; keep paths relative to the example.
-        initial = iteration.get("initial", {})
-        if isinstance(initial.get("harness"), str):
-            initial["harness"] = str((example.parent / initial["harness"]).resolve())
         if parent_run is not None:
             parent = Path(site["runs_root"]) / parent_run
             if not (parent / "control/self_iteration/promotion.json").is_file():
@@ -95,13 +137,6 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
             iteration["parent"] = str(parent)
     elif parent_run is not None:
         raise ValueError("--parent-run requires an example with a self_iteration section")
-    _walk_compute(config, site)
-    agent = config["agent"]
-    agent["session_id"] = run_id
-    agent["worker"]["runtime_source_root"] = str(snap)
-    leftover = [p for p in PLACEHOLDERS if p in json.dumps(config)]
-    if leftover:
-        raise ValueError(f"unbound placeholders: {leftover}")
     return config
 
 

@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "rsi-child-harness",
+  "task_spec": "task_spec.json",
+  "opening_brief": "opening_brief.md",
+  "monitor_rules": "monitor_rules.json",
+  "harness_model": "platform-owned",
+  "evaluation_config": {
+    "schema_version": "rsiplat.evaluation_config.v1",
+    "config_id": "rsi-child-harness",
+    "benchmark": "child runs of the lower layer",
+    "ownership": "agent_owned",
+    "baseline": {
+      "required": true,
+      "reference_id": "reference_child_harness",
+      "comparison": "reference_child_harness",
+      "metric": "child_score"
+    },
+    "targets": [
+      {
+        "id": "child_runs",
+        "adapter": "child_run",
+        "backend_api_version": "rsiplat.evaluation_backend.v1",
+        "execution_mode": "async",
+        "required_capabilities": [
+          "asynchronous"
+        ],
+        "modality": "agent",
+        "suite": "child_runs",
+        "candidate_kind": "child_harness",
+        "feedback": "aggregate",
+        "metrics": [
+          {
+            "id": "child_score",
+            "direction": "maximize",
+            "minimum_delta": 0.0
+          }
+        ],
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 3
+        }
+      }
+    ]
+  }
+}

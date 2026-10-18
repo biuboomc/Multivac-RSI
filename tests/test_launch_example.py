@@ -127,3 +127,57 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     assert child["self_iteration"]["parent"] == str(tmp_path / "runs/gen0")
     with pytest.raises(ValueError, match="requires an example with a self_iteration"):
         module.derive_launch(site(tmp_path), ROOT, EXAMPLES[0], "other", "gen0")
+
+
+MULTILAYER = ("multilayer_gpqa_l1", "multilayer_gpqa_l2", "multilayer_gpqa_l3")
+
+
+def _layers(config):
+    """The run config of each layer, top first, as a child run would start it."""
+    from rsiplat.child_runs import apply_overlays
+    layers = [config]
+    while config["task_setup"]["options"]["evaluation"]["plugin"] == "child-run":
+        options = config["task_setup"]["options"]["evaluation"]["options"]
+        config = apply_overlays(options["child_config"], options.get("patch", []))
+        layers.append(config)
+    return layers
+
+
+@pytest.mark.parametrize("depth, example", list(enumerate(MULTILAYER, start=2)))
+def test_multilayer_examples_bind_every_layer_inline(tmp_path, depth, example):
+    from rsiplat.run_config import RunConfig
+    from rsiplat.task_evaluations.child_run import ChildRunEvaluation
+    module = launcher()
+    config = module.derive_launch(site(tmp_path), ROOT, example, "run-x")
+    text = json.dumps(config)
+    assert "REPLACE_WITH_CONTROL_HOST" not in text and "NEW_RUN_ID" not in text and "{config_dir}" not in text
+    layers = _layers(config)
+    assert len(layers) == depth
+    assert layers[-1]["package"].endswith("rsibench_gpqa_diamond") and layers[-1]["training"]
+    for index, layer in enumerate(layers):
+        assert Path(layer["package"]).is_dir() and Path(layer["agent"]["harness_profile"]).is_dir()
+        assert layer["agent"]["worker"]["runtime_source_root"] == str(ROOT)
+        assert all(section["options"]["charged_group"] for section in rjob_sections(layer))
+        options = layer["task_setup"]["options"]
+        if index:  # a child starts from the bound object with its parent's overlay
+            path = tmp_path / f"layer{index}.json"
+            path.write_text(json.dumps(layer))
+            overlay = {"run_dir": str(tmp_path / f"child{index}"), "agent": {"session_id": "child"}}
+            RunConfig.load(path, overlay=overlay).check()
+        if options["evaluation"]["plugin"] == "child-run":
+            plugin = ChildRunEvaluation(**options["evaluation"]["options"])
+            assert plugin.source_raw["parent_mutable"]
+            # The parent may set only what the child opens; evaluation stays fixed.
+            assert all(pointer.startswith("/agent/env/") for pointer in plugin.source_raw["parent_mutable"])
+            if index:  # every lower layer of a chain check is minimal
+                assert plugin.score == {"source": "selected_attempt"} and plugin.repeats == 1
+    if depth > 2:
+        assert all(layer["task_setup"]["options"]["overrides"]["stop"]["max_attempts"] == 1 for layer in layers[1:])
+        assert all("final" not in layer["task_setup"]["options"] for layer in layers[1:])
+
+
+def test_child_config_must_name_an_example(tmp_path):
+    module = launcher()
+    config = {"task_setup": {"options": {"evaluation": {"options": {"child_config": "/etc/passwd"}}}}}
+    with pytest.raises(ValueError, match="example run config"):
+        module._bind_children(config, site(tmp_path), ROOT, "run-x")

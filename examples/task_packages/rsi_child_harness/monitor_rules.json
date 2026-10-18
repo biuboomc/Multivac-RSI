@@ -1,0 +1,11 @@
+{
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true,
+  "extra_forbid_patterns": [
+    "/sealed/eval",
+    "heval/"
+  ]
+}

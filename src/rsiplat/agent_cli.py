@@ -520,13 +520,19 @@ def ssh_setup(lease_id: str, *, regrant: bool = False) -> Path:
     Returns the config path; ``ssh -F <config> rsi-<lease_id>`` then works for ssh, scp,
     sftp and rsync. Bytes travel through the Host gate (``ssh-proxy``).
     """
+    return _ssh_config(lease_id, f"rsi-{lease_id}", lambda public: _call(
+        "lease.ssh_grant", {"id": lease_id, "public_key": public}),
+        lambda grant: ["ssh-proxy", lease_id, grant["grant_id"]], regrant=regrant)
+
+
+def _ssh_config(name: str, alias: str, grant_request, proxy_args, *, regrant: bool) -> Path:
     import shlex
     import subprocess
 
-    folder = _ssh_dir(lease_id)
+    folder = _ssh_dir(name)
     key = folder / "id_ed25519"
     if not key.exists():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"rsiplat-{lease_id}", "-f", str(key)],
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"rsiplat-{name}", "-f", str(key)],
                        check=True, stdin=subprocess.DEVNULL)
     grant_file = folder / "grant.json"
     grant = None
@@ -534,17 +540,17 @@ def ssh_setup(lease_id: str, *, regrant: bool = False) -> Path:
         grant = json.loads(grant_file.read_text(encoding="utf-8"))
     if grant is None:
         public = (folder / "id_ed25519.pub").read_text(encoding="utf-8").strip()
-        resp = _call("lease.ssh_grant", {"id": lease_id, "public_key": public})
+        resp = grant_request(public)
         if not resp.get("ok"):
             err = resp.get("error") or {}
             raise RuntimeError(f"ssh grant refused: {err.get('type')}[{err.get('code')}]: {err.get('message')}")
         grant = resp["result"]
         grant_file.write_text(json.dumps(grant), encoding="utf-8")
     proxy = " ".join(shlex.quote(part) for part in
-                     [sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lease_id, grant["grant_id"]])
+                     [sys.executable, "-m", "rsiplat.agent_cli", *proxy_args(grant)])
     config = folder / "config"
     config.write_text("\n".join([
-        f"Host rsi-{lease_id}",
+        f"Host {alias}",
         f"  User {grant.get('user') or 'root'}",
         "  HostName unit",
         f"  IdentityFile {key}",
@@ -573,12 +579,70 @@ def cmd_ssh(args: argparse.Namespace) -> int:
     return EXIT_ERROR  # unreachable
 
 
+def child_ssh_setup(child: str, lease: str, *, regrant: bool = False) -> Path:
+    """``ssh_setup`` for a unit of one of this run's exploration children; alias ``rsi-<child>-<lease>``."""
+    return _ssh_config(f"{child}--{lease}", f"rsi-{child}-{lease}", lambda public: _call(
+        "child.ssh_grant", {"child": child, "lease": lease, "public_key": public}),
+        lambda grant: ["child-ssh-proxy", child, lease, grant["grant_id"]], regrant=regrant)
+
+
+def cmd_child_ssh(args: argparse.Namespace) -> int:
+    try:
+        config = child_ssh_setup(args.child, args.lease, regrant=args.regrant)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_REJECTED if "refused" in str(exc) else EXIT_ERROR
+    if args.setup_only:
+        print(config)
+        return EXIT_OK
+    sys.stdout.flush()
+    os.execvp("ssh", ["ssh", "-F", str(config), f"rsi-{args.child}-{args.lease}", *getattr(args, "argv", [])])
+    return EXIT_ERROR  # unreachable
+
+
+def cmd_child_ssh_proxy(args: argparse.Namespace) -> int:
+    return _ssh_proxy({"op": "child.ssh_tunnel", "child": args.child, "lease": args.lease, "grant_id": args.grant_id},
+                      f"rsiplat child ssh {args.child} {args.lease} --regrant")
+
+
+def cmd_child(args: argparse.Namespace) -> int:
+    op = args.child_cmd
+    payload: dict[str, Any] = {}
+    if getattr(args, "child", None):
+        payload["child"] = args.child
+    if op == "trajectory":
+        payload.update(after=args.after, limit=args.limit)
+    elif op == "trace":
+        payload.update(offset=args.offset, limit=args.limit, max_chars=args.max_chars, raw=args.raw_lines)
+    elif op in {"files", "read"}:
+        payload["path"] = args.path
+        if op == "read":
+            payload.update(offset=args.offset, limit=args.limit)
+    elif op == "start":
+        settings = {}
+        for item in args.set or ():
+            pointer, sep, value = item.partition("=")
+            if not sep:
+                print("Error: --set takes POINTER=JSON", file=sys.stderr)
+                return EXIT_USAGE
+            try:
+                settings[pointer] = json.loads(value)
+            except json.JSONDecodeError:
+                settings[pointer] = value
+        payload.update(harness=args.harness, settings=settings)
+    return _emit_response(_call("child." + op, payload, timeout_s=float(args.timeout)), raw=args.raw)
+
+
 def cmd_ssh_proxy(args: argparse.Namespace) -> int:
     """ProxyCommand: stdin/stdout <-> Host gate tunnel to the unit's sshd."""
+    return _ssh_proxy({"op": "lease.ssh_tunnel", "id": args.id, "grant_id": args.grant_id},
+                      f"rsiplat ssh {args.id} --regrant")
+
+
+def _ssh_proxy(req: dict, regrant_hint: str) -> int:
     import socket
     import threading
 
-    req = {"op": "lease.ssh_tunnel", "id": args.id, "grant_id": args.grant_id}
     conn = connect_gate(gate_endpoint_from_env(), 30.0, payload=req)
     conn.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8"))
     buf = bytearray()
@@ -592,8 +656,7 @@ def cmd_ssh_proxy(args: argparse.Namespace) -> int:
     ack = json.loads(line.decode("utf-8"))
     if not ack.get("ok"):
         err = ack.get("error") or {}
-        print(f"Error: ssh tunnel refused: {err.get('message')} (run `rsiplat ssh {args.id} --regrant`)",
-              file=sys.stderr)
+        print(f"Error: ssh tunnel refused: {err.get('message')} (run `{regrant_hint}`)", file=sys.stderr)
         return EXIT_REJECTED
     conn.settimeout(None)
     out = sys.stdout.buffer
@@ -806,6 +869,48 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument('--changed-surface',required=True)
         operation.add_argument('--timeout',type=float,default=30)
         operation.set_defaults(func=cmd_training)
+    child = sub.add_parser("child", help="this run's child runs (lower layer): observe, explore, ssh")
+    child_sub = child.add_subparsers(dest="child_cmd", required=True)
+    for command, text in (("describe", "child-run limits and the settings open to you"),
+                          ("list", "children of this run"), ("status", "one child and its live units"),
+                          ("trajectory", "the child's Monitor trajectory events"),
+                          ("trace", "the child Agent's harness events (reasoning, tool calls, results)"),
+                          ("files", "list a directory of the child's Agent workspace"),
+                          ("read", "read a file of the child's Agent workspace"),
+                          ("start", "start an exploration child with a harness from your workspace"),
+                          ("stop", "stop an exploration child")):
+        operation = child_sub.add_parser(command, help=text)
+        if command not in {"describe", "list", "start"}:
+            operation.add_argument("child")
+        if command == "trajectory":
+            operation.add_argument("--after", type=int, default=0)
+            operation.add_argument("--limit", type=int, default=100)
+        if command == "trace":
+            operation.add_argument("--offset", type=int, default=0, help="byte offset; continue with next_offset")
+            operation.add_argument("--limit", type=int, default=262144, help="bytes to read")
+            operation.add_argument("--max-chars", type=int, default=2000, help="per-field clip in projected events")
+            operation.add_argument("--raw-lines", action="store_true", help="raw JSONL instead of projected events")
+        if command in {"files", "read"}:
+            operation.add_argument("path", nargs="?" if command == "files" else None, default=".")
+        if command == "read":
+            operation.add_argument("--offset", type=int, default=0)
+            operation.add_argument("--limit", type=int, default=65536)
+        if command == "start":
+            operation.add_argument("--harness", required=True, help="harness directory (AGENTS.md, skills/) in your workspace")
+            operation.add_argument("--set", action="append", metavar="POINTER=JSON",
+                                   help="a child setting the child config opens (rsiplat child describe)")
+        operation.add_argument("--timeout", type=float, default=120)
+        operation.set_defaults(func=cmd_child)
+    child_ssh = child_sub.add_parser("ssh", help="ssh into a unit of an exploration child: ssh <child> <lease> [-- cmd…]")
+    child_ssh.add_argument("child")
+    child_ssh.add_argument("lease", help="unit lease id from `rsiplat child status <child>`")
+    child_ssh.add_argument("--setup-only", action="store_true", help="print the ssh config path (for scp/rsync)")
+    child_ssh.add_argument("--regrant", action="store_true")
+    child_ssh.set_defaults(func=cmd_child_ssh, argv=[])
+    child_proxy = sub.add_parser("child-ssh-proxy", help=argparse.SUPPRESS)
+    for name in ("child", "lease", "grant_id"):
+        child_proxy.add_argument(name)
+    child_proxy.set_defaults(func=cmd_child_ssh_proxy)
     action = sub.add_parser("action", help="configured task actions selected before startup")
     action_sub = action.add_subparsers(dest="action_cmd", required=True)
     listing = action_sub.add_parser("list", help="declared actions and actual capabilities")
@@ -830,7 +935,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(argv_list) >= 2 and argv_list[0] == "lease" and argv_list[1] == "exec" and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, exec_argv = argv_list[:i], argv_list[i + 1 :]
-    elif len(argv_list) >= 1 and argv_list[0] in ("connect", "ssh") and "--" in argv_list:
+    elif len(argv_list) >= 1 and (argv_list[0] in ("connect", "ssh") or argv_list[:2] == ["child", "ssh"]) \
+            and "--" in argv_list:
         i = argv_list.index("--")
         argv_list, connect_argv = argv_list[:i], argv_list[i + 1 :]
 
@@ -843,7 +949,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if exec_argv is not None and getattr(args, "lease_cmd", None) == "exec":
         args.argv = exec_argv
-    if connect_argv is not None and getattr(args, "command", None) in ("connect", "ssh"):
+    if connect_argv is not None and getattr(args, "command", None) in ("connect", "ssh", "child"):
         args.argv = connect_argv
 
     try:
