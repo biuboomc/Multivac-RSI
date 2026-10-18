@@ -82,7 +82,7 @@ Codex CLI（如 `@openai/codex@0.154.0`）把期望的 bubblewrap sha256 **编�
 在有 Docker 的机器上（例如 `control-host`），于仓库根目录：
 
 ```bash
-# lean / :dev（仅 rsiplat + stub）
+# lean / :dev（仅 rsiplat，不含引擎）
 docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
 # full（+ Node CLIs: codex/opencode/pi + deepseek-harness-sdk）
 docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
@@ -124,7 +124,7 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 
 | 变量 | 含义 | 默认 |
 |---|---|---|
-| `RSI_HARNESS` | 开源 harness 适配器 id：`stub`/`dsh`/`codex`/`opencode`/`pi` | `stub` |
+| `RSI_HARNESS` | 开源 harness 适配器 id：`dsh`/`codex`/`opencode`/`pi` | 无（必须指定） |
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
 | `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
@@ -133,7 +133,7 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 | `RSI_CODEX_PROVIDER` | 自定义 provider id（写入 `model_provider` / `[model_providers.<id>]`） | `newapi` |
 | `DSH_MODEL` / `DSH_PROVIDER` | DeepSeek Harness SDK model/provider（NewAPI 需自定义 llm-pi-ai Cordis 配置，见下方） | 空 |
 
-适配器已注册：`stub`/`dsh`/`codex`/`opencode`/`pi`。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
+适配器已注册：`dsh`/`codex`/`opencode`/`pi`；引擎未安装时 turn 直接报错。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
 
 
 ## :full bake checklist (Pi + libatomic)

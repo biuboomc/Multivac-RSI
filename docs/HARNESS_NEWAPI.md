@@ -12,7 +12,6 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
 
 | Harness | Status | How |
 |--------|--------|-----|
-| `stub` | OK | no model |
 | `opencode` | OK | `RSI_OPENCODE_MODEL=newapi/gemini-3.8-flash` + writable `XDG_CONFIG` openai-compatible provider |
 | `codex` | OK | `CODEX_HOME` config with `[model_providers.newapi]` `env_key=OPENAI_API_KEY` `wire_api=responses` (commit `37c0886`) |
 | `dsh` | OK when wired | provider **`deepseek-official`** (default) + `DEEPSEEK_BASE_URL`/`OPENAI_BASE_URL` + API key; set **`DSH_MAX_TOKENS≤8192`** (default 8192 when base_url set). **Do not** set `DSH_PROVIDER=openai` (no adapter). Gemini rejects `maxOutputTokens=256000`. |

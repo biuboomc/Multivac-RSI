@@ -56,7 +56,7 @@ legacy one-shot helper; prefer **connect -- cmd** for the SSH-like path.
 (persistent session on `.rsi/` + `harness/<id>/`). When the harness starts,
 `RSI_AGENT_GATE` is injected so the **in-session agent** runs
 `rsiplat lease|wait|connect|release` itself. Platform skill `rsiplat-compute`
-is seeded for stub / opencode.
+is seeded for dsh / codex / opencode / pi.
 
 Unset `RSI_EXECUTE_MODE` → harness. `RSI_EXECUTE_MODE=connect-cli` selects
 Host `ConnectCliExecutor` (**scaffold / smoke only**). `legacy-prompt` **raises**
@@ -91,9 +91,9 @@ Env:
 |---------------------|----------------------------------------------|
 | `RSI_AGENT_GATE`    | Absolute path to the Unix domain socket      |
 | `RSI_EXECUTE_MODE`  | unset/`harness` = product; `connect-cli` = scaffold; legacy raises |
-| `RSI_HARNESS`       | Engine id for HarnessExecutor (default `stub`) |
-| `RSI_CONNECT_ROLE`  | Role for scaffold ConnectCli / stub smoke (default `env`)  |
-| `RSI_CONNECT_IMAGE` | Image for scaffold ConnectCli / stub smoke leases          |
+| `RSI_HARNESS`       | Engine id for HarnessExecutor (required: `dsh`/`codex`/`opencode`/`pi`) |
+| `RSI_CONNECT_ROLE`  | Role for scaffold ConnectCli leases (default `env`)        |
+| `RSI_CONNECT_IMAGE` | Image for scaffold ConnectCli leases                       |
 
 No secrets appear in gate responses. Lease policy still comes only from the
 Task Spec role table (no silent scheduler downgrade). The Agent entry contains

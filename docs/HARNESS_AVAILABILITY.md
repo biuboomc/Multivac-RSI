@@ -1,7 +1,7 @@
 # Harness availability matrix
 
 - Generated: `2026-09-17T17:46:51Z` (UTC)
-- Registered engines: `stub, dsh, codex, opencode, pi`
+- Registered engines at generation: `stub, dsh, codex, opencode, pi` (the `stub` engine was removed on 2026-10-17; current engines: `dsh, codex, opencode, pi`)
 - Live model calls: `0` (default 0 = surface/diagnostic only)
 - Honesty: real_rjob=untested means NOT claimed available. tested_elsewhere points at real-rjob harness smoke artifacts (codex/opencode/dsh/pi), not this probe.
 

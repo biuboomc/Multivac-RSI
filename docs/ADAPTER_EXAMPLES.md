@@ -1,9 +1,9 @@
 # Adapter examples (Phase 7)
 
-Teach-quality pointers to the three reference shapes Phase 7 asks for: a local
-CPU backend, a GPU fake for gateway/scheduling tests, and a remote API stub.
-These are **not** production adapters; they are the fixtures and stubs you
-extend or swap in CI.
+Teach-quality pointers to reference shapes: a local CPU backend, a GPU fake
+for gateway/scheduling tests, and declared-only backends for plan compilation.
+The fake and declared-only backends are test doubles under `tests/`, not
+production adapters.
 
 ## Local CPU — `LocalProcessBackend`
 
@@ -42,24 +42,16 @@ assert caps.name == "fake-gpu" and caps.max_gpu_per_lease == 8
 There is no separate production `FakeGpuBackend` in `src/`; keep using the test
 fake until a real GPU scheduler adapter lands.
 
-## Remote API stub — `TrainingApiBackend` (and friends)
+## Declared-only backends (tests)
 
-| | |
-|---|---|
-| Module | `src/rsiplat/compute/backends/stubs.py` |
-| Class | `TrainingApiBackend` — Tinker-like remote training API (no container; TRAIN/INFER verbs). |
-| Also | `RjobRlaunchBackend`, `ApptainerSlurmBackend`, `KubernetesBackend`, `HarborSandboxBackend` — scheduler-family stubs with honest `Capabilities` and `supports("lifecycle") is False`. |
-| Design notes | `docs/PJLAB_ADAPTER_DESIGN.md` (rjob / sandbox mapping). |
+There are no placeholder scheduler classes in `src/`. Tests describe a
+scheduler family that is not implemented with `tests/backend_doubles.py`:
 
 ```python
-from rsiplat.compute.backends.stubs import TrainingApiBackend, RjobRlaunchBackend
+from backend_doubles import declared_only  # under tests/
 
-api = TrainingApiBackend()
-assert api.capabilities().name == "training-api"
-assert api.supports("lifecycle") is False  # refuse until filled in
-
-rjob = RjobRlaunchBackend()
-assert rjob.supports("provision") is False
+slurm = declared_only("apptainer-slurm")
+assert slurm.supports("lifecycle") is False  # declared, not runnable
 ```
 
 Plan compilation (`compile_cycle_plan`) treats missing lifecycle as an explicit

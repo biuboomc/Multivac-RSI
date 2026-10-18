@@ -47,7 +47,7 @@ SHA-256 receipt. The task evaluator still owns benchmark semantics.
 1. **Honest `capabilities()`** — declare only what you actually enforce. Unknown
    meters return `None` (never `0`). Missing network/mount/session support
    causes **rejection**, never silent downgrade to another backend.
-2. **No silent medium fallback** — plan compile refuses stubs with
+2. **No silent medium fallback** — plan compile refuses a backend with
    `supports("lifecycle") is False` unless `allow_fallback=True`.
 3. **Secrets stay in the adapter** — SSH keys, SATs, registry passwords never
    appear in `MachineEntry`, gate JSON, agent workspace, artifacts, or git.
@@ -158,13 +158,16 @@ Host orchestration (`Host.copy_base_model_into`, `Host.request_deploy`,
    by default; argv injectable). Health-check `GET /v1/models` or `/health`
    (injectable URL opener) **before** `mark_served`; record `serve_url` on the
    generation.
-4. `Host.harness_config_for(generation_id)` exposes `{"serve_url": …}` for
-   `harness.start`. **Wired:** config field + stub/cli_glue store
-   `RSI_SERVE_URL`. **Stubbed:** auto-rewiring every NewAPI/Codex engine to
-   prefer this URL (engines still honour their own provider env unless a
-   wrapper sets it).
-5. Handover: new weight dir (no overwrite live) → second deploy serves new dir
-   → mark_served + attach harness → `handover_stop` previous (stop not delete).
+4. The configured run path binds a served generation as the Agent's Driver
+   through a managed Driver service (`driver_service: managed-vllm`); the
+   Agent reaches it only through the budgeted Driver proxy. Self-iteration
+   (`self_iteration.subject: driver_weights`) checks that the service serves
+   the generation model and marks it served / harness attached.
+5. Handover: within one run each generation is a configured session in
+   `generations/gen<k>`; the next generation deploys the promoted checkpoint
+   and the previous deploy lease is released when its generation closes.
+   `gateway.handover_stop` remains for an overlapping second deploy of the
+   same RSI id (stop, not delete). See `docs/HARNESS_SELF_IMPROVEMENT.md` §9.
 
 Helpers live in `rsiplat.serve`. Unit tests mock adapter/session/exec; no real
 GPU or docker required. Real rjob smoke remains a later step.

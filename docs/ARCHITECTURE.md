@@ -60,7 +60,7 @@ REQUESTED ─► QUEUED ─► PROVISIONING ─► READY ⇄ RUNNING ─► COLL
 4. `usage()` 未测量的量返回 `None`。
 5. 会话可选：`open_channel` 返回的 `SessionChannel` 只被 `Session` 包装后交给 agent；凭据留在适配器内。
 
-各调度器如何映射到这十个方法，见 `compute/backends/stubs.py` 中每个类的 `MAPPING`。
+已实现的后端见 `compute/backends/`（`local`、`docker`、`rjob_rlaunch`）；尚未实现的调度器族不提供占位类，计划编译对它们直接拒绝。
 
 ## 5. 与设计文档中"泄漏点"的对应
 

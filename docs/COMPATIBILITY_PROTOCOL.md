@@ -61,10 +61,10 @@ the subject still only sees a work container and lease/release.
 
 `rsiplat.plan_compile.compile_cycle_plan` turns a `LogicalCycleIntent` plus the
 available backends into an ordered `ExecutionPlan`.  Each compute step carries
-the chosen `backend_id` (`Capabilities.name`).  Stub adapters
-(`RjobRlaunchBackend`, `ApptainerSlurmBackend`, `KubernetesBackend`, …) must
-return `supports("lifecycle") is False` so the compiler raises
-`MediumUnsupportedError` instead of pretending they can run.  Silent medium
+the chosen `backend_id` (`Capabilities.name`).  A backend that
+declares a medium without implementing it must return
+`supports("lifecycle") is False` so the compiler raises
+`MediumUnsupportedError` instead of pretending it can run.  Silent medium
 downgrades are forbidden unless the caller passes `allow_fallback=True`.
 `Host.compile_cycle_plan` is a thin helper; execution still uses
 `InnerLoop` / `WorkContainer` / `KernelCycleImprover`.
