@@ -13,6 +13,7 @@
   "rjob_ssh_cluster_user": "account",
   "rjob_gpfs_host_base": "/mnt/shared-storage-user/account",
   "rjob_gpfs_uri_base": "gpfs://gpfs1/account",
+  "rjob_direct_ssh_port": 22,
   "credential_files": {
     "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key",
     "RSI_SOLVER_KEY": "~/.config/rsiplat/driver_key"

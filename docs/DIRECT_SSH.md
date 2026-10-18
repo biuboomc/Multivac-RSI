@@ -11,7 +11,8 @@ Agent 用普通的 `ssh`/`scp`/`sftp`/`rsync` 登录单元自己的 sshd，会�
 - 后端声明 `Capabilities.direct_ssh` 并实现 `DirectSshBackend`
   （`ssh_grant`、`ssh_revoke`、`open_ssh_tunnel`）。
   - `rjob`：站点配置 `rjob_direct_ssh_port`（单元内 sshd 的端口，经 `--enable-sshd`
-    启动），未配置则不声明，网关拒绝（`capability`）。站点没有默认值。
+    启动），未配置则不声明，网关拒绝（`capability`）。站点没有默认值；
+    PJLab H集群为 `22`（`examples/sites/pjlab_h_cluster.json`）。
   - `local`、`docker`、mock：不声明。
 
 ## 使用
@@ -35,7 +36,13 @@ Agent ssh ──ProxyCommand── AgentGate(lease.ssh_tunnel) ──Host── 
 
 - 私钥只在 Agent 侧；Host 只见公钥，并规范化为 `<type> <base64>`（丢弃选项和注释）。
 - Host 到单元仍用适配器自己的凭据（rjob 为集群网关密钥），它可以登录该用户的所有 pod，
-  所以绝不交给 Agent。中继在单元内用 `python3` 连接 `127.0.0.1:<port>`。
+  所以绝不交给 Agent。中继在单元内用 Python 连接 `127.0.0.1:<port>`：优先用为该镜像配置的
+  `worker_python_by_image` / `worker_python`，否则用单元登录 shell 找到的 `python3`
+  （非登录 ssh 命令的 PATH 很短，agent-runner 镜像的 python 在 `/usr/local/bin`）。
+  中继命令整体经 `shlex` 引用后作为一条远端命令交给 ssh。
+- 真实集群冒烟：`scripts/e2e_real_rjob_direct_ssh_smoke.py --site <站点> --out <新目录> [--image <镜像>]`
+  （gpu=0、无挂载）：生成租约密钥、`ssh` 执行命令、`scp` 1MB 往返校验 sha256、释放后检查
+  ledger 中 `ssh_revoke` 的命令记录、释放后 ssh 不可用。
 - 单元内 `authorized_keys` 行：
   `command="/bin/sh $HOME/.ssh/rsiplat/record <grant>",pty,no-agent-forwarding,no-X11-forwarding <key> rsiplat:<grant>`。
   允许端口转发（单元自身的网络策略仍然生效）。

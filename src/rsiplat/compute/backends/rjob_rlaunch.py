@@ -255,6 +255,7 @@ class _Job:
     destroyed: bool = False
     credential_boundary_checked: bool = False
     boundary_python: str | None = None
+    relay_python: str | None = None
     platform_runtime_installed: bool = False
     network: NetworkMode = NetworkMode.OPEN
     offline_loopback: bool = False
@@ -790,10 +791,23 @@ class RjobRlaunchBackend:
         if self._direct_ssh_port is None:
             raise BackendError("direct ssh is not configured (site profile rjob_direct_ssh_port)")
         job = self._job(h)
+        channel = self._host_channel(job)
+        python = self._relay_python(job, channel)
+        # One quoted command string: the unit's shell runs it with ``-c``.
+        remote = " ".join(shlex.quote(arg) for arg in (python, "-c", DIRECT_SSH_RELAY, str(self._direct_ssh_port)))
+        return ProcessTunnel(channel._ssh_base() + [remote], env=_transport_environment())
+
+    def _relay_python(self, job: _Job, channel) -> str:
+        """The configured interpreter for the image, else the unit's login-shell ``python3``."""
         python = self._worker_python_by_image.get(getattr(job, "image", self._default_image), self._worker_python)
-        argv = self._host_channel(job)._ssh_base() + ["--", python or "python3", "-c", DIRECT_SSH_RELAY,
-                                                     str(self._direct_ssh_port)]
-        return ProcessTunnel(argv, env=_transport_environment())
+        if python is None and job.relay_python is None:
+            # Non-login ssh commands get a minimal PATH; images install python elsewhere.
+            located = channel.run(["sh", "-lc", "command -v python3"], 30)
+            found = located.stdout.strip().splitlines()[-1] if located.stdout.strip() else ""
+            if located.exit_code or not found.startswith("/"):
+                raise BackendError("cannot find python3 on the unit for the ssh relay; configure worker_python")
+            job.relay_python = found
+        return python or job.relay_python
 
     def _channel_for(self, job: _Job) -> SshSessionChannel:
         if not self._enable_sshd:

@@ -79,6 +79,53 @@ def test_rjob_direct_ssh_needs_a_site_port():
         RjobRlaunchBackend(**rjob_site(direct_ssh_port="2222"))
 
 
+class _ShellChannel:
+    """Host channel stand-in: ``sh -c <command>`` is what the unit's sshd runs."""
+
+    def __init__(self, located="/opt/py/bin/python3"):
+        self.located, self.calls = located, []
+
+    def _ssh_base(self):
+        return ["sh", "-c"]
+
+    def run(self, argv, timeout_s):
+        from rsiplat.compute.lease import ExecResult
+        self.calls.append(argv)
+        return ExecResult(0 if self.located else 1, (self.located or "") + "\n", "", 0.0)
+
+
+def _rjob_unit(backend, channel, monkeypatch):
+    from rsiplat.compute.backends.rjob_rlaunch import _Job
+    backend._jobs["h1"] = _Job("job-1", "lease-1", time.time(), backend._default_image, 0)
+    monkeypatch.setattr(backend, "_host_channel", lambda job: channel)
+    return "h1"
+
+
+def test_rjob_ssh_relay_is_one_quoted_command_through_the_unit_shell(monkeypatch):
+    from test_direct_ssh import EchoServer
+    echo = EchoServer()
+    backend = RjobRlaunchBackend(**rjob_site(direct_ssh_port=echo.port, worker_python=sys.executable))
+    tunnel = backend.open_ssh_tunnel(_rjob_unit(backend, _ShellChannel(), monkeypatch))
+    try:
+        tunnel.send(b"ssh-2.0 hello\n")
+        assert tunnel.recv(64) == b"SSH-2.0 HELLO\n"
+    finally:
+        tunnel.close()
+
+
+def test_rjob_ssh_relay_finds_the_unit_python_once(monkeypatch):
+    backend = RjobRlaunchBackend(**rjob_site(direct_ssh_port=22))
+    channel = _ShellChannel()
+    h = _rjob_unit(backend, channel, monkeypatch)
+    job = backend._job(h)
+    assert backend._relay_python(job, channel) == backend._relay_python(job, channel) == "/opt/py/bin/python3"
+    assert channel.calls == [["sh", "-lc", "command -v python3"]]
+    missing = _ShellChannel(located=None)
+    job.relay_python = None
+    with pytest.raises(Exception, match="worker_python"):
+        backend._relay_python(job, missing)
+
+
 # ----------------------------------------------------------- gateway records
 def test_gateway_calls_are_device_records_without_secret_values(tmp_path):
     host = Host.create(make_task(strict=False, train_gpu=0), LocalProcessBackend(tmp_path / "units"), tmp_path / "run")
