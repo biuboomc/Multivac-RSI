@@ -153,6 +153,8 @@ def test_layered_example_binds_the_base_task_and_reloads_itself_per_layer(tmp_pa
         host.run_config = RunConfig.load(path, overlay=[{"run_dir": str(tmp_path / f"L{index}")}])
         source, patches, harness, is_layer = plugin._lower(host)
         assert harness.is_dir() and is_layer is (index > 1)
+        # The lower run gets its own platform binding (ChildRunService refuses these in patches).
+        assert not any(key in patch for patch in patches for key in ("run_dir", "child_control"))
         if not is_layer:
             assert source is options["base_config"] or source == options["base_config"]
             loaded = tmp_path / "base.json"

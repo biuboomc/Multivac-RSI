@@ -615,7 +615,8 @@ class LayerCoordinator:
         status_path = Path(record["run_dir"])
         if not self.lower_is_layer:
             self.rounds = round_scores(status_path)
-        if self.final_review and not self._stop.is_set():
+        # A review needs at least one round to look back on.
+        if self.final_review and self.handled_round and not self._stop.is_set():
             self._activate(self.handled_round, "final")
         with self._cond:
             self.finished = True

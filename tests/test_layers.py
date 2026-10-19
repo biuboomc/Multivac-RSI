@@ -412,6 +412,19 @@ def test_activation_decisions_are_checked_and_bounded(tmp_path):
     assert action.call("await", {"timeout": 1})["state"] == "finished"
 
 
+def test_a_lower_layer_that_ends_before_any_round_gets_no_review(tmp_path):
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, index=1, service=_Service(base, lambda: True), lower_harness=tmp_path / "bh", lower_is_layer=False,
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        policy=ScheduleActivation(), activation_timeout_s=30, poll_s=0.02)
+    coordinator.start()
+    assert coordinator.await_activation(5)["state"] == "finished"
+    assert coordinator.activations == [] and coordinator.lower_result["state"] == "completed"
+
+
 # ------------------------------------------------------------ runners
 class _Harness:
     def __init__(self, workdir, nexts):
@@ -472,11 +485,16 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
     assert fields["adapter"] == "layer" and fields["evaluator_runtime"]["fingerprint"].startswith("layer@sha256:")
     source = tmp_path / "launch.json"
     source.write_text("{}")
-    host = SimpleNamespace(run_config=SimpleNamespace(source_path=source, source_overlay=({"run_dir": "/x"},)))
+    # This run was started by its parent with author patches and a platform binding.
+    inherited = ({"agent": {"env": {"A": "1"}}},
+                 {"run_dir": "/x", "child_control": {"child_id": "l001"}, "agent": {"session_id": "child-l001"}},
+                 {"run_dir": "/y"})
+    host = SimpleNamespace(run_config=SimpleNamespace(source_path=source, source_overlay=inherited))
     lower_source, patches, harness, is_layer = plugin._lower(host)
     assert lower_source == source and is_layer and harness == tmp_path / "lh"
-    assert patches[0] == {"run_dir": "/x"}
-    assert patches[1]["task_setup"]["options"]["evaluation"]["options"]["layers"] == layers[:1]
+    assert patches[:2] == [{"agent": {"env": {"A": "1"}}}, {"agent": {"session_id": "child-l001"}}]
+    assert patches[2]["task_setup"]["options"]["evaluation"]["options"]["layers"] == layers[:1]
+    assert len(patches) == 3
     one = LayerEvaluation(base_config=base, layers=layers[:1], base_patch={"a": 1})
     assert one._lower(host) == (base, [{"a": 1}], base_h, False)
     with pytest.raises(ValueError, match="harness_profile"):

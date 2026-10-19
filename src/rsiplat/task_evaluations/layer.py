@@ -20,6 +20,7 @@ ADAPTER = "layer"
 CANDIDATE_KIND = "layer_harness"
 _SOURCES = ("task_evaluations/layer.py", "layers.py", "child_runs.py")
 _LAYER_KEYS = {"activation", "max_turns_per_activation", "activation_timeout_s"}
+_PLATFORM_KEYS = ("run_dir", "child_control")
 
 
 class _NoEvaluation:
@@ -132,7 +133,11 @@ class LayerEvaluation:
         if config is None or config.source_path is None:
             raise ValueError("an upper layer reloads its own configuration for the layer below it")
         shrink = {"task_setup": {"options": {"evaluation": {"options": {"layers": self.layers[:-1]}}}}}
-        return config.source_path, [*thaw_json(config.source_overlay or ()), shrink], Path(self.layer_harness), True
+        # This run's own platform binding (its run directory and control socket)
+        # is not the lower layer's; the lower run gets its own.
+        inherited = [{key: value for key, value in item.items() if key not in _PLATFORM_KEYS}
+                     for item in thaw_json(config.source_overlay or ())]
+        return config.source_path, [*(item for item in inherited if item), shrink], Path(self.layer_harness), True
 
     def bind(self, context, registry, workspace):
         from rsiplat.child_runs import ChildLimits, ChildRunService
