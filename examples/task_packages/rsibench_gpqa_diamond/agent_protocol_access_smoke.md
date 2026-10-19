@@ -13,7 +13,7 @@ than twice.
    `rsiplat infer wait smoke-1 --timeout 30` until completed; record the generated texts.
 3. `rsiplat lease request --role infer --gpu 1 --cpu 8 --mem 64 --timeout 3600`,
    `rsiplat lease wait <id>`. Then `rsiplat ssh <id> -- nvidia-smi` and
-   `rsiplat ssh <id> -- /usr/bin/python3 -c "import vllm; print(vllm.__version__)"`.
+   `rsiplat ssh <id> -- '/usr/bin/python3 -c "import vllm; print(vllm.__version__)"'`.
 4. In the same unit, generate with the base model through ssh: write a small Python script
    to `queries/vllm_smoke.py` that loads `/workspace/mount_space/self/base` with
    `vllm.LLM(model=..., max_model_len=4096)`, applies the chat template with
@@ -25,7 +25,7 @@ than twice.
    `rsiplat lease release <id>`.
 5. If `train` is `direct` in compute_access: `rsiplat lease request --role train --gpu 1
    --cpu 8 --mem 64 --timeout 1800`, wait, then
-   `rsiplat ssh <id> -- /usr/bin/python3 -c "import torch, llamafactory; print(torch.cuda.is_available(), llamafactory.__version__)"`,
+   `rsiplat ssh <id> -- '/usr/bin/python3 -c "import torch, llamafactory; print(torch.cuda.is_available(), llamafactory.__version__)"'`,
    then release it.
 6. If the evaluation accepts Agent-produced checkpoints (step 5 ran), submit the unchanged
    base directory: `rsiplat eval submit-attempt --kind weights --path self/base

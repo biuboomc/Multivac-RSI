@@ -23,10 +23,14 @@ timeout of a non-train unit is 300 s), wait with `rsiplat lease wait <id>`, then
 inside it with `rsiplat ssh <id>` (or `rsiplat ssh <id> -- <command>`). Your workspace is
 mounted there at /workspace/mount_space, so `self/base` and your data directories are
 visible. Release the unit with `rsiplat lease release <id>` as soon as you are done.
+`rsiplat ssh <id> -- <command>` hands the command to the unit's shell, which parses it again:
+quote it as one string (`rsiplat ssh <id> -- 'python3 -c "import vllm"'`) or put longer
+code in a script under your workspace and run that file.
 In the vLLM image use `/usr/bin/python3` and set `VLLM_ENABLE_V1_MULTIPROCESSING=0`.
 These units refuse renames across directories (EXDEV), which breaks Triton's default kernel
 cache. Copy the platform's same-directory cache manager into your workspace with
-`cp "$(python3 -c 'import rsiplat.runtime_compat.triton_cache as m; print(m.__file__)')" queries/triton_same_directory.py`
+`cp "$(python3 -c 'import importlib.util as u; print(u.find_spec("rsiplat.runtime_compat.triton_cache").origin)')" queries/triton_same_directory.py`
+(this locates the file without importing it; Triton is only installed in the unit)
 and run with `PYTHONPATH=/workspace/mount_space/queries
 TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager`.
 
