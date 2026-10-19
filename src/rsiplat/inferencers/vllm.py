@@ -3,6 +3,9 @@
 Each item's ``prompt`` is the model input as given, unless ``chat`` is
 configured: then it is one user message, rendered by the checkpoint's own chat
 template with ``chat.template_kwargs`` (for example ``enable_thinking``).
+``triton_cache_manager: same_directory`` installs Triton's cache manager that
+publishes files from the same directory, for units whose filesystem refuses
+cross-directory renames (EXDEV), as the GPQA and AIME evaluators do.
 """
 from dataclasses import dataclass, field
 import hashlib
@@ -39,6 +42,13 @@ def verify():
     if {name:version(name) for name in CONFIG['dependencies']}!=CONFIG['dependencies']:
         raise RuntimeError('inference dependency version differs')
 verify()
+if CONFIG.get('triton_cache_source'):
+    import os,sys,tempfile
+    compat=tempfile.mkdtemp(prefix='rsi-compat-')
+    pathlib.Path(compat,'triton_same_directory.py').write_text(CONFIG['triton_cache_source'],encoding='utf-8')
+    sys.path.insert(0,compat)
+    os.environ['PYTHONPATH']=compat+os.pathsep+os.environ.get('PYTHONPATH','')
+    os.environ['TRITON_CACHE_MANAGER']='triton_same_directory:SameDirectoryFileCacheManager'
 from vllm import LLM,SamplingParams
 rows=json.loads(items.read_text(encoding='utf-8'))['items']
 engine=LLM(model=str(model),**CONFIG['engine_args'])
@@ -75,6 +85,7 @@ class VllmBatchAdapter:
     python: str = 'python3'
     env: Mapping[str,str] = field(default_factory=dict)
     chat: Mapping[str,object] | None = None
+    triton_cache_manager: str = 'native'
 
     def __post_init__(self):
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.INFER:raise ValueError('vLLM target inference requires an INFER lease')
@@ -94,6 +105,8 @@ class VllmBatchAdapter:
             raise ValueError('inference dependency pins must be explicit strings')
         object.__setattr__(self,'dependencies',freeze_json(pins))
         if any(not isinstance(name,str) or not name or not isinstance(value,str) for name,value in self.env.items()):raise ValueError('inference env must contain strings')
+        if self.triton_cache_manager not in ('native','same_directory'):
+            raise ValueError('triton_cache_manager must be native or same_directory')
         if self.chat is not None:
             if not isinstance(self.chat,Mapping) or set(self.chat)-{'template_kwargs'} or not isinstance(self.chat.get('template_kwargs',{}),Mapping):
                 raise ValueError('chat configures only template_kwargs')
@@ -136,6 +149,8 @@ class VllmBatchAdapter:
               'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies),'python':self.python,'env':thaw_json(self.env)}
         if self.chat is not None:  # raw-prompt protocols keep their digest
             body['chat']=thaw_json(self.chat)
+        if self.triton_cache_manager!='native':
+            body['triton_cache_manager']=self.triton_cache_manager
         return hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
     def validate_inputs(self,candidate,items,*,artifacts):
@@ -156,6 +171,8 @@ class VllmBatchAdapter:
 
     def run(self,candidate,items,*,service,artifacts):
         config,rows=self.validate_inputs(candidate,items,artifacts=artifacts)
+        if self.triton_cache_manager=='same_directory':
+            config={**config,'triton_cache_source':(Path(__file__).parents[1]/'runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
         source='import json\nCONFIG=json.loads('+repr(json.dumps(config,allow_nan=False))+')\n'+_WORKER
         runner=artifacts.add_text(source,'vllm_batch.py')
         result=service.run(candidate,items,runner=runner,gpu=self.lease.gpu,timeout_s=self.lease.timeout_s,

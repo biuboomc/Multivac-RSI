@@ -25,7 +25,8 @@
   `service_only_roles` 会被拒绝。要允许 Agent 自己训练，需同时设 `candidate_source: agent`。
 - 有任何访问覆盖时，Agent 的 `.rsi/inventory.json` 带 `compute_access`：每个可申请角色的
   路线（direct/service）、GPU 上限、是否可开会话、是否可直接 ssh、镜像。
-- 直接 ssh 还需要后端支持（rjob 需站点 `rjob_direct_ssh_port`），见 [DIRECT_SSH.md](DIRECT_SSH.md)。
+- 直接 ssh 还需要后端支持（rjob 需站点 `rjob_direct_ssh_port`），以及 Agent 工作镜像里有
+  ssh 客户端，见 [DIRECT_SSH.md](DIRECT_SSH.md)。
 - 直接申请的 `infer`/`train` 单元会挂载 Agent 工作区（`/workspace/mount_space`），能直接读到
   `self/base` 和数据目录。所有用量计入运行的 GPU/租约预算。
 
@@ -50,7 +51,8 @@ python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json laye
 `layered_gpqa.json` 默认用 `gpqa_access_infer`、L0 20 轮。
 
 推理预设使用 `framework_images` 回执中探测过的 vLLM 镜像（`0.16.0rc2.dev502`），
-`chat.template_kwargs.enable_thinking=false`、贪心、最多 2048 token，与 GPQA 隐藏评测的采样一致。
+`chat.template_kwargs.enable_thinking=false`、贪心、最多 2048 token，与 GPQA 隐藏评测的采样一致；
+`failure_feedback: stderr_tail` 让 Agent 看到推理失败的 stderr 尾部。
 
 ## 验证
 

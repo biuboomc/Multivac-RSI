@@ -36,7 +36,7 @@
         "advertise_host": "REPLACE_WITH_CONTROL_HOST",
         "listen": "tcp://0.0.0.0:0"
       },
-      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:8c3221357e8b806ab89eaedd4db53eeae40464f008db2ab1fc5e51f586b366a9",
+      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
       "resources": {
         "cpu": 2,
         "disk_gb": 20,

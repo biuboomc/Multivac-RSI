@@ -102,6 +102,9 @@ rsiplat infer wait query-001 --timeout 30
 提交冻结请求与输入内容，输入必须位于配置开放的根目录；复制时累计内容字节
 受上限约束。固定ID绑定模型内容与输入语义，相同请求再次提交只观察原任务，
 不同输入复用ID失败。观察超时不终止也不重发执行。Host侧Gate拒绝研究操作。
+失败作业的命令stdout/stderr尾部总是写入Host私有的`private_failure.json`；配置
+`failure_feedback: "stderr_tail"`时，Agent在失败结果的`failure_detail`中看到退出码和
+脱敏后的stderr尾部（默认`code`只给失败码），与训练的同名选项一致。
 输出包含规范化预测、制品引用和资源回执；命令、传输、校验或结果解析失败
 仍返回本次请求已释放的回执和用量，不公开失败输出和私有异常文本。申请前
 拒绝返回空回执、usage=null；释放失败未获得回执时不推断为零。Gateway继续

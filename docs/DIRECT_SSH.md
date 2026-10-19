@@ -17,6 +17,11 @@ Agent 用普通的 `ssh`/`scp`/`sftp`/`rsync` 登录单元自己的 sshd，会�
     PJLab H集群为 `22`（`examples/sites/pjlab_h_cluster.json`）。
   - `local`、`docker`、mock：不声明。
 
+- Agent 所在的工作镜像要有 `ssh`、`ssh-keygen`（`rsync` 可选）。`python:3.12-slim` 底的
+  agent-runner 镜像没有，`rsiplat ssh` 会报 `No such file or directory`；用
+  `docker/agent-runner/Dockerfile.tools` 在已钉死的镜像上加 openssh-client 和 rsync
+  （示例配置已换成这样派生出的 `rsiplat-agent-runner@sha256:e3b81a22…`）。
+
 ## 使用
 
 ```bash

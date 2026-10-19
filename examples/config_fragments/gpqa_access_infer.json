@@ -49,7 +49,8 @@
       },
       "env": {
         "VLLM_ENABLE_V1_MULTIPROCESSING": "0"
-      }
+      },
+      "triton_cache_manager": "same_directory"
     },
     "models": {
       "base": {
@@ -62,7 +63,8 @@
       "queries"
     ],
     "max_items_bytes": 8388608,
-    "max_result_bytes": 33554432
+    "max_result_bytes": 33554432,
+    "failure_feedback": "stderr_tail"
   },
   "task_setup": {
     "options": {

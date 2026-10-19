@@ -169,3 +169,24 @@ def test_failed_inference_preserves_only_its_released_receipts(inference_entry,b
         released=next(event for event in events if event.get('event')=='inference_resource_released')
         assert released['lease_id']==result['resource_receipts'][0]['lease']
         assert released['usage']['wall_s']==result['usage']['wall_s']
+
+
+@pytest.mark.parametrize('feedback',['code','stderr_tail'])
+def test_command_failure_text_is_kept_on_host_and_shown_only_when_configured(inference_entry,batch,feedback):
+    host,action,cli,write=inference_entry
+    _,_,_,_,package=batch
+    action.failure_feedback=feedback
+    (package/'vllm/__init__.py').write_text('raise RuntimeError("engine could not load the checkpoint")')
+    write();cli('submit','--path','request.json','--request-id','broken')
+    result=cli('wait','broken')['result']
+    assert result['state']=='failed'
+    private=json.loads((action.jobs.root/'broken/private_failure.json').read_text())
+    assert 'engine could not load the checkpoint' in private['stderr_tail'] and private['exit_code']!=0
+    if feedback=='stderr_tail':
+        assert 'engine could not load the checkpoint' in result['failure_detail']['stderr_tail']
+    else:
+        assert 'failure_detail' not in result
+    with pytest.raises(ValueError,match='failure_feedback'):
+        InferenceAction(adapter=action.adapter,service=action.service,artifacts=host.artifacts,catalog=action.catalog,
+            workroot=host.workspace,run_dir=host.run_dir/'control/other',journal=host.trajectory_journal(),
+            startup_authority={},failure_feedback='full')

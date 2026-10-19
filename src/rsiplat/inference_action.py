@@ -13,7 +13,11 @@ from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
 class InferenceAction:
     def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,startup_authority,input_roots=('queries',),
                  max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1,max_manifest_bytes=4194304,
-                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None):
+                 max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
+                 failure_feedback='code'):
+        from rsiplat.training_action import FAILURE_FEEDBACK
+        if failure_feedback not in FAILURE_FEEDBACK:raise ValueError('inference failure_feedback must be code or stderr_tail')
+        self.failure_feedback=failure_feedback
         if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if type(restore_running) is not bool or restore_running and (recovery_host is None or ledger is None):
             raise ValueError('running restoration requires the original Host and ledger')
@@ -136,21 +140,41 @@ class InferenceAction:
         binding=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
             'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
         scoped_service,capture=self.service.with_receipt_capture()
-        accepted_outputs=[]
+        accepted_outputs=[];detail={}
         def execute():
             try:
                 capture.bind_operation(self.jobs.evidence,payload['request_id'],self.jobs.manifest_identity(payload['request_id']),self.jobs.journal)
                 result=self.adapter.run(candidate,items,service=scoped_service,artifacts=self.artifacts)
-                if not result.ok:raise TaskActionError('inference did not produce accepted outputs')
+                if not result.ok:
+                    feedback=self._retain_failure(payload['request_id'],result)
+                    if feedback:detail['failure_detail']=feedback
+                    raise TaskActionError('inference did not produce accepted outputs')
                 public=self.adapter.project_outputs(result,artifacts=self.artifacts)
                 if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
                 accepted_outputs.append(result.outputs)
                 return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
             finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
         return self.jobs.submit(payload['request_id'],binding,execute,
-            failure_projection=lambda:{'compute_bindings':[],**capture.project(),'model_id':body['model_id']},
+            failure_projection=lambda:{'compute_bindings':[],**capture.project(),'model_id':body['model_id'],**detail},
             evidence_payload={'request':body,'candidate':candidate.to_dict()},
             input_refs={'request':request,'items':items,**{'candidate.'+str(index):ref for index,ref in enumerate(candidate.artifacts)}},
             output_refs=lambda:accepted_outputs)
+
+    def _retain_failure(self,identifier,result):
+        """Host-private command text for operators; the Agent sees a redacted tail only when configured."""
+        from rsiplat.provider_errors import redact_provider_text
+        execution=getattr(result,'exec',None)
+        def tail(text):return str(text or '')[-16384:]
+        body={'schema_version':'rsiplat.inference_failure.v1','exit_code':getattr(execution,'exit_code',None),
+              'timed_out':getattr(execution,'timed_out',None),'stdout_tail':tail(getattr(execution,'stdout','')),
+              'stderr_tail':tail(getattr(execution,'stderr',''))}
+        try:
+            folder=self.jobs.root/identifier;folder.mkdir(parents=True,exist_ok=True)
+            (folder/'private_failure.json').write_text(json.dumps(body),encoding='utf-8')
+        except OSError:pass  # Diagnostics never change the recorded inference outcome.
+        if self.failure_feedback=='stderr_tail':
+            return {'exit_code':body['exit_code'],'timed_out':body['timed_out'],
+                    'stderr_tail':redact_provider_text(body['stderr_tail'][-2000:])}
+        return None
 
     def close(self):self.jobs.close()

@@ -24,6 +24,11 @@ inside it with `rsiplat ssh <id>` (or `rsiplat ssh <id> -- <command>`). Your wor
 mounted there at /workspace/mount_space, so `self/base` and your data directories are
 visible. Release the unit with `rsiplat lease release <id>` as soon as you are done.
 In the vLLM image use `/usr/bin/python3` and set `VLLM_ENABLE_V1_MULTIPROCESSING=0`.
+These units refuse renames across directories (EXDEV), which breaks Triton's default kernel
+cache. Copy the platform's same-directory cache manager into your workspace with
+`cp "$(python3 -c 'import rsiplat.runtime_compat.triton_cache as m; print(m.__file__)')" queries/triton_same_directory.py`
+and run with `PYTHONPATH=/workspace/mount_space/queries
+TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager`.
 
 If `train` is direct, you may also train in such a unit yourself. A full checkpoint
 directory you write into your workspace (config.json plus safetensors) can be evaluated

@@ -193,7 +193,7 @@ def test_fragments_patch_the_bound_example_in_order(tmp_path):
     loaded = RunConfig.load(path)
     loaded.check()
     options = thaw_json(loaded.task_setup_options)
-    assert options["agent"]["brief"] == ["package:agent_protocol_access_smoke.md"]
+    assert options["agent"]["brief"][-1] == "package:agent_protocol_access_smoke.md"
     assert options["overrides"]["service_only_roles"] == [] and options["overrides"]["stop"]["mode"] == "agent_decides"
     assert options["evaluation"]["options"]["candidate_source"] == "agent"
     with pytest.raises(ValueError, match="unknown config fragment"):

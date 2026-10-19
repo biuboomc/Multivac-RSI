@@ -13,7 +13,7 @@ from dataclasses import asdict
 
 
 def parse_inference_launch(value,config_dir):
-    allowed={'adapter_config','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes'}
+    allowed={'adapter_config','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes','failure_feedback'}
     if not isinstance(value,Mapping) or set(value)-allowed or not isinstance(value.get('adapter_config'),Mapping):
         raise ValueError('inference configuration fields are invalid')
     result=thaw_json(freeze_json(value));models=value.get('models',{})
@@ -28,6 +28,7 @@ def parse_inference_launch(value,config_dir):
     enabled=value.get('training_outputs',False)
     if type(enabled) is not bool or not (models or enabled):raise ValueError('inference must select authorized model sources')
     result['training_outputs']=enabled
+    if value.get('failure_feedback','code') not in ('code','stderr_tail'):raise ValueError('inference failure_feedback must be code or stderr_tail')
     roots=value.get('input_roots',['queries'])
     if not isinstance(roots,(list,tuple)) or not roots:raise ValueError('inference input roots must be declared')
     result['input_roots']=[str(workspace_relative(root)) for root in roots]
@@ -71,7 +72,7 @@ def bind_configured_inference(host,configuration,registry,*,restore_running=Fals
         catalog=CandidateCatalog(models,resolvers,source_descriptions),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
-        journal=host.trajectory_journal(),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
+        journal=host.trajectory_journal(),failure_feedback=configuration.get('failure_feedback','code'),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
     host.bind_inference_action(action)
     host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name,startup_manifest_sha256=startup_sha)
     return action

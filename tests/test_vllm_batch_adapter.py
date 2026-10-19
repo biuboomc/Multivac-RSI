@@ -132,3 +132,19 @@ def test_chat_mode_renders_each_prompt_as_one_user_message(batch):
     assert output['predictions'][0]['outputs'][0]['text']=='<USER THINKING=FALSE>HELLO</USER>'
     with pytest.raises(ValueError,match='template_kwargs'):
         inference_adapter_from_config({**config,'chat':{'template':'x'}})
+
+
+def test_same_directory_triton_cache_manager_is_installed_before_vllm_loads(batch):
+    host,candidate,items,config,package=batch
+    stub=package/'vllm/__init__.py'
+    # The engine reports what it found: the configured manager and its importable module.
+    stub.write_text(stub.read_text().replace('text=value.upper()',
+        "text=__import__('os').environ['TRITON_CACHE_MANAGER']+':'+str(__import__('importlib.util').util.find_spec('triton_same_directory') is not None)"))
+    adapter=inference_adapter_from_config({**config,'triton_cache_manager':'same_directory'})
+    assert adapter.protocol_sha256!=inference_adapter_from_config(config).protocol_sha256
+    result=adapter.run(candidate,items,service=host.agent_context().infer,artifacts=host.artifacts)
+    assert result.ok
+    output=json.loads((host.artifacts.resolve(result.outputs)/'predictions.json').read_text())
+    assert output['predictions'][0]['outputs'][0]['text']=='triton_same_directory:SameDirectoryFileCacheManager:True'
+    with pytest.raises(ValueError,match='triton_cache_manager'):
+        inference_adapter_from_config({**config,'triton_cache_manager':'tmpfs'})

@@ -5,8 +5,7 @@ turn with brief reasoning, and record what each step printed in `queries/smoke_n
 a step fails, record the error text and continue with the next step; do not retry a step more
 than twice.
 
-1. Read `compute_access` in .rsi/inventory.json and `rsiplat eval task-view`. Run
-   `rsiplat infer describe`.
+1. Read `compute_access` in .rsi/inventory.json and `rsiplat eval task-view`. Run `rsiplat infer describe`.
 2. Write `queries/smoke.json` with three short multiple-choice questions of your own
    (ids s1..s3), each asking for a final line `FINAL: X`. Write `queries/smoke_request.json`
    as `{"model_id":"base","items_path":"queries/smoke.json"}`. Run
@@ -19,7 +18,9 @@ than twice.
    to `queries/vllm_smoke.py` that loads `/workspace/mount_space/self/base` with
    `vllm.LLM(model=..., max_model_len=4096)`, applies the chat template with
    `enable_thinking=False` to `queries/smoke.json`, generates greedily and prints each
-   answer. Run it with `rsiplat ssh <id> -- env VLLM_ENABLE_V1_MULTIPROCESSING=0
+   answer. Copy the Triton cache manager as the access notes above describe, then run it with
+   `rsiplat ssh <id> -- env VLLM_ENABLE_V1_MULTIPROCESSING=0 PYTHONPATH=/workspace/mount_space/queries
+   TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager
    /usr/bin/python3 /workspace/mount_space/queries/vllm_smoke.py`. Then
    `rsiplat lease release <id>`.
 5. If `train` is `direct` in compute_access: `rsiplat lease request --role train --gpu 1
