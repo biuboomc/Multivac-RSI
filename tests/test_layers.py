@@ -433,6 +433,38 @@ def test_a_lower_layer_that_ends_before_any_round_gets_no_review(tmp_path):
     assert coordinator.activations == [] and coordinator.lower_result["state"] == "completed"
 
 
+def test_activation_records_turns_open_state_and_the_last_base_round(tmp_path):
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    submits = base.run_dir / "monitor_trajectory.jsonl"
+    finished = []
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
+        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        policy=ScheduleActivation(), max_turns=5, activation_timeout_s=30, poll_s=0.02)
+    coordinator.start()
+    submits.write_text(json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
+    broker.completed = 1
+    BaseLayerAction(base.layer_link, base).call("turn_end", {})
+    assert coordinator.await_activation(5)["state"] == "activation"
+    # Monitors see the open activation while the Agent works.
+    history = json.loads((host.run_dir / "control/layer/history.json").read_text())
+    assert history["open_activation"]["id"] == "a001"
+    assert coordinator.turn_end() == {"activation_open": True, "turns": 1}
+    coordinator.pass_("nothing to change yet")  # decided inside its second turn
+    assert coordinator.activations[-1]["turns"] == 2
+    # Round 2 ends the base run without a boundary hold; the final review still covers it.
+    with submits.open("a") as stream:
+        stream.write(json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-2", "aggregate": 0.4}) + "\n")
+    finished.append(True)
+    final = coordinator.await_activation(10)
+    assert final["kind"] == "final" and final["round"] == 2 and "round 2: eval-2" in final["prompt"]
+    coordinator.pass_("retrospective written")
+    assert coordinator.await_activation(10)["state"] == "finished"
+
+
 # ------------------------------------------------------------ runners
 class _Harness:
     def __init__(self, workdir, nexts):

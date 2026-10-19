@@ -581,9 +581,9 @@ class LayerCoordinator:
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
         act["harness_updates"] = [update.get("version") for update in updates if update.get("version")]
-        self._write_history()
-        with self._cond:
+        with self._cond:  # reentrant: history is on disk before the Agent can see the activation
             self.current = act
+            self._write_history()
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_activation_opened", index=self.index, activation=act["id"],
                                               round=round_, kind=kind)
@@ -602,6 +602,8 @@ class LayerCoordinator:
         with self._cond:
             if act["state"] != "open":
                 return
+            if not decision.get("auto"):
+                act["turns"] += 1  # the Agent decided inside a turn that has not ended yet
             act.update(state="closed", decision=decision, closed_at=_now())
             self.activations.append({key: value for key, value in act.items() if key != "brief"})
             self.current = None
@@ -620,9 +622,11 @@ class LayerCoordinator:
         status_path = Path(record["run_dir"])
         if not self.lower_is_layer:
             self.rounds = round_scores(status_path)
+        # The base run may stop after a round without holding at its boundary: review up to its last round.
+        last_round = max(self.handled_round, len(self.rounds))
         # A review needs at least one round to look back on.
-        if self.final_review and self.handled_round and not self._stop.is_set():
-            self._activate(self.handled_round, "final")
+        if self.final_review and last_round and not self._stop.is_set():
+            self._activate(last_round, "final")
         with self._cond:
             self.finished = True
             self._cond.notify_all()
