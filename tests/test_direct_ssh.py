@@ -180,6 +180,34 @@ def test_tunnel_relays_bytes_and_release_revokes(ssh_host):
     assert notes[1][1]["bytes_in"] == len(b"ping over the gate") and notes[1][1]["bytes_out"] == 18
 
 
+def test_tunnel_through_the_worker_gate_relay(tmp_path):
+    """Agent workers reach the gate through the unix relay, which forwards the first line."""
+    from rsiplat.gate_relay import WorkerGateRelay
+
+    home = tmp_path / "unit-home"
+    home.mkdir()
+    echo = EchoServer()
+    host = Host.create(_task(), SshLocalBackend(tmp_path / "units", home, echo.port), tmp_path / "run")
+    try:
+        host.start_agent_gate(listen_tcp="tcp://127.0.0.1:0", token="relay-ssh-fixture")
+        relay = WorkerGateRelay(host._agent_gate.tcp_endpoint, "relay-ssh-fixture")  # noqa: SLF001
+        path = str(relay.start())
+        try:
+            _sock, lid = _worker(host)
+            grant = call_gate(path, {"op": "lease.ssh_grant", "id": lid, "public_key": _KEY})
+            assert grant["ok"], grant
+            env = {**os.environ, "RSI_AGENT_GATE": path}
+            env.pop("RSI_AGENT_GATE_TOKEN", None)
+            proxy = subprocess.run([sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lid,
+                                    grant["result"]["grant_id"]],
+                                   input=b"via relay", capture_output=True, env=env, timeout=30)
+            assert proxy.returncode == 0, proxy.stderr
+            assert proxy.stdout == b"VIA RELAY"
+        finally:
+            relay.close()
+    finally:
+        host.close()
+
 def test_sealed_and_host_leases_are_not_grantable_by_agent(ssh_host):
     host, _home, _echo = ssh_host
     lid = host.gateway.request(LeaseSpec(role=Role.WORKER, image=TEST_RUNNER_IMAGE, timeout_s=60), Requester.HOST)

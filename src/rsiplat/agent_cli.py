@@ -636,7 +636,8 @@ def _ssh_proxy(req: dict, regrant_hint: str) -> int:
     import threading
 
     conn = connect_gate(gate_endpoint_from_env(), 30.0, payload=req)
-    conn.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8"))
+    # Newline-terminated: the worker Gate relay forwards the first line only.
+    conn.sendall(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
     buf = bytearray()
     while b"\n" not in buf:
         chunk = conn.recv(65536)
