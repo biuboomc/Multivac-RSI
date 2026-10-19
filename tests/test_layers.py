@@ -328,6 +328,14 @@ def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
     # L2's change to L1 also became L2's and L3's harness; then L3's change to L2 moved to L2 and L3.
     assert stack.hosts[1].profile_text() == "# layer by L2"
     assert stack.hosts[2].profile_text() == "# layer by L3" and stack.hosts[3].profile_text() == "# layer by L3"
+    # L2's change to L1 reached L2's own harness, so L3's log of L2's harness records it before L3 edits it.
+    assert [(r["kind"], r["author"]) for r in c3.versions.records()] == [
+        ("initial", "config"), ("propagated", "L2"), ("commit", "L3")]
+    assert c3.versions.records()[2]["parent"] == "v001"
+    assert (c3.versions.path("v001") / "AGENTS.md").read_text() == "# layer by L2"
+    assert (stack.hosts[3].workspace / "layer/a001/lower_harness/AGENTS.md").read_text() == "# layer by L3"
+    assert any(r["kind"] == "propagated" for r in json.loads(
+        (stack.hosts[3].workspace / "layer/history.json").read_text())["versions"])
     # L2 saw L3's change to its own harness in its next brief, and L1 saw L2's.
     l2_round4 = next(text for index, round_, text in stack.notes if index == 2 and round_ == 4 and "Round" in text)
     assert "# layer by L3" in l2_round4 and "L3" in l2_round4

@@ -512,7 +512,12 @@ class LayerCoordinator:
             if key in self._seen_propagations:
                 continue
             self._seen_propagations.add(key)
-            self._propagate(Path(item["path"]), item["version"], item.get("note", ""), origin=item.get("origin"))
+            path = Path(item["path"])
+            # The lower layer already runs this harness: it is the lower harness this layer edits and reverts next.
+            record = self.versions.add(path, round_=self.handled_round, kind="propagated",
+                                       note=item.get("note", ""), author=f"L{item.get('origin')}")
+            self._mirror(record)
+            self._propagate(path, item["version"], item.get("note", ""), origin=item.get("origin"))
 
     def _propagate(self, path: Path, version: str, note: str, *, origin) -> None:
         """A layer harness change from below also becomes this layer's harness and moves up."""
