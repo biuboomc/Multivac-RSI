@@ -8,6 +8,8 @@ Agent 用普通的 `ssh`/`scp`/`sftp`/`rsync` 登录单元自己的 sshd，会�
 
 - 任务规格的角色策略：`direct_ssh: true`（要求同一角色 `allow_session: true`）。
   默认关闭；关闭时 `TaskSpec.to_dict()` 不写这个字段，旧规格及其摘要不变。
+  单次运行可在运行配置 `task_setup.options.overrides.roles.<role>` 中打开，
+  见 [RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)。
 - 后端声明 `Capabilities.direct_ssh` 并实现 `DirectSshBackend`
   （`ssh_grant`、`ssh_revoke`、`open_ssh_tunnel`）。
   - `rjob`：站点配置 `rjob_direct_ssh_port`（单元内 sshd 的端口，经 `--enable-sshd`

@@ -1,0 +1,63 @@
+# 运行级访问策略（Agent 的自由度）
+
+任务包给出默认值；每次运行用运行配置决定 Agent 这一次能做什么。不改代码，也不改任务包。
+
+## 开关在哪里
+
+| 自由度 | 运行配置位置 | 说明 |
+|---|---|---|
+| 角色权限 | `task_setup.options.overrides.roles.<role>` | 只写要改的字段：`max_gpu`、`allow_session`、`direct_ssh`、`network`、挂载、`command_denylist` 等。字段名与任务包 `roles` 相同 |
+| Agent 可申请的角色 | `overrides.agent_requestable` | 角色名列表 |
+| 只能经服务使用的角色 | `overrides.service_only_roles` | 列表。列入的角色，Agent 只能经训练/推理服务使用；不在列表里的可直接申请租约 |
+| 各角色镜像 | `overrides.lease_images.<role>` | 镜像引用，或 `framework:<role>/<adapter>`：取本次运行 `framework_images` 回执中对应条目的镜像（经过版本探测的框架镜像） |
+| 推理服务 | 顶层 `inference` | 见 [CONFIGURED_INFERENCE_ADAPTERS.md](CONFIGURED_INFERENCE_ADAPTERS.md)。不配置则没有 `rsiplat infer` |
+| Agent 看到的评测指标 | `overrides.evaluation.metrics` | 按 `id` 合并到评测目标：已有指标更新字段，新指标追加；`public: true` 的指标进入 `last-result` 与 `task-view`。指标必须是评测器回执里有的 |
+| 反馈粒度 | `overrides.evaluation.feedback` | `aggregate` 或 `none` |
+| 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有 |
+| 分层的介入节奏、最少轮数 | `layer` 插件的 `layers[].activation`、`base_patch` 中的 `overrides.stop` | 见 [MULTILAYER_RSI.md](MULTILAYER_RSI.md) |
+
+## 规则
+
+- 覆盖后的值和任务包里的值走同样的检查，并冻结进运行权威（`control/run_config.json`、`task_spec.json`）。
+  例如 `direct_ssh: true` 仍要求 `allow_session: true`；`service_only_roles` 必须是有对应服务的可申请角色。
+- 插件对任务定义的要求照常生效，冲突时拒绝启动而不是静默忽略。例如 GPQA 评测插件默认
+  `candidate_source: training_service`，只接受训练服务产出的模型；这时把 `train` 移出
+  `service_only_roles` 会被拒绝。要允许 Agent 自己训练，需同时设 `candidate_source: agent`。
+- 有任何访问覆盖时，Agent 的 `.rsi/inventory.json` 带 `compute_access`：每个可申请角色的
+  路线（direct/service）、GPU 上限、是否可开会话、是否可直接 ssh、镜像。
+- 直接 ssh 还需要后端支持（rjob 需站点 `rjob_direct_ssh_port`），见 [DIRECT_SSH.md](DIRECT_SSH.md)。
+- 直接申请的 `infer`/`train` 单元会挂载 Agent 工作区（`/workspace/mount_space`），能直接读到
+  `self/base` 和数据目录。所有用量计入运行的 GPU/租约预算。
+
+## GPQA 预设
+
+`examples/config_fragments/` 下是三个可直接合并的补丁（JSON Merge Patch）：
+
+| 预设 | 训练 | 推理 | 无效答案率 | 任务定义 |
+|---|---|---|---|---|
+| `gpqa_access_original` | 只走服务（固定配方） | 无 | 不可见 | 原定义：只靠数据 |
+| `gpqa_access_infer` | 只走服务（固定配方） | 推理服务 + 可直接申请 1 卡 vLLM 单元并 ssh | 可见 | 仍是只靠数据，多了用模型测数据的工具 |
+| `gpqa_access_open` | 也可直接申请 1 卡 LlamaFactory 单元并 ssh、自己训练；评测接受 Agent 自产的完整 checkpoint | 同上 | 可见 | 新设定：可以改训练方法 |
+
+使用方式：
+
+```bash
+# 单层运行：启动时按顺序合并片段
+python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json layered_gpqa_base <run_id> --patch gpqa_access_infer
+```
+
+分层运行在 `layer` 插件的 `base_patch` 里写片段路径（`{config_dir}/../config_fragments/<名>.json`），
+`layered_gpqa.json` 默认用 `gpqa_access_infer`、L0 20 轮。
+
+推理预设使用 `framework_images` 回执中探测过的 vLLM 镜像（`0.16.0rc2.dev502`），
+`chat.template_kwargs.enable_thinking=false`、贪心、最多 2048 token，与 GPQA 隐藏评测的采样一致。
+
+## 验证
+
+`gpqa_access_smoke` 片段把任务换成一份逐步的访问验证协议（推理服务、直连 infer 单元 ssh +
+vLLM 生成、直连 train 单元、Agent 自产 checkpoint 提交评测、反馈指标）：
+
+```bash
+python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json layered_gpqa_base <run_id> \
+    --patch gpqa_access_open --patch gpqa_access_smoke
+```

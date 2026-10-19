@@ -537,6 +537,12 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
     assert len(patches) == 3
     one = LayerEvaluation(base_config=base, layers=layers[:1], base_patch={"a": 1})
     assert one._lower(host) == (base, [{"a": 1}], base_h, False)
+    preset = tmp_path / "preset.json"
+    preset.write_text(json.dumps({"b": {"c": 2}}))
+    files = LayerEvaluation(base_config=base, layers=layers[:1], base_patch=[str(preset), {"a": 1}])
+    assert files._lower(host)[1] == [{"b": {"c": 2}}, {"a": 1}]
+    with pytest.raises(ValueError, match="absolute path to a JSON patch"):
+        LayerEvaluation(base_config=base, layers=layers[:1], base_patch=["preset.json"])
     with pytest.raises(ValueError, match="harness_profile"):
         LayerEvaluation(base_config={"agent": {}}, layers=layers[:1])._lower(host)
     for kwargs, message in (({"layers": []}, "layers lists"), ({"layers": [{"x": 1}]}, "unknown fields"),

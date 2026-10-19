@@ -148,7 +148,12 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 ## 多层 RSI 配置
 
 `layered_gpqa.json` 是四层栈：L0 为 `layered_gpqa_base.json`（GPQA 权重任务，Agent 造数据、
-训练 MiniCPM），L1–L3 用元任务包 `rsi_layer` 和评测插件 `layer`，每层一个 Agent。只有 L0 的
-5–10 轮被评测；每轮结束后被激活的上层自上而下审视轨迹并修改下一层 harness（L1 每轮、L2 每
+训练 MiniCPM），L1–L3 用元任务包 `rsi_layer` 和评测插件 `layer`，每层一个 Agent。L0 合并
+访问预设 `gpqa_access_infer`（推理服务、可 ssh 的 vLLM 单元、可见无效答案率），只有 L0 的
+20 轮被评测；每轮结束后被激活的上层自上而下审视轨迹并修改下一层 harness（L1 每轮、L2 每
 2 轮、L3 每 3 轮，均可配置），改动可回滚、可向上作用。启动器把 `base_config` 绑定为内联配置。
 细节见 `docs/MULTILAYER_RSI.md`。
+
+Agent 的自由度（角色权限、只走服务的角色、镜像、推理服务、可见指标）由运行配置决定，
+`examples/config_fragments/gpqa_access_*.json` 是 GPQA 的三个预设，启动时用
+`--patch <片段名>` 合并，见 `docs/RUN_ACCESS_POLICY.md`。

@@ -81,14 +81,15 @@
         "options": {
           "base_config": "{config_dir}/layered_gpqa_base.json",
           "base_patch": [
+            "{config_dir}/../config_fragments/gpqa_access_infer.json",
             {
               "task_setup": {
                 "options": {
                   "overrides": {
                     "stop": {
                       "mode": "attempts",
-                      "min_attempts": 5,
-                      "max_attempts": 10
+                      "min_attempts": 20,
+                      "max_attempts": 20
                     }
                   }
                 }
@@ -130,7 +131,7 @@
           "final_review": true,
           "budget": {
             "wall_s": 604800,
-            "gpu_s": 80000
+            "gpu_s": 250000
           },
           "limits": {
             "timeout_s": 691200,
@@ -158,8 +159,8 @@
       "overrides": {
         "budget": {
           "wall_s": 604800,
-          "gpu_s": 80000,
-          "lease_count": 300,
+          "gpu_s": 250000,
+          "lease_count": 600,
           "max_concurrent_leases": 12,
           "max_gpu_per_lease": 1,
           "max_concurrent_gpus": 8

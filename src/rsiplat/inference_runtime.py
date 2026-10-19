@@ -10,12 +10,12 @@ def default_inference_registry():
     from rsiplat.compute.lease import LeaseSpec,Role
     registry=AdapterRegistry()
     def factory(configuration):
-        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','required_input_types'}
+        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','chat','required_input_types'}
         if set(configuration)-allowed:raise ValueError('unknown vLLM inference configuration fields')
         lease=configuration.get('lease')
         if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
             raise ValueError('inference role is fixed; lease contains only supported resource fields')
-        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env') if key in configuration}
+        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat') if key in configuration}
         return VllmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
     registry.register('inference','vllm_batch',factory)
     return registry

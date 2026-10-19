@@ -1,4 +1,9 @@
-"""Configured vLLM batch generation on a frozen target checkpoint."""
+"""Configured vLLM batch generation on a frozen target checkpoint.
+
+Each item's ``prompt`` is the model input as given, unless ``chat`` is
+configured: then it is one user message, rendered by the checkpoint's own chat
+template with ``chat.template_kwargs`` (for example ``enable_thinking``).
+"""
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -37,11 +42,17 @@ verify()
 from vllm import LLM,SamplingParams
 rows=json.loads(items.read_text(encoding='utf-8'))['items']
 engine=LLM(model=str(model),**CONFIG['engine_args'])
-generated=engine.generate([row['prompt'] for row in rows],SamplingParams(**CONFIG['sampling']),use_tqdm=False)
+chat=CONFIG.get('chat')
+if chat is None:
+    generated=engine.generate([row['prompt'] for row in rows],SamplingParams(**CONFIG['sampling']),use_tqdm=False)
+else:
+    generated=engine.chat([[{'role':'user','content':row['prompt']}] for row in rows],SamplingParams(**CONFIG['sampling']),
+        use_tqdm=False,chat_template_kwargs=chat.get('template_kwargs') or None)
 if len(generated)!=len(rows):raise RuntimeError('inference output count differs')
 predictions=[]
 for row,response in zip(rows,generated):
-    if response.prompt!=row['prompt']:raise RuntimeError('inference prompt alignment differs')
+    if (response.prompt!=row['prompt']) if chat is None else (row['prompt'] not in response.prompt):
+        raise RuntimeError('inference prompt alignment differs')
     completions=[{'text':item.text,'tokens':len(item.token_ids)} for item in response.outputs]
     if len(completions)!=CONFIG['sampling'].get('n',1):raise RuntimeError('inference completion count differs')
     predictions.append({'id':row['id'],'outputs':completions,'prompt_tokens':len(response.prompt_token_ids)})
@@ -63,6 +74,7 @@ class VllmBatchAdapter:
     dependencies: Mapping[str,str] = field(default_factory=dict)
     python: str = 'python3'
     env: Mapping[str,str] = field(default_factory=dict)
+    chat: Mapping[str,object] | None = None
 
     def __post_init__(self):
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.INFER:raise ValueError('vLLM target inference requires an INFER lease')
@@ -82,6 +94,10 @@ class VllmBatchAdapter:
             raise ValueError('inference dependency pins must be explicit strings')
         object.__setattr__(self,'dependencies',freeze_json(pins))
         if any(not isinstance(name,str) or not name or not isinstance(value,str) for name,value in self.env.items()):raise ValueError('inference env must contain strings')
+        if self.chat is not None:
+            if not isinstance(self.chat,Mapping) or set(self.chat)-{'template_kwargs'} or not isinstance(self.chat.get('template_kwargs',{}),Mapping):
+                raise ValueError('chat configures only template_kwargs')
+            object.__setattr__(self,'chat',freeze_json(self.chat))
         count=self.sampling.get('n',1)
         if type(count) is not int or count<1:raise ValueError('sampling n must be a positive integer')
         json.dumps({'engine_args':thaw_json(self.engine_args),'sampling':thaw_json(self.sampling)},allow_nan=False)
@@ -93,7 +109,11 @@ class VllmBatchAdapter:
                 'properties':{'items':{'type':'array','minItems':1,
                     'items':{'type':'object','required':['id','prompt'],'additionalProperties':False,
                         'properties':{'id':{'type':'string','minLength':1},'prompt':{'type':'string'}}}}}},
-            'constraints':['All item IDs must be distinct.']})
+            'constraints':['All item IDs must be distinct.',
+                'Each prompt is the raw model input; no chat template is applied.' if self.chat is None else
+                'Each prompt is one user message rendered by the checkpoint chat template with '
+                +json.dumps(thaw_json(self.chat).get('template_kwargs',{}),sort_keys=True)+'.'],
+            'sampling':thaw_json(self.sampling)})
 
     def validate_retained_resource(self,spec,candidate):
         from dataclasses import asdict
@@ -114,6 +134,8 @@ class VllmBatchAdapter:
     def protocol_sha256(self):
         body={'worker':_WORKER,'image':self.lease.image,'version':self.version,'engine_args':thaw_json(self.engine_args),
               'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies),'python':self.python,'env':thaw_json(self.env)}
+        if self.chat is not None:  # raw-prompt protocols keep their digest
+            body['chat']=thaw_json(self.chat)
         return hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
     def validate_inputs(self,candidate,items,*,artifacts):
@@ -128,7 +150,8 @@ class VllmBatchAdapter:
             raise ValueError('inference items require distinct IDs and text prompts')
         config={'model_sha256':candidate.artifacts[0].sha256,'items_sha256':items.sha256,
                 'protocol_sha256':self.protocol_sha256,'engine_args':thaw_json(self.engine_args),
-                'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies)}
+                'sampling':thaw_json(self.sampling),'dependencies':thaw_json(self.dependencies),
+                'chat':thaw_json(self.chat) if self.chat is not None else None}
         return config,rows
 
     def run(self,candidate,items,*,service,artifacts):

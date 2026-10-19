@@ -3,11 +3,22 @@ from __future__ import annotations
 
 
 class GpqaWeightsEvaluation:
-    """Private GPQA profile scored on served candidate weights."""
+    """Private GPQA profile scored on served candidate weights.
 
-    def __init__(self, *, eval_image=None, require_training_service=True):
+    ``candidate_source`` selects which checkpoints may be scored:
+    ``training_service`` (default) accepts only completed, owned jobs of the
+    configured training service, so the task is "data only, fixed recipe";
+    ``agent`` also accepts a full checkpoint the Agent produced itself in its
+    workspace (a setting where the Agent may train directly).
+    """
+
+    def __init__(self, *, eval_image=None, require_training_service=None, candidate_source="training_service"):
+        if candidate_source not in ("training_service", "agent"):
+            raise ValueError("candidate_source must be training_service or agent")
         self.image = eval_image
-        self.require_training_service = require_training_service
+        self.candidate_source = candidate_source
+        self.require_training_service = (candidate_source == "training_service" if require_training_service is None
+                                         else require_training_service)
         self.scorer = None
 
     def prepare(self, context):
@@ -37,6 +48,8 @@ class GpqaWeightsEvaluation:
         host = context.host
 
         def authorize(provenance, path):
+            if provenance is None and self.candidate_source == "agent":
+                return None  # a full checkpoint from the Agent's own workspace
             action = host.training_action()
             if action is None:
                 raise ValueError("GPQA training service is not bound")

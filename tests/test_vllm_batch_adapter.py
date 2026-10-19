@@ -20,6 +20,9 @@ class LLM:
     def __init__(self,model,**kwargs):
         self.model=Path(model)
         assert (self.model/'model.safetensors').read_bytes()==b'base'
+    def chat(self,conversations,sampling,use_tqdm=False,chat_template_kwargs=None):
+        rendered=['<user thinking=%s>%s</user>'%(chat_template_kwargs['enable_thinking'],c[0]['content']) for c in conversations]
+        return self.generate(rendered,sampling)
     def generate(self,prompts,sampling,use_tqdm=False):
         return [SimpleNamespace(prompt=value,prompt_token_ids=[1,2],outputs=[SimpleNamespace(text=value.upper(),token_ids=[3])
             for _ in range(sampling.kwargs.get('n',1))]) for value in prompts]
@@ -114,3 +117,18 @@ def test_invalid_generated_text_is_refused_after_resource_release(batch):
     with pytest.raises(ValueError,match='output text'):
         inference_adapter_from_config(config).run(candidate,items,service=host.agent_context().infer,artifacts=host.artifacts)
     assert all(live.rec.state.terminal for live in host.gateway._live.values())
+
+
+def test_chat_mode_renders_each_prompt_as_one_user_message(batch):
+    host,candidate,items,config,_=batch
+    raw=inference_adapter_from_config(config)
+    adapter=inference_adapter_from_config({**config,'chat':{'template_kwargs':{'enable_thinking':False}}})
+    assert adapter.protocol_sha256!=raw.protocol_sha256
+    assert 'chat template' in adapter.capabilities().input_contract['constraints'][1]
+    assert 'no chat template' in raw.capabilities().input_contract['constraints'][1]
+    result=adapter.run(candidate,items,service=host.agent_context().infer,artifacts=host.artifacts)
+    assert result.ok
+    output=json.loads((host.artifacts.resolve(result.outputs)/'predictions.json').read_text())
+    assert output['predictions'][0]['outputs'][0]['text']=='<USER THINKING=FALSE>HELLO</USER>'
+    with pytest.raises(ValueError,match='template_kwargs'):
+        inference_adapter_from_config({**config,'chat':{'template':'x'}})

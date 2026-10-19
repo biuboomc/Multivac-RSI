@@ -2,9 +2,11 @@
 
 Usage:
     python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
-        EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID]
+        EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID] [--patch FRAGMENT ...]
 
-Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json``. The
+Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json`` and
+the merge patches ``examples/config_fragments/FRAGMENT.json`` applied in order
+(for example an access preset); the bound result is recorded in launch.json. The
 site profile supplies what differs per deployment: the control host workers
 dial back to, run and record directories, the rjob deployment values (charged
 group, image, SSH gateway/namespace/user, GPFS mapping), credential files and
@@ -121,9 +123,16 @@ def _bind_children(value, site: dict, snap: Path, run_id: str) -> None:
             _bind_children(item, site, snap, run_id)
 
 
-def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None) -> dict:
+def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
+                  patches=()) -> dict:
+    from rsiplat.child_runs import merge_overlay
     example = snap / "examples/run_configs" / f"{example_name}.json"
     config = _bind_config(site, snap, example, run_id)
+    for name in patches:
+        fragment = snap / "examples/config_fragments" / f"{name}.json"
+        if not fragment.is_file():
+            raise ValueError(f"unknown config fragment: {name}")
+        config = merge_overlay(config, json.loads(fragment.read_text(encoding="utf-8")))
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
@@ -163,10 +172,12 @@ def main(argv=None) -> int:
     parser.add_argument("--check-only", action="store_true",
                         help="write launch.json and run --check-plugins without starting the controller")
     parser.add_argument("--parent-run", help="run id of the finished generation this run continues")
+    parser.add_argument("--patch", action="append", default=[],
+                        help="examples/config_fragments/<name>.json merged into the config, in order")
     args = parser.parse_args(argv)
     site = load_site(args.site)
     snap, commit = snapshot(site)
-    config = derive_launch(site, snap, args.example, args.run_id, args.parent_run)
+    config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch)
     launch_dir = Path(site["records_root"]) / args.run_id
     launch_dir.mkdir(parents=True, exist_ok=False)
     (launch_dir / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
@@ -180,7 +191,7 @@ def main(argv=None) -> int:
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
                "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
-               "parent_run": args.parent_run}
+               "parent_run": args.parent_run, "patches": args.patch}
     if checked.returncode != 0 or args.check_only:
         print(json.dumps(summary))
         return 0 if checked.returncode == 0 else 1

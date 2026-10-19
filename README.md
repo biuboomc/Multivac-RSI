@@ -17,7 +17,8 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 生成含镜像摘要、依赖版本与启动探针的回执，再由运行配置的 `framework_images`
 绑定。首批 LlamaFactory＋vLLM＋lm-evaluation-harness 已通过镜像准备和独立
 小模型制品互通；正式 Agent 配置运行和五项复现仍待验收。详见
-[框架镜像准备](docs/FRAMEWORK_IMAGE_PREPARATION.md)。
+[框架镜像准备](docs/FRAMEWORK_IMAGE_PREPARATION.md)。Agent 每次运行的自由度（角色权限、直接 ssh、
+推理服务、可见指标）见[运行级访问策略](docs/RUN_ACCESS_POLICY.md)。
 
 - [配置说明](examples/run_configs/README.md)
 - [启动与插件接口](docs/CONFIGURED_RUN_ENTRY.md)

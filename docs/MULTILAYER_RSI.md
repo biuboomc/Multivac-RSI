@@ -66,7 +66,8 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
 ```json
 "evaluation": {"plugin": "layer", "options": {
   "base_config": "{config_dir}/layered_gpqa_base.json",
-  "base_patch": [{"task_setup": {"options": {"overrides": {"stop": {"mode": "attempts", "min_attempts": 5, "max_attempts": 10}}}}}],
+  "base_patch": ["{config_dir}/../config_fragments/gpqa_access_infer.json",
+                 {"task_setup": {"options": {"overrides": {"stop": {"mode": "attempts", "min_attempts": 20, "max_attempts": 20}}}}}],
   "layer_harness": "{config_dir}/../multilayer/layer/harness",
   "layers": [
     {"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 1}}},
@@ -74,13 +75,15 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
     {"activation": {"plugin": "schedule", "options": {"first_round": 3, "every": 3}}}
   ],
   "propagate_up": true, "lower_ssh": true, "final_review": true,
-  "budget": {"wall_s": 604800, "gpu_s": 80000},
+  "budget": {"wall_s": 604800, "gpu_s": 250000},
   "limits": {"timeout_s": 691200, "stop_grace_s": 900}
 }}
 ```
 
 `layers` 从 L1 往上列出；本运行是 `L{len(layers)}`。它的下一层是**同一份配置**少一层
 （控制器以自身的 overlay 重新加载并截短 `layers`），直到 L1 的下一层 `base_config`。
+`base_patch` 是作用于基础配置的合并补丁，按顺序应用；每项是对象，或补丁文件的绝对路径
+（如访问预设，见 [RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)），文件在启动时读入并记录。
 `layer_harness` 是所有上层的初始 harness；L0 的初始 harness 是基础配置的
 `agent.harness_profile`。`budget` 从本层划给下一层，`limits` 是下一层运行的超时与停止宽限。
 启动器把 `base_config` 绑定为内联配置（`{run_dir}` 等留给 L0 运行自己展开）。
@@ -90,7 +93,7 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
 | 配置 | 说明 |
 |---|---|
 | `layered_gpqa_base.json` | L0：GPQA 权重任务（造数据、训练 MiniCPM、评测） |
-| `layered_gpqa.json` | 四层栈（L0 + L1..L3），L0 5–10 轮；L1 每轮、L2 每 2 轮、L3 每 3 轮 |
+| `layered_gpqa.json` | 四层栈（L0 + L1..L3），L0 用 `gpqa_access_infer` 预设、20 轮；L1 每轮、L2 每 2 轮、L3 每 3 轮 |
 
 上层共用元任务包 `examples/task_packages/rsi_layer`，初始 harness 在
 `examples/multilayer/layer/harness`。

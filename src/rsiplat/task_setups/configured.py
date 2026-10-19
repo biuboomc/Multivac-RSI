@@ -5,8 +5,14 @@ workspace seeds, references, the final protocol and a registered evaluation
 plugin (rsiplat.task_evaluations). The setup never launches research turns or
 chooses the Agent's next experiment.
 
-``overrides`` replaces package budget fields and the iteration stop policy for
-this run; the effective values are part of the frozen run authority.
+``overrides`` replaces, for this run, package budget fields, the iteration
+stop policy and the access policy: per-role policy fields (``roles``), the
+Agent-requestable roles, the service-only roles, per-role lease images
+(``lease_images``; ``framework:<role>/<adapter>`` names an image of the run's
+``framework_images`` receipt) and the evaluation metrics/feedback the Agent
+sees (``evaluation``). The effective values are part of the frozen run
+authority and pass the same checks as package values; a plugin that requires
+a package setting (for example service-only training) still rejects the run.
 
 Path references inside options use explicit roots:
   package:<rel>    file inside the selected task package
@@ -27,6 +33,43 @@ from rsiplat.config_snapshot import thaw_json
 from rsiplat.task_evaluation import TaskContext, load_task_evaluation
 
 _ROOTS = ("package", "source", "workspace", "private")
+_ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation")
+_FRAMEWORK = "framework:"
+
+
+def _role_names(raw, label):
+    from rsiplat.compute.lease import Role
+    if not isinstance(raw, (list, tuple)) or any(not isinstance(name, str) for name in raw) or len(set(raw)) != len(raw):
+        raise ValueError(label + " must be a list of distinct role names")
+    for name in raw:
+        Role(name)
+    return list(raw)
+
+
+def _check_access(overrides):
+    from dataclasses import fields
+    from rsiplat.compute.lease import Role
+    from rsiplat.spec import RolePolicySpec
+    names = {f.name for f in fields(RolePolicySpec)}
+    for role, policy in dict(overrides.get("roles", {})).items():
+        Role(role)
+        _keys(dict(policy), names, "overrides.roles." + role)
+    for key in ("agent_requestable", "service_only_roles"):
+        if key in overrides:
+            _role_names(overrides[key], "overrides." + key)
+    for role, image in dict(overrides.get("lease_images", {})).items():
+        Role(role)
+        if not isinstance(image, str) or not image or any(c.isspace() for c in image):
+            raise ValueError("overrides.lease_images values must be image references")
+        if image.startswith(_FRAMEWORK) and image[len(_FRAMEWORK):].count("/") != 1:
+            raise ValueError("framework image references are framework:<role>/<adapter>")
+    if "evaluation" in overrides:
+        evaluation = _keys(dict(overrides["evaluation"]), ("metrics", "feedback"), "overrides.evaluation")
+        if evaluation.get("feedback", "aggregate") not in ("aggregate", "none"):
+            raise ValueError("overrides.evaluation.feedback must be aggregate or none")
+        goals = evaluation.get("metrics", [])
+        if not isinstance(goals, (list, tuple)) or any(not isinstance(goal, dict) or not goal.get("id") for goal in goals):
+            raise ValueError("overrides.evaluation.metrics must list metric goals with an id")
 
 
 def _keys(raw, allowed, label):
@@ -78,7 +121,9 @@ class ConfiguredTaskSetup:
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
                  final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None):
         _keys(evaluation, ("plugin", "options"), "evaluation")
-        self.overrides = _keys(dict(overrides or {}), ("budget", "stop"), "overrides")
+        self.overrides = _keys(dict(overrides or {}), ("budget", "stop", *_ACCESS), "overrides")
+        _check_access(self.overrides)
+        self.framework_images = None
         if "budget" in self.overrides:
             from dataclasses import fields
             from rsiplat.spec import BudgetSpec
@@ -148,6 +193,8 @@ class ConfiguredTaskSetup:
 
     def validate_research_configuration(self, configuration):
         self.training = thaw_json(configuration.training) if configuration.training else None
+        receipt = getattr(configuration, "framework_images", None)
+        self.framework_images = thaw_json(receipt) if receipt else None
         for seed in self.workspace_config.get("seed", ()):
             if seed.get("verify") != "training_model":
                 continue
@@ -231,17 +278,69 @@ class ConfiguredTaskSetup:
         return package
 
     def _override(self, package):
-        from rsiplat.task_package import _budget_summary
+        from rsiplat.run_intent import from_mapping
+        from rsiplat.spec import TaskSpec
+        from rsiplat.task_package import _agent_task_blob, _budget_summary
         spec = package.task_spec
         if "budget" in self.overrides:
             spec = replace(spec, budget=replace(spec.budget, **thaw_json(self.overrides["budget"])))
-        task = dict(package.agent.task)
         if "stop" in self.overrides:
-            stop = thaw_json(self.overrides["stop"])
-            spec = replace(spec, extra={**spec.extra, "iteration_stop": stop})
-            task["extra"] = {**dict(task.get("extra", {})), "iteration_stop": stop}
-        return replace(package, host=replace(package.host, task_spec=spec),
-                       agent=replace(package.agent, task=task, budget_summary=_budget_summary(spec)))
+            spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
+        if any(key in self.overrides for key in _ACCESS[:4]):
+            raw = spec.to_dict()
+            for role, policy in thaw_json(self.overrides.get("roles", {})).items():
+                raw["roles"][role] = {**raw["roles"][role], **policy}
+            if "agent_requestable" in self.overrides:
+                raw["agent_requestable"] = thaw_json(self.overrides["agent_requestable"])
+            if "service_only_roles" in self.overrides:
+                raw["extra"]["service_only_roles"] = thaw_json(self.overrides["service_only_roles"])
+            if "lease_images" in self.overrides:
+                raw["extra"]["lease_images"] = {**dict(raw["extra"].get("lease_images", {})), **self._lease_images()}
+            spec = TaskSpec.from_dict(raw)
+        host = replace(package.host, task_spec=spec)
+        agent = replace(package.agent, task=_agent_task_blob(spec.agent_view()), budget_summary=_budget_summary(spec))
+        if "evaluation" in self.overrides:
+            raw = host.run_intent.to_dict()
+            evaluation = raw["evaluation"]
+            goals = [dict(goal) for goal in evaluation.get("metrics", ())]
+            for goal in thaw_json(self.overrides["evaluation"].get("metrics", [])):
+                known = next((item for item in goals if item.get("id") == goal["id"]), None)
+                if known is None:
+                    goals.append(goal)
+                else:
+                    known.update(goal)
+            evaluation["metrics"] = goals
+            if "feedback" in self.overrides["evaluation"]:
+                evaluation["feedback"] = self.overrides["evaluation"]["feedback"]
+            intent = from_mapping(raw)
+            host = replace(host, run_intent=intent)
+            agent = replace(agent, run_intent=intent.agent_projection())
+        return replace(package, host=host, agent=agent)
+
+    def _lease_images(self):
+        """Configured role images; framework references name a probed image of this run."""
+        images = {}
+        for role, image in thaw_json(self.overrides["lease_images"]).items():
+            if image.startswith(_FRAMEWORK):
+                selected, adapter = image[len(_FRAMEWORK):].split("/")
+                entries = [item for item in (self.framework_images or {}).get("images", ())
+                           if item.get("role") == selected and item.get("adapter") == adapter]
+                if len(entries) != 1:
+                    raise ValueError("framework image reference has no single entry in the run's framework_images: " + image)
+                image = entries[0]["image"]
+            images[role] = image
+        return images
+
+    def access_summary(self, package):
+        """What the Agent may request in this run, by role (no Host paths)."""
+        spec = package.task_spec
+        service_only = set(spec.extra.get("service_only_roles", ()))
+        images = dict(spec.extra.get("lease_images", {}))
+        return {role.value: {"route": "service" if role.value in service_only else "direct",
+                             "max_gpu": spec.roles[role].max_gpu, "session": spec.roles[role].allow_session,
+                             "direct_ssh": spec.roles[role].direct_ssh,
+                             **({"image": images[role.value]} if role.value in images else {})}
+                for role in sorted(spec.agent_requestable, key=lambda role: role.value)}
 
     def restore_package(self, package, run_dir):
         """Re-derive the protocol and require the retained evaluator identity."""
@@ -271,6 +370,8 @@ class ConfiguredTaskSetup:
             hook(self.context, stage)
         inventory = {"package_id": package.agent.package_id, **thaw_json(self.agent_config.get("inventory", {})), **facts}
         inventory.setdefault("iteration_stop", thaw_json(package.host.run_intent.stop))
+        if any(key in self.overrides for key in _ACCESS):
+            inventory.setdefault("compute_access", self.access_summary(package))
         required = list(package.host.monitor_rules.required_submission_fields)
         if required:
             inventory.setdefault("required_submission_fields", required)

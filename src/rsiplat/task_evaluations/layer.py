@@ -6,7 +6,10 @@ evaluation, so the evaluation target registered here refuses every request.
 
 ``layers`` lists the upper layers from L1 up; this run is the last one,
 ``L{len(layers)}``. Its lower layer is the same configuration with one layer
-fewer, down to ``base_config``, the base task run (L0).
+fewer, down to ``base_config``, the base task run (L0). ``base_patch`` lists
+merge patches for the base config, each an object or an absolute path
+(``{config_dir}/...``) to a JSON patch file such as an access preset; files
+are read once here, so the stack records the patches it ran with.
 """
 from __future__ import annotations
 
@@ -21,6 +24,15 @@ CANDIDATE_KIND = "layer_harness"
 _SOURCES = ("task_evaluations/layer.py", "layers.py", "child_runs.py")
 _LAYER_KEYS = {"activation", "max_turns_per_activation", "activation_timeout_s"}
 _PLATFORM_KEYS = ("run_dir", "child_control")
+
+
+def _patch_file(item):
+    if not isinstance(item, str):
+        return item
+    path = Path(item)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("a base_patch file must be an absolute path to a JSON patch (use {config_dir})")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 class _NoEvaluation:
@@ -57,7 +69,8 @@ class LayerEvaluation:
         elif not isinstance(base_config, dict):
             raise ValueError("base_config must be a path or a run config object")
         self.base_config = base_config
-        self.base_patch = overlay_list(base_patch or [], "base_patch")
+        self.base_patch = overlay_list([_patch_file(item) for item in (
+            base_patch if isinstance(base_patch, list) else [base_patch] if base_patch else [])], "base_patch")
         if not isinstance(layers, list) or not layers or not all(isinstance(item, dict) for item in layers):
             raise ValueError("layers lists the upper layers from L1 up, one object each")
         for number, item in enumerate(layers, 1):

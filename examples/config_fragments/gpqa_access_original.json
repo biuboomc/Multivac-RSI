@@ -1,0 +1,17 @@
+{
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "service_only_roles": [
+          "train",
+          "infer"
+        ]
+      },
+      "evaluation": {
+        "options": {
+          "candidate_source": "training_service"
+        }
+      }
+    }
+  }
+}

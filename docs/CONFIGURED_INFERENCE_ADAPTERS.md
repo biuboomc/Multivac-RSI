@@ -44,8 +44,11 @@ candidate为WEIGHTS且只有一个完整模型目录ArtifactRef。items_ref为�
 {"items":[{"id":"example-1","prompt":"完整提示词"}]}
 ```
 
-ID必须唯一，输入只有id/prompt文本。插件不会自动套chat template或改写提示词；
-提示词语义由研究者或固定benchmark插件决定。engine_args不能重绑model/tokenizer，
+ID必须唯一，输入只有id/prompt文本。默认不套chat template、不改写提示词，
+提示词语义由研究者或固定benchmark插件决定。配置`"chat": {"template_kwargs": {...}}`
+时，每条prompt作为一条user消息，由checkpoint自带的chat template渲染（如
+`enable_thinking: false`）；`chat`计入protocol_sha256，describe的input_contract写明
+所用格式和固定采样。engine_args不能重绑model/tokenizer，
 它们取自提交checkpoint。其余引擎/采样参数由固定库版本验证，未知参数失败而非
 默默忽略。多模态、token输入和serve当前未声明支持。
 
@@ -71,6 +74,10 @@ token预算执行。未知资源用量保持null。
 训练→推理→固定评测的模型证据。五项复现和多层RSI目标保持完整。
 
 ## Agent入口和启动配置
+
+GPQA的`examples/config_fragments/gpqa_access_infer.json`是一份完整的启动配置示例
+（MiniCPM基础模型、训练产出、框架镜像回执中的vLLM镜像），开放方式见
+[RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)。
 
 正式运行配置的inference字段包含adapter_config、models、training_outputs、
 input_roots以及max_items_bytes/max_request_bytes/max_result_bytes/max_parallel。

@@ -202,6 +202,46 @@ def test_registered_plugins_satisfy_the_protocol():
         evaluate_sha256="e", template_sha256="t", dataset_revision="r", dataset_rows_sha256="d"))
 
 
+def test_gpqa_candidate_source_selects_which_checkpoints_are_scoreable():
+    from rsiplat.task_evaluations.gpqa import GpqaWeightsEvaluation
+    assert GpqaWeightsEvaluation().require_training_service is True
+    assert GpqaWeightsEvaluation(candidate_source="agent").require_training_service is False
+    with pytest.raises(ValueError, match="candidate_source"):
+        GpqaWeightsEvaluation(candidate_source="anything")
+
+
+@pytest.mark.parametrize("preset, service_only, infer_ssh", [
+    ("gpqa_access_original", ["train", "infer"], False),
+    ("gpqa_access_infer", ["train"], True),
+    ("gpqa_access_open", [], True),
+])
+def test_gpqa_access_presets_prepare_the_real_package(preset, service_only, infer_ssh):
+    from rsiplat.config_snapshot import thaw_json
+    root = Path(__file__).resolve().parents[1] / "examples"
+    patch = json.loads((root / "config_fragments" / (preset + ".json")).read_text())
+    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[patch])
+    options = thaw_json(config.task_setup_options)
+    if not Path(options["sources"]["model"]["path"]).is_dir():
+        pytest.skip("the pinned MiniCPM source exists only on the cluster")
+    setup = ConfiguredTaskSetup(**options)
+    setup.validate_research_configuration(config)
+    prepared = setup.prepare_package(load_task_package(config.package))
+    spec = prepared.task_spec
+    assert spec.extra["service_only_roles"] == service_only
+    assert next(p for r, p in spec.roles.items() if r.value == "infer").direct_ssh is infer_ssh
+    metrics = [goal["id"] for goal in prepared.host.run_intent.evaluation["metrics"]]
+    assert ("invalid_answer_rate" in metrics) is (preset != "gpqa_access_original")
+    if preset != "gpqa_access_original":
+        assert spec.extra["lease_images"]["infer"] == config.inference["adapter_config"]["lease"]["image"]
+    # Opening training while the evaluator still demands service checkpoints is refused.
+    if preset == "gpqa_access_open":
+        options["evaluation"]["options"]["candidate_source"] = "training_service"
+        conflicting = ConfiguredTaskSetup(**options)
+        conflicting.validate_research_configuration(config)
+        with pytest.raises(ValueError, match="service-only TRAIN"):
+            conflicting.prepare_package(load_task_package(config.package))
+
+
 @pytest.mark.parametrize("name", ["rsibench_gpqa_configured", "godel_gpqa_drop_configured",
                                   "posttrain_aime2025_configured", "aar_sycophancy_configured",
                                   "ai4ai_dpo_configured", "self_weights_gpqa", "self_weights_gpqa_chain",
@@ -333,6 +373,82 @@ def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin
 def test_invalid_overrides_are_rejected(tmp_path, plugin, overrides, message):
     with pytest.raises(ValueError, match=message):
         ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+
+
+_RECEIPT = {"schema_version": 1, "images": [{"role": "infer", "adapter": "vllm_batch", "image": "reg/vllm@sha256:" + "a" * 64,
+                                              "python": "/usr/bin/python3", "version_package": "vllm",
+                                              "packages": {"vllm": "1.0"}}]}
+
+
+def test_access_overrides_open_roles_images_and_feedback_for_this_run(tmp_path, plugin):
+    config, package = _package(tmp_path)
+    overrides = {"roles": {"infer": {"max_gpu": 1, "allow_session": True, "direct_ssh": True}},
+                 "service_only_roles": ["train"],
+                 "lease_images": {"infer": "framework:infer/vllm_batch", "train": "reg/train@sha256:" + "b" * 64},
+                 "evaluation": {"metrics": [{"id": "invalid_rate", "direction": "minimize", "public": True},
+                                            {"id": "score", "minimum_delta": 0.01}]}}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    setup.validate_research_configuration(SimpleNamespace(training=None, framework_images=_RECEIPT))
+    prepared = setup.prepare_package(package)
+    spec = prepared.task_spec
+    infer = next(policy for role, policy in spec.roles.items() if role.value == "infer")
+    assert (infer.max_gpu, infer.allow_session, infer.direct_ssh) == (1, True, True)
+    assert spec.extra["service_only_roles"] == ["train"]
+    assert spec.extra["lease_images"]["infer"] == _RECEIPT["images"][0]["image"]
+    assert spec.extra["lease_images"]["train"].endswith("b" * 64)
+    assert prepared.agent.task["gpu_max"]["infer"] == 1
+    metrics = {goal["id"]: goal for goal in prepared.host.run_intent.evaluation["metrics"]}
+    assert metrics["score"]["minimum_delta"] == 0.01 and metrics["score"]["direction"] == "maximize"
+    assert metrics["invalid_rate"]["direction"] == "minimize"
+    assert "invalid_rate" in {goal["id"] for goal in prepared.agent.run_intent["evaluation"]["metrics"]}
+    access = setup.access_summary(prepared)
+    assert access["infer"] == {"route": "direct", "max_gpu": 1, "session": True, "direct_ssh": True,
+                               "image": _RECEIPT["images"][0]["image"]}
+    assert access["train"]["route"] == "service"
+    # Untouched package values stay as they were.
+    assert spec.roles == {**package.task_spec.roles, **{role: policy for role, policy in spec.roles.items()
+                                                         if role.value == "infer"}}
+
+
+def test_access_overrides_reach_the_gateway_and_the_agent_inventory(tmp_path, plugin):
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"service_only_roles": ["train"]}})
+    package = setup.prepare_package(package)
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), config.run_dir, defer_evaluation=True)
+    try:
+        assert host.gateway.agent_request_routes()["train"]["direct"] is False
+        assert host.gateway.agent_request_routes()["infer"]["direct"] is True
+        stage = setup.prepare_agent(host, package)
+        inventory = json.loads((stage / ".rsi/inventory.json").read_text())
+        assert inventory["compute_access"]["train"]["route"] == "service"
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"roles": {"infer": {"gpus": 1}}}, "unknown fields"),
+    ({"roles": {"oracle": {"max_gpu": 1}}}, "oracle"),
+    ({"service_only_roles": ["train", "train"]}, "distinct"),
+    ({"lease_images": {"infer": "framework:vllm_batch"}}, "framework:<role>/<adapter>"),
+    ({"evaluation": {"feedback": "per_item"}}, "aggregate or none"),
+    ({"evaluation": {"metrics": [{"direction": "minimize"}]}}, "with an id"),
+])
+def test_invalid_access_overrides_are_rejected(tmp_path, plugin, overrides, message):
+    with pytest.raises(ValueError, match=message):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+
+
+@pytest.mark.parametrize("overrides, receipt, message", [
+    ({"roles": {"infer": {"direct_ssh": True, "allow_session": False}}}, None, "direct_ssh requires allow_session"),
+    ({"lease_images": {"infer": "framework:infer/vllm_batch"}}, None, "no single entry"),
+    ({"lease_images": {"train": "framework:train/llamafactory"}}, _RECEIPT, "no single entry"),
+])
+def test_access_overrides_pass_the_package_checks(tmp_path, plugin, overrides, receipt, message):
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    setup.validate_research_configuration(SimpleNamespace(training=None, framework_images=receipt))
+    with pytest.raises(ValueError, match=message):
+        setup.prepare_package(package)
 
 
 def test_configured_brief_can_replace_the_package_brief(tmp_path, plugin):

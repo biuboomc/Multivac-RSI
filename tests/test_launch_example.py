@@ -159,8 +159,12 @@ def test_layered_example_binds_the_base_task_and_reloads_itself_per_layer(tmp_pa
             assert source is options["base_config"] or source == options["base_config"]
             loaded = tmp_path / "base.json"
             loaded.write_text(json.dumps(source))
-            RunConfig.load(loaded, overlay=[*patches, {"run_dir": str(tmp_path / "L0")}]).check()
-            assert patches[0]["task_setup"]["options"]["overrides"]["stop"]["max_attempts"] in range(5, 11)
+            base_run = RunConfig.load(loaded, overlay=[*patches, {"run_dir": str(tmp_path / "L0")}])
+            base_run.check()
+            # The access preset file and the round policy both reach the base task.
+            overrides = thaw_json(base_run.task_setup_options)["overrides"]
+            assert overrides["stop"]["max_attempts"] == 20 and overrides["service_only_roles"] == ["train"]
+            assert base_run.inference and base_run.framework_images
             break
         lower = RunConfig.load(source, overlay=patches)
         lower.check()
@@ -175,3 +179,22 @@ def test_base_config_must_name_an_example(tmp_path):
     config = {"task_setup": {"options": {"evaluation": {"options": {"base_config": "/etc/passwd"}}}}}
     with pytest.raises(ValueError, match="example run config"):
         module._bind_children(config, site(tmp_path), ROOT, "run-x")
+
+
+def test_fragments_patch_the_bound_example_in_order(tmp_path):
+    from rsiplat.config_snapshot import thaw_json
+    from rsiplat.run_config import RunConfig
+    module = launcher()
+    config = module.derive_launch(site(tmp_path), ROOT, "layered_gpqa_base", "run-p",
+                                  patches=["gpqa_access_open", "gpqa_access_smoke"])
+    assert "harness_profile" not in config["agent"] and config["inference"]["training_outputs"] is True
+    path = tmp_path / "launch.json"
+    path.write_text(json.dumps(config))
+    loaded = RunConfig.load(path)
+    loaded.check()
+    options = thaw_json(loaded.task_setup_options)
+    assert options["agent"]["brief"] == ["package:agent_protocol_access_smoke.md"]
+    assert options["overrides"]["service_only_roles"] == [] and options["overrides"]["stop"]["mode"] == "agent_decides"
+    assert options["evaluation"]["options"]["candidate_source"] == "agent"
+    with pytest.raises(ValueError, match="unknown config fragment"):
+        module.derive_launch(site(tmp_path), ROOT, "layered_gpqa_base", "run-q", patches=["nope"])

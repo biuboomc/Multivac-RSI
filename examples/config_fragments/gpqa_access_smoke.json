@@ -1,0 +1,16 @@
+{
+  "agent": {
+    "harness_profile": null
+  },
+  "task_setup": {
+    "options": {
+      "agent": {
+        "package_brief": false,
+        "brief": ["package:agent_protocol_access_smoke.md"]
+      },
+      "overrides": {
+        "stop": {"mode": "agent_decides"}
+      }
+    }
+  }
+}
