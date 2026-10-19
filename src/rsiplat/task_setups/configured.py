@@ -286,6 +286,8 @@ class ConfiguredTaskSetup:
             spec = replace(spec, budget=replace(spec.budget, **thaw_json(self.overrides["budget"])))
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
+        if ("stop" in self.overrides or "evaluation" in self.overrides) and spec.extra.get("evaluation_goals"):
+            spec = replace(spec, extra={**spec.extra, "evaluation_goals": self._goals(spec.extra["evaluation_goals"])})
         if any(key in self.overrides for key in _ACCESS[:4]):
             raw = spec.to_dict()
             for role, policy in thaw_json(self.overrides.get("roles", {})).items():
@@ -315,7 +317,28 @@ class ConfiguredTaskSetup:
             intent = from_mapping(raw)
             host = replace(host, run_intent=intent)
             agent = replace(agent, run_intent=intent.agent_projection())
+        if agent.evaluation_goals and ("stop" in self.overrides or "evaluation" in self.overrides):
+            agent = replace(agent, evaluation_goals=self._goals(agent.evaluation_goals))
         return replace(package, host=host, agent=agent)
+
+    def _goals(self, goals):
+        """The Agent's evaluation goals with this run's stop and metric overrides (package values otherwise)."""
+        goals = thaw_json(goals)
+        evaluation = thaw_json(self.overrides.get("evaluation", {}))
+        for target in goals.get("targets", ()):
+            if "stop" in self.overrides:
+                target["stop"] = thaw_json(self.overrides["stop"])
+            metrics = [dict(metric) for metric in target.get("metrics", ())]
+            for goal in evaluation.get("metrics", ()):
+                known = next((item for item in metrics if item.get("id") == goal["id"]), None)
+                if known is None:
+                    metrics.append(dict(goal))
+                else:
+                    known.update(goal)
+            target["metrics"] = metrics
+            if "feedback" in evaluation:
+                target["feedback"] = evaluation["feedback"]
+        return goals
 
     def _lease_images(self):
         """Configured role images; framework references name a probed image of this run."""

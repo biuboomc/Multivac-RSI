@@ -219,7 +219,9 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, service_only, infe
     from rsiplat.config_snapshot import thaw_json
     root = Path(__file__).resolve().parents[1] / "examples"
     patch = json.loads((root / "config_fragments" / (preset + ".json")).read_text())
-    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[patch])
+    stop = {"mode": "attempts", "min_attempts": 20, "max_attempts": 20}
+    rounds = {"task_setup": {"options": {"overrides": {"stop": stop}}}}
+    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[patch, rounds])
     options = thaw_json(config.task_setup_options)
     if not Path(options["sources"]["model"]["path"]).is_dir():
         pytest.skip("the pinned MiniCPM source exists only on the cluster")
@@ -231,6 +233,11 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, service_only, infe
     assert next(p for r, p in spec.roles.items() if r.value == "infer").direct_ssh is infer_ssh
     metrics = [goal["id"] for goal in prepared.host.run_intent.evaluation["metrics"]]
     assert ("invalid_answer_rate" in metrics) is (preset != "gpqa_access_original")
+    # The goals the Agent reads carry this run's stop and metrics, not the package's.
+    for goals in (spec.extra["evaluation_goals"], prepared.agent.evaluation_goals):
+        (target,) = goals["targets"]
+        assert target["stop"] == stop
+        assert ("invalid_answer_rate" in [m["id"] for m in target["metrics"]]) is (preset != "gpqa_access_original")
     if preset != "gpqa_access_original":
         assert spec.extra["lease_images"]["infer"] == config.inference["adapter_config"]["lease"]["image"]
     # Opening training while the evaluator still demands service checkpoints is refused.
@@ -362,6 +369,10 @@ def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin
     assert prepared.task_spec.extra["iteration_stop"] == stop
     assert prepared.agent.task["extra"]["iteration_stop"] == stop
     assert prepared.agent.budget_summary["gpu_s"] == 172800
+    # No stale package stop is left where the Agent reads its goals.
+    for goals in (prepared.task_spec.extra.get("evaluation_goals"), prepared.agent.evaluation_goals):
+        for target in (goals or {}).get("targets", ()):
+            assert target.get("stop", stop) == stop
 
 
 @pytest.mark.parametrize("overrides, message", [
