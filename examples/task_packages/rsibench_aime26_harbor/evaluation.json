@@ -1,0 +1,44 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "rsibench-aime26-harbor",
+  "benchmark": "RSIBench-Data AIME 2026 (Harbor terminus-2)",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "reference_id": "pristine_model",
+    "comparison": "matched_base_model",
+    "metric": "accuracy"
+  },
+  "targets": [
+    {
+      "id": "full_30_2026",
+      "modality": "llm",
+      "adapter": "harbor_weights",
+      "suite": "AIME 2026",
+      "split": "full_30_2026",
+      "candidate_kind": "weights",
+      "feedback": "aggregate",
+      "metrics": [
+        {
+          "id": "accuracy",
+          "direction": "maximize",
+          "minimum_delta": 0.0
+        },
+        {
+          "id": "errored_trial_rate",
+          "direction": "minimize",
+          "public": true
+        }
+      ],
+      "stop": {
+        "mode": "attempts",
+        "min_attempts": 5,
+        "max_attempts": 5
+      },
+      "resources": {
+        "max_gpu_per_lease": 1,
+        "max_concurrent_gpus": 1
+      }
+    }
+  ]
+}

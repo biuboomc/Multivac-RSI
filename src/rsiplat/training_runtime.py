@@ -27,6 +27,16 @@ def default_training_registry():
         kwargs={name:configuration[name] for name in allowed-{'adapter','lease','required_algorithms'} if name in configuration}
         return PythonMethodAdapter(lease=LeaseSpec(role=Role.TRAIN,**lease),**kwargs)
     registry.register('training','python_method',method_factory)
+    def pinned_factory(configuration):
+        from rsiplat.trainers.pinned_program import PinnedProgramAdapter
+        allowed={'adapter','lease','algorithm','program','program_sha256','arguments','python','dependencies','env',
+            'data_required_files','required_output_files','nonempty_output_globs','documentation','required_algorithms'}
+        if set(configuration)-allowed:raise ValueError('unknown pinned program configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('pinned program training lease role is fixed')
+        kwargs={name:configuration[name] for name in allowed-{'adapter','lease','required_algorithms'} if name in configuration}
+        return PinnedProgramAdapter(lease=LeaseSpec(role=Role.TRAIN,**lease),**kwargs)
+    registry.register('training','pinned_program',pinned_factory)
     return registry
 
 

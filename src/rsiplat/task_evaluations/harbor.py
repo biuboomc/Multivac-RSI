@@ -1,0 +1,120 @@
+"""Harbor benchmark scored on served candidate weights, as a registered plugin.
+
+Everything task-specific is configuration: the Harbor dataset directory and
+task selection, the agent and its arguments, the registered execution
+environment, the decoding protocol enforced by the Host token proxy, the
+serving image and resources, and the Host files that hold environment
+credentials. The dataset bytes and codec are pinned by sha256 at prepare.
+"""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+
+def tree_sha256(root):
+    root = Path(root)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).hexdigest().encode() + b"\n")
+    return digest.hexdigest()
+
+
+class HarborWeightsEvaluation:
+    """Options (all from ``task_setup.options.evaluation.options``):
+
+    ``dataset``: ``{"path", "sha256", "task_names"?, "n_tasks"?}``;
+    ``agent``: Harbor ``{"name"|"import_path", "model_name", "kwargs"}``;
+    ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``rsiplat.harbor_environments``);
+    ``proxy``: ``{"codec", "codec_sha256", "fixed", "max_context", "max_prompt", "timeout_s"?, "extra_body"?}``;
+    ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "ready_timeout_s"?}``;
+    ``harbor_python``, ``n_attempts``, ``n_concurrent``, ``credential_files`` ``{ENV: host path | null}``
+    (null takes the value from the controller's environment).
+    """
+
+    def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
+                 credential_files=None, served_model="candidate", delete_environment=True,
+                 candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400):
+        if candidate_source not in ("training_service", "agent"):
+            raise ValueError("candidate_source must be training_service or agent")
+        for name, value in (("n_attempts", n_attempts), ("n_concurrent", n_concurrent)):
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if not Path(harbor_python).is_absolute() or not Path(harbor_python).is_file():
+            raise ValueError("harbor_python must be an absolute interpreter path")
+        if any(not isinstance(k, str) or not k or v is not None and not Path(str(v)).expanduser().is_absolute()
+               for k, v in (credential_files or {}).items()):
+            raise ValueError("credential_files map environment names to absolute Host paths or null (controller env)")
+        self.dataset, self.agent, self.environment = dict(dataset), dict(agent), dict(environment)
+        self.proxy, self.serve = dict(proxy), dict(serve)
+        self.harbor_python, self.credential_files = str(harbor_python), dict(credential_files or {})
+        self.job = {"n_attempts": n_attempts, "n_concurrent": n_concurrent, "delete_environment": bool(delete_environment)}
+        self.served_model, self.candidate_source = served_model, candidate_source
+        self.timeouts = {"queue_timeout_s": float(queue_timeout_s), "execution_timeout_s": float(execution_timeout_s)}
+        self.scorer = None
+
+    def prepare(self, context):
+        from rsiplat.agent_cpu import assert_image_digest_pinned
+        from rsiplat.score_backends.harbor_evaluation import evaluator_fingerprint
+        from rsiplat.harbor_runtime.token_sampling_proxy import FIXED_KEYS
+        package = context.package
+        self.serve["image"] = assert_image_digest_pinned(self.serve["image"])
+        from rsiplat.score_backends.harbor_weights import read_credentials
+        read_credentials(self.credential_files)
+        if self.candidate_source == "training_service" and "train" not in package.task_spec.extra.get("service_only_roles", []):
+            raise ValueError("Harbor weights training requires the configured service-only TRAIN route")
+        root = Path(self.dataset["path"])
+        if not root.is_dir() or tree_sha256(root) != self.dataset.get("sha256"):
+            raise ValueError("Harbor dataset differs from its configured sha256")
+        for name in self.dataset.get("task_names") or ():
+            if not (root / name / "task.toml").is_file():
+                raise ValueError(f"Harbor dataset lacks task {name}")
+        codec = Path(self.proxy["codec"])
+        if hashlib.sha256(codec.read_bytes()).hexdigest() != self.proxy.get("codec_sha256"):
+            raise ValueError("Harbor proxy codec differs from its configured sha256")
+        if set(self.proxy.get("fixed", {})) != set(FIXED_KEYS):
+            raise ValueError(f"proxy.fixed must set exactly {FIXED_KEYS}")
+        if not self.agent.get("model_name") or not (self.agent.get("name") or self.agent.get("import_path")):
+            raise ValueError("Harbor agent needs model_name and name or import_path")
+        evaluation = package.host.run_intent.to_dict()["evaluation"]
+        if not evaluation.get("baseline", {}).get("reference_id"):
+            raise ValueError("Harbor evaluation configuration must declare a baseline reference_id")
+        self.split = package.primary_profile.official_eval.dataset_order
+        environment = {**self.environment, "kwargs": {k: v for k, v in self.environment.get("kwargs", {}).items()
+                                                      if k != "record_path"}}
+        self.protocol = {"dataset": self.dataset, "agent": self.agent, "environment": environment, "proxy": self.proxy,
+                         "served_model": self.served_model, "serve": self.serve, **self.job,
+                         "harbor_python": self.harbor_python, "credential_envs": sorted(self.credential_files)}
+        self.fingerprint = evaluator_fingerprint(self.protocol)
+        metrics = list(evaluation["metrics"])
+        if not any(metric["id"] == "accuracy_gain" for metric in metrics):
+            metrics.append({"id": "accuracy_gain", "direction": "maximize", "public": True})
+        return {"backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "required_capabilities": ["asynchronous"], "metrics": metrics,
+                "evaluator_runtime": {"image": self.serve["image"], "timeout_s": self.timeouts["execution_timeout_s"],
+                                      "fingerprint": self.fingerprint}}
+
+    def bind(self, context, registry, workspace):
+        from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
+        from rsiplat.score_backends.harbor_weights import HarborWeightsScorer
+        host = context.host
+        if tree_sha256(self.dataset["path"]) != self.dataset["sha256"]:
+            raise ValueError("Harbor dataset changed after prepare")
+
+        def authorize(provenance, path):
+            if provenance is None and self.candidate_source == "agent":
+                return None
+            action = host.training_action()
+            if action is None:
+                raise ValueError("Harbor training service is not bound")
+            return action.authorize_artifact(provenance, path, require_gpu=True)
+
+        self.scorer = HarborWeightsScorer(host, workspace, protocol=self.protocol, harbor_python=self.harbor_python,
+                                          serve=self.serve, credential_files=self.credential_files,
+                                          candidate_authorizer=authorize, **self.timeouts)
+        register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
+                                   baseline_receipt_path=host.run_dir / "heval/baseline_receipt.json")
+
+    def reference_bound(self, reference_id, path):
+        self.scorer.baseline_reference = path

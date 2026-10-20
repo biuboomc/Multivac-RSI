@@ -130,3 +130,14 @@ def test_failed_connection_stops_the_created_sandbox(env_factory):
     with pytest.raises(RuntimeError, match="connect failed"):
         asyncio.run(environment._create_sandbox({"Sandbox": Refusing, "ConnectionConfig": lambda **kwargs: kwargs}))
     assert FakeManagement.instances[-1].calls[-1] == ("stop", "sbx-1")
+
+
+def test_api_base_can_come_from_the_environment(env_factory, monkeypatch):
+    monkeypatch.setenv("TEST_BRAINBOX_API", "https://box.example/brainbox\r\n")
+    environment = env_factory(api_base=None, api_base_env="TEST_BRAINBOX_API")
+    assert environment is not None
+    with pytest.raises(ValueError, match="exactly one"):
+        env_factory(api_base_env="TEST_BRAINBOX_API")
+    monkeypatch.delenv("TEST_BRAINBOX_API")
+    with pytest.raises(ValueError, match="TEST_BRAINBOX_API"):
+        env_factory(api_base=None, api_base_env="TEST_BRAINBOX_API")

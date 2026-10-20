@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -32,7 +33,7 @@ from rsiplat.sandboxes.brainbox import (BrainboxClient, environment_spec, resolv
 
 class BrainboxEnvironment(OpenSandboxEnvironment):
     def __init__(self, environment_dir: Path, environment_name: str, session_id: str, trial_paths: Any,
-                 task_env_config: Any, *, api_base: str, project: str,
+                 task_env_config: Any, *, project: str, api_base: str | None = None, api_base_env: str | None = None,
                  credential_env: str | None = None, ak_env: str | None = None, sk_env: str | None = None,
                  dockerfile_images: Mapping[str, str] | None = None, cpu: str = "2", memory: str = "4Gi",
                  request_cpu: str | None = None, request_memory: str | None = None,
@@ -43,6 +44,12 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
         for reserved in ("domain", "api_key", "protocol", "use_server_proxy"):
             if reserved in kwargs:
                 raise ValueError(f"{reserved} is derived from api_base and the credential variables")
+        if (api_base is None) == (api_base_env is None):
+            raise ValueError("set exactly one of api_base or api_base_env")
+        if api_base is None:
+            api_base = os.environ.get(api_base_env, "").replace("\r", "").strip()
+            if not api_base:
+                raise ValueError(f"{api_base_env} is not set")
         credential = resolve_credential(credential_env, ak_env, sk_env)
         self._brainbox = BrainboxClient(api_base=api_base, project=project, credential=credential,
                                         timeout_s=management_timeout_sec)
