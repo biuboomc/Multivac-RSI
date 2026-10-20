@@ -82,7 +82,7 @@ def configured_model_client(host,driver_spec,transport,*,opener=None):
         caps=bound.capabilities()
         protocols=caps.get('protocols') if isinstance(caps,Mapping) else None
         if (not isinstance(caps,Mapping) or caps.get('version')!=BOUND_VERSION or caps.get('enforced_total_tokens') is not True
-                or not isinstance(protocols,(list,tuple)) or any(p not in {'responses','chat_completions'} for p in protocols)
+                or not isinstance(protocols,(list,tuple)) or any(p not in {'responses','chat_completions','messages'} for p in protocols)
                 or driver_spec.api_protocol not in protocols or not callable(getattr(bound,'bound_request',None))):
             raise ValueError('driver bound plugin cannot satisfy enforced request metering')
         key=os.environ.get(driver_spec.api_key_env) if driver_spec.api_key_env else None
@@ -101,7 +101,9 @@ def configured_driver_transport(host,spec,*,worker=None):
     if not config:
         yield DriverTransportBinding(spec)
         return
-    if spec.harness!='dsh':raise ValueError('configured budget proxy currently requires the verified DSH harness')
+    from rsiplat.runner.engines import routes_driver_proxy
+    if not routes_driver_proxy(spec.harness):
+        raise ValueError('configured budget proxy requires a harness that routes all model traffic through it')
     if worker is None and host.task.isolation_label!='dev-open':
         raise ValueError('local driver proxy assembly requires the local dev-open transport')
     if worker is not None and not config.get('advertise_host'):

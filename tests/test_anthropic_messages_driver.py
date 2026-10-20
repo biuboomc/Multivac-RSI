@@ -116,6 +116,7 @@ def test_messages_driver_sends_anthropic_authentication():
 def test_claude_code_pins_every_model_alias_and_resumes_its_session(tmp_path, monkeypatch):
     assert ENGINE_CLASSES["claude-code"] is ClaudeCodeHarness
     monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
     harness = ClaudeCodeHarness()
     monkeypatch.setattr(harness, "resolve_binary", lambda: "/opt/harness/bin/claude")
@@ -143,8 +144,20 @@ def test_claude_code_pins_every_model_alias_and_resumes_its_session(tmp_path, mo
 
 def test_claude_code_refuses_a_non_messages_driver(tmp_path, monkeypatch):
     monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
     harness = ClaudeCodeHarness()
     monkeypatch.setattr(harness, "resolve_binary", lambda: "/opt/harness/bin/claude")
     harness.start(workdir=tmp_path, config={"agent_driver": spec(api_protocol="chat_completions").to_dict()})
     result = harness.run_turn("hello", session_id="agent")
     assert result.status == "error" and "api_protocol=messages" in result.error
+
+
+def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_path, monkeypatch):
+    from rsiplat.runner.engines import ClaudeCodeHarness, routes_driver_proxy
+    caps = ClaudeCodeHarness().capabilities()
+    assert caps.native_trace_export and not caps.open_source
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "codex")
+    with pytest.raises(ValueError, match="not open source"):
+        ClaudeCodeHarness().start(workdir=tmp_path, config={})
+    assert routes_driver_proxy("claude-code") and routes_driver_proxy("dsh")
+    assert not routes_driver_proxy("codex") and not routes_driver_proxy("unknown")

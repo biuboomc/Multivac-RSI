@@ -24,6 +24,7 @@ from rsiplat.runner.harness import (
     HarnessCapabilities,
     HarnessMessage,
     HarnessTurnResult,
+    ACCEPTED_PROPRIETARY_ENV,
     require_open_source,
 )
 from rsiplat.runner.workspace import HarnessSurface
@@ -67,6 +68,11 @@ class CliHarnessGlue:
     install_env: str = ""
     # Some CLIs (OpenCode, Pi) hang on non-TTY pipes; allocate a PTY when True.
     needs_pty: bool = False
+    # The adapter exports the session as a native trace (see trace_sources).
+    native_trace_export: bool = False
+    # Every model request the engine makes goes to the configured driver
+    # endpoint with the scoped key, so a Host budget proxy can meter it.
+    driver_proxy_routed: bool = False
 
     def __init__(self) -> None:
         self._workdir: Path | None = None
@@ -88,6 +94,7 @@ class CliHarnessGlue:
             tools=True,
             subagents=False,
             notes=tuple(notes),
+            native_trace_export=self.native_trace_export,
         )
 
     def resolve_binary(self) -> str | None:
@@ -111,7 +118,8 @@ class CliHarnessGlue:
         return None
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
-        require_open_source(self.capabilities())
+        accepted = os.environ.get(ACCEPTED_PROPRIETARY_ENV, "").split(",")
+        require_open_source(self.capabilities(), accepted=[name.strip() for name in accepted if name.strip()])
         scrub_cluster_pip_proxy()
         self._workdir = Path(workdir)
         mr = config.get("mount_root") if config else None

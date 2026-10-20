@@ -320,7 +320,8 @@ class RunConfig:
         if spec.driver_transport:
             from rsiplat.driver_transport import selected_bound_entry
             selected_bound_entry(spec.driver_transport['bounds_plugin'])
-            if spec.harness!='dsh':raise ValueError('budget proxy requires verified DSH harness')
+            from rsiplat.runner.engines import routes_driver_proxy
+            if not routes_driver_proxy(spec.harness):raise ValueError('budget proxy requires a harness that routes all model traffic through it')
             if self.transport=='compute_worker' and not spec.driver_transport.get('advertise_host'):
                 raise ValueError('Compute worker proxy requires explicit advertise_host')
         if self.transport == "local_process" and package.task_spec.isolation_label != "dev-open":

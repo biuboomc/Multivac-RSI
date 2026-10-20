@@ -184,6 +184,7 @@ class DshHarness(CliHarnessGlue):
     license_note = "DeepSeek Harness — MIT (deepseek-harness-sdk / dsh)"
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
+    driver_proxy_routed = True
 
     def __init__(self):
         super().__init__()
@@ -1008,10 +1009,12 @@ class ClaudeCodeHarness(CliHarnessGlue):
     """
 
     engine_id = "claude-code"
-    open_source = True
-    license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build)"
+    open_source = False
+    license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms)"
     binary_candidates = ("claude",)
     install_env = "RSI_CLAUDE_CODE_HOME"
+    native_trace_export = True
+    driver_proxy_routed = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1104,6 +1107,13 @@ ENGINE_CLASSES = {
     "pi": PiHarness,
     "claude-code": ClaudeCodeHarness,
 }
+
+
+
+def routes_driver_proxy(engine_id: str) -> bool:
+    """Whether the named harness sends all model traffic through the configured driver."""
+    return bool(getattr(ENGINE_CLASSES.get(engine_id), "driver_proxy_routed", False))
+
 
 __all__ = [
     "DshHarness",

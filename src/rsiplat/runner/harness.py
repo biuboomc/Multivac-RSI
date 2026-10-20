@@ -135,9 +135,15 @@ class HarnessAdapterBridge:
         return tuple(exporter(session_id)) if callable(exporter) else ()
 
 
-def require_open_source(caps: HarnessCapabilities) -> None:
-    if not caps.open_source:
-        raise ValueError(f"harness {caps.name!r} is not open source; refused by rsiplat policy")
+# Comma-separated harness names whose non-open-source licence the run
+# configuration explicitly accepts; the capability itself stays honest.
+ACCEPTED_PROPRIETARY_ENV = "RSI_ACCEPTED_PROPRIETARY_HARNESSES"
+
+
+def require_open_source(caps: HarnessCapabilities, accepted: Sequence[str] = ()) -> None:
+    if not caps.open_source and caps.name not in accepted:
+        raise ValueError(f"harness {caps.name!r} is not open source; refused by rsiplat policy "
+                         f"unless {ACCEPTED_PROPRIETARY_ENV} names it")
 
 
 __all__ = [

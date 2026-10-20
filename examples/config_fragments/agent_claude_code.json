@@ -10,6 +10,7 @@
       "output_limit_parameter": "max_tokens"
     },
     "env": {
+      "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
       "DSH_PERMISSION_MODE": null,
       "RSI_DSH_FILE_TOOLS": null,
       "RSI_DSH_ESCALATION_FIELDS": null,
