@@ -998,13 +998,111 @@ class PiHarness(CliHarnessGlue):
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
-KNOWN_ENGINES = ("dsh", "codex", "opencode", "pi")
+class ClaudeCodeHarness(CliHarnessGlue):
+    """Claude Code CLI in print mode against the configured Messages driver.
+
+    Every model alias the CLI may pick (main, background, subagents) is the
+    configured driver model, because the Host proxy accepts only that model.
+    One deterministic native session per Agent session id carries context
+    across turns; its transcript is the native trace.
+    """
+
+    engine_id = "claude-code"
+    open_source = True
+    license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build)"
+    binary_candidates = ("claude",)
+    install_env = "RSI_CLAUDE_CODE_HOME"
+
+    def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        super().start(workdir=workdir, config=config)
+        assert self._surface is not None
+        seed_platform_skills(self._surface)
+        gate = config.get("agent_gate") if config else None
+        if gate:
+            os.environ.setdefault("RSI_AGENT_GATE", str(gate))
+
+    def _config_dir(self) -> Path:
+        assert self._workdir is not None
+        return self._workdir / ".home" / ".claude"
+
+    def _session_uuid(self, session_id: str | None) -> str:
+        import uuid
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, "rsiplat-claude-code:" + (session_id or "default")))
+
+    def _transcripts(self, session_uuid: str) -> list[Path]:
+        return sorted((self._config_dir() / "projects").glob(f"*/{session_uuid}.jsonl"))
+
+    def trace_sources(self, session_id: str) -> tuple:
+        from rsiplat.runner.trace_evidence import TraceSource
+        if self._workdir is None:
+            return ()
+        root = self._config_dir()
+        return tuple(TraceSource(root, path.relative_to(root).as_posix(), "native/session.jsonl")
+                     for path in self._transcripts(self._session_uuid(session_id)))
+
+    def _engine_env(self) -> dict[str, str]:
+        env = super()._engine_env()
+        model = (env.get("RSI_AGENT_MODEL") or "").strip()
+        base = (env.get("RSI_AGENT_BASE_URL") or "").strip().rstrip("/")
+        if env.get("RSI_AGENT_API_PROTOCOL", "messages") != "messages":
+            raise ValueError("claude-code needs a driver with api_protocol=messages")
+        if not model or not base:
+            raise ValueError("claude-code needs the configured driver model and base URL")
+        home = self._config_dir().parent
+        home.mkdir(parents=True, exist_ok=True)
+        env.pop("ANTHROPIC_API_KEY", None)
+        env.update({
+            "HOME": str(home), "CLAUDE_CONFIG_DIR": str(self._config_dir()),
+            "ANTHROPIC_BASE_URL": base[:-3] if base.endswith("/v1") else base,
+            "ANTHROPIC_AUTH_TOKEN": env.get("OPENAI_API_KEY", ""),
+            "ANTHROPIC_MODEL": model, "ANTHROPIC_SMALL_FAST_MODEL": model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": model, "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+            "CLAUDE_CODE_SUBAGENT_MODEL": model,
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(resolve_max_tokens(model=model)),
+            "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+            # The worker is the sandbox; print mode cannot answer permission prompts.
+            "IS_SANDBOX": "1",
+        })
+        return env
+
+    def _run_engine(
+        self,
+        binary: str,
+        prompt: str,
+        *,
+        session_id: str | None,
+        surface_files: Sequence[str],
+    ) -> HarnessTurnResult:
+        import subprocess
+        session = self._session_uuid(session_id)
+        resume = bool(self._transcripts(session))
+        argv = [binary, "-p", "--output-format", "json", "--dangerously-skip-permissions",
+                "--resume" if resume else "--session-id", session, "--", prompt]
+        try:
+            proc = self.invoke(argv)
+        except Exception as e:  # noqa: BLE001
+            return HarnessTurnResult(messages=(), status="error", error=str(e))
+        reply = None
+        try:
+            result = json.loads((proc.stdout or "").strip().splitlines()[-1])
+            if isinstance(result, dict):
+                reply = str(result.get("result") or "")
+                if result.get("is_error") and proc.returncode == 0:
+                    proc = subprocess.CompletedProcess(proc.args, 1, proc.stdout, proc.stderr or reply)
+        except (ValueError, IndexError):
+            pass
+        return self._result_from_process(prompt, proc, binary=binary, surface_files=surface_files, reply=reply)
+
+
+KNOWN_ENGINES = ("dsh", "codex", "opencode", "pi", "claude-code")
 
 ENGINE_CLASSES = {
     "dsh": DshHarness,
     "codex": CodexHarness,
     "opencode": OpenCodeHarness,
     "pi": PiHarness,
+    "claude-code": ClaudeCodeHarness,
 }
 
 __all__ = [
@@ -1012,6 +1110,7 @@ __all__ = [
     "CodexHarness",
     "OpenCodeHarness",
     "PiHarness",
+    "ClaudeCodeHarness",
     "KNOWN_ENGINES",
     "ENGINE_CLASSES",
 ]

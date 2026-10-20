@@ -22,6 +22,15 @@ _CHAT_FIELDS = frozenset({
 })
 _MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_call_id", "tool_calls", "function_call",
                              "reasoning_content", "reasoning"})
+#: Anthropic Messages request fields and content blocks covered by the bound.
+#: Thinking is generated inside ``max_tokens``; server tools, images and
+#: documents are refused like their chat counterparts.
+_ANTHROPIC_FIELDS = frozenset({
+    "model", "messages", "system", "tools", "tool_choice", "max_tokens", "temperature", "top_p", "top_k",
+    "stop_sequences", "stream", "metadata", "thinking",
+})
+_ANTHROPIC_MESSAGE_FIELDS = frozenset({"role", "content"})
+_ANTHROPIC_BLOCKS = frozenset({"text", "tool_use", "tool_result", "thinking", "redacted_thinking"})
 
 
 def _unique_object(pairs):
@@ -47,8 +56,8 @@ class DeclaredApiBound:
                             ("message_tokens", message_tokens)):
             if type(value) is not int or value < (1 if name == "max_output_tokens" else 0):
                 raise ValueError(f"declared driver bound {name} must be a non-negative integer")
-        if driver.api_protocol != "chat_completions":
-            raise ValueError("declared API bound covers chat completions only")
+        if driver.api_protocol not in {"chat_completions", "messages"}:
+            raise ValueError("declared API bound covers chat completions and messages only")
         if driver.output_limit_parameter not in {"max_tokens", "max_completion_tokens"}:
             raise ValueError("unsupported output limit dialect")
         self.driver = driver
@@ -57,10 +66,12 @@ class DeclaredApiBound:
 
     def capabilities(self):
         return {"version": "rsiplat.driver_bound.v1", "enforced_total_tokens": True,
-                "protocols": ["chat_completions"], "evidence_kind": "request-bytes-and-declared-output-cap",
+                "protocols": [self.driver.api_protocol], "evidence_kind": "request-bytes-and-declared-output-cap",
                 "max_output_tokens": self.max_output_tokens}
 
     def bound_request(self, operation, payload):
+        if self.driver.api_protocol == "messages":
+            return self._bound_messages(operation, payload)
         if operation != "/chat/completions":
             raise ValueError("unsupported operation for declared API bound")
         request = json.loads(payload, object_pairs_hook=_unique_object)
@@ -87,6 +98,41 @@ class DeclaredApiBound:
         output = request[parameter]
         if type(output) is not int or not 1 <= output <= self.max_output_tokens:
             raise ValueError("output allowance exceeds the declared cap")
+        return len(payload) + self.template_tokens + self.message_tokens * len(messages) + output
+
+
+    def _bound_messages(self, operation, payload):
+        if operation != "/messages":
+            raise ValueError("unsupported operation for declared API bound")
+        request = json.loads(payload, object_pairs_hook=_unique_object)
+        if not isinstance(request, dict) or request.get("model") != self.driver.model:
+            raise ValueError("request model differs from the configured driver")
+        if set(request) - _ANTHROPIC_FIELDS:
+            raise ValueError("request feature is outside the declared API bound")
+        messages = request.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("a message sequence is required")
+        def blocks(content):
+            if isinstance(content, str):
+                return True
+            return isinstance(content, list) and all(
+                isinstance(block, dict) and block.get("type") in _ANTHROPIC_BLOCKS
+                and (block.get("type") != "tool_result" or blocks(block.get("content", "")))
+                for block in content)
+        for message in messages:
+            if not isinstance(message, dict) or set(message) - _ANTHROPIC_MESSAGE_FIELDS or not blocks(message.get("content")):
+                raise ValueError("unsupported message feature or non-text input")
+        if "system" in request and not blocks(request["system"]):
+            raise ValueError("unsupported system content")
+        tools = request.get("tools", [])
+        if not isinstance(tools, list) or any(not isinstance(t, dict) or t.get("type", "custom") != "custom" for t in tools):
+            raise ValueError("server-side tools are not covered")
+        output = request.get("max_tokens")
+        if type(output) is not int or not 1 <= output <= self.max_output_tokens:
+            raise ValueError("output allowance exceeds the declared cap")
+        thinking = request.get("thinking")
+        if thinking is not None and (not isinstance(thinking, dict) or thinking.get("type") not in {"enabled", "disabled", "adaptive"}):
+            raise ValueError("unsupported thinking configuration")
         return len(payload) + self.template_tokens + self.message_tokens * len(messages) + output
 
 

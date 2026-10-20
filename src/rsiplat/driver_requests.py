@@ -24,11 +24,20 @@ class DriverRequestAlreadySent(RuntimeError):
 def openai_usage_tokens(response: Mapping, *, protocol: str) -> int:
     fields = {'chat_completions': ('prompt_tokens', 'completion_tokens'),
               'responses': ('input_tokens', 'output_tokens')}
-    if protocol not in fields:
+    if protocol not in fields and protocol != 'messages':
         raise ValueError('unsupported driver usage protocol')
     usage = response.get('usage')
     if not isinstance(usage, Mapping):
         raise DriverUsageUnavailable('terminal provider usage is missing')
+    if protocol == 'messages':
+        # Anthropic Messages: cache writes and reads are billed beside, not
+        # inside, input_tokens, so every present counter adds to the total.
+        values = [usage.get('input_tokens'), usage.get('output_tokens')]
+        values += [usage[name] for name in ('cache_creation_input_tokens', 'cache_read_input_tokens')
+                   if usage.get(name) is not None]
+        if any(type(value) is not int or value < 0 for value in values):
+            raise DriverUsageUnavailable('terminal provider token counters are invalid')
+        return sum(values)
     names = fields[protocol]
     values = [usage.get(name) for name in names]
     if any(type(value) is not int or value < 0 for value in values):

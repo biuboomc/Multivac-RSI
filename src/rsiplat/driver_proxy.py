@@ -66,8 +66,7 @@ class DriverStreamProxy:
                 self.reply(200,{'object':'list','data':[{'id':owner.driver.spec.model,'object':'model','owned_by':'configured-driver'}]})
             def do_POST(self):
                 if not self.authorized():self.error(401,'unauthorized');return
-                expected='/v1/responses' if owner.driver.spec.api_protocol=='responses' else '/v1/chat/completions'
-                if self.path!=expected:self.error(404,'unsupported_operation');return
+                if self.path!='/v1'+owner.driver.spec.operation:self.error(404,'unsupported_operation');return
                 if self.headers.get('Transfer-Encoding') is not None:
                     self.error(400,'unsupported_request_encoding');return
                 lengths=self.headers.get_all('Content-Length',[])
@@ -95,6 +94,12 @@ class DriverStreamProxy:
                         self.error(400,'invalid_request_identity');return
                     kwargs={'reject_unresolved':True}
                     if identity is not None:kwargs['request_id']=identity
+                    if owner.driver.spec.api_protocol=='messages' and json.loads(payload).get('stream') is not True:
+                        # Messages clients also send short unstreamed requests;
+                        # they are metered the same way and answered as JSON.
+                        kwargs.pop('reject_unresolved')
+                        result=owner.driver.forward_request(payload,**kwargs)
+                        started=True;self.reply(200,dict(result));return
                     stream=owner.driver.stream_request(payload,**kwargs)
                     first=next(stream)  # Admission/dispatch precede successful headers.
                     self.send_response(200);self.send_header('Content-Type','text/event-stream')

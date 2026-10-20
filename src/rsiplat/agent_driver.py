@@ -43,6 +43,10 @@ class AgentDriver(Protocol):
         """Return the controller model fingerprint, if known."""
 
 
+#: Inference operation per supported API protocol (relative to the base URL).
+OPERATIONS = {"chat_completions": "/chat/completions", "responses": "/responses", "messages": "/messages"}
+
+
 @dataclass(frozen=True)
 class AgentDriverSpec:
     """Serializable driver selection used by Host and AgentHarness.
@@ -75,9 +79,10 @@ class AgentDriverSpec:
             raise ValueError("agent driver timeout_s must be positive")
         if self.kind not in {"local_serve", "openai_compatible"}:
             raise ValueError(f"unknown agent driver kind: {self.kind!r}")
-        if self.api_protocol not in {"chat_completions", "responses"}:
+        if self.api_protocol not in OPERATIONS:
             raise ValueError("agent driver api_protocol is invalid")
-        parameters = {"max_output_tokens"} if self.api_protocol == "responses" else {"max_tokens", "max_completion_tokens"}
+        parameters = {"responses": {"max_output_tokens"}, "messages": {"max_tokens"}}.get(
+            self.api_protocol, {"max_tokens", "max_completion_tokens"})
         if self.output_limit_parameter not in parameters:
             raise ValueError("agent driver output_limit_parameter is invalid")
         if type(self.reasoning_allowance) is not int or self.reasoning_allowance < 0:
@@ -86,6 +91,11 @@ class AgentDriverSpec:
     @property
     def normalized_base_url(self) -> str:
         return self.base_url.rstrip("/")
+
+    @property
+    def operation(self) -> str:
+        """The one inference operation this driver's protocol uses."""
+        return OPERATIONS[self.api_protocol]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -224,7 +234,7 @@ class OpenAICompatibleDriver:
     def _request(self, path: str, payload: bytes | None = None) -> dict:
         if payload is not None and self._request_budget is not None:
             from rsiplat.driver_requests import openai_usage_tokens
-            if path not in {'/responses', '/chat/completions'}:
+            if path not in set(OPERATIONS.values()):
                 raise ValueError('unsupported metered driver operation')
             with self._request_context():
                 return self._request_budget.execute(operation=path, payload=payload,
@@ -233,12 +243,44 @@ class OpenAICompatibleDriver:
                     usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol))
         return self._send_request(path, payload)
 
+    def _auth_headers(self) -> dict[str, str]:
+        if not self._api_key:
+            return {}
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        if self.spec.api_protocol == "messages":
+            # Anthropic-style endpoints authenticate with x-api-key and a version.
+            headers.update({"x-api-key": self._api_key, "anthropic-version": "2023-06-01"})
+        return headers
+
+    def forward_request(self, payload: bytes, *, request_id: str | None = None) -> Mapping[str, object]:
+        """Host transport for an already serialized non-streaming request."""
+        if self._request_budget is None:
+            raise ValueError('forwarded driver requests require request-budget admission')
+        if not isinstance(payload, bytes):
+            raise ValueError('forwarded driver requests require exact serialized request bytes')
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError('duplicate driver request JSON key')
+                result[key] = value
+            return result
+        body = json.loads(payload, object_pairs_hook=pairs)
+        if not isinstance(body, dict) or body.get('stream') not in (None, False) or body.get('model') != self.spec.model:
+            raise ValueError('forwarded request must bind the selected driver model without streaming')
+        from rsiplat.driver_requests import openai_usage_tokens
+        path = self.spec.operation
+        with self._request_context():
+            return self._request_budget.execute(operation=path, payload=payload,
+                token_bound=self._request_token_bound(path, payload), send=lambda: self._send_request(path, payload),
+                usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol),
+                request_id=request_id)
+
     def _send_request(self, path: str, payload: bytes | None = None) -> dict:
         headers = {"Accept": "application/json"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
+        headers.update(self._auth_headers())
         req = Request(self.spec.normalized_base_url + path, data=payload, headers=headers,
                       method="POST" if payload is not None else "GET")
         try:
@@ -280,7 +322,7 @@ class OpenAICompatibleDriver:
         body = json.loads(payload, object_pairs_hook=pairs, parse_constant=constant)
         if not isinstance(body, dict) or body.get('stream') is not True or body.get('model') != self.spec.model:
             raise ValueError('streaming request must bind the selected driver model')
-        path = '/responses' if self.spec.api_protocol == 'responses' else '/chat/completions'
+        path = self.spec.operation
         def guarded_stream():
             with self._request_context():
                 yield from self._request_budget.execute_stream(operation=path,payload=payload,
@@ -291,8 +333,7 @@ class OpenAICompatibleDriver:
     def _send_stream_request(self, path: str, payload: bytes):
         from rsiplat.driver_requests import DriverUsageUnavailable
         headers = {'Accept': 'text/event-stream', 'Content-Type': 'application/json'}
-        if self._api_key:
-            headers['Authorization'] = 'Bearer '+self._api_key
+        headers.update(self._auth_headers())
         request = Request(self.spec.normalized_base_url+path, data=payload, headers=headers, method='POST')
         with self._opener(request, timeout=self.spec.timeout_s) as response:
             if response.headers.get_content_type() != 'text/event-stream':
@@ -306,14 +347,19 @@ class OpenAICompatibleDriver:
     def complete(self, prompt: str, *, system: str | None = None,
                  max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         messages: list[dict[str, str]] = []
-        if system:
+        if system and self.spec.api_protocol != "messages":
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         input_field = "input" if self.spec.api_protocol == "responses" else "messages"
-        endpoint = "/responses" if self.spec.api_protocol == "responses" else "/chat/completions"
-        result = self.request_json(endpoint,{"model":self.spec.model,input_field:messages,
-                                           self.spec.output_limit_parameter:int(max_tokens)+self.spec.reasoning_allowance})
-        if self.spec.api_protocol == "responses":
+        body = {"model": self.spec.model, input_field: messages,
+                self.spec.output_limit_parameter: int(max_tokens) + self.spec.reasoning_allowance}
+        if system and self.spec.api_protocol == "messages":
+            body["system"] = system
+        result = self.request_json(self.spec.operation, body)
+        if self.spec.api_protocol == "messages":
+            blocks = [block for block in result.get("content", ()) if isinstance(block, dict) and block.get("type") == "text"]
+            text = "".join(str(block.get("text") or "") for block in blocks) if blocks else None
+        elif self.spec.api_protocol == "responses":
             blocks = [block for item in result.get("output", ()) if isinstance(item, dict)
                       and item.get("type") == "message" for block in item.get("content", ())
                       if isinstance(block, dict) and block.get("type") == "output_text"]
@@ -334,8 +380,7 @@ class OpenAICompatibleDriver:
         Useful to trusted evaluators and deployment probes that must inspect
         the original response rather than require final assistant text.
         """
-        expected='/responses' if self.spec.api_protocol=='responses' else '/chat/completions'
-        if operation!=expected or not isinstance(payload,Mapping) or payload.get('model')!=self.spec.model:
+        if operation!=self.spec.operation or not isinstance(payload,Mapping) or payload.get('model')!=self.spec.model:
             raise ValueError('inference operation/model differs from configured client')
         body=json.dumps(dict(payload)).encode('utf-8')
         self.usage.requests += 1

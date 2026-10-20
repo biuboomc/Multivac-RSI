@@ -16,8 +16,9 @@ class OpenAIStreamUsage:
 
     def __init__(self, protocol: str, *, max_event_bytes: int = 67108864,
                  max_chunk_bytes: int = 4194304):
-        if protocol not in {'responses', 'chat_completions'}:
+        if protocol not in {'responses', 'chat_completions', 'messages'}:
             raise ValueError('unsupported driver stream protocol')
+        self._messages_usage=None
         if type(max_event_bytes) is not int or max_event_bytes < 1:
             raise ValueError('driver stream event limit must be positive')
         if type(max_chunk_bytes) is not int or max_chunk_bytes < 1:
@@ -68,6 +69,27 @@ class OpenAIStreamUsage:
         if self.protocol=='chat_completions':
             self._bind_id(value.get('id'))
             if value.get('usage') is not None:self._usage(value)
+            return
+        if self.protocol=='messages':
+            # message_start carries input counters; each message_delta carries
+            # cumulative counters; message_stop ends the stream.
+            kind=value.get('type')
+            if kind=='error':self._fail('Messages stream reported an error')
+            if kind=='message_start':
+                message=value.get('message')
+                if not isinstance(message,Mapping) or not isinstance(message.get('usage'),Mapping):
+                    self._fail('Messages start lacks usage')
+                self._bind_id(message.get('id'))
+                if self._messages_usage is not None:self._fail('repeated Messages start')
+                self._messages_usage=dict(message['usage'])
+            elif kind=='message_delta':
+                usage=value.get('usage')
+                if self._messages_usage is None or not isinstance(usage,Mapping):
+                    self._fail('Messages delta lacks usage or precedes start')
+                self._messages_usage.update({key:item for key,item in usage.items() if item is not None})
+            elif kind=='message_stop':
+                if self._messages_usage is None:self._fail('Messages stream stopped before start')
+                self._usage({'usage':self._messages_usage});self._terminal=True
             return
         kind=value.get('type')
         response=value.get('response')

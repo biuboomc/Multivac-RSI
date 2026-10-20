@@ -1,0 +1,16 @@
+# Agent runner plus the Claude Code CLI as a selectable harness. Derived from a
+# pinned runner image; the native linux-x64 build is vendored (npm tarball
+# verified against its registry integrity) so the build needs no network:
+#
+#   tar xzf claude-code-linux-x64-<version>.tgz -C <context>   # gives <context>/package/claude
+#   sudo docker build -f docker/agent-runner/Dockerfile.claude-code \
+#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
+#     --build-arg CLAUDE_CODE_VERSION=<version> -t <registry>/rsiplat-agent-runner:<tag> <context>
+ARG BASE
+FROM ${BASE}
+ARG CLAUDE_CODE_VERSION
+USER root
+COPY package/claude /opt/harness/bin/claude
+RUN chmod 0755 /opt/harness/bin/claude \
+ && DISABLE_AUTOUPDATER=1 /opt/harness/bin/claude --version | grep -F "${CLAUDE_CODE_VERSION}"
+LABEL org.rsiplat.claude-code.version="${CLAUDE_CODE_VERSION}"

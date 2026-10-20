@@ -1,0 +1,147 @@
+"""Anthropic Messages as a metered driver protocol, and the Claude Code harness on it."""
+import json
+import subprocess
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+from test_driver_stream_budget import frame, gateway
+
+from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+from rsiplat.declared_driver_bounds import create
+from rsiplat.driver_proxy import DriverStreamProxy
+from rsiplat.driver_requests import DriverUsageUnavailable, openai_usage_tokens
+from rsiplat.runner.engines import ENGINE_CLASSES, ClaudeCodeHarness
+
+USAGE = {"input_tokens": 20, "cache_creation_input_tokens": 7, "cache_read_input_tokens": 3, "output_tokens": 1}
+
+
+def messages_stream(stop=True):
+    wire = (b"event: message_start\n" + frame({"type": "message_start", "message": {"id": "msg1", "usage": USAGE}})
+            + frame({"type": "ping"})
+            + frame({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "中文"}})
+            + frame({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 9}}))
+    return wire + frame({"type": "message_stop"}) if stop else wire
+
+
+def spec(**changes):
+    values = dict(kind="openai_compatible", base_url="http://provider/v1", model="glm-5.3-flash",
+                  api_key_env="RSI_DRIVER_KEY", api_protocol="messages", output_limit_parameter="max_tokens")
+    values.update(changes)
+    return AgentDriverSpec(**values)
+
+
+def test_messages_usage_adds_cache_counters_and_rejects_bad_ones():
+    assert openai_usage_tokens({"usage": USAGE}, protocol="messages") == 31
+    with pytest.raises(DriverUsageUnavailable):
+        openai_usage_tokens({"usage": {"input_tokens": 1, "output_tokens": -1}}, protocol="messages")
+    with pytest.raises(ValueError):
+        spec(output_limit_parameter="max_completion_tokens")
+    assert spec().operation == "/messages"
+
+
+@pytest.mark.parametrize("size", [1, 3, 64, 4096])
+def test_stream_settles_cumulative_output_once_at_every_chunk_boundary(tmp_path, size):
+    gate, budget, _ = gateway(tmp_path)
+    wire = messages_stream()
+    output = list(gate.execute_stream(operation="/messages", payload=b"in", token_bound=60, protocol="messages",
+                                      send=lambda: [wire[i:i + size] for i in range(0, len(wire), size)]))
+    assert b"".join(output) == wire and budget.remaining().llm_tokens == 100 - 39
+
+
+def test_stream_without_message_stop_is_uncertain(tmp_path):
+    gate, budget, _ = gateway(tmp_path)
+    with pytest.raises(DriverUsageUnavailable):
+        list(gate.execute_stream(operation="/messages", payload=b"in", token_bound=60, protocol="messages",
+                                 send=lambda: [messages_stream(stop=False)]))
+    assert budget.remaining().llm_tokens == 40
+
+
+def claude_request(**changes):
+    body = {"model": "glm-5.3-flash", "stream": True, "max_tokens": 32000, "metadata": {"user_id": "u"},
+            "system": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}],
+            "tools": [{"name": "Bash", "description": "d", "input_schema": {"type": "object"}}],
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "u"}]},
+                         {"role": "assistant", "content": [{"type": "thinking", "thinking": "t", "signature": "x"},
+                                                           {"type": "tool_use", "id": "1", "name": "Bash", "input": {}}]},
+                         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": "ok"}]}]}
+    body.update(changes)
+    return json.dumps(body).encode()
+
+
+def test_messages_bound_covers_client_tools_and_refuses_server_tools_and_images():
+    bound = create(driver=spec(), max_output_tokens=65536)
+    assert bound.capabilities()["protocols"] == ["messages"]
+    payload = claude_request()
+    assert bound.bound_request("/messages", payload) == len(payload) + 1024 + 3 * 32 + 32000
+    for bad in (claude_request(max_tokens=70000), claude_request(tools=[{"type": "web_search_20250305", "name": "w"}]),
+                claude_request(messages=[{"role": "user", "content": [{"type": "image", "source": {}}]}]),
+                claude_request(context_management={}), claude_request(model="other")):
+        with pytest.raises(ValueError):
+            bound.bound_request("/messages", bad)
+
+
+def test_proxy_meters_streamed_and_unstreamed_messages(tmp_path, monkeypatch):
+    _, budget, _ = gateway(tmp_path, 400)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request", lambda path, raw: (sent.append(path), iter([messages_stream()]))[1])
+    monkeypatch.setattr(driver, "_send_request", lambda path, raw: (sent.append(path), {"type": "message", "usage": USAGE,
+        "content": [{"type": "text", "text": "OK"}]})[1])
+    with DriverStreamProxy(driver) as proxy:
+        def post(body):
+            return urlopen(Request(proxy.base_url + "/messages", data=json.dumps(body).encode(),
+                                   headers={"Authorization": "Bearer " + proxy.api_key, "Content-Type": "application/json"}),
+                           timeout=5).read()
+        assert post({"model": "glm-5.3-flash", "stream": True, "max_tokens": 8, "messages": []}) == messages_stream()
+        assert json.loads(post({"model": "glm-5.3-flash", "max_tokens": 8, "messages": []}))["content"][0]["text"] == "OK"
+        with pytest.raises(HTTPError) as error:
+            urlopen(Request(proxy.base_url + "/chat/completions", data=b"{}",
+                            headers={"Authorization": "Bearer " + proxy.api_key}), timeout=5)
+        assert error.value.code == 404
+    assert sent == ["/messages", "/messages"] and budget.remaining().llm_tokens == 400 - 39 - 31
+
+
+def test_messages_driver_sends_anthropic_authentication():
+    headers = OpenAICompatibleDriver(spec(), api_key="k")._auth_headers()
+    assert headers == {"Authorization": "Bearer k", "x-api-key": "k", "anthropic-version": "2023-06-01"}
+    assert OpenAICompatibleDriver(spec(api_protocol="chat_completions"), api_key="k")._auth_headers() == {
+        "Authorization": "Bearer k"}
+
+
+def test_claude_code_pins_every_model_alias_and_resumes_its_session(tmp_path, monkeypatch):
+    assert ENGINE_CLASSES["claude-code"] is ClaudeCodeHarness
+    monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
+    harness = ClaudeCodeHarness()
+    monkeypatch.setattr(harness, "resolve_binary", lambda: "/opt/harness/bin/claude")
+    harness.start(workdir=tmp_path, config={"agent_driver": spec(base_url="http://proxy:9/v1").to_dict()})
+    calls = []
+    def invoke(argv, **kwargs):
+        calls.append((list(argv), harness._engine_env()))
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"result": "done", "is_error": False}) + "\n", "")
+    monkeypatch.setattr(harness, "invoke", invoke)
+    first = harness.run_turn("hello", session_id="agent")
+    argv, env = calls[0]
+    assert first.status == "ok" and first.messages[-1].content == "done"
+    assert argv[argv.index("--session-id") + 1] == harness._session_uuid("agent") and argv[-1] == "hello"
+    assert env["ANTHROPIC_BASE_URL"] == "http://proxy:9" and env["ANTHROPIC_AUTH_TOKEN"] == "scoped"
+    assert "ANTHROPIC_API_KEY" not in env
+    assert {env[k] for k in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                             "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                             "CLAUDE_CODE_SUBAGENT_MODEL")} == {"glm-5.3-flash"}
+    transcript = tmp_path / ".home/.claude/projects/-work" / (harness._session_uuid("agent") + ".jsonl")
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("{}\n")
+    harness.run_turn("again", session_id="agent")
+    assert "--resume" in calls[1][0] and [s.label for s in harness.trace_sources("agent")] == ["native/session.jsonl"]
+
+
+def test_claude_code_refuses_a_non_messages_driver(tmp_path, monkeypatch):
+    monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
+    harness = ClaudeCodeHarness()
+    monkeypatch.setattr(harness, "resolve_binary", lambda: "/opt/harness/bin/claude")
+    harness.start(workdir=tmp_path, config={"agent_driver": spec(api_protocol="chat_completions").to_dict()})
+    result = harness.run_turn("hello", session_id="agent")
+    assert result.status == "error" and "api_protocol=messages" in result.error
