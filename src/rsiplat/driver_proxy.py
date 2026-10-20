@@ -11,6 +11,7 @@ import json
 import secrets
 import hashlib
 import re
+from urllib.parse import urlsplit
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from socketserver import TCPServer
@@ -60,13 +61,17 @@ class DriverStreamProxy:
             def error(self,status,code):
                 self.reply(status,{'error':{'type':'platform_driver_error','code':code,'message':code,
                     'scope_id':owner.scope_id}})
+            def operation_path(self):
+                # Clients may add query flags (Claude Code sends ?beta=true);
+                # they are not forwarded, the Host driver owns the upstream URL.
+                return urlsplit(self.path).path
             def do_GET(self):
                 if not self.authorized():self.error(401,'unauthorized');return
-                if self.path!='/v1/models':self.error(404,'unsupported_operation');return
+                if self.operation_path()!='/v1/models':self.error(404,'unsupported_operation');return
                 self.reply(200,{'object':'list','data':[{'id':owner.driver.spec.model,'object':'model','owned_by':'configured-driver'}]})
             def do_POST(self):
                 if not self.authorized():self.error(401,'unauthorized');return
-                if self.path!='/v1'+owner.driver.spec.operation:self.error(404,'unsupported_operation');return
+                if self.operation_path()!='/v1'+owner.driver.spec.operation:self.error(404,'unsupported_operation');return
                 if self.headers.get('Transfer-Encoding') is not None:
                     self.error(400,'unsupported_request_encoding');return
                 lengths=self.headers.get_all('Content-Length',[])

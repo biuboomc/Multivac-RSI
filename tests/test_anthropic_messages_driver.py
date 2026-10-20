@@ -91,7 +91,7 @@ def test_proxy_meters_streamed_and_unstreamed_messages(tmp_path, monkeypatch):
         "content": [{"type": "text", "text": "OK"}]})[1])
     with DriverStreamProxy(driver) as proxy:
         def post(body):
-            return urlopen(Request(proxy.base_url + "/messages", data=json.dumps(body).encode(),
+            return urlopen(Request(proxy.base_url + "/messages?beta=true", data=json.dumps(body).encode(),
                                    headers={"Authorization": "Bearer " + proxy.api_key, "Content-Type": "application/json"}),
                            timeout=5).read()
         assert post({"model": "glm-5.3-flash", "stream": True, "max_tokens": 8, "messages": []}) == messages_stream()
