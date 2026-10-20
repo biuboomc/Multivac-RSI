@@ -329,6 +329,32 @@ def test_stderr_tail_feedback_shows_the_agent_its_own_failure_without_changing_s
     assert persisted['failure']=={'code':'training_failed','retryable':False}
 
 
+def test_compute_refusal_tells_the_agent_why_its_training_failed(entry,prepared):
+    """A refused lease (here: lease budget used up) is reported, not hidden behind training_failed."""
+    host,action,cli,write=entry
+    budget=host.gateway.budget
+    budget._leases=budget.spec.lease_count
+    write('request.json');cli('submit','--path','request.json','--request-id','no-budget')
+    failure=cli('wait','no-budget')['result']['failure']
+    assert failure['code']=='training_failed' and failure['compute_refused']=='budget'
+    assert failure['reason']=='budget exhausted' and failure['retryable'] is False
+    persisted=json.loads((action.root/'no-budget/state.json').read_text())
+    assert persisted['failure']=={'code':'training_failed','retryable':False}
+
+
+def test_lease_refusal_finds_the_rejection_through_wrapping_errors():
+    from rsiplat.compute.lease import LeaseRejected, lease_refusal
+    try:
+        try:
+            raise LeaseRejected("max_concurrent_gpus=1 exceeded (held=1 + asked=1)", "resource_limit", retryable=True)
+        except LeaseRejected as error:
+            raise RuntimeError("service could not start") from error
+    except RuntimeError as wrapped:
+        refusal=lease_refusal(wrapped)
+    assert refusal=={'compute_refused':'resource_limit','reason':'max_concurrent_gpus=1 exceeded (held=1 + asked=1)',
+                     'retryable':True}
+    assert lease_refusal(ValueError('unrelated')) is None
+
 def test_failure_feedback_is_a_validated_training_launch_field(tmp_path):
     from rsiplat.training_launch import parse_training_launch
     base={'adapter_config':{'adapter':'python_method'},'recipe':{},'mutable_fields':[],

@@ -131,7 +131,8 @@
           "final_review": true,
           "budget": {
             "wall_s": 604800,
-            "gpu_s": 250000
+            "gpu_s": 250000,
+            "lease_count": 300
           },
           "limits": {
             "timeout_s": 691200,

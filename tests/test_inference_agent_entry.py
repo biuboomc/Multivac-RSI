@@ -171,6 +171,15 @@ def test_failed_inference_preserves_only_its_released_receipts(inference_entry,b
         assert released['usage']['wall_s']==result['usage']['wall_s']
 
 
+def test_compute_refusal_tells_the_agent_why_its_inference_failed(inference_entry,batch):
+    host,action,cli,write=inference_entry
+    budget=host.gateway.budget
+    budget._leases=budget.spec.lease_count
+    write();cli('submit','--path','request.json','--request-id','no-budget')
+    result=cli('wait','no-budget')['result']
+    assert result['state']=='failed'
+    assert result['failure_detail']=={'compute_refused':'budget','reason':'budget exhausted','retryable':False}
+
 @pytest.mark.parametrize('feedback',['code','stderr_tail'])
 def test_command_failure_text_is_kept_on_host_and_shown_only_when_configured(inference_entry,batch,feedback):
     host,action,cli,write=inference_entry

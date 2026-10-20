@@ -1,6 +1,7 @@
 """Configured Agent inference over authorized run-owned candidates."""
 from dataclasses import asdict
 from rsiplat.candidate import ArtifactRef,Candidate
+from rsiplat.compute.lease import lease_refusal
 import hashlib
 import json
 from pathlib import Path
@@ -153,6 +154,10 @@ class InferenceAction:
                 if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
                 accepted_outputs.append(result.outputs)
                 return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
+            except Exception as error:
+                refusal=lease_refusal(error)
+                if refusal:detail['failure_detail']=refusal
+                raise
             finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
         return self.jobs.submit(payload['request_id'],binding,execute,
             failure_projection=lambda:{'compute_bindings':[],**capture.project(),'model_id':body['model_id'],**detail},

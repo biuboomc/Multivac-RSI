@@ -120,6 +120,26 @@ class LeaseRejected(PermissionError):
         self.code = code  # "policy" | "capability" | "budget" | "quota" | "resource_limit" | "authz"
 
 
+def lease_refusal(error: BaseException) -> dict[str, object] | None:
+    """The admission refusal behind a failed service operation, as the Agent may see it.
+
+    A service (training, inference) requests compute on the Agent's behalf; when the
+    Gateway refuses, the Agent gets the same code and reason it would get for its own
+    lease request instead of an opaque failure.
+    """
+    from rsiplat.provider_errors import redact_provider_text
+
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, LeaseRejected):
+            return {"compute_refused": current.code, "reason": redact_provider_text(current.reason)[-300:],
+                    "retryable": current.retryable}
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
 @dataclass(frozen=True)
 class LeaseSpec:
     """What an agent may ask for. Resource shape only; no policy fields."""

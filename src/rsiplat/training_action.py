@@ -19,6 +19,7 @@ from rsiplat.training import TrainingPlan
 from rsiplat.evaluation_handoff import EvaluationHandoffs
 from rsiplat.operation_jobs import OPERATION_ID_PATTERN, operation_submit_schema
 from rsiplat.provider_errors import redact_provider_text
+from rsiplat.compute.lease import lease_refusal
 
 
 def _digest(value):
@@ -360,6 +361,8 @@ class TrainingAction:
                         for frame in traceback.extract_tb(error.__traceback__)[-12:]]
                 (self.root/entry['id']/'diagnostic.json').write_text(
                     json.dumps({'error_type':type(error).__name__,'frames':frames}),encoding='utf-8')
+                refusal=lease_refusal(error)
+                if refusal:entry['failure_feedback']={**entry.get('failure_feedback',{}),**refusal}
         finally:
             with self._lock:
                 terminal={**entry,**capture.project(),'state':state,'candidate':candidate}

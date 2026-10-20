@@ -75,7 +75,7 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
     {"activation": {"plugin": "schedule", "options": {"first_round": 3, "every": 3}}}
   ],
   "propagate_up": true, "lower_ssh": true, "final_review": true,
-  "budget": {"wall_s": 604800, "gpu_s": 250000},
+  "budget": {"wall_s": 604800, "gpu_s": 250000, "lease_count": 300},
   "limits": {"timeout_s": 691200, "stop_grace_s": 900}
 }}
 ```
@@ -86,6 +86,9 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
 （如访问预设，见 [RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)），文件在启动时读入并记录。
 `layer_harness` 是所有上层的初始 harness；L0 的初始 harness 是基础配置的
 `agent.harness_profile`。`budget` 从本层划给下一层，`limits` 是下一层运行的超时与停止宽限。
+`budget` 里未写的字段沿用下一层任务包的值，所以加轮数时要同时按轮数放大 `lease_count`：
+GPQA 每轮约用 4 个租约（训练、评测、推理探测），任务包默认 50 只够约 12 轮。
+租约被拒时，训练/推理服务的失败结果带 `compute_refused`（如 `budget`）和原因。
 启动器把 `base_config` 绑定为内联配置（`{run_dir}` 等留给 L0 运行自己展开）。
 
 ## 示例
