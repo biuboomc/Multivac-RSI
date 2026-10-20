@@ -172,3 +172,25 @@ def test_stopped_controller_exits_without_joining_hung_threads(tmp_path):
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60,
                           env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
     assert done.returncode == 130 and done.stdout.strip() == "cleaned up"
+
+
+def test_stopped_driver_proxy_does_not_wait_for_a_stalled_client():
+    import socket
+    import time
+    from types import SimpleNamespace
+    from rsiplat.driver_proxy import DriverStreamProxy
+
+    driver = SimpleNamespace(request_budget_owner=object(), spec=SimpleNamespace(timeout_s=60))
+    proxy = DriverStreamProxy(driver).start()
+    host, port = proxy.server.server_address[:2]
+    client = socket.create_connection((host, port))
+    try:
+        # A partial request keeps its handler thread blocked on the socket.
+        client.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n")
+        time.sleep(0.5)
+        request_stop()
+        began = time.monotonic()
+        proxy.close()
+        assert time.monotonic() - began < 10
+    finally:
+        client.close()

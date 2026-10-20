@@ -13,6 +13,7 @@ import hashlib
 import re
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from socketserver import TCPServer
 from threading import Thread
 
 from rsiplat.budget import TokenBudgetRejected,TokenUsageUnresolved
@@ -144,6 +145,11 @@ class DriverStreamProxy:
         self._closed=True
         if self._worker is not None:
             self.server.shutdown();self._worker.join(timeout=5)
+        from rsiplat.controller_stop import stop_requested
+        if stop_requested():
+            # An operator stop must not wait on a request whose client stopped
+            # reading; close the listener without joining request threads.
+            TCPServer.server_close(self.server);return
         self.server.server_close()
 
     def __enter__(self):return self.start()
