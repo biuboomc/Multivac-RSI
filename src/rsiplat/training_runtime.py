@@ -30,7 +30,8 @@ def default_training_registry():
     def pinned_factory(configuration):
         from rsiplat.trainers.pinned_program import PinnedProgramAdapter
         allowed={'adapter','lease','algorithm','program','program_sha256','arguments','python','dependencies','env',
-            'data_required_files','required_output_files','nonempty_output_globs','documentation','required_algorithms'}
+            'data_required_files','required_output_files','nonempty_output_globs','documentation','required_algorithms',
+            'triton_cache_manager'}
         if set(configuration)-allowed:raise ValueError('unknown pinned program configuration fields')
         lease=configuration.get('lease')
         if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('pinned program training lease role is fixed')

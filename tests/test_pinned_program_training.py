@@ -70,3 +70,24 @@ def test_data_contract_and_configuration_are_checked(pinned_task):
             training_adapter_from_config({**cfg,**bad})
     with pytest.raises(ValueError,match='role'):
         training_adapter_from_config({**cfg,'lease':{**cfg['lease'],'role':'infer'}})
+
+
+COMPAT_PROGRAM=PROGRAM+'''import importlib.util,os
+assert os.environ['TRITON_CACHE_MANAGER']=='triton_same_directory:SameDirectoryFileCacheManager'
+assert importlib.util.find_spec('triton_same_directory') is not None
+'''
+
+
+def test_same_directory_triton_cache_travels_as_a_frozen_input(pinned_task):
+    host,model,data,program,cfg=pinned_task
+    program.write_text(COMPAT_PROGRAM)
+    cfg={**cfg,'program_sha256':hashlib.sha256(COMPAT_PROGRAM.encode()).hexdigest(),'triton_cache_manager':'same_directory'}
+    adapter=training_adapter_from_config(cfg)
+    plan=adapter.prepare(model=model,data=host.artifacts.add_path(data),recipe={'max_steps':1},artifacts=host.artifacts)
+    assert plan.inputs['triton_compat'].is_dir and plan.env['PYTHONPATH']=='{input:triton_compat}'
+    result=adapter.train(plan,service=host.agent_context().train,artifacts=host.artifacts)
+    assert result.ok
+    with pytest.raises(ValueError,match='inputs differ'):
+        adapter.validate_plan(replace(plan,inputs={k:v for k,v in plan.inputs.items() if k!='triton_compat'}),artifacts=host.artifacts)
+    with pytest.raises(ValueError):
+        training_adapter_from_config({**cfg,'triton_cache_manager':'shared'})

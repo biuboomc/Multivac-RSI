@@ -29,7 +29,7 @@ class HarborWeightsEvaluation:
     ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``rsiplat.harbor_environments``);
     ``proxy``: ``{"codec", "codec_sha256", "fixed", "max_context", "max_prompt", "timeout_s"?, "extra_body"?}``;
     ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "environment"?,
-    "ready_timeout_s"?}``;
+    "ready_timeout_s"?, "triton_cache_manager"? ("native" | "same_directory")}``;
     ``harbor_python``, ``n_attempts``, ``n_concurrent``, ``credential_files`` ``{ENV: host path | null}``
     (null takes the value from the controller's environment).
     """
@@ -78,6 +78,11 @@ class HarborWeightsEvaluation:
         if not isinstance(environment, dict) or any(not isinstance(k, str) or not k.isidentifier() or not isinstance(v, str)
                                                     for k, v in environment.items()):
             raise ValueError("serve.environment maps variable names to strings")
+        from rsiplat.score_backends.harbor_weights import TRITON_CACHE_MANAGERS, TRITON_COMPAT
+        if self.serve.get("triton_cache_manager", "native") not in TRITON_CACHE_MANAGERS:
+            raise ValueError(f"serve.triton_cache_manager must be one of {TRITON_CACHE_MANAGERS}")
+        if self.serve.get("triton_cache_manager", "native") != "native":
+            self.serve["triton_compat_sha256"] = hashlib.sha256(TRITON_COMPAT.read_bytes()).hexdigest()
         if set(self.proxy.get("fixed", {})) != set(FIXED_KEYS):
             raise ValueError(f"proxy.fixed must set exactly {FIXED_KEYS}")
         if not self.agent.get("model_name") or not (self.agent.get("name") or self.agent.get("import_path")):

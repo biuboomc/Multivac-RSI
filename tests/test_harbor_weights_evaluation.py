@@ -62,3 +62,24 @@ def test_staged_runtime_imports_without_the_platform_package(tmp_path):
     result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
                           capture_output=True,text=True)
     assert result.returncode==0 and "brainbox" in result.stdout
+
+
+def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    import rsiplat.score_backends.harbor_weights as hw
+    calls={}
+    class Compute:
+        def put(self,lease,src,dst):calls["put"]=(src.name,dst)
+        def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
+    class Host:
+        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):calls["argv"]=argv;return "http://10.0.0.2:8000"
+    monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
+    serve={"image":"img@sha256:"+"0"*64,"environment":{"XDG_CACHE_HOME":"/tmp/c"},"triton_cache_manager":"same_directory"}
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol={"served_model":"m","proxy":{"max_context":8}},
+                                  harbor_python=sys.executable,serve=serve,credential_files={})
+    model=tmp_path/"model";model.mkdir()
+    scorer._serve(Compute(),"lease",model,tmp_path)
+    assert calls["put"]==("triton_cache.py","/job/compat/triton_same_directory.py")
+    env=calls["argv"][:calls["argv"].index("python3")]
+    assert env==["env","XDG_CACHE_HOME=/tmp/c","PYTHONPATH=/job/compat",
+                 "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager"]

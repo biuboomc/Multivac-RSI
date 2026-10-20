@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import tempfile
 
 from rsiplat.candidate import ArtifactRef
 from rsiplat.compute.lease import LeaseSpec, Role
@@ -20,6 +21,7 @@ from rsiplat.training import TrainingCapabilities, TrainingInputError, TrainingP
 
 _BINDINGS = {"{model}": "{input:model}", "{data}": "{input:data}", "{recipe}": "{config:recipe}",
              "{output}": "{output}"}
+TRITON_COMPAT = Path(__file__).parents[1] / "runtime_compat" / "triton_cache.py"
 
 
 def _names(values, what):
@@ -46,8 +48,11 @@ class PinnedProgramAdapter:
     required_output_files: tuple[str, ...] = ()
     nonempty_output_globs: tuple[str, ...] = ()
     documentation: str = ""
+    triton_cache_manager: str = "native"
 
     def __post_init__(self):
+        if self.triton_cache_manager not in ("native", "same_directory"):
+            raise ValueError("triton_cache_manager must be native or same_directory")
         if not isinstance(self.lease, LeaseSpec) or self.lease.role is not Role.TRAIN:
             raise ValueError("a pinned training program requires a TRAIN resource request")
         if not isinstance(self.algorithm, str) or not self.algorithm:
@@ -72,6 +77,19 @@ class PinnedProgramAdapter:
         object.__setattr__(self, "nonempty_output_globs", tuple(self.nonempty_output_globs))
         object.__setattr__(self, "dependencies", freeze_json(dict(self.dependencies)))
         object.__setattr__(self, "env", freeze_json(dict(self.env)))
+
+    @property
+    def plan_env(self):
+        if self.triton_cache_manager == "native":
+            return self.env
+        # Landlock ABI 1 workers refuse cross-directory rename in every writable
+        # root; the frozen compat input publishes Triton caches in one directory.
+        return freeze_json({**thaw_json(self.env), "PYTHONPATH": "{input:triton_compat}",
+                            "TRITON_CACHE_MANAGER": "triton_same_directory:SameDirectoryFileCacheManager"})
+
+    @property
+    def input_names(self):
+        return {"model", "data", "recipe", "program", *(() if self.triton_cache_manager == "native" else ("triton_compat",))}
 
     @property
     def command(self):
@@ -104,19 +122,25 @@ class PinnedProgramAdapter:
         program_ref = artifacts.add_text(self._program_text(), Path(self.program).name)
         if program_ref.sha256 != self.program_sha256:
             raise ValueError("staged training program differs from its configured sha256")
-        return TrainingPlan("pinned_program", self.algorithm,
-            {"model": model, "data": data, "recipe": recipe_ref, "program": program_ref}, self.command, self.lease,
-            json_inputs=("recipe",), python=self.python, env=self.env, dependencies=self.dependencies,
+        inputs = {"model": model, "data": data, "recipe": recipe_ref, "program": program_ref}
+        if self.triton_cache_manager != "native":
+            with tempfile.TemporaryDirectory() as staging:
+                compat = Path(staging) / "triton_compat"
+                compat.mkdir()
+                (compat / "triton_same_directory.py").write_bytes(TRITON_COMPAT.read_bytes())
+                inputs["triton_compat"] = artifacts.add_path(compat, "triton_compat")
+        return TrainingPlan("pinned_program", self.algorithm, inputs, self.command, self.lease,
+            json_inputs=("recipe",), python=self.python, env=self.plan_env, dependencies=self.dependencies,
             metadata={"program_sha256": self.program_sha256})
 
     def validate_plan(self, plan, *, artifacts):
         if (not isinstance(plan, TrainingPlan) or plan.adapter != "pinned_program" or plan.algorithm != self.algorithm
                 or plan.lease != self.lease or plan.command != self.command or plan.json_inputs != ("recipe",)
-                or plan.python != self.python or dict(plan.env) != dict(self.env)
+                or plan.python != self.python or dict(plan.env) != dict(self.plan_env)
                 or dict(plan.dependencies) != dict(self.dependencies) or plan.output_subdir or plan.input_paths
                 or plan.output_path != "/job/training/output" or plan.output_type != "directory"):
             raise ValueError("training plan differs from the configured pinned program")
-        if set(plan.inputs) != {"model", "data", "recipe", "program"} or not plan.inputs["data"].is_dir:
+        if set(plan.inputs) != self.input_names or not plan.inputs["data"].is_dir:
             raise ValueError("training plan inputs differ from the pinned program contract")
         if plan.inputs["program"].sha256 != self.program_sha256:
             raise ValueError("training plan program differs from its configured sha256")

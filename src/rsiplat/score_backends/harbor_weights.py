@@ -27,6 +27,8 @@ from rsiplat.serve import wait_serve_healthy
 RUNTIME_SOURCES = ("harbor_runtime/__init__.py", "harbor_runtime/job_runner.py",
                    "harbor_runtime/token_sampling_proxy.py", "harbor_environments/__init__.py",
                    "harbor_environments/brainbox.py", "sandboxes/__init__.py", "sandboxes/brainbox.py")
+TRITON_COMPAT = Path(__file__).parents[1] / "runtime_compat" / "triton_cache.py"
+TRITON_CACHE_MANAGERS = ("native", "same_directory")
 
 
 def runtime_manifest():
@@ -116,6 +118,12 @@ class HarborWeightsScorer:
         # Worker-local caches: compilers publish with rename, which a shared
         # mount may refuse across directories.
         environment = [f"{key}={value}" for key, value in sorted(self.serve.get("environment", {}).items())]
+        if self.serve.get("triton_cache_manager", "native") == "same_directory":
+            # Landlock ABI 1 workers refuse cross-directory rename in every
+            # writable root; this cache manager publishes within one directory.
+            compute.put(lease, TRITON_COMPAT, "/job/compat/triton_same_directory.py")
+            environment += ["PYTHONPATH=/job/compat",
+                            "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager"]
         argv = [*(["env", *environment] if environment else []), self.serve.get("python", "python3"), "-m",
                 "vllm.entrypoints.openai.api_server", "--model", str(worker_model),
                 "--served-model-name", served, "--host", "0.0.0.0", "--port", str(port),
