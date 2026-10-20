@@ -136,6 +136,10 @@ class BrainboxClient:
             raise ValueError("Brainbox project must not be empty")
         if not credential:
             raise ValueError("Brainbox credential must not be empty")
+        if any(ch.isspace() or not ch.isprintable() for ch in credential):
+            # Header libraries echo rejected values in their errors; refuse before any request.
+            raise ValueError("Brainbox credential contains whitespace or control characters "
+                             "(check the variable for CRLF line endings)")
         self.api_base = normalize_api_base(api_base)
         self.project = str(project).strip()
         self._credential = credential
@@ -166,7 +170,14 @@ class BrainboxClient:
         if payload is not None:
             data = (_canonical(payload) + "\n").encode()
             headers["Content-Type"] = "application/json"
-        status, body = self._transport(method.upper(), url, headers, data, self.timeout_s)
+        try:
+            status, body = self._transport(method.upper(), url, headers, data, self.timeout_s)
+        except BrainboxError as error:
+            raise BrainboxError(self._scrub(str(error))) from None
+        except Exception as error:
+            # Never chain the original: its message or traceback may carry the header value.
+            raise BrainboxError(f"Brainbox {method.upper()} {path} failed: "
+                                f"{type(error).__name__}: {self._scrub(str(error))}") from None
         text = body.decode("utf-8", "replace")
         if status not in expected:
             raise BrainboxHTTPError(status, method.upper(), path, self._scrub(text[:2000]).strip() or "<empty>")

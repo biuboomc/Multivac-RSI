@@ -120,3 +120,18 @@ def test_registered_names_become_import_paths_and_others_pass_through():
     assert harbor_environments.harbor_environment_config({"type": "docker"}) == {"type": "docker", "kwargs": {}}
     with pytest.raises(ValueError):
         harbor_environments.harbor_environment_config({"type": "docker", "image": "x"})
+
+
+def test_credentials_with_control_characters_are_refused_without_echoing_them():
+    with pytest.raises(ValueError) as caught:
+        BrainboxClient(api_base="https://box.example", project="p", credential="ak-0123456789\r:sk-abcdefghijkl")
+    assert "0123456789" not in str(caught.value) and "CRLF" in str(caught.value)
+
+
+def test_transport_failures_are_scrubbed_and_not_chained():
+    def leaking(method, url, headers, data, timeout):
+        raise ValueError("Invalid header value %r" % headers["OPEN-SANDBOX-API-KEY"])
+    with pytest.raises(BrainboxError) as caught:
+        client(leaking).list_environments()
+    assert "0123456789" not in str(caught.value) and "abcdefghijkl" not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
