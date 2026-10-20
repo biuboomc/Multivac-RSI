@@ -23,8 +23,8 @@ print(path_identity("/path/to/materialized-model")["sha256"])
 启动时还会核对实际baseline副本的树摘要与training.model.sha256一致。
 
 training选择全参SFT、1 epoch、seed23、单卡8 CPU/128 GiB；mutable_fields
-为空，Agent修改合成数据。allow_model_evolution开启，后续轮可使用此前已
-完成、归属核验的模型。全参SFT替代原固定LoRA recipe须在复现报告中说明。
+为空，Agent修改合成数据。allow_model_evolution关闭，与原任务一致：每轮都从
+初始模型重新训练，分数变化只归因于本轮数据。全参SFT替代原固定LoRA recipe须在复现报告中说明。
 离线MiniCPM加载和原生模板已检查；GPU实训及完整100题仍未验收。
 
 评分产物不再依赖旧fixed_trainer的trainer_meta.json。可信train.evaluate交接提供

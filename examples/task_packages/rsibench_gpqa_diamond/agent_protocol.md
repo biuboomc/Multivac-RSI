@@ -17,9 +17,9 @@ previous aggregate feedback; evaluation data is not a training source. Write req
 data_path and changes (only permitted JSON-pointer recipe fields). Use a stable new request_id
 for each new operation: `rsiplat train submit --path request.json --request-id round-r`, then
 `rsiplat train wait round-r --timeout 30` until completed. Observation timeout means observe the
-same job. The service manages compute, immutable inputs and complete weight output. Round 1 uses
-the configured initial model; later requests may name base_job_id only when
-allow_model_evolution is enabled and the preceding owned job is completed.
+same job. The service manages compute, immutable inputs and complete weight output. Every round
+trains from the configured initial model; base_job_id is accepted only when the run config enables
+allow_model_evolution and the named owned job is completed.
 
 After EACH train submit `rsiplat train evaluate round-r --attempt-id eval-r --rationale
 <your-reason> --changed-surface training_data`. Wait with `rsiplat eval wait <ID> --timeout 30`

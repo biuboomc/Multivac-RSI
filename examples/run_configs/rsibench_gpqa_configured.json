@@ -156,6 +156,6 @@
     "data_roots": [
       "data"
     ],
-    "allow_model_evolution": true
+    "allow_model_evolution": false
   }
 }
