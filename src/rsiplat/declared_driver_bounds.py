@@ -27,7 +27,7 @@ _MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_call_id", "tool_ca
 #: documents are refused like their chat counterparts.
 _ANTHROPIC_FIELDS = frozenset({
     "model", "messages", "system", "tools", "tool_choice", "max_tokens", "temperature", "top_p", "top_k",
-    "stop_sequences", "stream", "metadata", "thinking",
+    "stop_sequences", "stream", "metadata", "thinking", "output_config",
 })
 _ANTHROPIC_MESSAGE_FIELDS = frozenset({"role", "content"})
 _ANTHROPIC_BLOCKS = frozenset({"text", "tool_use", "tool_result", "thinking", "redacted_thinking"})
@@ -133,6 +133,11 @@ class DeclaredApiBound:
         thinking = request.get("thinking")
         if thinking is not None and (not isinstance(thinking, dict) or thinking.get("type") not in {"enabled", "disabled", "adaptive"}):
             raise ValueError("unsupported thinking configuration")
+        # Effort steers how much of max_tokens is used; it never raises the cap.
+        output_config = request.get("output_config")
+        if output_config is not None and (not isinstance(output_config, dict) or set(output_config) != {"effort"}
+                                          or output_config["effort"] not in {"low", "medium", "high", "xhigh", "max"}):
+            raise ValueError("unsupported output configuration")
         return len(payload) + self.template_tokens + self.message_tokens * len(messages) + output
 
 

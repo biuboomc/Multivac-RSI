@@ -74,9 +74,12 @@ def test_messages_bound_covers_client_tools_and_refuses_server_tools_and_images(
     assert bound.capabilities()["protocols"] == ["messages"]
     payload = claude_request()
     assert bound.bound_request("/messages", payload) == len(payload) + 1024 + 3 * 32 + 32000
+    effort = claude_request(output_config={"effort": "high"})
+    assert bound.bound_request("/messages", effort) == len(effort) + 1024 + 3 * 32 + 32000
     for bad in (claude_request(max_tokens=70000), claude_request(tools=[{"type": "web_search_20250305", "name": "w"}]),
                 claude_request(messages=[{"role": "user", "content": [{"type": "image", "source": {}}]}]),
-                claude_request(context_management={}), claude_request(model="other")):
+                claude_request(context_management={}), claude_request(model="other"),
+                claude_request(output_config={"effort": "high", "format": {}})):
         with pytest.raises(ValueError):
             bound.bound_request("/messages", bad)
 
