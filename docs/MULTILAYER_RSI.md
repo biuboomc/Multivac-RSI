@@ -89,6 +89,9 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
 `budget` 里未写的字段沿用下一层任务包的值，所以加轮数时要同时按轮数放大 `lease_count`：
 GPQA 每轮约用 4 个租约（训练、评测、推理探测），任务包默认 50 只够约 12 轮。
 租约被拒时，训练/推理服务的失败结果带 `compute_refused`（如 `budget`）和原因。
+驱动模型接口暂时不可用（如网关过载返回 503）时，会话按 `RSI_DRIVER_RETRIES` 和
+`RSI_DRIVER_RETRY_BACKOFF_CAP_S` 等待重试，计数在成功一轮后清零。示例设为 60 次、单次最多
+300 秒，可容忍约 2.5 小时的连续中断；默认的 10 次、60 秒只够约 5 分钟。
 启动器把 `base_config` 绑定为内联配置（`{run_dir}` 等留给 L0 运行自己展开）。
 
 ## 示例
