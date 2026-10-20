@@ -28,7 +28,8 @@ class HarborWeightsEvaluation:
     ``agent``: Harbor ``{"name"|"import_path", "model_name", "kwargs"}``;
     ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``rsiplat.harbor_environments``);
     ``proxy``: ``{"codec", "codec_sha256", "fixed", "max_context", "max_prompt", "timeout_s"?, "extra_body"?}``;
-    ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "ready_timeout_s"?}``;
+    ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "environment"?,
+    "ready_timeout_s"?}``;
     ``harbor_python``, ``n_attempts``, ``n_concurrent``, ``credential_files`` ``{ENV: host path | null}``
     (null takes the value from the controller's environment).
     """
@@ -73,6 +74,10 @@ class HarborWeightsEvaluation:
         codec = Path(self.proxy["codec"])
         if hashlib.sha256(codec.read_bytes()).hexdigest() != self.proxy.get("codec_sha256"):
             raise ValueError("Harbor proxy codec differs from its configured sha256")
+        environment = self.serve.get("environment", {})
+        if not isinstance(environment, dict) or any(not isinstance(k, str) or not k.isidentifier() or not isinstance(v, str)
+                                                    for k, v in environment.items()):
+            raise ValueError("serve.environment maps variable names to strings")
         if set(self.proxy.get("fixed", {})) != set(FIXED_KEYS):
             raise ValueError(f"proxy.fixed must set exactly {FIXED_KEYS}")
         if not self.agent.get("model_name") or not (self.agent.get("name") or self.agent.get("import_path")):

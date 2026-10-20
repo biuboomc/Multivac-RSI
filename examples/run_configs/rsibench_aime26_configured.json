@@ -140,7 +140,12 @@
             "cpu": 16,
             "mem_gb": 120,
             "port": 8000,
-            "ready_timeout_s": 3600
+            "ready_timeout_s": 3600,
+            "environment": {
+              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
+              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+            }
           },
           "harbor_python": "/mnt/shared-storage-user/account/rsi/source/venvs/harbor-4c66aa6/bin/python",
           "credential_files": {
@@ -218,7 +223,11 @@
       "nonempty_output_globs": [
         "*.safetensors"
       ],
-      "documentation": "LoRA SFT on chat records as RSIBench-Data train_lora_sft; merged full model output."
+      "documentation": "LoRA SFT on chat records as RSIBench-Data train_lora_sft; merged full model output.",
+      "env": {
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+        "XDG_CACHE_HOME": "/tmp/rsiplat-cache"
+      }
     },
     "model": {
       "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.5-4B-Base",

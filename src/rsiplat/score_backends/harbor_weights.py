@@ -113,7 +113,11 @@ class HarborWeightsScorer:
         if address.exit_code or not address.stdout.strip():
             raise RuntimeError("cannot observe the serving worker address")
         port, served = int(self.serve.get("port", 8000)), self.protocol["served_model"]
-        argv = [self.serve.get("python", "python3"), "-m", "vllm.entrypoints.openai.api_server", "--model", str(worker_model),
+        # Worker-local caches: compilers publish with rename, which a shared
+        # mount may refuse across directories.
+        environment = [f"{key}={value}" for key, value in sorted(self.serve.get("environment", {}).items())]
+        argv = [*(["env", *environment] if environment else []), self.serve.get("python", "python3"), "-m",
+                "vllm.entrypoints.openai.api_server", "--model", str(worker_model),
                 "--served-model-name", served, "--host", "0.0.0.0", "--port", str(port),
                 "--max-model-len", str(self.protocol["proxy"]["max_context"]), *self.serve.get("server_args", [])]
         url = self.host.launch_vllm_serve(lease, weight_dir=str(worker_model), public_host=address.stdout.strip(),
