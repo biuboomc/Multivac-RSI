@@ -553,3 +553,25 @@ def test_gateway_engine_requires_a_configured_model(tmp_path: Path, monkeypatch,
     h.start(workdir=tmp_path, config={})
     result = h.run_turn("do it")
     assert result.status == "error" and "MODEL" in result.error
+
+
+def test_runner_admits_a_proprietary_harness_only_when_the_run_accepts_it(tmp_path: Path, monkeypatch, capsys):
+    import argparse
+    from rsiplat.runner import main as runner_main
+
+    class Accepted(Exception):
+        pass
+
+    harness = load_harness("claude-code")
+    assert harness.capabilities().open_source is False
+    monkeypatch.setattr(runner_main, "load_harness", lambda name: harness)
+    def start(**kwargs):
+        raise Accepted
+    monkeypatch.setattr(harness, "start", start)
+    args = argparse.Namespace(harness="claude-code", prompt=None, session_id="t")
+    monkeypatch.delenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", raising=False)
+    assert runner_main._run_harness(args, tmp_path) == 2
+    assert "harness not open source" in capsys.readouterr().err
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "codex, claude-code")
+    with pytest.raises(Accepted):
+        runner_main._run_harness(args, tmp_path)

@@ -140,6 +140,10 @@ class HarnessAdapterBridge:
 ACCEPTED_PROPRIETARY_ENV = "RSI_ACCEPTED_PROPRIETARY_HARNESSES"
 
 
+def accepted_proprietary_harnesses(environ: Mapping[str, str]) -> tuple[str, ...]:
+    return tuple(name.strip() for name in environ.get(ACCEPTED_PROPRIETARY_ENV, "").split(",") if name.strip())
+
+
 def require_open_source(caps: HarnessCapabilities, accepted: Sequence[str] = ()) -> None:
     if not caps.open_source and caps.name not in accepted:
         raise ValueError(f"harness {caps.name!r} is not open source; refused by rsiplat policy "
@@ -153,5 +157,6 @@ __all__ = [
     "HarnessMessage",
     "HarnessSession",
     "HarnessTurnResult",
+    "accepted_proprietary_harnesses",
     "require_open_source",
 ]

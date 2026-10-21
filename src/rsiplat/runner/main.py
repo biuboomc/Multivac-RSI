@@ -336,7 +336,10 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     if evidence.native_checkpoint == 'required' and caps.name != 'dsh':
         print(json.dumps({'ok':False,'stop':'checkpoint_capability_error','harness':caps.name}))
         return 2
-    if not caps.open_source:
+    from rsiplat.runner.harness import accepted_proprietary_harnesses, require_open_source
+    try:
+        require_open_source(caps, accepted=accepted_proprietary_harnesses(os.environ))
+    except ValueError:
         print(json.dumps({"ok": False, "error": "harness not open source", "name": caps.name}), file=sys.stderr)
         return 2
 

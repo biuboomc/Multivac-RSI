@@ -24,7 +24,7 @@ from rsiplat.runner.harness import (
     HarnessCapabilities,
     HarnessMessage,
     HarnessTurnResult,
-    ACCEPTED_PROPRIETARY_ENV,
+    accepted_proprietary_harnesses,
     require_open_source,
 )
 from rsiplat.runner.workspace import HarnessSurface
@@ -118,8 +118,7 @@ class CliHarnessGlue:
         return None
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
-        accepted = os.environ.get(ACCEPTED_PROPRIETARY_ENV, "").split(",")
-        require_open_source(self.capabilities(), accepted=[name.strip() for name in accepted if name.strip()])
+        require_open_source(self.capabilities(), accepted=accepted_proprietary_harnesses(os.environ))
         scrub_cluster_pip_proxy()
         self._workdir = Path(workdir)
         mr = config.get("mount_root") if config else None
