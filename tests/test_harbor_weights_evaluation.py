@@ -1,5 +1,5 @@
 """Harbor weights receipts, baseline gain and the staged Harbor runtime."""
-import json,os,subprocess,sys
+import json,os,subprocess,sys,threading,time
 import pytest
 from rsiplat.adapters import AdapterRegistry
 from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
@@ -96,3 +96,56 @@ def test_retry_policy_is_explicit_and_never_retries_the_candidates_own_failures(
             retry_policy(bad)
     with pytest.raises(ValueError,match="AgentTimeoutError"):
         retry_policy({"max_retries":2,"include_exceptions":["SandboxInternalException","AgentTimeoutError"]})
+
+
+class Blocking:
+    """Counts scorings in flight until released."""
+    def __init__(self):self.running=self.peak=0;self.lock=threading.Lock();self.gate=threading.Event()
+    def __call__(self,*args,**kwargs):
+        with self.lock:self.running+=1;self.peak=max(self.peak,self.running)
+        self.gate.wait(10)
+        with self.lock:self.running-=1
+        return {"harbor_score":0.5,"n_total":4,"n_errored_trials":0}
+    def wait_running(self,count):
+        deadline=time.time()+5
+        while self.running<count and time.time()<deadline:time.sleep(0.01)
+        return self.running
+
+
+@pytest.mark.parametrize("parallel",[1,2])
+def test_configured_parallel_evaluations_run_at_once_and_the_rest_queue(tmp_path,parallel):
+    registry=AdapterRegistry();scorer=Blocking()
+    fingerprint=register_harbor_evaluation(registry,scorer=scorer,protocol=PROTOCOL,split="full_30_2026",max_parallel=parallel)
+    backend=registry.create("evaluation_backend","harbor_weights",target=target(fingerprint))
+    handles=[backend.evaluate(tmp_path/f"c{i}",target(fingerprint),run_dir=tmp_path/str(i)) for i in range(3)]
+    assert scorer.wait_running(parallel)==parallel
+    assert [backend.status(h).state for h in handles].count("queued")==3-parallel
+    scorer.gate.set()
+    assert all(backend.wait(h,timeout_s=10).state in ("completed","failed") for h in handles) and scorer.peak==parallel
+
+
+@pytest.mark.parametrize("parallel",[1,2])
+def test_harbor_scorer_admits_the_configured_evaluations_at_once(tmp_path,parallel):
+    import rsiplat.score_backends.harbor_weights as hw
+    scorer=hw.HarborWeightsScorer(None,tmp_path,protocol={},harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64},credential_files={},max_parallel=parallel)
+    blocking=Blocking();scorer._candidate=lambda path,**kwargs:path;scorer._score=blocking
+    threads=[threading.Thread(target=scorer,args=(tmp_path/str(i),)) for i in range(3)]
+    for thread in threads:thread.start()
+    assert blocking.wait_running(parallel)==parallel
+    blocking.gate.set()
+    for thread in threads:thread.join(10)
+    assert blocking.peak==parallel
+
+
+def test_parallel_evaluations_must_be_a_positive_integer(tmp_path):
+    import rsiplat.score_backends.harbor_weights as hw
+    from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
+    options=dict(dataset={},agent={},environment={},proxy={},serve={},harbor_python=sys.executable)
+    assert HarborWeightsEvaluation(**options).max_parallel_evaluations==1
+    for bad in (0,True,"2"):
+        with pytest.raises(ValueError,match="max_parallel_evaluations"):
+            HarborWeightsEvaluation(**options,max_parallel_evaluations=bad)
+        with pytest.raises(ValueError,match="max_parallel"):
+            hw.HarborWeightsScorer(None,tmp_path,protocol={},harbor_python=sys.executable,
+                                   serve={"image":"img@sha256:"+"0"*64},credential_files={},max_parallel=bad)

@@ -223,6 +223,7 @@
           },
           "n_attempts": 4,
           "n_concurrent": 32,
+          "max_parallel_evaluations": 1,
           "execution_timeout_s": 14400,
           "retry": {
             "max_retries": 4,
@@ -275,6 +276,13 @@
       "references": {
         "pristine_model": {
           "from": "workspace:self/base"
+        }
+      },
+      "overrides": {
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 5,
+          "max_attempts": 10
         }
       }
     }

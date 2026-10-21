@@ -89,7 +89,7 @@ class HarborEvaluationAdapter:
         return {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
 
 
-def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_receipt_path=None):
+def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_receipt_path=None, max_parallel=1):
     fingerprint = evaluator_fingerprint(protocol)
 
     def adapter(target):
@@ -104,7 +104,8 @@ def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_re
     def backend(target):
         adapter(target)
         return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME, modalities=frozenset({"llm"}),
-                                                                         candidate_kinds=frozenset({"weights"})))
+                                                                         candidate_kinds=frozenset({"weights"})),
+                                         max_workers=max_parallel)
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
     return fingerprint

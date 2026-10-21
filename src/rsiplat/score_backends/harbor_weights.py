@@ -65,18 +65,21 @@ class HarborWeightsScorer:
     """Serve a checkpoint, run the configured Harbor job against it, return scores."""
 
     def __init__(self, host, rsi_root, *, protocol, harbor_python, serve, credential_files, candidate_authorizer=None,
-                 queue_timeout_s=172800.0, execution_timeout_s=14400.0):
+                 queue_timeout_s=172800.0, execution_timeout_s=14400.0, max_parallel=1):
         if "@sha256:" not in str(serve.get("image", "")):
             raise ValueError("Harbor serving image must be digest-pinned")
         if candidate_authorizer is not None and not callable(candidate_authorizer):
             raise ValueError("candidate_authorizer must be callable")
+        if type(max_parallel) is not int or max_parallel <= 0:
+            raise ValueError("max_parallel must be a positive integer")
         self.host, self.rsi_root = host, Path(rsi_root).resolve()
         self.protocol, self.harbor_python, self.serve = dict(protocol), str(harbor_python), dict(serve)
         self.credential_files = dict(credential_files)
         self.candidate_authorizer = candidate_authorizer
         self.queue_timeout_s, self.execution_timeout_s = float(queue_timeout_s), float(execution_timeout_s)
         self.baseline_reference = None
-        self._lock = threading.Lock()
+        # Each evaluation has its own lease, evidence directory and proxy port.
+        self._slots = threading.BoundedSemaphore(max_parallel)
 
     def _candidate(self, path, *, baseline, provenance):
         candidate = Path(path).resolve()
@@ -100,7 +103,7 @@ class HarborWeightsScorer:
 
     def __call__(self, path, *, baseline=False, provenance=None):
         candidate = self._candidate(path, baseline=baseline, provenance=provenance)
-        with self._lock:
+        with self._slots:
             return self._score(candidate, purpose="reference" if baseline else "candidate")
 
     def _serve(self, compute, lease, candidate, evidence):
