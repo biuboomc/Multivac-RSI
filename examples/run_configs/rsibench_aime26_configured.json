@@ -279,6 +279,9 @@
         }
       },
       "overrides": {
+        "budget": {
+          "lease_count": 300
+        },
         "stop": {
           "mode": "attempts",
           "min_attempts": 5,
