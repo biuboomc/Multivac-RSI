@@ -7,7 +7,7 @@
   "compute_mode": "interactive_worker",
   "budget": {
     "wall_s": 2163600,
-    "gpu_s": 172800,
+    "gpu_s": 345600,
     "llm_tokens": null,
     "lease_count": 50,
     "max_concurrent_leases": 4,
