@@ -141,6 +141,14 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
         with pytest.raises(EvalBrokerError, match="limit"):
             broker.submit_attempt({"kind":"weights", "path":"candidate"})
         assert broker.request_final({"attempt_id":trained["attempt_id"]})["selected"] is True
+        # No candidate beat the base: keeping the measured reference is an explicit, legal selection.
+        with pytest.raises(EvalBrokerError, match="exactly one"):
+            broker.request_final({"attempt_id":trained["attempt_id"], "reference_id":"pristine_model"})
+        with pytest.raises(EvalBrokerError, match="unknown reference_id"):
+            broker.request_final({"reference_id":"other"})
+        kept = gate.handle({"op":"eval.request_final", "reference_id":"pristine_model"})["result"]
+        assert kept == {"attempt_id":ack["attempt_id"], "reference_id":"pristine_model", "selected":True}
+        assert broker.selected_reference_id == "pristine_model" and broker.selected_payload_path() == frozen
         broker.close()
         restored = EvalBroker.open(package.primary_profile, workroot=work, run_dir=tmp_path / "heval",
             evaluation_target=raw, evaluation_backend=evaluation_backend_from_config(raw, registry=registry),
@@ -152,6 +160,7 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
             assert recovered["attempt_id"] == ack["attempt_id"]
             assert recovered["status"] == "completed"
             assert restored.iteration_status()["completed_attempts"] == 5
+            assert restored.selected_reference_id == "pristine_model" and restored.selected_payload_path() == frozen
             assert len(observed) == 6 + int(fail_first_baseline)  # Completed reference reused after restart.
         finally:
             restored.close()

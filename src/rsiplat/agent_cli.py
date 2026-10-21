@@ -207,7 +207,8 @@ def cmd_training(args):
 
 
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
-    payload: dict[str, Any] = {"attempt_id": args.attempt_id}
+    payload: dict[str, Any] = ({"reference_id": args.reference_id} if args.reference_id is not None
+                               else {"attempt_id": args.attempt_id})
     return _emit_response(
         _call("eval.request_final", payload, timeout_s=float(args.timeout)),
         raw=args.raw,
@@ -833,8 +834,10 @@ def build_parser() -> argparse.ArgumentParser:
         lifecycle.add_argument("--timeout", type=float, default=120)
         lifecycle.set_defaults(func=cmd_eval_lifecycle)
 
-    final = ev_sub.add_parser("request-final", help="select a completed candidate on the Host")
-    final.add_argument("--attempt-id", required=True)
+    final = ev_sub.add_parser("request-final", help="select a completed candidate, or keep a measured reference, on the Host")
+    choice = final.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--attempt-id")
+    choice.add_argument("--reference-id", help="keep this evaluated reference (e.g. the base model) when no candidate beats it")
     final.add_argument("--timeout", type=float, default=120)
     final.set_defaults(func=cmd_eval_request_final)
 

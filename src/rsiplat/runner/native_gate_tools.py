@@ -28,7 +28,9 @@ def evaluation_operations(submission_fields=None):
          {'attempt_id': aid, 'timeout_s': {'type': 'number', 'minimum': 0, 'maximum': 7200}}, ['attempt_id']),
         ('cancel', 'Cancel an existing evaluation if the configured backend supports it.', {'attempt_id': aid}, ['attempt_id']),
         ('last_result', 'Read permitted completed aggregate feedback before deciding the next research step.', {}, []),
-        ('request_final', 'Choose a completed eligible candidate as your final result.', {'attempt_id': aid}, ['attempt_id']),
+        ('request_final', 'Choose a completed eligible candidate as your final result, or keep an evaluated '
+         'reference (e.g. the base model) when no candidate beats it. Give exactly one of attempt_id or reference_id.',
+         {'attempt_id': aid, 'reference_id': {'type': 'string', 'description': 'Evaluated reference to keep.'}}, []),
     ]
     submit=next(row for row in rows if row[0]=='submit_attempt')
     properties=submit[2]

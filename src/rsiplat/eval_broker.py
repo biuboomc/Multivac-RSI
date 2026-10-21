@@ -338,7 +338,7 @@ class EvalBroker:
             selected = raw["selected_attempt_id"]
             if last_result is not None and not isinstance(last_result, dict):
                 raise ValueError("invalid saved feedback")
-            if selected is not None and (not isinstance(selected, str) or selected not in seen):
+            if selected is not None and not isinstance(selected, str):
                 raise ValueError("selected attempt is not in saved history")
             if raw["saw_last_result"] and last_result is None:
                 raise ValueError("observed feedback is missing")
@@ -365,6 +365,8 @@ class EvalBroker:
                     if not isinstance(aid, str) or not aid or aid in seen or aid in reference_attempts.values():
                         raise ValueError("invalid reference attempt identity")
                     reference_attempts[rid] = aid
+            if selected is not None and selected not in seen and selected not in reference_attempts.values():
+                raise ValueError("selected attempt is not in saved history")
             for aid, saved in raw.get("reference_evaluations", {}).items():
                 if not isinstance(saved, dict) or not isinstance(saved.get("handle"), dict):
                     raise ValueError("invalid saved reference handle")
@@ -956,6 +958,11 @@ class EvalBroker:
 
     def request_final(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
         aid = (req or {}).get("attempt_id")
+        rid = (req or {}).get("reference_id")
+        if aid is not None and rid is not None:
+            raise EvalBrokerError("final selection requires exactly one of attempt_id or reference_id", "policy")
+        if rid is not None:
+            return self._keep_reference(rid, req)
         if not isinstance(aid, str) or not aid.strip():
             raise EvalBrokerError("final selection requires an explicit attempt_id", "policy")
         aid = aid.strip()
@@ -979,6 +986,36 @@ class EvalBroker:
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
 
+    def _keep_reference(self, rid: Any, req: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Keep a measured reference (e.g. the base model) when no candidate beats it.
+
+        This is an explicit research decision, held to the same minimum
+        attempts as selecting a candidate; it never happens by omission.
+        """
+        if not isinstance(rid, str) or rid not in self._reference_candidates:
+            raise EvalBrokerError(f"unknown reference_id: {rid!r}", "policy")
+        self._refresh_evaluations()
+        self._reject_profile_path(req)
+        aid = self._reference_attempts.get(rid)
+        if aid is None or self.attempt_status({"attempt_id": aid}).get("status") != "completed":
+            raise EvalBrokerError("keeping a reference requires its completed evaluation", "policy")
+        minimum = int(self.iteration_stop.min_attempts or 1)
+        if len(self._history) < minimum:
+            raise EvalBrokerError(f"minimum evaluation attempts required ({minimum})", "budget")
+        self._selected_attempt_id = aid
+        selection_path = (self._state_path.parent if self._state_path else self.workroot) / 'candidate_selection.json'
+        selection_path.write_text(json.dumps({'attempt_id':aid,'kind':'reference','reference_id':rid,'selected':True})+'\n',encoding='utf-8')
+        self._persist_state()
+        self._publish_iteration_status(feedback_read=self._saw_last_result)
+        self.monitor.note_gate('request_final',ok=True,attempt_id=aid,reference_id=rid,selected=True)
+        return {'attempt_id':aid,'reference_id':rid,'selected':True}
+
+    @property
+    def selected_reference_id(self) -> str | None:
+        """The reference kept instead of a candidate, if that was the selection."""
+        aid = self._selected_attempt_id
+        return next((rid for rid, ref_aid in self._reference_attempts.items() if ref_aid == aid), None)
+
     @property
     def selected_attempt_id(self) -> str | None:
         """Read the Agent's recorded selection; reading never selects a candidate."""
@@ -988,6 +1025,8 @@ class EvalBroker:
         aid = self.selected_attempt_id
         if not aid:
             raise EvalBrokerError("no selected attempt", "policy")
+        if self.selected_reference_id is not None:
+            return self._reference_candidates[self.selected_reference_id][0]
         for item in self._history:
             if item.attempt_id != aid:
                 continue

@@ -525,6 +525,8 @@ class ConfiguredTaskSetup:
             return hook(self.context, self.broker)
         selected = self.broker.selected_payload_path()
         result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id}
+        if self.broker.selected_reference_id is not None:
+            result["selected_reference_id"] = self.broker.selected_reference_id
         if self.final_config is None:
             return result
         host.trajectory_journal().append("task_fixed_final_protocol", candidate_sha256=self._digest(selected),

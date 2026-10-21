@@ -35,4 +35,5 @@ previous aggregate accuracy and errored_trial_rate changed the new data. Revise 
 
 You own continuation: after each harness turn write .rsi/agent_next.json as {"prompt":"your next action"} to
 continue or {"stop":true} to stop. Select your final completed candidate with
-`rsiplat eval request-final --attempt-id <ID>`.
+`rsiplat eval request-final --attempt-id <ID>`. If no candidate beats the base model, keeping it is a
+legitimate result: `rsiplat eval request-final --reference-id <baseline reference_id>`.
