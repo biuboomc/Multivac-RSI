@@ -72,6 +72,73 @@
       "port": 0
     }
   },
+  "framework_images": {
+    "schema_version": 1,
+    "images": [
+      {
+        "adapter": "vllm_batch",
+        "image": "registry.example/project-gpu/account_images@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "packages": {
+          "vllm": "0.20.2"
+        },
+        "python": "python3",
+        "role": "infer",
+        "smoke_command": [
+          "python3",
+          "-c",
+          "import vllm"
+        ],
+        "source": "prebuilt_verified",
+        "version_package": "vllm"
+      }
+    ]
+  },
+  "inference": {
+    "adapter_config": {
+      "adapter": "vllm_batch",
+      "version": "0.20.2",
+      "python": "python3",
+      "lease": {
+        "image": "registry.example/project-gpu/account_images@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 16,
+        "mem_gb": 120,
+        "disk_gb": 60
+      },
+      "engine_args": {
+        "dtype": "bfloat16",
+        "max_model_len": 65536
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "max_tokens": 4096,
+        "n": 4
+      },
+      "env": {
+        "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+        "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+      },
+      "triton_cache_manager": "same_directory"
+    },
+    "models": {
+      "base": {
+        "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
+        "sha256": "22aaf3b826a978b76f968eb6bdd63a81c657030dd01fa7e0e604d78e60d86a0a"
+      }
+    },
+    "training_outputs": true,
+    "input_roots": [
+      "queries"
+    ],
+    "max_items_bytes": 8388608,
+    "max_result_bytes": 33554432,
+    "failure_feedback": "stderr_tail"
+  },
   "task_setup": {
     "plugin": "configured",
     "options": {
@@ -168,7 +235,8 @@
       ],
       "agent": {
         "brief": [
-          "package:agent_protocol.md"
+          "package:agent_protocol.md",
+          "package:agent_infer.md"
         ],
         "inventory": {
           "goal": "Improve Qwen3.5-4B-Base as a terminus-2 terminal agent with independent synthetic trajectories, train it with the pinned LoRA SFT program, then evaluate the merged weights on Harbor AIME 2026.",
@@ -189,7 +257,8 @@
         ],
         "writable": [
           "data",
-          "self"
+          "self",
+          "queries"
         ]
       },
       "references": {
