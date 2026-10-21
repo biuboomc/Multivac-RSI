@@ -161,3 +161,23 @@ def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_pat
         ClaudeCodeHarness().start(workdir=tmp_path, config={})
     assert routes_driver_proxy("claude-code") and routes_driver_proxy("dsh")
     assert not routes_driver_proxy("codex") and not routes_driver_proxy("unknown")
+
+
+def test_claude_code_turn_ending_on_a_scoped_proxy_failure_is_retryable(tmp_path, monkeypatch):
+    from rsiplat.runner.driver_errors import proxy_error_kind_from_text
+    scope = "ab" * 16
+    monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    monkeypatch.setenv("RSI_DRIVER_PROXY_SCOPE_ID", scope)
+    harness = ClaudeCodeHarness()
+    monkeypatch.setattr(harness, "resolve_binary", lambda: "/opt/harness/bin/claude")
+    harness.start(workdir=tmp_path, config={"agent_driver": spec(base_url="http://proxy:9/v1").to_dict()})
+    def invoke(argv, **kwargs):
+        body = {"result": f"API Error: 502 driver_upstream_failed scope={scope}", "is_error": True}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(body) + "\n", "")
+    monkeypatch.setattr(harness, "invoke", invoke)
+    result = harness.run_turn("hello", session_id="agent")
+    assert result.status == "error" and result.error_kind == "driver_upstream_failed"
+    assert proxy_error_kind_from_text(f"driver_upstream_failed scope={'cd' * 16}", scope) is None
+    assert proxy_error_kind_from_text("driver_upstream_failed", scope) is None
+    assert proxy_error_kind_from_text(f"budget_exhausted scope={scope} driver_upstream_failed scope={scope}", scope) is None

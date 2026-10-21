@@ -59,8 +59,10 @@ class DriverStreamProxy:
                 self.send_header('Content-Length',str(len(raw)));self.send_header('Connection','close')
                 self.end_headers();self.wfile.write(raw);self.close_connection=True
             def error(self,status,code):
-                self.reply(status,{'error':{'type':'platform_driver_error','code':code,'message':code,
-                    'scope_id':owner.scope_id}})
+                # Some clients surface only the message text; it carries the
+                # scope so their harness can still classify the failure.
+                self.reply(status,{'error':{'type':'platform_driver_error','code':code,
+                    'message':f'{code} scope={owner.scope_id}','scope_id':owner.scope_id}})
             def operation_path(self):
                 # Clients may add query flags (Claude Code sends ?beta=true);
                 # they are not forwarded, the Host driver owns the upstream URL.

@@ -1097,7 +1097,15 @@ class ClaudeCodeHarness(CliHarnessGlue):
                     proc = subprocess.CompletedProcess(proc.args, 1, proc.stdout, proc.stderr or reply)
         except (ValueError, IndexError):
             pass
-        return self._result_from_process(prompt, proc, binary=binary, surface_files=surface_files, reply=reply)
+        turn = self._result_from_process(prompt, proc, binary=binary, surface_files=surface_files, reply=reply)
+        if turn.status != "ok":
+            from dataclasses import replace
+            from rsiplat.runner.driver_errors import proxy_error_kind_from_text
+            kind = proxy_error_kind_from_text(f"{reply or ''} {turn.error or ''}",
+                                              self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
+            if kind is not None:
+                turn = replace(turn, error_kind=kind)
+        return turn
 
 
 KNOWN_ENGINES = ("dsh", "codex", "opencode", "pi", "claude-code")

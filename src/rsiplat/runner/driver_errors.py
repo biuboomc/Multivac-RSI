@@ -1,6 +1,11 @@
 """Decode structured errors only for a Host-selected proxy scope."""
 import json
+import re
 from collections.abc import Mapping
+
+_KINDS={'budget_exhausted':'budget_exhausted','usage_unresolved':'driver_usage_unresolved',
+    'driver_service_unavailable':'driver_service_unavailable','request_already_sent':'driver_request_already_sent',
+    'driver_upstream_failed':'driver_upstream_failed'}
 
 
 # SDK error codes that may wrap a proxy response: pi-ai maps HTTP 400 to
@@ -45,3 +50,10 @@ def proxy_error_kind(failure, scope_id, codes=PI_AI_CODES):
     return {'budget_exhausted':'budget_exhausted','usage_unresolved':'driver_usage_unresolved',
         'driver_service_unavailable':'driver_service_unavailable','request_already_sent':'driver_request_already_sent',
         'driver_upstream_failed':'driver_upstream_failed'}[found[0]]
+
+
+def proxy_error_kind_from_text(text, scope_id):
+    """Classify a client that reports only the proxy message, ``<code> scope=<id>``."""
+    if not isinstance(scope_id,str) or not scope_id or not isinstance(text,str):return None
+    found={code for code,scope in re.findall(r'\b('+'|'.join(_KINDS)+r') scope=([0-9a-f]{32})\b',text) if scope==scope_id}
+    return _KINDS[found.pop()] if len(found)==1 else None
