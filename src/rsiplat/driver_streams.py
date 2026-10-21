@@ -68,7 +68,12 @@ class OpenAIStreamUsage:
         if not isinstance(value,Mapping):self._fail('provider SSE data is not an object')
         if self.protocol=='chat_completions':
             self._bind_id(value.get('id'))
-            if value.get('usage') is not None:self._usage(value)
+            usage=value.get('usage')
+            # Some providers (MiniMax) attach an all-zero placeholder to every
+            # chunk before the terminal usage; it carries no counters to meter.
+            placeholder=(isinstance(usage,Mapping) and not {'prompt_tokens','completion_tokens'}&set(usage)
+                         and all(type(item) is int and item==0 for item in usage.values()))
+            if usage is not None and not placeholder:self._usage(value)
             return
         if self.protocol=='messages':
             # message_start carries input counters; each message_delta carries

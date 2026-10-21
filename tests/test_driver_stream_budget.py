@@ -327,3 +327,18 @@ def test_proxy_reports_upstream_failure_as_retryable_without_text(tmp_path):
         with pytest.raises(HTTPError) as again:urlopen(request)
         assert again.value.code==502  # Admitted and sent again, not quarantined.
     assert failures==[{'error_type':'HTTPError','http_status':503,'response_started':False}]*2
+
+
+def test_all_zero_placeholder_usage_before_the_terminal_receipt_is_not_metered():
+    # MiniMax attaches {"total_tokens":0,...} to every chunk, then a complete usage.
+    parser=OpenAIStreamUsage('chat_completions')
+    placeholder={'total_tokens':0,'total_characters':0}
+    final={'prompt_tokens':209,'completion_tokens':14,'total_tokens':223,'completion_tokens_details':{'reasoning_tokens':13}}
+    for usage in (placeholder,placeholder,final):
+        parser.feed(b'data: '+json.dumps({'id':'m','choices':[],'usage':usage}).encode()+b'\n\n')
+    parser.feed(b'data: [DONE]\n\n')
+    assert parser.finish()['usage']==final
+    for partial in ({'total_tokens':5},{'prompt_tokens':0,'total_tokens':0}):
+        parser=OpenAIStreamUsage('chat_completions')
+        with pytest.raises(DriverUsageUnavailable):
+            parser.feed(b'data: '+json.dumps({'id':'m','usage':partial}).encode()+b'\n\n')
