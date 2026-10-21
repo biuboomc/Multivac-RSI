@@ -16,7 +16,8 @@
   "rjob_direct_ssh_port": 22,
   "credential_files": {
     "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key",
-    "RSI_SOLVER_KEY": "~/.config/rsiplat/driver_key"
+    "RSI_SOLVER_KEY": "~/.config/rsiplat/driver_key",
+    "RSI_CLAUDE_DRIVER_KEY": "~/.config/rsiplat/claude_driver_key"
   },
   "controller_profile": "/etc/profile.d/ssh-init.sh",
   "no_proxy": ["203.0.113.10"],
