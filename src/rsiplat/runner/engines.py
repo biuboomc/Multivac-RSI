@@ -1025,10 +1025,22 @@ class ClaudeCodeHarness(CliHarnessGlue):
         gate = config.get("agent_gate") if config else None
         if gate:
             os.environ.setdefault("RSI_AGENT_GATE", str(gate))
+        self._write_settings()
 
     def _config_dir(self) -> Path:
         assert self._workdir is not None
         return self._workdir / ".home" / ".claude"
+
+    def _write_settings(self) -> None:
+        """The CLI's settings.json from ``RSI_CLAUDE_CODE_SETTINGS`` (a JSON object), when configured."""
+        raw = os.environ.get("RSI_CLAUDE_CODE_SETTINGS")
+        if not raw:
+            return
+        settings = json.loads(raw)
+        if not isinstance(settings, dict):
+            raise ValueError("RSI_CLAUDE_CODE_SETTINGS must be a JSON object")
+        self._config_dir().mkdir(parents=True, exist_ok=True)
+        (self._config_dir() / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
     def _session_uuid(self, session_id: str | None) -> str:
         import uuid

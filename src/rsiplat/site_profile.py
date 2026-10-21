@@ -1,8 +1,9 @@
 """Site profiles (``rsiplat.site.v1``): the values that differ per deployment.
 
 A site profile names the control host, run and record directories, credential
-files, the controller's network and temporary-directory environment, and the
-rjob deployment values. The rjob backend has no default for any of the
+files, the controller's network and temporary-directory environment, the rjob
+deployment values and, optionally, the HTTP proxy a run may give its workers for
+internet access (``egress_proxy``). The rjob backend has no default for any of the
 ``rjob_*`` fields; ``rjob_options`` is the only place they are turned into
 backend options.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 SITE_SCHEMA = "rsiplat.site.v1"
 # Site field -> RjobRlaunchBackend option.
@@ -28,7 +30,7 @@ OPTIONAL_RJOB_FIELDS = {
     "rjob_direct_ssh_port": "direct_ssh_port",  # the unit sshd port that direct ssh relays to
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
-SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy",
+SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
                *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
 
 
@@ -39,6 +41,11 @@ def load_site(path: str | Path) -> dict:
     for name in REQUIRED_FIELDS:
         if not isinstance(site.get(name), str) or not site[name]:
             raise ValueError(f"site profile requires {name}")
+    proxy = site.get("egress_proxy")
+    if proxy is not None:
+        parts = urlsplit(proxy) if isinstance(proxy, str) else None
+        if parts is None or parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/"):
+            raise ValueError("site egress_proxy must be an http(s)://host:port proxy URL")
     return site
 
 

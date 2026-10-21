@@ -76,6 +76,15 @@ def test_existing_run_directory_is_refused(tmp_path):
         module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
 
 
+@pytest.mark.parametrize("proxy", ["socks5://h:1", "http://", "198.51.100.11:17890", "http://h:1/path", 17890])
+def test_site_egress_proxy_must_be_an_http_proxy_url(tmp_path, proxy):
+    module = launcher()
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps({**site(tmp_path), "egress_proxy": proxy}), encoding="utf-8")
+    with pytest.raises(ValueError, match="egress_proxy"):
+        module.load_site(path)
+
+
 def test_site_profile_rejects_unknown_fields(tmp_path):
     module = launcher()
     path = tmp_path / "site.json"
@@ -198,3 +207,19 @@ def test_fragments_patch_the_bound_example_in_order(tmp_path):
     assert options["evaluation"]["options"]["candidate_source"] == "agent"
     with pytest.raises(ValueError, match="unknown config fragment"):
         module.derive_launch(site(tmp_path), ROOT, "layered_gpqa_base", "run-q", patches=["nope"])
+
+
+def test_fragments_bind_site_values_and_need_the_fields_they_name(tmp_path):
+    module = launcher()
+    profile = site(tmp_path)
+    config = module.derive_launch(profile, ROOT, "rsibench_aime26_configured", "run-w",
+                                  patches=["agent_claude_code", "agent_web_access"])
+    env = config["agent"]["env"]
+    assert env["HTTPS_PROXY"] == env["http_proxy"] == profile["egress_proxy"]
+    # The driver proxy and the agent gate on the control host stay direct.
+    assert env["NO_PROXY"].split(",") == env["no_proxy"].split(",") == ["localhost", "127.0.0.1", profile["control_host"]]
+    assert json.loads(env["RSI_CLAUDE_CODE_SETTINGS"])["permissions"]["deny"] == ["WebSearch"]
+    assert "REPLACE_WITH" not in json.dumps(config)
+    profile.pop("egress_proxy")
+    with pytest.raises(ValueError, match="needs the site profile's egress_proxy"):
+        module.derive_launch(profile, ROOT, "rsibench_aime26_configured", "run-v", patches=["agent_web_access"])

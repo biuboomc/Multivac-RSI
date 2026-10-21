@@ -14,7 +14,8 @@
       "DSH_PERMISSION_MODE": null,
       "RSI_DSH_FILE_TOOLS": null,
       "RSI_DSH_ESCALATION_FIELDS": null,
-      "RSI_DSH_CONTEXT_WINDOW": null
+      "RSI_DSH_CONTEXT_WINDOW": null,
+      "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
     },
     "worker": {
       "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3bd82af2afb35e7236188d0470ac244563f5de7e11a9826dc5e98f02cc0884b"

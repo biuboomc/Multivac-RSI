@@ -142,6 +142,22 @@ def test_claude_code_pins_every_model_alias_and_resumes_its_session(tmp_path, mo
     assert "--resume" in calls[1][0] and [s.label for s in harness.trace_sources("agent")] == ["native/session.jsonl"]
 
 
+def test_claude_code_settings_come_from_configuration(tmp_path, monkeypatch):
+    monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    monkeypatch.setenv("RSI_CLAUDE_CODE_SETTINGS", json.dumps({"skipWebFetchPreflight": True,
+                                                               "permissions": {"deny": ["WebSearch"]}}))
+    ClaudeCodeHarness().start(workdir=tmp_path / "a", config={"agent_driver": spec().to_dict()})
+    settings = json.loads((tmp_path / "a/.home/.claude/settings.json").read_text())
+    assert settings == {"skipWebFetchPreflight": True, "permissions": {"deny": ["WebSearch"]}}
+    monkeypatch.delenv("RSI_CLAUDE_CODE_SETTINGS")
+    ClaudeCodeHarness().start(workdir=tmp_path / "b", config={"agent_driver": spec().to_dict()})
+    assert not (tmp_path / "b/.home/.claude/settings.json").exists()
+    monkeypatch.setenv("RSI_CLAUDE_CODE_SETTINGS", "[]")
+    with pytest.raises(ValueError, match="JSON object"):
+        ClaudeCodeHarness().start(workdir=tmp_path / "c", config={"agent_driver": spec().to_dict()})
+
+
 def test_claude_code_refuses_a_non_messages_driver(tmp_path, monkeypatch):
     monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")

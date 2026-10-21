@@ -1,6 +1,6 @@
 {
   "schema_version": "rsiplat.site.v1",
-  "description": "PJLab H-cluster control node control-host: rjob workers, shared GPFS run storage, model gateway reached directly.",
+  "description": "PJLab H-cluster control node control-host: rjob workers, shared GPFS run storage, model gateway reached directly, internet for workers through the mihomo proxy on the control node.",
   "control_host": "198.51.100.11",
   "snapshots_root": "/mnt/shared-storage-user/account/rsi/source/code",
   "runs_root": "/mnt/shared-storage-user/account/rsi/runs",
@@ -20,5 +20,6 @@
   },
   "controller_profile": "/etc/profile.d/ssh-init.sh",
   "no_proxy": ["203.0.113.10"],
+  "egress_proxy": "http://198.51.100.11:17890",
   "tmp_root": "/var/tmp"
 }

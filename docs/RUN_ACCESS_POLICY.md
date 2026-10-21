@@ -54,6 +54,29 @@ python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json laye
 `chat.template_kwargs.enable_thinking=false`、贪心、最多 2048 token，与 GPQA 隐藏评测的采样一致；
 `failure_feedback: stderr_tail` 让 Agent 看到推理失败的 stderr 尾部。
 
+## 联网
+
+Agent 和评测沙箱的联网是两个独立配置。
+
+**Agent 出网**：片段 `agent_web_access` 让 Agent 工作单元经站点的 `egress_proxy` 上网（PJLab 站点是控制节点上的
+mihomo）。`NO_PROXY` 含控制节点，driver 代理和 agent gate 的流量不经过它。站点没有 `egress_proxy` 时启动报错。
+片段里的 `REPLACE_WITH_*` 占位符只由 `launch_example.py --patch` 绑定，分层运行的 `base_patch` 不绑定，不要在那里用它。
+
+```bash
+python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json rsibench_aime26_configured <run_id> \
+    --patch agent_claude_code --patch agent_web_access
+```
+
+Claude Code 的 `settings.json` 来自环境变量 `RSI_CLAUDE_CODE_SETTINGS`（JSON 对象）。`agent_claude_code` 片段用它跳过
+WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经其他模型的 Messages 接口不可用）。
+
+**评测沙箱（Harbor + Brainbox）**：环境 kwargs 的 `network` 取 `task`（默认，按任务的 Harbor 网络策略）或 `none`
+（所有任务断网）。Brainbox 不按模板限制出网，所以断网在沙箱内实现：每个沙箱一个只有 loopback 的网络命名空间，
+所有命令进入它并去掉 CAP_SYS_ADMIN，无法离开。Brainbox 不给 CAP_NET_ADMIN、不允许 user namespace，loopback
+起不来：连 127.0.0.1 的 TCP/UDP 也不可用；抽象 Unix socket 在同一沙箱的命令间共享。沙箱启动时从内部检查一次，
+在环境记录（`record_path`）里写 `network` 事件。任务要求白名单、或要在阶段间切换网络策略时，Harbor 拒绝该任务。
+`rsibench_aime26_configured` 用 `none`。
+
 ## 验证
 
 `gpqa_access_smoke` 片段把任务换成一份逐步的访问验证协议（推理服务、直连 infer 单元 ssh +

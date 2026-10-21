@@ -9,8 +9,11 @@ the merge patches ``examples/config_fragments/FRAGMENT.json`` applied in order
 (for example an access preset); the bound result is recorded in launch.json. The
 site profile supplies what differs per deployment: the control host workers
 dial back to, run and record directories, the rjob deployment values (charged
-group, image, SSH gateway/namespace/user, GPFS mapping), credential files and
-the controller's network and temporary-directory environment.
+group, image, SSH gateway/namespace/user, GPFS mapping), credential files, the
+controller's network and temporary-directory environment, and the egress proxy
+a fragment may give workers. Examples and fragments name site values only
+through the placeholders below; a placeholder whose site field is absent is an
+error.
 
 A ``child_config`` (a multi-layer run's lower layer) names another example and is
 bound the same way, inline, so each child starts from the snapshot.
@@ -40,7 +43,9 @@ sys.path.insert(0, str(REPO / "src"))
 
 from rsiplat.site_profile import load_site, rjob_options  # noqa: E402
 
-PLACEHOLDERS = ("REPLACE_WITH_CONTROL_HOST", "NEW_RUN_ID")
+# Placeholder -> site field it is bound to (None: the run id).
+PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRESS_PROXY": "egress_proxy",
+                "NEW_RUN_ID": None}
 
 
 def snapshot(site: dict) -> tuple[Path, str]:
@@ -76,12 +81,21 @@ def _walk_compute(value, site):
             _walk_compute(item, site)
 
 
+def _bind_text(text: str, site: dict, run_id: str) -> str:
+    for placeholder, field in PLACEHOLDERS.items():
+        if placeholder not in text:
+            continue
+        value = run_id if field is None else site.get(field)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{placeholder} needs the site profile's {field}")
+        text = text.replace(placeholder, value)
+    return text
+
+
 def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
     """An example config with its site values, placeholders and paths bound."""
     text = example.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
-    for placeholder, value in zip(PLACEHOLDERS, (site["control_host"], run_id)):
-        text = text.replace(placeholder, value)
-    config = json.loads(text)
+    config = json.loads(_bind_text(text, site, run_id))
     config["package"] = str((example.parent / config["package"]).resolve())
     initial = (config.get("self_iteration") or {}).get("initial", {})
     if isinstance(initial.get("harness"), str):
@@ -132,7 +146,7 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
         fragment = snap / "examples/config_fragments" / f"{name}.json"
         if not fragment.is_file():
             raise ValueError(f"unknown config fragment: {name}")
-        config = merge_overlay(config, json.loads(fragment.read_text(encoding="utf-8")))
+        config = merge_overlay(config, json.loads(_bind_text(fragment.read_text(encoding="utf-8"), site, run_id)))
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
