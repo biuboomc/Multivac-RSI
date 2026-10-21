@@ -8,6 +8,10 @@ is supplied separately so a per-run endpoint does not change the protocol.
 
 The score is Harbor's first reported metric mean, as RSIBench-Data reads it;
 trials that raised are listed by exception type for diagnostics.
+
+An optional ``retry`` policy reruns a trial whose exception type it names.
+Harbor removes a retried attempt's directory, so every attempt's outcome is
+also appended to the attempts log and counted in the scores.
 """
 from __future__ import annotations
 
@@ -15,6 +19,10 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+
+# Outcomes of the candidate itself: always scored, never retried.
+SCORED_EXCEPTIONS = frozenset({"AgentTimeoutError", "VerifierTimeoutError", "RewardFileNotFoundError",
+                               "RewardFileEmptyError", "VerifierOutputParseError", "ApiUsageLimitError"})
 
 
 def build_job_config(protocol, *, api_base, jobs_dir, job_name):
@@ -32,7 +40,11 @@ def build_job_config(protocol, *, api_base, jobs_dir, job_name):
     if protocol["dataset"].get("task_names"):
         dataset["task_names"] = list(protocol["dataset"]["task_names"])
     environment = harbor_environment_config(protocol["environment"])
-    return JobConfig(job_name=job_name, jobs_dir=jobs_dir, n_attempts=int(protocol["n_attempts"]),
+    extra = {}
+    if protocol.get("retry"):
+        from harbor.models.job.config import RetryConfig
+        extra["retry"] = RetryConfig(**protocol["retry"], exclude_exceptions=set(SCORED_EXCEPTIONS))
+    return JobConfig(job_name=job_name, jobs_dir=jobs_dir, n_attempts=int(protocol["n_attempts"]), **extra,
                      n_concurrent_trials=int(protocol["n_concurrent"]), quiet=True,
                      agents=[AgentConfig(model_name=agent["model_name"], kwargs=kwargs, **agent_fields)],
                      datasets=[DatasetConfig(**dataset)],
@@ -54,10 +66,36 @@ def extract_scores(result):
             "tokens_out": getattr(stats, "n_output_tokens", None)}
 
 
-async def run(protocol, *, api_base, jobs_dir, job_name):
+def summarize_attempts(attempts):
+    """Every attempt before a trial's last one was retried."""
+    by_trial = {}
+    for attempt in attempts:
+        by_trial.setdefault(attempt["trial_name"], []).append(attempt["exception_type"])
+    retried = {}
+    for outcomes in by_trial.values():
+        for name in outcomes[:-1]:
+            retried[name] = retried.get(name, 0) + 1
+    return {"n_attempts_run": len(attempts), "n_retries": sum(retried.values()), "retried_by_type": retried}
+
+
+async def run(protocol, *, api_base, jobs_dir, job_name, attempts_log=None):
     from harbor import Job
     job = await Job.create(build_job_config(protocol, api_base=api_base, jobs_dir=jobs_dir, job_name=job_name))
-    return extract_scores(await job.run())
+    attempts = []
+
+    async def record(event):
+        failure = event.result.exception_info
+        attempt = {"trial_name": event.trial_name, "exception_type": failure.exception_type if failure else None,
+                   "at": event.timestamp.isoformat()}
+        attempts.append(attempt)
+        if attempts_log is not None:
+            with Path(attempts_log).open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(attempt) + "\n")
+
+    job.on_trial_ended(record)
+    scores = extract_scores(await job.run())
+    scores.update(summarize_attempts(attempts))
+    return scores
 
 
 def main(argv=None):
@@ -67,9 +105,11 @@ def main(argv=None):
     parser.add_argument("--jobs-dir", required=True)
     parser.add_argument("--job-name", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--attempts-log")
     args = parser.parse_args(argv)
     protocol = json.loads(Path(args.protocol).read_text(encoding="utf-8"))
-    scores = asyncio.run(run(protocol, api_base=args.api_base, jobs_dir=Path(args.jobs_dir), job_name=args.job_name))
+    scores = asyncio.run(run(protocol, api_base=args.api_base, jobs_dir=Path(args.jobs_dir), job_name=args.job_name,
+                             attempts_log=args.attempts_log))
     Path(args.output).write_text(json.dumps(scores, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

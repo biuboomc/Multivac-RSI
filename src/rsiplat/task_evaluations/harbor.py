@@ -9,6 +9,7 @@ credentials. The dataset bytes and codec are pinned by sha256 at prepare.
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 
 
@@ -21,6 +22,29 @@ def tree_sha256(root):
     return digest.hexdigest()
 
 
+RETRY_FIELDS = ("max_retries", "include_exceptions", "min_wait_sec", "max_wait_sec", "wait_multiplier")
+
+
+def retry_policy(retry):
+    from rsiplat.harbor_runtime.job_runner import SCORED_EXCEPTIONS
+    if (not isinstance(retry, dict) or set(retry) - set(RETRY_FIELDS)
+            or not {"max_retries", "include_exceptions"} <= set(retry)):
+        raise ValueError(f"retry takes max_retries, include_exceptions and optional waits: {RETRY_FIELDS}")
+    if type(retry["max_retries"]) is not int or not 1 <= retry["max_retries"] <= 10:
+        raise ValueError("retry.max_retries must be an integer from 1 to 10")
+    names = retry["include_exceptions"]
+    if (not isinstance(names, list) or not names or len(set(names)) != len(names)
+            or any(not isinstance(name, str) or not name.isidentifier() for name in names)):
+        raise ValueError("retry.include_exceptions must list distinct exception type names")
+    if set(names) & SCORED_EXCEPTIONS:
+        raise ValueError(f"the candidate's own failures are scored, not retried: {sorted(set(names) & SCORED_EXCEPTIONS)}")
+    for name in ("min_wait_sec", "max_wait_sec", "wait_multiplier"):
+        value = retry.get(name)
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            raise ValueError(f"retry.{name} must be a finite non-negative number")
+    return {**retry, "include_exceptions": sorted(names)}
+
+
 class HarborWeightsEvaluation:
     """Options (all from ``task_setup.options.evaluation.options``):
 
@@ -31,12 +55,15 @@ class HarborWeightsEvaluation:
     ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "environment"?,
     "ready_timeout_s"?, "triton_cache_manager"? ("native" | "same_directory")}``;
     ``harbor_python``, ``n_attempts``, ``n_concurrent``, ``credential_files`` ``{ENV: host path | null}``
-    (null takes the value from the controller's environment).
+    (null takes the value from the controller's environment);
+    ``retry``: ``{"max_retries", "include_exceptions", "min_wait_sec"?, "max_wait_sec"?, "wait_multiplier"?}``
+    reruns trials that failed with one of the named infrastructure exceptions. It is part of the
+    evaluation identity, and the candidate's own failures (timeouts, unreadable rewards) are never retried.
     """
 
     def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
                  credential_files=None, served_model="candidate", delete_environment=True,
-                 candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400):
+                 candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400, retry=None):
         if candidate_source not in ("training_service", "agent"):
             raise ValueError("candidate_source must be training_service or agent")
         for name, value in (("n_attempts", n_attempts), ("n_concurrent", n_concurrent)):
@@ -51,6 +78,8 @@ class HarborWeightsEvaluation:
         self.proxy, self.serve = dict(proxy), dict(serve)
         self.harbor_python, self.credential_files = str(harbor_python), dict(credential_files or {})
         self.job = {"n_attempts": n_attempts, "n_concurrent": n_concurrent, "delete_environment": bool(delete_environment)}
+        if retry is not None:
+            self.job["retry"] = retry_policy(retry)
         self.served_model, self.candidate_source = served_model, candidate_source
         self.timeouts = {"queue_timeout_s": float(queue_timeout_s), "execution_timeout_s": float(execution_timeout_s)}
         self.scorer = None

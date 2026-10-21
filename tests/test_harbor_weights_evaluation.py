@@ -83,3 +83,16 @@ def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkey
     env=calls["argv"][:calls["argv"].index("python3")]
     assert env==["env","XDG_CACHE_HOME=/tmp/c","PYTHONPATH=/job/compat",
                  "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager"]
+
+
+def test_retry_policy_is_explicit_and_never_retries_the_candidates_own_failures():
+    from rsiplat.task_evaluations.harbor import retry_policy
+    policy=retry_policy({"max_retries":4,"include_exceptions":["SandboxInternalException","EnvironmentStartTimeoutError"]})
+    assert policy["include_exceptions"]==["EnvironmentStartTimeoutError","SandboxInternalException"]
+    for bad in ({"max_retries":4},{"max_retries":0,"include_exceptions":["X"]},
+                {"max_retries":2,"include_exceptions":[]},{"max_retries":2,"include_exceptions":["X"],"on":1},
+                {"max_retries":2,"include_exceptions":["X"],"min_wait_sec":-1}):
+        with pytest.raises(ValueError,match="retry"):
+            retry_policy(bad)
+    with pytest.raises(ValueError,match="AgentTimeoutError"):
+        retry_policy({"max_retries":2,"include_exceptions":["SandboxInternalException","AgentTimeoutError"]})

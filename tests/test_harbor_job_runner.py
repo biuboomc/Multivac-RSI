@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import pytest
 pytest.importorskip("harbor")
-from rsiplat.harbor_runtime.job_runner import build_job_config,extract_scores
+from rsiplat.harbor_runtime.job_runner import SCORED_EXCEPTIONS,build_job_config,extract_scores,summarize_attempts
 
 
 def test_protocol_builds_registered_environment_and_agent(tmp_path):
@@ -25,3 +25,21 @@ def test_scores_count_each_errored_trial_once():
     scores=extract_scores(result)
     assert scores["harbor_score"]==0.25 and scores["n_errored_trials"]==2
     assert scores["errors_by_type"]=={"Timeout":2,"Parse":1}
+
+
+def test_retry_policy_reruns_only_named_infrastructure_failures(tmp_path):
+    protocol={"dataset":{"path":str(tmp_path)},"agent":{"name":"terminus-2","model_name":"openai/candidate"},
+              "environment":{"type":"brainbox","kwargs":{"api_base":"https://x","project":"p","credential_env":"K"}},
+              "n_attempts":1,"n_concurrent":1}
+    assert build_job_config(protocol,api_base="a",jobs_dir=tmp_path,job_name="j").retry.max_retries==0
+    config=build_job_config({**protocol,"retry":{"max_retries":3,"include_exceptions":["SandboxInternalException"],
+                                                  "min_wait_sec":60}},api_base="a",jobs_dir=tmp_path,job_name="j")
+    assert config.retry.max_retries==3 and config.retry.include_exceptions=={"SandboxInternalException"}
+    assert config.retry.exclude_exceptions==set(SCORED_EXCEPTIONS) and "AgentTimeoutError" in SCORED_EXCEPTIONS
+
+
+def test_every_attempt_before_a_trials_last_counts_as_a_retry():
+    attempts=[{"trial_name":"a","exception_type":"SandboxInternalException"},{"trial_name":"b","exception_type":None},
+              {"trial_name":"a","exception_type":"EnvironmentStartTimeoutError"},{"trial_name":"a","exception_type":None}]
+    assert summarize_attempts(attempts)=={"n_attempts_run":4,"n_retries":2,
+        "retried_by_type":{"SandboxInternalException":1,"EnvironmentStartTimeoutError":1}}

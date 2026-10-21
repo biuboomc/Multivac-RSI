@@ -166,7 +166,7 @@ class HarborWeightsScorer:
                 raise RuntimeError("Harbor token proxy failed to start; see Host proxy.stderr")
             api_base = json.loads(line)["listening"]
             job = {key: self.protocol[key] for key in ("dataset", "agent", "environment", "n_attempts", "n_concurrent",
-                                                       "delete_environment")}
+                                                       "delete_environment", "retry") if key in self.protocol}
             job["environment"] = {**job["environment"], "kwargs": {**job["environment"].get("kwargs", {}),
                                                                    "record_path": str(evidence / "environment_records.jsonl")}}
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
@@ -174,7 +174,8 @@ class HarborWeightsScorer:
                 result = subprocess.run([self.harbor_python, "-m", "rsiplat.harbor_runtime.job_runner", "--protocol",
                                          str(evidence / "protocol.json"), "--api-base", api_base, "--jobs-dir",
                                          str(evidence / "jobs"), "--job-name", generation, "--output",
-                                         str(evidence / "scores.json")], stdout=log, stderr=subprocess.STDOUT,
+                                         str(evidence / "scores.json"), "--attempts-log",
+                                         str(evidence / "trial_attempts.jsonl")], stdout=log, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL, env=env, timeout=self.execution_timeout_s)
             if result.returncode != 0 or not (evidence / "scores.json").is_file():
                 raise RuntimeError("Harbor job failed; see Host job.log")
