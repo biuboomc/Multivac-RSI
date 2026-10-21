@@ -158,3 +158,11 @@ def test_live_proxy_returns_scoped_service_stop_without_upstream_admission(local
         assert body['error']['scope_id']==binding.spec.env[SCOPE_ENV]
         assert not host.ledger.of_kind(LedgerKind.LLM_REQUEST)
     assert closed==[True]
+
+
+def test_dsh_server_code_carries_the_scoped_upstream_failure():
+    body={'type':'platform_driver_error','code':'driver_upstream_failed','message':'driver_upstream_failed','scope_id':'scope-1'}
+    failure={'code':'SERVER','message':'502: '+json.dumps(body)}
+    assert proxy_error_kind(failure,'scope-1') is None
+    assert proxy_error_kind(failure,'scope-1',codes=frozenset({'server'}))=='driver_upstream_failed'
+    assert proxy_error_kind(failure,'other',codes=frozenset({'server'})) is None

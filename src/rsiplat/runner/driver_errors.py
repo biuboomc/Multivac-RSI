@@ -3,11 +3,16 @@ import json
 from collections.abc import Mapping
 
 
-def proxy_error_kind(failure, scope_id):
+# SDK error codes that may wrap a proxy response: pi-ai maps HTTP 400 to
+# INVALID_REQUEST and other proxy failures to PI_AI_ERROR.
+PI_AI_CODES=frozenset({'pi_ai_error','invalid_request'})
+
+
+def proxy_error_kind(failure, scope_id, codes=PI_AI_CODES):
     if not isinstance(scope_id,str) or not scope_id or not isinstance(failure,Mapping):return None
-    # pi-ai maps HTTP 400 to INVALID_REQUEST and other proxy failures to
-    # PI_AI_ERROR. The scoped envelope below remains the authority.
-    if str(failure.get('code','')).lower() not in {'pi_ai_error','invalid_request'}:return None
+    # The harness names the SDK codes that may carry a proxy response; the
+    # scoped envelope below remains the authority.
+    if str(failure.get('code','')).lower() not in codes:return None
     message=failure.get('message')
     if not isinstance(message,str):return None
     def pairs(items):
