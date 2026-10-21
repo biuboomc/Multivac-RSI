@@ -11,6 +11,20 @@ Every value comes from the Harbor environment ``kwargs`` in run configuration.
 Tasks that ship a Dockerfile rather than ``docker_image`` are mapped to a
 prepared image by the Dockerfile's sha256, so a changed Dockerfile is refused
 instead of silently running on a stale image.
+
+Brainbox's execd streams command output one line per message with the newline
+removed; ``exec`` puts the newlines back, so agents see the terminal as printed
+(a final line printed without a newline gains one).
+
+Brainbox sandboxes reach the internet whatever the template says, so network
+isolation is enforced inside the sandbox. ``network: "task"`` follows the
+task's Harbor network policy; ``network: "none"`` isolates every task. An
+isolated sandbox gets one network namespace whose only interface is loopback,
+and every command enters it without CAP_SYS_ADMIN, so it cannot leave. Brainbox
+grants no CAP_NET_ADMIN and no user namespaces, so loopback normally stays down
+there: no TCP/UDP at all, 127.0.0.1 included; abstract Unix sockets are shared
+by every command. Before the trial starts the namespace is checked from inside
+and recorded, loopback state included.
 """
 from __future__ import annotations
 
@@ -18,17 +32,69 @@ import asyncio
 import hashlib
 import json
 import os
+import shlex
 import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+from harbor.environments.base import ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.environments.opensandbox import OpenSandboxEnvironment
 
 from rsiplat.sandboxes.brainbox import (BrainboxClient, environment_spec, resolve_credential, safe_name,
                                         sdk_domain)
+
+NETWORK_MODES = ("task", "none")
+OFFLINE_NAMESPACE = "/run/rsiplat/offline-net"
+_CAP_SYS_ADMIN = 1 << 21
+# Best effort: needs CAP_NET_ADMIN, which Brainbox sandboxes lack.
+_LOOPBACK_UP_PY = ("import fcntl,socket,struct\n"
+                   "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+                   "f=struct.unpack('16sH22x',fcntl.ioctl(s,0x8913,struct.pack('16sH22x',b'lo',0)))[1]\n"
+                   "fcntl.ioctl(s,0x8914,struct.pack('16sH22x',b'lo',f|1))\n")
+_LOOPBACK_UP = ('if command -v ip >/dev/null 2>&1; then ip link set lo up; '
+                'elif command -v python3 >/dev/null 2>&1; then python3 -c "$1"; else exit 3; fi')
+_OFFLINE_SETUP = f"""set -eu
+missing=""
+for tool in unshare nsenter setpriv bash; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+if [ -n "$missing" ]; then echo "offline network needs:$missing" >&2; exit 3; fi
+mkdir -p {shlex.quote(os.path.dirname(OFFLINE_NAMESPACE))}
+touch {shlex.quote(OFFLINE_NAMESPACE)}
+unshare --net={shlex.quote(OFFLINE_NAMESPACE)} true
+nsenter --net={shlex.quote(OFFLINE_NAMESPACE)} -- bash -c {shlex.quote(_LOOPBACK_UP)} rsiplat-offline \
+    {shlex.quote(_LOOPBACK_UP_PY)} >/dev/null 2>&1 || true
+"""
+# Run inside the namespace: interfaces, effective capabilities, loopback state.
+_OFFLINE_CHECK = """export LC_ALL=C
+printf 'interfaces=%s\n' "$(tail -n +3 /proc/self/net/dev | cut -d: -f1 | tr -d ' ' | sort | paste -sd, -)"
+printf 'capeff=%s\n' "$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
+if out=$( (exec 3<>/dev/tcp/127.0.0.1/9) 2>&1 ); then echo loopback=up
+else case $out in *refused*) echo loopback=up;; *) echo loopback=down;; esac; fi
+"""
+
+
+def offline_command(command: str) -> str:
+    """``command`` run in the offline namespace, unable to leave it."""
+    return (f"nsenter --net={shlex.quote(OFFLINE_NAMESPACE)} -- "
+            f"setpriv --inh-caps=-sys_admin --bounding-set=-sys_admin -- bash -c {shlex.quote(command)}")
+
+
+def _lines(messages: Any) -> str:
+    return "".join(m.text if m.text.endswith("\n") else m.text + "\n" for m in messages)
+
+
+def _output(execution: Any) -> tuple[int, str, str]:
+    # Exit code as Harbor's OpenSandbox environment infers it.
+    code = execution.exit_code
+    if code is None:
+        code = 1 if execution.error is not None else 0
+    return code, _lines(execution.logs.stdout), _lines(execution.logs.stderr)
+
+
+def _facts(text: str) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
 class BrainboxEnvironment(OpenSandboxEnvironment):
@@ -40,7 +106,10 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
                  lifecycle_minutes: int = 120, instance_capacity: int = 100, prewarm_size: int = 0,
                  template_prefix: str = "harbor", sandbox_prefix: str = "harbor",
                  management_timeout_sec: float = 60.0, hard_delete: bool = False,
-                 record_path: str | None = None, **kwargs: Any) -> None:
+                 record_path: str | None = None, network: str = "task", **kwargs: Any) -> None:
+        if network not in NETWORK_MODES:
+            raise ValueError(f"network must be one of {NETWORK_MODES}, got {network!r}")
+        self._network = network
         for reserved in ("domain", "api_key", "protocol", "use_server_proxy"):
             if reserved in kwargs:
                 raise ValueError(f"{reserved} is derived from api_base and the credential variables")
@@ -69,8 +138,13 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
 
     @property
     def capabilities(self) -> EnvironmentCapabilities:
-        # Templates carry no GPU or egress policy; refuse tasks that need them.
-        return EnvironmentCapabilities(gpus=False, disable_internet=False, mounted=False)
+        # Templates carry no GPU; no-network is enforced in the sandbox, allowlists
+        # and switching policy between phases are not, so Harbor refuses them.
+        return EnvironmentCapabilities(gpus=False, disable_internet=True, mounted=False)
+
+    @property
+    def _offline(self) -> bool:
+        return self._network == "none" or self._network_disabled
 
     def _dockerfile_sha256(self) -> str | None:
         path = self._dockerfile_path
@@ -145,11 +219,51 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
                 connect_timeout=timedelta(seconds=self._ready_timeout_sec), skip_health_check=True)
             if not self._skip_health_check:
                 await self._wait_until_ready(sandbox)
+            await self._apply_network(sandbox, sdk, sandbox_id)
             return sandbox
         except BaseException:
             await asyncio.to_thread(self._release, sandbox_id, False)
             self._brainbox_sandbox_id = None
             raise
+
+    async def _apply_network(self, sandbox: Any, sdk: dict[str, Any], sandbox_id: str) -> None:
+        source = "config" if self._network == "none" else "task"
+        policy = self._network_policy.network_mode.value
+        if not self._offline:
+            self._record("network", sandbox_id=sandbox_id, mode="public", source=source, task_policy=policy)
+            return
+        code, _, err = _output(await sandbox.commands.run(
+            _OFFLINE_SETUP, opts=self._build_run_command_opts(sdk, "/", None, 120, "root")))
+        if code != 0:
+            raise RuntimeError(f"offline network setup failed (exit {code}): {err.strip()[-400:]}")
+        # The check runs exactly as task commands will: default user, wrapped.
+        code, out, err = _output(await sandbox.commands.run(
+            offline_command(_OFFLINE_CHECK), opts=self._build_run_command_opts(sdk, "/", None, 60, None)))
+        facts = _facts(out)
+        try:
+            capeff = int(facts.get("capeff", ""), 16)
+        except ValueError:
+            capeff = None
+        if (code != 0 or facts.get("interfaces") != "lo" or facts.get("loopback") not in ("up", "down")
+                or capeff is None or capeff & _CAP_SYS_ADMIN):
+            raise RuntimeError(f"offline network check failed (exit {code}): {facts} {err.strip()[-400:]}")
+        self._record("network", sandbox_id=sandbox_id, mode="none", source=source, task_policy=policy,
+                     interfaces=["lo"], loopback=facts["loopback"], capeff=facts["capeff"])
+
+    async def exec(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None,
+                   timeout_sec: int | None = None, user: str | int | None = None) -> ExecResult:
+        if not self._sandbox:
+            raise RuntimeError("Sandbox not found. Please start the environment first.")
+        if self._offline:
+            resolved = self._resolve_user(user)
+            if resolved is not None and self._resolve_uid(resolved) not in (0, None):
+                # Entering the namespace needs root; dropping to another user is not implemented.
+                raise ValueError(f"offline Brainbox sandboxes run commands as root only, not {resolved!r}")
+            command = offline_command(command)
+        sdk = self._load_opensandbox()
+        code, stdout, stderr = _output(await self._sandbox.commands.run(
+            command, opts=self._build_run_command_opts(sdk, cwd, self._merge_env(env), timeout_sec, user)))
+        return ExecResult(stdout=stdout, stderr=stderr, return_code=code)
 
     async def _safe_kill(self, sandbox: Any) -> None:
         # The SDK kill deletes; Brainbox teardown is owned by _release.

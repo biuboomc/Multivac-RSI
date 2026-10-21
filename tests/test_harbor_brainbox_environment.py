@@ -2,13 +2,15 @@
 import asyncio
 import hashlib
 import json
+import shlex
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("harbor")
 pytest.importorskip("opensandbox")
 
-from harbor.models.task.config import EnvironmentConfig  # noqa: E402
+from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy  # noqa: E402
 from harbor.models.trial.paths import TrialPaths  # noqa: E402
 from rsiplat.harbor_environments import brainbox as module  # noqa: E402
 
@@ -42,9 +44,42 @@ class FakeManagement:
         self.calls.append(("delete", sandbox_id))
 
 
+def execution(code=0, stdout="", stderr=""):
+    # One message per line without its newline, as the OpenSandbox SDK streams them.
+    return SimpleNamespace(exit_code=code, error=None, logs=SimpleNamespace(
+        stdout=[SimpleNamespace(text=line) for line in stdout.splitlines()],
+        stderr=[SimpleNamespace(text=line) for line in stderr.splitlines()]))
+
+
+ISOLATED = execution(0, "interfaces=lo\ncapeff=00000000000005fb\nloopback=down\n")
+
+
+class FakeCommands:
+    def __init__(self, replies):
+        self.replies, self.calls = replies, []
+
+    async def run(self, command, opts=None):
+        self.calls.append((command, opts))
+        if command == module._OFFLINE_SETUP:
+            return self.replies.get("setup", execution(0))
+        if command == module.offline_command(module._OFFLINE_CHECK):
+            return self.replies.get("check", ISOLATED)
+        return execution(0, "ran")
+
+
+class FakeOpts(dict):
+    model_fields = {"uid": None}
+
+    def __init__(self, **kwargs):
+        super().__init__(kwargs)
+
+
 class FakeSandbox:
+    replies = {}
+
     def __init__(self):
         self.closed = self.killed = False
+        self.commands = FakeCommands(FakeSandbox.replies)
 
     async def close(self):
         self.closed = True
@@ -67,6 +102,7 @@ class FakeSdkSandbox:
 def env_factory(tmp_path, monkeypatch):
     FakeManagement.instances.clear()
     FakeSdkSandbox.connected.clear()
+    FakeSandbox.replies = {}
     monkeypatch.setattr(module, "BrainboxClient", FakeManagement)
     monkeypatch.setenv("TEST_BRAINBOX_KEY", "ak-000000:sk-111111")
     task_dir = tmp_path / "environment"
@@ -84,9 +120,11 @@ def env_factory(tmp_path, monkeypatch):
     return make
 
 
+SDK = {"Sandbox": FakeSdkSandbox, "ConnectionConfig": lambda **kwargs: kwargs, "RunCommandOpts": FakeOpts}
+
+
 def run_lifecycle(environment, delete):
-    sdk = {"Sandbox": FakeSdkSandbox, "ConnectionConfig": lambda **kwargs: kwargs}
-    environment._sandbox = asyncio.run(environment._create_sandbox(sdk))
+    environment._sandbox = asyncio.run(environment._create_sandbox(SDK))
     asyncio.run(environment.stop(delete=delete))
 
 
@@ -101,7 +139,7 @@ def test_dockerfile_is_mapped_to_the_configured_image_and_stop_keeps_the_record(
     assert sandbox_id == "sbx-1" and sandbox.closed and not sandbox.killed
     assert connection["domain"] == "https://box.example/brainbox" and connection["use_server_proxy"] is True
     events = [json.loads(line) for line in (tmp_path / "records.jsonl").read_text().splitlines()]
-    assert [event["event"] for event in events] == ["environment", "sandbox", "stopped"]
+    assert [event["event"] for event in events] == ["environment", "sandbox", "network", "stopped"]
     assert events[1]["environment_id"] == "env-1" and events[1]["sandbox_id"] == "sbx-1"
     assert "ak-000000" not in (tmp_path / "records.jsonl").read_text()
 
@@ -141,3 +179,84 @@ def test_api_base_can_come_from_the_environment(env_factory, monkeypatch):
     monkeypatch.delenv("TEST_BRAINBOX_API")
     with pytest.raises(ValueError, match="TEST_BRAINBOX_API"):
         env_factory(api_base=None, api_base_env="TEST_BRAINBOX_API")
+
+
+def records(tmp_path, event):
+    lines = (tmp_path / "records.jsonl").read_text().splitlines()
+    return [entry for entry in map(json.loads, lines) if entry["event"] == event]
+
+
+def test_offline_sandbox_runs_every_command_in_a_checked_loopback_only_namespace(env_factory, tmp_path):
+    environment = env_factory(network="none")
+    assert environment.capabilities.disable_internet
+    environment._sandbox = asyncio.run(environment._create_sandbox(SDK))
+    commands = environment._sandbox.commands.calls
+    (setup, setup_opts), (check, check_opts) = commands
+    assert setup == module._OFFLINE_SETUP and setup_opts["uid"] == 0
+    assert check == module.offline_command(module._OFFLINE_CHECK) and "uid" not in check_opts
+    result = asyncio.run(environment.exec("echo 'a b' > /tmp/x", cwd="/app", env={"K": "v"}))
+    command, opts = commands[-1]
+    assert result.stdout == "ran\n" and opts.working_directory == "/app" and opts.envs["K"] == "v"
+    argv = shlex.split(command)
+    assert argv[:3] == ["nsenter", "--net=" + module.OFFLINE_NAMESPACE, "--"]
+    assert "--bounding-set=-sys_admin" in argv and argv[-3:] == ["bash", "-c", "echo 'a b' > /tmp/x"]
+    [network] = records(tmp_path, "network")
+    assert network["mode"] == "none" and network["source"] == "config" and network["task_policy"] == "public"
+    assert network["interfaces"] == ["lo"] and network["loopback"] == "down"
+    asyncio.run(environment.stop(delete=False))
+
+
+def test_the_task_network_policy_decides_by_default(env_factory, tmp_path):
+    public = env_factory()
+    public._sandbox = asyncio.run(public._create_sandbox(SDK))
+    assert public._sandbox.commands.calls == []
+    asyncio.run(public.exec("echo hi"))
+    assert public._sandbox.commands.calls[-1][0] == "echo hi"
+    assert records(tmp_path, "network")[-1]["mode"] == "public"
+    closed = env_factory(network_policy=NetworkPolicy(network_mode=NetworkMode.NO_NETWORK))
+    closed._sandbox = asyncio.run(closed._create_sandbox(SDK))
+    asyncio.run(closed.exec("echo hi"))
+    assert closed._sandbox.commands.calls[-1][0] == module.offline_command("echo hi")
+    last = records(tmp_path, "network")[-1]
+    assert last["mode"] == "none" and last["source"] == "task" and last["task_policy"] == "no-network"
+
+
+@pytest.mark.parametrize("replies, message", [
+    ({"setup": execution(3, "", "offline network needs: nsenter")}, "setup failed"),
+    ({"check": execution(0, "interfaces=eth0,lo\ncapeff=00000000000005fb\nloopback=up\n")}, "check failed"),
+    ({"check": execution(0, "interfaces=lo\ncapeff=00000000002005fb\nloopback=up\n")}, "check failed"),
+    ({"check": execution(0, "interfaces=lo\ncapeff=00000000000005fb\n")}, "check failed"),
+])
+def test_an_unproven_isolation_stops_the_sandbox(env_factory, replies, message):
+    FakeSandbox.replies = replies
+    environment = env_factory(network="none")
+    with pytest.raises(RuntimeError, match=message):
+        asyncio.run(environment._create_sandbox(SDK))
+    assert FakeManagement.instances[-1].calls[-1] == ("stop", "sbx-1")
+
+
+def test_unknown_modes_allowlists_and_non_root_offline_commands_are_refused(env_factory):
+    with pytest.raises(ValueError, match="network must be one of"):
+        env_factory(network="public")
+    with pytest.raises(ValueError, match="allowlist"):
+        env_factory(network_policy=NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["pypi.org"]))
+    environment = env_factory(network="none")
+    environment._sandbox = asyncio.run(environment._create_sandbox(SDK))
+    with pytest.raises(ValueError, match="root only"):
+        asyncio.run(environment.exec("id", user=1000))
+    asyncio.run(environment.exec("id", user="root"))
+    assert environment._sandbox.commands.calls[-1][0] == module.offline_command("id")
+
+
+def test_exec_puts_back_the_newlines_brainbox_strips(env_factory):
+    environment = env_factory()
+    environment._sandbox = asyncio.run(environment._create_sandbox(SDK))
+    lines = SimpleNamespace(exit_code=None, error="boom", logs=SimpleNamespace(
+        stdout=[SimpleNamespace(text=t) for t in ("$ ls", "", "a b", "done\n")],
+        stderr=[SimpleNamespace(text="warn")]))
+
+    async def run(command, opts=None):
+        return lines
+    environment._sandbox.commands.run = run
+    result = asyncio.run(environment.exec("ls"))
+    assert result.stdout == "$ ls\n\na b\ndone\n" and result.stderr == "warn\n" and result.return_code == 1

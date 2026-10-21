@@ -184,6 +184,7 @@
               "lifecycle_minutes": 120,
               "template_prefix": "rsiplat-harbor",
               "sandbox_prefix": "rsiplat-aime26",
+              "network": "none",
               "api_base_env": "RSI_BRAINBOX_API_BASE"
             }
           },
