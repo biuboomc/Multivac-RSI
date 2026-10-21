@@ -222,7 +222,17 @@
           },
           "n_attempts": 4,
           "n_concurrent": 32,
-          "execution_timeout_s": 14400
+          "execution_timeout_s": 14400,
+          "retry": {
+            "max_retries": 4,
+            "include_exceptions": [
+              "EnvironmentStartTimeoutError",
+              "SandboxInternalException"
+            ],
+            "min_wait_sec": 60,
+            "max_wait_sec": 600,
+            "wait_multiplier": 2
+          }
         }
       },
       "sources": {
