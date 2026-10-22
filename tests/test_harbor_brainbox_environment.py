@@ -3,6 +3,8 @@ import asyncio
 import hashlib
 import json
 import shlex
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ pytest.importorskip("opensandbox")
 from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy  # noqa: E402
 from harbor.models.trial.paths import TrialPaths  # noqa: E402
 from rsiplat.harbor_environments import brainbox as module  # noqa: E402
+from rsiplat.sandboxes.brainbox import BrainboxClient  # noqa: E402
 
 DOCKERFILE = b"FROM base\nWORKDIR /app\n"
 IMAGE = "registry.example/task@sha256:" + "b" * 64
@@ -20,10 +23,14 @@ IMAGE = "registry.example/task@sha256:" + "b" * 64
 
 class FakeManagement:
     instances = []
+    threads = []
+    pending_polls = 0  # status checks that still report the sandbox queued; None: queued for good
+    create_gate = None  # an Event the create request waits for
 
     def __init__(self, **kwargs):
         self.project = kwargs["project"]
         self.calls = []
+        self.pending = FakeManagement.pending_polls
         FakeManagement.instances.append(self)
 
     def ensure_environment(self, spec):
@@ -32,10 +39,22 @@ class FakeManagement:
 
     def create_sandbox(self, environment_id, name, lifecycle_minutes):
         self.calls.append(("create", environment_id, name, lifecycle_minutes))
+        if FakeManagement.create_gate is not None:
+            FakeManagement.create_gate.wait(10)
         return {"id": "sbx-1"}
 
+    def poll_running(self, sandbox_id):
+        self.calls.append(("poll", sandbox_id))
+        FakeManagement.threads.append(threading.current_thread().name)
+        if self.pending is None or self.pending > 0:
+            self.pending = None if self.pending is None else self.pending - 1
+            return None
+        return {"id": sandbox_id}
+
     def wait_running(self, sandbox_id, timeout_s):
+        # The blocking client loop, polling as Brainbox is polled.
         self.calls.append(("wait", sandbox_id))
+        return BrainboxClient.wait_running(self, sandbox_id, timeout_s, interval_s=0.01)
 
     def stop_sandbox(self, sandbox_id):
         self.calls.append(("stop", sandbox_id))
@@ -101,6 +120,9 @@ class FakeSdkSandbox:
 @pytest.fixture
 def env_factory(tmp_path, monkeypatch):
     FakeManagement.instances.clear()
+    FakeManagement.threads.clear()
+    FakeManagement.pending_polls = 0
+    FakeManagement.create_gate = None
     FakeSdkSandbox.connected.clear()
     FakeSandbox.replies = {}
     monkeypatch.setattr(module, "BrainboxClient", FakeManagement)
@@ -134,7 +156,7 @@ def test_dockerfile_is_mapped_to_the_configured_image_and_stop_keeps_the_record(
     calls = FakeManagement.instances[-1].calls
     ensure = calls[0][1]
     assert ensure["image"] == {"uri": IMAGE} and ensure["name"].startswith("harbor-")
-    assert [call[0] for call in calls] == ["ensure", "create", "wait", "stop"]
+    assert [call[0] for call in calls] == ["ensure", "create", "poll", "stop"]
     sandbox_id, connection, sandbox = FakeSdkSandbox.connected[0]
     assert sandbox_id == "sbx-1" and sandbox.closed and not sandbox.killed
     assert connection["domain"] == "https://box.example/brainbox" and connection["use_server_proxy"] is True
@@ -168,6 +190,73 @@ def test_failed_connection_stops_the_created_sandbox(env_factory):
     with pytest.raises(RuntimeError, match="connect failed"):
         asyncio.run(environment._create_sandbox({"Sandbox": Refusing, "ConnectionConfig": lambda **kwargs: kwargs}))
     assert FakeManagement.instances[-1].calls[-1] == ("stop", "sbx-1")
+
+
+def test_a_queued_sandbox_is_polled_in_the_management_pool(env_factory):
+    FakeManagement.pending_polls = 3
+    run_lifecycle(env_factory(ready_poll_interval_sec=0.001), delete=False)
+    assert [call[0] for call in FakeManagement.instances[-1].calls] == [
+        "ensure", "create", "poll", "poll", "poll", "poll", "stop"]
+    assert FakeManagement.threads and all(name.startswith("brainbox-management") for name in FakeManagement.threads)
+
+
+def test_queued_sandboxes_leave_the_default_executor_free(env_factory):
+    # asyncio resolves host names in its default executor: sandboxes waiting in it
+    # stalled every new connection of the trials still running.
+    FakeManagement.pending_polls = None
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(2))
+        starts = [asyncio.create_task(env_factory(ready_poll_interval_sec=0.01)._create_sandbox(SDK))
+                  for _ in range(4)]
+        await asyncio.sleep(0.1)
+        try:
+            return await asyncio.wait_for(loop.run_in_executor(None, lambda: "free"), 2)
+        finally:
+            for start in starts:
+                start.cancel()
+            await asyncio.gather(*starts, return_exceptions=True)
+    assert asyncio.run(main()) == "free"
+    assert all(instance.calls[-1] == ("stop", "sbx-1") for instance in FakeManagement.instances)
+
+
+def test_a_start_timeout_cancels_the_wait_and_stops_the_queued_sandbox(env_factory, tmp_path):
+    FakeManagement.pending_polls = None
+    environment = env_factory(ready_poll_interval_sec=0.01)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(asyncio.wait_for(environment._create_sandbox(SDK), 0.2))
+    assert FakeManagement.instances[-1].calls[-1] == ("stop", "sbx-1")
+    assert records(tmp_path, "stopped")[-1]["sandbox_id"] == "sbx-1"
+    assert environment._brainbox_sandbox_id is None
+
+
+def test_a_start_cancelled_during_create_stops_the_sandbox_once_created(env_factory):
+    gate = FakeManagement.create_gate = threading.Event()
+    environment = env_factory()
+
+    async def main():
+        start = asyncio.create_task(environment._create_sandbox(SDK))
+        await asyncio.sleep(0.05)
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+        await environment.stop(delete=False)  # Harbor's teardown, before the create returns
+        gate.set()
+        for _ in range(500):
+            if FakeManagement.instances[-1].calls[-1] == ("stop", "sbx-1"):
+                return
+            await asyncio.sleep(0.01)
+    asyncio.run(main())
+    calls = [call[0] for call in FakeManagement.instances[-1].calls]
+    assert calls == ["ensure", "create", "stop"] and environment._brainbox_sandbox_id is None
+
+
+@pytest.mark.parametrize("setting", [{"management_threads": 0}, {"management_threads": True},
+                                     {"ready_poll_interval_sec": 0}, {"ready_poll_interval_sec": "2"}])
+def test_management_settings_must_be_positive(env_factory, setting):
+    with pytest.raises(ValueError, match="positive"):
+        env_factory(**setting)
 
 
 def test_api_base_can_come_from_the_environment(env_factory, monkeypatch):

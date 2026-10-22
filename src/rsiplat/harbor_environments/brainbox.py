@@ -25,6 +25,14 @@ grants no CAP_NET_ADMIN and no user namespaces, so loopback normally stays down
 there: no TCP/UDP at all, 127.0.0.1 included; abstract Unix sockets are shared
 by every command. Before the trial starts the namespace is checked from inside
 and recorded, loopback state included.
+
+Management calls (create, status, stop) run in a process-wide pool of
+``management_threads`` threads, never in asyncio's default executor: asyncio
+resolves host names there, so calls parked in it would stall every new
+connection the trials open. Waiting for a queued sandbox is one status request
+per ``ready_poll_interval_sec``, so Harbor's start timeout cancels the wait
+itself, and a sandbox whose start is cancelled is stopped, even one whose
+create request was still in flight.
 """
 from __future__ import annotations
 
@@ -33,7 +41,9 @@ import hashlib
 import json
 import os
 import shlex
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Mapping
@@ -97,6 +107,19 @@ def _facts(text: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
+_EXECUTORS: dict[int, ThreadPoolExecutor] = {}
+_EXECUTORS_LOCK = threading.Lock()
+
+
+def management_executor(threads: int) -> ThreadPoolExecutor:
+    """The process-wide pool of ``threads`` threads for Brainbox management calls."""
+    with _EXECUTORS_LOCK:
+        executor = _EXECUTORS.get(threads)
+        if executor is None:
+            executor = _EXECUTORS[threads] = ThreadPoolExecutor(threads, thread_name_prefix="brainbox-management")
+        return executor
+
+
 class BrainboxEnvironment(OpenSandboxEnvironment):
     def __init__(self, environment_dir: Path, environment_name: str, session_id: str, trial_paths: Any,
                  task_env_config: Any, *, project: str, api_base: str | None = None, api_base_env: str | None = None,
@@ -106,10 +129,18 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
                  lifecycle_minutes: int = 120, instance_capacity: int = 100, prewarm_size: int = 0,
                  template_prefix: str = "harbor", sandbox_prefix: str = "harbor",
                  management_timeout_sec: float = 60.0, hard_delete: bool = False,
-                 record_path: str | None = None, network: str = "task", **kwargs: Any) -> None:
+                 record_path: str | None = None, network: str = "task", management_threads: int = 32,
+                 ready_poll_interval_sec: float = 2.0, **kwargs: Any) -> None:
         if network not in NETWORK_MODES:
             raise ValueError(f"network must be one of {NETWORK_MODES}, got {network!r}")
+        if type(management_threads) is not int or management_threads <= 0:
+            raise ValueError("management_threads must be a positive integer")
+        if isinstance(ready_poll_interval_sec, bool) or not isinstance(ready_poll_interval_sec, (int, float)) \
+                or not ready_poll_interval_sec > 0:
+            raise ValueError("ready_poll_interval_sec must be a positive number")
         self._network = network
+        self._management_executor = management_executor(management_threads)
+        self._ready_poll_interval_sec = float(ready_poll_interval_sec)
         for reserved in ("domain", "api_key", "protocol", "use_server_proxy"):
             if reserved in kwargs:
                 raise ValueError(f"{reserved} is derived from api_base and the credential variables")
@@ -200,7 +231,6 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
             raise RuntimeError(f"Brainbox returned no sandbox id for {name}; reconcile by name")
         self._brainbox_sandbox_id = sandbox_id
         self._record("sandbox", environment_id=environment_id, sandbox_id=sandbox_id, name=name)
-        self._brainbox.wait_running(sandbox_id, self._ready_timeout_sec)
         return sandbox_id
 
     def _release(self, sandbox_id: str, delete: bool) -> None:
@@ -211,9 +241,36 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
             self._brainbox.stop_sandbox(sandbox_id)
             self._record("stopped", sandbox_id=sandbox_id)
 
+    async def _management(self, function: Any, *args: Any) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(self._management_executor, function, *args)
+
+    def _release_late(self, provisioning: asyncio.Future) -> None:
+        # The start was cancelled while the create request was in flight.
+        if provisioning.cancelled() or provisioning.exception() is not None:
+            return
+        sandbox_id = provisioning.result()
+        if self._brainbox_sandbox_id != sandbox_id:
+            return  # stop() already released it
+        self._brainbox_sandbox_id = None
+        self._management_executor.submit(self._release, sandbox_id, False)
+
+    async def _wait_running(self, sandbox_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._ready_timeout_sec
+        while await self._management(self._brainbox.poll_running, sandbox_id) is None:
+            if loop.time() >= deadline:
+                raise TimeoutError(f"Brainbox sandbox {sandbox_id} not running after {self._ready_timeout_sec}s")
+            await asyncio.sleep(self._ready_poll_interval_sec)
+
     async def _create_sandbox(self, sdk: dict[str, Any]) -> Any:
-        sandbox_id = await asyncio.to_thread(self._provision)
+        provisioning = asyncio.get_running_loop().run_in_executor(self._management_executor, self._provision)
         try:
+            sandbox_id = await asyncio.shield(provisioning)
+        except asyncio.CancelledError:
+            provisioning.add_done_callback(self._release_late)
+            raise
+        try:
+            await self._wait_running(sandbox_id)
             sandbox = await sdk["Sandbox"].connect(
                 sandbox_id, connection_config=self._build_connection_config(sdk),
                 connect_timeout=timedelta(seconds=self._ready_timeout_sec), skip_health_check=True)
@@ -222,7 +279,7 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
             await self._apply_network(sandbox, sdk, sandbox_id)
             return sandbox
         except BaseException:
-            await asyncio.to_thread(self._release, sandbox_id, False)
+            await self._management(self._release, sandbox_id, False)
             self._brainbox_sandbox_id = None
             raise
 
@@ -280,4 +337,4 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
         finally:
             sandbox_id, self._brainbox_sandbox_id = self._brainbox_sandbox_id, None
             if sandbox_id:
-                await asyncio.to_thread(self._release, sandbox_id, delete)
+                await self._management(self._release, sandbox_id, delete)

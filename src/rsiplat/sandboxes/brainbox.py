@@ -266,17 +266,24 @@ class BrainboxClient:
     def delete_sandbox(self, sandbox_id: str) -> None:
         self.request("DELETE", f"/sandboxes/{sandbox_id}", expected=(204,))
 
+    def poll_running(self, sandbox_id: str) -> dict[str, Any] | None:
+        """One status check: the redacted record once running, None while it is still starting."""
+        info = self.get_sandbox(sandbox_id)
+        state = _state(info)
+        if state in _RUNNING:
+            return redact(info)
+        if state in _TERMINAL:
+            raise BrainboxError(f"Brainbox sandbox {sandbox_id} entered {state} before running")
+        return None
+
     def wait_running(self, sandbox_id: str, timeout_s: float, interval_s: float = 2.0,
                      sleep: Callable[[float], None] = time.sleep,
                      clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
         deadline = clock() + timeout_s
         while True:
-            info = self.get_sandbox(sandbox_id)
-            state = _state(info)
-            if state in _RUNNING:
-                return redact(info)
-            if state in _TERMINAL:
-                raise BrainboxError(f"Brainbox sandbox {sandbox_id} entered {state} before running")
+            info = self.poll_running(sandbox_id)
+            if info is not None:
+                return info
             if clock() >= deadline:
-                raise TimeoutError(f"Brainbox sandbox {sandbox_id} not running after {timeout_s}s; state={state or '?'}")
+                raise TimeoutError(f"Brainbox sandbox {sandbox_id} not running after {timeout_s}s")
             sleep(interval_s)
