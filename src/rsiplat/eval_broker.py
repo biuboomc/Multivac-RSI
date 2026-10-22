@@ -44,6 +44,11 @@ class EvalBrokerError(LeaseRejected):
     """Policy failure on the agent eval ops."""
 
 
+def _retry_reference_hint(reference_id: str, status: str) -> str:
+    return (f"the {reference_id} reference evaluation {status}; request it again with retry_failed "
+            f"(rsiplat eval submit-reference {reference_id} --retry-failed)")
+
+
 def _new_attempt_id() -> str:
     return "att-" + uuid.uuid4().hex[:10]
 
@@ -523,7 +528,10 @@ class EvalBroker:
             if previous:
                 status = self.attempt_status({"attempt_id": previous})
                 if not retry_failed or status["status"] not in {"failed", "cancelled"}:
-                    return {**status, "accepted": True, "reference_id": rid}
+                    response = {**status, "accepted": True, "reference_id": rid}
+                    if status["status"] in {"failed", "cancelled"}:
+                        response["next_step"] = _retry_reference_hint(rid, status["status"])
+                    return response
             # Reference scoring consumes wall time/compute, but no trained attempt.
             elapsed = max(0.0, time.time() - self._started_at_wall) if self._resume else time.monotonic() - self._started_at
             reason = self.iteration_stop.reject_submit(completed_attempts=0, elapsed_s=elapsed)
@@ -576,7 +584,11 @@ class EvalBroker:
         if isinstance(baseline, Mapping) and baseline.get("required") and baseline.get("reference_id"):
             rid = str(baseline["reference_id"])
             reference = self._reference_attempts.get(rid)
-            if reference is None or self.attempt_status({"attempt_id": reference})["status"] != "completed":
+            status = None if reference is None else self.attempt_status({"attempt_id": reference})["status"]
+            if status in {"failed", "cancelled"}:
+                raise EvalBrokerError(_retry_reference_hint(rid, status) + "; it must complete before candidates are evaluated",
+                                      "policy")
+            if status != "completed":
                 raise EvalBrokerError("request and complete the configured reference evaluation first", "policy")
         asynchronous = req.get("async", self.evaluation_target.get("execution_mode") == "async")
         if not isinstance(asynchronous, bool):

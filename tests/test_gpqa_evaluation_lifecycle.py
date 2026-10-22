@@ -114,7 +114,10 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
         if fail_first_baseline:
             assert status["status"] == "failed"
             assert "private evaluator" not in json.dumps(status)
-            assert broker.submit_reference({"reference_id":"pristine_model"})["attempt_id"] == ack["attempt_id"]
+            with pytest.raises(EvalBrokerError, match="--retry-failed"):
+                broker.submit_attempt({"kind":"weights", "path":"candidate"})
+            unchanged = broker.submit_reference({"reference_id":"pristine_model"})
+            assert unchanged["attempt_id"] == ack["attempt_id"] and "--retry-failed" in unchanged["next_step"]
             previous = ack["attempt_id"]
             ack = gate.handle({"op":"eval.submit_reference", "reference_id":"pristine_model", "retry_failed":True})["result"]
             assert ack["attempt_id"] != previous

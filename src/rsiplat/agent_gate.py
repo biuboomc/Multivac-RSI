@@ -17,6 +17,7 @@ from __future__ import annotations
 import enum
 import hmac
 import json
+import logging
 from datetime import datetime, timezone
 import os
 import shutil
@@ -44,6 +45,9 @@ from rsiplat.compute.lease import (
     Role,
     Usage,
 )
+
+# Unexpected operation failures go to the controller's stderr, which only the Host reads.
+_LOG = logging.getLogger(__name__)
 
 # Env var name documented for agents / work units.
 AGENT_GATE_ENV = "RSI_AGENT_GATE"
@@ -210,8 +214,9 @@ class AgentGateHandler:
                 selected=self._training_action if op.startswith('train.') else self._inference_action
                 if selected is None:raise TaskActionError('research operation is not configured')
                 try:return _ok(selected.call(op.split('.',1)[1],{key:value for key,value in req.items() if key!='op'}))
-                except TaskActionError:raise
+                except (TaskActionError,LeaseRejected):raise  # written for the Agent, e.g. evaluation policy
                 except Exception as error:
+                    _LOG.error('research operation %s failed',op,exc_info=error)
                     raise TaskActionError('research operation failed; private diagnostics retained') from error
             if op.startswith("layer."):
                 from rsiplat.child_runs import ChildRunError
@@ -225,6 +230,7 @@ class AgentGateHandler:
                 except ChildRunError as error:
                     return _err(error, typ="LayerError", code=error.code)
                 except Exception as error:
+                    _LOG.error("layer operation %s failed", op, exc_info=error)
                     raise ChildRunError("layer operation failed; diagnostics retained by Host") from error
             if op.startswith("action."):
                 from rsiplat.task_actions import TaskActionError
@@ -241,9 +247,10 @@ class AgentGateHandler:
                     raise ValueError("task action name and payload are required")
                 try:
                     return _ok(self._task_actions.call(name, operation, payload))
-                except TaskActionError:
+                except (TaskActionError, LeaseRejected):
                     raise
                 except Exception as error:
+                    _LOG.error("task action %s.%s failed", name, operation, exc_info=error)
                     raise TaskActionError("task action operation failed; private diagnostics retained") from error
             if op == "ping":
                 return _ok({"pong": True})
