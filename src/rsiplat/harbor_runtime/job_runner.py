@@ -12,17 +12,30 @@ trials that raised are listed by exception type for diagnostics.
 An optional ``retry`` policy reruns a trial whose exception type it names.
 Harbor removes a retried attempt's directory, so every attempt's outcome is
 also appended to the attempts log and counted in the scores.
+
+asyncio's default executor runs blocking calls for every trial, and resolves
+the host name of every new connection. Its size is ``runtime_threads`` from the
+protocol (default twice ``n_concurrent``), never derived from the machine's CPU
+count.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Outcomes of the candidate itself: always scored, never retried.
 SCORED_EXCEPTIONS = frozenset({"AgentTimeoutError", "VerifierTimeoutError", "RewardFileNotFoundError",
                                "RewardFileEmptyError", "VerifierOutputParseError", "ApiUsageLimitError"})
+
+
+def runtime_executor(protocol):
+    threads = protocol.get("runtime_threads", 2 * int(protocol["n_concurrent"]))
+    if type(threads) is not int or threads <= 0:
+        raise ValueError("runtime_threads must be a positive integer")
+    return ThreadPoolExecutor(threads, thread_name_prefix="harbor-runtime")
 
 
 def build_job_config(protocol, *, api_base, jobs_dir, job_name):
@@ -80,6 +93,7 @@ def summarize_attempts(attempts):
 
 async def run(protocol, *, api_base, jobs_dir, job_name, attempts_log=None):
     from harbor import Job
+    asyncio.get_running_loop().set_default_executor(runtime_executor(protocol))
     job = await Job.create(build_job_config(protocol, api_base=api_base, jobs_dir=jobs_dir, job_name=job_name))
     attempts = []
 

@@ -62,16 +62,21 @@ class HarborWeightsEvaluation:
     ``max_parallel_evaluations`` (default 1): how many submitted evaluations run at once, each with its
     own serving lease and ``n_concurrent`` sandboxes; the rest wait in submission order. It is not part
     of the evaluation identity.
+    ``runtime_threads`` (default twice ``n_concurrent``): threads of the Harbor job runner's asyncio
+    default executor, which also resolves host names for every trial connection. Configured, never
+    derived from the machine's CPU count; not part of the evaluation identity.
     """
 
     def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
                  credential_files=None, served_model="candidate", delete_environment=True,
                  candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400, retry=None,
-                 max_parallel_evaluations=1):
+                 max_parallel_evaluations=1, runtime_threads=None):
         if candidate_source not in ("training_service", "agent"):
             raise ValueError("candidate_source must be training_service or agent")
+        if runtime_threads is None and type(n_concurrent) is int:
+            runtime_threads = 2 * n_concurrent
         for name, value in (("n_attempts", n_attempts), ("n_concurrent", n_concurrent),
-                            ("max_parallel_evaluations", max_parallel_evaluations)):
+                            ("max_parallel_evaluations", max_parallel_evaluations), ("runtime_threads", runtime_threads)):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         if not Path(harbor_python).is_absolute() or not Path(harbor_python).is_file():
@@ -88,6 +93,7 @@ class HarborWeightsEvaluation:
         self.served_model, self.candidate_source = served_model, candidate_source
         self.timeouts = {"queue_timeout_s": float(queue_timeout_s), "execution_timeout_s": float(execution_timeout_s)}
         self.max_parallel_evaluations = max_parallel_evaluations
+        self.runtime_threads = runtime_threads
         self.scorer = None
 
     def prepare(self, context):
@@ -158,7 +164,7 @@ class HarborWeightsEvaluation:
         self.scorer = HarborWeightsScorer(host, workspace, protocol=self.protocol, harbor_python=self.harbor_python,
                                           serve=self.serve, credential_files=self.credential_files,
                                           candidate_authorizer=authorize, max_parallel=self.max_parallel_evaluations,
-                                          **self.timeouts)
+                                          runtime_threads=self.runtime_threads, **self.timeouts)
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
                                    max_parallel=self.max_parallel_evaluations,
                                    baseline_receipt_path=host.run_dir / "heval/baseline_receipt.json")

@@ -224,6 +224,7 @@
           "n_attempts": 4,
           "n_concurrent": 32,
           "max_parallel_evaluations": 1,
+          "runtime_threads": 64,
           "execution_timeout_s": 14400,
           "retry": {
             "max_retries": 4,

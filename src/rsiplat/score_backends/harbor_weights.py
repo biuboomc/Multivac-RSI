@@ -65,21 +65,34 @@ class HarborWeightsScorer:
     """Serve a checkpoint, run the configured Harbor job against it, return scores."""
 
     def __init__(self, host, rsi_root, *, protocol, harbor_python, serve, credential_files, candidate_authorizer=None,
-                 queue_timeout_s=172800.0, execution_timeout_s=14400.0, max_parallel=1):
+                 queue_timeout_s=172800.0, execution_timeout_s=14400.0, max_parallel=1, runtime_threads=None):
         if "@sha256:" not in str(serve.get("image", "")):
             raise ValueError("Harbor serving image must be digest-pinned")
         if candidate_authorizer is not None and not callable(candidate_authorizer):
             raise ValueError("candidate_authorizer must be callable")
         if type(max_parallel) is not int or max_parallel <= 0:
             raise ValueError("max_parallel must be a positive integer")
+        if runtime_threads is not None and (type(runtime_threads) is not int or runtime_threads <= 0):
+            raise ValueError("runtime_threads must be a positive integer")
         self.host, self.rsi_root = host, Path(rsi_root).resolve()
         self.protocol, self.harbor_python, self.serve = dict(protocol), str(harbor_python), dict(serve)
         self.credential_files = dict(credential_files)
         self.candidate_authorizer = candidate_authorizer
         self.queue_timeout_s, self.execution_timeout_s = float(queue_timeout_s), float(execution_timeout_s)
         self.baseline_reference = None
+        self.runtime_threads = runtime_threads
         # Each evaluation has its own lease, evidence directory and proxy port.
         self._slots = threading.BoundedSemaphore(max_parallel)
+
+    def job_protocol(self, record_path):
+        """The job runner's protocol: the evaluated job plus execution-only settings."""
+        job = {key: self.protocol[key] for key in ("dataset", "agent", "environment", "n_attempts", "n_concurrent",
+                                                   "delete_environment", "retry") if key in self.protocol}
+        job["environment"] = {**job["environment"], "kwargs": {**job["environment"].get("kwargs", {}),
+                                                               "record_path": str(record_path)}}
+        if self.runtime_threads is not None:
+            job["runtime_threads"] = self.runtime_threads
+        return job
 
     def _candidate(self, path, *, baseline, provenance):
         candidate = Path(path).resolve()
@@ -168,10 +181,7 @@ class HarborWeightsScorer:
             if not line:
                 raise RuntimeError("Harbor token proxy failed to start; see Host proxy.stderr")
             api_base = json.loads(line)["listening"]
-            job = {key: self.protocol[key] for key in ("dataset", "agent", "environment", "n_attempts", "n_concurrent",
-                                                       "delete_environment", "retry") if key in self.protocol}
-            job["environment"] = {**job["environment"], "kwargs": {**job["environment"].get("kwargs", {}),
-                                                                   "record_path": str(evidence / "environment_records.jsonl")}}
+            job = self.job_protocol(evidence / "environment_records.jsonl")
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
             with (evidence / "job.log").open("w") as log:
                 result = subprocess.run([self.harbor_python, "-m", "rsiplat.harbor_runtime.job_runner", "--protocol",

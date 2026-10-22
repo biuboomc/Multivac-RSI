@@ -143,9 +143,27 @@ def test_parallel_evaluations_must_be_a_positive_integer(tmp_path):
     from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
     options=dict(dataset={},agent={},environment={},proxy={},serve={},harbor_python=sys.executable)
     assert HarborWeightsEvaluation(**options).max_parallel_evaluations==1
+    assert HarborWeightsEvaluation(**options,n_concurrent=32).runtime_threads==64
+    assert HarborWeightsEvaluation(**options,runtime_threads=80).runtime_threads==80
     for bad in (0,True,"2"):
+        with pytest.raises(ValueError,match="runtime_threads"):
+            HarborWeightsEvaluation(**options,runtime_threads=bad)
+        with pytest.raises(ValueError,match="runtime_threads"):
+            hw.HarborWeightsScorer(None,tmp_path,protocol={},harbor_python=sys.executable,
+                                   serve={"image":"img@sha256:"+"0"*64},credential_files={},runtime_threads=bad)
         with pytest.raises(ValueError,match="max_parallel_evaluations"):
             HarborWeightsEvaluation(**options,max_parallel_evaluations=bad)
         with pytest.raises(ValueError,match="max_parallel"):
             hw.HarborWeightsScorer(None,tmp_path,protocol={},harbor_python=sys.executable,
                                    serve={"image":"img@sha256:"+"0"*64},credential_files={},max_parallel=bad)
+
+
+def test_the_job_runner_protocol_carries_the_configured_runtime_threads(tmp_path):
+    import rsiplat.score_backends.harbor_weights as hw
+    protocol={"dataset":{"path":"d"},"agent":{"name":"terminus-2"},"environment":{"kwargs":{"network":"none"}},
+              "n_attempts":4,"n_concurrent":32,"proxy":{},"served_model":"m"}
+    scorer=hw.HarborWeightsScorer(None,tmp_path,protocol=protocol,harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64},credential_files={},runtime_threads=64)
+    job=scorer.job_protocol(tmp_path/"records.jsonl")
+    assert job["runtime_threads"]==64 and job["n_concurrent"]==32 and "proxy" not in job
+    assert job["environment"]["kwargs"]=={"network":"none","record_path":str(tmp_path/"records.jsonl")}

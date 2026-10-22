@@ -2,7 +2,8 @@
 from types import SimpleNamespace
 import pytest
 pytest.importorskip("harbor")
-from rsiplat.harbor_runtime.job_runner import SCORED_EXCEPTIONS,build_job_config,extract_scores,summarize_attempts
+from rsiplat.harbor_runtime.job_runner import (SCORED_EXCEPTIONS,build_job_config,extract_scores,runtime_executor,
+                                               summarize_attempts)
 
 
 def test_protocol_builds_registered_environment_and_agent(tmp_path):
@@ -43,3 +44,13 @@ def test_every_attempt_before_a_trials_last_counts_as_a_retry():
               {"trial_name":"a","exception_type":"EnvironmentStartTimeoutError"},{"trial_name":"a","exception_type":None}]
     assert summarize_attempts(attempts)=={"n_attempts_run":4,"n_retries":2,
         "retried_by_type":{"SandboxInternalException":1,"EnvironmentStartTimeoutError":1}}
+
+
+def test_the_default_executor_is_sized_by_configuration_not_the_machine(monkeypatch):
+    import os
+    monkeypatch.setattr(os,"cpu_count",lambda:1)
+    assert runtime_executor({"n_concurrent":32})._max_workers==64
+    assert runtime_executor({"n_concurrent":32,"runtime_threads":80})._max_workers==80
+    for bad in (0,True,"8"):
+        with pytest.raises(ValueError,match="runtime_threads"):
+            runtime_executor({"n_concurrent":4,"runtime_threads":bad})
