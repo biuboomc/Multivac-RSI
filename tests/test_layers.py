@@ -545,6 +545,9 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
         LayerEvaluation(base_config=base, layers=layers[:1], base_patch=["preset.json"])
     with pytest.raises(ValueError, match="harness_profile"):
         LayerEvaluation(base_config={"agent": {}}, layers=layers[:1])._lower(host)
+    # A base patch can name the harness of a task config that has none.
+    named = {"agent": {"harness_profile": str(base_h)}}
+    assert LayerEvaluation(base_config={"agent": {}}, layers=layers[:1], base_patch=named)._lower(host)[2] == base_h
     for kwargs, message in (({"layers": []}, "layers lists"), ({"layers": [{"x": 1}]}, "unknown fields"),
                             ({"layers": layers}, "layer_harness"), ({"base_config": "relative.json"}, "absolute"),
                             ({"layers": [{"activation": {"plugin": "nope"}}]}, "not registered"),

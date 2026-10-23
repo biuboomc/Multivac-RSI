@@ -9,7 +9,9 @@ evaluation, so the evaluation target registered here refuses every request.
 fewer, down to ``base_config``, the base task run (L0). ``base_patch`` lists
 merge patches for the base config, each an object or an absolute path
 (``{config_dir}/...``) to a JSON patch file such as an access preset; files
-are read once here, so the stack records the patches it ran with.
+are read once here, so the stack records the patches it ran with. The base
+config with its patches must name ``agent.harness_profile``, the harness L1
+improves, so a patch can add it to a task config that has none.
 """
 from __future__ import annotations
 
@@ -134,12 +136,14 @@ class LayerEvaluation:
         from rsiplat.run_config import RunConfig
         if self.index == 1:
             if isinstance(self.base_config, dict):
-                harness = (self.base_config.get("agent") or {}).get("harness_profile")
+                from rsiplat.child_runs import apply_overlays
+                harness = (apply_overlays(self.base_config, self.base_patch).get("agent") or {}).get("harness_profile")
                 harness = Path(harness) if isinstance(harness, str) and Path(harness).is_absolute() else None
             else:
-                harness = RunConfig.load(self.base_config).harness_profile
+                harness = RunConfig.load(self.base_config, overlay=self.base_patch).harness_profile
             if harness is None:
-                raise ValueError("the base task config must name agent.harness_profile, the harness L1 improves")
+                raise ValueError("the base task config or base_patch must name agent.harness_profile, "
+                                 "the harness L1 improves")
             return self.base_config, self.base_patch, harness, False
         from rsiplat.config_snapshot import thaw_json
         config = host.run_config
