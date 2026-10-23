@@ -2,7 +2,8 @@
 
 Usage:
     python scripts/launch_example.py --site examples/sites/SITE.json \
-        EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID] [--patch FRAGMENT ...]
+        EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID] [--patch FRAGMENT ...] \
+        [--from-node SOURCE_RUN_ID[:NODE]]
 
 Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json`` and
 the merge patches ``examples/config_fragments/FRAGMENT.json`` applied in order
@@ -24,6 +25,12 @@ A self-iteration run advances its generations itself (``self_iteration.generatio
 ``--parent-run`` only continues from a finished run, or one of its generations
 (``RUN_ID/generations/gen<k>``), under the site's runs root; that run's promotion
 decision selects the model or harness this run begins from.
+
+``--from-node`` starts the new run from a recorded node of an earlier run under
+the site's runs root (``startup`` by default; see ``rsiplat.run_nodes``). The
+example, fragments and snapshot must be the ones that run used; only the run
+id differs. The site's ``storage`` limits are added to the run config, and a
+launch is refused while the runs volume has less free space than its floor.
 
 The committed HEAD is archived into an immutable snapshot, so a running
 controller never sees later edits. Credentials are read from their files into
@@ -107,6 +114,9 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
     if isinstance(agent.get("harness_profile"), str):
         agent["harness_profile"] = str((example.parent / agent["harness_profile"]).resolve())
     _walk_compute(config, site)
+    if "storage" in site:
+        # Every run the launch starts, a layer stack's base run included, gets the site's disk limits.
+        config.setdefault("storage", dict(site["storage"]))
     agent["session_id"] = run_id
     agent["worker"]["runtime_source_root"] = str(snap)
     _bind_children(config, site, snap, run_id)
@@ -140,7 +150,7 @@ def _bind_children(value, site: dict, snap: Path, run_id: str) -> None:
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
-                  patches=()) -> dict:
+                  patches=(), from_node: str | None = None) -> dict:
     from rsiplat.child_runs import merge_overlay
     example = snap / "examples/run_configs" / f"{example_name}.json"
     config = _bind_config(site, snap, example, run_id)
@@ -164,7 +174,28 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
             iteration["parent"] = str(parent)
     elif parent_run is not None:
         raise ValueError("--parent-run requires an example with a self_iteration section")
+    if from_node is not None:
+        source, _, node = from_node.partition(":")
+        source_dir = Path(site["runs_root"]) / source
+        if not source or "/" in source or not (source_dir / "control/nodes" / (node or "startup") / "node.json").is_file():
+            raise ValueError(f"run has no recorded node to start from: {from_node}")
+        config["fork"] = {"source_run": str(source_dir), "node": node or "startup"}
     return config
+
+
+def storage_check(site: dict) -> dict:
+    """Refuse a launch below the site's free-space floor; report it below the warning level."""
+    if "storage" not in site:
+        return {}
+    from rsiplat.storage import free_bytes, parse_storage
+    limits = parse_storage(site["storage"])
+    free = free_bytes(site["runs_root"])
+    if limits["min_free_bytes"] is not None and free < limits["min_free_bytes"]:
+        raise SystemExit(f"runs volume has {free} free bytes, below the site floor {limits['min_free_bytes']}; "
+                         "free space first (python -m rsiplat.storage status)")
+    if limits["warn_free_bytes"] is not None and free < limits["warn_free_bytes"]:
+        return {"storage_warning": f"runs volume has {free} free bytes, below {limits['warn_free_bytes']}"}
+    return {}
 
 
 def controller_env(site: dict, snap: Path, run_id: str) -> dict:
@@ -193,10 +224,12 @@ def main(argv=None) -> int:
     parser.add_argument("--patch", action="append", default=[],
                         help="examples/config_fragments/<name>.json merged into the config, in order; "
                              "{config_dir} in a fragment is the example's folder")
+    parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
     args = parser.parse_args(argv)
     site = load_site(args.site)
+    storage = storage_check(site)
     snap, commit = snapshot(site)
-    config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch)
+    config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch, args.from_node)
     launch_dir = Path(site["records_root"]) / args.run_id
     launch_dir.mkdir(parents=True, exist_ok=False)
     (launch_dir / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
@@ -210,7 +243,7 @@ def main(argv=None) -> int:
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
                "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
-               "parent_run": args.parent_run, "patches": args.patch}
+               "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node, **storage}
     if checked.returncode != 0 or args.check_only:
         print(json.dumps(summary))
         return 0 if checked.returncode == 0 else 1

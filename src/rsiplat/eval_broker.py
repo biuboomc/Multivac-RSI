@@ -564,6 +564,107 @@ class EvalBroker:
             return {"attempt_id": aid, "accepted": True, "reference_id": rid,
                     "status": self.attempt_status({"attempt_id": aid})["status"], "evaluation_handle": handle.agent_projection()}
 
+    def adopt_reference(self, reference_id: str, evidence: Path) -> Path:
+        """Take over a completed reference evaluation retained at a run node.
+
+        ``evidence`` holds the node's ``backend_state.json`` (and the
+        evaluator's ``receipt.json``). They must describe exactly the
+        evaluation this run would request now: the same target, evaluator and
+        frozen reference. The state is re-homed under this run's evaluation
+        directory and restored through the backend, as a resumed run restores
+        it, so the Agent observes the same attempt, timing and metrics. The
+        original files are kept under ``adopted/``. Returns the evaluation
+        directory.
+        """
+        from rsiplat.adapters import EvaluationReceipt
+        from rsiplat.evaluation_backend import (API_VERSION, STATE_VERSION, EvaluationExecutionError,
+                                                EvaluationHandle, _digest, validate_evaluation_receipt)
+        evidence = Path(evidence)
+        with self._evaluation_result_lock:
+            if reference_id not in self._reference_candidates:
+                raise EvalBrokerError("unknown evaluation reference_id", "policy")
+            if reference_id in self._reference_attempts:
+                raise EvalBrokerError("reference was already requested in this run", "policy")
+            if self.evaluation_backend is None or self._state_path is None:
+                raise EvalBrokerError("adopting a reference requires a lifecycle backend and retained state", "policy")
+            try:
+                original = (evidence / "backend_state.json").read_text(encoding="utf-8")
+                document = json.loads(original)
+                digest = document.pop("sha256")
+                if digest != _digest(document):
+                    raise ValueError("evaluation state integrity mismatch")
+                if ((document["schema_version"], document["state_schema_version"], document["state"])
+                        != (API_VERSION, STATE_VERSION, "completed") or not isinstance(document["receipt"], dict)):
+                    raise ValueError("node reference is not a completed evaluation")
+                context = document["target"]["execution_context"]
+                aid = context["attempt_id"]
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                raise EvalBrokerError("node reference evidence cannot be adopted", "runtime") from error
+            if not isinstance(aid, str) or not re.fullmatch(r"ref-[0-9a-f]{32}", aid) or aid in self._claimed_attempt_ids:
+                raise EvalBrokerError("node reference attempt identity is invalid here", "runtime")
+            if document["backend"] != self._evaluation_capabilities.name:
+                raise EvalBrokerError("node reference was evaluated by a different backend", "policy")
+            _path, candidate = self._reference_candidates[reference_id]
+            expected = thaw_json(self.evaluation_target)
+            expected["execution_context"] = {"attempt_id": aid, "candidate_sha256": candidate, "purpose": "reference",
+                                             "reference_id": reference_id, "requester": context.get("requester")}
+            if (context.get("requester") not in {item.value for item in Requester}
+                    or document["target"] != expected or document["target_sha256"] != _digest(expected)):
+                raise EvalBrokerError("node reference was evaluated under a different target or reference", "policy")
+            try:
+                validate_evaluation_receipt(EvaluationReceipt(**document["receipt"]), expected, candidate_sha256=candidate)
+            except (EvaluationExecutionError, TypeError) as error:
+                raise EvalBrokerError("node reference receipt is invalid for this run", "policy") from error
+            root = self._state_path.parent / "evaluation_runs" / aid
+            source = document["run_dir"]
+            def rehome(value):
+                if isinstance(value, str) and (value == source or value.startswith(source + "/")):
+                    return str(root) + value[len(source):]
+                return value
+            root.mkdir(parents=True)
+            (root / "adopted").mkdir()
+            (root / "adopted/backend_state.json").write_text(original, encoding="utf-8")
+            document["run_dir"] = str(root)
+            document["receipt"]["artifact"] = rehome(document["receipt"].get("artifact"))
+            document["sha256"] = _digest(document)
+            if (evidence / "receipt.json").is_file():
+                text = (evidence / "receipt.json").read_text(encoding="utf-8")
+                (root / "adopted/receipt.json").write_text(text, encoding="utf-8")
+                receipt = json.loads(text)
+                receipt["artifact"] = rehome(receipt.get("artifact"))
+                (root / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            (root / "backend_state.json").write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n",
+                                                     encoding="utf-8")
+            handle = EvaluationHandle(document["id"], document["backend"], root)
+            self._resume_evaluation(aid, handle)
+            self._pending_evaluations[aid] = {"handle": handle, "reference_id": reference_id,
+                                              "candidate_sha256": candidate, "finalized": False, "error": None}
+            self._reference_attempts[reference_id] = aid
+            self._claimed_attempt_ids.add(aid)
+            self._persist_state()
+            self.monitor.note_gate("reference_adopted", ok=True, reference_id=reference_id, attempt_id=aid,
+                                   evaluation_handle=handle.id, candidate_sha256=candidate, source_state_sha256=digest)
+            if self.attempt_status({"attempt_id": aid})["status"] != "completed":
+                raise EvalBrokerError("adopted reference did not restore as completed", "runtime")
+            return root
+
+    def shift_start(self, offset_s: float) -> None:
+        """Count a phase this session continues from (a run node's) as already elapsed."""
+        if type(offset_s) not in (int, float) or not math.isfinite(offset_s) or offset_s < 0:
+            raise ValueError("start offset must be a finite nonnegative number")
+        self._started_at -= offset_s
+        self._started_at_wall -= offset_s
+        self._persist_state()
+
+    def reference_evidence(self) -> dict[str, dict[str, Any]]:
+        """Completed reference evaluations and where their retained evidence is."""
+        evidence = {}
+        for rid, aid in sorted(self._reference_attempts.items()):
+            if self.attempt_status({"attempt_id": aid})["status"] == "completed":
+                evidence[rid] = {"attempt_id": aid, "candidate_sha256": self._reference_candidates[rid][1],
+                                 "evaluation_dir": self._pending_evaluations[aid]["handle"].run_dir}
+        return evidence
+
     def submit_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:
         if set(req)&{'artifact_ref','candidate_ref','artifact_binding'}:
             raise EvalBrokerError('raw candidate artifact references are not an Agent submission source','policy')

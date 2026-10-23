@@ -5,6 +5,13 @@ workspace seeds, references, the final protocol and a registered evaluation
 plugin (rsiplat.task_evaluations). The setup never launches research turns or
 chooses the Agent's next experiment.
 
+``baseline_before_agent`` evaluates the configured baseline reference
+(``evaluation.baseline.reference_id``) after the worker is bound and before the
+Agent starts, retrying a failed evaluation up to ``BASELINE_RETRIES`` times; the
+Agent then starts with the reference measured. That moment is the run's
+startup node (``rsiplat.run_nodes``): a run started from it replays the setup
+and adopts the node's completed reference instead of evaluating it again.
+
 ``overrides`` replaces, for this run, package budget fields, the iteration
 stop policy and the access policy: per-role policy fields (``roles``), the
 Agent-requestable roles, the service-only roles, per-role lease images
@@ -35,6 +42,7 @@ from rsiplat.task_evaluation import TaskContext, load_task_evaluation
 _ROOTS = ("package", "source", "workspace", "private")
 _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation")
 _FRAMEWORK = "framework:"
+BASELINE_RETRIES = 2
 
 
 def _role_names(raw, label):
@@ -119,8 +127,12 @@ class ConfiguredTaskSetup:
     finalization_phases = ("final",)
 
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
-                 final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None):
+                 final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None,
+                 baseline_before_agent=False):
         _keys(evaluation, ("plugin", "options"), "evaluation")
+        if type(baseline_before_agent) is not bool:
+            raise ValueError("baseline_before_agent must be a boolean")
+        self.baseline_before_agent = baseline_before_agent
         self.overrides = _keys(dict(overrides or {}), ("budget", "stop", *_ACCESS), "overrides")
         _check_access(self.overrides)
         self.framework_images = None
@@ -500,6 +512,48 @@ class ConfiguredTaskSetup:
             if hook is not None:
                 hook(reference_id, bound)
         host.bind_eval_session(broker=self.broker)
+
+    def before_agent(self, host, package, *, fork=None):
+        """Startup after worker binding, ending at the startup node (``rsiplat.run_nodes``).
+
+        A run started from a node adopts the node's completed references in
+        place of evaluating them; otherwise ``baseline_before_agent`` measures
+        the configured baseline now.
+        """
+        if fork is not None:
+            from rsiplat.run_nodes import check_stage
+            if getattr(self.plugin, "supports_reference_adoption", False) is not True:
+                raise ValueError("selected task evaluation plugin does not support starting from a run node")
+            check_stage(fork, host.run_dir / "agent_stage")
+            for reference_id, evidence in sorted(fork.references.items()):
+                directory = self.broker.adopt_reference(reference_id, evidence)
+                hook = getattr(self.plugin, "reference_adopted", None)
+                if hook is not None:
+                    hook(reference_id, directory)
+            self.broker.shift_start(fork.node["phase_wall_s"])
+            return
+        if not self.baseline_before_agent:
+            return
+        reference_id = (package.host.run_intent.evaluation.get("baseline") or {}).get("reference_id")
+        if reference_id not in self.reference_paths:
+            raise ValueError("baseline_before_agent requires a bound baseline reference")
+        for attempt in range(1 + BASELINE_RETRIES):
+            status = self.broker.submit_reference({"reference_id": reference_id, "retry_failed": attempt > 0})
+            while status["status"] not in {"completed", "failed", "cancelled"}:
+                if host.budget.remaining().wall_s <= 0:
+                    raise ValueError("run wall budget ended during the baseline evaluation")
+                status = self.broker.wait_attempt({"attempt_id": status["attempt_id"], "timeout_s": 60})
+            host.trajectory_journal().append("baseline_before_agent", reference_id=reference_id,
+                                             attempt_id=status["attempt_id"], status=status["status"], attempt=attempt)
+            if status["status"] == "completed":
+                return
+        raise ValueError("the configured baseline evaluation did not complete before the Agent started")
+
+    def node_evidence(self):
+        """Completed references a run node can carry; None if the evaluation cannot adopt them."""
+        if getattr(self.plugin, "supports_reference_adoption", False) is not True or self.broker is None:
+            return None
+        return self.broker.reference_evidence()
 
     def _digest(self, path):
         from rsiplat.artifacts import path_identity

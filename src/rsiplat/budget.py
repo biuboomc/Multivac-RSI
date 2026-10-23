@@ -15,6 +15,7 @@ Rules encoded here:
 from __future__ import annotations
 
 import enum
+import hashlib
 import json
 import math
 import os
@@ -366,6 +367,53 @@ class Budget:
             self._gpu_s += gpu_s
             self._tokens += int(tokens)
             self._remember_charge(entry)
+
+    def inherit(self, charges, *, offset_s: float, origin: dict) -> None:
+        """Continue another run's accounting from a run node (``rsiplat.run_nodes``).
+
+        The node's charged usage is charged here once, under ``inherited:``
+        identities, and the run's start moves ``offset_s`` earlier: the phase
+        the node recorded counts against this run's wall budget as it did in
+        the run it came from. A later resume reads both back from the ledger.
+        """
+        if type(offset_s) not in (int, float) or not math.isfinite(offset_s) or offset_s < 0:
+            raise ValueError('inherited wall time must be a finite nonnegative number')
+        def inherited(identity):
+            identity = 'inherited:' + identity
+            return identity if len(identity) <= 200 else 'inherited:' + hashlib.sha256(identity.encode()).hexdigest()
+        entries = []
+        for raw in charges:
+            kind = LedgerKind(raw['kind'])
+            if kind not in {LedgerKind.LEASE, LedgerKind.INFRA_FAILURE, LedgerKind.LLM, LedgerKind.CHILD_RUN}:
+                raise ValueError('a run node carries only charged usage')
+            data = dict(raw.get('data') or {})
+            if kind == LedgerKind.LLM:
+                # A settled token request becomes a plain charge of its measured tokens.
+                data = {'charge_id': inherited(data.get('charge_id') or raw.get('ref') or str(len(entries)))}
+            data['inherited_from'] = dict(origin)
+            entries.append(LedgerEntry(ts=time.time(), kind=kind, ref=inherited(raw['ref']) if raw.get('ref') else '',
+                                       wall_s=raw.get('wall_s', 0.0), gpu_s=raw.get('gpu_s', 0.0),
+                                       tokens=raw.get('tokens', 0), charged=raw.get('charged', True),
+                                       note=raw.get('note', ''), data=data))
+        with self._lock:
+            for entry in entries:
+                if self._already_charged(entry):
+                    continue
+                self.ledger.append(entry)
+                if entry.kind in {LedgerKind.LEASE, LedgerKind.INFRA_FAILURE}:
+                    self._leases += 1
+                    if entry.charged:
+                        self._gpu_s += float(entry.gpu_s)
+                elif entry.charged:
+                    self._tokens += entry.tokens
+                    if entry.kind == LedgerKind.CHILD_RUN:
+                        self._gpu_s += float(entry.gpu_s)
+                self._remember_charge(entry)
+            self._start -= offset_s
+            self._started_at_wall -= offset_s
+            self.ledger.record(LedgerKind.NOTE, ref='budget.start', charged=False,
+                               data={'started_at_wall': self._started_at_wall, 'inherited_s': offset_s,
+                                     'inherited_from': dict(origin)})
 
     def charge_tokens(self, n: int, ref: str = "", *, charge_id: str | None = None) -> None:
         """A stable logical charge_id deduplicates a replayed receipt, not ref."""

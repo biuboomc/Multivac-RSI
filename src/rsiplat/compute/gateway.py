@@ -359,6 +359,10 @@ class PolicyGateway:
             }
         )
 
+    def active_lease_ids(self) -> list[str]:
+        """Leases this gateway holds that have not reached a terminal state."""
+        return [str(live.rec.id) for live in list(self._live.values()) if not live.rec.state.terminal]
+
     def _active_gpu_sum(self) -> int:
         occupy = self._occupying_gpu_states()
         total = 0

@@ -79,6 +79,18 @@ run_intent.evaluation 的字段）与 `bind(context, registry, workspace)`。可
 | `aar-sycophancy-native` | AAR sycophancy | 审核训练Action + 原生评测 + judge；final为能力门槛 |
 | `ai4ai-dpo-formal` | AI4AI DPO | proxy源码补丁评测；final为固定重训Formal |
 
+## 启动前基线与运行节点
+
+`task_setup.options.baseline_before_agent: true` 在 worker 绑定之后、Agent 启动
+之前评测配置的 baseline reference（`run_intent.evaluation.baseline.reference_id`），
+失败时最多重试 `BASELINE_RETRIES`（2）次，仍未完成则启动失败；运行墙钟耗尽时
+停止等待。默认 `false`：baseline 仍在 Agent 首次提交时评测。
+
+评测插件声明 `supports_reference_adoption = True`（可选实现
+`reference_adopted(reference_id, directory)`）时，运行可以在此处记录启动节点，
+另一运行可从该节点开始，采纳已完成的 reference 评测而不重新评测。当前 Harbor
+插件支持。见 `docs/RUN_NODES.md`。
+
 ## 等价性核验
 
 对真实资产dry-run `prepare_package`（不启动任何作业）：AAR、AI4AI、GPQA

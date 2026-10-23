@@ -511,7 +511,7 @@ def run_agent_cpu_worker(
     evidence_dir: Path | None = None,
     require_live_env: bool | None = None,
     runtime_source_root: Path | None = None,
-    on_ready: Callable[[Any, Any], None] | None = None,
+    on_ready: Callable[[Any, Any], float | None] | None = None,
     cpu: float = 2.0,
     mem_gb: int = 8,
     disk_gb: int = 20,
@@ -596,6 +596,8 @@ def run_agent_cpu_worker(
                     pushed_keys.append(k)
                 gw.set_extra_policy_env(**promote)
         with compute.lease(spec, wait_timeout_s=float(timeout_s)) as lid:
+            ready_at = time.monotonic()
+            inherited = None
             if gw is not None:
                 live = getattr(gw, "_live", {}).get(lid)
                 if live is not None:
@@ -603,7 +605,8 @@ def run_agent_cpu_worker(
             if on_ready is not None:
                 # Host can bind a task's sealed evaluation to the freshly
                 # allocated per-run mount before the agent process starts.
-                on_ready(compute, lid)
+                # It may return startup seconds a run node already spent.
+                inherited = on_ready(compute, lid)
             if stage_dir is not None:
                 stage_agent_files(
                     compute, lid, stage_dir/'.rsi' if stage_metadata_only else stage_dir,
@@ -627,7 +630,13 @@ def run_agent_cpu_worker(
             # The runner stops between turns before the exec limit kills it,
             # so its report, trace and checkpoint are still written.
             grace = session_grace_s if session_grace_s is not None else default_session_grace_s(timeout_s)
-            merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + timeout_s - grace)
+            # The lease's wall started at READY: startup on it (and startup a
+            # run node spent for this run) is not the session's to use again.
+            used = time.monotonic() - ready_at
+            if type(inherited) in (int, float) and inherited > 0:
+                used += inherited
+            session_s = max(1, int(timeout_s - used))
+            merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + session_s - grace)
             result = compute.exec(
                 lid,
                 agent_cpu_argv(
@@ -638,7 +647,7 @@ def run_agent_cpu_worker(
                     python=python,
                     session_id=session_id,
                 ),
-                timeout_s=timeout_s,
+                timeout_s=session_s,
                 env=merged or None,
             )
             # Pull live_env BEFORE lease RELEASE (replica gone afterward).

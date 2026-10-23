@@ -173,12 +173,24 @@ class ObjectStore:
     still re-hashes on every resolve, so a modified payload is detected. Never
     expose this root to an Agent: same-uid processes could restore write bits.
     Directories stay owner-writable so operators can remove unused payloads.
+    ``rsiplat.storage gc`` moves payloads no run links any more to ``trash/``.
     """
 
     def __init__(self, root: str | Path):
         self.root = Path(root)
         (self.root / "objects").mkdir(parents=True, exist_ok=True)
         (self.root / "staging").mkdir(exist_ok=True)
+
+    @contextmanager
+    def lock(self, *, exclusive: bool = False):
+        """Store-wide advisory lock: linking a payload holds it shared, collection exclusively."""
+        with open(self.root / ".lock", "a") as handle:
+            try:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            except (ImportError, OSError):
+                pass  # without flock, callers still survive a payload that vanished
+            yield
 
     def lookup(self, sha256: str) -> Path | None:
         if not isinstance(sha256,str) or len(sha256)!=64 or any(c not in '0123456789abcdef' for c in sha256):
@@ -214,16 +226,40 @@ class ObjectStore:
         return self.root / "objects" / sha256 / "payload"
 
 
+def _discard_partial(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():_discard_snapshot(path)
+    elif path.exists() or path.is_symlink():path.unlink()
+
+
 def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> None:
-    """Replace a private snapshot with links to its shared payload when possible."""
-    payload = store.lookup(sha256)
-    if payload is None:
-        payload = store.adopt(snapshot, sha256)
+    """Replace a private snapshot with links to its shared payload when possible.
+
+    The private copy is replaced only by a complete linked copy, so a payload
+    collected meanwhile leaves the snapshot as it was.
+    """
+    with store.lock():
+        payload = store.lookup(sha256)
         if payload is None:
+            payload = store.adopt(snapshot, sha256)
+            if payload is None:
+                return
+            if not snapshot.exists():
+                # The snapshot itself became the payload; link it back.
+                link_or_copy_tree(payload, snapshot)
+                return
+        linked = snapshot.with_name(snapshot.name + ".link-" + uuid.uuid4().hex)
+        try:
+            link_or_copy_tree(payload, linked)
+        except OSError:
+            _discard_partial(linked)
             return
-    if snapshot.exists():
-        _remove_path(snapshot)
-    link_or_copy_tree(payload, snapshot)
+    if not snapshot.is_dir():
+        os.replace(linked, snapshot)
+        return
+    aside = snapshot.with_name(snapshot.name + ".old-" + uuid.uuid4().hex)
+    os.rename(snapshot, aside)
+    os.rename(linked, snapshot)
+    _discard_snapshot(aside)
 
 
 def share_private_copy(path: str | Path) -> str:
@@ -285,9 +321,16 @@ class ArtifactStore:
         if self.object_store is not None and source_root is None and budget is None:
             # Host-configured source: identify it in place and reuse a sealed payload.
             sha, size = _hash_path(src)
-            payload = self.object_store.lookup(sha)
+            with self.object_store.lock():
+                payload = self.object_store.lookup(sha)
+                if payload is not None:
+                    try:
+                        link_or_copy_tree(payload, dst)
+                    except OSError:
+                        # Collected after the lookup: keep a private copy instead.
+                        _discard_partial(dst)
+                        payload = None
             if payload is not None:
-                link_or_copy_tree(payload, dst)
                 ref = ArtifactRef(id=art_id, sha256=sha, size_bytes=size, name=name or src.name, is_dir=dst.is_dir())
                 self._index[art_id] = dst
                 return ref

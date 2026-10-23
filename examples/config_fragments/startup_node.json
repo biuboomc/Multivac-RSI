@@ -1,0 +1,10 @@
+{
+  "task_setup": {
+    "options": {
+      "baseline_before_agent": true
+    }
+  },
+  "nodes": {
+    "record": ["startup"]
+  }
+}

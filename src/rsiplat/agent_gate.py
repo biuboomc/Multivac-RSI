@@ -137,6 +137,7 @@ class AgentGateHandler:
         self._training_action = training_action
         self._inference_action = inference_action
         self._layer_action = layer_action
+        self._storage_guard = None
         self._as_host = False
 
     def set_eval_broker(self, broker: Any | None) -> None:
@@ -149,6 +150,9 @@ class AgentGateHandler:
         self._training_action=action
 
     def set_inference_action(self,action):self._inference_action=action
+
+    def set_storage_guard(self, guard) -> None:
+        self._storage_guard = guard
 
     def set_layer_action(self, action) -> None:
         self._layer_action = action
@@ -213,6 +217,7 @@ class AgentGateHandler:
                 if self._as_host:raise PermissionError('research operation requires an Agent request')
                 selected=self._training_action if op.startswith('train.') else self._inference_action
                 if selected is None:raise TaskActionError('research operation is not configured')
+                if self._storage_guard is not None and op.endswith('.submit'):self._storage_guard.check(op)
                 try:return _ok(selected.call(op.split('.',1)[1],{key:value for key,value in req.items() if key!='op'}))
                 except (TaskActionError,LeaseRejected):raise  # written for the Agent, e.g. evaluation policy
                 except Exception as error:
@@ -638,6 +643,9 @@ class AgentGateServer:
         self._handler.set_training_action(action)
 
     def set_inference_action(self,action):self._handler.set_inference_action(action)
+
+    def set_storage_guard(self, guard) -> None:
+        self._handler.set_storage_guard(guard)
 
     def set_layer_action(self, action) -> None:
         self._handler.set_layer_action(action)

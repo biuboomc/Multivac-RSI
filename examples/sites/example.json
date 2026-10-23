@@ -26,6 +26,10 @@
   ],
   "egress_proxy": "http://10.0.0.10:17890",
   "tmp_root": "/var/tmp",
+  "storage": {
+    "min_free_bytes": 322122547200,
+    "warn_free_bytes": 536870912000
+  },
   "values": {
     "rsi_root": "/srv/storage/rsi",
     "llm_gateway": "http://10.0.0.20:3888/v1",

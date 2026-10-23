@@ -1,0 +1,63 @@
+# 运行存储：上限与回收
+
+日期：2026-10-22。代码：`src/rsiplat/storage.py`。
+
+运行产物保存在各自的运行目录下。模型、检查点等大文件在共享 object store
+（`rsiplat.artifacts.ObjectStore`）中只存一份，以硬链接放进各运行，因此只有当
+没有任何运行再链接它时，空间才会释放。
+
+## 上限
+
+运行配置的 `storage`（`launch_example.py` 从站点配置填入，可在运行配置中覆盖）：
+
+| 字段 | 默认 | 作用 |
+| --- | --- | --- |
+| `min_free_bytes` | 300 GiB | 卷可用空间低于此值时：`launch_example.py` 拒绝启动；运行中拒绝 `train.submit`、`infer.submit`；不记录运行节点 |
+| `warn_free_bytes` | 500 GiB | 低于此值时 `launch_example.py` 输出 `storage_warning`，运行中每小时最多写一条 `storage_low` |
+| `max_run_bytes` | 无 | 运行目录（含链接的 store 文件）超过此值时拒绝研究提交 |
+
+研究提交被拒时 Agent 收到 `TaskActionError`（`storage limit reached: ...`），
+轨迹中写 `storage_limit_reached`。查询、等待、评测不受影响。值为 `null` 关闭该项。
+
+## 回收
+
+`python -m rsiplat.storage`，不加 `--apply` 时只输出计划，不改动任何文件，也不在
+store 中创建锁文件或目录。
+
+```bash
+python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
+python -m rsiplat.storage release RUNS_ROOT/RUN --level payload --store STORE
+python -m rsiplat.storage gc --store STORE
+python -m rsiplat.storage gc --store STORE --restore SHA256
+python -m rsiplat.storage pin RUNS_ROOT/RUN [--node startup] --reason "..."
+```
+
+`status`：卷空间；store 对象数、未被链接的字节、被多个运行共享的字节、trash；
+每个运行独占的字节和释放后可回收的字节、是否 pin、是否已释放、节点。
+
+`release` 三个级别：
+
+| 级别 | 做什么 | 丢失 |
+| --- | --- | --- |
+| `compact` | 运行中与 store 对象内容相同的大文件（≥1 MiB）换成指向对象的硬链接 | 无 |
+| `payload` | 另外删除运行对 store 对象的链接（选定候选的冻结副本除外），`gc` 之后可释放 | 大文件；小证据文件与 `control/` 保留 |
+| `delete` | 删除整个运行目录 | 全部 |
+
+以下情况拒绝：运行被 pin；有存活的控制器指向该运行目录；`ledger.jsonl`、
+`monitor_trajectory.jsonl`、`gate_audit.jsonl`、`heval/broker_state.json` 在
+静默期（默认 1 小时）内有改动；目录不直接位于 runs root 下。执行后写
+`control/storage_release.json`，该运行不能再 resume。
+
+`gc`：把完成超过 24 小时、且没有任何运行链接的对象移入 `trash/`；中断的
+staging 同样移入；删除在 trash 中超过 24 小时的条目。`--apply` 持 store 排他锁；
+任何运行控制器存活时拒绝（旧版本控制器链接对象时不持锁）。
+
+## 并发安全
+
+链接对象（`ArtifactStore.add_path`、私有快照共享）持 store 共享锁；对象在查找后
+被回收时退回私有副本。私有快照只会被完整的链接副本替换。
+
+## 操作约定
+
+真实数据上的 `--apply` 由操作员执行。建议顺序：`status` → 对已结束运行
+`release --level payload`（先 dry run）→ 一天后 `gc`（先 dry run）。

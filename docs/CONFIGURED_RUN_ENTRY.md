@@ -77,6 +77,8 @@ DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默�
 
 `examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py --site examples/sites/<site>.json <example> <run_id>` 绑定站点：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。
 
+`--patch startup_node` 让运行记录启动节点，`--from-node SOURCE_RUN_ID` 从已记录的节点开始新运行（`docs/RUN_NODES.md`）。站点的 `storage` 上限会写入运行配置，可用空间低于下限时拒绝启动（`docs/STORAGE.md`）。
+
 H 集群当前目录约定为 `/mnt/shared-storage-user/account/rsi/source/` 保存源码及原始资产，`/mnt/shared-storage-user/account/rsi/runs/` 保存实验。每次运行选一个全新的 `runs/<run-id>`。样例的 `compute.options.rsi_host_root` 使用 `{run_dir}`，使 rjob worker 的共享目录也创建在本次运行内；`transfer_temp_root` 使用 `{run_dir}/transfer_temp`。rjob 适配器从配置的 Host GPFS 路径生成同一目录的 mount URI；其他 GPFS 映射可显式配置 `rsi_gpfs_prefix`。准备实验时不要复用旧 `run_dir`，也不要把运行输出写入 `source/`。
 
 若希望启动配置和控制进程日志也直接放进本次运行目录，可先在新目录放置 `launch.json`，以及 `controller.stdout.log`、`controller.stderr.log` 两个日志文件，再以 `rsiplat-run <run_dir>/launch.json` 启动。平台只允许这三种预置文件；发现预算账本、权威快照、workspace 或其他先前状态时拒绝重启，避免重置旧运行。Agent worker 实际只挂载后端新建的 `run_dir/rsi-*` 子目录，看不到同级的控制日志和私有评测目录。

@@ -35,7 +35,7 @@ OPTIONAL_RJOB_FIELDS = {
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
-               "values", *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
+               "values", "storage", *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
 VALUE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 VALUE_PLACEHOLDER = re.compile(r"\{site:([a-z][a-z0-9_]*)\}")
 
@@ -56,6 +56,10 @@ def load_site(path: str | Path) -> dict:
     if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
                                                and isinstance(value, str) and value for name, value in values.items()):
         raise ValueError("site values must map lower_snake_case names to nonempty strings")
+    if "storage" in site:
+        # Disk limits every run launched on this site gets (rsiplat.storage).
+        from rsiplat.storage import parse_storage
+        parse_storage(site["storage"])
     return site
 
 

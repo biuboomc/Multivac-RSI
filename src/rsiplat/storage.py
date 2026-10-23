@@ -1,0 +1,510 @@
+"""Storage limits for runs, and reclaiming what finished runs retain.
+
+A run keeps what it produces under its run directory. Large frozen payloads
+(models, checkpoints) are stored once in the shared artifact object store
+(``rsiplat.artifacts.ObjectStore``) and hard-linked into each run, so their
+space comes back only when no run links them any more.
+
+Limits (``storage`` in a run config, or the site profile's defaults):
+``min_free_bytes`` (default 300 GiB) refuses research submissions
+(``train.submit``, ``infer.submit``) while the volume has less free space,
+``warn_free_bytes`` (default 500 GiB) journals a warning, and
+``max_run_bytes`` (default none) refuses them while the run's own data is
+larger. A run node is not recorded below the floor either.
+
+Reclaiming (``python -m rsiplat.storage``; nothing is removed without
+``--apply``):
+
+``status``   free space, the store, and per run what releasing it would free.
+``release``  a finished run at one level:
+             ``compact``  replace run files that duplicate a store payload with
+                          links to it; nothing is lost;
+             ``payload``  also drop the run's links to store payloads, except
+                          its selected candidate; ``gc`` can then free them;
+             ``delete``   the whole run directory.
+             A pinned run, a run whose controller is alive or whose evidence
+             changed within the quiet period is refused. The run records
+             ``control/storage_release.json`` and can no longer be resumed.
+``gc``       move store objects that no run links to ``trash/`` once they are
+             older than the grace period, and delete trash older than its own
+             grace period; ``--restore SHA`` brings an object back from trash.
+``pin``/``unpin``  protect a run, or one of its nodes, from release and pruning.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import threading
+import time
+
+GIB = 1 << 30
+STORAGE_DEFAULTS = {"min_free_bytes": 300 * GIB, "warn_free_bytes": 500 * GIB, "max_run_bytes": None}
+RELEASE_SCHEMA = "rsiplat.storage_release.v1"
+PIN_FILE = "control/storage_pin.json"
+RELEASE_FILE = "control/storage_release.json"
+LEVELS = ("compact", "payload", "delete")
+#: Files below this size are evidence, never worth relinking or dropping.
+MIN_PAYLOAD_BYTES = 1 << 20
+DAY = 86400
+#: Files whose changes mean a run is still active.
+ACTIVITY = ("ledger.jsonl", "monitor_trajectory.jsonl", "gate_audit.jsonl", "heval/broker_state.json")
+
+
+class StorageError(ValueError):
+    """A reclaim request that is refused before anything is removed."""
+
+
+def parse_storage(raw) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("storage must be an object")
+    unknown = set(raw) - set(STORAGE_DEFAULTS)
+    if unknown:
+        raise ValueError("storage has unknown fields: " + ", ".join(sorted(unknown)))
+    limits = {**STORAGE_DEFAULTS, **raw}
+    for name, value in limits.items():
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("storage." + name + " must be a nonnegative integer or null")
+    if None not in (limits["min_free_bytes"], limits["warn_free_bytes"]) and limits["warn_free_bytes"] < limits["min_free_bytes"]:
+        raise ValueError("storage.warn_free_bytes must not be below min_free_bytes")
+    return limits
+
+
+def free_bytes(path) -> int:
+    path = Path(path)
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def _files(root: Path):
+    for directory, _dirs, names in os.walk(root):
+        for name in names:
+            path = Path(directory) / name
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                yield path, info
+
+
+def run_bytes(run_dir) -> int:
+    """Bytes of distinct files under a run directory, including linked store payloads."""
+    seen, total = set(), 0
+    for _path, info in _files(Path(run_dir)):
+        if (info.st_dev, info.st_ino) not in seen:
+            seen.add((info.st_dev, info.st_ino))
+            total += info.st_size
+    return total
+
+
+class StorageGuard:
+    """Refuses research submissions while a run's storage limits are reached."""
+
+    def __init__(self, run_dir, limits, journal=None, *, recount_s=300.0):
+        self.run_dir, self.limits, self.journal = Path(run_dir), dict(limits), journal
+        self.recount_s = recount_s
+        self._size = None
+        self._warned_at = None
+        self._lock = threading.Lock()
+
+    def _run_bytes(self):
+        now = time.monotonic()
+        if self._size is None or now - self._size[0] >= self.recount_s:
+            self._size = (now, run_bytes(self.run_dir))
+        return self._size[1]
+
+    def _note(self, event, **fields):
+        if self.journal is not None:
+            self.journal.append(event, **fields)
+
+    def check(self, op):
+        from rsiplat.task_actions import TaskActionError
+        with self._lock:
+            free = free_bytes(self.run_dir)
+            floor = self.limits.get("min_free_bytes")
+            if floor is not None and free < floor:
+                self._note("storage_limit_reached", op=op, limit="min_free_bytes", free_bytes=free)
+                raise TaskActionError("storage limit reached: the volume's free space is below this run's floor; "
+                                      "research submissions are refused until an operator frees space")
+            cap = self.limits.get("max_run_bytes")
+            if cap is not None and self._run_bytes() > cap:
+                self._note("storage_limit_reached", op=op, limit="max_run_bytes", run_bytes=self._size[1])
+                raise TaskActionError("storage limit reached: this run's data exceeds its configured cap; "
+                                      "research submissions are refused")
+            warn = self.limits.get("warn_free_bytes")
+            if warn is not None and free < warn and (self._warned_at is None or time.monotonic() - self._warned_at > 3600):
+                self._warned_at = time.monotonic()
+                self._note("storage_low", op=op, free_bytes=free)
+
+
+# Inspection ----------------------------------------------------------------
+
+def _payload_files(entry: Path) -> list:
+    payload = entry / "payload"
+    if payload.is_file() and not payload.is_symlink():
+        return [(payload, payload.lstat())]
+    return list(_files(payload)) if payload.is_dir() else []
+
+
+def _store_files(store: Path) -> dict:
+    """(device, inode) -> (object sha256, size, path) for every store payload file."""
+    index = {}
+    if (store / "objects").is_dir():
+        for entry in (store / "objects").iterdir():
+            for path, info in _payload_files(entry):
+                index[(info.st_dev, info.st_ino)] = (entry.name, info.st_size, path)
+    return index
+
+
+def _object_size(entry: Path) -> int:
+    return sum(info.st_size for _path, info in _payload_files(entry))
+
+
+def _unlinked(entry: Path) -> bool:
+    """True when no run links any file of this object's payload."""
+    return all(info.st_nlink == 1 for _path, info in _payload_files(entry))
+
+
+def status(runs_root, store) -> dict:
+    runs_root, store = Path(runs_root), Path(store)
+    index = _store_files(store)
+    linked_by, unique, files = {}, {}, {}
+    for run in sorted(path for path in runs_root.iterdir() if path.is_dir()):
+        unique[run.name] = files[run.name] = 0
+        for _path, info in _files(run):
+            files[run.name] += 1
+            key = (info.st_dev, info.st_ino)
+            if key in index:
+                linked_by.setdefault(key, set()).add(run.name)
+            elif info.st_nlink == 1:
+                unique[run.name] += info.st_size
+    exclusive = dict.fromkeys(unique, 0)
+    shared = 0
+    for key, runs in linked_by.items():
+        if len(runs) == 1:
+            exclusive[next(iter(runs))] += index[key][1]
+        else:
+            shared += index[key][1]
+    usage = shutil.disk_usage(store)
+    from rsiplat.run_nodes import list_nodes
+    report = {"volume": {"total_bytes": usage.total, "used_bytes": usage.used, "free_bytes": usage.free},
+              "store": {"objects": len(list((store / "objects").iterdir())) if (store / "objects").is_dir() else 0,
+                        "bytes": sum(size for _sha, size, _path in index.values()),
+                        "unlinked_bytes": sum(size for key, (_sha, size, _path) in index.items() if key not in linked_by),
+                        "linked_by_several_runs_bytes": shared,
+                        "trash_entries": len(list((store / "trash").iterdir())) if (store / "trash").is_dir() else 0},
+              "runs": []}
+    for name in unique:
+        run = runs_root / name
+        report["runs"].append({"run": name, "files": files[name], "run_unique_bytes": unique[name],
+                               "store_exclusive_bytes": exclusive[name],
+                               "reclaim_if_released_bytes": unique[name] + exclusive[name],
+                               "pinned": (run / PIN_FILE).is_file(),
+                               "released": (run / RELEASE_FILE).is_file(),
+                               "nodes": [item["node_id"] for item in list_nodes(run)]})
+    report["runs"].sort(key=lambda item: -item["reclaim_if_released_bytes"])
+    return report
+
+
+# Release -------------------------------------------------------------------
+
+def controller_active(run_dir) -> bool:
+    """A controller process whose launch config selects this run directory is alive.
+
+    Reads only process command lines and working directories under ``/proc``.
+    """
+    target = Path(run_dir).resolve()
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return False
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+            if not any(b"rsiplat.run_config" in arg or b"rsiplat-run" in arg for arg in argv):
+                continue
+            cwd = Path(os.readlink(entry / "cwd"))
+        except OSError:
+            continue
+        for arg in argv:
+            if not arg.endswith(b".json"):
+                continue
+            try:
+                config = json.loads((cwd / os.fsdecode(arg)).read_text(encoding="utf-8"))
+                selected = Path(str(config.get("run_dir"))).resolve()
+            except (OSError, ValueError, AttributeError):
+                continue
+            if selected == target:
+                return True
+    return False
+
+
+def _last_activity(run_dir: Path) -> float:
+    times = [(run_dir / name).stat().st_mtime for name in ACTIVITY if (run_dir / name).exists()]
+    return max(times, default=0.0)
+
+
+def _sha256(path: Path, cache: dict) -> str:
+    info = path.lstat()
+    key = (info.st_dev, info.st_ino)
+    if key not in cache:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(8 << 20), b""):
+                digest.update(block)
+        cache[key] = digest.hexdigest()
+    return cache[key]
+
+
+def _protected(run_dir: Path) -> list[Path]:
+    """The selected candidate's frozen payload: what a released run still answers for."""
+    state = run_dir / "heval/broker_state.json"
+    if not state.is_file():
+        return []
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    selected = raw.get("selected_attempt_id")
+    keep = []
+    for reference in (raw.get("references") or {}).values():
+        if reference.get("attempt_id") == selected and reference.get("path"):
+            keep.append(Path(reference["path"]))
+    for record in raw.get("history") or ():
+        frozen = (record.get("candidate_ref") or {}).get("frozen_path")
+        if record.get("attempt_id") == selected and frozen:
+            keep.append(Path(frozen))
+    return keep
+
+
+def _writable_parent(path: Path):
+    parent = path.parent
+    mode = stat.S_IMODE(parent.stat().st_mode)
+    if not mode & stat.S_IWUSR:
+        parent.chmod(mode | stat.S_IWUSR)
+    return parent, mode
+
+
+def _guard(run_dir: Path, runs_root: Path, *, quiet_s: float, active) -> None:
+    if not run_dir.is_dir() or run_dir.resolve().parent != runs_root.resolve():
+        raise StorageError("release needs a run directory directly under the runs root")
+    if not (run_dir / "control").is_dir():
+        raise StorageError("not a run directory (no control/)")
+    if (run_dir / PIN_FILE).is_file():
+        raise StorageError("run is pinned")
+    if active(run_dir):
+        raise StorageError("a controller for this run is alive")
+    if time.time() - _last_activity(run_dir) < quiet_s:
+        raise StorageError("run evidence changed within the quiet period")
+
+
+def release(run_dir, level, *, runs_root, store=None, apply=False, quiet_s=3600.0, active=None) -> dict:
+    """Plan (and with ``apply`` perform) releasing a finished run's storage."""
+    run_dir, runs_root = Path(run_dir), Path(runs_root)
+    if level not in LEVELS:
+        raise StorageError("level must be one of " + ", ".join(LEVELS))
+    _guard(run_dir, runs_root, quiet_s=quiet_s, active=active or controller_active)
+    if level == "delete":
+        plan = {"run": run_dir.name, "level": level, "apply": apply, "bytes": run_bytes(run_dir)}
+        if apply:
+            for directory, _dirs, _names in os.walk(run_dir):
+                os.chmod(directory, stat.S_IMODE(os.stat(directory).st_mode) | stat.S_IRWXU)
+            shutil.rmtree(run_dir)
+        return plan
+    if store is None:
+        raise StorageError(level + " needs the artifact object store")
+    index = _store_files(Path(store))
+    by_size = {}
+    for key, (sha, size, path) in index.items():
+        if size >= MIN_PAYLOAD_BYTES:
+            by_size.setdefault(size, []).append((sha, path))
+    protected = [path.resolve() for path in _protected(run_dir)]
+    hashes, relink, drop = {}, [], []
+    for path, info in _files(run_dir):
+        if info.st_size < MIN_PAYLOAD_BYTES or path.is_relative_to(run_dir / "control"):
+            continue
+        key = (info.st_dev, info.st_ino)
+        if key in index:
+            if level == "payload" and not any(path.resolve().is_relative_to(keep) for keep in protected):
+                drop.append((path, info.st_size, index[key][0]))
+            continue
+        if info.st_nlink != 1:
+            continue
+        for sha, candidate in by_size.get(info.st_size, ()):
+            if _sha256(path, hashes) == _sha256(candidate, hashes):
+                relink.append((path, info.st_size, sha, candidate))
+                break
+    plan = {"run": run_dir.name, "level": level, "apply": apply,
+            "relinked": {"files": len(relink), "bytes": sum(item[1] for item in relink)},
+            "dropped": {"files": len(drop), "bytes": sum(item[1] for item in drop)},
+            "kept_selected": [str(path) for path in protected]}
+    if not apply:
+        return plan
+    record = {"schema_version": RELEASE_SCHEMA, "level": level, "released_at": time.time(),
+              "relinked": [], "dropped": []}
+    for path, size, sha, candidate in relink:
+        parent, mode = _writable_parent(path)
+        temporary = path.with_name(path.name + ".relink-" + os.urandom(6).hex())
+        os.link(candidate, temporary)
+        os.replace(temporary, path)
+        parent.chmod(mode)
+        record["relinked"].append({"path": str(path.relative_to(run_dir)), "bytes": size, "object": sha})
+    for path, size, sha in drop:
+        parent, mode = _writable_parent(path)
+        path.unlink()
+        parent.chmod(mode)
+        record["dropped"].append({"path": str(path.relative_to(run_dir)), "bytes": size, "object": sha})
+    previous = run_dir / RELEASE_FILE
+    history = json.loads(previous.read_text(encoding="utf-8")).get("releases", []) if previous.is_file() else []
+    previous.write_text(json.dumps({"schema_version": RELEASE_SCHEMA, "releases": [*history, record]}, indent=2) + "\n",
+                        encoding="utf-8")
+    return plan
+
+
+# Store collection ------------------------------------------------------------
+
+def gc(store, *, apply=False, grace_s=DAY, trash_grace_s=DAY, now=None, controllers_alive=None) -> dict:
+    """Move unlinked store objects to trash and delete expired trash.
+
+    An object moves only when its payload has been complete for ``grace_s``
+    and no run links any of its files; staging left by an interrupted publish
+    moves after the same grace period.
+    """
+    from contextlib import nullcontext
+    from rsiplat.artifacts import ObjectStore
+    store = Path(store)
+    now = time.time() if now is None else now
+    if apply and controllers_alive:
+        raise StorageError("run controllers are alive; older platform versions link payloads without the store lock")
+    trash = store / "trash"
+    plan = {"apply": apply, "to_trash": [], "staging": [], "deleted": []}
+    # A dry run only reads: no lock file, no directories.
+    with ObjectStore(store).lock(exclusive=True) if apply else nullcontext():
+        for entry in sorted((store / "objects").iterdir()):
+            complete = entry / "complete"
+            if entry.is_symlink() or not complete.is_file() or now - complete.stat().st_mtime < grace_s:
+                continue
+            if _unlinked(entry):
+                plan["to_trash"].append({"object": entry.name, "bytes": _object_size(entry)})
+                if apply:
+                    trash.mkdir(exist_ok=True)
+                    os.rename(entry, trash / (entry.name + "@" + str(int(now))))
+        for entry in sorted((store / "staging").iterdir()) if (store / "staging").is_dir() else ():
+            if now - entry.lstat().st_mtime >= grace_s:
+                plan["staging"].append(entry.name)
+                if apply:
+                    trash.mkdir(exist_ok=True)
+                    os.rename(entry, trash / ("staging-" + entry.name + "@" + str(int(now))))
+        if trash.is_dir():
+            for entry in sorted(trash.iterdir()):
+                moved = int(entry.name.rpartition("@")[2]) if entry.name.rpartition("@")[2].isdigit() else 0
+                if now - moved >= trash_grace_s:
+                    plan["deleted"].append(entry.name)
+                    if apply:
+                        for directory, _dirs, _names in os.walk(entry):
+                            os.chmod(directory, stat.S_IMODE(os.stat(directory).st_mode) | stat.S_IRWXU)
+                        if entry.is_dir():
+                            shutil.rmtree(entry)
+                        else:
+                            entry.unlink()
+    plan["to_trash_bytes"] = sum(item["bytes"] for item in plan["to_trash"])
+    return plan
+
+
+def restore(store, sha256) -> Path:
+    from rsiplat.artifacts import ObjectStore
+    store = Path(store)
+    with ObjectStore(store).lock(exclusive=True):
+        found = sorted((store / "trash").glob(sha256 + "@*")) if (store / "trash").is_dir() else []
+        if not found:
+            raise StorageError("object is not in trash")
+        target = store / "objects" / sha256
+        if target.exists():
+            raise StorageError("object already exists in the store")
+        os.rename(found[-1], target)
+    return target
+
+
+def pin(run_dir, *, node=None, reason="", remove=False) -> Path:
+    run_dir = Path(run_dir)
+    if node is None:
+        marker = run_dir / PIN_FILE
+    else:
+        from rsiplat.run_nodes import NODES_DIR, PIN
+        marker = run_dir / NODES_DIR / node / PIN
+        if not marker.parent.is_dir():
+            raise StorageError("run node is not recorded: " + node)
+    if remove:
+        if marker.exists():
+            marker.unlink()
+    else:
+        marker.write_text(json.dumps({"pinned_at": time.time(), "reason": reason}) + "\n", encoding="utf-8")
+    return marker
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Inspect and reclaim run storage (dry run unless --apply)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    show = commands.add_parser("status")
+    show.add_argument("--runs-root", type=Path, required=True)
+    show.add_argument("--store", type=Path, required=True)
+    free = commands.add_parser("release")
+    free.add_argument("run", type=Path)
+    free.add_argument("--level", choices=LEVELS, required=True)
+    free.add_argument("--store", type=Path)
+    free.add_argument("--quiet-s", type=float, default=3600.0)
+    free.add_argument("--apply", action="store_true")
+    collect = commands.add_parser("gc")
+    collect.add_argument("--store", type=Path, required=True)
+    collect.add_argument("--grace-h", type=float, default=24.0)
+    collect.add_argument("--trash-grace-h", type=float, default=24.0)
+    collect.add_argument("--restore", metavar="SHA256")
+    collect.add_argument("--apply", action="store_true")
+    for name in ("pin", "unpin"):
+        marker = commands.add_parser(name)
+        marker.add_argument("run", type=Path)
+        marker.add_argument("--node")
+        if name == "pin":
+            marker.add_argument("--reason", default="")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "status":
+            result = status(args.runs_root, args.store)
+        elif args.command == "release":
+            result = release(args.run, args.level, runs_root=args.run.parent, store=args.store,
+                             apply=args.apply, quiet_s=args.quiet_s)
+        elif args.command == "gc":
+            if args.restore:
+                result = {"restored": str(restore(args.store, args.restore))}
+            else:
+                alive = _any_controller_alive() if args.apply else False
+                result = gc(args.store, apply=args.apply, grace_s=args.grace_h * 3600,
+                            trash_grace_s=args.trash_grace_h * 3600, controllers_alive=alive)
+        else:
+            result = {"marker": str(pin(args.run, node=args.node, reason=getattr(args, "reason", ""),
+                                        remove=args.command == "unpin"))}
+    except StorageError as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return 2
+    print(json.dumps({"ok": True, **result}, indent=2))
+    return 0
+
+
+def _any_controller_alive() -> bool:
+    proc = Path("/proc")
+    for entry in proc.iterdir() if proc.is_dir() else ():
+        try:
+            if entry.name.isdigit() and b"rsiplat.run_config" in (entry / "cmdline").read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())

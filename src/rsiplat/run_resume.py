@@ -146,6 +146,8 @@ class RunResume:
     def validate(self,config):
         if self.checkpoint.is_symlink() or self.runtime_source_root.is_symlink():raise ValueError('resume input cannot be a symlink')
         if config.transport!='compute_worker':raise ValueError('checkpoint continuation currently requires compute_worker')
+        if (config.run_dir/'control/storage_release.json').exists():
+            raise ValueError('run storage was released; it can no longer be resumed')
         saved=config.run_dir/'control/run_config.json'
         if saved.is_symlink() or not saved.is_file() or json.loads(saved.read_text(encoding='utf-8'))!=config.to_dict():
             raise ValueError('resume configuration differs from the frozen run')

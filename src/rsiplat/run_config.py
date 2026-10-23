@@ -14,6 +14,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Mapping
 
@@ -104,6 +105,12 @@ class RunConfig:
     child_control: Mapping = field(default_factory=dict)
     #: The overlays this config was loaded with; generations reload with them.
     source_overlay: tuple | None = field(default=None, repr=False, compare=False)
+    #: Run nodes this run records (``rsiplat.run_nodes.parse_nodes``).
+    nodes: Mapping = field(default_factory=dict)
+    #: The run node this run starts from (``rsiplat.run_nodes.parse_fork``).
+    fork: Mapping = field(default_factory=dict)
+    #: Disk floors and the run's own cap (``rsiplat.storage.parse_storage``).
+    storage: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -118,6 +125,8 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
+        for name in ("nodes", "fork", "storage"):
+            object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
     def load(cls, path: str | Path, *, generation: tuple[Path, str | None] | None = None,
@@ -140,7 +149,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -265,11 +274,16 @@ class RunConfig:
         object_store = resolve(raw["artifact_object_store"], "artifact_object_store") if "artifact_object_store" in raw else None
         if object_store is not None and (object_store == run_dir or object_store.is_relative_to(run_dir)):
             raise ValueError("artifact_object_store must be shared outside a single run_dir")
+        from rsiplat.run_nodes import parse_fork, parse_nodes
+        from rsiplat.storage import parse_storage
+        nodes = parse_nodes(raw["nodes"]) if "nodes" in raw else {}
+        fork = parse_fork(raw["fork"], source.parent) if "fork" in raw else {}
+        storage = parse_storage(raw["storage"]) if "storage" in raw else {}
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
-                   harness_profile, child_control, overlay)
+                   harness_profile, child_control, overlay, nodes, fork, storage)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -292,6 +306,9 @@ class RunConfig:
             raw["agent"]["harness_profile"] = str(self.harness_profile)
         if self.child_control:
             raw["child_control"] = thaw_json(self.child_control)
+        for name in ("nodes", "fork", "storage"):
+            if getattr(self, name):
+                raw[name] = thaw_json(getattr(self, name))
         return raw
 
     def check(self):
@@ -317,6 +334,8 @@ class RunConfig:
             validate_harness(self.harness_profile)
         if self.child_control and self.transport != "compute_worker":
             raise ValueError("a child run runs its Agent on a Compute worker")
+        if (self.nodes.get("record") or self.fork) and self.transport != "compute_worker":
+            raise ValueError("run nodes are recorded and adopted when a Compute worker is bound")
         if spec.driver_transport:
             from rsiplat.driver_transport import selected_bound_entry
             selected_bound_entry(spec.driver_transport['bounds_plugin'])
@@ -470,6 +489,28 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
             "self_iteration_chain": chain, "generation_report": report}
 
 
+def _startup_node(host, package, setup, config, fork, stage, lease):
+    """Startup work after worker binding that ends at the startup node (``rsiplat.run_nodes``).
+
+    Returns the wall seconds of that startup a fork inherited instead of
+    spending them on its worker lease, so its Agent session gets the same time.
+    """
+    before_agent = getattr(setup, "before_agent", None)
+    if not callable(before_agent):
+        return None
+    started, mark = time.time(), len(host.ledger)
+    before_agent(host, package, fork=fork)
+    if "startup" in config.nodes.get("record", ()):
+        from rsiplat import run_nodes
+        from rsiplat.storage import free_bytes
+        evidence = getattr(setup, "node_evidence", lambda: None)()
+        run_nodes.record_startup(host, config, evidence, stage=stage, started_at=started, ledger_mark=mark, fork=fork,
+                                 active_leases=len(set(host.gateway.active_lease_ids()) - {str(lease)}),
+                                 free_bytes=free_bytes(host.run_dir),
+                                 min_free_bytes=config.storage.get("min_free_bytes"))
+    return fork.node["phase_wall_s"] if fork is not None else None
+
+
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
@@ -498,6 +539,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     if config.task_setup:
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
     validate_research_bindings(setup,config)
+    fork = None
+    if (config.fork or config.nodes.get("record")) and not callable(getattr(setup, "before_agent", None)):
+        raise ValueError("selected task setup has no startup node to record or start from")
+    if config.fork and resume is None:
+        # A run resumed later already adopted its node; only a new run checks it.
+        from rsiplat.run_nodes import open_fork
+        fork = open_fork(config)
     backend = resolver.create({"backend": config.backend, "options": config.backend_options})
     host = None
     service = None
@@ -546,6 +594,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
         host.run_config = config
+        if fork is not None:
+            from rsiplat.run_nodes import begin_fork
+            begin_fork(host, fork, config)
+        if config.storage:
+            from rsiplat.storage import StorageGuard
+            host.bind_storage_guard(StorageGuard(host.run_dir, thaw_json(config.storage), host.trajectory_journal()))
         if config.child_control:
             from rsiplat.child_runs import ChildControlServer
             if config.child_control["purpose"] == "layer":
@@ -626,6 +680,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     from rsiplat.inference_launch import bind_configured_inference
                     bind_configured_inference(host,thaw_json(config.inference),registry,
                         restore_running=resume is not None and resume.research_recovery=='tracked')
+                inherited = None if resume is not None else _startup_node(host, package, setup, config, fork, stage, lease)
                 # Authority is frozen earlier; this distinct marker means the
                 # worker lease and selected evaluator were actually bound.
                 # It does not claim a model turn, candidate or completed run.
@@ -643,6 +698,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     json.dump(ready, stream, sort_keys=True)
                     stream.write("\n")
                 os.replace(temporary, marker)
+                return inherited
             if resume is None:
                 report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
             else:

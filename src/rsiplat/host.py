@@ -89,6 +89,7 @@ class Host:
     _task_actions: object | None = field(default=None, repr=False)
     _training_action: object | None = field(default=None, repr=False)
     _inference_action: object | None = field(default=None, repr=False)
+    _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
     #: This run's link to the layer above it in a layer stack (``rsiplat.layers``).
     layer_link: object | None = field(default=None, repr=False)
@@ -413,6 +414,7 @@ class Host:
         if self._training_action is not None:
             gate.set_training_action(self._training_action)
         if self._inference_action is not None:gate.set_inference_action(self._inference_action)
+        if self._storage_guard is not None:gate.set_storage_guard(self._storage_guard)
         if self._layer_action is not None:
             gate.set_layer_action(self._layer_action)
         # Also expose to the current process (tests / host-local CLI).
@@ -472,6 +474,14 @@ class Host:
         if self._inference_action is not None and self._inference_action is not action:raise ValueError('inference binding cannot change')
         self._inference_action=action
         if self._agent_gate is not None:self._agent_gate.set_inference_action(action)
+
+    def bind_storage_guard(self, guard):
+        """Research submissions are refused while the run's storage limits are reached (``rsiplat.storage``)."""
+        if not callable(getattr(guard, "check", None)):
+            raise TypeError("storage guard must provide check")
+        self._storage_guard = guard
+        if self._agent_gate is not None:
+            self._agent_gate.set_storage_guard(guard)
 
     def bind_layer_action(self, action):
         """Trusted startup binds this run's place in a layer stack (``rsiplat.layers``)."""

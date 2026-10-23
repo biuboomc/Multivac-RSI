@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 from pathlib import Path
+import shutil
 
 
 def tree_sha256(root):
@@ -67,6 +68,9 @@ class HarborWeightsEvaluation:
     derived from the machine's CPU count; not part of the evaluation identity.
     """
 
+    # A run started from a run node adopts the node's measured baseline (rsiplat.run_nodes).
+    supports_reference_adoption = True
+
     def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
                  credential_files=None, served_model="candidate", delete_environment=True,
                  candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400, retry=None,
@@ -94,7 +98,7 @@ class HarborWeightsEvaluation:
         self.timeouts = {"queue_timeout_s": float(queue_timeout_s), "execution_timeout_s": float(execution_timeout_s)}
         self.max_parallel_evaluations = max_parallel_evaluations
         self.runtime_threads = runtime_threads
-        self.scorer = None
+        self.scorer = self.baseline_receipt_path = None
 
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
@@ -165,9 +169,14 @@ class HarborWeightsEvaluation:
                                           serve=self.serve, credential_files=self.credential_files,
                                           candidate_authorizer=authorize, max_parallel=self.max_parallel_evaluations,
                                           runtime_threads=self.runtime_threads, **self.timeouts)
+        self.baseline_receipt_path = host.run_dir / "heval/baseline_receipt.json"
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
                                    max_parallel=self.max_parallel_evaluations,
-                                   baseline_receipt_path=host.run_dir / "heval/baseline_receipt.json")
+                                   baseline_receipt_path=self.baseline_receipt_path)
 
     def reference_bound(self, reference_id, path):
         self.scorer.baseline_reference = path
+
+    def reference_adopted(self, reference_id, directory):
+        """Candidates compare against the adopted receipt, as the evaluator itself writes it."""
+        shutil.copyfile(Path(directory) / "receipt.json", self.baseline_receipt_path)
