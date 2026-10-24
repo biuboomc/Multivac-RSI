@@ -27,6 +27,7 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
         return {"mode": "disabled", "retained": False}
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(destination, 0o700)
+    worker_error = None
     try:
         receipt_ref = compute.get(lease, str(PurePosixPath(workdir) / RECEIPT_REL))
         receipt_path = _resolve(compute, receipt_ref, resolver)
@@ -34,6 +35,8 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
             raise TraceEvidenceError("worker evidence receipt exceeds limit")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if receipt.get("engine") != engine or receipt.get("session_id") != session_id or receipt.get("ok") is not True:
+            if isinstance(receipt.get("error"), str):
+                worker_error = receipt["error"][:300]
             raise TraceEvidenceError("worker did not export the requested native session")
         artifact = compute.get(lease, str(PurePosixPath(workdir) / ARCHIVE_REL))
         path = _resolve(compute, artifact, resolver)
@@ -60,6 +63,11 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
         result = {"ok": False, "retained": False, "mode": spec.native_trace,
                   "engine": engine, "session_id": session_id, "error_type": type(error).__name__,
                   "reason": "native trace retrieval or verification failed"}
+        if isinstance(error, TraceEvidenceError):
+            # Fixed text naming the failed check; the worker's own check when it failed there.
+            result["error"] = str(error)
+            if worker_error is not None:
+                result["worker_error"] = worker_error
     status = destination / "retention_receipt.json"
     with status.open("w", encoding="utf-8") as stream:
         os.chmod(status, 0o600)

@@ -473,13 +473,16 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 os.chmod(path,0o600);json.dump(checkpoint,output);output.write('\n')
             checkpoint_failed = not checkpoint['ok'] and evidence.native_checkpoint == 'required'
         if evidence.native_trace != "disabled":
-            from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, export_native_trace
+            from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, TraceEvidenceError, export_native_trace
             try:
                 receipt = export_native_trace(harness, session_id=args.session_id, destination=workdir / ARCHIVE_REL,
                                               spec=evidence, secrets=sensitive)
             except Exception as error:
                 receipt = {"ok": False, "engine": caps.name, "session_id": args.session_id,
                            "error_type": type(error).__name__, "reason": "native session export failed"}
+                if isinstance(error, TraceEvidenceError):
+                    # Its messages are fixed text naming the failed check, never values.
+                    receipt["error"] = str(error)
             path = workdir / RECEIPT_REL
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("w", encoding="utf-8") as stream:

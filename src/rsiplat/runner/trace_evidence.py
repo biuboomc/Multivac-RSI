@@ -195,6 +195,7 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
         if source.kind == "sdk_events":
             selected = [(line, row) for line, row in zip(selected_lines, rows) if row.get("session_id") == session_id]
             selected_lines, rows = [v[0] for v in selected], [v[1] for v in selected]
+        redacted = 0
         if spec.trace_content == "sanitized":
             sanitized = [_redact(row, secrets) for row in rows]
             payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in sanitized) + "\n").encode()
@@ -202,15 +203,30 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
             # Preserve original session record bytes; do not regenerate JSON or
             # truncate tool arguments/results to create the human full view.
             payload = (b"\n".join(selected_lines) + b"\n") if source.kind == "sdk_events" else decoded
+            # The Agent's own tools see its scoped driver credential, so a
+            # session that printed its environment contains it. Replace each
+            # occurrence in place rather than losing the whole session.
+            for secret in secrets:
+                if secret:
+                    redacted += payload.count(secret.encode())
+                    payload = payload.replace(secret.encode(), b"[REDACTED]")
+            if redacted:
+                try:
+                    rows = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
+                except ValueError:
+                    rows = None
+                if rows is None or any(not isinstance(row, dict) for row in rows):
+                    raise TraceEvidenceError("known credential in original trace could not be redacted")
             values = (payload.decode("utf-8"), *_text_values(rows))
             if any(secret and secret in value for secret in secrets for value in values):
-                raise TraceEvidenceError("known credential in original trace; fix credential isolation before retaining")
+                raise TraceEvidenceError("known credential in original trace could not be redacted")
         retained_total += len(payload)
         if retained_total > spec.max_bytes:
             raise TraceEvidenceError("sanitized native session exceeds total byte limit")
         members[label] = payload
         files.append({"path": label, "sha256": hashlib.sha256(payload).hexdigest(), "source_sha256": hashlib.sha256(raw).hexdigest(),
-                      "bytes": len(payload), "rows": len(rows), "kind": source.kind, "native_records": _native_records(rows, source.kind)})
+                      "bytes": len(payload), "rows": len(rows), "kind": source.kind, "native_records": _native_records(rows, source.kind),
+                      "redacted_credentials": redacted})
     if not any(item["native_records"] > 0 for item in files):
         raise TraceEvidenceError("native trace contains no SDK/session events")
     manifest = {"schema_version": SCHEMA, "engine": engine, "session_id": session_id,
@@ -226,7 +242,8 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
                 archive.addfile(info, io.BytesIO(payload))
     return {"ok": True, "schema_version": SCHEMA, "engine": engine, "session_id": session_id,
             "archive_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
-            "files": len(files), "native_records": sum(item["native_records"] for item in files)}
+            "files": len(files), "native_records": sum(item["native_records"] for item in files),
+            "redacted_credentials": sum(item["redacted_credentials"] for item in files)}
 
 
 def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes: int, secrets=()) -> dict:

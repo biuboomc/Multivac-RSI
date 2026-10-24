@@ -103,6 +103,46 @@ def test_unicode_line_separator_inside_native_json_does_not_split_record(tmp_pat
                                  max_bytes=AgentEvidenceSpec().max_bytes)['native_records']==1
 
 
+def native_session(root, rows, engine="claude-code"):
+    (root / "session.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    return SimpleNamespace(capabilities=lambda: HarnessCapabilities(engine, True, native_trace_export=True),
+        trace_sources=lambda _session: (TraceSource(root, "session.jsonl", "native/session.jsonl"),))
+
+
+def test_original_trace_redacts_a_printed_credential_in_place(tmp_path):
+    # An Agent that prints its environment puts its scoped driver credential in a tool result.
+    sdk = native_session(tmp_path, [{"type": "user", "content": "run env"},
+        {"type": "user", "content": "ANTHROPIC_AUTH_TOKEN=scoped-driver-secret\nPATH=/bin"}])
+    archive = tmp_path / "evidence.tar.gz"
+    receipt = export_native_trace(sdk, session_id="one", destination=archive,
+        spec=AgentEvidenceSpec(native_trace="required"), secrets=("scoped-driver-secret",))
+    assert receipt["redacted_credentials"] == 1
+    assert validate_native_trace(archive, engine="claude-code", session_id="one", max_bytes=AgentEvidenceSpec().max_bytes,
+        secrets=("scoped-driver-secret",))["native_records"] == 2
+    with tarfile.open(archive) as reader:
+        text = reader.extractfile("native/session.jsonl").read().decode()
+    assert text == (tmp_path / "session.jsonl").read_text().replace("scoped-driver-secret", "[REDACTED]")
+
+
+def test_credential_that_cannot_be_replaced_in_place_still_fails(tmp_path):
+    # JSON escapes the non-ASCII character, so the raw bytes never hold the value.
+    sdk = native_session(tmp_path, [{"type": "user", "content": "scoped-driver-secrét"}])
+    with pytest.raises(TraceEvidenceError, match="could not be redacted"):
+        export_native_trace(sdk, session_id="one", destination=tmp_path / "evidence.tar.gz",
+            spec=AgentEvidenceSpec(native_trace="required"), secrets=("scoped-driver-secrét",))
+    assert not (tmp_path / "evidence.tar.gz").exists()
+
+
+def test_retention_receipt_names_the_failed_check(tmp_path):
+    (tmp_path / ".rsi").mkdir()
+    (tmp_path / RECEIPT_REL).write_text(json.dumps({"ok": False, "engine": "dsh", "session_id": "one",
+        "error_type": "TraceEvidenceError", "error": "native trace exceeds byte limit"}))
+    retain_local_native_trace(tmp_path, destination=tmp_path / "kept", engine="dsh", session_id="one", spec=AgentEvidenceSpec())
+    receipt = json.loads((tmp_path / "kept/retention_receipt.json").read_text())
+    assert receipt["error"] == "worker did not export the requested native session"
+    assert receipt["worker_error"] == "native trace exceeds byte limit"
+
+
 def test_optional_missing_evidence_records_failure_required_raises(tmp_path):
     optional = retain_local_native_trace(tmp_path, destination=tmp_path / "optional", engine="dsh", session_id="one", spec=AgentEvidenceSpec())
     assert optional["retained"] is False

@@ -15,7 +15,7 @@ import pytest
 from rsiplat.monitoring.runtime import RuntimeObserver
 from rsiplat.monitoring.server import create_server
 from rsiplat.monitoring.store import RunStore
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceSource, TraceEvidenceError, export_native_trace, validate_native_trace
+from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceSource, export_native_trace, validate_native_trace
 
 
 def put(path, value):
@@ -178,14 +178,17 @@ def test_original_trace_preserves_record_bytes_and_ui_labels_sanitized_history(t
     assert store.archive(key, native["id"], member="native/session.jsonl")["rows"][0]["record"]["message"] == "full result"
 
 
-def test_original_capture_rejects_known_credential_without_silent_redaction(tmp_path):
+def test_original_capture_redacts_known_credential_and_records_it(tmp_path):
     (tmp_path / "source.jsonl").write_text('{"type":"tool/result","text":"known-test-credential"}\n')
     harness = SimpleNamespace(capabilities=lambda: SimpleNamespace(name="custom", native_trace_export=True),
         trace_sources=lambda session: [TraceSource(tmp_path, "source.jsonl", "native.jsonl")])
     target = tmp_path / "evidence.tar.gz"
-    with pytest.raises(TraceEvidenceError, match="credential"):
-        export_native_trace(harness, session_id="s", destination=target, spec=AgentEvidenceSpec(), secrets=("known-test-credential",))
-    assert not target.exists()
+    receipt = export_native_trace(harness, session_id="s", destination=target, spec=AgentEvidenceSpec(), secrets=("known-test-credential",))
+    assert receipt["redacted_credentials"] == 1
+    with tarfile.open(target) as tar:
+        members = {member.name: tar.extractfile(member).read() for member in tar.getmembers()}
+    assert not any(b"known-test-credential" in data for data in members.values())
+    assert [item["redacted_credentials"] for item in json.loads(members["manifest.json"])["files"]] == [1]
 
 
 def test_links_cannot_escape_monitor_sources(observed, tmp_path):
