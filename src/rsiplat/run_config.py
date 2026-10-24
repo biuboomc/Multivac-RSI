@@ -649,6 +649,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
                 report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
                     continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+        # The Agent session has ended: compute it asked for that has not
+        # started can no longer inform it, so finalization does not wait for it.
+        try:
+            host.stop_unstarted_research()
+        except Exception as error:
+            host.trajectory_journal().append('unstarted_research_stop_failed', error_type=type(error).__name__)
         # A selected trusted plugin may apply a fixed post-selection protocol.
         # Cleanup runs separately, including when Agent startup/execution fails.
         finalize = getattr(setup, "finalize", None)

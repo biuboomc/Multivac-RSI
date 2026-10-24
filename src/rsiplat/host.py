@@ -716,6 +716,33 @@ class Host:
         """Ungated client for outer-loop components (heval, judge)."""
         return ComputeClient(self.gateway, Requester.HOST)
 
+    def stop_unstarted_research(self, reason: str = "the Agent session has ended", *, poll_s: float = 5.0) -> int:
+        """Once the Agent session ends, do not wait for compute that has not started.
+
+        Every gateway in this process refuses new research leases and kills
+        those the scheduler has not started. The Agent's training and inference
+        services then close, draining their jobs as Host.close would, and
+        running evaluations finish; work that reaches for compute meanwhile is
+        refused and fails promptly. The gateways reopen afterwards for
+        finalization. Returns how many waiting leases were killed.
+        """
+        import time
+        from rsiplat.compute.gateway import close_research_leases
+        killed = close_research_leases(reason)
+        try:
+            for action in (self._inference_action, self._training_action):
+                if action is not None:
+                    action.close()
+            active = getattr(self._eval_broker, "active_evaluations", None)
+            while callable(active) and active():
+                time.sleep(poll_s)
+                killed += close_research_leases(reason)
+            killed += close_research_leases(reason)
+        finally:
+            close_research_leases(None)
+        self.trajectory_journal().append("unstarted_research_stopped", reason=reason, killed_leases=killed)
+        return killed
+
     def close(self) -> None:
         from rsiplat.controller_stop import stop_requested
         if self._layer_action is not None and stop_requested():

@@ -164,11 +164,12 @@ def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_clos
         assert started.wait(5)
         return {'ok':False,'stop':'turn_error','completed_attempts':0}
     monkeypatch.setattr('rsiplat.run_config.run_agent_process',launch)
-    original_close=Host.close
+    original_stop=Host.stop_unstarted_research
     def finish_external_execution(host):
+        # The controller first waits for running evaluations once the Agent session ends.
         release.set()
-        original_close(host)
-    monkeypatch.setattr(Host,'close',finish_external_execution)
+        return original_stop(host,poll_s=.05)
+    monkeypatch.setattr(Host,'stop_unstarted_research',finish_external_execution)
     report=run_from_config(RunConfig.load(path),adapter_registry=registry)
     assert report['ok'] is False
     assert state['events']==['scored','task_resources_closed']

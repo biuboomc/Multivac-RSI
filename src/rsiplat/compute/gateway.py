@@ -201,6 +201,15 @@ def abort_active_leases(reason: str) -> int:
     return killed
 
 
+def close_research_leases(reason: str | None) -> int:
+    """Close (or with ``None`` reopen) every gateway in this process to research compute.
+
+    Used once the Agent session has ended: compute it asked for that has not
+    started can no longer inform it, so it is killed instead of waited for.
+    """
+    return sum(gateway.close_research(reason) for gateway in list(_LIVE_GATEWAYS))
+
+
 class PolicyGateway:
     def __init__(
         self,
@@ -236,6 +245,7 @@ class PolicyGateway:
         self._caps = backend.capabilities()
         self.retention_journal=retention_journal
         self._live: dict[LeaseId, _Live] = {}
+        self._research_closed: str | None = None
         _LIVE_GATEWAYS.add(self)
         self._service_roles=configured_service_roles(task)
         self._service_only_roles=configured_service_only_roles(task,self._service_roles)
@@ -486,6 +496,8 @@ class PolicyGateway:
             if access is not None and (not self._valid_service_access(access) or spec.role.value not in access.owner.roles):
                 self._reject(rec,'service cannot request this role','authz')
             # 1. role gating
+            if self._research_closed is not None and spec.role is not Role.AGENT:
+                self._reject(rec, self._research_closed, "policy")
             if requester == Requester.AGENT and spec.role is Role.DEPLOY:
                 self._reject(rec, "agent may not request role deploy", "policy")
             if requester == Requester.AGENT and spec.role not in self.task.agent_requestable:
@@ -1534,6 +1546,26 @@ class PolicyGateway:
             rec.transition(LeaseState.KILLED)
             self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False, note=f"killed: {reason}")
             return self._receipt(live, infra_failure=False, usage=usage)
+
+    def close_research(self, reason: str | None) -> int:
+        """Refuse new non-agent leases and kill those the scheduler has not started.
+
+        ``None`` reopens the gateway. Leases already running are left alone.
+        Returns how many waiting leases were killed.
+        """
+        with self._lock:
+            self._research_closed = reason
+            if reason is None:
+                return 0
+            waiting = [lid for lid, live in self._live.items() if live.rec.spec.role is not Role.AGENT
+                       and live.rec.state in (LeaseState.REQUESTED, LeaseState.QUEUED, LeaseState.PROVISIONING)]
+        killed = 0
+        for lid in waiting:
+            try:
+                killed += self.abort(lid, reason)
+            except Exception:
+                pass
+        return killed
 
     def abort(self, lid: LeaseId, reason: str, *, grace_s: float = 5.0, unwind_s: float = 120.0) -> bool:
         """Operator stop: kill even while an untracked exec holds the lease.

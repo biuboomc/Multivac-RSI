@@ -880,6 +880,13 @@ class EvalBroker:
         self._observe_evaluation(entry, self.evaluation_backend.cancel(entry["handle"]))
         return self.attempt_status(req)
 
+    def active_evaluations(self) -> int:
+        """Evaluations the backend has not finished yet (queued or running)."""
+        with self._evaluation_result_lock:
+            handles = [entry["handle"] for entry in self._pending_evaluations.values() if not entry["finalized"]]
+        return sum(self.evaluation_backend.status(handle).state not in {"completed", "failed", "cancelled"}
+                   for handle in handles)
+
     def close(self) -> None:
         close = getattr(self.evaluation_backend, "close", None)
         if callable(close):
