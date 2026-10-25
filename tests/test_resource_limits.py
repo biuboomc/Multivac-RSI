@@ -15,7 +15,8 @@ def _spec(role=Role.TRAIN, gpu=0, timeout=60, image="img"):
     return LeaseSpec(role=role, image=image, timeout_s=timeout, gpu=gpu)
 
 
-def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, max_concurrent_leases=4, train_gpu=8):
+def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, max_concurrent_leases=4, train_gpu=8,
+          max_cpu_per_lease=None):
     """Gateway ceilings via BudgetSpec; role table allows up to train_gpu so
     the Host ceiling is what we exercise (not role.max_gpu)."""
     budget = BudgetSpec(
@@ -26,6 +27,7 @@ def _host(tmp_path, *, max_gpu_per_lease=1, max_concurrent_gpus=1, max_concurren
         max_concurrent_leases=max_concurrent_leases,
         max_gpu_per_lease=max_gpu_per_lease,
         max_concurrent_gpus=max_concurrent_gpus,
+        max_cpu_per_lease=max_cpu_per_lease,
     )
     task = make_task(strict=True, train_gpu=train_gpu, budget=budget)
     backend = FakeGpuBackend(max_gpu=8)
@@ -42,6 +44,32 @@ def test_budget_spec_defaults_are_one_and_four():
     b = BudgetSpec(wall_s=1)
     assert b.max_gpu_per_lease == 1
     assert b.max_concurrent_gpus == 4
+    assert b.max_cpu_per_lease is None
+
+
+def test_reject_over_max_cpu_per_lease(tmp_path):
+    h = _host(tmp_path, max_cpu_per_lease=4)
+    try:
+        ctx = h.agent_context()
+        with pytest.raises(LeaseRejected) as ei:
+            ctx.compute.request(LeaseSpec(role=Role.WORKER, image="img", timeout_s=60, cpu=8))
+        assert ei.value.code == "resource_limit"
+        assert "max_cpu_per_lease=4 exceeded (asked cpu=8)" in ei.value.reason
+        assert ei.value.retryable is False
+        lid = ctx.compute.request(LeaseSpec(role=Role.WORKER, image="img", timeout_s=60, cpu=4))
+        ctx.compute.release(lid)
+    finally:
+        h.close()
+
+
+def test_no_cpu_ceiling_by_default(tmp_path):
+    h = _host(tmp_path)
+    try:
+        ctx = h.agent_context()
+        lid = ctx.compute.request(LeaseSpec(role=Role.WORKER, image="img", timeout_s=60, cpu=16))
+        ctx.compute.release(lid)
+    finally:
+        h.close()
 
 
 def test_reject_over_max_gpu_per_lease(tmp_path):

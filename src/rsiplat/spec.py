@@ -82,6 +82,8 @@ class BudgetSpec:
       RecursiveSubject / harness main loop. When a run deliberately sets
       ``max_concurrent_gpus=1``, the same-RSI deploy→deploy overlap exception
       may still raise the effective ceiling to 2 for that brief window.
+    * ``max_cpu_per_lease`` — single request CPU ceiling; ``None`` (default)
+      sets none
     * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
       concurrency & run meters (one BudgetSpec, not a second config tree)
     * ``llm_tokens`` — cumulative LLM token cap. ``None`` (JSON ``null``) sets
@@ -97,6 +99,7 @@ class BudgetSpec:
     # Host/Gateway resource ceilings (defaults 1 / 4).
     max_gpu_per_lease: int = 1
     max_concurrent_gpus: int = 4
+    max_cpu_per_lease: float | None = None
 
 
 DEFAULT_WORKER_DENYLIST: tuple[str, ...] = (

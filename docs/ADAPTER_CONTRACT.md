@@ -80,6 +80,7 @@ capability check.
 |---|---|---|
 | `max_gpu_per_lease` | **1** | Single `lease request` GPU ceiling |
 | `max_concurrent_gpus` | **4** | Sum of `spec.gpu` over non-terminal occupying leases (Dean 2026-09-19) |
+| `max_cpu_per_lease` | none | Single `lease request` CPU ceiling (`null` sets none) |
 | `max_concurrent_leases` | 4 | Concurrent lease count (existing) |
 | `lease_count` / `gpu_s` | (budget) | Run meters (existing) |
 

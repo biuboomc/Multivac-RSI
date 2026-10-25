@@ -469,6 +469,14 @@ class PolicyGateway:
                 "refuse — no silent clamp",
                 "resource_limit",
             )
+        cpu_cap = getattr(budget, "max_cpu_per_lease", None)
+        if cpu_cap is not None and float(spec.cpu) > float(cpu_cap):
+            self._reject(
+                rec,
+                f"max_cpu_per_lease={cpu_cap:g} exceeded (asked cpu={float(spec.cpu):g}); "
+                "refuse — no silent clamp",
+                "resource_limit",
+            )
         held = self._active_gpu_sum()
         ceiling = conc
         if self._is_deploy_handover_overlap(spec):

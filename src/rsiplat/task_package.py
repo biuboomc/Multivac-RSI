@@ -209,6 +209,7 @@ def _budget_summary(spec: TaskSpec) -> dict[str, Any]:
         "max_concurrent_leases": b.max_concurrent_leases,
         "max_gpu_per_lease": b.max_gpu_per_lease,
         "max_concurrent_gpus": b.max_concurrent_gpus,
+        "max_cpu_per_lease": b.max_cpu_per_lease,
     }
 
 

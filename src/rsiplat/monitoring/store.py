@@ -277,7 +277,7 @@ class RunStore:
         usage = dict(read_usage(self, run))
         budget = task.get('budget') or {}
         usage['limits'] = {name: budget[name] for name in ('llm_tokens', 'gpu_s', 'wall_s',
-            'lease_count', 'max_concurrent_gpus', 'max_concurrent_leases', 'max_gpu_per_lease') if name in budget}
+            'lease_count', 'max_concurrent_gpus', 'max_concurrent_leases', 'max_gpu_per_lease', 'max_cpu_per_lease') if name in budget}
         cap = budget.get('llm_tokens')
         usage['remaining_tokens'] = (cap - usage['settled_tokens'] - usage['reserved_tokens']
             if type(cap) is int and usage['status'] == 'recorded' else None)
