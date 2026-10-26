@@ -161,6 +161,12 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 `layered_aime26.json` 是 AIME 2026 的四层栈。单层对照用 `rsibench_aime26_configured` 加
 `--patch aime26_single_layer`：与四层栈的 L0 同模型、同 harness、同停止条件和预算，只是没有上层修改 harness。
 
+Claude Code + claude-opus-5、分数达到 0.6 即停（最多 50 次评测、5 天）的一对对照：单层用
+`rsibench_aime26_configured --patch aime26_single_layer --patch agent_claude_code --patch aime26_opus5_score`，
+四层用 `layered_aime26 --patch agent_claude_code --patch layered_aime26_opus5`，两者的 L0 配置相同。
+`python scripts/attempt_curves.py <run_dir> [--csv 表.csv] [--plot 图.png --target 0.6]` 给出每次评测的分数、
+提交前用掉的 token（层栈含各层）和 GPU 秒，即尝试-性能和 token-性能曲线；运行中也可用。
+
 Agent 的自由度（角色权限、只走服务的角色、镜像、推理服务、可见指标）由运行配置决定，
 `examples/config_fragments/gpqa_access_*.json` 是 GPQA 的三个预设，启动时用
 `--patch <片段名>` 合并，见 `docs/RUN_ACCESS_POLICY.md`。
