@@ -1,0 +1,25 @@
+{
+  "agent": {
+    "driver": {
+      "model": "claude-opus-5"
+    }
+  },
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "stop": {
+          "mode": "score",
+          "threshold": 0.6,
+          "min_attempts": 1,
+          "max_attempts": 50,
+          "wall_s": 432000
+        },
+        "budget": {
+          "wall_s": 518400,
+          "gpu_s": 518400,
+          "lease_count": 500
+        }
+      }
+    }
+  }
+}

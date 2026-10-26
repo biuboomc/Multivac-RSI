@@ -272,6 +272,38 @@ def test_single_layer_aime_is_the_l0_of_the_layered_stack(tmp_path):
     RunConfig.load(path).check()
 
 
+def test_opus5_aime_runs_share_one_l0_with_a_score_stop(tmp_path):
+    from rsiplat.child_runs import apply_overlays, merge_overlay
+    from rsiplat.run_config import RunConfig
+
+    def fragment(name):
+        return json.loads((ROOT / "examples/config_fragments" / f"{name}.json").read_text(encoding="utf-8"))
+    score, stack = fragment("aime26_opus5_score"), fragment("layered_aime26_opus5")
+    layered = json.loads((ROOT / "examples/run_configs/layered_aime26.json").read_text(encoding="utf-8"))
+    lower = stack["task_setup"]["options"]["evaluation"]["options"]
+    # The L0 takes the single-layer patches in the same order; the layer plugin carves its budget.
+    assert lower["base_patch"] == [layered["task_setup"]["options"]["evaluation"]["options"]["base_patch"][0],
+                                   fragment("agent_claude_code"),
+                                   merge_overlay(score, {"task_setup": {"options": {"overrides": {"budget": None}}}})]
+    assert lower["budget"] == score["task_setup"]["options"]["overrides"]["budget"]
+    assert stack["agent"]["driver"] == score["agent"]["driver"]
+    module = launcher()
+    single = module.derive_launch(site(tmp_path), ROOT, "rsibench_aime26_configured", "run-s",
+                                  patches=["aime26_single_layer", "agent_claude_code", "aime26_opus5_score"])
+    top = module.derive_launch(site(tmp_path), ROOT, "layered_aime26", "run-l",
+                               patches=["agent_claude_code", "layered_aime26_opus5"])
+    options = top["task_setup"]["options"]["evaluation"]["options"]
+    base = apply_overlays(options["base_config"], [*options["base_patch"],
+                          {"task_setup": {"options": {"overrides": {"budget": options["budget"]}}}}])
+    assert {**base, "run_dir": None} == {**single, "run_dir": None}
+    assert base["agent"]["harness"] == top["agent"]["harness"] == "claude-code"
+    assert base["task_setup"]["options"]["overrides"]["stop"]["mode"] == "score"
+    for name, config in (("single", single), ("top", top), ("base", base)):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(config))
+        RunConfig.load(path).check()
+
+
 def test_fragments_bind_site_values_and_need_the_fields_they_name(tmp_path):
     module = launcher()
     profile = site(tmp_path)
