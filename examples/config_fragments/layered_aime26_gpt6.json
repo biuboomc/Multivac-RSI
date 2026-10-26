@@ -1,7 +1,8 @@
 {
   "agent": {
     "driver": {
-      "model": "gpt-6-astra"
+      "model": "gpt-6-astra",
+      "api_key_env": "RSI_GPT_DRIVER_KEY"
     }
   },
   "task_setup": {
@@ -68,7 +69,8 @@
             {
               "agent": {
                 "driver": {
-                  "model": "gpt-6-astra"
+                  "model": "gpt-6-astra",
+                  "api_key_env": "RSI_GPT_DRIVER_KEY"
                 },
                 "env": {
                   "RSI_SCORE_STOP_RETRIES": "100"

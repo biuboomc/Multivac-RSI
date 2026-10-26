@@ -83,6 +83,7 @@ WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经
 密钥只在站点 `credential_files` 指向的文件里，启动器读入控制器环境；Agent 工作单元只拿到 driver 代理的令牌。
 片段 `agent_driver_claude_opus` 把驱动换成 New API 渠道上的 `claude-opus-5-5`（Messages 协议，与 `agent_claude_code` 一起用），
 密钥变量 `RSI_CLAUDE_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/claude_driver_key`。
+gpt 模型（`aime26_gpt6_score`、`layered_aime26_gpt6` 里的 `gpt-6-astra`）用密钥变量 `RSI_GPT_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
 
 ```bash
 python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26_configured <run_id> \
