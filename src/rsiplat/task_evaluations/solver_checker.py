@@ -24,6 +24,15 @@ _CHECKER_FIELDS = {"argv", "timeout_s", "setup_s", "cpu", "mem_gb", "disk_gb", "
 _METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor"}
 
 
+def _file_sha256(path):
+    # Instance files reach several GB; hash them in chunks rather than in memory.
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _require(raw, allowed, required, label):
     if not isinstance(raw, dict):
         raise ValueError(label + " must be an object")
@@ -147,7 +156,7 @@ class SolverCheckerEvaluation:
             rel = item.relative_to(root).as_posix()
             if item.is_symlink():
                 raise ValueError("source data must not contain links: " + rel)
-            if item.is_file() and listed.get(rel) != hashlib.sha256(item.read_bytes()).hexdigest():
+            if item.is_file() and listed.get(rel) != _file_sha256(item):
                 raise ValueError("source file differs from its checksum: " + rel)
 
     def prepare(self, context):
@@ -265,7 +274,7 @@ class SolverCheckerEvaluation:
 def pin_source(root):
     """File digests of a prepared source, for a run config's ``sources.<name>.files``."""
     root = Path(root).resolve()
-    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+    return {path.relative_to(root).as_posix(): _file_sha256(path)
             for path in sorted(root.rglob("*")) if path.is_file() and not path.is_symlink()}
 
 
@@ -275,7 +284,7 @@ def write_checksums(root, folders=("instances", "checker"), files=("references.j
     root = Path(root).resolve()
     paths = [root / rel for rel in files if (root / rel).is_file()]
     paths += [item for folder in folders for item in sorted((root / folder).rglob("*")) if item.is_file()]
-    lines = [hashlib.sha256(item.read_bytes()).hexdigest() + "  " + item.relative_to(root).as_posix()
+    lines = [_file_sha256(item) + "  " + item.relative_to(root).as_posix()
              for item in paths]
     (root / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()}
