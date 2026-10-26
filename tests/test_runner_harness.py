@@ -659,7 +659,10 @@ def test_codex_reads_the_harness_profile_resumes_its_session_and_exports_it(tmp_
     assert (home / "AGENTS.md").read_text() == "# research rules\n"
     assert (home / "skills/check/SKILL.md").read_text().startswith("---\nname: check\n")
     calls = []
-    results = iter([(0, ""), (0, ""), (1, "unexpected status 402: budget_exhausted scope=" + "a" * 32)])
+    monkeypatch.setenv("RSI_CODEX_STREAM_MAX_RETRIES", "12")
+    broken = ("ERROR: Reconnecting... 12/12\n"
+              "ERROR: stream disconnected before completion: stream closed before response.completed\n")
+    results = iter([(0, ""), (0, ""), (1, "unexpected status 402: budget_exhausted scope=" + "a" * 32), (1, broken)])
 
     def invoke(argv, **kwargs):
         calls.append(argv)
@@ -677,7 +680,9 @@ def test_codex_reads_the_harness_profile_resumes_its_session_and_exports_it(tmp_
     config = (home / "config.toml").read_text()
     assert 'model = "gpt-x"' in config and 'base_url = "http://proxy/v1"' in config
     assert 'web_search_mode = "disabled"' in config and "image_generation = false" in config
+    assert "stream_max_retries = 12" in config and "request_max_retries" not in config
     assert f'model_catalog_json = "{home / "model_catalog.json"}"' in config
     assert [m["tool_mode"] for m in json.loads((home / "model_catalog.json").read_text())["models"]] == [None, "code_mode_only"]
     assert [source.label for source in harness.trace_sources("s")] == ["native/rollout-1.jsonl"]
     assert harness.run_turn("again", session_id="s").error_kind == "budget_exhausted"
+    assert harness.run_turn("again", session_id="s").error_kind == "driver_upstream_failed"

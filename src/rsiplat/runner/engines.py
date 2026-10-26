@@ -11,6 +11,7 @@ import os
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -610,6 +611,21 @@ class CodexHarness(CliHarnessGlue):
             raise ValueError("RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT must be a positive integer")
         return int(raw)
 
+    @staticmethod
+    def _provider_retries() -> list[str]:
+        # Codex backs off 0.2 s doubling per retry, so its default 5 stream retries ride out ~6 s of
+        # gateway trouble; 12 cover ~14 min. Unset keeps Codex's own defaults.
+        lines = []
+        for key, env in (("request_max_retries", "RSI_CODEX_REQUEST_MAX_RETRIES"),
+                         ("stream_max_retries", "RSI_CODEX_STREAM_MAX_RETRIES")):
+            raw = (os.environ.get(env) or "").strip()
+            if not raw:
+                continue
+            if not raw.isdigit() or int(raw) > 100:
+                raise ValueError(f"{env} must be an integer from 0 to 100")
+            lines.append(f"{key} = {int(raw)}")
+        return lines
+
     def _rollouts(self) -> list[Path]:
         if self._workdir is None:
             return []
@@ -690,6 +706,7 @@ class CodexHarness(CliHarnessGlue):
         if wire != "responses":
             wire = "responses"
         lines.append(f"wire_api = {_toml_string(wire)}")
+        lines.extend(self._provider_retries())
         lines.append("")
         lines.append("[features]")
         lines.extend(f"{name} = false" for name in _CODEX_DISABLED_FEATURES)
@@ -789,6 +806,10 @@ class CodexHarness(CliHarnessGlue):
             seen = " ".join(str(part or "") for part in (reply, getattr(proc, "stdout", ""),
                                                           getattr(proc, "stderr", ""), turn.error))
             kind = proxy_error_kind_from_text(seen, self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
+            # A response stream the proxy closes mid-way (upstream broke after it started) reaches
+            # Codex only as a closed stream; once its own retries are spent the turn ends like this.
+            if kind is None and re.search(r"(?m)^ERROR: stream disconnected before completion\b", seen):
+                kind = "driver_upstream_failed"
             if kind is not None:
                 turn = replace(turn, error_kind=kind)
         return turn
