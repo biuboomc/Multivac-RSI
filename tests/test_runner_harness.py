@@ -601,3 +601,33 @@ def test_claude_code_reads_the_harness_profile_and_its_updates(tmp_path: Path, m
     harness.run_turn("continue", session_id="s")
     assert (config / "CLAUDE.md").read_text() == "# rules v2\n"
     assert sorted(path.name for path in (config / "skills").iterdir()) == ["own", "tagged"]
+
+
+def test_claude_code_reports_a_model_refusal_as_a_provider_refusal(tmp_path: Path, monkeypatch):
+    import json
+    import subprocess
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    monkeypatch.setenv("RSI_AGENT_MODEL", "m")
+    monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://proxy/v1")
+    harness = load_harness("claude-code")
+    harness.start(workdir=tmp_path, config={})
+    transcript = tmp_path / ".home/.claude/projects/p" / f"{harness._session_uuid('s')}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    # A refusal from an earlier turn is not this turn's.
+    transcript.write_text(json.dumps({"type": "assistant", "message": {"stop_reason": "refusal"}}) + "\n")
+    replies = iter([
+        {"type": "assistant", "message": {"stop_reason": "end_turn"}},
+        {"type": "assistant", "isApiErrorMessage": True, "message": {"stop_reason": "refusal"}},
+    ])
+
+    def invoke(argv, **kwargs):
+        with transcript.open("a") as stream:
+            stream.write(json.dumps(next(replies)) + "\n")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"is_error": True, "result": "API Error: flagged"}), "")
+
+    monkeypatch.setattr(type(harness), "resolve_binary", lambda self: "/bin/claude")
+    monkeypatch.setattr(harness, "invoke", invoke)
+    first = harness.run_turn("go", session_id="s")
+    assert first.status == "error" and first.error_kind is None
+    second = harness.run_turn("continue", session_id="s")
+    assert second.status == "error" and second.error_kind == "provider_refusal"

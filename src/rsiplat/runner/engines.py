@@ -1086,6 +1086,22 @@ class ClaudeCodeHarness(CliHarnessGlue):
     def _transcripts(self, session_uuid: str) -> list[Path]:
         return sorted((self._config_dir() / "projects").glob(f"*/{session_uuid}.jsonl"))
 
+    def _records(self, session_uuid: str) -> list[str]:
+        return [line for path in self._transcripts(session_uuid)
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
+
+    def _refused(self, session_uuid: str, seen: int) -> bool:
+        """Whether the last model reply this turn wrote is a provider refusal (``stop_reason`` ``refusal``)."""
+        for line in reversed(self._records(session_uuid)[seen:]):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("type") == "assistant":
+                message = record.get("message")
+                return isinstance(message, dict) and message.get("stop_reason") == "refusal"
+        return False
+
     def trace_sources(self, session_id: str) -> tuple:
         from rsiplat.runner.trace_evidence import TraceSource
         if self._workdir is None:
@@ -1132,6 +1148,7 @@ class ClaudeCodeHarness(CliHarnessGlue):
         self._install_profile()
         session = self._session_uuid(session_id)
         resume = bool(self._transcripts(session))
+        seen = len(self._records(session))
         argv = [binary, "-p", "--output-format", "json", "--dangerously-skip-permissions",
                 "--resume" if resume else "--session-id", session, "--", prompt]
         try:
@@ -1153,6 +1170,9 @@ class ClaudeCodeHarness(CliHarnessGlue):
             from rsiplat.runner.driver_errors import proxy_error_kind_from_text
             kind = proxy_error_kind_from_text(f"{reply or ''} {turn.error or ''}",
                                               self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
+            # The CLI exits 1 on a refusal; its transcript keeps the reply's stop reason.
+            if self._refused(session, seen):
+                kind = "provider_refusal"
             if kind is not None:
                 turn = replace(turn, error_kind=kind)
         return turn
