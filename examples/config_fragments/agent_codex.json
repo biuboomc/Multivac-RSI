@@ -1,0 +1,26 @@
+{
+  "agent": {
+    "harness": "codex",
+    "session_id": "codex-agent",
+    "evidence": {
+      "native_checkpoint": "disabled"
+    },
+    "driver": {
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
+    },
+    "env": {
+      "DSH_PERMISSION_MODE": null,
+      "RSI_DSH_FILE_TOOLS": null,
+      "RSI_DSH_ESCALATION_FIELDS": null,
+      "RSI_DSH_CONTEXT_WINDOW": null,
+      "RSI_CODEX_COMPUTE_HINT": "0",
+      "RSI_CODEX_RESUME": "1",
+      "RSI_CODEX_SANDBOX": "danger-full-access",
+      "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000"
+    },
+    "worker": {
+      "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+    }
+  }
+}

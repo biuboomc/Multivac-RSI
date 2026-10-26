@@ -164,6 +164,7 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 Claude Code + claude-opus-5、分数达到 0.6 即停（最多 50 次评测、5 天）的一对对照：单层用
 `rsibench_aime26_configured --patch aime26_single_layer --patch agent_claude_code --patch aime26_opus5_score`，
 四层用 `layered_aime26 --patch agent_claude_code --patch layered_aime26_opus5`，两者的 L0 配置相同。
+Codex + gpt-6-astra 的同一对：单层 `rsibench_aime26_configured --patch aime26_single_layer --patch agent_codex --patch aime26_gpt6_score`，四层 `layered_aime26 --patch agent_codex --patch layered_aime26_gpt6`；停止条件是分数 ≥0.8，不限评测次数和研究时长（`RSI_SCORE_STOP_RETRIES=100` 让 Agent 不能提前收尾），只受 run 预算约束。
 `python scripts/attempt_curves.py <run_dir> [--csv 表.csv] [--plot 图.png --target 0.6]` 给出每次评测的分数、
 提交前用掉的 token（层栈含各层）和 GPU 秒，即尝试-性能和 token-性能曲线；运行中也可用。
 

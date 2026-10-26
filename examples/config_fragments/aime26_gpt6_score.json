@@ -1,0 +1,27 @@
+{
+  "agent": {
+    "driver": {
+      "model": "gpt-6-astra"
+    },
+    "env": {
+      "RSI_SCORE_STOP_RETRIES": "100"
+    }
+  },
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "stop": {
+          "mode": "score",
+          "threshold": 0.8,
+          "min_attempts": 1,
+          "max_attempts": null
+        },
+        "budget": {
+          "wall_s": 518400,
+          "gpu_s": 518400,
+          "lease_count": 500
+        }
+      }
+    }
+  }
+}

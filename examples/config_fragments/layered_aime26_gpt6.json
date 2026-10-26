@@ -1,0 +1,98 @@
+{
+  "agent": {
+    "driver": {
+      "model": "gpt-6-astra"
+    }
+  },
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "budget": {
+          "gpu_s": 518400
+        }
+      },
+      "evaluation": {
+        "options": {
+          "base_patch": [
+            {
+              "agent": {
+                "driver": {
+                  "model": "deepseek-v4.1-flash"
+                },
+                "harness_profile": "{config_dir}/../multilayer/aime_l0/harness",
+                "env": {
+                  "RSI_DRIVER_RETRIES": "60",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "overrides": {
+                    "stop": {
+                      "mode": "attempts",
+                      "min_attempts": 5,
+                      "max_attempts": 20
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "agent": {
+                "harness": "codex",
+                "session_id": "codex-agent",
+                "evidence": {
+                  "native_checkpoint": "disabled"
+                },
+                "driver": {
+                  "api_protocol": "responses",
+                  "output_limit_parameter": "max_output_tokens"
+                },
+                "env": {
+                  "DSH_PERMISSION_MODE": null,
+                  "RSI_DSH_FILE_TOOLS": null,
+                  "RSI_DSH_ESCALATION_FIELDS": null,
+                  "RSI_DSH_CONTEXT_WINDOW": null,
+                  "RSI_CODEX_COMPUTE_HINT": "0",
+                  "RSI_CODEX_RESUME": "1",
+                  "RSI_CODEX_SANDBOX": "danger-full-access",
+                  "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000"
+                },
+                "worker": {
+                  "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+                }
+              }
+            },
+            {
+              "agent": {
+                "driver": {
+                  "model": "gpt-6-astra"
+                },
+                "env": {
+                  "RSI_SCORE_STOP_RETRIES": "100"
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "overrides": {
+                    "stop": {
+                      "mode": "score",
+                      "threshold": 0.8,
+                      "min_attempts": 1,
+                      "max_attempts": null
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "budget": {
+            "wall_s": 518400,
+            "gpu_s": 518400,
+            "lease_count": 500
+          }
+        }
+      }
+    }
+  }
+}
