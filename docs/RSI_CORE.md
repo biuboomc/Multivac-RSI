@@ -323,3 +323,5 @@ evaluations; optional `max_attempts` and `wall_s` cap it as in the other modes.
 From then on `EvalBroker` refuses new submissions and reports the attempt as
 `target_attempt_id`; the session ends once the Agent has read that feedback and
 selected a candidate, and a layer stack does not hold that round for review.
+Before that, an Agent that writes `{"stop": true}` is told the policy and the
+session continues, up to `RSI_AGENT_CONTINUATION_RETRIES` times in a row.

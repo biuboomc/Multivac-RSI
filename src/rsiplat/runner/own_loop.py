@@ -49,6 +49,15 @@ CONTINUATION_NOTICE = (
 
 
 # Protocol status only: an upper layer activation ends with a decision.
+# A ``score`` stop policy ends research at the target or a cap, not at the
+# Agent's word; an earlier stop is answered with this notice.
+SCORE_STOP_NOTICE = (
+    "[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode score) "
+    "keeps research going until a candidate's primary metric reaches {threshold}{caps}. "
+    "Neither has happened, so the session continues: write .rsi/agent_next.json with "
+    "{{\"prompt\": \"<your next step>\"}} and keep improving the candidate."
+)
+
 LAYER_DECISION_NOTICE = (
     "[platform notice] Your activation is still open. End it with "
     "`rsiplat layer commit -m \"<what you changed and why>\"` or "
@@ -206,6 +215,7 @@ def run_owned_session(
     refusals_retried = 0
     continuations_retried = 0
     driver_retried = 0
+    early_stops = 0
     while True:
         reason=time_stop()
         if reason:
@@ -278,12 +288,24 @@ def run_owned_session(
                 report["continuation_retries"] = continuations_retried
             return report
         if decision.prompt is None:
+            # Under a score stop the Agent may not end research before the target or a cap;
+            # continuation_retries bounds how often in a row it is told so.
+            reached = state.get("target_attempt_id") and completed >= stop.min_attempts
+            capped = stop.max_attempts is not None and completed >= stop.max_attempts
+            if stop.mode == "score" and not (reached or capped) and early_stops < continuation_retries:
+                early_stops += 1
+                _record_retry(workdir, "score_stop_continue", session_id, turn, early_stops, None)
+                caps = "".join(text for value, text in (
+                    (stop.max_attempts, f", or {stop.max_attempts} evaluations complete"),
+                    (stop.wall_s, f", or {stop.wall_s} s of research pass")) if value is not None)
+                current = SCORE_STOP_NOTICE.format(threshold=f"{stop.threshold:g}", caps=caps)
+                continue
             if completed > 0 and not state.get("selected_attempt_id"):
                 return {"stop": "selection_missing", "turns": turn, "completed_attempts": completed}
             report = {"stop": "agent", "turns": turn}
             report["completed_attempts"] = completed
             return report
-        refusals_retried = continuations_retried = driver_retried = 0
+        refusals_retried = continuations_retried = driver_retried = early_stops = 0
         current = decision.prompt
         if layer_hold is not None:
             notice = layer_hold()

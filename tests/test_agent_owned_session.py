@@ -346,3 +346,23 @@ def test_score_target_ends_the_session_once_the_agent_has_selected(tmp_path):
                                stop=IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "max_attempts": 50}))
     assert report == {"stop": "score", "turns": 2, "completed_attempts": 2}
     assert prompts == ["goal", "next experiment"]
+
+
+def test_score_stop_keeps_research_going_when_the_agent_stops_early(tmp_path):
+    prompts = []
+    state = {"completed_attempts": 2, "feedback_read": True, "selected_attempt_id": "att-2", "target_attempt_id": None}
+    replies = iter([None, "try a new data mix", None, None])
+
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            reply = next(replies)
+            meta = {"next_prompt": reply} if reply else {"stop": True}
+            return SimpleNamespace(status="ok", messages=[SimpleNamespace(meta=meta)])
+    stop = IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "max_attempts": 50, "wall_s": 432000})
+    report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, progress_reader=lambda: state,
+                               stop=stop, continuation_retries=1)
+    # Told once, the Agent continues; insisting twice in a row then ends the session.
+    assert report == {"stop": "agent", "turns": 4, "completed_attempts": 2}
+    assert prompts[1].startswith("[platform notice] The stop policy") and "reaches 0.6, or 50 evaluations" in prompts[1]
+    assert prompts[2] == "try a new data mix" and prompts[3].startswith("[platform notice] The stop policy")
