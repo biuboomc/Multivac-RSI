@@ -183,7 +183,7 @@ def test_run_config_overlay_harness_profile_and_child_control(tmp_path):
         local, raw_local = setup_config(tmp_path / "local")
         raw_local["agent"]["harness_profile"] = str(_harness(tmp_path / "h2"))
         local.write_text(json.dumps(raw_local))
-        with pytest.raises(ValueError, match="DSH harness on a Compute worker"):
+        with pytest.raises(ValueError, match="DSH or Claude Code harness on a Compute worker"):
             RunConfig.load(local).check()
     finally:
         folder.rmdir()
