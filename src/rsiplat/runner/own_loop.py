@@ -187,8 +187,8 @@ def run_owned_session(
         if deadline is not None and (type(deadline) not in (int,float)
             or not math.isfinite(deadline) or deadline<0):
             raise ValueError('session deadlines must be finite wall-clock timestamps')
-    if deadline_at is not None and stop.mode!='wall_time':
-        raise ValueError('iteration deadline requires a wall_time stop policy')
+    if deadline_at is not None and stop.wall_s is None:
+        raise ValueError('iteration deadline requires a stop policy with wall_s')
     clock=wall_clock or time.time
     deadlines=[(value,reason) for value,reason in
         ((deadline_at,'wall_time'),(budget_deadline_at,'budget_exhausted'),
@@ -197,7 +197,7 @@ def run_owned_session(
     def time_stop():
         if deadlines and clock()>=deadlines[0][0]:
             return deadlines[0][1]
-        if stop.mode=='wall_time' and deadline_at is None and time.monotonic()-started>=float(stop.wall_s or 0):
+        if stop.wall_s is not None and deadline_at is None and time.monotonic()-started>=float(stop.wall_s):
             return 'wall_time'
         return None
     current = prompt
@@ -260,9 +260,11 @@ def run_owned_session(
             return {'stop':reason,'turns':turn,'completed_attempts':completed}
         # Broker caps new evaluations. Do not cut off an Agent-authored
         # finalization turn merely because the last evaluation completed.
-        if (stop.mode == "attempts" and completed >= int(stop.max_attempts or 0)
-                and feedback_read and state.get("selected_attempt_id")):
-            return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
+        if feedback_read and state.get("selected_attempt_id"):
+            if stop.mode in {"attempts", "score"} and stop.max_attempts is not None and completed >= stop.max_attempts:
+                return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
+            if stop.mode == "score" and state.get("target_attempt_id") and completed >= stop.min_attempts:
+                return {"stop": "score", "turns": turn, "completed_attempts": completed}
         decision = continuation_from_turn(result, workdir)
         if decision.state in {"missing", "invalid"}:
             if continuations_retried < continuation_retries:

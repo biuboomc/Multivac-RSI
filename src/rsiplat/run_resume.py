@@ -92,7 +92,7 @@ class RunResume:
             raise ValueError('predecessor worker binding differs')
         if (outcome.get('terminal') is not True or outcome.get('phase')!='runtime_entered'
             or outcome.get('worker_ready') is not True or report.get('session_id')!=session
-            or report.get('ok') is not False or report.get('stop') in {'agent','attempts','wall_time'}):
+            or report.get('ok') is not False or report.get('stop') in {'agent','attempts','wall_time','score'}):
             raise ValueError('predecessor episode is not a terminal failed Agent')
         pid=outcome.get('controller_pid')
         if type(pid) is not int or pid<=0:raise ValueError('invalid predecessor controller identity')
@@ -170,7 +170,7 @@ class RunResume:
             raise ValueError('retained run lacks recorded workspace binding')
         terminal=config.run_dir/'agent_process/report.json'
         report=json.loads(terminal.read_text(encoding='utf-8'))
-        if report.get('ok') is not False or report.get('stop') in {'agent','attempts','wall_time'}:
+        if report.get('ok') is not False or report.get('stop') in {'agent','attempts','wall_time','score'}:
             raise ValueError('native continuation requires a failed predecessor Agent')
         # A terminal Agent does not imply the Host has drained its evaluators.
         launcher=config.run_dir/'launcher_receipt.json'

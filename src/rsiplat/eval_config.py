@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from rsiplat.iteration_stop import STOP_MODES, IterationStop
+
 
 SCHEMA_VERSION = "rsiplat.evaluation_config.v1"
 DIRECTIONS = frozenset({"maximize", "minimize"})
@@ -317,7 +319,7 @@ def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names
         if target.candidate_kind == "" or target.feedback == "":
             errors.append(f"target {target.id!r} needs candidate_kind and feedback")
         stop_mode = str(target.stop.get("mode") or "").strip()
-        if stop_mode not in {"attempts", "wall_time", "agent_decides"}:
+        if stop_mode not in STOP_MODES:
             errors.append(f"target {target.id!r} has invalid stop mode {stop_mode!r}")
         if target.adapter == "command":
             runtime = target.evaluator_runtime
@@ -356,7 +358,7 @@ def validate_ownership_config(config: UnifiedEvaluationConfig, *, task_extra: Ma
     if not isinstance(raw, Mapping):
         return ["agent_owned tasks require task_spec.extra.iteration_stop"]
     mode = str(raw.get("mode") or "").strip()
-    if mode not in {"attempts", "wall_time", "agent_decides"}:
+    if mode not in STOP_MODES:
         return [f"agent_owned iteration_stop has invalid mode {mode!r}"]
     if mode == "attempts":
         try:
@@ -372,6 +374,11 @@ def validate_ownership_config(config: UnifiedEvaluationConfig, *, task_extra: Ma
                 return ["agent_owned wall_time stop requires positive wall_s"]
         except (TypeError, ValueError):
             return ["agent_owned wall_time stop requires integer wall_s"]
+    if mode == "score":
+        try:
+            IterationStop.from_mapping(raw)
+        except (TypeError, ValueError) as exc:
+            return [f"agent_owned score stop: {exc}"]
     return []
 
 

@@ -15,10 +15,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.iteration_stop import STOP_MODES, IterationStop
 
 
 SCHEMA_VERSION = "rsiplat.run_intent.v1"
-_STOP_MODES = frozenset({"attempts", "wall_time", "agent_decides"})
+_STOP_MODES = STOP_MODES
 _OWNERSHIPS = frozenset({"agent_owned"})
 _HOST_MARKERS = (
     "secret", "token", "password", "credential", "api_key", "gold",
@@ -150,6 +151,11 @@ class RunIntent:
                     raise RunIntentError("wall_time stop requires positive wall_s")
             except (TypeError, ValueError) as exc:
                 raise RunIntentError("wall_time stop requires integer wall_s") from exc
+        if mode == "score":
+            try:
+                IterationStop.from_mapping(self.stop)
+            except (TypeError, ValueError) as exc:
+                raise RunIntentError(f"score stop: {exc}") from exc
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any], *, source_path: str | None = None) -> "RunIntent":

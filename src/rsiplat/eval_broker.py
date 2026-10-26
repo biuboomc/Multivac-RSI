@@ -113,6 +113,8 @@ class EvalBroker:
     _state_path: Path | None = field(default=None, repr=False)
     _resume: bool = field(default=False, repr=False)
     _selected_attempt_id: str | None = field(default=None, repr=False)
+    # The first completed candidate that met a ``score`` stop target.
+    _target_attempt_id: str | None = field(default=None, repr=False)
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
     _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
     _retired_reference_attempts: set[str] = field(default_factory=set, repr=False)
@@ -271,6 +273,7 @@ class EvalBroker:
             ],
             "last_result": self._last_result,
             "selected_attempt_id": self._selected_attempt_id,
+            "target_attempt_id": self._target_attempt_id,
             "references": {rid: {"path": str(path), "candidate_sha256": digest,
                 "attempt_id": self._reference_attempts.get(rid)} for rid, (path, digest) in self._reference_candidates.items()},
             "reference_evaluations": {aid: {"reference_id": entry["reference_id"],
@@ -345,6 +348,9 @@ class EvalBroker:
                 raise ValueError("invalid saved feedback")
             if selected is not None and not isinstance(selected, str):
                 raise ValueError("selected attempt is not in saved history")
+            target = raw.get("target_attempt_id")
+            if target is not None and target not in {record.attempt_id for record in history}:
+                raise ValueError("score target attempt is not in saved history")
             if raw["saw_last_result"] and last_result is None:
                 raise ValueError("observed feedback is missing")
             for key in ("references", "reference_evaluations", "candidate_evaluations"):
@@ -436,6 +442,7 @@ class EvalBroker:
             self._history = history
             self._last_result = last_result
             self._selected_attempt_id = selected
+            self._target_attempt_id = target
             self._reference_candidates = references
             self._reference_attempts = reference_attempts
             self._retired_reference_attempts = set(retired)
@@ -534,7 +541,8 @@ class EvalBroker:
                     return response
             # Reference scoring consumes wall time/compute, but no trained attempt.
             elapsed = max(0.0, time.time() - self._started_at_wall) if self._resume else time.monotonic() - self._started_at
-            reason = self.iteration_stop.reject_submit(completed_attempts=0, elapsed_s=elapsed)
+            reason = self.iteration_stop.reject_submit(completed_attempts=0, elapsed_s=elapsed,
+                                                       target_reached=self._target_attempt_id is not None)
             if reason:
                 raise EvalBrokerError(reason, "budget")
             path, digest = self._reference_candidates[rid]
@@ -600,6 +608,7 @@ class EvalBroker:
         reserved = sum(not entry["finalized"] and not entry.get("reference_id") for entry in self._pending_evaluations.values())
         reason = self.iteration_stop.reject_submit(
             completed_attempts=len(self._history) + reserved,
+            target_reached=self._target_attempt_id is not None,
             elapsed_s=max(0.0, time.time() - self._started_at_wall)
             if self._resume
             else time.monotonic() - self._started_at,
@@ -744,6 +753,10 @@ class EvalBroker:
         evidence = self.monitor.audit_evidence((*self._history, record))
         projected = self._project_result(record.attempt_id, dataset_scores, evidence)
         self._history.append(record)
+        goals = self._public_goals()
+        minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        if self._target_attempt_id is None and self.iteration_stop.reached(projected.get("aggregate"), minimize=minimize):
+            self._target_attempt_id = record.attempt_id
         self._last_result = projected
         self._saw_last_result = False
         self._persist_state()
@@ -956,6 +969,7 @@ class EvalBroker:
         return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
+                "target_attempt_id": self._target_attempt_id,
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
@@ -969,6 +983,7 @@ class EvalBroker:
                 "feedback_read": feedback_read,
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
+                "target_attempt_id": self._target_attempt_id,
             })
         if not availability['canonical']:
             self.monitor.note_gate('progress_projection', ok=availability['canonical'],
@@ -1120,6 +1135,11 @@ class EvalBroker:
             return self._adapter_metrics(receipt, candidate_sha256=candidate_sha256)
         raise EvalBrokerError('synchronous scoring requires an EvaluationAdapter', 'runtime')
 
+    def _public_goals(self) -> list[Mapping[str, Any]]:
+        """The configured public metrics; the first is the primary one."""
+        goals = self.evaluation_target.get("metrics")
+        return [goal for goal in goals if isinstance(goal, Mapping) and goal.get("public", True)] if isinstance(goals, (list, tuple)) else []
+
     def _project_result(
         self,
         attempt_id: str,
@@ -1128,8 +1148,7 @@ class EvalBroker:
     ) -> dict[str, Any]:
         if self._external_evaluation:
             metrics = dict(dataset_scores.get("_adapter", {}))
-            goals = self.evaluation_target.get("metrics")
-            public_goals = [goal for goal in goals if isinstance(goal, Mapping) and goal.get("public", True)] if isinstance(goals, (list, tuple)) else []
+            public_goals = self._public_goals()
             primary = str(public_goals[0].get("id") or "") if public_goals else next(iter(metrics)) if len(metrics) == 1 else None
             aggregate = metrics.get(primary) if primary else None
             improved = None

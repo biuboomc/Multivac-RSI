@@ -314,5 +314,12 @@ is benchmark-neutral: it reads optional `.rsi/iteration_policy.json` templates
 from task configuration and otherwise uses neutral prompts about the current
 workspace and projected feedback. It never names a benchmark, model, training
 framework or candidate kind. `EvalBroker` publishes the same aggregate-only
-`.rsi/iteration_status.json` contract for every task, so attempts, wall-time
-and `agent_decides` can use one runtime path.
+`.rsi/iteration_status.json` contract for every task, so attempts, wall-time,
+score and `agent_decides` can use one runtime path.
+
+`score` ends research once one candidate's primary metric reaches `threshold`
+(at or below it when that metric is minimized), after at least `min_attempts`
+evaluations; optional `max_attempts` and `wall_s` cap it as in the other modes.
+From then on `EvalBroker` refuses new submissions and reports the attempt as
+`target_attempt_id`; the session ends once the Agent has read that feedback and
+selected a candidate, and a layer stack does not hold that round for review.

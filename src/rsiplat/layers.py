@@ -358,14 +358,17 @@ class BaseLayerAction:
     def __init__(self, link: LayerLink, host):
         self.link, self.host = link, host
 
-    def _completed(self) -> tuple[int, int | None]:
+    def _completed(self) -> tuple[int, bool]:
+        """Finished evaluations, and whether the stop policy admits no further one."""
         broker = self.host.evaluation_session()
         if broker is None:
-            return 0, None
+            return 0, False
         status = broker.iteration_status()
+        completed = int(status.get("completed_attempts") or 0)
         stop = status.get("iteration_stop") or {}
-        maximum = stop.get("max_attempts") if stop.get("mode") == "attempts" else None
-        return int(status.get("completed_attempts") or 0), maximum
+        maximum = stop.get("max_attempts") if stop.get("mode") in {"attempts", "score"} else None
+        target = bool(status.get("target_attempt_id")) and completed >= int(stop.get("min_attempts") or 1)
+        return completed, target or (maximum is not None and completed >= maximum)
 
     def check_round_start(self, op: str) -> None:
         if op not in ROUND_START_OPS:
@@ -391,8 +394,8 @@ class BaseLayerAction:
         if op == "status":
             return self.link.status()
         if op == "turn_end":
-            completed, maximum = self._completed()
-            if completed > self.link.released_round and (maximum is None or completed < maximum):
+            completed, last = self._completed()
+            if completed > self.link.released_round and not last:
                 return {"hold": True, "round": self.link.open_boundary(completed)["round"]}
             boundary = self.link.boundary
             if boundary and boundary["state"] == "held":

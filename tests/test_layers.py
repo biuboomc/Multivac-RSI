@@ -577,3 +577,21 @@ def test_configured_finalize_reports_a_selection_free_layer(tmp_path):
     setup.context = setup.broker = None
     assert setup.finalize(None, None, {"ok": True}) == {"ok": True, "layer": 2}
     assert setup.finalize(None, None, {"ok": False}) == {"ok": False, "layer": 2}
+
+
+class _ScoreBroker(_Broker):
+    target = None
+
+    def iteration_status(self):
+        return {"completed_attempts": self.completed, "target_attempt_id": self.target,
+                "iteration_stop": {"mode": "score", "threshold": 0.6, "max_attempts": 50, "min_attempts": 1}}
+
+
+def test_base_run_does_not_hold_the_round_that_reached_the_score_target(tmp_path):
+    broker = _ScoreBroker()
+    host = _Host(tmp_path / "base", broker=broker)
+    action = BaseLayerAction(LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "h0")), index=0), host)
+    broker.completed, broker.target = 1, "att-1"  # research is over: nothing follows to review
+    assert action.call("turn_end", {}) == {"hold": False}
+    broker.target = None
+    assert action.call("turn_end", {}) == {"hold": True, "round": 1}

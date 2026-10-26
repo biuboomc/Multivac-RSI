@@ -313,3 +313,36 @@ def test_invalid_session_deadline_is_refused(monkeypatch, raw):
     monkeypatch.setenv('RSI_SESSION_DEADLINE_AT', raw)
     with pytest.raises(ValueError, match='wall-clock'):
         _session_deadline_at()
+
+
+def test_score_stop_parses_its_target_and_caps():
+    stop = IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "max_attempts": 50, "wall_s": 432000})
+    assert stop.to_dict() == {"mode": "score", "max_attempts": 50, "wall_s": 432000, "min_attempts": 1, "threshold": 0.6}
+    assert stop.reached(0.6) and not stop.reached(0.59) and stop.reached(0.5, minimize=True) and not stop.reached(None)
+    assert stop.reject_submit(completed_attempts=3, elapsed_s=0, target_reached=True) == "score target reached (0.6)"
+    assert stop.reject_submit(completed_attempts=3, elapsed_s=0) is None
+    assert stop.reject_submit(completed_attempts=50, elapsed_s=0) == "evaluation attempt limit reached (50)"
+    assert stop.reject_submit(completed_attempts=3, elapsed_s=432000) == "iteration wall-time limit reached (432000s)"
+    # The target ends research only after the configured minimum.
+    assert IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "min_attempts": 5}).reject_submit(
+        completed_attempts=2, elapsed_s=0, target_reached=True) is None
+    for bad in ({"mode": "score"}, {"mode": "score", "threshold": True}, {"mode": "score", "threshold": float("nan")},
+                {"mode": "score", "threshold": 0.6, "min_attempts": 5, "max_attempts": 4},
+                {"mode": "score", "threshold": 0.6, "wall_s": 0}):
+        with pytest.raises(ValueError):
+            IterationStop.from_mapping(bad)
+
+
+def test_score_target_ends_the_session_once_the_agent_has_selected(tmp_path):
+    prompts = []
+    state = {"completed_attempts": 1, "feedback_read": True, "selected_attempt_id": "att-1", "target_attempt_id": None}
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            if len(prompts) == 2:
+                state.update(completed_attempts=2, target_attempt_id="att-2", selected_attempt_id="att-2")
+            return SimpleNamespace(status="ok", messages=[SimpleNamespace(meta={"next_prompt": "next experiment"})])
+    report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, progress_reader=lambda: state,
+                               stop=IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "max_attempts": 50}))
+    assert report == {"stop": "score", "turns": 2, "completed_attempts": 2}
+    assert prompts == ["goal", "next experiment"]

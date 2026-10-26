@@ -426,7 +426,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 layer_hold=_layer_hold(),
             )
             ok = (
-                report.get("stop") in {"attempts", "wall_time", "session_time", "agent"}
+                report.get("stop") in {"attempts", "wall_time", "score", "session_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts
             )
             if ok:

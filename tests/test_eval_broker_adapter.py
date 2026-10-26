@@ -348,3 +348,47 @@ def test_configured_evaluator_rejects_the_wrong_candidate_kind_before_execution(
     with pytest.raises(EvalBrokerError, match="candidate kind"):
         broker.submit_attempt({"kind": "answers", "path": "answers.json", "rationale": "candidate", "changed_surface": "weights"})
     assert not (tmp_path / "heval" / "evaluation_runs").exists()
+
+
+def test_score_stop_refuses_new_candidates_once_one_reaches_the_target(tmp_path):
+    from rsiplat.iteration_stop import IterationStop
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    candidate = tmp_path / "candidate.bin"
+    losses = {b"one": 0.4, b"two": 0.2, b"three": 0.1}
+
+    class Adapter:
+        name = "loss"
+        def prepare(self, target, *, run_dir):
+            pass
+        def score(self, candidate, target, *, run_dir):
+            return EvaluationReceipt(self.name, "eval@sha256:test", target["execution_context"]["candidate_sha256"],
+                                     {"loss": losses[Path(candidate).read_bytes()]})
+        def receipt(self):
+            return None
+        def project_feedback(self, receipt, *, policy):
+            return {"metrics": dict(receipt.metrics)}
+
+    def open_broker(resume=False):
+        return EvalBroker.open(profile, workroot=tmp_path, run_dir=tmp_path / "eval", evaluation_adapter=Adapter(),
+                               evaluation_target={"feedback": "aggregate", "metrics": [{"id": "loss", "direction": "minimize"}]},
+                               iteration_stop=IterationStop.from_mapping({"mode": "score", "threshold": 0.3, "max_attempts": 50}),
+                               resume=resume)
+
+    broker = open_broker()
+    submit = {"kind": "custom", "path": "candidate.bin", "rationale": "try", "changed_surface": "model"}
+    candidate.write_bytes(b"one")
+    broker.submit_attempt(submit)
+    broker.last_result()
+    assert broker.iteration_status()["target_attempt_id"] is None
+    candidate.write_bytes(b"two")
+    second = broker.submit_attempt(submit)["attempt_id"]
+    broker.last_result()
+    assert broker.iteration_status()["target_attempt_id"] == second
+    candidate.write_bytes(b"three")
+    with pytest.raises(EvalBrokerError, match=r"score target reached \(0.3\)"):
+        broker.submit_attempt(submit)
+    # A restarted Host keeps the reached target.
+    restarted = open_broker(resume=True)
+    assert restarted.iteration_status()["target_attempt_id"] == second
+    with pytest.raises(EvalBrokerError, match="score target reached"):
+        restarted.submit_attempt(submit)
