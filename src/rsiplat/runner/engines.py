@@ -1001,6 +1001,10 @@ class PiHarness(CliHarnessGlue):
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
+# Marks a Claude Code skill folder rendered from the harness profile.
+_PROFILE_SKILL_MARK = ".rsi-harness-profile"
+
+
 class ClaudeCodeHarness(CliHarnessGlue):
     """Claude Code CLI in print mode against the configured Messages driver.
 
@@ -1026,6 +1030,39 @@ class ClaudeCodeHarness(CliHarnessGlue):
         if gate:
             os.environ.setdefault("RSI_AGENT_GATE", str(gate))
         self._write_settings()
+        self._install_profile()
+
+    def _install_profile(self) -> None:
+        """Render the harness profile (``AGENTS.md``, ``skills/*.md``) where the CLI reads it.
+
+        ``AGENTS.md`` becomes the user ``CLAUDE.md`` and each skill a user skill.
+        A layer above may replace the profile between turns, so every turn
+        renders it again; skills it no longer has are removed.
+        """
+        import re
+        import shutil
+        assert self._surface is not None
+        profile = self._surface.paths.profile
+        if not (profile / "AGENTS.md").is_file():
+            return
+        config = self._config_dir()
+        skills = config / "skills"
+        skills.mkdir(parents=True, exist_ok=True)
+        (config / "CLAUDE.md").write_text((profile / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+        rendered = set()
+        for source in sorted((profile / "skills").glob("*.md")):
+            name = re.sub(r"[^a-z0-9-]+", "-", source.stem.lower()).strip("-") or "skill"
+            text = source.read_text(encoding="utf-8")
+            if not text.startswith("---\n"):
+                summary = next((line.strip("# ").strip() for line in text.splitlines() if line.strip()), name)
+                text = f"---\nname: {name}\ndescription: {json.dumps(summary)}\n---\n\n" + text
+            (skills / name).mkdir(exist_ok=True)
+            (skills / name / "SKILL.md").write_text(text, encoding="utf-8")
+            (skills / name / _PROFILE_SKILL_MARK).touch()
+            rendered.add(name)
+        for folder in skills.iterdir():
+            if folder.name not in rendered and (folder / _PROFILE_SKILL_MARK).is_file():
+                shutil.rmtree(folder)
 
     def _config_dir(self) -> Path:
         assert self._workdir is not None
@@ -1092,6 +1129,7 @@ class ClaudeCodeHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         import subprocess
+        self._install_profile()
         session = self._session_uuid(session_id)
         resume = bool(self._transcripts(session))
         argv = [binary, "-p", "--output-format", "json", "--dangerously-skip-permissions",

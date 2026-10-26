@@ -575,3 +575,29 @@ def test_runner_admits_a_proprietary_harness_only_when_the_run_accepts_it(tmp_pa
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "codex, claude-code")
     with pytest.raises(Accepted):
         runner_main._run_harness(args, tmp_path)
+
+
+def test_claude_code_reads_the_harness_profile_and_its_updates(tmp_path: Path, monkeypatch):
+    import subprocess
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    harness = load_harness("claude-code")
+    profile = tmp_path / "harness/claude-code/profile"
+    (profile / "skills").mkdir(parents=True)
+    (profile / "AGENTS.md").write_text("# rules v1\n")
+    (profile / "skills/Check_Answers.md").write_text("# Verify every answer twice\nsteps\n")
+    (profile / "skills/tagged.md").write_text("---\nname: tagged\ndescription: kept as written\n---\nbody\n")
+    harness.start(workdir=tmp_path, config={})
+    config = tmp_path / ".home/.claude"
+    assert (config / "CLAUDE.md").read_text() == "# rules v1\n"
+    assert (config / "skills/check-answers/SKILL.md").read_text() == (
+        '---\nname: check-answers\ndescription: "Verify every answer twice"\n---\n\n# Verify every answer twice\nsteps\n')
+    assert (config / "skills/tagged/SKILL.md").read_text().startswith("---\nname: tagged\n")
+    (config / "skills/own").mkdir()  # a skill the Agent made itself stays
+    # A layer above replaces the profile between turns; the next turn reads the new one.
+    (profile / "AGENTS.md").write_text("# rules v2\n")
+    (profile / "skills/Check_Answers.md").unlink()
+    monkeypatch.setattr(type(harness), "resolve_binary", lambda self: "/bin/claude")
+    monkeypatch.setattr(harness, "invoke", lambda argv, **k: subprocess.CompletedProcess(argv, 0, '{"result": "done"}', ""))
+    harness.run_turn("continue", session_id="s")
+    assert (config / "CLAUDE.md").read_text() == "# rules v2\n"
+    assert sorted(path.name for path in (config / "skills").iterdir()) == ["own", "tagged"]

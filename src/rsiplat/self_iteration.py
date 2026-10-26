@@ -309,6 +309,10 @@ def attach_driver(host, service, state: Mapping) -> None:
         lease_id=str(served["lease_id"]), model_sha256=state["generation"]["model"]["sha256"])
 
 
+# Engines that read a configured harness profile.
+PROFILE_ENGINES = ("dsh", "claude-code")
+
+
 def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
     """Install the generation harness as the Agent's own harness profile."""
     harness = state["generation"].get("harness")
@@ -322,10 +326,11 @@ def install_harness(path, mount_root: Path, engine: str) -> list[str]:
 
     The runner's harness surface for ``engine`` lives at
     ``<mount>/harness/<engine>/profile``; DSH reads ``AGENTS.md`` and
-    ``skills/`` from there. Runner seeding keeps existing files.
+    ``skills/`` from there, and the Claude Code glue renders them into the
+    CLI's own configuration before each turn. Runner seeding keeps existing files.
     """
-    if engine != "dsh":
-        raise ValueError("a configured harness profile supports the DSH harness")
+    if engine not in PROFILE_ENGINES:
+        raise ValueError("a configured harness profile supports the DSH and Claude Code harnesses")
     files = validate_harness(path)
     root = Path(mount_root)
     profile = root / "harness" / engine / "profile"

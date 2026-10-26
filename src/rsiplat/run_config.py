@@ -98,7 +98,7 @@ class RunConfig:
     artifact_object_store: Path | None = None
     #: ``{"section": ..., "state": ...}`` from ``rsiplat.self_iteration``.
     self_iteration: Mapping = field(default_factory=dict)
-    #: Harness directory installed as the Agent's DSH profile (``agent.harness_profile``).
+    #: Harness directory installed as the Agent's harness profile (``agent.harness_profile``).
     harness_profile: Path | None = None
     #: Set by the layer above for its lower layer run (``rsiplat.child_runs``).
     child_control: Mapping = field(default_factory=dict)
@@ -309,9 +309,9 @@ class RunConfig:
             if self.self_iteration["state"]["generation"].get("harness") and spec.harness != "dsh":
                 raise ValueError("a generation harness requires the DSH harness")
         if self.harness_profile is not None:
-            from rsiplat.self_iteration import validate_harness
-            if self.transport != "compute_worker" or spec.harness != "dsh":
-                raise ValueError("agent.harness_profile requires the DSH harness on a Compute worker")
+            from rsiplat.self_iteration import PROFILE_ENGINES, validate_harness
+            if self.transport != "compute_worker" or spec.harness not in PROFILE_ENGINES:
+                raise ValueError("agent.harness_profile requires the DSH or Claude Code harness on a Compute worker")
             if self.self_iteration and self.self_iteration["state"]["generation"].get("harness"):
                 raise ValueError("agent.harness_profile and a self-iteration harness both select the Agent harness")
             validate_harness(self.harness_profile)

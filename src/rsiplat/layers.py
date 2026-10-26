@@ -151,7 +151,7 @@ def harness_diff(old: Path | None, new: Path, *, limit: int = 20000) -> str:
 
 
 class AgentProfile:
-    """The harness files this run's Agent reads (its DSH profile).
+    """The harness files this run's Agent reads (its harness profile).
 
     Only the files of the installed layer harness are replaced; the engine's own
     state and the platform's seeded skills beside them are left alone.
