@@ -143,7 +143,7 @@
         "data": {
           "path": "{site:rsi_root}/source/sources/roadef2020_rte_maintenance",
           "files": {
-            "SHA256SUMS": "REPLACE_WITH_SHA256SUMS_DIGEST"
+            "SHA256SUMS": "7ebd93fab4142334eae45116df61cf90b4e1ab9d792ebf16e2527f7acb660795"
           }
         }
       },

@@ -1,7 +1,7 @@
 # ROADEF/EURO 2020 RTE maintenance planning
 
 Status: package, run config and checker wrapper tested with synthetic instances
-(`tests/test_cpu_solver_tasks.py`); official data not prepared, task image not built, no run launched.
+(`tests/test_cpu_solver_tasks.py`); official data prepared and pinned, task image built.
 
 Evaluation plugin: `solver-checker` (`rsiplat.task_evaluations.solver_checker`). The candidate is the
 directory `solver/` with entrypoint `run.sh`; the Host runs a frozen copy in fresh offline `heval`
@@ -12,7 +12,9 @@ Agent; feedback (validation) and final (test) instances stay Host-private.
 - Baseline: `baseline/greedy.py`: cheapest-mean-risk start per intervention under resource maxima and exclusions, then local moves.
 - Checker: `checker/score.py` runs the official checker; any `ERROR` line, a crash or a missing objective is infeasible; the objective is the official total.
 - Splits: dev = set A, validation = set B, test = set X (15 instances each, as named in the archives)
-- References: baseline run (`references` below), or published best-known objectives passed to `finalize`
+- References: `best_known.json`, the best objective found in the challenge for each instance (qualification
+  results for A, semi-final for B, final for X; the lower of the 15 and 90 minute columns). Baseline objectives
+  cannot serve: the greedy baseline is infeasible on 26 of the 30 B and X instances.
 
 ## Prepare the source (once, outside any run)
 
@@ -22,11 +24,8 @@ Official files: [rte-france/challenge-roadef-2020](https://github.com/rte-france
 SRC=$RSI_ROOT/source/sources/roadef2020_rte_maintenance
 7z x A_set.7z; 7z x B_set.7z; 7z x X_compact_1_1.7z; 7z x X_compact_1_2.7z  # into extracted/
 python3 prepare_source.py --instances extracted/ --checker RTE_ChallengeROADEF2020_checker.py --out $SRC
-# references from the baseline (run inside the task image; only for trusted solvers):
-python -m rsiplat.task_evaluations.solver_checker references \
-  --config examples/run_configs/roadef2020_rte_maintenance_configured.json --source $SRC \
-  --solver examples/task_packages/roadef2020_rte_maintenance/baseline --work /tmp/rte20-refs --jobs 8 > refs.json
-python -m rsiplat.task_evaluations.solver_checker finalize $SRC --references refs.json
+python -m rsiplat.task_evaluations.solver_checker finalize $SRC \
+  --references examples/task_packages/roadef2020_rte_maintenance/best_known.json
 ```
 
 `finalize` writes `references.json` and `SHA256SUMS` and prints the digest; put it into

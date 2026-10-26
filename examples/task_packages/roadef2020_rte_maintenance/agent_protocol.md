@@ -5,7 +5,8 @@ writes `solution.txt` with one `<intervention> <start>` line per intervention. T
 instance and the checker command line.
 
 Public development data is in `dev/instances/<id>/`, the checker in `dev/checker/` and reference
-objectives in `dev/references.json`. Run the solver and checker yourself in your worker or in requested
+objectives in `dev/references.json`: the best objective found in the ROADEF/EURO 2020 challenge for each
+instance, with 15 to 90 minutes per instance. Run the solver and checker yourself in your worker or in requested
 `worker` leases, for example:
 
 ```
