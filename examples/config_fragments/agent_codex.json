@@ -17,7 +17,9 @@
       "RSI_CODEX_COMPUTE_HINT": "0",
       "RSI_CODEX_RESUME": "1",
       "RSI_CODEX_SANDBOX": "danger-full-access",
-      "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000"
+      "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000",
+      "RSI_CODEX_REQUEST_MAX_RETRIES": "12",
+      "RSI_CODEX_STREAM_MAX_RETRIES": "12"
     },
     "worker": {
       "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
