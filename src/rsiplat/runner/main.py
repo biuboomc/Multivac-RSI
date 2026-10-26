@@ -206,6 +206,12 @@ def _provider_refusal_retries() -> int:
     return _retry_bound("RSI_PROVIDER_REFUSAL_RETRIES")
 
 
+def _score_stop_retries() -> int:
+    """Consecutive early stops a score policy answers; defaults to the continuation bound."""
+    configured = os.environ.get("RSI_SCORE_STOP_RETRIES", "").strip()
+    return _retry_bound("RSI_SCORE_STOP_RETRIES" if configured else "RSI_AGENT_CONTINUATION_RETRIES")
+
+
 def _gate_call(call_gate, endpoint, request):
     try:
         return call_gate(endpoint, request, timeout_s=120)
@@ -420,6 +426,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 session_deadline_at=_session_deadline_at(),
                 provider_refusal_retries=_provider_refusal_retries(),
                 continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
+                score_stop_retries=_score_stop_retries(),
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),

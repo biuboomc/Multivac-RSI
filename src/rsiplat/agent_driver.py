@@ -175,6 +175,7 @@ class OpenAICompatibleDriver:
         budget=None,
         request_token_bound: Callable[[str, bytes], int] | None = None,
         request_context=None,
+        request_prepare: Callable[[str, bytes], bytes] | None = None,
     ) -> None:
         self.spec = spec
         self._api_key = api_key
@@ -186,6 +187,9 @@ class OpenAICompatibleDriver:
         from rsiplat.driver_requests import BudgetedDriverRequests
         self._request_budget = BudgetedDriverRequests(budget) if budget is not None else None
         self._request_token_bound = request_token_bound
+        if request_prepare is not None and request_token_bound is None:
+            raise ValueError('driver request preparation belongs to an enforced request-bound transport')
+        self._request_prepare = request_prepare
         if request_context is not None and budget is None:raise ValueError('driver request context requires metered admission')
         if request_context is not None and not callable(request_context):raise ValueError('driver request context must be callable')
         from contextlib import nullcontext
@@ -258,6 +262,7 @@ class OpenAICompatibleDriver:
             raise ValueError('forwarded driver requests require request-budget admission')
         if not isinstance(payload, bytes):
             raise ValueError('forwarded driver requests require exact serialized request bytes')
+        payload = self._prepared(payload)
         def pairs(items):
             result = {}
             for key, value in items:
@@ -275,6 +280,15 @@ class OpenAICompatibleDriver:
                 token_bound=self._request_token_bound(path, payload), send=lambda: self._send_request(path, payload),
                 usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol),
                 request_id=request_id)
+
+    def _prepared(self, payload: bytes) -> bytes:
+        """The request as the bound transport sends it; it may add the declared output allowance."""
+        if self._request_prepare is None:
+            return payload
+        prepared = self._request_prepare(self.spec.operation, payload)
+        if not isinstance(prepared, bytes):
+            raise ValueError('driver request preparation must return request bytes')
+        return prepared
 
     def _send_request(self, path: str, payload: bytes | None = None) -> dict:
         headers = {"Accept": "application/json"}
@@ -310,6 +324,7 @@ class OpenAICompatibleDriver:
             raise ValueError('streaming driver requires request-budget admission')
         if not isinstance(payload, bytes):
             raise ValueError('streaming driver requires exact serialized request bytes')
+        payload = self._prepared(payload)
         def pairs(items):
             result = {}
             for key, value in items:

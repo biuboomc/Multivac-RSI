@@ -366,3 +366,20 @@ def test_score_stop_keeps_research_going_when_the_agent_stops_early(tmp_path):
     assert report == {"stop": "agent", "turns": 4, "completed_attempts": 2}
     assert prompts[1].startswith("[platform notice] The stop policy") and "reaches 0.6, or 50 evaluations" in prompts[1]
     assert prompts[2] == "try a new data mix" and prompts[3].startswith("[platform notice] The stop policy")
+
+
+def test_a_score_stop_has_its_own_early_stop_bound(tmp_path):
+    prompts = []
+    state = {"completed_attempts": 2, "feedback_read": True, "selected_attempt_id": "att-2", "target_attempt_id": None}
+
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            return SimpleNamespace(status="ok", messages=[SimpleNamespace(meta={"stop": True})])
+    # No evaluation or time cap: only the target ends research.
+    stop = IterationStop.from_mapping({"mode": "score", "threshold": 0.8})
+    report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, progress_reader=lambda: state,
+                               stop=stop, continuation_retries=0, score_stop_retries=3)
+    assert report == {"stop": "agent", "turns": 4, "completed_attempts": 2}
+    assert all(prompt.startswith("[platform notice] The stop policy") for prompt in prompts[1:])
+    assert "reaches 0.8. That has not happened yet" in prompts[1]

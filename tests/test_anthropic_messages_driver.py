@@ -175,8 +175,8 @@ def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_pat
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "codex")
     with pytest.raises(ValueError, match="not open source"):
         ClaudeCodeHarness().start(workdir=tmp_path, config={})
-    assert routes_driver_proxy("claude-code") and routes_driver_proxy("dsh")
-    assert not routes_driver_proxy("codex") and not routes_driver_proxy("unknown")
+    assert routes_driver_proxy("claude-code") and routes_driver_proxy("dsh") and routes_driver_proxy("codex")
+    assert not routes_driver_proxy("opencode") and not routes_driver_proxy("unknown")
 
 
 def test_claude_code_turn_ending_on_a_scoped_proxy_failure_is_retryable(tmp_path, monkeypatch):

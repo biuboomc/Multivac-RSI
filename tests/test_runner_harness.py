@@ -631,3 +631,53 @@ def test_claude_code_reports_a_model_refusal_as_a_provider_refusal(tmp_path: Pat
     assert first.status == "error" and first.error_kind is None
     second = harness.run_turn("continue", session_id="s")
     assert second.status == "error" and second.error_kind == "provider_refusal"
+
+
+def test_codex_reads_the_harness_profile_resumes_its_session_and_exports_it(tmp_path: Path, monkeypatch):
+    import json
+    import subprocess
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setenv("RSI_CODEX_RESUME", "1")
+    monkeypatch.setenv("RSI_DRIVER_PROXY_SCOPE_ID", "a" * 32)
+    profile = tmp_path / "harness/codex/profile"
+    (profile / "skills").mkdir(parents=True)
+    (profile / "AGENTS.md").write_text("# research rules\n")
+    (profile / "skills/check.md").write_text("# Check answers\n")
+    # This build ships no code-mode host, which its bundled entry for the model requires.
+    binary = tmp_path / "bin/codex"
+    binary.parent.mkdir()
+    catalog = {"models": [{"slug": "gpt-x", "tool_mode": "code_mode_only"}, {"slug": "gpt-y", "tool_mode": "code_mode_only"}]}
+    binary.write_text("#!/bin/sh\necho '" + json.dumps(catalog) + "'\n")
+    binary.chmod(0o755)
+    harness = load_harness("codex")
+    monkeypatch.setattr(type(harness), "resolve_binary", lambda self: str(binary))
+    harness.start(workdir=tmp_path, config={"agent_driver": {
+        "kind": "openai_compatible", "base_url": "http://proxy/v1", "model": "gpt-x",
+        "api_protocol": "responses", "output_limit_parameter": "max_output_tokens"}})
+    home = tmp_path / ".codex"
+    assert not (tmp_path / "AGENTS.md").exists()  # no compute-smoke notes in a research run
+    assert (home / "AGENTS.md").read_text() == "# research rules\n"
+    assert (home / "skills/check/SKILL.md").read_text().startswith("---\nname: check\n")
+    calls = []
+    results = iter([(0, ""), (0, ""), (1, "unexpected status 402: budget_exhausted scope=" + "a" * 32)])
+
+    def invoke(argv, **kwargs):
+        calls.append(argv)
+        rollout = home / "sessions/2026/10/26/rollout-1.jsonl"
+        rollout.parent.mkdir(parents=True, exist_ok=True)
+        rollout.write_text("{}\n")
+        code, stderr = next(results)
+        return subprocess.CompletedProcess(argv, code, "", stderr)
+
+    monkeypatch.setattr(harness, "invoke", invoke)
+    assert harness.run_turn("go", session_id="s").status == "ok"
+    assert harness.run_turn("next", session_id="s").status == "ok"
+    assert "resume" not in calls[0] and calls[1][3:7] == ["exec", "resume", "--last", "--skip-git-repo-check"]
+    assert 'sandbox_mode="workspace-write"' in calls[1]
+    config = (home / "config.toml").read_text()
+    assert 'model = "gpt-x"' in config and 'base_url = "http://proxy/v1"' in config
+    assert 'web_search_mode = "disabled"' in config and "image_generation = false" in config
+    assert f'model_catalog_json = "{home / "model_catalog.json"}"' in config
+    assert [m["tool_mode"] for m in json.loads((home / "model_catalog.json").read_text())["models"]] == [None, "code_mode_only"]
+    assert [source.label for source in harness.trace_sources("s")] == ["native/rollout-1.jsonl"]
+    assert harness.run_turn("again", session_id="s").error_kind == "budget_exhausted"

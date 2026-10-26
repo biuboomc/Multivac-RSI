@@ -54,9 +54,49 @@ def test_duplicate_fields_and_unsupported_drivers_are_refused():
     with pytest.raises(ValueError):
         create(driver=driver(), max_output_tokens=65536).bound_request(
             "/chat/completions", b'{"model":"glm-5.3-flash","model":"glm-5.3-flash"}')
-    with pytest.raises(ValueError):
-        create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
-               max_output_tokens=65536)
     for invalid in (0, -1, True, "65536"):
         with pytest.raises(ValueError):
             create(driver=driver(), max_output_tokens=invalid)
+
+
+def responses_request(**changes):
+    # What Codex sends: tools as an input item, encrypted reasoning carried back, no output field.
+    body = {"model": "glm-5.3-flash", "stream": True, "store": False, "include": ["reasoning.encrypted_content"],
+            "reasoning": {"effort": "low"}, "tool_choice": "auto", "parallel_tool_calls": False,
+            "prompt_cache_key": "k", "text": {"verbosity": "low"}, "client_metadata": {"turn_id": "t"},
+            "input": [{"type": "additional_tools", "role": "developer", "tools": [
+                          {"type": "namespace", "name": "functions", "tools": [
+                              {"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]}]},
+                      {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "u"}]},
+                      {"type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "c"},
+                      {"type": "function_call_output", "call_id": "c", "output": "ok"},
+                      {"type": "reasoning", "summary": [], "encrypted_content": "e"}]}
+    body.update(changes)
+    return json.dumps(body).encode()
+
+
+def test_a_responses_request_without_an_allowance_is_sent_with_the_declared_cap():
+    bound = create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
+                   max_output_tokens=65536)
+    assert bound.capabilities()["protocols"] == ["responses"]
+    with pytest.raises(ValueError):
+        bound.bound_request("/responses", responses_request())
+    prepared = bound.prepare_request("/responses", responses_request())
+    assert json.loads(prepared)["max_output_tokens"] == 65536
+    assert bound.bound_request("/responses", prepared) == len(prepared) + 1024 + 5 * 32 + 65536
+    explicit = responses_request(max_output_tokens=100)
+    assert bound.prepare_request("/responses", explicit) == explicit
+    assert bound.bound_request("/responses", explicit) == len(explicit) + 1024 + 5 * 32 + 100
+
+
+@pytest.mark.parametrize("changes", [{"max_output_tokens": 65537}, {"store": True}, {"previous_response_id": "r"},
+    {"model": "other"}, {"service_tier": "priority"}, {"tools": [{"type": "web_search"}]}, {"input": []},
+    {"input": [{"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": "x"}]}]},
+    {"input": [{"type": "additional_tools", "tools": [{"type": "namespace", "name": "n",
+                                                       "tools": [{"type": "web_search"}]}]}]},
+    {"input": [{"type": "web_search_call"}]}])
+def test_responses_outside_the_declared_bound_are_refused(changes):
+    bound = create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
+                   max_output_tokens=65536)
+    with pytest.raises(ValueError):
+        bound.bound_request("/responses", bound.prepare_request("/responses", responses_request(**changes)))

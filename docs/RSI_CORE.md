@@ -324,4 +324,6 @@ From then on `EvalBroker` refuses new submissions and reports the attempt as
 `target_attempt_id`; the session ends once the Agent has read that feedback and
 selected a candidate, and a layer stack does not hold that round for review.
 Before that, an Agent that writes `{"stop": true}` is told the policy and the
-session continues, up to `RSI_AGENT_CONTINUATION_RETRIES` times in a row.
+session continues, up to `RSI_SCORE_STOP_RETRIES` times in a row (default
+`RSI_AGENT_CONTINUATION_RETRIES`). With no `max_attempts` or `wall_s`, only the
+run budget ends research short of the target.

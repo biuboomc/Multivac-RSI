@@ -310,7 +310,7 @@ def attach_driver(host, service, state: Mapping) -> None:
 
 
 # Engines that read a configured harness profile.
-PROFILE_ENGINES = ("dsh", "claude-code")
+PROFILE_ENGINES = ("dsh", "claude-code", "codex")
 
 
 def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
@@ -330,7 +330,7 @@ def install_harness(path, mount_root: Path, engine: str) -> list[str]:
     CLI's own configuration before each turn. Runner seeding keeps existing files.
     """
     if engine not in PROFILE_ENGINES:
-        raise ValueError("a configured harness profile supports the DSH and Claude Code harnesses")
+        raise ValueError("a configured harness profile supports the DSH, Claude Code and Codex harnesses")
     files = validate_harness(path)
     root = Path(mount_root)
     profile = root / "harness" / engine / "profile"

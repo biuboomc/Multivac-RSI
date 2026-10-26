@@ -500,11 +500,21 @@ class DshHarness(CliHarnessGlue):
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
+# Codex features that add hosted tools, images or remote plugins, which a
+# metered, text-only driver cannot carry; remote_compaction_v2 makes NewAPI /
+# Gemini reject a request that ends on a model turn after DONE.
+_CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_external", "computer_use",
+                            "image_generation", "apps", "in_app_browser", "remote_plugin", "view_image",
+                            "tool_suggest")
+
+
 class CodexHarness(CliHarnessGlue):
     engine_id = "codex"
     license_note = "OpenAI Codex CLI — Apache-2.0 (@openai/codex)"
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
+    native_trace_export = True
+    driver_proxy_routed = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -513,10 +523,10 @@ class CodexHarness(CliHarnessGlue):
         gate = config.get("agent_gate") if config else None
         if gate:
             os.environ.setdefault("RSI_AGENT_GATE", str(gate))
-        # Codex reads AGENTS.md in the workdir; point at the seeded skill.
+        # Codex reads AGENTS.md in the workdir; the compute smoke points it at the seeded skill.
         agents = Path(workdir) / "AGENTS.md"
         skill_rel = f"harness/codex/skills/{PLATFORM_COMPUTE_SKILL}"
-        if not agents.is_file():
+        if self._compute_hint() and not agents.is_file():
             agents.write_text(
                 "# Agent notes\n\n"
                 "Mandatory when RSI_AGENT_GATE is set:\n"
@@ -532,6 +542,12 @@ class CodexHarness(CliHarnessGlue):
                 f"Full skill: `{skill_rel}`.\n",
                 encoding="utf-8",
             )
+        self._install_profile()
+
+    @staticmethod
+    def _compute_hint() -> bool:
+        """The Option A compute smoke protocol; ``RSI_CODEX_COMPUTE_HINT=0`` turns it off for research runs."""
+        return (os.environ.get("RSI_CODEX_COMPUTE_HINT") or "1").strip().lower() not in {"0", "false", "no", "off"}
 
     def _augment_prompt(self, prompt: str) -> str:
         """Append a short Option A compute reminder when the agent gate is live.
@@ -539,10 +555,7 @@ class CodexHarness(CliHarnessGlue):
         Set ``RSI_CODEX_COMPUTE_HINT=0`` to skip (eval hillclimb full-loop smokes
         need the gate for submit-attempt without forcing lease/connect).
         """
-        if not os.environ.get("RSI_AGENT_GATE"):
-            return prompt
-        hint_flag = (os.environ.get("RSI_CODEX_COMPUTE_HINT") or "1").strip().lower()
-        if hint_flag in {"0", "false", "no", "off"}:
+        if not os.environ.get("RSI_AGENT_GATE") or not self._compute_hint():
             return prompt
         skill_rel = f"harness/codex/skills/{PLATFORM_COMPUTE_SKILL}"
         role = (os.environ.get("RSI_CONNECT_ROLE") or "env").strip() or "env"
@@ -572,19 +585,16 @@ class CodexHarness(CliHarnessGlue):
         )
         return prompt + hint
 
+    def _codex_setting(self, *names: str) -> str:
+        # The configured agent driver (the budgeted proxy) wins over the process environment.
+        sources = (getattr(self, "_agent_driver_env", None) or {}, os.environ)
+        return next((source[name] for source in sources for name in names if source.get(name)), "").strip()
+
     def _codex_model(self) -> str:
-        return (
-            os.environ.get("RSI_CODEX_MODEL")
-            or os.environ.get("OPENAI_MODEL")
-            or ""
-        ).strip()
+        return self._codex_setting("RSI_CODEX_MODEL", "OPENAI_MODEL")
 
     def _codex_base_url(self) -> str:
-        return (
-            os.environ.get("RSI_CODEX_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
-            or ""
-        ).strip()
+        return self._codex_setting("RSI_CODEX_BASE_URL", "OPENAI_BASE_URL")
 
     def _codex_provider(self) -> str:
         return (os.environ.get("RSI_CODEX_PROVIDER") or "newapi").strip() or "newapi"
@@ -593,7 +603,60 @@ class CodexHarness(CliHarnessGlue):
         assert self._workdir is not None
         return Path(self._workdir) / ".codex"
 
-    def _write_codex_provider_config(self, *, base_url: str) -> Path:
+    @staticmethod
+    def _auto_compact_limit() -> int:
+        raw = (os.environ.get("RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT") or "100000000").strip()
+        if not raw.isdigit() or int(raw) < 1:
+            raise ValueError("RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT must be a positive integer")
+        return int(raw)
+
+    def _rollouts(self) -> list[Path]:
+        if self._workdir is None:
+            return []
+        return sorted((self._codex_home() / "sessions").glob("**/rollout-*.jsonl"))
+
+    def trace_sources(self, session_id: str) -> tuple:
+        # One CODEX_HOME per Agent workdir, so its rollouts are this Agent's native session.
+        from rsiplat.runner.trace_evidence import TraceSource
+        return tuple(TraceSource(self._codex_home(), path.relative_to(self._codex_home()).as_posix(),
+                                 f"native/{path.name}") for path in self._rollouts())
+
+    def _install_profile(self) -> None:
+        """Render the harness profile as Codex's global ``AGENTS.md`` and user skills, every turn."""
+        if self._surface is not None:
+            _render_profile(self._surface.paths.profile, self._codex_home(), "AGENTS.md")
+
+    def _model_catalog(self, binary: str) -> Path | None:
+        """A model catalog that gives the configured model direct tools.
+
+        Codex bundles some models as ``code_mode_only``: every tool runs inside
+        its code-mode host. A build without that host fails those tool calls,
+        so the model's entry is switched to direct tools; others stay as shipped.
+        """
+        if (Path(binary).parent / "codex-code-mode-host").exists():
+            return None
+        path = self._codex_home() / "model_catalog.json"
+        if path.is_file():
+            return path
+        import subprocess
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = subprocess.run([binary, "debug", "models", "--bundled"], capture_output=True, text=True,
+                                  timeout=120, env={**os.environ, "CODEX_HOME": str(path.parent)})
+            catalog = json.loads(proc.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        entries = [entry for entry in (catalog.get("models") or [] if isinstance(catalog, dict) else [])
+                   if isinstance(entry, dict) and entry.get("slug") == self._codex_model()
+                   and entry.get("tool_mode") == "code_mode_only"]
+        if not entries:
+            return None
+        for entry in entries:
+            entry["tool_mode"] = None
+        path.write_text(json.dumps(catalog), encoding="utf-8")
+        return path
+
+    def _write_codex_provider_config(self, *, base_url: str, catalog: Path | None = None) -> Path:
         """Write CODEX_HOME/config.toml with a custom model_providers entry.
 
         Proven on control-host: NewAPI works with model_providers + env_key + wire_api
@@ -609,7 +672,11 @@ class CodexHarness(CliHarnessGlue):
             lines.append(f"model = {_toml_string(model)}")
         lines.append(f"model_provider = {_toml_string(provider)}")
         # Top-level only (must appear before any [table] header).
-        lines.append("model_auto_compact_token_limit = 100000000")
+        lines.append(f"model_auto_compact_token_limit = {self._auto_compact_limit()}")
+        # Hosted web search is a provider-side tool the metered driver refuses.
+        lines.append('web_search_mode = "disabled"')
+        if catalog is not None:
+            lines.append(f"model_catalog_json = {_toml_string(str(catalog))}")
         lines.append("")
         lines.append(f"[model_providers.{provider}]")
         lines.append(f"name = {_toml_string(display)}")
@@ -624,9 +691,8 @@ class CodexHarness(CliHarnessGlue):
             wire = "responses"
         lines.append(f"wire_api = {_toml_string(wire)}")
         lines.append("")
-        # Avoid remote_compaction_v2 → NewAPI/Gemini model-turn 400 after DONE.
         lines.append("[features]")
-        lines.append("remote_compaction_v2 = false")
+        lines.extend(f"{name} = false" for name in _CODEX_DISABLED_FEATURES)
         lines.append("")
         # Keep RSI_* visible inside Codex shell sandbox (last_connect harvest).
         lines.append("[shell_environment_policy]")
@@ -659,6 +725,7 @@ class CodexHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
+        self._install_profile()
         out = Path(self._workdir) / ".rsi-last-message.txt"
         base_url = self._codex_base_url()
         model = self._codex_model()
@@ -668,9 +735,12 @@ class CodexHarness(CliHarnessGlue):
         sandbox = (os.environ.get("RSI_CODEX_SANDBOX") or "workspace-write").strip() or "workspace-write"
         resume_mode = os.environ.get("RSI_CODEX_RESUME") == "1"
         turn_i = int(getattr(self, "_codex_turn_count", 0) or 0)
-        resuming = resume_mode and turn_i > 0
+        # A restarted runner continues the session its CODEX_HOME already holds.
+        resuming = resume_mode and (turn_i > 0 or bool(self._rollouts()))
         if resuming:
-            argv = [binary, "-a", "never", "exec", "resume", "--last"]
+            # `exec resume` takes no --sandbox; the mode is a config value there.
+            argv = [binary, "-a", "never", "exec", "resume", "--last", "--skip-git-repo-check",
+                    "-c", f"sandbox_mode={_toml_string(sandbox)}"]
         else:
             argv = [binary, "-a", "never", "exec"]
             if not resume_mode:
@@ -678,10 +748,10 @@ class CodexHarness(CliHarnessGlue):
             argv.extend(["--skip-git-repo-check", "--sandbox", sandbox])
         if base_url:
             # Custom provider config must be loaded — never --ignore-user-config.
-            self._write_codex_provider_config(base_url=base_url)
+            self._write_codex_provider_config(base_url=base_url, catalog=self._model_catalog(binary))
             # Belt-and-suspenders vs config.toml (Codex 0.145+ --disable).
             argv.extend(["--disable", "remote_compaction_v2"])
-            argv.extend(["-c", "model_auto_compact_token_limit=100000000"])
+            argv.extend(["-c", f"model_auto_compact_token_limit={self._auto_compact_limit()}"])
         else:
             # No proxy URL: keep prior isolation from the host user config.
             argv.append("--ignore-user-config")
@@ -707,11 +777,21 @@ class CodexHarness(CliHarnessGlue):
             proc = self.invoke(argv)
             self._codex_turn_count = int(getattr(self, "_codex_turn_count", 0) or 0) + 1
             reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
-            return self._codex_result_from_process(
+            turn = self._codex_result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files, reply=reply or None,
             )
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
+        if turn.status != "ok":
+            # The proxy's typed failure reaches Codex only as message text.
+            from dataclasses import replace
+            from rsiplat.runner.driver_errors import proxy_error_kind_from_text
+            seen = " ".join(str(part or "") for part in (reply, getattr(proc, "stdout", ""),
+                                                          getattr(proc, "stderr", ""), turn.error))
+            kind = proxy_error_kind_from_text(seen, self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
+            if kind is not None:
+                turn = replace(turn, error_kind=kind)
+        return turn
 
     def _codex_result_from_process(
         self,
@@ -1001,8 +1081,38 @@ class PiHarness(CliHarnessGlue):
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
 
-# Marks a Claude Code skill folder rendered from the harness profile.
+# Marks a skill folder rendered from the harness profile.
 _PROFILE_SKILL_MARK = ".rsi-harness-profile"
+
+
+def _render_profile(profile: Path, config: Path, instructions: str) -> None:
+    """Render a harness profile (``AGENTS.md``, ``skills/*.md``) where a CLI reads it.
+
+    ``AGENTS.md`` becomes ``config/<instructions>`` and each skill a user skill
+    ``config/skills/<name>/SKILL.md``. A layer above may replace the profile
+    between turns, so every turn renders it again; skills it no longer has are removed.
+    """
+    import re
+    import shutil
+    if not (profile / "AGENTS.md").is_file():
+        return
+    skills = config / "skills"
+    skills.mkdir(parents=True, exist_ok=True)
+    (config / instructions).write_text((profile / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+    rendered = set()
+    for source in sorted((profile / "skills").glob("*.md")):
+        name = re.sub(r"[^a-z0-9-]+", "-", source.stem.lower()).strip("-") or "skill"
+        text = source.read_text(encoding="utf-8")
+        if not text.startswith("---\n"):
+            summary = next((line.strip("# ").strip() for line in text.splitlines() if line.strip()), name)
+            text = f"---\nname: {name}\ndescription: {json.dumps(summary)}\n---\n\n" + text
+        (skills / name).mkdir(exist_ok=True)
+        (skills / name / "SKILL.md").write_text(text, encoding="utf-8")
+        (skills / name / _PROFILE_SKILL_MARK).touch()
+        rendered.add(name)
+    for folder in skills.iterdir():
+        if folder.name not in rendered and (folder / _PROFILE_SKILL_MARK).is_file():
+            shutil.rmtree(folder)
 
 
 class ClaudeCodeHarness(CliHarnessGlue):
@@ -1039,30 +1149,8 @@ class ClaudeCodeHarness(CliHarnessGlue):
         A layer above may replace the profile between turns, so every turn
         renders it again; skills it no longer has are removed.
         """
-        import re
-        import shutil
         assert self._surface is not None
-        profile = self._surface.paths.profile
-        if not (profile / "AGENTS.md").is_file():
-            return
-        config = self._config_dir()
-        skills = config / "skills"
-        skills.mkdir(parents=True, exist_ok=True)
-        (config / "CLAUDE.md").write_text((profile / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
-        rendered = set()
-        for source in sorted((profile / "skills").glob("*.md")):
-            name = re.sub(r"[^a-z0-9-]+", "-", source.stem.lower()).strip("-") or "skill"
-            text = source.read_text(encoding="utf-8")
-            if not text.startswith("---\n"):
-                summary = next((line.strip("# ").strip() for line in text.splitlines() if line.strip()), name)
-                text = f"---\nname: {name}\ndescription: {json.dumps(summary)}\n---\n\n" + text
-            (skills / name).mkdir(exist_ok=True)
-            (skills / name / "SKILL.md").write_text(text, encoding="utf-8")
-            (skills / name / _PROFILE_SKILL_MARK).touch()
-            rendered.add(name)
-        for folder in skills.iterdir():
-            if folder.name not in rendered and (folder / _PROFILE_SKILL_MARK).is_file():
-                shutil.rmtree(folder)
+        _render_profile(self._surface.paths.profile, self._config_dir(), "CLAUDE.md")
 
     def _config_dir(self) -> Path:
         assert self._workdir is not None

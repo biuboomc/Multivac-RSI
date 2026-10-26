@@ -311,7 +311,7 @@ class RunConfig:
         if self.harness_profile is not None:
             from rsiplat.self_iteration import PROFILE_ENGINES, validate_harness
             if self.transport != "compute_worker" or spec.harness not in PROFILE_ENGINES:
-                raise ValueError("agent.harness_profile requires the DSH or Claude Code harness on a Compute worker")
+                raise ValueError("agent.harness_profile requires the DSH, Claude Code or Codex harness on a Compute worker")
             if self.self_iteration and self.self_iteration["state"]["generation"].get("harness"):
                 raise ValueError("agent.harness_profile and a self-iteration harness both select the Agent harness")
             validate_harness(self.harness_profile)

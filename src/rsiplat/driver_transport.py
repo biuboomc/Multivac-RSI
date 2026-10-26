@@ -88,6 +88,7 @@ def configured_model_client(host,driver_spec,transport,*,opener=None):
         key=os.environ.get(driver_spec.api_key_env) if driver_spec.api_key_env else None
         if driver_spec.api_key_env and not key:raise ValueError('configured model credential environment variable is missing')
         yield OpenAICompatibleDriver(driver_spec,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
+            request_prepare=getattr(bound,'prepare_request',None),
             request_context=request_scope,opener=opener)
     finally:
         active=False
