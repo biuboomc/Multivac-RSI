@@ -181,3 +181,4 @@ Agent 的自由度（角色权限、只走服务的角色、镜像、推理服�
 和 source 的 `SHA256SUMS` 摘要。准备步骤见 `docs/CPU_SOLVER_TASKS.md` 与各任务包 README。
 `layered_<任务>.json` 是对应的三层栈：L0 为该任务配置，L1 每轮、L2 每 2 轮被激活，三层 Agent 都由 `deepseek-v4.1-flash` 驱动，不申请 GPU。
 这些配置用 `budget.max_cpu_per_lease: 4` 把每个租约（含 Agent worker）限制在 4 核以内，超出的申请被拒绝。
+三层都换成 Claude Code + `claude-opus-5-5`：`layered_<任务> --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_<任务>_opus55`。L0 worker 用该任务镜像加 Claude Code 2.1.306 的镜像（`docker/agent-runner/Dockerfile.claude-code`，BASE 为任务镜像），评测仍用原任务镜像。

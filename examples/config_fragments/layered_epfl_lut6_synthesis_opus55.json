@@ -1,0 +1,57 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "base_patch": [
+            {
+              "agent": {
+                "driver": {
+                  "model": "deepseek-v4.1-flash"
+                },
+                "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
+                "env": {
+                  "RSI_DRIVER_RETRIES": "60",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+                }
+              }
+            },
+            {
+              "agent": {
+                "harness": "claude-code",
+                "session_id": "claude-code-agent",
+                "evidence": {
+                  "native_checkpoint": "disabled"
+                },
+                "driver": {
+                  "api_protocol": "messages",
+                  "output_limit_parameter": "max_tokens"
+                },
+                "env": {
+                  "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+                  "DSH_PERMISSION_MODE": null,
+                  "RSI_DSH_FILE_TOOLS": null,
+                  "RSI_DSH_ESCALATION_FIELDS": null,
+                  "RSI_DSH_CONTEXT_WINDOW": null,
+                  "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+                },
+                "worker": {
+                  "image": "{site:user_images}@sha256:85a8832f11766df3cf68b87b95b3f2e45ea50155d176314ade1a53d4687a24f7"
+                }
+              }
+            },
+            {
+              "agent": {
+                "driver": {
+                  "base_url": "https://capipj.boyuerichdata.com/v1",
+                  "model": "claude-opus-5-5",
+                  "api_key_env": "RSI_CLAUDE_DRIVER_KEY"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
