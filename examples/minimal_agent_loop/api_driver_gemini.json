@@ -1,7 +1,7 @@
 {
   "driver": {
     "kind": "openai_compatible",
-    "base_url": "http://203.0.113.10:3888/v1",
+    "base_url": "{site:llm_gateway}",
     "model": "gemini-3.8-flash",
     "api_key_env": "RSI_DRIVER_KEY",
     "timeout_s": 7200,
