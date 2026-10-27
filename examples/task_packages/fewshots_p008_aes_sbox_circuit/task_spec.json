@@ -1,0 +1,147 @@
+{
+  "task_id": "fewshots-p008-aes-sbox-circuit",
+  "run_id": "run-fewshots-p008-aes-sbox-circuit",
+  "goal": "Improve the certificate submitted for Few Shots p008, Smallest circuit for the AES S-box. A program is given the problem and writes a certificate.json, which the problem's official verifier rescores against its current published record (gates 106, min).",
+  "domain": "open_problem_certificate",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 172800,
+    "gpu_s": 0,
+    "llm_tokens": null,
+    "lease_count": 200,
+    "max_concurrent_leases": 2,
+    "max_gpu_per_lease": 0,
+    "max_concurrent_gpus": 0
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "worker": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^sudo\\b",
+        "^pip\\b.*install",
+        "^apt(-get)?\\b"
+      ]
+    },
+    "infer": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "env": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "train": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "deploy": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "heval": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "judge": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    }
+  },
+  "agent_requestable": [
+    "worker"
+  ],
+  "default_image": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+  "isolation_label": "host-mediated-offline-solver",
+  "hidden": {
+    "heval_ref": "vault://fewshots-p008-aes-sbox-circuit",
+    "seeds": [
+      0
+    ],
+    "condition_label": "p008",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "lease_images": {
+      "worker": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+    },
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 5,
+      "max_attempts": 15
+    },
+    "solver_surface": "solver/",
+    "candidate_kind": "solver_program",
+    "agent_web_access": "none"
+  }
+}

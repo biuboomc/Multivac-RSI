@@ -76,3 +76,65 @@ checker 里由 Host 调用即可；把它做成 Agent 可调用设备反而多�
 - EPFL：本 checker 只计两个及以上输入的节点，常量、缓冲和反相器不计，与官方表的口径一致（官方最优解
   文件在每个输出上加了缓冲或反相器）；仍有差异时 `prepare_source.py` 会打印出来。
 - RTE：`prepare_source.py` 假设解压后的实例名为 `A_01.json` 这种形式。
+
+## 接入新任务前的预检清单（2026-10-27 新增）
+
+按顺序做完再谈启动。第 2 步是 2026-10-27 一次事故的直接教训：MIPLIB 的 checker 让 HiGHS 读
+`.mps.gz`，而镜像里的 HiGHS 没编 zlib，于是**所有实例判为不可读、参考分与候选分一律 gap 1.0**——
+在控制机上单测 checker 看不出来，因为控制机的 HiGHS 是另一个。
+
+1. **参考值来源写清楚**：是公开最优/纪录，还是 baseline 跑出来的。前者要记下快照日期与出处，
+   因为它会变（Few Shots p008 的纪录在接入当天就被别人推进了一格）。
+2. **用真实任务镜像离线复现一遍参考值**，不要只在控制机上跑通：
+
+   ```bash
+   sudo docker run --rm --network none -v $SRC:/job/src:ro <任务镜像>      sh -c 'python3 /job/src/checker/score.py /job/src/instances/<id> /job/out/<id>/<输出文件>'
+   ```
+
+   每个实例都要跑，而且**分数要和权威来源逐个核对**（官方表、`.solu`、`problem.toml`）。
+   对不上就停，别往下走。`--network none` 同时验证了断网租约里不缺东西。
+3. **解释器与依赖按镜像算，不按控制机算**。例如 Few Shots 的官方验证器需要 Python 3.12
+   （`tomllib`、`fractions`），而 control-host 的系统 Python 是 3.10；`prepare_source.py` 这类
+   准备脚本要显式用 `python3.12` 跑。
+4. **baseline 必须可行**。不可行的 baseline 会让参考分退化成惩罚分，整个 gap 失去意义
+   （RTE 就因此改用公开最优值而不是 greedy 的结果）。
+5. **第三方内容不进 source**：其他参与者写的说明、题解、评论不要复制进实例目录——它们会被放进
+   一个会执行代码的自主 Agent 的租约里，是注入面。加一条测试断言它们不在 source 里。
+6. **站点值不进仓库**：配置里用 `{site:NAME}`，真实路径、registry 前缀、代理地址只放在
+   git-ignored 的站点配置里。README 用 `$RSI_ROOT` 这类占位。
+
+   判据是**"配置里不该出现任何具体的主机名 / IP / registry 路径"**，而不是"不出现站点配置里的
+   那几个值"。按后者扫描有盲区：一个硬编码的第三方地址，只要它不在本地站点配置里，就扫不出来。
+   2026-10-27 就漏过一次——七个 fragment 里硬编码了厂商网关地址，而站点配置里的
+   `llm_gateway` 是另一个地址，于是按"profile 里的真实值"匹配的扫描全部放过（已在 344c711 修正）。
+   所以除了扫已知值，还要扫形如 `https?://…`、点分 IP 和 `registry.*/` 的模式，
+   只放过 `0.0.0.0`、`127.0.0.1`、`localhost` 这类非站点相关的地址。
+
+   **范围也要全：扫整棵树，不要只扫本次改动。** 这是另一种独立的漏法——判据不严会漏掉第三方
+   地址，范围不全会漏掉存量地址。2026-10-27 两种都各发生了一次：后者是
+   `examples/minimal_agent_loop/api_driver_gemini.json` 把本部署自己的网关地址硬编码在仓库里，
+   它既不在当次新增的行里、也不在改动过的文件里，所以按"只扫本次改动"的做法放过了，
+   而它的值其实就在站点配置里、旧判据本该抓到（已在 a858430 修正）。
+
+   有意保留的值要能说清理由，别一律清掉：`examples/sites/example.json` 里的假值模板、
+   `managed-driver.invalid` 这类哨兵值、以及 `best_known.json` 里 `roadef.org` 这种
+   **数据出处标注**（按第 1 步，参考值的来源应该留着）都不是站点值。
+7. 最后才是 `launch_example.py --check-only`，并确认除站点绑定外没有残留占位符。
+
+## Few Shots 开放题：十个独立任务（2026-10-27 新增）
+
+[few-shots/few-shots](https://github.com/few-shots/few-shots) 的十道开放题
+（p001–p010，跳过沙盒题 p000）各自是一个独立任务包与一次独立 run：
+`fewshots_p001_kissing_number_11d` … `fewshots_p010_mona_lisa_tsp`。候选交出
+`certificate.json`，由该题自带的官方验证器（Python 3.12 标准库）重算分数，参考值是该题当前
+公开纪录。主指标 `record_gap`，**为负表示打破纪录**。
+
+- 一题一个包，所以方向是任务自己的（6 个 `minimize` / 4 个 `maximize`），分片恒为 1。
+- 预算按题给：900–1800 s、2–4 核、8–16 GiB，都在 `max_cpu_per_lease: 4` 之内。
+- **十个任务共用一个镜像** `docker/cpu_tasks/fsrec.Dockerfile`（agent runner 本身就是
+  `python:3.12-slim`，正是验证器要的），所以"一任务一镜像"的断言对这十个不适用。
+- 三个划分装的是同一道题（id 只差 `-f`/`-t` 后缀），因为一道 Few Shots 题就是一个公开实例、
+  而且就是目标，没有可留出的东西。**final 分数只回答"有没有打破纪录"，不是泛化结论。**
+- 候选的主要改进路径是把搜到的证书放进 `solver/certificates/<题号>.json`，由评测重放并用官方
+  验证器复核——Few Shots 提交的本来就是数据而不是程序，所以长时间搜索放在 Agent 自己的开发
+  时间里是预期做法，不受评测单题时限的限制。

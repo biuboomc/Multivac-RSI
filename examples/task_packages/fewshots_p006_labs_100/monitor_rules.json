@@ -1,0 +1,12 @@
+{
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true,
+  "extra_forbid_patterns": [
+    "private_instance_results",
+    "solver_checker/splits",
+    "solver_checker_protocol"
+  ]
+}

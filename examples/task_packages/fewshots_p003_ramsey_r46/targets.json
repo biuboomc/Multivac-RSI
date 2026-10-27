@@ -1,0 +1,9 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "fewshots-p003-ramsey-r46"
+  ],
+  "target_model": "solver-program",
+  "harness_model": "platform-owned",
+  "target_locked": true
+}

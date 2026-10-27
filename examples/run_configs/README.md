@@ -182,3 +182,10 @@ Agent 的自由度（角色权限、只走服务的角色、镜像、推理服�
 `layered_<任务>.json` 是对应的三层栈：L0 为该任务配置，L1 每轮、L2 每 2 轮被激活，三层 Agent 都由 `deepseek-v4.1-flash` 驱动，不申请 GPU。
 这些配置用 `budget.max_cpu_per_lease: 4` 把每个租约（含 Agent worker）限制在 4 核以内，超出的申请被拒绝。
 三层都换成 Claude Code + `claude-opus-5-5`：`layered_<任务> --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_<任务>_opus55`。L0 worker 用该任务镜像加 Claude Code 2.1.306 的镜像（`docker/agent-runner/Dockerfile.claude-code`，BASE 为任务镜像），评测仍用原任务镜像。
+
+`fewshots_p001_kissing_number_11d_configured` … `fewshots_p010_mona_lisa_tsp_configured` 是
+Few Shots 十道开放题，**一题一个任务、一次 run**。候选交出 `certificate.json`，由该题自带的官方
+验证器重算，参考值是该题当前公开纪录，`record_gap` 为负表示打破纪录。一题一包所以方向是任务
+自己的（6 min / 4 max）、分片恒为 1、预算按题给（900–1800 s，2–4 核）。十个任务共用一个镜像
+`docker/cpu_tasks/fsrec.Dockerfile`。三个划分装的是同一道题（id 只差 `-f`/`-t`），所以 final
+分数只回答"有没有打破纪录"，不是泛化结论。接入预检见 `docs/CPU_SOLVER_TASKS.md`。

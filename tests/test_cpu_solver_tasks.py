@@ -17,6 +17,7 @@ from rsiplat.compute.lease import Requester
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.host import Host
 from rsiplat.run_config import RunConfig
+from rsiplat.score_backends.solver_checker import instance_score
 from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation, finalize_source, reference_values
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
@@ -24,8 +25,20 @@ from site_examples import example, site_patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / "examples/task_packages"
-TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
-         "miplib2017_primal", "iea37_wind_layout")
+# One built image each; the Few Shots tasks are ten problems that share one image.
+SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
+                "miplib2017_primal", "iea37_wind_layout")
+FEWSHOTS_TASKS = ("fewshots_p001_kissing_number_11d",
+                  "fewshots_p002_matrix_multiplication_5x5",
+                  "fewshots_p003_ramsey_r46",
+                  "fewshots_p004_shannon_capacity_c7",
+                  "fewshots_p005_cap_set_8d",
+                  "fewshots_p006_labs_100",
+                  "fewshots_p007_thomson_problem",
+                  "fewshots_p008_aes_sbox_circuit",
+                  "fewshots_p009_job_shop_ta41",
+                  "fewshots_p010_mona_lisa_tsp")
+TASKS = SOLVER_TASKS + FEWSHOTS_TASKS
 IMAGE = "registry.example/task@sha256:" + "0" * 64
 posix = pytest.mark.skipif(os.name != "posix", reason="task entrypoints are POSIX shell scripts")
 
@@ -338,15 +351,20 @@ def test_task_images_derive_from_the_pinned_runner():
         text = dockerfile.read_text()
         assert "ARG BASE\nFROM ${BASE}" in text and "USER root" in text
     names = {path.stem for path in (ROOT / "docker/cpu_tasks").glob("*.Dockerfile")}
-    configs = [example(ROOT / "examples/run_configs" / (task + "_configured.json")) for task in TASKS]
-    assert len(names) == len(TASKS)
-    images = [c["task_setup"]["options"]["evaluation"]["options"]["image"] for c in configs]
-    # One built image per task, pinned by digest and shared by the Agent worker and its worker leases.
-    assert len(set(images)) == len(TASKS)
-    assert all(re.fullmatch(r"[^@]+@sha256:[0-9a-f]{64}", image) for image in images)
-    for config, image in zip(configs, images):
-        assert config["agent"]["worker"]["image"] == image
-        assert config["task_setup"]["options"]["overrides"]["lease_images"]["worker"] == image
+    configs = {task: example(ROOT / "examples/run_configs" / (task + "_configured.json")) for task in TASKS}
+    # One Dockerfile per solver task, plus the one the ten Few Shots tasks share.
+    assert len(names) == len(SOLVER_TASKS) + 1
+    images = {task: config["task_setup"]["options"]["evaluation"]["options"]["image"]
+              for task, config in configs.items()}
+    # Each solver task has its own built image; the Few Shots tasks all run the same one.
+    assert len({images[task] for task in SOLVER_TASKS}) == len(SOLVER_TASKS)
+    assert len({images[task] for task in FEWSHOTS_TASKS}) == 1
+    assert not {images[task] for task in FEWSHOTS_TASKS} & {images[task] for task in SOLVER_TASKS}
+    # Every image is pinned by digest and shared by the Agent worker and its worker leases.
+    assert all(re.fullmatch(r"[^@]+@sha256:[0-9a-f]{64}", image) for image in images.values())
+    for task, config in configs.items():
+        assert config["agent"]["worker"]["image"] == images[task]
+        assert config["task_setup"]["options"]["overrides"]["lease_images"]["worker"] == images[task]
 
 
 def test_unbuilt_image_placeholder_is_refused_before_any_lease(tmp_path):
@@ -356,3 +374,179 @@ def test_unbuilt_image_placeholder_is_refused_before_any_lease(tmp_path):
     evaluation = SolverCheckerEvaluation(**{**options, "evaluator_compute": {"backend": "local", "options": {}}})
     with pytest.raises(ValueError, match="built image digest"):
         evaluation.prepare(SimpleNamespace(sources={"data": tmp_path}))
+
+
+# Mimics the Few Shots verifier contract: read certificate.json from the given directory and
+# print one JSON line with an exact rational score. The real verifiers are standard library only.
+FAKE_FEWSHOTS_VERIFIER = '''
+import json, sys
+from pathlib import Path
+try:
+    data = json.loads((Path(sys.argv[1]) / "certificate.json").read_text())
+    value = data["value"]
+except Exception:
+    print(json.dumps({"valid": False, "score": None, "canonical_hash": None, "message": "unreadable"}))
+    sys.exit(0)
+if not isinstance(value, int):
+    print(json.dumps({"valid": False, "score": None, "canonical_hash": None, "message": "not an integer"}))
+    sys.exit(0)
+print(json.dumps({"valid": True, "score": str(value), "canonical_hash": "f" * 64, "message": "ok"}))
+'''
+
+
+def fewshots_instance(root, problem_id, direction, record, baseline):
+    """One instance laid out as prepare_source.py writes it."""
+    instance = root / problem_id
+    (instance / "verify").mkdir(parents=True)
+    (instance / "baseline").mkdir()
+    (instance / "verify/verify.py").write_text(FAKE_FEWSHOTS_VERIFIER)
+    (instance / "baseline/certificate.json").write_text(json.dumps({"value": baseline}))
+    (instance / "record.json").write_text(json.dumps({
+        "id": problem_id, "slug": "x", "title_en": "x", "direction": direction, "metric_en": "x",
+        "record": str(record), "shipped_baseline": str(baseline), "epsilon": "1",
+        "epsilon_mode": "absolute", "verifier_timeout_sec": 60, "max_certificate_bytes": 65536}))
+    return instance
+
+
+@posix
+def test_fewshots_wrapper_reports_each_problems_own_value_and_direction(tmp_path):
+    score = PACKAGES / (FEWSHOTS_TASKS[8] + "/checker/score.py")
+    # One problem per task, so each task's metric states that problem's direction.
+    low_metric = {"id": "record_gap", "objective": "minimize", "score": "relative_gap",
+                  "infeasible_score": 1.0}
+    high_metric = {**low_metric, "objective": "maximize"}
+    # A minimised problem: the objective is the problem's own value and the record is the
+    # reference as published, so beating it by one gives a negative gap.
+    low = fewshots_instance(tmp_path / "min", "p009", "min", 2006, 2006)
+    out = tmp_path / "out-min"
+    out.mkdir()
+    (out / "certificate.json").write_text(json.dumps({"value": 2005}))
+    report = run_json([sys.executable, str(score), str(low), str(out / "certificate.json")])
+    assert report["feasible"] is True and report["objective"] == 2005.0
+    assert report["objective_direction"] == "minimize"
+    assert report["score_exact"] == "2005" and report["beats_record"] is True
+    assert instance_score(report, 2006.0, low_metric) == pytest.approx(-1 / 2006)
+
+    # A maximised problem: nothing is negated anywhere; the checker says which way its
+    # objective points and the Host subtracts the other way round.
+    high = fewshots_instance(tmp_path / "max", "p003", "max", 35, 35)
+    up = tmp_path / "out-max"
+    up.mkdir()
+    (up / "certificate.json").write_text(json.dumps({"value": 36}))
+    report = run_json([sys.executable, str(score), str(high), str(up / "certificate.json")])
+    assert report["objective"] == 36.0 and report["objective_direction"] == "maximize"
+    assert report["beats_record"] is True
+    assert instance_score(report, 35.0, high_metric) == pytest.approx(-1 / 35)
+
+    # Matching the record is not an improvement, and a rejected certificate takes the penalty.
+    (up / "certificate.json").write_text(json.dumps({"value": 35}))
+    report = run_json([sys.executable, str(score), str(high), str(up / "certificate.json")])
+    assert report["beats_record"] is False and instance_score(report, 35.0, high_metric) == 0.0
+    (up / "certificate.json").write_text(json.dumps({"value": "nope"}))
+    report = run_json([sys.executable, str(score), str(high), str(up / "certificate.json")])
+    assert report["feasible"] is False and report["reason"] == "invalid"
+    assert instance_score(report, 35.0, high_metric) == 1.0
+    assert run_json([sys.executable, str(score), str(high), str(up / "missing.json")])["reason"] == "no_certificate"
+
+
+@posix
+def test_fewshots_baseline_replays_the_shipped_certificate_and_prefers_a_kept_one(tmp_path):
+    instance = fewshots_instance(tmp_path / "src", "p009", "min", 2006, 2006)
+    solver = tmp_path / "solver"
+    shutil.copytree(PACKAGES / (FEWSHOTS_TASKS[8] + "/baseline"), solver)
+    out = tmp_path / "out/certificate.json"
+    subprocess.run(["sh", str(solver / "run.sh"), str(instance), str(out), "30"], check=True)
+    assert json.loads(out.read_text())["value"] == 2006
+    # A certificate kept beside the program is served instead: this is the main improvement path.
+    (solver / "certificates").mkdir()
+    (solver / "certificates/p009.json").write_text(json.dumps({"value": 2004}))
+    subprocess.run(["sh", str(solver / "run.sh"), str(instance), str(out), "30"], check=True)
+    assert json.loads(out.read_text())["value"] == 2004
+    # A search module may refine it, and a search that raises still leaves the starting certificate.
+    (solver / "search").mkdir()
+    (solver / "search/p009.py").write_text(
+        "def improve(problem_id, instance_dir, start, time_limit_s):\n"
+        "    return {'value': start['value'] - 1}\n")
+    subprocess.run(["sh", str(solver / "run.sh"), str(instance), str(out), "30"], check=True)
+    assert json.loads(out.read_text())["value"] == 2003
+    (solver / "search/p009.py").write_text(
+        "def improve(problem_id, instance_dir, start, time_limit_s):\n"
+        "    raise RuntimeError('boom')\n")
+    subprocess.run(["sh", str(solver / "run.sh"), str(instance), str(out), "30"], check=True)
+    assert json.loads(out.read_text())["value"] == 2004
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="prepare_source.py reads problem.toml with tomllib")
+def test_fewshots_prepare_source_copies_one_problem_and_takes_the_scoreboard_record(tmp_path):
+    # Each Few Shots package prepares its own problem; this one is ta41, whose record stands.
+    package = PACKAGES / FEWSHOTS_TASKS[8]
+    problem = re.search(r'^PROBLEM = "(.+)"$', (package / "prepare_source.py").read_text(), re.M).group(1)
+    repo = tmp_path / "repo"
+    directory = repo / "problems" / problem
+    (directory / "verify").mkdir(parents=True)
+    (directory / "baseline").mkdir()
+    (directory / "verify/verify.py").write_text(FAKE_FEWSHOTS_VERIFIER)
+    (directory / "baseline/certificate.json").write_text(json.dumps({"value": 2006}))
+    (directory / "PROBLEM.md").write_text("# p009")
+    (directory / "FEWSHOT.md").write_text("third-party notes that must not be copied")
+    (directory / "shots").mkdir()
+    (directory / "shots/someone.json").write_text("third-party shot")
+    (directory / "problem.toml").write_text(
+        'id = "p009"\nslug = "job-shop-ta41"\ntitle_zh = "x"\ntitle_en = "x"\nkind = "certificate"\n'
+        'sandbox = false\nmetric_zh = "x"\nmetric_en = "makespan"\ndirection = "min"\n'
+        'progress_unit = "x"\nbaseline_score = "2006"\nepsilon = "1"\n'
+        'epsilon_mode = "absolute"\nprogress_transform = "linear"\n'
+        'verifier_timeout_sec = 60\nmax_certificate_bytes = 65536\n')
+    (repo / "data").mkdir()
+    # A merged record better than the shipped baseline becomes the reference; a worse one does not.
+    (repo / "data/board.json").write_text(json.dumps({"updated_at": "2026-10-27T00:00:00Z", "problems": [
+        {"id": "p009", "current": {"score": "2004", "login": "x", "pr": 7}}]}))
+
+    source = tmp_path / "source"
+    subprocess.run([sys.executable, str(package / "prepare_source.py"),
+                    "--repo", str(repo), "--out", str(source)], check=True, capture_output=True)
+    splits = json.loads((source / "splits.json").read_text())
+    assert splits == {"dev": ["p009"], "validation": ["p009-f"], "test": ["p009-t"]}
+    # The three splits are the same problem under different ids, so no instance is in two splits.
+    everything = [name for ids in splits.values() for name in ids]
+    assert len(everything) == len(set(everything))
+    references = json.loads((source / "references.input.json").read_text())
+    # Each record as published, not negated, and taken from the scoreboard when it is better.
+    assert references == {"p009": 2004.0, "p009-f": 2004.0, "p009-t": 2004.0}
+    assert json.loads((source / "instances/p009-t/record.json").read_text())["record"] == "2004"
+    assert json.loads((source / "instances/p009/record.json").read_text())["shipped_baseline"] == "2006"
+    # Third-party participant content is deliberately not staged into any lease.
+    for name in everything:
+        assert (source / "instances" / name / "verify/verify.py").is_file()
+        assert (source / "instances" / name / "record.json").is_file()
+        assert not (source / "instances" / name / "FEWSHOT.md").exists()
+        assert not (source / "instances" / name / "shots").exists()
+    assert (source / "checker/score.py").is_file()
+
+    # A scoreboard entry that is worse than the shipped baseline is ignored.
+    (repo / "data/board.json").write_text(json.dumps({"updated_at": "2026-10-27T00:00:00Z", "problems": [
+        {"id": "p009", "current": {"score": "2010", "login": "x", "pr": 8}}]}))
+    again = tmp_path / "source2"
+    subprocess.run([sys.executable, str(package / "prepare_source.py"),
+                    "--repo", str(repo), "--out", str(again)], check=True, capture_output=True)
+    assert json.loads((again / "references.input.json").read_text())["p009"] == 2006.0
+
+
+@pytest.mark.parametrize("task", FEWSHOTS_TASKS)
+def test_each_fewshots_task_is_one_problem_with_its_own_direction(task):
+    package = PACKAGES / task
+    problem = re.search(r'^PROBLEM = "(.+)"$', (package / "prepare_source.py").read_text(), re.M).group(1)
+    assert task == "fewshots_" + problem.replace("-", "_")
+    config = example(ROOT / "examples/run_configs" / (task + "_configured.json"))
+    evaluation = config["task_setup"]["options"]["evaluation"]["options"]
+    # One problem per task, so the task carries its own direction and needs only one shard.
+    assert evaluation["metric"]["objective"] in {"minimize", "maximize"}
+    assert evaluation["metric"]["id"] == "record_gap" and evaluation["shards"] == 1
+    assert evaluation["solver"]["output"] == "certificate.json"
+    # The user's rule: no lease over four CPUs.
+    assert evaluation["solver"]["cpu"] <= 4 and config["agent"]["worker"]["resources"]["cpu"] <= 4
+    assert config["task_setup"]["options"]["overrides"]["budget"]["max_cpu_per_lease"] == 4
+    # The direction the package documents matches the one the config scores with.
+    brief = (package / "agent_protocol.md").read_text()
+    expected = "your value - record" if evaluation["metric"]["objective"] == "minimize" else "record - your value"
+    assert expected in brief
