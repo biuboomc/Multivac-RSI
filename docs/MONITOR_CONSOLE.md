@@ -25,6 +25,7 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 - 汇总指定roots中的运行，按任务/运行名称查找，筛选在线或需关注；每3秒刷新，暂停只影响画面。
 - 最近动作流与单运行摘要，关联attempt、角色、租约及原事件文件位置。
 - 外部评测曲线与逐个回执详情：按evaluator指纹、split、phase、metric分组。零分保留；没有分数不伪造；缺轮次不连线；缺协议/split时仅画独立点。指标单位、方向通过配置选择。
+- 改进阶梯图：选中一个运行时，对它所在的整个层级栈（单层运行就是它自己）画“当前最佳分 vs 提交时全栈累计Token”。每次刷新最佳的点标注Agent提交评测时自己写的`rationale`第一句，未刷新的候选画成×，已提交未出分的画成空心点（评测失败单独着色），上层每次激活的决定（提交修改/看过不改）按层画在底部，悬停或下方列表可读全文和`changed_surface`。数据与`scripts/attempt_curves.py`同源（`rsiplat.monitoring.curves`）：分数取最底层运行的评测，Token取栈内所有`ledger.jsonl`中提交时刻已结算的量，上层决定取各层`control/layer/activations.jsonl`。优劣方向优先用配置`metrics.<id>.direction`，否则用运行task spec里`run_intent.evaluation`声明的方向；都没有时只画分数点、不画阶梯。标注不调用LLM。
 - 分页读取平台事件或原生归档，使用原事件字段；归档成员进行摘要核验。历史脱敏归档明确标注，不能还原成无损原件。
 - 新配置运行自动写控制进程心跳、缓存资源状态及总流程结果。Agent会话结束不等于终评结束。心跳过期是未知，不推断进程停止。
 - 资源页显示缓存租约状态和申请形状，未测量的GPU利用率/显存显示未知。没有额外GPU探测、API请求或调度器操作。
@@ -53,6 +54,7 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 
 - `GET /api/runs`：运行概览、最新事件、资源观测与分数组。
 - `GET /api/runs/{id}`：单运行观察投影。
+- `GET /api/runs/{id}/steps`：该运行所在层级栈的改进阶梯（`points`含`best`/`improved`/`label`/`rationale`，另有`pending`、`layers`、`total_tokens`）；同一栈缓存20秒。没有分数时`status`为`no_scores`，栈内有多个各自评测的运行时为`ambiguous`。
 - `GET /api/runs/{id}/sources`：允许读取的记录来源。
 - `GET /api/runs/{id}/sources/{source}?after=0&limit=100`：JSONL增量读取；返回generation与下一字节游标，后续传入generation检测轮转。
 - 原生归档同一路径不指定member时返回成员清单；指定`member=...&after=0`时分页读取原生JSONL，after为行号。

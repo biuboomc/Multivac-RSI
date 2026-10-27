@@ -26,7 +26,7 @@
     });
     box.append(node('p', `覆盖 ${known.length} / ${state.runs.length} 个运行的有效账本；合计包含历史运行。预留含结果不明请求，卡时为持有时长，不是 GPU 利用率。`, 'muted'));
   }
-  async function select(id) { state.selected = id; state.metric = null; state.source = null; $('raw-rows').replaceChildren(); $('score-receipt').hidden=true; render();
+  async function select(id) { state.selected = id; state.metric = null; state.source = null; $('raw-rows').replaceChildren(); $('score-receipt').hidden=true; render(); renderSteps(); loadSteps();
     try {const detail=await api('/api/runs/'+id);if(state.selected!==id)return;state.runs=state.runs.map(r=>r.id===id?detail:r);render();if(state.tab==='raw')loadSources();}catch(e){error(e);}}
   function error(e) { $('error').hidden = false; $('error').textContent = '观测不可用：' + e.message + '。保留最后画面，不推断任务停止。'; }
   function render() {
@@ -156,6 +156,180 @@
     const unpositioned = s.points.filter(p=>p.round==null).length;
     if(unpositioned) $('score-note').textContent += ` ${unpositioned} 个分数没有轮次绑定，保留在下方回执中。`;
   }
+  // Improvement steps: the best score so far against the tokens the whole stack had spent at each submission.
+  const SVG = 'http://www.w3.org/2000/svg';
+  const circled = n => n >= 1 && n <= 20 ? String.fromCodePoint(0x245F + n) : '#' + n;
+  const tokens = v => !Number.isFinite(v) ? '未知' : v >= 1e6 ? +(v / 1e6).toFixed(v >= 1e8 ? 0 : 2) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'k' : String(v);
+  const clip = (text, n) => !text ? '' : text.length > n ? text.slice(0, n - 1) + '…' : text;
+  function niceTicks(lo, hi, count) {
+    const raw = (hi - lo) / Math.max(1, count), mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
+    const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag, out = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) out.push(+v.toFixed(10));
+    return out;
+  }
+  async function loadSteps() {
+    const id = state.selected; if (!id) return; state.stepsAt = Date.now();
+    try { const data = await api(`/api/runs/${id}/steps`); if (id !== state.selected) return; state.steps = data; }
+    catch (e) { if (id !== state.selected) return; state.steps = { status: 'error', error: e.message }; }
+    state.stepsFor = id; renderSteps();
+  }
+  function renderSteps() {
+    const r = active(), d = state.stepsFor === state.selected ? state.steps : null, chart = $('steps-chart'), tip = $('steps-tip'), list = $('steps-list');
+    $('steps-panel').hidden = !r; chart.querySelector('svg')?.remove(); tip.hidden = true;
+    [list, $('steps-summary'), $('steps-key')].forEach(e => e.replaceChildren()); $('steps-note').textContent = '';
+    if (!r) return;
+    $('steps-title').textContent = '改进阶梯' + (d && d.root ? ' · ' + d.root : '');
+    if (!d) { $('steps-note').textContent = '正在读取评测记录与账本…'; return; }
+    if (d.status !== 'ok') {
+      $('steps-note').textContent = d.status === 'no_scores' ? '这组运行还没有完成的评测；第一个分数出来后出现阶梯图。'
+        : d.status === 'ambiguous' ? `这组运行里有 ${d.base_runs} 个各自评测的运行，不合成一张阶梯图。` : '阶梯图暂不可用：' + (d.error || d.status);
+      return;
+    }
+    if (!d.points.length) { $('steps-note').textContent = '评测已开始，但还没有主指标分数。'; return; }
+    const fmt = v => d.unit === 'percent' ? (v * 100).toFixed(1) + '%' : Number(v).toPrecision(4);
+    const ref = d.points.find(p => p.kind === 'reference'), cands = d.points.filter(p => p.kind === 'candidate');
+    const ranked = !!d.direction, steps = ranked ? cands.filter(p => p.improved) : [], top = steps.at(-1) || ref;
+    const summary = $('steps-summary');
+    summary.append(`${d.metric || '主指标'}（${d.direction === 'maximize' ? '越高越好' : d.direction === 'minimize' ? '越低越好' : '优劣方向未声明，不画阶梯'}）`);
+    if (ref) summary.append('：参考 ', node('b', fmt(ref.score)));
+    if (ranked && top && top !== ref) summary.append(' → 最佳 ', node('b', fmt(top.score)), `（${circled(top.index)} ${top.attempt_id}）`);
+    const failed = d.pending.filter(p => p.state === 'failed').length, waiting = d.pending.length - failed;
+    summary.append(`。${cands.length} 次候选评测，${steps.length} 次刷新最佳` + (waiting ? `，${waiting} 次评测中` : '') + (failed ? `，${failed} 次评测失败没出分` : '') + '；全栈已用 ', node('b', tokens(d.total_tokens)), ' token。');
+
+    // Upper-layer decisions get their own lane per layer under the plot, so they never cover a score.
+    const lanes = Math.max(0, ...d.layers.map(a => a.layer)), lane = 12, band = lanes ? lanes * lane + 6 : 0;
+    const W = Math.max(300, Math.round(chart.clientWidth)), compact = W < 640, H = (compact ? 280 : 380) + band, fs = compact ? 11 : 12;
+    const svg = document.createElementNS(SVG, 'svg'); chart.prepend(svg);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `${d.metric || '主指标'} 的最佳值随全栈累计 token 的变化`);
+    const mk = (tag, attrs, text) => { const e = document.createElementNS(SVG, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text !== undefined) e.textContent = text; svg.append(e); return e; };
+    const measure = mk('text', { x: -999, y: -999, 'font-size': fs });
+    const textW = s => { measure.textContent = s; return measure.getComputedTextLength() || s.length * fs * .62; };
+    // Screen up is always better: a minimized metric's axis is flipped.
+    const up = d.direction === 'minimize' ? -1 : 1, scores = d.points.map(p => p.score);
+    let lo = Math.min(...scores), hi = Math.max(...scores);
+    const pad = Math.max((hi - lo) * .12, Math.abs(hi) * .02, 1e-6); lo -= pad; hi += pad;
+    const room = (hi - lo) * (compact ? .2 : .32); if (up > 0) hi += room; else lo -= room;
+    const yt = niceTicks(lo, hi, compact ? 4 : 6); lo = Math.min(lo, yt[0]); hi = Math.max(hi, yt.at(-1));
+    const xMax = Math.max(1, d.total_tokens, ...[...d.points, ...d.pending, ...d.layers].map(p => p.stack_tokens));
+    const xt = niceTicks(0, xMax, compact ? 4 : 7).filter(v => v <= xMax * 1.0001);
+    const yLab = v => d.unit === 'percent' ? +(v * 100).toFixed(1) + '%' : String(+v.toPrecision(4));
+    const ends = [ref && '参考 ' + fmt(ref.score), ranked && top && top !== ref && '最佳 ' + fmt(top.score)].filter(Boolean);
+    const m = { l: Math.ceil(Math.max(textW('L' + lanes), ...yt.map(v => textW(yLab(v))))) + 12, r: Math.ceil(Math.max(0, ...ends.map(textW))) + 14, t: 20, b: 40 + band };
+    const pw = W - m.l - m.r, ph = H - m.t - m.b;
+    const X = v => m.l + v / xMax * pw, Y = v => m.t + ph * (up > 0 ? (hi - v) / (hi - lo) : (v - lo) / (hi - lo));
+    const laneY = layer => m.t + ph + 4 + (layer - .5) * lane;
+    yt.forEach(v => { mk('line', { x1: m.l, x2: m.l + pw, y1: Y(v), y2: Y(v), stroke: 'var(--line)' }); mk('text', { x: m.l - 8, y: Y(v), 'text-anchor': 'end', 'dominant-baseline': 'middle', 'font-size': fs, fill: 'var(--muted)' }, yLab(v)); });
+    mk('line', { x1: m.l, x2: m.l + pw, y1: m.t + ph, y2: m.t + ph, stroke: 'var(--muted)' });
+    for (let k = 1; k <= lanes; k++) mk('text', { x: m.l - 8, y: laneY(k), 'text-anchor': 'end', 'dominant-baseline': 'middle', 'font-size': fs - 1, fill: 'var(--muted)' }, 'L' + k);
+    xt.forEach(v => mk('text', { x: X(v), y: m.t + ph + band + 16, 'text-anchor': 'middle', 'font-size': fs, fill: 'var(--muted)' }, tokens(v)));
+    mk('text', { x: m.l + pw / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': fs, fill: 'var(--muted)' }, '提交时全栈累计 token（所有层合计）');
+    mk('text', { x: m.l, y: 12, 'font-size': fs, fill: 'var(--muted)' }, up > 0 ? '↑ 越高越好' : '↑ 越低越好（纵轴已翻转）');
+
+    // Reference and best lines, labelled at the right end.
+    const refY = ref ? Y(ref.score) : null, topY = top ? Y(top.score) : null;
+    if (ref) mk('line', { x1: m.l, x2: m.l + pw, y1: refY, y2: refY, stroke: 'var(--muted)', 'stroke-dasharray': '4 3' });
+    if (ends.length > 1) mk('line', { x1: m.l, x2: m.l + pw, y1: topY, y2: topY, stroke: 'var(--accent)', 'stroke-dasharray': '4 3', opacity: .5 });
+    let ly = [refY, topY];
+    if (ends.length > 1 && Math.abs(ly[0] - ly[1]) < fs + 4) { const mid = (ly[0] + ly[1]) / 2, s = (fs + 4) / 2 * Math.sign(ly[0] - ly[1] || 1); ly = [mid + s, mid - s]; }
+    if (ref) mk('text', { x: m.l + pw + 6, y: ly[0], 'dominant-baseline': 'middle', 'font-size': fs, fill: 'var(--muted)' }, ends[0]);
+    if (ends.length > 1) mk('text', { x: m.l + pw + 6, y: ly[1], 'dominant-baseline': 'middle', 'font-size': fs, 'font-weight': 600, fill: 'var(--fg)' }, ends[1]);
+
+    // Best-so-far line: flat until each new best, then up, out to the stack's current tokens.
+    const segs = [], first = ref || steps[0];
+    if (ranked && first) {
+      let px = X(first.stack_tokens), cur = Y(first.score), path = `M${px},${cur}`;
+      steps.filter(p => p !== first).forEach(p => { const x = X(p.stack_tokens), y = Y(p.score);
+        segs.push({ x1: px, x2: x, y1: cur, y2: cur }, { x1: x, x2: x, y1: Math.min(y, cur), y2: Math.max(y, cur) }); path += `H${x}V${y}`; px = x; cur = y; });
+      segs.push({ x1: px, x2: X(xMax), y1: cur, y2: cur }); path += `H${X(xMax)}`;
+      mk('path', { d: path, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round' });
+    }
+    const bestAt = t => [...steps].reverse().find(p => p.stack_tokens <= t) || ref || top;
+    const marks = [];
+    d.layers.forEach(a => { const x = X(a.stack_tokens), y = laneY(a.layer), commit = a.decision === 'commit';
+      mk('path', { d: `M${x},${y - 5}L${x + 5},${y + 3.5}H${x - 5}Z`, fill: commit ? 'var(--wait)' : 'var(--surface)', stroke: commit ? 'var(--wait)' : 'var(--muted)', 'stroke-width': 1.2 });
+      marks.push({ x, y, r: 6, kind: 'layer', a }); });
+    d.pending.forEach(p => { const x = X(p.stack_tokens), b = bestAt(p.stack_tokens), y = b ? Y(b.score) : m.t + ph / 2;
+      mk('circle', { cx: x, cy: y, r: 5, fill: 'var(--surface)', stroke: p.state === 'failed' ? 'var(--error)' : 'var(--accent)', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' });
+      marks.push({ x, y, r: 9, kind: 'pending', p }); });
+    d.points.forEach(p => { const x = X(p.stack_tokens), y = Y(p.score);
+      if (p.selected) mk('circle', { cx: x, cy: y, r: 9, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 1.5 });
+      if (p.kind === 'reference') mk('circle', { cx: x, cy: y, r: 4, fill: 'var(--surface)', stroke: 'var(--accent)', 'stroke-width': 1.6 });
+      else if (!ranked || p.improved) mk('circle', { cx: x, cy: y, r: 5, fill: 'var(--accent)', stroke: 'var(--surface)', 'stroke-width': 2 });
+      else mk('path', { d: `M${x - 4},${y - 4}L${x + 4},${y + 4}M${x + 4},${y - 4}L${x - 4},${y + 4}`, stroke: 'var(--muted)', 'stroke-width': 1.6, 'stroke-linecap': 'round' });
+      marks.push({ x, y, r: p.improved ? 11 : 9, kind: 'point', p }); });
+
+    // Each new best gets its own words: try spots around the point, keep the first clear of labels, marks and the line.
+    const placed = [], boxes = marks.map(k => ({ x1: k.x - 6, x2: k.x + 6, y1: k.y - 6, y2: k.y + 6 }));
+    const lines = segs.map(s => ({ x1: Math.min(s.x1, s.x2) - 2, x2: Math.max(s.x1, s.x2) + 2, y1: Math.min(s.y1, s.y2) - 2, y2: Math.max(s.y1, s.y2) + 2 }));
+    const hit = (b, all) => all.some(o => b.x1 < o.x2 && b.x2 > o.x1 && b.y1 < o.y2 && b.y2 > o.y1);
+    const inside = b => b.x1 >= m.l + 2 && b.x2 <= m.l + pw - 2 && b.y1 >= m.t && b.y2 <= m.t + ph - 2;
+    const lh = fs + 5;
+    [...steps].reverse().forEach(p => {
+      const x = X(p.stack_tokens), y = Y(p.score), what = p.label || p.attempt_id;
+      // The longest wording that fits wins; the number alone is the last resort.
+      const texts = compact ? [] : [64, 32].map(n => `${circled(p.index)} ${clip(what, n)}`).filter((t, i, all) => all.indexOf(t) === i);
+      let choice = null;
+      for (const text of texts) {
+        const w = textW(text) + 4, spots = [];
+        for (let k = 0; k < 5; k++) { const lift = 9 + k * lh; spots.push([x - 8 - w, y - lift - lh, k > 0], [x + 8, y - lift - lh, k > 0], [x - w / 2, y - lift - lh, k > 0]); }
+        spots.push([x - 10 - w, y - lh / 2, false], [x + 10, y + 8, false]);
+        choice = spots.map(([x1, y1, lead]) => ({ b: { x1, x2: x1 + w, y1, y2: y1 + lh }, lead, text })).find(c => inside(c.b) && !hit(c.b, placed) && !hit(c.b, boxes) && !hit(c.b, lines));
+        if (choice) break;
+      }
+      if (!choice) { const nw = textW(circled(p.index)) + 4; choice = { b: { x1: x - 8 - nw, x2: x - 8, y1: y - 9 - lh, y2: y - 9 }, text: circled(p.index) }; }
+      placed.push(choice.b);
+      if (choice.lead) mk('line', { x1: x, y1: y - 6, x2: Math.min(Math.max(x, choice.b.x1), choice.b.x2), y2: choice.b.y2, stroke: 'var(--muted)', 'stroke-width': .8 });
+      mk('text', { x: choice.b.x1 + 2, y: choice.b.y1 + lh / 2 + 1, 'dominant-baseline': 'middle', 'font-size': fs, fill: 'var(--fg)' }, choice.text);
+    });
+    measure.remove();
+
+    // Hover and keyboard focus show the full record.
+    const describe = k => {
+      if (k.kind === 'layer') { const a = k.a; return [`L${a.layer} · 第 ${a.round} 轮 · ${a.decision === 'commit' ? '提交修改 ' + (a.version || '') : a.decision === 'pass' ? '看过，不改' : a.decision}${a.auto ? '（超时自动）' : ''}`,
+        `此时全栈 ${tokens(a.stack_tokens)} token · ${date(a.at)}`, a.note || '（没有记录说明）']; }
+      const p = k.p;
+      if (k.kind === 'pending') return [`${p.attempt_id} · ${p.state === 'failed' ? '评测失败，没有分数' : '已提交，评测中'}`, `提交时全栈 ${tokens(p.stack_tokens)} token`, p.rationale || '（没有记录理由）'];
+      return [`${p.kind === 'reference' ? '参考' : circled(p.index)} ${p.attempt_id}${p.selected ? ' · 已选' : ''}`,
+        `${fmt(p.score)}${p.kind === 'reference' ? ' · 起点' : p.improved ? ' · 刷新最佳' : p.improved === false ? ' · 未超过当时最佳 ' + fmt(p.best) : ''} · 提交时全栈 ${tokens(p.stack_tokens)} token${p.hours != null ? ' · 第 ' + p.hours.toFixed(1) + ' 小时' : ''}`,
+        p.kind === 'reference' ? '未改动的起点' : clip(p.rationale, 600) || '（没有记录理由）'];
+    };
+    const show = k => {
+      tip.replaceChildren(...describe(k).map((line, i) => node('div', line, i === 0 ? 'tip-title' : i === 1 ? 'muted' : undefined))); tip.hidden = false;
+      const scale = chart.clientWidth / W, cw = chart.clientWidth, tw = tip.offsetWidth, th = tip.offsetHeight;
+      let left = k.x * scale + 12, topPx = k.y * scale - th - 10;
+      if (left + tw > cw) left = k.x * scale - tw - 12;
+      if (left < 0) left = Math.max(0, Math.min(cw - tw, k.x * scale - tw / 2));
+      if (topPx < 0) topPx = k.y * scale + 14;
+      tip.style.left = left + 'px'; tip.style.top = topPx + 'px';
+    };
+    marks.forEach(k => { const c = mk('circle', { cx: k.x, cy: k.y, r: k.r, class: 'hit', tabindex: 0 });
+      c.addEventListener('pointerenter', () => show(k)); c.addEventListener('focus', () => show(k));
+      c.addEventListener('pointerleave', () => { tip.hidden = true; }); c.addEventListener('blur', () => { tip.hidden = true; }); });
+
+    [['line', '━', '最佳值（阶梯）'], ['gain', '●', '刷新最佳'], ['plain', '×', '未刷新'], ['gain', '○', '评测中'], ['failed', '○', '评测失败'], ['commit', '▲', '上层提交修改'], ['plain', '△', '上层看过不改'], ['plain', '┄', '参考']]
+      .forEach(([cls, glyph, label]) => { const item = node('span'); item.append(node('i', glyph, cls), label); $('steps-key').append(item); });
+    $('steps-note').textContent = '横轴是每次提交那一刻全栈（所有层）已结算的 token。标注是 Agent 提交评测时自己写的理由的第一句；上层标记来自该层每次激活的决定和说明。悬停、聚焦或看下方列表可读全文；每 30 秒刷新。';
+
+    // The same events as a list, in token order, with the full text.
+    const entries = [...d.points.map(p => ({ t: p.stack_tokens, at: p.submitted_at, kind: 'point', p })), ...d.pending.map(p => ({ t: p.stack_tokens, at: p.submitted_at, kind: 'pending', p })),
+      ...d.layers.map(a => ({ t: a.stack_tokens, at: a.at, kind: 'layer', a }))].sort((a, b) => a.t - b.t || a.at.localeCompare(b.at));
+    entries.forEach(e => {
+      const [title, meta] = describe(e), li = node('li'), head = node('div'), item = e.p || e.a;
+      let glyph, cls = 'plain', what, full = e.kind === 'layer' ? item.note : item.rationale;
+      if (e.kind === 'layer') { glyph = item.decision === 'commit' ? '▲' : '△'; cls = item.decision === 'commit' ? 'commit' : cls; what = title + (item.note ? '：' + clip(item.note, 140) : ''); }
+      else if (e.kind === 'pending') { glyph = '○'; cls = item.state === 'failed' ? 'failed' : cls; what = item.label || item.attempt_id; }
+      else if (item.kind === 'reference') { glyph = '参考'; what = '未改动的起点'; full = null; }
+      else { glyph = circled(item.index); cls = item.improved ? 'gain' : cls; what = item.label || item.attempt_id; }
+      head.append(node('span', glyph, 'mark ' + cls), node('span', what, 'what'));
+      li.append(head, node('div', e.kind === 'layer' ? meta : e.kind === 'pending' ? `${title} · ${meta}` : `${item.attempt_id}${item.selected ? ' · 已选' : ''} · ${meta}`, 'muted'));
+      if (full && full.length > (e.kind === 'layer' ? 140 : (what || '').length)) {
+        const more = node('details');
+        more.append(node('summary', '全文'), node('div', full + (e.kind !== 'layer' && item.changed_surface ? `\n\n修改对象：${item.changed_surface}` : ''), 'full'));
+        li.append(more);
+      }
+      list.append(li);
+    });
+  }
   async function loadSources() {
     const run = state.selected;
     try { const {sources} = await api(`/api/runs/${run}/sources`); if(run!==state.selected)return;
@@ -187,12 +361,14 @@
   }
   async function poll(){try{if(state.following){const data=await api('/api/runs');state.runs=data.runs.sort((a,b)=>(a.status==='running'?-1:0)-(b.status==='running'?-1:0)||(Date.parse(b.latest_action_at)||0)-(Date.parse(a.latest_action_at)||0));
       if(!state.runs.some(r=>r.id===state.selected))state.selected=state.runs[0]?.id||null;
-      $('error').hidden=true;$('connection').textContent='已更新 '+new Date().toLocaleTimeString()+' · 每 3 秒读取 · 只读文件观测';render();}}
+      $('error').hidden=true;$('connection').textContent='已更新 '+new Date().toLocaleTimeString()+' · 每 3 秒读取 · 只读文件观测';render();
+      if(state.selected&&(state.stepsFor!==state.selected||Date.now()-(state.stepsAt||0)>30000))loadSteps();}}
     catch(e){error(e);$('connection').textContent='连接中断；显示最后成功观测';}finally{setTimeout(poll,3000);}}
   ['summary','raw','resources'].forEach(tab=>$('tab-'+tab).onclick=()=>{state.tab=tab;renderDetail();if(tab==='raw')loadSources();});
   $('filter').onchange=()=>{state.page=0;render();};$('search').oninput=()=>{state.page=0;render();};$('metric').onchange=()=>{state.metric=$('metric').value;$('score-receipt').hidden=true;renderScores();};
   $('previous').onclick=()=>{state.page--;render();};$('next').onclick=()=>{state.page++;render();};
   $('source').onchange=()=>{state.source=$('source').value;resetSource();};$('member').onchange=()=>{state.member=$('member').value;state.cursor=0;$('raw-rows').replaceChildren();nextRaw();};$('raw-next').onclick=nextRaw;
   $('follow').onclick=()=>{state.following=!state.following;$('follow').setAttribute('aria-pressed',String(state.following));$('follow').textContent=state.following?'暂停画面更新':'恢复画面更新';};
-  new ResizeObserver(()=>renderScores()).observe($('chart'));poll();
+  new ResizeObserver(()=>renderScores()).observe($('chart'));
+  let stepsWidth=0;new ResizeObserver(()=>{const w=$('steps-chart').clientWidth;if(w!==stepsWidth){stepsWidth=w;renderSteps();}}).observe($('steps-chart'));poll();
 })();

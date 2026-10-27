@@ -1,132 +1,21 @@
 """Attempt-score and token-score curves of a run or a layer stack, from its own records.
 
-Reads the base run's evaluation submissions (``gate_audit.jsonl``), completed
-scores (``monitor_trajectory.jsonl``) and every run's ``ledger.jsonl`` under the
-given directory, so a layer stack's upper-layer tokens count as well. Works on
-a run that is still going.
+The table comes from ``rsiplat.monitoring.curves`` (the Monitor draws the same
+data as a step chart). Works on a run that is still going.
 
 Usage: python scripts/attempt_curves.py RUN_DIR [--csv OUT.csv] [--plot OUT.png] [--target 0.6]
 """
 from __future__ import annotations
 
 import argparse
-import bisect
 import csv
-from datetime import datetime, timezone
-import json
-import os
 from pathlib import Path
 import sys
 
-SUBMIT_OPS = {"train.evaluate", "eval.submit"}
-# Large folders that never hold a run of the stack.
-SKIP = {"workspace", "agent_stage", "heval", "harness", "transfer_temp", "artifacts", "control"}
-COLUMNS = ("index", "attempt_id", "kind", "submitted_at", "completed_at", "hours", "score", "selected",
-           "base_tokens", "stack_tokens", "stack_gpu_s")
-
-
-def _ts(value) -> float:
-    if isinstance(value, (int, float)):
-        return float(value)
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-
-
-def _iso(moment: float) -> str:
-    return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _jsonl(path: Path):
-    try:
-        with open(path, encoding="utf-8") as stream:
-            for line in stream:
-                try:
-                    yield json.loads(line)
-                except ValueError:
-                    continue
-    except OSError:
-        return
-
-
-def runs_under(root: Path) -> list[Path]:
-    """Every run directory (one with a ledger) under ``root``; unreadable folders are skipped."""
-    found = []
-    for folder, dirs, files in os.walk(root, onerror=lambda error: None):
-        if "ledger.jsonl" in files:
-            found.append(Path(folder))
-        dirs[:] = [name for name in dirs if name not in SKIP]
-    return found
-
-
-def _usage(run: Path):
-    """Times of a run's charged ledger entries with cumulative tokens and GPU seconds."""
-    rows = sorted((_ts(e["ts"]), int(e.get("tokens") or 0), float(e.get("gpu_s") or 0))
-                  for e in _jsonl(run / "ledger.jsonl") if e.get("charged") and "ts" in e)
-    times, tokens, gpu, total_tokens, total_gpu = [], [], [], 0, 0.0
-    for moment, used, gpu_s in rows:
-        total_tokens += used
-        total_gpu += gpu_s
-        times.append(moment)
-        tokens.append(total_tokens)
-        gpu.append(total_gpu)
-    return times, tokens, gpu
-
-
-def _at(usage, moment: float) -> tuple[int, float]:
-    times, tokens, gpu = usage
-    i = bisect.bisect_right(times, moment)
-    return (tokens[i - 1], gpu[i - 1]) if i else (0, 0.0)
-
-
-def curves(root: Path) -> list[dict]:
-    runs = runs_under(root)
-    bases = [run for run in runs if any(e.get("event") in {"submit", "reference_completed"}
-                                        for e in _jsonl(run / "monitor_trajectory.jsonl"))]
-    if len(bases) != 1:
-        raise SystemExit(f"expected one base run with evaluations under {root}, found {len(bases)}")
-    base = bases[0]
-    usage = {run: _usage(run) for run in runs}
-    start = min((u[0][0] for u in usage.values() if u[0]), default=None)
-    try:
-        state = json.loads((base / "heval/broker_state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
-    primary = (state.get("last_result") or {}).get("primary_metric")
-    submitted = {e["attempt_id"]: _ts(e["ts"]) for e in _jsonl(base / "gate_audit.jsonl")
-                 if e.get("op") in SUBMIT_OPS and e.get("ok") and e.get("attempt_id")}
-    points, seen = [], set()
-    for event in _jsonl(base / "monitor_trajectory.jsonl"):
-        aid = event.get("attempt_id")
-        if aid in seen or not event.get("ok"):
-            continue
-        if event.get("event") == "reference_completed":
-            metrics = event.get("metrics") or {}
-            score = metrics.get(primary) if primary else (next(iter(metrics.values())) if len(metrics) == 1 else None)
-            # The reference measures the starting model: no research went into it.
-            kind, at = "reference", start
-        elif event.get("event") == "submit" and event.get("aggregate") is not None:
-            score, kind, at = event["aggregate"], "candidate", submitted.get(aid)
-        else:
-            continue
-        if score is None:
-            continue
-        seen.add(aid)
-        done = _ts(event["ts"])
-        at = done if at is None else at
-        points.append({"attempt_id": aid, "kind": kind, "submitted": at, "completed": done, "score": score})
-    points.sort(key=lambda p: (p["kind"] != "reference", p["submitted"]))
-    rows, index = [], 0
-    for point in points:
-        index += point["kind"] == "candidate"
-        stack = [_at(u, point["submitted"]) for u in usage.values()]
-        rows.append({"index": index if point["kind"] == "candidate" else 0, "attempt_id": point["attempt_id"],
-                     "kind": point["kind"], "submitted_at": _iso(point["submitted"]),
-                     "completed_at": _iso(point["completed"]),
-                     "hours": round((point["submitted"] - start) / 3600, 3) if start else None,
-                     "score": point["score"], "selected": point["attempt_id"] == state.get("selected_attempt_id"),
-                     "base_tokens": _at(usage[base], point["submitted"])[0],
-                     "stack_tokens": sum(tokens for tokens, _ in stack),
-                     "stack_gpu_s": round(sum(gpu for _, gpu in stack), 1)})
-    return rows
+SOURCE = Path(__file__).resolve().parents[1] / "src"
+if (SOURCE / "rsiplat/monitoring/curves.py").is_file():
+    sys.path.insert(0, str(SOURCE))  # the script's own checkout or run snapshot, not another installed copy
+from rsiplat.monitoring.curves import COLUMNS, curves  # noqa: E402
 
 
 def plot(rows: list[dict], path: Path, *, title: str, target: float | None) -> None:
@@ -168,7 +57,10 @@ def main(argv=None) -> int:
     parser.add_argument("--plot", type=Path, help="also draw both curves to this image (needs matplotlib)")
     parser.add_argument("--target", type=float, help="draw this score as the target line")
     args = parser.parse_args(argv)
-    rows = curves(args.run_dir)
+    try:
+        rows = curves(args.run_dir)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     stream = open(args.csv, "w", newline="", encoding="utf-8") if args.csv else sys.stdout
     writer = csv.DictWriter(stream, fieldnames=COLUMNS)
     writer.writeheader()

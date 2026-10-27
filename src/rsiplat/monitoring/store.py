@@ -15,6 +15,7 @@ import tarfile
 import threading
 import time
 
+from rsiplat.monitoring.curves import step_chart
 from rsiplat.monitoring.usage import cacheable, read_usage
 
 
@@ -75,10 +76,13 @@ class RunStore:
             raise ValueError('monitor observation limits must be positive')
         self.stale_s, self.max_bytes = stale_s, max_file_bytes
         self._cache = OrderedDict()
+        self._steps = {}
         self._lock = threading.RLock()
 
     #: Child runs of a multi-layer run (``rsiplat.child_runs``), discovered to this depth.
     MAX_CHILD_DEPTH = 6
+    #: Seconds a stack's step chart is reused; building it reads every ledger of the stack.
+    STEPS_TTL_S = 20
 
     def runs(self):
         result = {}
@@ -124,6 +128,27 @@ class RunStore:
             return self.runs()[key]
         except KeyError:
             raise FileNotFoundError("run not found") from None
+
+    def stack_root(self, run):
+        """The top run of the layer stack ``run`` belongs to; a single run is its own root."""
+        while self._parent(run)[0] is not None:
+            run = run.parents[2]  # <parent>/children/<id>/run
+        return run
+
+    def steps(self, key):
+        """Step chart of the stack ``key`` belongs to: best score so far against the stack's tokens."""
+        root = self.stack_root(self.run(key))
+        now = time.monotonic()
+        with self._lock:
+            cached = self._steps.get(root)
+            if cached and now - cached[0] < self.STEPS_TTL_S:
+                return cached[1]
+        chart = step_chart(root, metrics=self.metrics)
+        options = self.metrics.get(chart.get("metric"), {})
+        chart.update(root=self.name(root), unit=options.get("unit", "score"), range=options.get("range"))
+        with self._lock:
+            self._steps[root] = (now, chart)
+        return chart
 
     def _safe(self, run, path):
         path = Path(path)
