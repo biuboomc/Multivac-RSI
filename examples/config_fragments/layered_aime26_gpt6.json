@@ -1,7 +1,7 @@
 {
   "agent": {
     "driver": {
-      "model": "gpt-6-astra",
+      "model": "gpt-6.1-sol",
       "api_key_env": "RSI_GPT_DRIVER_KEY"
     }
   },
@@ -22,6 +22,7 @@
                 },
                 "harness_profile": "{config_dir}/../multilayer/aime_l0/harness",
                 "env": {
+                  "RSI_GATE_STATUS_RETRIES": "20",
                   "RSI_DRIVER_RETRIES": "60",
                   "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
                 }
@@ -69,7 +70,7 @@
             {
               "agent": {
                 "driver": {
-                  "model": "gpt-6-astra",
+                  "model": "gpt-6.1-sol",
                   "api_key_env": "RSI_GPT_DRIVER_KEY"
                 },
                 "env": {

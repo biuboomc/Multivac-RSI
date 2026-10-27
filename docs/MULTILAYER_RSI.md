@@ -92,6 +92,9 @@ GPQA 每轮约用 4 个租约（训练、评测、推理探测），任务包默
 驱动模型接口暂时不可用（如网关过载返回 503）时，会话按 `RSI_DRIVER_RETRIES` 和
 `RSI_DRIVER_RETRY_BACKOFF_CAP_S` 等待重试，计数在成功一轮后清零。示例设为 60 次、单次最多
 300 秒，可容忍约 2.5 小时的连续中断；默认的 10 次、60 秒只够约 5 分钟。
+Worker 读评测进度（`eval.status`）时若与 Host 的连接在回复前断开或超时，按 `RSI_GATE_STATUS_RETRIES`
+次重试（默认 0，示例设为 20），每次等 `RSI_GATE_STATUS_BACKOFF_S`（默认 5 秒）乘以第几次，单次最多 60 秒；
+这次读取不改变任何状态，Host 明确拒绝的读取不重试。
 启动器把 `base_config` 绑定为内联配置（`{run_dir}` 等留给 L0 运行自己展开）。
 
 ## 示例
