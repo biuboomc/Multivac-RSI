@@ -1,0 +1,320 @@
+# 部署指南：把 rsiplat 部署到你自己的环境
+
+本文写给负责部署的 AI Agent（人也可以照做）。目标是在一个私有环境里，从零把平台跑起来：
+写好站点配置，接上这个环境的算力接口和模型服务，必要时把其他设备注册进来，最后启动并观察
+一次真实运行。每一步都给出**完成标准**；没达到就不要进入下一步。
+
+## 0. 先读这些规则
+
+部署过程中任何时候都不能违反：
+
+1. **站点值不进仓库。** 存储根目录、主机地址、网关、镜像仓库、项目或计费组名称只写在
+   `examples/sites/<站点>.json`（已被 git 忽略）。提交的运行配置和配置片段只用 `{site:NAME}` 引用。
+2. **凭据不进仓库、不进命令行参数、不进日志。** 凭据文件的路径写在站点配置的 `credential_files` 里，
+   启动器只把文件内容读进控制器进程的环境变量。不要 `echo` 凭据，不要把它们传给子命令的 argv。
+3. **不写任务专用代码。** 新任务写任务包和运行配置；新的评测种类写成可复用的注册插件。
+4. **后端如实声明能力。** 做不到的隔离、网络模式、挂载就不要声明；网关会拒绝，而不是降级。
+5. **研究归 Agent。** 部署代码不替研究 Agent 选候选、不编排下一轮。
+6. **先检查，后启动。** 每个配置先过 `--check-only`，每个新后端先过一致性测试，再接真实运行。
+7. **不删除别人的东西。** 运行目录、存储里的历史数据、共享资源的回收，只列出命令交给负责人执行。
+
+## 1. 盘点环境
+
+开始前回答下面的问题，并记下答案写到哪里。答不上来的项先问环境负责人，不要猜。
+
+| 问题 | 答案写到哪里 |
+|---|---|
+| 控制器跑在哪台机器上？worker 能否通过 TCP 回连它？用哪个地址？ | 站点 `control_host` |
+| 源码快照、运行目录、启动记录放在哪个持久化目录？还剩多少空间？ | 站点 `snapshots_root`、`runs_root`、`records_root`、`storage` |
+| 控制器用哪个 Python？ | 站点 `python` |
+| 临时目录放哪？（Unix socket 路径要短） | 站点 `tmp_root` |
+| 算力从哪里来：本机进程、本机 Docker、某个调度器（Slurm、K8s、rjob、云 API）、实验设备？ | 运行配置 `compute.backend` + 后端插件（第 4 节） |
+| worker 需要哪些镜像？镜像仓库地址是什么？是否支持 digest 引用？ | 站点 `values`（如 `registry`、`user_images`），运行配置里写 `{site:user_images}@sha256:…` |
+| 有没有 GPU？什么型号？单个租约最多几张？能否保证独占？ | 后端 `capabilities()`；运行配置 `budget` |
+| worker 能否完全断网？能否只开回环？是否需要经代理出网？ | 后端 `capabilities().network_modes`；站点 `egress_proxy`、`no_proxy` |
+| Agent 的模型服务在哪里？协议是 Chat Completions、Responses 还是 Anthropic Messages？ | 站点 `values.llm_gateway`；运行配置 `driver` |
+| 凭据文件放在控制器的哪个路径？ | 站点 `credential_files` |
+| 控制器机器有多少内存？能同时跑几个控制器？ | 启动前自查（第 8 节） |
+| 控制器的 shell 启动时需要额外 source 哪个环境文件吗？ | 站点 `controller_profile` |
+
+**完成标准**：表中每一行都有答案或明确的“不需要”。
+
+## 2. 安装与本地自检
+
+```bash
+git clone <repo> && cd <repo>
+python -m venv .venv && . .venv/bin/activate
+pip install -e .[dev]
+python -m pytest -q
+rsiplat-run examples/run_configs/library_arc_cpu.json --check
+```
+
+测试只用本地替身和 mock 后端，不访问集群、不调用模型。测试规则见 [TEST_SAFETY.md](TEST_SAFETY.md)。
+
+**完成标准**：测试全部通过；`--check` 输出成功。
+
+## 3. 写站点配置
+
+```bash
+cp examples/sites/example.json examples/sites/my-site.json
+```
+
+`examples/sites/*.json` 除模板外都被 git 忽略。按第 1 节的答案填写：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `schema_version` | 是 | 固定 `rsiplat.site.v1`；出现未知字段会被拒绝 |
+| `control_host` | 是 | worker 回连 Gate 与 Driver 代理的地址，填入配置里的 `REPLACE_WITH_CONTROL_HOST` |
+| `snapshots_root` / `runs_root` / `records_root` | 是 | 只读源码快照、运行目录、启动记录 |
+| `python` / `tmp_root` | 是 | 控制器解释器；控制器的临时目录 |
+| `credential_files` | 按需 | `{环境变量名: 文件路径}`，例如 `RSI_DRIVER_KEY`；值只进控制器环境 |
+| `controller_profile` | 按需 | 控制器启动前 source 的环境文件 |
+| `no_proxy` | 按需 | 控制器访问这些地址时绕过 HTTP 代理（模型网关、worker 网段） |
+| `egress_proxy` | 按需 | 配置片段允许 worker 出网时使用的 `http(s)://host:port` |
+| `storage` | 推荐 | `{"min_free_bytes", "warn_free_bytes"}`：低于下限拒绝启动和研究提交，低于警告线给出提示 |
+| `values` | 按需 | 配置里 `{site:NAME}` 的取值，名字为 lower_snake_case，值为非空字符串 |
+| `rjob_*` | 仅 rjob | rjob 后端的计费组、镜像、ssh 网关等，只在使用 rjob 时需要 |
+
+示例配置目前引用的 `values`：`rsi_root`（存储根目录）、`llm_gateway`（模型网关 base URL）、
+`registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`。新配置需要新的
+站点值时，在本地站点配置和 `example.json`（填假值）里同时加上这个名字。
+
+**完成标准**：
+
+```bash
+python -c "from rsiplat.site_profile import load_site; load_site('examples/sites/my-site.json')"
+git status --short examples/sites/   # 不应出现 my-site.json
+```
+
+## 4. 接入算力：选一个后端，或写一个新的
+
+### 4.1 内置后端
+
+| 名字 | 适用 | 说明 |
+|---|---|---|
+| `local` | 单机开发、CPU 小任务 | 与控制器共用文件系统，只能 `dev-open`，**不能**保护私有评测数据 |
+| `docker` | 本机 Docker | 兄弟容器 |
+| `rjob` | rjob/rlaunch 集群 | 需要站点 `rjob_*` 字段 |
+| `mock-rjob` / `mock-sandbox` | 测试 | 不创建真实资源 |
+
+### 4.2 写一个新后端
+
+当你的环境是别的调度器（Slurm、Kubernetes、云厂商 API、自建 ssh 机器池、实验设备）时，实现
+`ComputeBackend` 协议（`src/rsiplat/compute/backend.py`）：
+
+| 方法 | 要求 |
+|---|---|
+| `capabilities()` | 如实声明：`max_gpu_per_lease`、`gpu_types`、`network_modes`、只读/读写挂载、`sessions`、`exclusive`、`measures_gpu_time`、`may_queue`、`may_preempt`、`protected_runtime`、`tracked_executions`、`direct_ssh` 等 |
+| `provision(ResolvedLease)` | 调度器接受请求后返回 handle，不等到 RUNNING；必须应用声明支持的全部策略字段，不得自行添加挂载、网络或环境变量 |
+| `status(h)` | 返回 `pending/starting/running/exited/gone/preempted` |
+| `exec(h, argv, env, timeout_s)` | 同步执行；非零退出码是正常结果，只有基础设施故障才抛 `BackendError` |
+| `copy_in` / `copy_out` | `copy_out` 找不到源文件抛 `FileNotFoundError`（Agent 的错，租约保持 READY） |
+| `logs(h, since)` | 日志行迭代器 |
+| `usage(h)` | 没有测量的量返回 `None`，不得返回 0 |
+| `destroy(h)` | 释放资源并返回 `DestroyReport` |
+| `open_channel(h)`（可选） | 交互会话通道；凭据留在适配器里 |
+
+硬性规则（详见 [ADAPTER_CONTRACT.md](ADAPTER_CONTRACT.md)）：
+
+- ssh 私钥、调度器令牌、镜像仓库密码只留在适配器内，不出现在 `MachineEntry`、Gate 返回值、
+  Agent 工作区、制品或 git 里。
+- 声明不支持的网络、挂载、会话，网关直接拒绝请求，不换别的后端。
+- 被抢占时 `status()` 返回 `preempted`，网关把租约转为失败且不计费。
+
+在你自己的 Python 包里注册（不需要改 rsiplat）：
+
+```toml
+[project.entry-points."rsiplat.backends"]
+my-cluster = "my_package.compute:backend_factory"
+```
+
+运行配置里显式选择：
+
+```json
+{
+  "plugins": {"compute": ["my-cluster"]},
+  "compute": {"backend": "my-cluster", "options": {"rsi_host_root": "{run_dir}"}}
+}
+```
+
+只有 `plugins.compute` 列出的 entry point 会被导入；名字缺失或歧义在导入前失败；插件不能覆盖
+内置后端名称。`compute.options` 原样传给 factory，其中可以用 `{run_dir}`、`{config_dir}` 和
+`{site:NAME}`。
+
+### 4.3 一致性测试
+
+把新后端加进 `tests/conformance/test_backend_conformance.py` 的 `BACKENDS`（或在你自己的 CI 里
+用同样的参数化），覆盖 provision → status → exec → copy 往返 → destroy。声明了 `tracked_executions`、
+`retained_resources` 的后端还要过同目录下对应的一致性测试。
+
+### 4.4 你的后端就是一台 SCP-Lab 设备
+
+网关会把每个后端包装成一台 SCP-Lab 设备（`ComputeDeviceRuntime`），设备 id 为 `compute:<run_id>`：
+能力是 `compute.provision`、`compute.exec`、`compute.copy_in/out`、`compute.release` 等，设备状态是
+`idle/busy/unavailable/needs_attention`，每次调用都有执行记录，写在 `<run_dir>/compute_device.jsonl`。
+你不需要为此写额外代码，但要保证异常语义正确：有副作用的调用结果无法确认时，记录为 `unknown`，
+不能自动重试。见 [SCP_LAB_COMPUTE_PROFILE.md](SCP_LAB_COMPUTE_PROFILE.md)。
+
+**完成标准**：一致性测试通过；用新后端跑一次只申请一个 CPU 租约、执行 `echo`、拷回一个文件、
+释放的冒烟（`local` 或 mock 替身先通过，再上真实后端）。
+
+## 5. 接入模型与 Agent
+
+### 5.1 Driver（Agent 用的模型）
+
+| `driver.kind` | 适用 |
+|---|---|
+| `openai_compatible` | 远程或自建的模型服务（vLLM、SGLang、LiteLLM、NewAPI、云厂商 API） |
+| `local_serve` | 本机的 serve，显式声明，不从地址推断 |
+| 托管 vLLM（`driver_service: managed-vllm`） | 平台在租约里部署 Agent 自己的模型（自我迭代权重时使用） |
+
+- `driver.api_protocol` 选 `chat_completions`、`responses` 或 `messages`（Anthropic Messages），
+  `output_limit_parameter` 给出对应的输出上限字段；`driver.api_key_env` 只写**变量名**，值来自站点
+  `credential_files`。
+- 推荐 `driver_transport.kind: budgeted_proxy`：Agent 的模型请求经控制器计量代理，token 计入运行预算，
+  并受 `bounds_plugin`（如 `declared-api-limits`）声明的单次输出上限约束。
+- 控制器访问模型网关若要绕过 HTTP 代理，把网关地址写进站点 `no_proxy`。
+
+### 5.2 Harness（Agent 的运行时）
+
+| harness id | 配置片段 | 说明 |
+|---|---|---|
+| `dsh` | 默认 | DeepSeek Harness SDK；Landlock ABI 1 的内核上设 `RSI_DSH_FILE_TOOLS=shell` |
+| `claude-code` | `agent_claude_code` | 需要含 Claude Code 的 worker 镜像（`docker/agent-runner/Dockerfile.claude-code`） |
+| `codex` | `agent_codex` | Responses 协议；托管 web search 默认关闭 |
+| `opencode` / `pi` | — | 开源 harness |
+
+换 harness 或模型只叠加配置片段，不改任务：
+
+```bash
+python scripts/launch_example.py --site examples/sites/my-site.json \
+    rsibench_aime26_configured my-run --patch agent_codex --check-only
+```
+
+### 5.3 Worker 镜像
+
+按 [AGENT_RUNNER_IMAGE.md](AGENT_RUNNER_IMAGE.md) 构建镜像并推到你的仓库，运行配置里用 digest 引用：
+`"image": "{site:user_images}@sha256:<digest>"`。Gate 的 TCP 连接没有 TLS，worker 与控制器之间
+应是受信网络，或由部署环境提供加密通道。
+
+**完成标准**：`--check-only` 通过；一次短运行里 Agent 完成至少一个模型回合，账本里有对应的
+计量记录。
+
+## 6. 注册其他设备与交互接口
+
+先判断这个设备在 RSI 运行里扮演什么角色，再选接入方式：
+
+| 设备是什么 | 接入方式 | 注册位置 |
+|---|---|---|
+| 能执行命令、收发文件的机器或集群（GPU 服务器、云实例、边缘盒子） | `ComputeBackend`（第 4 节） | entry point `rsiplat.backends` |
+| 有状态的环境：模拟器、浏览器、机器人、实验仪器 | `EnvironmentAdapterBridge`：实现 `reset`、`observe`、`act`、`snapshot`、`restore`、`close` | `rsiplat.adapters`，名字 `environment/<name>` |
+| 部署和服务 target 模型的系统（vLLM、SGLang、托管端点、物理推理控制器） | `ModelServingAdapterBridge`：`deploy`、`health`、`infer`、`handover`、`stop` | `rsiplat.adapters`，名字 `serving/<name>` |
+| 评测系统（自定义 checker、lm-eval、Inspect、外部判分服务） | 评测后端（`evaluation_backend/<name>`），或带 Host 上下文的评测插件 | `rsiplat.adapters` 或 `rsiplat.task_evaluations` |
+| 旧式 Agent 运行时（只有 `start`、`stop`、`run_turn`） | `HarnessAdapterBridge` | 平台内 harness 注册（`runner/engines.py`） |
+| 制品存储 | artifact 适配器：`freeze`、`fingerprint`、`store`、`restore` | `rsiplat.adapters`，名字 `artifact/<name>` |
+| 任务准备流程（准备数据、绑定 evaluator） | `TaskSetup`：`prepare_package`、`prepare_agent`、`bind_worker`、`close`，可选 `finalize` | `rsiplat.task_setups` |
+| 模型服务的部署管理 | Driver service | `rsiplat.driver_services` |
+| 模型请求上限的可信声明 | Driver bounds | `rsiplat.driver_bounds` |
+
+`rsiplat.adapters` 的 entry point 名字是 `kind/name`，例如：
+
+```toml
+[project.entry-points."rsiplat.adapters"]
+"evaluation_backend/my-evaluator" = "my_package.evaluation:backend_factory"
+"environment/my-robot" = "my_package.robot:environment_factory"
+```
+
+`AdapterRegistry.validate(kind, adapter)` 在使用前检查方法是否齐全，缺方法直接失败。注册是显式的：
+任务清单里出现某个模块名，并不会导致它被导入。
+
+### 设备与 Agent 怎样交互
+
+- **Agent 从不直接调用设备。** Agent 进程只能通过 AgentGate（`rsiplat lease request/wait/exec/put/get/release`、
+  评测相关的 `eval.*` 操作）提出请求；请求经过 PolicyGateway 的权限、预算、能力检查后，才变成设备上的
+  一次执行，并留下执行记录和 Monitor 审计。
+- **私有评测设备只对 Host 开放。** Agent 不能申请评测（HEVAL/JUDGE）角色的租约。
+- **直接 ssh 是运行配置里的显式授权。** 只有声明 `direct_ssh` 的后端、在访问策略允许的角色上，
+  Agent 才能用自己的每租约密钥 `rsiplat ssh <lease>`。见 [DIRECT_SSH.md](DIRECT_SSH.md)。
+- **人和其他系统读状态用 Monitor。** Monitor 只读，只监听 127.0.0.1，用 ssh 隧道访问。
+- SCP-Lab 设备协议目前只在平台内部使用，还**没有**对外暴露 MCP/HTTP 接口；需要外部系统驱动设备时，
+  先在设备 profile 的扩展设计里补上，不要绕过网关直接调用后端。
+
+**完成标准**：新适配器通过 `AdapterRegistry.validate`；在一次运行里，设备上的每次调用都能在
+`compute_device.jsonl` 或 Monitor 轨迹里找到对应记录。
+
+## 7. 配置一个任务
+
+已有任务直接用 `examples/run_configs/` 下的配置。新增任务：
+
+1. 写任务包 `examples/task_packages/<task>/`：`task_spec.json`（任务、角色、反馈粒度、停止规则）、
+   `manifest.json`、`opening_brief.md`、`agent_protocol.md`、评测配置，以及数据准备脚本。
+   格式见 [TASK_PACKAGE.md](TASK_PACKAGE.md)。任务包里的镜像只写名字和 digest，不写仓库地址。
+2. 写运行配置 `examples/run_configs/<task>_configured.json`：`task_setup.plugin: "configured"`，
+   选择评测插件与参数，用 `overrides.lease_images` 给出本站点镜像，站点值都写 `{site:NAME}`。
+3. 能复用就复用现有评测插件：求解器类任务用 `solver-checker`，训后权重类看 `harbor-weights`、
+   `rsibench-gpqa-weights`，通用命令用 `command` 评测后端。
+4. 数据准备脚本只在本地读写，不在任务包里写站点路径；生成的数据用 `SHA256SUMS` 固定，运行配置只 pin
+   这份摘要。
+
+**完成标准**：`python -m pytest -q tests/test_launch_example.py` 通过（其中
+`test_committed_examples_carry_no_site_values` 检查提交的配置里没有站点值）；`--check-only` 通过。
+
+## 8. 启动、观察、回收
+
+启动前自查：
+
+```bash
+free -m                     # 多层栈每层一个控制器，内存按层数估算
+df -h RUNS_ROOT             # 低于站点 storage.min_free_bytes 会被拒绝
+python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
+```
+
+启动：
+
+```bash
+python scripts/launch_example.py --site examples/sites/my-site.json <example> <run_id> --check-only
+python scripts/launch_example.py --site examples/sites/my-site.json <example> <run_id> [--patch FRAGMENT ...]
+```
+
+启动器把已提交的 HEAD 归档为只读快照（未提交的改动不会生效），绑定站点值，先做插件检查，再启动控制器。
+可以用 `--patch startup_node` 记录启动节点，之后用 `--from-node <run_id>` 从该节点分叉
+（见 [RUN_NODES.md](RUN_NODES.md)）。
+
+观察：
+
+```bash
+rsiplat-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765
+ssh -L 8765:127.0.0.1:8765 CONTROL_HOST
+python scripts/attempt_curves.py RUNS_ROOT/<run_id> --csv curve.csv
+```
+
+回收：运行结束后，`python -m rsiplat.storage release|gc` 默认只输出计划，加 `--apply` 才执行
+（见 [STORAGE.md](STORAGE.md)）。在共享环境里，把计划交给负责人执行。
+
+**完成标准**：参考评测完成，Agent 至少提交一次评测并收到反馈，Monitor 里能看到轨迹，运行结束后
+所有租约都已释放。
+
+## 9. 验证阶梯
+
+按顺序推进，每一级都留下证据（命令输出、运行目录）：
+
+1. `pytest` 全部通过。
+2. `rsiplat-run <config> --check`，再加 `--check-plugins`。
+3. 新后端的一致性测试。
+4. 单租约冒烟：申请 → 执行 → 拷贝 → 释放。
+5. 短运行：只做参考评测。
+6. 一轮完整研究：Agent 提交一次评测并读取反馈。
+7. 正式运行。
+
+## 10. 常见问题
+
+| 现象 | 原因与处理 |
+|---|---|
+| 控制器访问模型网关或 worker 返回 502 | 请求走了控制器上的 HTTP 代理；把这些地址写进站点 `no_proxy` |
+| DSH 文件工具在 worker 里报权限错误 | 内核只有 Landlock ABI 1；运行配置设 `RSI_DSH_FILE_TOOLS=shell` |
+| 离线 worker 里的库需要本地 TCP | 后端声明 `offline_loopback`，并在后端选项里显式开启 |
+| `unbound placeholders` 或 `needs the site profile's values.X` | 站点配置缺少某个字段或 `values` 名字 |
+| 启动被拒：`runs volume has … free bytes` | 可用空间低于站点下限；先查 `python -m rsiplat.storage status` |
+| 运行用的是旧代码 | 启动器只归档已提交的 HEAD；先提交，再启动 |
+| 控制器机器内存不足 | 一次只启动一个运行或一个层栈，用 `free -m` 自查 |
+| worker 镜像里的平台版本与控制器不一致 | 同步 `docker/agent-runner/wheels/` 下的 wheel，或用 `agent.worker.runtime_source_root` 下发快照源码 |
