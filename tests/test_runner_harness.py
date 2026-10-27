@@ -679,7 +679,7 @@ def test_codex_reads_the_harness_profile_resumes_its_session_and_exports_it(tmp_
     assert 'sandbox_mode="workspace-write"' in calls[1]
     config = (home / "config.toml").read_text()
     assert 'model = "gpt-x"' in config and 'base_url = "http://proxy/v1"' in config
-    assert 'web_search_mode = "disabled"' in config and "image_generation = false" in config
+    assert 'web_search = "disabled"' in config and "image_generation = false" in config
     assert "stream_max_retries = 12" in config and "request_max_retries" not in config
     assert f'model_catalog_json = "{home / "model_catalog.json"}"' in config
     assert [m["tool_mode"] for m in json.loads((home / "model_catalog.json").read_text())["models"]] == [None, "code_mode_only"]

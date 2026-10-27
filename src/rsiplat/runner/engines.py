@@ -690,7 +690,9 @@ class CodexHarness(CliHarnessGlue):
         # Top-level only (must appear before any [table] header).
         lines.append(f"model_auto_compact_token_limit = {self._auto_compact_limit()}")
         # Hosted web search is a provider-side tool the metered driver refuses.
-        lines.append('web_search_mode = "disabled"')
+        # Codex 0.154 reads web_search; models without bundled metadata
+        # otherwise get the hosted tool by default.
+        lines.append('web_search = "disabled"')
         if catalog is not None:
             lines.append(f"model_catalog_json = {_toml_string(str(catalog))}")
         lines.append("")
