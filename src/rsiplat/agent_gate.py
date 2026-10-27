@@ -1276,6 +1276,10 @@ def connect_gate(
     return conn
 
 
+class GateNoReply(RuntimeError):
+    """The gate connection ended (closed or timed out) before any reply arrived."""
+
+
 def call_gate(
     sock_path: str | Path,
     request: Mapping[str, Any],
@@ -1291,7 +1295,7 @@ def call_gate(
         conn.shutdown(socket.SHUT_WR)
         raw = _recv_json(conn)
         if raw is None:
-            raise RuntimeError("empty response from agent gate")
+            raise GateNoReply("empty response from agent gate")
         return raw
     finally:
         try:

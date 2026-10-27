@@ -30,10 +30,27 @@ def select_loop_mode(inventory: dict | None, *, configured_ownership: str | None
 
 
 def owned_progress_from_gate() -> dict:
-    """Worker uses Host state; reading status does not consume Agent feedback."""
-    from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
+    """Worker uses Host state; reading status does not consume Agent feedback.
 
-    response = call_gate(gate_endpoint_from_env(), {"op": "eval.status"})
+    The read changes nothing, so a gate connection that ends before replying
+    is retried up to ``RSI_GATE_STATUS_RETRIES`` times (default 0), waiting
+    ``RSI_GATE_STATUS_BACKOFF_S`` seconds times the retry number, at most a
+    minute. A reply that refuses the read is never retried.
+    """
+    from rsiplat.agent_gate import GateNoReply, call_gate, gate_endpoint_from_env
+
+    retries = _retry_bound("RSI_GATE_STATUS_RETRIES")
+    backoff_s = _seconds("RSI_GATE_STATUS_BACKOFF_S", 5)
+    for retry in range(retries + 1):
+        try:
+            response = call_gate(gate_endpoint_from_env(), {"op": "eval.status"})
+            break
+        except (GateNoReply, OSError) as error:
+            if retry == retries:
+                raise
+            print(f"[rsiplat] eval.status retry {retry + 1}/{retries} after {type(error).__name__}: {error}",
+                  file=sys.stderr, flush=True)
+            time.sleep(min(60.0, backoff_s * (retry + 1)))
     if not response.get("ok") or not isinstance(response.get("result"), dict):
         raise RuntimeError("cannot read authoritative evaluation progress from AgentGate")
     return response["result"]
