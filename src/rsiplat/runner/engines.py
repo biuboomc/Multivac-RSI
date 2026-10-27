@@ -1149,6 +1149,8 @@ class ClaudeCodeHarness(CliHarnessGlue):
 
     engine_id = "claude-code"
     open_source = False
+    # What the CLI says when --print got neither stdin nor a prompt argument.
+    STDIN_PROMPT_UNSUPPORTED = "input must be provided"
     license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms)"
     binary_candidates = ("claude",)
     install_env = "RSI_CLAUDE_CODE_HOME"
@@ -1261,9 +1263,16 @@ class ClaudeCodeHarness(CliHarnessGlue):
         resume = bool(self._transcripts(session))
         seen = len(self._records(session))
         argv = [binary, "-p", "--output-format", "json", "--dangerously-skip-permissions",
-                "--resume" if resume else "--session-id", session, "--", prompt]
+                "--resume" if resume else "--session-id", session]
         try:
-            proc = self.invoke(argv)
+            # The prompt goes on stdin, not in argv: a task prompt naming a
+            # command the Agent later cleans up by matching command lines would
+            # otherwise make the Agent's own session a match for it.
+            proc = self.invoke(argv, stdin_text=prompt, use_pty=False)
+            if proc.returncode != 0 and self.STDIN_PROMPT_UNSUPPORTED in f"{proc.stdout}{proc.stderr}".lower():
+                # A build that only takes the prompt as an argument: a turn that
+                # runs beats keeping it out of the command line.
+                proc = self.invoke([*argv, "--", prompt], use_pty=False)
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
         reply = None

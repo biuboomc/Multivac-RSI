@@ -3,9 +3,27 @@
 Usage: python3 highs_primal.py <model.mps.gz> <solution.sol> <time_limit_s> <threads>
 Writes the incumbent in MIPLIB .sol format when HiGHS finds one; otherwise no file.
 """
+import gzip
+import shutil
 import sys
+import tempfile
 
 import highspy
+
+
+def read_model(highs, model):
+    """Load ``model`` into ``highs``, unpacking a gzipped one ourselves.
+
+    HiGHS reads gzip only when it was built against zlib, and a build without
+    it cannot read the instances at all.
+    """
+    if not model.endswith(".gz"):
+        return highs.readModel(model)
+    with tempfile.NamedTemporaryFile(suffix=".mps") as plain:
+        with gzip.open(model, "rb") as packed:
+            shutil.copyfileobj(packed, plain)
+        plain.flush()
+        return highs.readModel(plain.name)
 
 
 def main(argv):
@@ -18,7 +36,7 @@ def main(argv):
     highs.setOptionValue("time_limit", max(1.0, 0.9 * limit - 5.0))
     highs.setOptionValue("threads", threads)
     highs.setOptionValue("mip_rel_gap", 0.0)
-    if highs.readModel(model) != highspy.HighsStatus.kOk:
+    if read_model(highs, model) != highspy.HighsStatus.kOk:
         raise SystemExit("HiGHS could not read " + model)
     highs.run()
     info = highs.getInfo()

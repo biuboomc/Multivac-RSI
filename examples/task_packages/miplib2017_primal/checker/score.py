@@ -2,16 +2,20 @@
 
 Usage: python3 score.py <instance_dir> <solution.sol>
 Prints one JSON line {"feasible": bool, "objective": number|null, ...}.
-HiGHS only reads the instance's model.mps.gz here; feasibility is checked
+The instance's model.mps.gz is unpacked here before HiGHS reads it, because
+HiGHS reads gzip only when it was built against zlib. Feasibility is checked
 directly: every variable bound, every row range and integrality, each with an
 absolute tolerance of 1e-6 scaled by max(1, |bound|). The objective is the
 model's own (including its offset and sense), recomputed from the values;
 an ``=obj=`` line in the file is ignored. Unknown variable names, repeated
 names and non-finite values make the solution infeasible.
 """
+import gzip
 import json
 import math
+import shutil
 import sys
+import tempfile
 
 import numpy as np
 
@@ -44,11 +48,34 @@ def violation(values, lower, upper):
     return float(max(below.max(initial=0.0), above.max(initial=0.0)))
 
 
+def unpacked_model(instance_dir):
+    """The instance's model as an open plain ``.mps`` file.
+
+    HiGHS reads a gzipped model only when it was built against zlib, and a
+    build without it reports every instance unreadable, so the gzip comes off
+    before HiGHS sees the file.
+    """
+    plain = tempfile.NamedTemporaryFile(suffix=".mps")
+    try:
+        with gzip.open(instance_dir.rstrip("/") + "/model.mps.gz", "rb") as packed:
+            shutil.copyfileobj(packed, plain)
+        plain.flush()
+    except BaseException:
+        plain.close()
+        raise
+    return plain
+
+
 def score(instance_dir, solution):
     import highspy
     highs = highspy.Highs()
     highs.setOptionValue("output_flag", False)
-    if highs.readModel(instance_dir.rstrip("/") + "/model.mps.gz") != highspy.HighsStatus.kOk:
+    try:
+        with unpacked_model(instance_dir) as model:
+            status = highs.readModel(model.name)
+    except OSError:
+        status = None
+    if status != highspy.HighsStatus.kOk:
         return {"feasible": False, "objective": None, "reason": "model_unreadable"}
     lp = highs.getLp()
     names = list(lp.col_names_)

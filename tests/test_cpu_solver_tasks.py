@@ -1,5 +1,6 @@
 """The five CPU solver tasks: packages, run configs, task checkers and one configured lifecycle."""
 import importlib.util
+import gzip
 import json
 import os
 from pathlib import Path
@@ -254,6 +255,17 @@ def test_miplib_solution_reader_and_violation_rules(tmp_path):
     inf = float("inf")
     assert score.violation(np.array([0.0, 5.0]), np.array([0.0, -inf]), np.array([1.0, 4.0])) == pytest.approx(0.25)
     assert score.violation(np.array([1e-7]), np.array([0.0]), np.array([inf])) == 0.0
+
+
+def test_miplib_model_is_unpacked_before_highs_reads_it(tmp_path):
+    """The checker must not need a HiGHS built against zlib: the image's is not."""
+    score = load("miplib2017_primal", "checker/score.py")
+    mps = "NAME tiny\nROWS\n N obj\nCOLUMNS\n x obj 1\nRHS\nENDATA\n"
+    (tmp_path / "inst").mkdir()
+    (tmp_path / "inst/model.mps.gz").write_bytes(gzip.compress(mps.encode()))
+    with score.unpacked_model(str(tmp_path / "inst")) as model:
+        assert model.name.endswith(".mps")
+        assert Path(model.name).read_text(encoding="utf-8") == mps
 
 
 def test_miplib_checker_with_highs(tmp_path):

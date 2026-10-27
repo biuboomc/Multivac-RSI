@@ -224,13 +224,20 @@ class CliHarnessGlue:
         *,
         timeout_s: int | None = None,
         use_pty: bool | None = None,
+        stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        """Run ``argv``, optionally feeding ``stdin_text`` instead of closing stdin.
+
+        A CLI that reads its prompt on stdin keeps it out of ``/proc`` for every
+        process in the sandbox, the Agent's own among them. Needs the pipe path.
+        """
         assert self._workdir is not None
         want_pty = self.needs_pty if use_pty is None else use_pty
         # RSI_HARNESS_PTY=0 forces pipes even when needs_pty (debug / CI).
         if os.environ.get("RSI_HARNESS_PTY", "1").strip().lower() in {"0", "false", "no", "off"}:
             want_pty = False
         if want_pty and pty is not None:
+            assert stdin_text is None, "stdin_text needs the pipe path"
             return self._invoke_pty(argv, timeout_s=timeout_s)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
         limit = self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s())
@@ -238,7 +245,8 @@ class CliHarnessGlue:
             list(argv),
             capture_output=True,
             text=True,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin_text is None else None,
+            input=stdin_text,
             timeout=limit,
             cwd=str(self._workdir),
             env=self._engine_env(),

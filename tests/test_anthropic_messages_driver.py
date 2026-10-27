@@ -123,13 +123,15 @@ def test_claude_code_pins_every_model_alias_and_resumes_its_session(tmp_path, mo
     harness.start(workdir=tmp_path, config={"agent_driver": spec(base_url="http://proxy:9/v1").to_dict()})
     calls = []
     def invoke(argv, **kwargs):
-        calls.append((list(argv), harness._engine_env()))
+        calls.append((list(argv), harness._engine_env(), kwargs.get("stdin_text")))
         return subprocess.CompletedProcess(argv, 0, json.dumps({"result": "done", "is_error": False}) + "\n", "")
     monkeypatch.setattr(harness, "invoke", invoke)
     first = harness.run_turn("hello", session_id="agent")
-    argv, env = calls[0]
+    argv, env, stdin_text = calls[0]
     assert first.status == "ok" and first.messages[-1].content == "done"
-    assert argv[argv.index("--session-id") + 1] == harness._session_uuid("agent") and argv[-1] == "hello"
+    assert argv[argv.index("--session-id") + 1] == harness._session_uuid("agent")
+    # The prompt reaches the CLI on stdin, so no process in the sandbox shows it.
+    assert stdin_text == "hello" and "hello" not in argv
     assert env["ANTHROPIC_BASE_URL"] == "http://proxy:9" and env["ANTHROPIC_AUTH_TOKEN"] == "scoped"
     assert "ANTHROPIC_API_KEY" not in env
     assert {env[k] for k in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",

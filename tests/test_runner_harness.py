@@ -603,6 +603,50 @@ def test_claude_code_reads_the_harness_profile_and_its_updates(tmp_path: Path, m
     assert sorted(path.name for path in (config / "skills").iterdir()) == ["own", "tagged"]
 
 
+def test_claude_code_passes_the_prompt_on_stdin_not_in_argv(tmp_path: Path, monkeypatch):
+    """The Agent kills processes by command line; its own must not carry the prompt."""
+    import subprocess
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    harness = load_harness("claude-code")
+    (tmp_path / "harness/claude-code/profile").mkdir(parents=True)
+    harness.start(workdir=tmp_path, config={})
+    seen = {}
+
+    def invoke(argv, **kwargs):
+        seen.update(argv=argv, kwargs=kwargs)
+        return subprocess.CompletedProcess(argv, 0, '{"result": "done"}', "")
+
+    monkeypatch.setattr(type(harness), "resolve_binary", lambda self: "/bin/claude")
+    monkeypatch.setattr(harness, "invoke", invoke)
+    prompt = "run sh solver/run.sh then clean up anything matching run.sh"
+    assert harness.run_turn(prompt, session_id="s").status == "ok"
+    assert prompt not in seen["argv"] and not any(prompt in word for word in seen["argv"])
+    assert seen["kwargs"]["stdin_text"] == prompt
+
+
+def test_claude_code_falls_back_to_an_argv_prompt_when_stdin_is_unsupported(tmp_path: Path, monkeypatch):
+    """A CLI build that wants the prompt as an argument still gets its turn."""
+    import subprocess
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    harness = load_harness("claude-code")
+    (tmp_path / "harness/claude-code/profile").mkdir(parents=True)
+    harness.start(workdir=tmp_path, config={})
+    calls = []
+
+    def invoke(argv, **kwargs):
+        calls.append((argv, kwargs.get("stdin_text")))
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(argv, 1, "", "Error: Input must be provided either through "
+                                               "stdin or as a prompt argument when using --print")
+        return subprocess.CompletedProcess(argv, 0, '{"result": "done"}', "")
+
+    monkeypatch.setattr(type(harness), "resolve_binary", lambda self: "/bin/claude")
+    monkeypatch.setattr(harness, "invoke", invoke)
+    assert harness.run_turn("go", session_id="s").status == "ok"
+    assert [stdin for _, stdin in calls] == ["go", None]
+    assert calls[1][0][-2:] == ["--", "go"]
+
+
 def test_claude_code_reports_a_model_refusal_as_a_provider_refusal(tmp_path: Path, monkeypatch):
     import json
     import subprocess
