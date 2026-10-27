@@ -84,7 +84,7 @@ def test_existing_run_directory_is_refused(tmp_path):
         module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
 
 
-@pytest.mark.parametrize("proxy", ["socks5://h:1", "http://", "198.51.100.11:17890", "http://h:1/path", 17890])
+@pytest.mark.parametrize("proxy", ["socks5://h:1", "http://", "10.0.0.10:17890", "http://h:1/path", 17890])
 def test_site_egress_proxy_must_be_an_http_proxy_url(tmp_path, proxy):
     module = launcher()
     path = tmp_path / "site.json"
