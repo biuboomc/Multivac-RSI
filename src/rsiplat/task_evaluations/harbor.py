@@ -66,6 +66,12 @@ class HarborWeightsEvaluation:
     ``runtime_threads`` (default twice ``n_concurrent``): threads of the Harbor job runner's asyncio
     default executor, which also resolves host names for every trial connection. Configured, never
     derived from the machine's CPU count; not part of the evaluation identity.
+    ``proxy_placement`` (default ``"control_host"``): where the token proxy runs. ``"serving_lease"``
+    runs it on the serving worker, beside the weights, so rendering and tokenizing a conversation cost
+    that lease rather than the control host every run shares. ``proxy_lease``
+    ``{"python"?, "port"?, "ready_timeout_s"?}`` configures that placement; ``python`` defaults to the
+    serving interpreter, which must import ``transformers``. Neither is part of the evaluation
+    identity: the proxy's code, codec and parameters are, and none of them change with where it runs.
     """
 
     # A run started from a run node adopts the node's measured baseline (rsiplat.run_nodes).
@@ -74,7 +80,8 @@ class HarborWeightsEvaluation:
     def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
                  credential_files=None, served_model="candidate", delete_environment=True,
                  candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400, retry=None,
-                 max_parallel_evaluations=1, runtime_threads=None):
+                 max_parallel_evaluations=1, runtime_threads=None, proxy_placement="control_host",
+                 proxy_lease=None):
         if candidate_source not in ("training_service", "agent"):
             raise ValueError("candidate_source must be training_service or agent")
         if runtime_threads is None and type(n_concurrent) is int:
@@ -98,6 +105,7 @@ class HarborWeightsEvaluation:
         self.timeouts = {"queue_timeout_s": float(queue_timeout_s), "execution_timeout_s": float(execution_timeout_s)}
         self.max_parallel_evaluations = max_parallel_evaluations
         self.runtime_threads = runtime_threads
+        self.proxy_placement, self.proxy_lease = proxy_placement, dict(proxy_lease or {})
         self.scorer = self.baseline_receipt_path = None
 
     def prepare(self, context):
@@ -168,7 +176,9 @@ class HarborWeightsEvaluation:
         self.scorer = HarborWeightsScorer(host, workspace, protocol=self.protocol, harbor_python=self.harbor_python,
                                           serve=self.serve, credential_files=self.credential_files,
                                           candidate_authorizer=authorize, max_parallel=self.max_parallel_evaluations,
-                                          runtime_threads=self.runtime_threads, **self.timeouts)
+                                          runtime_threads=self.runtime_threads,
+                                          proxy_placement=self.proxy_placement, proxy_lease=self.proxy_lease,
+                                          **self.timeouts)
         self.baseline_receipt_path = host.run_dir / "heval/baseline_receipt.json"
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
                                    max_parallel=self.max_parallel_evaluations,

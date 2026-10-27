@@ -1,5 +1,6 @@
 """Harbor weights receipts, baseline gain and the staged Harbor runtime."""
 import json,os,subprocess,sys,threading,time
+from pathlib import Path
 import pytest
 from rsiplat.adapters import AdapterRegistry
 from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
@@ -83,6 +84,69 @@ def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkey
     env=calls["argv"][:calls["argv"].index("python3")]
     assert env==["env","XDG_CACHE_HOME=/tmp/c","PYTHONPATH=/job/compat",
                  "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager"]
+
+
+def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
+    """The proxy's own code, codec and parameters travel to the lease unchanged."""
+    from types import SimpleNamespace
+    import rsiplat.score_backends.harbor_weights as hw
+    puts,execs={},[]
+    class Compute:
+        def put(self,lease,src,dst):puts[dst]=Path(src)
+        def connect_exec(self,lease,argv,timeout_s):
+            execs.append(argv)
+            return SimpleNamespace(exit_code=0,stdout="")
+    codec=tmp_path/"codec.py";codec.write_text("# codec\n")
+    protocol={"served_model":"candidate","proxy":{"codec":str(codec),"codec_sha256":"0"*64,"max_context":65536,
+                                                  "max_prompt":61439,"fixed":{"max_tokens":4096}}}
+    scorer=hw.HarborWeightsScorer(None,tmp_path,protocol=protocol,harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64,"python":"/opt/vllm/bin/python"},
+                                  credential_files={},proxy_placement="serving_lease",
+                                  proxy_lease={"port":8123})
+    healthy=[]
+    import rsiplat.score_backends.harbor_weights as module
+    original=module.wait_serve_healthy
+    module.wait_serve_healthy=lambda url,**k:healthy.append(url)
+    try:
+        api_base=scorer._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",
+                                     upstream="http://10.0.0.2:8000/v1",evidence=tmp_path)
+    finally:
+        module.wait_serve_healthy=original
+    assert api_base=="http://10.0.0.2:8123/v1" and healthy==["http://10.0.0.2:8123"]
+    # The proxy runs the staged platform runtime and the pinned codec, from the lease.
+    assert puts["/job/proxy/rsiplat"].name=="rsiplat"
+    assert puts["/job/proxy/codec.py"].read_text()=="# codec\n"
+    config=json.loads((tmp_path/"proxy.json").read_text())
+    assert config["tokenizer"]=="/job/frozen_model" and config["codec"]=="/job/proxy/codec.py"
+    assert config["bind"]=="0.0.0.0" and config["port"]==8123
+    assert config["max_prompt"]==61439 and config["fixed"]=={"max_tokens":4096}
+    shell=execs[-1][-1]
+    assert "/opt/vllm/bin/python" in shell and "PYTHONPATH=/job/proxy" in shell and shell.endswith("proxy.pid")
+
+
+def test_placement_and_its_lease_options_are_validated(tmp_path):
+    import rsiplat.score_backends.harbor_weights as hw
+    common=dict(protocol={"served_model":"m","proxy":{}},harbor_python=sys.executable,
+                serve={"image":"img@sha256:"+"0"*64},credential_files={})
+    for bad in ({"proxy_placement":"anywhere"},{"proxy_lease":{"cpu":2}},{"proxy_lease":{"port":0}},
+                {"proxy_lease":{"port":"8100"}}):
+        with pytest.raises(ValueError):
+            hw.HarborWeightsScorer(None,tmp_path,**common,**bad)
+    # The default keeps the proxy on the control host.
+    assert hw.HarborWeightsScorer(None,tmp_path,**common).proxy_placement=="control_host"
+
+
+def test_placement_stays_out_of_the_evaluation_identity(tmp_path):
+    """Where the proxy runs cannot change a candidate's score, so it is not pinned."""
+    from rsiplat.score_backends.harbor_evaluation import evaluator_fingerprint
+    from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
+    options=dict(dataset={"path":"/d","sha256":"0"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
+                 environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},
+                 serve={"image":"img@sha256:"+"0"*64},harbor_python=sys.executable,n_concurrent=32)
+    here=HarborWeightsEvaluation(**options)
+    there=HarborWeightsEvaluation(**options,proxy_placement="serving_lease",proxy_lease={"port":8123})
+    assert there.proxy_placement=="serving_lease" and here.proxy_placement=="control_host"
+    assert evaluator_fingerprint(dict(here.proxy))==evaluator_fingerprint(dict(there.proxy))
 
 
 def test_retry_policy_is_explicit_and_never_retries_the_candidates_own_failures():

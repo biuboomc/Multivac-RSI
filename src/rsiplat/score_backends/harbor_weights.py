@@ -9,6 +9,7 @@ Broker receives the aggregate score.
 from __future__ import annotations
 
 import hashlib
+import shlex
 import json
 import os
 import shutil
@@ -17,6 +18,7 @@ import threading
 import time
 import urllib.request
 import uuid
+import urllib.parse
 from pathlib import Path, PurePosixPath
 
 from rsiplat.generation import PLATFORM_MOUNT_ROOT
@@ -29,6 +31,11 @@ RUNTIME_SOURCES = ("harbor_runtime/__init__.py", "harbor_runtime/job_runner.py",
                    "harbor_environments/brainbox.py", "sandboxes/__init__.py", "sandboxes/brainbox.py")
 TRITON_COMPAT = Path(__file__).parents[1] / "runtime_compat" / "triton_cache.py"
 TRITON_CACHE_MANAGERS = ("native", "same_directory")
+PROXY_PLACEMENTS = ("control_host", "serving_lease")
+# Where a lease-placed proxy keeps its runtime, codec, config and records.
+LEASE_PROXY_ROOT = PurePosixPath("/job/proxy")
+LEASE_PROXY_OPTIONS = ("python", "port", "ready_timeout_s")
+DEFAULT_LEASE_PROXY_PORT = 8100
 
 
 def runtime_manifest():
@@ -65,7 +72,8 @@ class HarborWeightsScorer:
     """Serve a checkpoint, run the configured Harbor job against it, return scores."""
 
     def __init__(self, host, rsi_root, *, protocol, harbor_python, serve, credential_files, candidate_authorizer=None,
-                 queue_timeout_s=172800.0, execution_timeout_s=14400.0, max_parallel=1, runtime_threads=None):
+                 queue_timeout_s=172800.0, execution_timeout_s=14400.0, max_parallel=1, runtime_threads=None,
+                 proxy_placement="control_host", proxy_lease=None):
         if "@sha256:" not in str(serve.get("image", "")):
             raise ValueError("Harbor serving image must be digest-pinned")
         if candidate_authorizer is not None and not callable(candidate_authorizer):
@@ -74,6 +82,13 @@ class HarborWeightsScorer:
             raise ValueError("max_parallel must be a positive integer")
         if runtime_threads is not None and (type(runtime_threads) is not int or runtime_threads <= 0):
             raise ValueError("runtime_threads must be a positive integer")
+        if proxy_placement not in PROXY_PLACEMENTS:
+            raise ValueError(f"proxy_placement must be one of {PROXY_PLACEMENTS}")
+        proxy_lease = dict(proxy_lease or {})
+        if set(proxy_lease) - set(LEASE_PROXY_OPTIONS):
+            raise ValueError(f"proxy_lease takes only {LEASE_PROXY_OPTIONS}")
+        if "port" in proxy_lease and (type(proxy_lease["port"]) is not int or not 0 < proxy_lease["port"] < 65536):
+            raise ValueError("proxy_lease port must be a port number")
         self.host, self.rsi_root = host, Path(rsi_root).resolve()
         self.protocol, self.harbor_python, self.serve = dict(protocol), str(harbor_python), dict(serve)
         self.credential_files = dict(credential_files)
@@ -81,6 +96,7 @@ class HarborWeightsScorer:
         self.queue_timeout_s, self.execution_timeout_s = float(queue_timeout_s), float(execution_timeout_s)
         self.baseline_reference = None
         self.runtime_threads = runtime_threads
+        self.proxy_placement, self.proxy_lease = proxy_placement, proxy_lease
         # Each evaluation has its own lease, evidence directory and proxy port.
         self._slots = threading.BoundedSemaphore(max_parallel)
 
@@ -151,7 +167,66 @@ class HarborWeightsScorer:
         wait_serve_healthy(url, opener=opener.open, deadline_s=float(self.serve.get("ready_timeout_s", 3600)), interval_s=5,
                            is_alive=(lambda: alive(lease, port=port)) if callable(alive) else None)
         (evidence / "serve.json").write_text(json.dumps({"lease_id": str(lease), "url": url, "argv": argv}, indent=2) + "\n")
+        return url + "/v1", worker_model
+
+    def _host_proxy(self, candidate, *, upstream, evidence, env):
+        """Start the token proxy on the control host; return the process and its api_base."""
+        config = {**self.protocol["proxy"], "tokenizer": str(candidate), "upstream": upstream,
+                  "served_model": self.protocol["served_model"], "port": 0, "bind": "127.0.0.1",
+                  "log": str(evidence / "proxy_requests.jsonl")}
+        (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
+        with (evidence / "proxy.stderr").open("w") as stderr:
+            proxy = subprocess.Popen([self.harbor_python, "-m", "rsiplat.harbor_runtime.token_sampling_proxy",
+                                      "--config", str(evidence / "proxy.json")], stdout=subprocess.PIPE, stderr=stderr,
+                                     stdin=subprocess.DEVNULL, env=env, text=True, start_new_session=True)
+        line = proxy.stdout.readline()
+        if not line:
+            raise RuntimeError("Harbor token proxy failed to start; see Host proxy.stderr")
+        return proxy, json.loads(line)["listening"]
+
+    def _lease_proxy(self, compute, lease, *, worker_model, upstream, evidence):
+        """Start the token proxy on the serving worker; return its api_base.
+
+        The proxy is the same pinned code wherever it runs, so this does not
+        change what the model is asked: it changes whose memory renders and
+        tokenizes a conversation, which grows with the trials in flight. On the
+        serving worker that is the lease, not the control host every run shares.
+
+        The endpoint is reachable from the cluster, as the serving worker's own
+        endpoint already is; the trials reach the model through the Host's job
+        runner, never from their sandboxes.
+        """
+        root = LEASE_PROXY_ROOT
+        compute.put(lease, stage_runtime(evidence / "lease_runtime") / "rsiplat", str(root / "rsiplat"))
+        compute.put(lease, Path(self.protocol["proxy"]["codec"]), str(root / "codec.py"))
+        port = int(self.proxy_lease.get("port", DEFAULT_LEASE_PROXY_PORT))
+        config = {**self.protocol["proxy"], "codec": str(root / "codec.py"), "tokenizer": str(worker_model),
+                  "upstream": upstream, "served_model": self.protocol["served_model"], "port": port,
+                  "bind": "0.0.0.0", "log": str(root / "proxy_requests.jsonl")}
+        (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
+        compute.put(lease, evidence / "proxy.json", str(root / "proxy.json"))
+        argv = [self.proxy_lease.get("python") or self.serve.get("python", "python3"), "-m",
+                "rsiplat.harbor_runtime.token_sampling_proxy", "--config", str(root / "proxy.json")]
+        # Background it so connect_exec returns; the health check gates the job.
+        shell = (f"PYTHONPATH={root} nohup " + " ".join(shlex.quote(part) for part in argv)
+                 + f" > {root}/proxy.log 2>&1 & echo $! > {root}/proxy.pid")
+        result = compute.connect_exec(lease, ["bash", "-lc", shell], timeout_s=60)
+        if result.exit_code != 0:
+            raise RuntimeError("Harbor token proxy launch on the serving worker failed")
+        url = f"http://{urllib.parse.urlsplit(upstream).hostname}:{port}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        wait_serve_healthy(url, opener=opener.open, interval_s=5,
+                           deadline_s=float(self.proxy_lease.get("ready_timeout_s", 600)))
         return url + "/v1"
+
+    def _collect_lease_proxy(self, compute, lease, evidence):
+        """Keep the worker proxy's records and output with the rest of the evidence."""
+        for name in ("proxy_requests.jsonl", "proxy.log"):
+            try:
+                read = compute.connect_exec(lease, ["cat", str(LEASE_PROXY_ROOT / name)], timeout_s=120)
+                (evidence / name).write_text(read.stdout or "", encoding="utf-8")
+            except Exception as error:  # diagnostics must not mask the result
+                (evidence / (name + ".unavailable")).write_text(f"{type(error).__name__}\n", encoding="utf-8")
 
     def _score(self, candidate, *, purpose):
         generation = "harbor-heval-" + uuid.uuid4().hex[:10]
@@ -168,19 +243,12 @@ class HarborWeightsScorer:
         proxy = None
         started = time.time()
         try:
-            upstream = self._serve(compute, lease, candidate, evidence)
-            proxy_config = {**self.protocol["proxy"], "tokenizer": str(candidate), "upstream": upstream,
-                            "served_model": self.protocol["served_model"], "port": 0, "bind": "127.0.0.1",
-                            "log": str(evidence / "proxy_requests.jsonl")}
-            (evidence / "proxy.json").write_text(json.dumps(proxy_config, indent=2) + "\n")
-            with (evidence / "proxy.stderr").open("w") as stderr:
-                proxy = subprocess.Popen([self.harbor_python, "-m", "rsiplat.harbor_runtime.token_sampling_proxy",
-                                          "--config", str(evidence / "proxy.json")], stdout=subprocess.PIPE, stderr=stderr,
-                                         stdin=subprocess.DEVNULL, env=env, text=True, start_new_session=True)
-            line = proxy.stdout.readline()
-            if not line:
-                raise RuntimeError("Harbor token proxy failed to start; see Host proxy.stderr")
-            api_base = json.loads(line)["listening"]
+            upstream, worker_model = self._serve(compute, lease, candidate, evidence)
+            if self.proxy_placement == "serving_lease":
+                api_base = self._lease_proxy(compute, lease, worker_model=worker_model, upstream=upstream,
+                                             evidence=evidence)
+            else:
+                proxy, api_base = self._host_proxy(candidate, upstream=upstream, evidence=evidence, env=env)
             job = self.job_protocol(evidence / "environment_records.jsonl")
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
             with (evidence / "job.log").open("w") as log:
@@ -206,6 +274,9 @@ class HarborWeightsScorer:
                 (evidence / "serve_diagnostics.log").write_text(f"unavailable: {type(error).__name__}\n")
             raise
         finally:
+            if self.proxy_placement == "serving_lease":
+                # Before the release takes the worker, and with it the proxy.
+                self._collect_lease_proxy(compute, lease, evidence)
             if proxy is not None and proxy.poll() is None:
                 proxy.terminate()
                 try:
