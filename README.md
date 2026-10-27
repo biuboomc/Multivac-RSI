@@ -108,9 +108,13 @@ trace（凭据已脱敏）全部落盘；运行可以从检查点续跑，也可
 | Gödel GPQA + DROP | solver 程序改进 | GPQA + DROP 准确率 ↑ | `godel-solver` | `godel_gpqa_drop_configured` | 🟡 |
 | ROADEF 2020 RTE | 电网检修排程 | `mean_gap` ↓ | `solver-checker` | `roadef2020_rte_maintenance_configured` | ⏳ |
 | EPFL LUT-6 | 电路 LUT-6 工艺映射 | `mean_lut_ratio` ↓ | `solver-checker` | `epfl_lut6_synthesis_configured` | ✅ |
-| ROADEF 2026 SR | 段路由流量工程 | `mean_mlu_gap` ↓ | `solver-checker` | `roadef2026_segment_routing_configured` | ⏳ |
-| MIPLIB 2017 primal | MIP 原始启发式 | `mean_primal_gap` ↓ | `solver-checker` | `miplib2017_primal_configured` | ⏳ |
+| ROADEF 2026 SR | 段路由流量工程 | `mean_mlu_gap` ↓ | `solver-checker` | `roadef2026_segment_routing_configured` | 🟡 |
+| MIPLIB 2017 primal | MIP 原始启发式 | `mean_primal_gap` ↓ | `solver-checker` | `miplib2017_primal_configured` | 🟡 |
 | IEA37 风电场布局 | Borssele 布局优化 | `mean_aep_gap` ↓ | `solver-checker` | `iea37_wind_layout_configured` | ✅ |
+
+10/27 这两项的运行没有通过验收：ROADEF 2026 SR 运行中，Agent 按命令行匹配结束旧进程时把自己的会话
+也结束了；MIPLIB 2017 primal 的 checker 所用 HiGHS 读不了 `.mps.gz`，所有实例都判为不可读，
+任务数据或 checker 待修。
 
 五个求解器任务的候选都是一个 `solver/` 目录：每个实例在一个全新的离线评测租约里运行，
 checker 放在另一个租约里，两者从不同处一个单元；Agent 只看到 dev 划分。
