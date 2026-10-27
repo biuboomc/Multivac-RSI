@@ -1,8 +1,8 @@
 {
   "schema_version": "rsiplat.run_config.v1",
   "package": "../task_packages/rsibench_gpqa_diamond",
-  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/self-harness-gpqa-NEW_RUN_ID",
-  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "run_dir": "{site:rsi_root}/runs/self-harness-gpqa-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
   "compute": {
     "backend": "rjob",
     "options": {
@@ -48,7 +48,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
       "resources": {
         "cpu": 2,
         "mem_gb": 8,
@@ -79,7 +79,7 @@
       "evaluation": {
         "plugin": "rsibench-gpqa-harness",
         "options": {
-          "worker_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+          "worker_image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
           "runtime_source_root": "{config_dir}/../..",
           "reference_id": "generation_harness",
           "concurrency": 8,
@@ -191,7 +191,7 @@
     "subject": "harness",
     "initial": {
       "driver": {
-        "base_url": "http://203.0.113.10:3888/v1",
+        "base_url": "{site:llm_gateway}",
         "model": "glm-5.3-flash"
       },
       "harness": "../self_iteration/gpqa_harness_gen0"

@@ -1,8 +1,8 @@
 {
   "schema_version": "rsiplat.run_config.v1",
   "package": "../task_packages/rsibench_aime26_harbor",
-  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/rsibench-aime26-NEW_RUN_ID",
-  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "run_dir": "{site:rsi_root}/runs/rsibench-aime26-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
   "compute": {
     "backend": "rjob",
     "options": {
@@ -28,7 +28,7 @@
     },
     "driver": {
       "kind": "openai_compatible",
-      "base_url": "http://203.0.113.10:3888/v1",
+      "base_url": "{site:llm_gateway}",
       "model": "MiniMax-M3.1-Flash",
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 7200,
@@ -47,7 +47,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
       "resources": {
         "cpu": 2,
         "mem_gb": 8,
@@ -77,7 +77,7 @@
     "images": [
       {
         "adapter": "vllm_batch",
-        "image": "registry.example/project-gpu/account_images@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
         "packages": {
           "vllm": "0.20.2"
         },
@@ -99,7 +99,7 @@
       "version": "0.20.2",
       "python": "python3",
       "lease": {
-        "image": "registry.example/project-gpu/account_images@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
         "timeout_s": 7200,
         "gpu": 1,
         "cpu": 16,
@@ -127,7 +127,7 @@
     },
     "models": {
       "base": {
-        "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
+        "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
         "sha256": "22aaf3b826a978b76f968eb6bdd63a81c657030dd01fa7e0e604d78e60d86a0a"
       }
     },
@@ -146,7 +146,7 @@
         "plugin": "harbor-weights",
         "options": {
           "dataset": {
-            "path": "/mnt/shared-storage-user/account/rsi/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
+            "path": "{site:rsi_root}/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
             "sha256": "bfb216e8e248c7927018cc34bfa65581de6fc1a695de97ed1ce9cadf2ddfed9b"
           },
           "agent": {
@@ -174,10 +174,10 @@
           "environment": {
             "type": "brainbox",
             "kwargs": {
-              "project": "ailab-project",
+              "project": "{site:brainbox_project}",
               "credential_env": "RSI_BRAINBOX_KEY",
               "dockerfile_images": {
-                "d637ec69ad42e6a832e8a6ea37867ef100fca8ffdd67f8240c5ff2faa0e55756": "registry.example/project-gpu/account_images@sha256:f3077f01b29eebc6745776b84ea13dfc8f71ca4b235c1b70c9ad0ddaa46b72f0"
+                "d637ec69ad42e6a832e8a6ea37867ef100fca8ffdd67f8240c5ff2faa0e55756": "{site:user_images}@sha256:f3077f01b29eebc6745776b84ea13dfc8f71ca4b235c1b70c9ad0ddaa46b72f0"
               },
               "cpu": "1",
               "memory": "2Gi",
@@ -189,7 +189,7 @@
             }
           },
           "proxy": {
-            "codec": "/mnt/shared-storage-user/account/rsi/source/sources/rsibench/backend/e2b_eval/tool_proxy.py",
+            "codec": "{site:rsi_root}/source/sources/rsibench/backend/e2b_eval/tool_proxy.py",
             "codec_sha256": "f409e42d9c7402eda53d2359d34d335b5499da5c9b4a375b0d120ec64efcdfad",
             "fixed": {
               "max_tokens": 4096,
@@ -202,7 +202,7 @@
             "timeout_s": 1800
           },
           "serve": {
-            "image": "registry.example/project-gpu/account_images@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+            "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
             "python": "python3",
             "gpu": 1,
             "cpu": 16,
@@ -216,7 +216,7 @@
             },
             "triton_cache_manager": "same_directory"
           },
-          "harbor_python": "/mnt/shared-storage-user/account/rsi/source/venvs/harbor-4c66aa6/bin/python",
+          "harbor_python": "{site:rsi_root}/source/venvs/harbor-4c66aa6/bin/python",
           "credential_files": {
             "RSI_BRAINBOX_KEY": null,
             "RSI_BRAINBOX_API_BASE": null
@@ -240,7 +240,7 @@
       },
       "sources": {
         "model": {
-          "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.5-4B-Base"
+          "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base"
         }
       },
       "research_services": [
@@ -299,7 +299,7 @@
       "program_sha256": "831e59403b65973dc781423b520cf967410ad9ace10a01ae63b5cb118f16f3c9",
       "python": "python3",
       "lease": {
-        "image": "registry.example/project-gpu/account_images@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
         "timeout_s": 14400,
         "gpu": 1,
         "cpu": 16,
@@ -324,7 +324,7 @@
       "triton_cache_manager": "same_directory"
     },
     "model": {
-      "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
+      "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
       "sha256": "22aaf3b826a978b76f968eb6bdd63a81c657030dd01fa7e0e604d78e60d86a0a"
     },
     "recipe": {

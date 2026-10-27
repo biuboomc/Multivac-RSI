@@ -1,7 +1,7 @@
 """Launch an example run config on a site described by a site profile.
 
 Usage:
-    python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
+    python scripts/launch_example.py --site examples/sites/SITE.json \
         EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID] [--patch FRAGMENT ...]
 
 Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json`` and
@@ -10,10 +10,12 @@ the merge patches ``examples/config_fragments/FRAGMENT.json`` applied in order
 site profile supplies what differs per deployment: the control host workers
 dial back to, run and record directories, the rjob deployment values (charged
 group, image, SSH gateway/namespace/user, GPFS mapping), credential files, the
-controller's network and temporary-directory environment, and the egress proxy
-a fragment may give workers. Examples and fragments name site values only
-through the placeholders below; a placeholder whose site field is absent is an
-error.
+controller's network and temporary-directory environment, the egress proxy
+a fragment may give workers, and named ``values`` such as the storage root, model
+gateway and image registries. Examples and fragments name site values only
+through the placeholders below and ``{site:NAME}``; a placeholder whose site
+field or value is absent is an error. Site profiles stay local (git-ignored);
+``examples/sites/example.json`` shows the fields.
 
 A ``child_config`` (a multi-layer run's lower layer) names another example and is
 bound the same way, inline, so each child starts from the snapshot.
@@ -41,7 +43,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from rsiplat.site_profile import load_site, rjob_options  # noqa: E402
+from rsiplat.site_profile import bind_values, load_site, rjob_options  # noqa: E402
 
 # Placeholder -> site field it is bound to (None: the run id).
 PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRESS_PROXY": "egress_proxy",
@@ -89,7 +91,7 @@ def _bind_text(text: str, site: dict, run_id: str) -> str:
         if not isinstance(value, str) or not value:
             raise ValueError(f"{placeholder} needs the site profile's {field}")
         text = text.replace(placeholder, value)
-    return text
+    return bind_values(text, site)
 
 
 def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
@@ -146,7 +148,9 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
         fragment = snap / "examples/config_fragments" / f"{name}.json"
         if not fragment.is_file():
             raise ValueError(f"unknown config fragment: {name}")
-        config = merge_overlay(config, json.loads(_bind_text(fragment.read_text(encoding="utf-8"), site, run_id)))
+        # {config_dir} is the example's folder, as in the example itself.
+        text = fragment.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
+        config = merge_overlay(config, json.loads(_bind_text(text, site, run_id)))
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
@@ -187,7 +191,8 @@ def main(argv=None) -> int:
                         help="write launch.json and run --check-plugins without starting the controller")
     parser.add_argument("--parent-run", help="run id of the finished generation this run continues")
     parser.add_argument("--patch", action="append", default=[],
-                        help="examples/config_fragments/<name>.json merged into the config, in order")
+                        help="examples/config_fragments/<name>.json merged into the config, in order; "
+                             "{config_dir} in a fragment is the example's folder")
     args = parser.parse_args(argv)
     site = load_site(args.site)
     snap, commit = snapshot(site)

@@ -1,0 +1,28 @@
+{
+  "agent": {
+    "driver": {
+      "model": "deepseek-v4.1-flash"
+    },
+    "harness_profile": "{config_dir}/../multilayer/aime_l0/harness",
+    "env": {
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+    }
+  },
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 5,
+          "max_attempts": 20
+        },
+        "budget": {
+          "wall_s": 1209600,
+          "gpu_s": 345600,
+          "lease_count": 300
+        }
+      }
+    }
+  }
+}

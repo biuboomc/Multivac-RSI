@@ -1,0 +1,455 @@
+"""Solver-program evaluation against a task's own checker; semantics are configuration.
+
+The candidate is a solver directory. One fresh lease runs it on the instances
+of the requested split (or of one shard of it; shards run concurrently), one
+instance at a time: only that instance is in the unit, a trusted launcher kills
+every process the solver started once it exits, and its output leaves the unit
+before the next instance arrives. A second fresh lease runs the task checker on
+the retrieved outputs, so candidate code never shares a unit with the checker.
+The Host turns checker JSON and fixed reference values into per-instance
+scores; only the configured aggregate metrics leave it.
+"""
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import threading
+
+from rsiplat.adapters import EvaluationReceipt
+from rsiplat.compute.backend import BackendError
+from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
+from rsiplat.config_snapshot import thaw_json
+from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationExecutionError, ThreadedEvaluationBackend
+from rsiplat.monitor import payload_digest
+
+NAME = "solver_checker"
+SCORES = ("relative_gap", "primal_gap", "ratio")
+FEASIBLE_RATE = "feasible_rate"
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_PLACEHOLDERS = ("{solver}", "{instance}", "{output}", "{time_limit_s}", "{threads}", "{checker}")
+# Staging, launching, retrieving and clearing one instance, on top of its own time.
+_INSTANCE_OVERHEAD_S = 60
+
+# Runs one solver instance: argv is <stdout file> <stderr file> <hard limit s> <solver argv...>.
+# It is sent inline with every instance, so a solver cannot replace it for later ones. It is a
+# child subreaper, so whatever the solver starts, even after setsid or a double fork, stays below
+# it, and it is not dumpable, so a solver cannot write into its report. Once the solver exits or
+# reaches the hard limit, every process below it is stopped and killed; then it prints one JSON
+# report on its own stdout.
+_LAUNCHER = r'''
+import ctypes, json, os, signal, subprocess, sys, time
+out_path, err_path, hard, argv = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4:]
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    reaper = libc.prctl(36, 1, 0, 0, 0) == 0
+    libc.prctl(4, 0, 0, 0, 0)
+except (OSError, AttributeError):
+    reaper = False
+me = os.getpid()
+
+
+def below():
+    parent = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/" + name + "/stat") as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        fields = stat[stat.rfind(")") + 2:].split()
+        if len(fields) > 1 and fields[0] != "Z":
+            parent[int(name)] = int(fields[1])
+    found = set()
+    for pid in parent:
+        seen, current = set(), parent.get(pid)
+        while current is not None and current not in seen:
+            if current == me:
+                found.add(pid)
+                break
+            seen.add(current)
+            current = parent.get(current)
+    return found
+
+
+def reap():
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+def tail(path):
+    with open(path, "rb") as handle:
+        handle.seek(0, 2)
+        handle.seek(max(0, handle.tell() - 65536))
+        return handle.read().decode("utf-8", "replace")
+
+
+start = time.monotonic()
+with open(out_path, "wb") as out, open(err_path, "wb") as err:
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+    except OSError as error:
+        child, code, hard_timeout = None, 127, False
+        err.write(str(error).encode())
+    if child is not None:
+        try:
+            code, hard_timeout = child.wait(timeout=hard), False
+        except subprocess.TimeoutExpired:
+            code, hard_timeout = None, True
+duration = time.monotonic() - start
+killed = set()
+for _ in range(200):
+    pids = below()
+    if not pids:
+        break
+    killed |= pids
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+    time.sleep(0.02)
+    reap()
+reap()
+print(json.dumps({"launcher": "solver-checker", "exit_code": code, "hard_timeout": hard_timeout,
+                  "duration_s": round(duration, 3), "killed": len(killed), "left": len(below()),
+                  "subreaper": reaper, "stdout": tail(out_path), "stderr": tail(err_path)}))
+'''
+_LAUNCH = ["python3", "-I", "-c",
+           "import base64;exec(base64.b64decode('" + base64.b64encode(_LAUNCHER.encode()).decode() + "'))"]
+
+
+class SolverCheckerError(ValueError):
+    """The configured protocol or a returned result breaks the solver-checker contract."""
+
+
+def evaluator_fingerprint(protocol):
+    files = (Path(__file__), Path(__file__).parents[1] / "task_evaluations" / "solver_checker.py")
+    manifest = {"protocol": thaw_json(protocol),
+                "sources": {p.name + ":" + p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+    return "solver-checker@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def validate_solver_program(path, *, kind, entrypoint, max_bytes):
+    """Digest of a solver directory with its entrypoint; links and oversize trees are rejected."""
+    root = Path(path)
+    if root.is_symlink() or not root.is_dir():
+        raise SolverCheckerError("solver candidate must be a directory")
+    size = 0
+    for item in root.rglob("*"):
+        if item.is_symlink():
+            raise SolverCheckerError("solver candidate must not contain links")
+        if item.is_file():
+            size += item.stat().st_size
+    if size > max_bytes:
+        raise SolverCheckerError("solver candidate exceeds the configured size")
+    if not (root / entrypoint).is_file():
+        raise SolverCheckerError("solver candidate lacks its entrypoint " + entrypoint)
+    return payload_digest(kind=kind, answers={}, path=root)
+
+
+def instance_score(result, reference, metric):
+    """One instance's score; infeasible, missing or timed-out results get the configured penalty."""
+    penalty = float(metric["infeasible_score"])
+    objective = result.get("objective")
+    if (result.get("feasible") is not True or isinstance(objective, bool)
+            or not isinstance(objective, (int, float)) or not math.isfinite(objective)):
+        return penalty
+    objective, reference = float(objective), float(reference)
+    mode = metric["score"]
+    if mode == "primal_gap":
+        if objective == reference:
+            return 0.0
+        if objective * reference < 0:
+            return min(penalty, 1.0)
+        return min(penalty, abs(objective - reference) / max(abs(objective), abs(reference)))
+    if mode == "ratio":
+        if reference == 0:
+            raise SolverCheckerError("ratio scores need a nonzero reference value")
+        return min(penalty, objective / reference)
+    scale = max(abs(reference), float(metric.get("scale_floor", 1e-9)))
+    gap = (objective - reference) / scale if metric["objective"] == "minimize" else (reference - objective) / scale
+    return min(penalty, gap)
+
+
+def _substitute(argv, values):
+    out = []
+    for token in argv:
+        for key, value in values.items():
+            token = token.replace("{" + key + "}", str(value))
+        out.append(token)
+    return out
+
+
+def _last_json(stdout):
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except ValueError:
+                return None
+            return value if isinstance(value, dict) else None
+    return None
+
+
+class SolverCheckerRunner:
+    """Runs a frozen solver and the checker in separate Host-requested leases."""
+
+    def __init__(self, host, protocol, *, splits_root, checker_root):
+        self.host, self.protocol = host, thaw_json(protocol)
+        self.splits_root, self.checker_root = Path(splits_root), Path(checker_root)
+        self._lock = threading.RLock()
+
+    def __call__(self, candidate, *, split, run_dir):
+        # Evaluations share one evaluator Host; run them one at a time.
+        with self._lock:
+            return self._run(Path(candidate), split=split, run_dir=Path(run_dir))
+
+    def _verify_split(self, split):
+        from rsiplat.artifacts import path_identity
+        expected = self.protocol["splits"].get(split)
+        if not expected:
+            raise SolverCheckerError("split is not part of the frozen protocol: " + str(split))
+        root = self.splits_root / split
+        actual = {item.name: path_identity(item)["sha256"] for item in sorted(root.iterdir())}
+        if actual != expected:
+            raise SolverCheckerError("frozen instances changed after authority freeze")
+        if path_identity(self.checker_root)["sha256"] != self.protocol["checker_sha256"]:
+            raise SolverCheckerError("frozen checker changed after authority freeze")
+        return root, sorted(expected)
+
+    def _lease(self, compute, resources, timeout_s, label):
+        lease = compute.request(LeaseSpec(Role.HEVAL, self.protocol["image"], int(timeout_s), gpu=0,
+            cpu=resources["cpu"], mem_gb=resources["mem_gb"], disk_gb=resources["disk_gb"], label=label))
+        state = compute.wait(lease, timeout_s=self.protocol["ready_timeout_s"])
+        if state not in {LeaseState.READY, LeaseState.RUNNING}:
+            compute.release(lease)
+            raise BackendError("evaluation lease did not become ready")
+        return lease
+
+    def _launch(self, compute, lease, name):
+        """Run the solver on the one staged instance; its processes are gone when this returns."""
+        solver = self.protocol["solver"]
+        hard = solver["time_limit_s"] + solver["grace_s"]
+        argv = _substitute(solver["argv"], {"solver": "/job/solver", "instance": "/job/instances/" + name,
+            "output": "/job/out/" + name + "/" + solver["output"], "time_limit_s": solver["time_limit_s"],
+            "threads": solver["threads"]})
+        env = {"RSI_TIME_LIMIT_S": str(solver["time_limit_s"]), "OMP_NUM_THREADS": str(solver["threads"])}
+        result = compute.exec(lease, [*_LAUNCH, "/job/logs/" + name + ".stdout", "/job/logs/" + name + ".stderr",
+                                      str(hard), *argv], timeout_s=hard + _INSTANCE_OVERHEAD_S, env=env)
+        report = _last_json(result.stdout)
+        if not report or report.get("launcher") != "solver-checker" or result.timed_out:
+            # A solver that kills or stalls its launcher loses the evaluation, as a broken unit would.
+            raise BackendError("the solver launcher gave no report for an instance")
+        if report.get("subreaper") is not True:
+            raise BackendError("the solver lease cannot keep solver processes below their launcher")
+        if report.get("left"):
+            raise EvaluationExecutionError("solver processes survived the end of their instance", kind="candidate")
+        duration = report.get("duration_s")
+        # The solver has time_limit_s; grace_s only bounds how long a late solver is waited for.
+        timed_out = (report.get("hard_timeout") is True or not isinstance(duration, (int, float))
+                     or duration > solver["time_limit_s"] + solver["overrun_s"])
+        return report, {"exit_code": report.get("exit_code"), "timed_out": timed_out, "duration_s": duration,
+                        "killed_processes": report.get("killed", 0)}
+
+    def _solve(self, compute, candidate, split_root, ids, split, run_dir):
+        solver = self.protocol["solver"]
+        per_instance = solver["time_limit_s"] + solver["grace_s"] + _INSTANCE_OVERHEAD_S
+        lease = self._lease(compute, solver, len(ids) * per_instance + solver["setup_s"], "solver-" + split)
+        logs = run_dir / "solver_logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        runs, artifacts = {}, {}
+        try:
+            compute.put(lease, str(candidate), "/job/solver")
+            self.host.trajectory_journal().append("solver_checker_solve_started", lease_id=str(lease),
+                split=split, instances=len(ids), initiator="evaluation_plugin")
+            for name in ids:
+                # Later inputs are not in the unit yet and earlier outputs have left it, so one
+                # instance's run can neither start on the next one nor revise the last one.
+                compute.put(lease, str(split_root / name), "/job/instances/" + name)
+                prepared = compute.exec(lease, ["mkdir", "-p", "/job/out/" + name, "/job/logs"], timeout_s=120)
+                if not prepared.ok:
+                    raise BackendError("solver lease could not create an output directory")
+                report, runs[name] = self._launch(compute, lease, name)
+                (logs / (name + ".stdout")).write_text(str(report.get("stdout", ""))[-65536:], encoding="utf-8")
+                (logs / (name + ".stderr")).write_text(str(report.get("stderr", ""))[-65536:], encoding="utf-8")
+                artifacts[name] = compute.get(lease, "/job/out/" + name)
+                cleared = compute.exec(lease, ["rm", "-rf", "/job/instances/" + name, "/job/out/" + name],
+                                       timeout_s=120)
+                if not cleared.ok:
+                    raise BackendError("solver lease could not clear an instance")
+        finally:
+            compute.release(lease)
+        if sum(artifact.size_bytes for artifact in artifacts.values()) > self.protocol["max_output_bytes"]:
+            raise EvaluationExecutionError("solver outputs exceed the configured size", kind="candidate")
+        return runs, artifacts
+
+    def _check(self, compute, split_root, outputs, ids, runs, split, run_dir):
+        checker, solver = self.protocol["checker"], self.protocol["solver"]
+        pending = [name for name in ids if runs[name]["exit_code"] == 0 and not runs[name]["timed_out"]
+                   and (outputs[name] / solver["output"]).is_file()]
+        results = {name: {"feasible": False, "objective": None,
+                          "reason": "timeout" if runs[name]["timed_out"] else
+                          "exit_code" if runs[name]["exit_code"] != 0 else "no_output"}
+                   for name in ids if name not in pending}
+        if not pending:
+            return results
+        lease = self._lease(compute, checker, len(pending) * checker["timeout_s"] + checker["setup_s"], "checker-" + split)
+        try:
+            compute.put(lease, str(self.checker_root), "/job/checker")
+            for name in pending:
+                compute.put(lease, str(split_root / name), "/job/instances/" + name)
+                compute.put(lease, str(outputs[name]), "/job/out/" + name)
+            for name in pending:
+                argv = _substitute(checker["argv"], {"checker": "/job/checker", "instance": "/job/instances/" + name,
+                    "output": "/job/out/" + name + "/" + solver["output"], "threads": checker["threads"],
+                    "time_limit_s": solver["time_limit_s"]})
+                result = compute.exec(lease, argv, timeout_s=checker["timeout_s"])
+                (run_dir / "checker_logs").mkdir(parents=True, exist_ok=True)
+                (run_dir / "checker_logs" / (name + ".stdout")).write_text(result.stdout[-65536:], encoding="utf-8")
+                (run_dir / "checker_logs" / (name + ".stderr")).write_text(result.stderr[-65536:], encoding="utf-8")
+                parsed = _last_json(result.stdout) if not result.timed_out else None
+                if parsed is None or not isinstance(parsed.get("feasible"), bool):
+                    # A solution can crash or stall a checker; it still scores as infeasible.
+                    results[name] = {"feasible": False, "objective": None, "reason": "checker_failed"}
+                else:
+                    results[name] = {**parsed, "reason": "checked" if parsed["feasible"] else "infeasible"}
+        finally:
+            compute.release(lease)
+        return results
+
+    def _shard(self, compute, candidate, split_root, ids, split, run_dir):
+        runs, artifacts = self._solve(compute, candidate, split_root, ids, split, run_dir)
+        outputs = {name: Path(self.host.artifacts.resolve(artifact)) for name, artifact in artifacts.items()}
+        return self._check(compute, split_root, outputs, ids, runs, split, run_dir), runs, artifacts
+
+    def _run(self, candidate, *, split, run_dir):
+        run_dir.mkdir(parents=True, exist_ok=True)
+        split_root, ids = self._verify_split(split)
+        compute = self.host.host_compute()
+        count = max(1, min(int(self.protocol.get("shards", 1)), len(ids)))
+        shards = [ids[index::count] for index in range(count)]
+        try:
+            with ThreadPoolExecutor(max_workers=count) as pool:
+                done = list(pool.map(lambda part: self._shard(compute, candidate, split_root, part, split, run_dir),
+                                     shards))
+        except LeaseRejected as error:
+            raise EvaluationExecutionError("evaluation compute refused: " + str(error), kind="infrastructure") from error
+        results, runs, artifacts = {}, {}, {}
+        for shard_results, shard_runs, shard_artifacts in done:
+            results.update(shard_results)
+            runs.update(shard_runs)
+            artifacts.update(shard_artifacts)
+        if sum(artifact.size_bytes for artifact in artifacts.values()) > self.protocol["max_output_bytes"]:
+            raise EvaluationExecutionError("solver outputs exceed the configured size", kind="candidate")
+        output_digest = "sha256:" + hashlib.sha256("\n".join(
+            name + " " + artifacts[name].sha256 for name in sorted(artifacts)).encode()).hexdigest()
+        self._verify_split(split)
+        metric, references = self.protocol["metric"], self.protocol["references"]
+        scores = {name: instance_score(results[name], references[name], metric) for name in ids}
+        detail = {name: {**runs[name], **results[name], "reference": references[name], "score": scores[name]}
+                  for name in ids}
+        (run_dir / "private_instance_results.json").write_text(json.dumps(detail, indent=2) + "\n", encoding="utf-8")
+        return {"status": "passed", "split": split, "instances": ids, "output_artifact_sha256": output_digest,
+                "metrics": {metric["id"]: sum(scores.values()) / len(ids),
+                            FEASIBLE_RATE: sum(r.get("feasible") is True for r in results.values()) / len(ids)}}
+
+
+class SolverCheckerAdapter:
+    name = NAME
+
+    def __init__(self, runner, protocol, fingerprint):
+        self.runner, self.protocol, self.fingerprint = runner, thaw_json(protocol), fingerprint
+        self._receipt = None
+
+    def validate_target(self, target):
+        if target.get("adapter") != NAME:
+            raise SolverCheckerError("target does not select the solver-checker evaluator")
+        if target.get("candidate_kind") != self.protocol["candidate_kind"]:
+            raise SolverCheckerError("candidate kind differs from the frozen protocol")
+        if target.get("split") not in self.protocol["splits"] or target.get("split") == self.protocol["agent_split"]:
+            raise SolverCheckerError("evaluation requires one frozen Host split")
+        names = [m.get("id") if isinstance(m, dict) else None for m in target.get("metrics", ())]
+        if names != [self.protocol["metric"]["id"], FEASIBLE_RATE]:
+            raise SolverCheckerError("solver-checker reports the configured score, then feasible_rate")
+        if target.get("feedback", "aggregate") not in {"aggregate", "none"}:
+            raise SolverCheckerError("solver-checker supports aggregate or no feedback")
+        if target.get("evaluator_runtime", {}).get("fingerprint") != self.fingerprint:
+            raise SolverCheckerError("evaluator fingerprint differs from frozen protocol")
+
+    def prepare(self, target, *, run_dir):
+        self.validate_target(target)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        return run_dir
+
+    def score(self, candidate, target, *, run_dir):
+        self.prepare(target, run_dir=run_dir)
+        protocol = self.protocol
+        try:
+            digest = validate_solver_program(candidate, kind=protocol["candidate_kind"],
+                entrypoint=protocol["entrypoint"], max_bytes=protocol["max_candidate_bytes"])
+        except SolverCheckerError as error:
+            raise EvaluationExecutionError(str(error), kind="candidate") from error
+        expected = target.get("execution_context", {}).get("candidate_sha256")
+        if expected and expected != digest:
+            raise SolverCheckerError("solver differs from the frozen candidate")
+        try:
+            raw = dict(self.runner(Path(candidate), split=target["split"], run_dir=run_dir))
+        except BackendError as error:
+            raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=True) from error
+        names = (protocol["metric"]["id"], FEASIBLE_RATE)
+        metrics = raw.get("metrics")
+        if (raw.get("status") != "passed" or raw.get("split") != target["split"]
+                or raw.get("instances") != sorted(protocol["splits"][target["split"]])
+                or not isinstance(metrics, dict) or set(metrics) != set(names)
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                       for v in metrics.values())):
+            raise SolverCheckerError("solver-checker result is incomplete or mismatches the split")
+        if validate_solver_program(candidate, kind=protocol["candidate_kind"], entrypoint=protocol["entrypoint"],
+                                   max_bytes=protocol["max_candidate_bytes"]) != digest:
+            raise SolverCheckerError("solver changed during evaluation")
+        receipt = EvaluationReceipt(NAME, self.fingerprint, digest, {name: float(metrics[name]) for name in names},
+            str(run_dir / "receipt.json"), {"split": target["split"], "instances": len(raw["instances"]),
+            "output_artifact_sha256": raw["output_artifact_sha256"], "score": protocol["metric"]["score"]})
+        (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
+        self._receipt = receipt
+        return receipt
+
+    def receipt(self):
+        return self._receipt
+
+    def project_feedback(self, receipt, *, policy):
+        names = set(policy.get("metrics", ())) if policy.get("feedback", "aggregate") == "aggregate" else set()
+        return {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
+
+
+def register_solver_checker_evaluation(registry, *, runner, protocol):
+    fingerprint = evaluator_fingerprint(protocol)
+
+    def adapter(target):
+        instance = SolverCheckerAdapter(runner, protocol, fingerprint)
+        instance.validate_target(target)
+        return instance
+
+    def backend(target):
+        adapter(target)
+        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME,
+            modalities=frozenset({"program"}), candidate_kinds=frozenset({protocol["candidate_kind"]})))
+    registry.register("evaluation", NAME, adapter)
+    registry.register("evaluation_backend", NAME, backend)
+    return fingerprint

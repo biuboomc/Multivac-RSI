@@ -5,11 +5,15 @@ files, the controller's network and temporary-directory environment, the rjob
 deployment values and, optionally, the HTTP proxy a run may give its workers for
 internet access (``egress_proxy``). The rjob backend has no default for any of the
 ``rjob_*`` fields; ``rjob_options`` is the only place they are turned into
-backend options.
+backend options. ``values`` names the remaining site values example configs use,
+such as the storage root, model gateway and image registries; a config names one
+as ``{site:NAME}`` and ``bind_values`` fills it in. A site profile is local to its
+deployment and is not committed.
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
@@ -31,7 +35,9 @@ OPTIONAL_RJOB_FIELDS = {
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
-               *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
+               "values", *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
+VALUE_NAME = re.compile(r"[a-z][a-z0-9_]*")
+VALUE_PLACEHOLDER = re.compile(r"\{site:([a-z][a-z0-9_]*)\}")
 
 
 def load_site(path: str | Path) -> dict:
@@ -46,7 +52,24 @@ def load_site(path: str | Path) -> dict:
         parts = urlsplit(proxy) if isinstance(proxy, str) else None
         if parts is None or parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/"):
             raise ValueError("site egress_proxy must be an http(s)://host:port proxy URL")
+    values = site.get("values", {})
+    if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
+                                               and isinstance(value, str) and value for name, value in values.items()):
+        raise ValueError("site values must map lower_snake_case names to nonempty strings")
     return site
+
+
+def bind_values(text: str, site: Mapping) -> str:
+    """Replace each ``{site:NAME}`` in JSON text with the site's ``values[NAME]``; a missing name is an error."""
+    values = site.get("values") or {}
+
+    def value(match):
+        name = match.group(1)
+        if name not in values:
+            raise ValueError(f"{match.group(0)} needs the site profile's values.{name}")
+        return json.dumps(values[name])[1:-1]
+
+    return VALUE_PLACEHOLDER.sub(value, text)
 
 
 def rjob_options(site: Mapping) -> dict:

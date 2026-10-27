@@ -1,0 +1,9 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "epfl-lut6-synthesis"
+  ],
+  "target_model": "solver-program",
+  "harness_model": "platform-owned",
+  "target_locked": true
+}

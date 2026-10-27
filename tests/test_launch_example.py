@@ -1,6 +1,7 @@
 """Task behaviour lives in example configs; the site profile binds only the deployment."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,10 @@ from rsiplat.site_profile import RJOB_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
-EXAMPLES = [f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa"]
+CPU_SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
+                    "miplib2017_primal", "iea37_wind_layout")
+EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa"]
+            + [f"{task}_configured" for task in CPU_SOLVER_TASKS])
 
 
 def launcher():
@@ -30,16 +34,20 @@ def rjob_sections(value):
             yield from rjob_sections(item)
 
 
+SITE = ROOT / "examples/sites/example.json"
+
+
 def site(tmp_path):
-    profile = json.loads((ROOT / "examples/sites/pjlab_h_cluster.json").read_text(encoding="utf-8"))
+    profile = json.loads(SITE.read_text(encoding="utf-8"))
     return {**profile, "runs_root": str(tmp_path / "runs"), "records_root": str(tmp_path / "records")}
 
 
 @pytest.mark.parametrize("example", EXAMPLES)
 def test_site_binding_fills_every_placeholder_without_changing_task_settings(tmp_path, example):
     module = launcher()
-    profile = module.load_site(ROOT / "examples/sites/pjlab_h_cluster.json")
-    raw = json.loads((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"))
+    profile = module.load_site(SITE)
+    raw = json.loads(module.bind_values((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"),
+                                        profile))
     config = module.derive_launch(site(tmp_path), ROOT, example, "run-x")
     text = json.dumps(config)
     assert "REPLACE_WITH_CONTROL_HOST" not in text and "NEW_RUN_ID" not in text and "{config_dir}" not in text
@@ -85,6 +93,43 @@ def test_site_egress_proxy_must_be_an_http_proxy_url(tmp_path, proxy):
         module.load_site(path)
 
 
+def test_site_values_fill_their_placeholders_and_must_exist(tmp_path):
+    module = launcher()
+    profile = site(tmp_path)
+    config = module.derive_launch(profile, ROOT, "iea37_wind_layout_configured", "run-v")
+    values = profile["values"]
+    assert config["agent"]["driver"]["base_url"] == values["llm_gateway"]
+    assert config["agent"]["worker"]["image"].startswith(values["user_images"] + "@sha256:")
+    assert config["task_setup"]["options"]["sources"]["data"]["path"] == values["rsi_root"] + "/source/sources/iea37_wind_layout"
+    assert "{site:" not in json.dumps(config)
+    profile["values"] = {name: value for name, value in values.items() if name != "llm_gateway"}
+    with pytest.raises(ValueError, match="needs the site profile's values.llm_gateway"):
+        module.derive_launch(profile, ROOT, "iea37_wind_layout_configured", "run-w")
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps({**profile, "values": {"Bad-Name": "x"}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="site values"):
+        module.load_site(path)
+
+
+def test_committed_examples_carry_no_site_values():
+    # Hosts, storage paths and registries come from the local site profile, never from a committed example.
+    literal = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b|^/mnt/|^/home/|registry\.|\.pjlab\.")
+    for path in [*(ROOT / "examples/run_configs").glob("*.json"), *(ROOT / "examples/config_fragments").glob("*.json")]:
+        def strings(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    yield from strings(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from strings(item)
+            elif isinstance(value, str):
+                yield value
+        local = ("127.0.0.1", "0.0.0.0")
+        found = [s for s in strings(json.loads(path.read_text(encoding="utf-8")))
+                 if literal.search(s.replace(local[0], "").replace(local[1], ""))]
+        assert not found, (path.name, found[:3])
+
+
 def test_site_profile_rejects_unknown_fields(tmp_path):
     module = launcher()
     path = tmp_path / "site.json"
@@ -109,7 +154,7 @@ def test_credentials_reach_the_controller_environment_only(tmp_path):
     profile = {**site(tmp_path), "tmp_root": str(tmp_path / "tmp"), "credential_files": {"RSI_DRIVER_KEY": str(key)}}
     env = module.controller_env(profile, ROOT, "run-x")
     assert env["RSI_DRIVER_KEY"] == "sk-private"
-    assert env["TMPDIR"] == str(tmp_path / "tmp/rsi-run-x") and "203.0.113.10" in env["no_proxy"]
+    assert env["TMPDIR"] == str(tmp_path / "tmp/rsi-run-x") and profile["no_proxy"][0] in env["no_proxy"]
     config = module.derive_launch(profile, ROOT, EXAMPLES[0], "run-x")
     assert "sk-private" not in json.dumps(config)
 
@@ -207,6 +252,24 @@ def test_fragments_patch_the_bound_example_in_order(tmp_path):
     assert options["evaluation"]["options"]["candidate_source"] == "agent"
     with pytest.raises(ValueError, match="unknown config fragment"):
         module.derive_launch(site(tmp_path), ROOT, "layered_gpqa_base", "run-q", patches=["nope"])
+
+
+def test_single_layer_aime_is_the_l0_of_the_layered_stack(tmp_path):
+    from rsiplat.child_runs import merge_overlay
+    from rsiplat.run_config import RunConfig
+    layered = json.loads((ROOT / "examples/run_configs/layered_aime26.json").read_text(encoding="utf-8"))
+    options = layered["task_setup"]["options"]["evaluation"]["options"]
+    # The layer plugin hands its lower run base_patch plus the carved budget; the fragment is exactly that.
+    lower = merge_overlay(options["base_patch"][0], {"task_setup": {"options": {"overrides": {"budget": options["budget"]}}}})
+    fragment = json.loads((ROOT / "examples/config_fragments/aime26_single_layer.json").read_text(encoding="utf-8"))
+    assert fragment == lower
+    config = launcher().derive_launch(site(tmp_path), ROOT, Path(options["base_config"]).stem, "run-s",
+                                      patches=["aime26_single_layer"])
+    harness = Path(config["agent"]["harness_profile"])
+    assert harness.resolve() == (ROOT / "examples/multilayer/aime_l0/harness").resolve() and harness.is_dir()
+    path = tmp_path / "launch.json"
+    path.write_text(json.dumps(config))
+    RunConfig.load(path).check()
 
 
 def test_fragments_bind_site_values_and_need_the_fields_they_name(tmp_path):

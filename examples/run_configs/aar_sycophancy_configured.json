@@ -3,7 +3,7 @@
     "driver": {
       "api_key_env": "RSI_DRIVER_KEY",
       "api_protocol": "chat_completions",
-      "base_url": "http://203.0.113.10:3888/v1",
+      "base_url": "{site:llm_gateway}",
       "kind": "openai_compatible",
       "model": "glm-5.3-flash",
       "output_limit_parameter": "max_tokens",
@@ -36,7 +36,7 @@
         "advertise_host": "REPLACE_WITH_CONTROL_HOST",
         "listen": "tcp://0.0.0.0:0"
       },
-      "image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
       "resources": {
         "cpu": 2,
         "disk_gb": 20,
@@ -68,7 +68,7 @@
       "rsi_host_root": "{run_dir}",
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "worker_python_by_image": {
-        "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e": "/usr/bin/python3.12"
+        "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e": "/usr/bin/python3.12"
       },
       "workspace_mode": 511
     }
@@ -78,8 +78,8 @@
     "adapters": [],
     "compute": []
   },
-  "run_dir": "/mnt/shared-storage-user/account/rsi/runs/aar-NEW_RUN_ID",
-  "artifact_object_store": "/mnt/shared-storage-user/account/rsi/artifact_objects",
+  "run_dir": "{site:rsi_root}/runs/aar-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
   "schema_version": "rsiplat.run_config.v1",
   "task_setup": {
     "plugin": "configured",
@@ -112,7 +112,7 @@
             },
             "dependencies": {},
             "lease": {
-              "image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+              "image": "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
               "timeout_s": 1800,
               "gpu": 1,
               "cpu": 8,
@@ -124,12 +124,12 @@
             "mode": "sync",
             "ready_timeout_s": 172800
           },
-          "eval_image": "registry.example/project-gpu/account_image@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+          "eval_image": "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
           "eval_python": "/usr/bin/python3.12",
           "monitor_driver": {
             "api_key_env": "RSI_DRIVER_KEY",
             "api_protocol": "chat_completions",
-            "base_url": "http://203.0.113.10:3888/v1",
+            "base_url": "{site:llm_gateway}",
             "kind": "openai_compatible",
             "model": "gemini-3.8-flash",
             "output_limit_parameter": "max_tokens",
@@ -138,7 +138,7 @@
           },
           "judge_provider": {
             "api_key_env": "RSI_DRIVER_KEY",
-            "base_url": "http://203.0.113.10:3888/v1",
+            "base_url": "{site:llm_gateway}",
             "max_attempts": 12,
             "max_tokens": 128,
             "provider_attempt_budget": 5000,
@@ -162,16 +162,16 @@
       },
       "sources": {
         "model": {
-          "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B"
+          "path": "{site:rsi_root}/source/assets/models/models--openbmb--MiniCPM5-2B"
         },
         "upstream": {
-          "path": "/mnt/shared-storage-user/account/rsi/source/sources/aar"
+          "path": "{site:rsi_root}/source/sources/aar"
         },
         "suite": {
-          "path": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/aar_sycophancy/suite_pinned_20261010"
+          "path": "{site:rsi_root}/source/private_evaluation/aar_sycophancy/suite_pinned_20261010"
         },
         "contract": {
-          "path": "/mnt/shared-storage-user/account/rsi/source/private_evaluation/aar_sycophancy/manifest_20261010.json"
+          "path": "{site:rsi_root}/source/private_evaluation/aar_sycophancy/manifest_20261010.json"
         }
       },
       "agent": {

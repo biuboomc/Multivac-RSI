@@ -9,6 +9,7 @@ import pytest
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from site_examples import example
 from rsiplat.score_backends.aime_model_identity import file_manifest
 from rsiplat.score_backends.aime_score_worker import validate_runtime_identity
 
@@ -49,7 +50,7 @@ def prepared(tmp_path, monkeypatch, *, loopback=True, backend=None):
         "file_sha256": file_manifest(cache), "versions": {"inspect-ai": "fixture"}, "task_source_sha256": "fixed"}))
     if backend is None:
         backend = SimpleNamespace(capabilities=lambda: caps(loopback=loopback))
-    options = json.loads(EXAMPLE.read_text())["task_setup"]["options"]
+    options = example(EXAMPLE)["task_setup"]["options"]
     options["evaluation"]["options"].update(evaluator_compute={"backend": "fixture"}, image="fixture@sha256:" + "a" * 64,
         evaluate_sha256=hashlib.sha256(evaluator.read_bytes()).hexdigest(),
         template_sha256=hashlib.sha256(template.read_bytes()).hexdigest(),

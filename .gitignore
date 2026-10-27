@@ -11,3 +11,7 @@ runs/
 
 docker/agent-runner/vendor/
 .secrets/
+
+# Site profiles are local to a deployment; only the template is committed.
+/examples/sites/*.json
+!/examples/sites/example.json

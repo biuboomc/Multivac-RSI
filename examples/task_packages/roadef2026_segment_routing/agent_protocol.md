@@ -1,0 +1,29 @@
+# Research protocol
+
+Read .rsi/inventory.json and `rsiplat eval task-view`. Each instance directory holds `net.json`, `tm.json`, `scenario.json` (official instance files); the solver
+writes `srpaths.json` as `{"srpaths": [{"d": demand, "t": slot, "w": [waypoints]}]}`. The inventory gives the exact solver command line, time limit, CPU and memory per
+instance and the checker command line.
+
+Public development data is in `dev/instances/<id>/`, the checker in `dev/checker/` and reference
+objectives in `dev/references.json`. Run the solver and checker yourself in your worker or in requested
+`worker` leases, for example:
+
+```
+sh solver/run.sh dev/instances/setA-01/net.json dev/instances/setA-01/tm.json dev/instances/setA-01/scenario.json scratch/setA-01.json
+python3 dev/checker/score.py dev/instances/setA-01 scratch/setA-01.json
+```
+
+The checker prints one JSON line with `feasible` and `objective`. Keep scratch output in `scratch/`.
+
+First request `rsiplat eval submit-reference baseline-solver`, wait on its ID with
+`rsiplat eval wait <ID> --timeout 30`, and read the baseline metrics. Submit your program with
+`rsiplat eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
+read `rsiplat eval last-result`. Later submissions need your own --rationale and --changed-surface solver.
+The primary metric is `mean_mlu_gap`: mean per-instance relative gap of the maximum link utilisation over all slots to the reference, capped at 1; a solution the official checker rejects scores 1. The time limit reaches the solver through RSI_TIME_LIMIT_S. Lower is better; `feasible_rate` is reported alongside.
+
+There is no internet access and packages cannot be installed: the solver must be self-contained in
+`solver/` (at most 64 MB, no links) and may use only the task image (Python 3.12 with numpy and networkx, g++ and make). Do not look for the
+Host-private instances or results. Follow the configured stop policy and select a completed attempt with
+`rsiplat eval request-final --attempt-id <ID>`; the platform then scores the baseline and the selected
+solver on the held-out test split. After each harness turn write .rsi/agent_next.json as
+{"prompt":"your next action"} or {"stop":true}.

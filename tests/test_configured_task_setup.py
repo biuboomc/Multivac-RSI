@@ -12,6 +12,7 @@ from rsiplat.run_config import RunConfig
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups import configured
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from site_examples import site_patch
 from test_run_config import setup_config
 
 
@@ -256,7 +257,7 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, service_only, infe
 def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
     from rsiplat.config_snapshot import thaw_json
     source = Path(__file__).resolve().parents[1] / "examples/run_configs" / (name + ".json")
-    config = RunConfig.load(source)
+    config = RunConfig.load(source, overlay=site_patch(source))
     assert config.task_setup == "configured"
     options = thaw_json(config.task_setup_options)
     setup = ConfiguredTaskSetup(**options)

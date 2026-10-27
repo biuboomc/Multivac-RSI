@@ -4,7 +4,7 @@
     "images": [
       {
         "adapter": "vllm_batch",
-        "image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "image": "{site:user_images}@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
         "packages": {
           "vllm": "0.16.0rc2.dev502+gade81f17f.cu130"
         },
@@ -26,7 +26,7 @@
       "version": "0.16.0rc2.dev502+gade81f17f.cu130",
       "python": "/usr/bin/python3",
       "lease": {
-        "image": "registry.example/project-gpu/account_images@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "image": "{site:user_images}@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
         "timeout_s": 3600,
         "gpu": 1,
         "cpu": 8,
@@ -54,7 +54,7 @@
     },
     "models": {
       "base": {
-        "path": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",
+        "path": "{site:rsi_root}/source/assets/models/models--openbmb--MiniCPM5-2B",
         "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
       }
     },

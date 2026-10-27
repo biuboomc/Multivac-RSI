@@ -94,7 +94,7 @@ driver与研究Agent driver分别配置，不能因改Agent模型而隐式替换
 run与记录目录、rjob计费组、凭据文件、控制器的`no_proxy`和临时目录。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
+python scripts/launch_example.py --site examples/sites/SITE.json \
     godel_gpqa_drop_configured my-run-id
 ```
 
@@ -154,6 +154,23 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 2 轮、L3 每 3 轮，均可配置），改动可回滚、可向上作用。启动器把 `base_config` 绑定为内联配置。
 细节见 `docs/MULTILAYER_RSI.md`。
 
+站点相关的值（控制主机、存储根目录、模型网关、镜像仓库、Brainbox 项目等）只写在本地站点配置
+`examples/sites/<站点>.json` 里，不提交；示例配置用 `{site:名称}` 引用其中的 `values`，启动器绑定，缺一个就报错。
+新站点从 `examples/sites/example.json` 复制填写。
+
+`layered_aime26.json` 是 AIME 2026 的四层栈。单层对照用 `rsibench_aime26_configured` 加
+`--patch aime26_single_layer`：与四层栈的 L0 同模型、同 harness、同停止条件和预算，只是没有上层修改 harness。
+
 Agent 的自由度（角色权限、只走服务的角色、镜像、推理服务、可见指标）由运行配置决定，
 `examples/config_fragments/gpqa_access_*.json` 是 GPQA 的三个预设，启动时用
 `--patch <片段名>` 合并，见 `docs/RUN_ACCESS_POLICY.md`。
+
+## CPU 求解器任务
+
+`roadef2020_rte_maintenance_configured`、`epfl_lut6_synthesis_configured`、
+`roadef2026_segment_routing_configured`、`miplib2017_primal_configured`、
+`iea37_wind_layout_configured` 共用 `solver-checker` 评测插件。每个配置留有两处必须替换的
+占位：任务镜像 `…@sha256:REPLACE_WITH_<TASK>_DIGEST`（Agent worker、worker 租约与评测共用）
+和 source 的 `SHA256SUMS` 摘要。准备步骤见 `docs/CPU_SOLVER_TASKS.md` 与各任务包 README。
+`layered_<任务>.json` 是对应的三层栈：L0 为该任务配置，L1 每轮、L2 每 2 轮被激活，三层 Agent 都由 `deepseek-v4.1-flash` 驱动，不申请 GPU。
+这些配置用 `budget.max_cpu_per_lease: 4` 把每个租约（含 Agent worker）限制在 4 核以内，超出的申请被拒绝。

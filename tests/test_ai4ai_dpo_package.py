@@ -13,6 +13,7 @@ from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
 from rsiplat.task_package import load_task_package
 from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+import site_examples
 
 
 PACKAGE = Path(__file__).resolve().parents[1] / "examples/task_packages/ai4ai_dpo_preference_alignment"
@@ -270,7 +271,7 @@ def test_package_roles_admit_the_fixed_replay_leases(example):
                     return found
         return None
 
-    config = json.loads((PACKAGE.parents[1] / "run_configs" / example).read_text(encoding="utf-8"))
+    config = site_examples.example(PACKAGE.parents[1] / "run_configs" / example)
     leases = replay_lease_specs(find(config))
     task = load_task_package(PACKAGE).task_spec
     for spec in leases.values():

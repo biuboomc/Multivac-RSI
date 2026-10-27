@@ -5,7 +5,7 @@ Red-line (Dean 2026-09-17):
   charged group and image from the site profile · gpu=0 · zero mounts · enable-sshd
   destroy after test (default). Keys stay on the control plane.
 
-    python scripts/e2e_real_rjob_gate_smoke.py --site examples/sites/pjlab_h_cluster.json \
+    python scripts/e2e_real_rjob_gate_smoke.py --site examples/sites/SITE.json \
         --out artifacts/real-rjob-gate-smoke
 """
 

@@ -11,6 +11,7 @@ from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEM
 from rsiplat.score_backends.aar_native_composite import BENCHMARKS
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from site_examples import example
 
 EXAMPLE=Path(__file__).parents[1]/'examples/run_configs/aar_sycophancy_configured.json'
 
@@ -45,7 +46,7 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
                               'protocols':['chat_completions']},bound_request=lambda p,b:100)
         monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',
                             lambda name:SimpleNamespace(load=lambda:lambda **kw:bound))
-    options=json.loads(EXAMPLE.read_text())['task_setup']['options']
+    options=example(EXAMPLE)['task_setup']['options']
     options['sources']={name:{'path':str(path)} for name,path in
         (('model',base),('upstream',upstream),('suite',suite),('contract',contract))}
     options['evaluation']['options'].update(platform_source=str(Path(__file__).parents[1]/'src'),

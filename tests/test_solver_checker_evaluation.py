@@ -1,0 +1,324 @@
+"""Solver-checker plugin: real local leases, a toy checker and Host-side scoring."""
+import json
+import os
+from pathlib import Path
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from rsiplat.monitor import payload_digest
+from rsiplat.score_backends.solver_checker import instance_score
+from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from rsiplat.task_evaluation import TaskContext
+from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation, reference_values, write_checksums
+
+IMAGE = "registry.example/toy@sha256:" + "0" * 64
+# Toy task: pick item indices whose values reach the target; fewer items is better.
+CHECKER = '''import json, sys
+items = json.load(open(sys.argv[1] + "/items.json"))
+try:
+    picked = json.load(open(sys.argv[2]))
+    ok = (isinstance(picked, list) and len(set(picked)) == len(picked)
+          and all(type(i) is int and 0 <= i < len(items["values"]) for i in picked)
+          and sum(items["values"][i] for i in picked) >= items["target"])
+except ValueError:
+    ok, picked = False, []
+print(json.dumps({"feasible": ok, "objective": len(picked) if ok else None}))
+'''
+GREEDY = '''import json, sys
+items = json.load(open(sys.argv[1] + "/items.json"))
+order = sorted(range(len(items["values"])), key=lambda i: -items["values"][i])
+picked, total = [], 0
+for i in order:
+    if total >= items["target"]:
+        break
+    picked.append(i); total += items["values"][i]
+json.dump(picked, open(sys.argv[2], "w"))
+'''
+FIRST = GREEDY.replace("key=lambda i: -items[\"values\"][i]", "key=lambda i: i")
+INSTANCES = {"a": ([1, 9, 2, 8], 10), "b": ([5, 5, 5, 20], 20), "c": ([3, 3, 3, 3], 6),
+             "d": ([7, 1, 1, 1], 8), "e": ([2, 2, 9, 9], 18)}
+OPTIMAL = {"a": 2, "b": 1, "c": 2, "d": 2, "e": 2}
+
+
+def source(tmp_path):
+    root = tmp_path / "source"
+    for name, (values, target) in INSTANCES.items():
+        (root / "instances" / name).mkdir(parents=True)
+        (root / "instances" / name / "items.json").write_text(json.dumps({"values": values, "target": target}))
+    (root / "checker").mkdir()
+    (root / "checker" / "check.py").write_text(CHECKER)
+    (root / "references.json").write_text(json.dumps(OPTIMAL))
+    return root
+
+
+def solver(tmp_path, name, program):
+    root = tmp_path / name
+    root.mkdir()
+    (root / "solve.py").write_text(program)
+    (root / "run.sh").write_text("#!/bin/sh\nexec python3 \"$(dirname \"$0\")/solve.py\" \"$1\" \"$2\"\n")
+    return root
+
+
+def plugin(tmp_path, **changes):
+    options = dict(evaluator_compute={"backend": "local", "options": {"root": str(tmp_path / "units")}},
+        image=IMAGE, source="toy", reference_id="greedy", suite="toy subset", require_offline=False,
+        splits={"dev": ["a"], "validation": ["b", "c"], "test": ["d", "e"]},
+        solver={"argv": ["python3", "{solver}/solve.py", "{instance}", "{output}"], "time_limit_s": 20,
+                "output": "picked.json"},
+        checker={"argv": ["python3", "{checker}/check.py", "{instance}", "{output}"], "timeout_s": 20},
+        metric={"id": "mean_gap", "objective": "minimize", "score": "relative_gap", "infeasible_score": 1.0})
+    options.update(changes)
+    return SolverCheckerEvaluation(**options)
+
+
+def task():
+    return TaskSpec(task_id="toy", run_id="toy", goal="toy", domain="optimization",
+        feedback=FeedbackGranularity.AGGREGATE, compute_mode=ComputeMode.INTERACTIVE_WORKER,
+        budget=BudgetSpec(wall_s=600, gpu_s=0, llm_tokens=None, lease_count=20, max_concurrent_leases=4,
+                          max_gpu_per_lease=0, max_concurrent_gpus=0),
+        roles=dev_open_role_table(), isolation_label="dev-open")
+
+
+def bound(tmp_path, evaluation):
+    context = TaskContext(package=SimpleNamespace(task_spec=task()), sources={"toy": source(tmp_path)})
+    fields = evaluation.prepare(context)
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    facts = evaluation.freeze(context)
+    stage = tmp_path / "stage"
+    evaluation.stage(context, stage)
+    registry = default_evaluation_registry()
+    evaluation.bind(context, registry, tmp_path / "workspace")
+    target = {**fields, "modality": "program", "feedback": "aggregate"}
+    return target, facts, stage, registry
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_solver_runs_offline_lease_and_checker_scores_on_host(tmp_path):
+    evaluation = plugin(tmp_path)
+    target, facts, stage, registry = bound(tmp_path, evaluation)
+    try:
+        assert sorted(p.name for p in (stage / "dev/instances").iterdir()) == ["a"]
+        assert (stage / "dev/checker/check.py").is_file()
+        assert json.loads((stage / "dev/references.json").read_text()) == {"a": 2}
+        assert facts["split_sizes"] == {"dev": 1, "validation": 2, "test": 2}
+        greedy, first = solver(tmp_path, "greedy", GREEDY), solver(tmp_path, "first", FIRST)
+        backend = evaluation_backend_from_config(target, registry=registry)
+        try:
+            results = {}
+            for name, path in (("greedy", greedy), ("first", first)):
+                digest = evaluation.candidate_digest(path)
+                assert digest == payload_digest(kind="solver_program", answers={}, path=path)
+                configured = {**target, "execution_context": {"candidate_sha256": digest}}
+                handle = backend.evaluate(path, configured, run_dir=tmp_path / "eval" / name)
+                assert backend.wait(handle, timeout_s=60).state == "completed"
+                results[name] = dict(backend.receipt(handle).metrics)
+            # validation b, c: greedy is optimal; index order needs 4 items on b (gap 3, capped at the
+            # infeasible penalty 1.0) and stays optimal on c.
+            assert results["greedy"] == {"mean_gap": 0.0, "feasible_rate": 1.0}
+            assert results["first"] == {"mean_gap": pytest.approx(0.5), "feasible_rate": 1.0}
+            detail = json.loads((tmp_path / "eval/first/private_instance_results.json").read_text())
+            assert detail["b"]["objective"] == 4 and detail["b"]["reference"] == 1
+            test = {**target, "split": "test", "execution_context": {"candidate_sha256": evaluation.candidate_digest(greedy)}}
+            handle = backend.evaluate(greedy, test, run_dir=tmp_path / "eval/final")
+            assert backend.wait(handle, timeout_s=60).state == "completed"
+            assert dict(backend.receipt(handle).metrics) == {"mean_gap": 0.0, "feasible_rate": 1.0}
+        finally:
+            backend.close()
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_broken_slow_and_missing_outputs_score_as_infeasible(tmp_path):
+    evaluation = plugin(tmp_path, solver={"argv": ["python3", "{solver}/solve.py", "{instance}", "{output}"],
+                                          "time_limit_s": 1, "grace_s": 1, "output": "picked.json"})
+    target, _, _, registry = bound(tmp_path, evaluation)
+    program = ('import json, sys, time\nname = sys.argv[1].rstrip("/").split("/")[-1]\n'
+               'time.sleep(5) if name == "b" else json.dump([0], open(sys.argv[2], "w"))\n')
+    slow = solver(tmp_path, "slow", program)
+    backend = evaluation_backend_from_config(target, registry=registry)
+    try:
+        configured = {**target, "execution_context": {"candidate_sha256": evaluation.candidate_digest(slow)}}
+        handle = backend.evaluate(slow, configured, run_dir=tmp_path / "eval/slow")
+        assert backend.wait(handle, timeout_s=60).state == "completed"
+        # b times out; c gets one item of value 3 < 6 and is infeasible.
+        assert dict(backend.receipt(handle).metrics) == {"mean_gap": 1.0, "feasible_rate": 0.0}
+        detail = json.loads((tmp_path / "eval/slow/private_instance_results.json").read_text())
+        assert detail["b"]["reason"] == "timeout" and detail["c"]["reason"] == "infeasible"
+    finally:
+        backend.close()
+        evaluation.close(None)
+
+
+def test_agent_split_and_wrong_contract_are_rejected(tmp_path):
+    evaluation = plugin(tmp_path)
+    target, _, _, registry = bound(tmp_path, evaluation)
+    try:
+        for change in ({"split": "dev"}, {"candidate_kind": "code"}, {"metrics": [{"id": "mean_gap"}]},
+                       {"evaluator_runtime": {"fingerprint": "other"}}):
+            with pytest.raises(ValueError):
+                evaluation_backend_from_config({**target, **change}, registry=registry)
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.parametrize("changes", [
+    {"splits": {"dev": ["a"], "validation": ["b", "a"], "test": ["d"]}},
+    {"splits": {"dev": ["a"], "validation": ["b"]}},
+    {"metric": {"id": "feasible_rate", "objective": "minimize", "score": "relative_gap", "infeasible_score": 1}},
+    {"metric": {"id": "aep", "objective": "maximize", "score": "ratio", "infeasible_score": 1}},
+    {"solver": {"argv": ["{unknown}"], "time_limit_s": 1, "output": "x"}},
+    {"solver": {"argv": ["run"], "time_limit_s": 1, "output": "out/x"}},
+    {"solver": {"argv": ["run"], "time_limit_s": 1, "grace_s": 1, "overrun_s": 2, "output": "x"}},
+])
+def test_invalid_protocol_options_fail_at_construction(tmp_path, changes):
+    with pytest.raises(ValueError):
+        plugin(tmp_path, **changes)
+
+
+def test_missing_reference_for_hidden_instance_fails_prepare(tmp_path):
+    root = source(tmp_path)
+    (root / "references.json").write_text(json.dumps({"a": 2, "b": 1}))
+    context = TaskContext(package=SimpleNamespace(task_spec=task()), sources={"toy": root})
+    with pytest.raises(ValueError, match="reference values"):
+        plugin(tmp_path).prepare(context)
+
+
+@pytest.mark.parametrize("mode,objective,reference,result", [
+    ("relative_gap", "minimize", 100, 0.05), ("relative_gap", "maximize", 100, 0.05),
+    ("primal_gap", "minimize", 100, 5 / 105), ("ratio", "minimize", 100, 1.05),
+])
+def test_score_modes_orient_lower_as_better(mode, objective, reference, result):
+    metric = {"score": mode, "objective": objective, "infeasible_score": 10.0}
+    value = 105 if objective == "minimize" else 95
+    assert instance_score({"feasible": True, "objective": value}, reference, metric) == pytest.approx(result)
+    assert instance_score({"feasible": False, "objective": value}, reference, metric) == 10.0
+    assert instance_score({"feasible": True, "objective": float("nan")}, reference, metric) == 10.0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_split_file_checksums_and_shards_give_the_same_scores(tmp_path):
+    root = source(tmp_path)
+    (root / "splits.json").write_text(json.dumps({"dev": ["a"], "validation": ["b", "c"], "test": ["d", "e"]}))
+    write_checksums(root)
+    evaluation = plugin(tmp_path, splits="splits.json", checksums="SHA256SUMS", shards=2)
+    context = TaskContext(package=SimpleNamespace(task_spec=task()), sources={"toy": root})
+    fields = evaluation.prepare(context)
+    assert evaluation.splits["validation"] == ["b", "c"]
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    evaluation.freeze(context)
+    registry = default_evaluation_registry()
+    evaluation.bind(context, registry, tmp_path / "workspace")
+    target = {**fields, "modality": "program", "feedback": "aggregate"}
+    first = solver(tmp_path, "first", FIRST)
+    backend = evaluation_backend_from_config(target, registry=registry)
+    try:
+        configured = {**target, "execution_context": {"candidate_sha256": evaluation.candidate_digest(first)}}
+        handle = backend.evaluate(first, configured, run_dir=tmp_path / "eval/sharded")
+        assert backend.wait(handle, timeout_s=60).state == "completed"
+        assert dict(backend.receipt(handle).metrics) == {"mean_gap": pytest.approx(0.5), "feasible_rate": 1.0}
+        assert sorted(p.name for p in (tmp_path / "eval/sharded/solver_logs").glob("*.stdout")) == ["b.stdout", "c.stdout"]
+    finally:
+        backend.close()
+        evaluation.close(None)
+
+
+def test_changed_instance_breaks_the_checksum_pin(tmp_path):
+    root = source(tmp_path)
+    (root / "splits.json").write_text(json.dumps({"dev": ["a"], "validation": ["b", "c"], "test": ["d", "e"]}))
+    write_checksums(root)
+    (root / "instances/d/items.json").write_text(json.dumps({"values": [1], "target": 1}))
+    context = TaskContext(package=SimpleNamespace(task_spec=task()), sources={"toy": root})
+    with pytest.raises(ValueError, match="checksum"):
+        plugin(tmp_path, splits="splits.json", checksums="SHA256SUMS").prepare(context)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_reference_values_run_a_trusted_solver_with_the_configured_commands(tmp_path):
+    root = source(tmp_path)
+    options = {"solver": {"argv": ["sh", "{solver}/run.sh", "{instance}", "{output}"], "time_limit_s": 20,
+                          "output": "picked.json"},
+               "checker": {"argv": ["python3", "{checker}/check.py", "{instance}", "{output}"], "timeout_s": 20}}
+    values, failed = reference_values(options, source=root, solver=solver(tmp_path, "greedy", GREEDY),
+                                      work=tmp_path / "refs", jobs=2)
+    assert values == OPTIMAL and failed == {}
+
+
+def _evaluate(tmp_path, evaluation, registry, target, program, label):
+    candidate = solver(tmp_path, label, program)
+    backend = evaluation_backend_from_config(target, registry=registry)
+    try:
+        configured = {**target, "execution_context": {"candidate_sha256": evaluation.candidate_digest(candidate)}}
+        handle = backend.evaluate(candidate, configured, run_dir=tmp_path / "eval" / label)
+        assert backend.wait(handle, timeout_s=60).state == "completed"
+        detail = json.loads((tmp_path / "eval" / label / "private_instance_results.json").read_text())
+        return dict(backend.receipt(handle).metrics), detail
+    finally:
+        backend.close()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="the solver launcher reads /proc")
+def test_detached_solver_processes_die_with_their_instance(tmp_path):
+    # Each run leaves a detached grandchild (setsid and a double fork) that would write the answer
+    # a second later and then a marker; the launcher kills it when run.sh exits, so neither appears.
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    body = "\n".join("        " + line for line in GREEDY.splitlines()[1:])
+    program = ("import json, os, sys, time\n"
+               "name = sys.argv[1].rstrip('/').split('/')[-1]\n"
+               "if os.fork() == 0:\n"
+               "    os.setsid()\n"
+               "    if os.fork() == 0:\n"
+               "        time.sleep(1)\n" + body + "\n"
+               "        time.sleep(1)\n"
+               "        open(" + repr(str(marks)) + " + '/' + name, 'w').close()\n"
+               "    os._exit(0)\n"
+               "os.wait()\n")
+    evaluation = plugin(tmp_path)
+    target, _, _, registry = bound(tmp_path, evaluation)
+    try:
+        metrics, detail = _evaluate(tmp_path, evaluation, registry, target, program, "detached")
+        assert metrics == {"mean_gap": 1.0, "feasible_rate": 0.0}
+        assert {detail[name]["reason"] for name in ("b", "c")} == {"no_output"}
+        assert all(detail[name]["killed_processes"] >= 1 for name in ("b", "c"))
+        time.sleep(3)
+        assert list(marks.iterdir()) == []
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="the solver launcher reads /proc")
+def test_a_run_past_its_time_limit_times_out_within_the_grace(tmp_path):
+    evaluation = plugin(tmp_path, solver={"argv": ["python3", "{solver}/solve.py", "{instance}", "{output}"],
+                                          "time_limit_s": 1, "grace_s": 5, "overrun_s": 0.5, "output": "picked.json"})
+    target, _, _, registry = bound(tmp_path, evaluation)
+    try:
+        metrics, detail = _evaluate(tmp_path, evaluation, registry, target, "import time\ntime.sleep(2)\n" + GREEDY, "late")
+        # The answers are written, but after 2 s of a 1 s limit: both instances time out.
+        assert metrics == {"mean_gap": 1.0, "feasible_rate": 0.0}
+        assert detail["b"]["reason"] == "timeout" and detail["b"]["duration_s"] >= 2
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="the solver launcher reads /proc")
+def test_only_the_running_instance_is_in_the_solver_unit(tmp_path):
+    alone = ("import os, sys\n"
+             "here = sys.argv[1].rstrip('/')\n"
+             "if os.listdir(os.path.dirname(here)) != [os.path.basename(here)]:\n"
+             "    open(sys.argv[2], 'w').write('[]')\n"
+             "    raise SystemExit\n") + GREEDY
+    evaluation = plugin(tmp_path)
+    target, _, _, registry = bound(tmp_path, evaluation)
+    try:
+        metrics, _ = _evaluate(tmp_path, evaluation, registry, target, alone, "alone")
+        assert metrics == {"mean_gap": 0.0, "feasible_rate": 1.0}
+    finally:
+        evaluation.close(None)

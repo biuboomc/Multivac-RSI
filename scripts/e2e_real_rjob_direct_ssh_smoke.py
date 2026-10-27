@@ -6,7 +6,7 @@ overrides). The worker role gets ``direct_ssh``; the smoke generates the lease k
 the way an Agent does (``ssh_setup``), runs a command and copies a file through
 the Host gate, releases the lease and checks the revoke record in the ledger.
 
-    python scripts/e2e_real_rjob_direct_ssh_smoke.py --site examples/sites/pjlab_h_cluster.json \
+    python scripts/e2e_real_rjob_direct_ssh_smoke.py --site examples/sites/SITE.json \
         --out /var/tmp/direct-ssh-smoke
 """
 

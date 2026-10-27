@@ -105,7 +105,7 @@ GPQA 每轮约用 4 个租约（训练、评测、推理探测），任务包默
 `examples/multilayer/layer/harness`。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json layered_gpqa <run_id>
+python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa <run_id>
 ```
 
 运行产物：每层 `control/layer/{history.json,activations.jsonl,versions/}`，工作区

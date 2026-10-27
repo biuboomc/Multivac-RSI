@@ -1,0 +1,36 @@
+{
+  "schema_version": "rsiplat.site.v1",
+  "description": "Template only. Copy to examples/sites/<name>.json (git-ignored) and fill in this deployment's values.",
+  "control_host": "10.0.0.10",
+  "snapshots_root": "/srv/storage/rsi/source/code",
+  "runs_root": "/srv/storage/rsi/runs",
+  "records_root": "/srv/storage/rsi/source/development_records",
+  "python": "/srv/storage/rsi/source/venvs/platform/bin/python",
+  "rjob_charged_group": "example_gpu",
+  "rjob_image": "registry.example.org/project/worker:tag",
+  "rjob_ssh_gateway": "ssh-gateway.example.org",
+  "rjob_ssh_namespace": "example-namespace",
+  "rjob_ssh_cluster_user": "example-user",
+  "rjob_gpfs_host_base": "/srv/storage",
+  "rjob_gpfs_uri_base": "gpfs://gpfs1/example-user",
+  "rjob_direct_ssh_port": 22,
+  "credential_files": {
+    "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key",
+    "RSI_SOLVER_KEY": "~/.config/rsiplat/driver_key",
+    "RSI_CLAUDE_DRIVER_KEY": "~/.config/rsiplat/claude_driver_key"
+  },
+  "controller_profile": "/etc/profile.d/site-env.sh",
+  "no_proxy": [
+    "10.0.0.20"
+  ],
+  "egress_proxy": "http://10.0.0.10:17890",
+  "tmp_root": "/var/tmp",
+  "values": {
+    "rsi_root": "/srv/storage/rsi",
+    "llm_gateway": "http://10.0.0.20:3888/v1",
+    "registry": "registry.example.org/project",
+    "user_images": "registry.example.org/user/images",
+    "brainbox_project": "example-project",
+    "project_images": "registry.example.org/project/images"
+  }
+}
