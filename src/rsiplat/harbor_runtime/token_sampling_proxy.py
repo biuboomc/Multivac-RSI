@@ -7,10 +7,17 @@ fixed by the evaluation rather than by the server or the agent. The proxy:
 * normalizes messages and parses tool calls with a configured codec module
   (for example a benchmark's own proxy source, pinned by sha256);
 * renders the prompt with the tokenizer's chat template, falling back to the
-  codec's renderer, and keeps the last ``allowed_prompt`` tokens;
+  codec's renderer, and keeps the last ``allowed_prompt`` tokens, tokenizing
+  only the tail of the conversation those tokens can come from;
 * samples from an OpenAI-compatible ``/completions`` endpoint with token-id
   prompts and the configured fixed sampling parameters, ignoring any the
   client sends except ``stop``.
+
+An agent's conversation grows without bound while the prompt the evaluation
+allows does not, so tokenizing all of it would make a request cost memory in
+proportion to a transcript nobody sends. Python and the tokenizer release them, but the C allocator keeps the
+pages, so each finished request hands them back to the OS: otherwise resident
+memory holds the high-water mark of every request the evaluation ever made.
 
 Run under an interpreter whose ``transformers`` can load the tokenizer. The
 upstream endpoint must be reachable without a proxy.
@@ -18,6 +25,7 @@ upstream endpoint must be reachable without a proxy.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -31,6 +39,30 @@ from pathlib import Path
 from typing import Any
 
 FIXED_KEYS = ("max_tokens", "temperature", "top_p", "top_k")
+# Tokens dropped from the tail's own start: a cut lands mid pre-token, so the
+# first few ids there can differ from the whole render's. Everything after one
+# pre-token is identical, and this is far past the longest of them.
+PROMPT_TAIL_MARGIN = 256
+# First guess at the tail's size; a tail that falls short is doubled and retried.
+PROMPT_TAIL_CHARS_PER_TOKEN = 4
+
+
+def memory_trimmer():
+    """A callable that returns freed native memory to the OS, where the C library can.
+
+    Tokenizing a 60k-token conversation leaves tens of megabytes freed but
+    retained by the allocator; glibc hands them back on ``malloc_trim``. On a C
+    library without it the proxy still runs, holding its peak as before.
+    """
+    try:
+        trim = ctypes.CDLL(None).malloc_trim
+    except (OSError, AttributeError):
+        return lambda: None
+    trim.argtypes, trim.restype = [ctypes.c_size_t], ctypes.c_int
+    return lambda: trim(0)
+
+
+TRIM_MEMORY = memory_trimmer()
 
 
 def load_codec(path: str, sha256: str):
@@ -69,6 +101,24 @@ class TokenSampler:
         except Exception:
             return self.codec.fallback_render_prompt(messages, tools)
 
+    def prompt_ids(self, rendered: str) -> list[int]:
+        """The last ``allowed_prompt`` ids of ``rendered``, from its tail alone.
+
+        Encodes a tail long enough to hold the limit plus ``PROMPT_TAIL_MARGIN``
+        and keeps the limit from its end, which leaves the ids the same as
+        encoding the whole render and truncating. Short renders are encoded
+        whole, as before.
+        """
+        window = (self.allowed_prompt + PROMPT_TAIL_MARGIN) * PROMPT_TAIL_CHARS_PER_TOKEN
+        while True:
+            whole = window >= len(rendered)
+            token_ids = self.tokenizer.encode(rendered if whole else rendered[-window:],
+                                              add_special_tokens=False)
+            if whole or len(token_ids) >= self.allowed_prompt + PROMPT_TAIL_MARGIN:
+                del token_ids[:max(0, len(token_ids) - self.allowed_prompt)]
+                return token_ids
+            window *= 2
+
     def sample(self, token_ids: list[int], stop) -> dict[str, Any]:
         body = {"model": self.served_model, "prompt": token_ids, "n": 1, "stream": False,
                 "skip_special_tokens": False, **self.extra_body, **self.fixed}
@@ -80,9 +130,7 @@ class TokenSampler:
             return json.load(response)
 
     def complete(self, payload: dict[str, Any]) -> dict[str, Any]:
-        token_ids = self.tokenizer.encode(self.render(payload), add_special_tokens=False)
-        if len(token_ids) > self.allowed_prompt:
-            token_ids = token_ids[-self.allowed_prompt:]
+        token_ids = self.prompt_ids(self.render(payload))
         started = time.time()
         upstream = self.sample(token_ids, payload.get("stop"))
         choice = upstream["choices"][0]
@@ -133,6 +181,16 @@ def make_handler(sampler: TokenSampler, access_key: str | None, log_path: Path |
             if payload.get("stream"):
                 self._send(400, {"error": "stream=true is not supported"})
                 return
+            try:
+                self._complete(payload)
+            finally:
+                # The conversation and its token ids are gone by now, but their
+                # pages are not: give them back rather than carry this request's
+                # peak for the rest of the evaluation.
+                del payload
+                TRIM_MEMORY()
+
+        def _complete(self, payload):
             started = time.time()
             try:
                 response = sampler.complete(payload)

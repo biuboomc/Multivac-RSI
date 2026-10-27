@@ -57,6 +57,17 @@ def test_fixed_sampling_left_truncation_and_tool_calls(upstream,codec):
     assert call["finish_reason"]=="tool_calls" and json.loads(call["message"]["tool_calls"][0]["function"]["arguments"])=={"cmd":"ls"}
 
 
+def test_long_prompt_is_tokenized_from_its_tail_alone(upstream,codec):
+    """A conversation far longer than the limit yields the ids truncation would."""
+    url,seen=upstream
+    sampler=TokenSampler(tokenizer=Tokenizer(),codec=codec,upstream=url,served_model="candidate",fixed=FIXED,
+                         max_context=10,max_prompt=100,timeout_s=5)
+    body="".join(chr(0x41+i%26) for i in range(5000))
+    assert len(body)>(sampler.allowed_prompt+256)*4   # the windowed path, not the whole render
+    sampler.complete({"messages":[{"role":"user","content":body}]})
+    assert seen[-1][1]["prompt"]==[ord(c) for c in body][-sampler.allowed_prompt:]
+
+
 def test_codec_pin_and_fixed_key_set_are_enforced(tmp_path,codec,upstream):
     path=tmp_path/"codec.py"
     with pytest.raises(SystemExit,match="sha256"):
