@@ -637,7 +637,7 @@ class Monitor:
             report = MonitorReport(
                 MonitorDecision.ALLOW,
                 evidence_ok=False,
-                reasons=("need at least two submits for an improvement round",),
+                reasons=("a first submit has no earlier result to improve on; the next submit can be an improvement round",),
             )
             current = history[-1] if history else None
             self._note(
