@@ -424,6 +424,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
+                driver_stall_activations=_retry_bound("RSI_DRIVER_STALL_ACTIVATIONS"),
             )
             ok = report.get("stop") == "lower_finished"
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))

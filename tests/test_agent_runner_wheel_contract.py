@@ -24,3 +24,16 @@ def test_wheel_has_current_runtime_without_retired_modules():
                      'service_receipts.py','service_execution.py','services.py','operation_compute.py','operation_execution_recovery.py','operation_evidence.py','compute/gateway.py','operation_startup.py','evaluation_handoff.py','research_recovery.py',
                      'compute/execution.py','compute/service_scope.py','compute/retention.py','compute/retention_journal.py','compute/backend.py','compute/client.py']:
             assert archive.read('rsiplat/'+name)==(ROOT/'src/rsiplat'/name).read_bytes()
+
+
+def test_every_packaged_module_matches_the_tracked_source():
+    """The list above is kept by hand, so five stale modules once shipped unnoticed."""
+    import subprocess
+    wheel = assert_committed_wheel_tip_semantics()
+    tracked = {line[len('src/'):] for line in subprocess.run(
+        ['git', '-C', str(ROOT), 'ls-files', 'src'], capture_output=True, text=True, check=True).stdout.split()}
+    with zipfile.ZipFile(wheel) as archive:
+        packaged = {name for name in archive.namelist() if not name.startswith('rsiplat-0.1.0.dist-info/')}
+        assert packaged == tracked, sorted(packaged ^ tracked)
+        stale = [name for name in sorted(packaged) if archive.read(name) != (ROOT / 'src' / name).read_bytes()]
+        assert not stale, stale

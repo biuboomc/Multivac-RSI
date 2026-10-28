@@ -331,6 +331,7 @@ def run_layer_session(
     driver_retries: int = 0,
     driver_backoff_s: float = 5,
     driver_backoff_cap_s: float = 60,
+    driver_stall_activations: int = 0,
     wall_clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -341,9 +342,16 @@ def run_layer_session(
     decision or by the Host, and waits again. It ends when the lower layer has
     finished and its final review is done. ``prompt`` (the opening brief) leads
     the first activation; the session stays one native session throughout.
+
+    ``driver_retries`` is spent per activation, so a driver that never answers
+    would otherwise be retried afresh at every activation for as long as the
+    stack runs. ``driver_stall_activations`` ends the session once that many
+    activations in a row produce no turn at all; zero keeps waiting. The run
+    then finalizes on its own rather than holding its controllers and leases
+    until an operator ends it.
     """
     clock = wall_clock or time.time
-    turns = activations = 0
+    turns = activations = stalled = 0
     opening = prompt
     while True:
         if session_deadline_at is not None and clock() >= session_deadline_at:
@@ -362,9 +370,11 @@ def run_layer_session(
         current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
         opening = None
         driver_retried = 0
+        answered = False
         while True:
             result = harness.run_turn(current, session_id=session_id)
             turns += 1
+            answered = answered or getattr(result, "status", None) == "ok"
             if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
                 driver_retried += 1
                 _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
@@ -380,3 +390,7 @@ def run_layer_session(
                 break
             decision = continuation_from_turn(result, workdir)
             current = decision.prompt if decision.state == "continue" and decision.prompt else LAYER_DECISION_NOTICE
+        stalled = 0 if answered else stalled + 1
+        if driver_stall_activations and stalled >= driver_stall_activations:
+            return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
+                    "stalled_activations": stalled, "error": getattr(result, "error", None)}

@@ -512,6 +512,50 @@ def test_layer_runner_turns_happen_only_inside_activations(tmp_path):
     assert calls.count("layer.await") == 5
 
 
+def test_layer_runner_finishes_when_its_driver_never_answers(tmp_path):
+    """A revoked key must end the stack, not have it wait on every activation."""
+    from rsiplat.runner.own_loop import run_layer_session
+
+    class Dead:
+        prompts: list = []
+
+        def run_turn(self, prompt, session_id=None):
+            self.prompts.append(prompt)
+            return SimpleNamespace(status="error", error_kind="driver_upstream_failed", error="HTTP 403")
+
+    activation = {"ok": True, "result": {"state": "activation", "prompt": "brief", "round": 1}}
+    closed = {"ok": True, "result": {"activation_open": False}}
+    replies = iter([activation, closed, activation, closed, activation, closed,
+                    {"ok": True, "result": {"state": "finished", "lower": {}}}])
+    report = run_layer_session(Dead(), prompt="opening", workdir=tmp_path,
+                               call=lambda request: next(replies), sleep=lambda s: None,
+                               driver_retries=1, driver_stall_activations=2)
+    assert report["stop"] == "driver_unavailable" and report["stalled_activations"] == 2
+    # Two activations, each spending its one retry, and no third.
+    assert report["activations"] == 2 and report["turns"] == 4
+
+
+def test_layer_runner_forgets_a_stall_once_a_turn_answers(tmp_path):
+    """One bad activation between good ones must not end a healthy stack."""
+    from rsiplat.runner.own_loop import run_layer_session
+    outcomes = iter([SimpleNamespace(status="error", error_kind="driver_upstream_failed", error="HTTP 502"),
+                     SimpleNamespace(status="ok", error_kind=None, error=None),
+                     SimpleNamespace(status="error", error_kind="driver_upstream_failed", error="HTTP 502")])
+
+    class Flaky:
+        def run_turn(self, prompt, session_id=None):
+            return next(outcomes)
+
+    activation = {"ok": True, "result": {"state": "activation", "prompt": "brief", "round": 1}}
+    closed = {"ok": True, "result": {"activation_open": False}}
+    replies = iter([activation, closed, activation, closed, activation, closed,
+                    {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    report = run_layer_session(Flaky(), prompt="opening", workdir=tmp_path,
+                               call=lambda request: next(replies), sleep=lambda s: None,
+                               driver_stall_activations=2)
+    assert report["stop"] == "lower_finished" and report["activations"] == 3
+
+
 # ------------------------------------------------------------ plugin
 def test_layer_plugin_options_lower_layer_and_final(tmp_path):
     from rsiplat.task_evaluations.layer import LayerEvaluation
