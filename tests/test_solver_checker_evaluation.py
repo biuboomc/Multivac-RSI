@@ -155,6 +155,32 @@ def test_broken_slow_and_missing_outputs_score_as_infeasible(tmp_path):
         evaluation.close(None)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_a_checker_that_refuses_the_instance_keeps_its_own_reason(tmp_path):
+    """An unreadable instance must not reach the results as an infeasible solution."""
+    refusing = ('import json, sys\n'
+                'print(json.dumps({"feasible": False, "objective": None, "reason": "model_unreadable"}))\n')
+    root = source(tmp_path)
+    (root / "checker" / "check.py").write_text(refusing)
+    evaluation = plugin(tmp_path)
+    context = TaskContext(package=SimpleNamespace(task_spec=task()), sources={"toy": root})
+    fields = evaluation.prepare(context)
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    evaluation.freeze(context)
+    evaluation.stage(context, tmp_path / "stage")
+    registry = default_evaluation_registry()
+    evaluation.bind(context, registry, tmp_path / "workspace")
+    target = {**fields, "modality": "program", "feedback": "aggregate"}
+    try:
+        metrics, detail = _evaluate(tmp_path, evaluation, registry, target, GREEDY, "refused")
+        assert metrics == {"mean_gap": 1.0, "feasible_rate": 0.0}
+        assert {entry["reason"] for entry in detail.values()} == {"model_unreadable"}
+    finally:
+        evaluation.close(None)
+
+
 def test_agent_split_and_wrong_contract_are_rejected(tmp_path):
     evaluation = plugin(tmp_path)
     target, _, _, registry = bound(tmp_path, evaluation)

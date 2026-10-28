@@ -328,7 +328,11 @@ class SolverCheckerRunner:
                     # A solution can crash or stall a checker; it still scores as infeasible.
                     results[name] = {"feasible": False, "objective": None, "reason": "checker_failed"}
                 else:
-                    results[name] = {**parsed, "reason": "checked" if parsed["feasible"] else "infeasible"}
+                    # A checker that says why keeps its own word: calling every unhappy
+                    # answer "infeasible" hid 68 instances whose model it could not read.
+                    said = parsed.get("reason")
+                    results[name] = {**parsed, "reason": "checked" if parsed["feasible"]
+                                     else (said if isinstance(said, str) and said else "infeasible")}
         finally:
             compute.release(lease)
         return results

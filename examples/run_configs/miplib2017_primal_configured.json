@@ -144,7 +144,7 @@
         "data": {
           "path": "{site:rsi_root}/source/sources/miplib2017_primal",
           "files": {
-            "SHA256SUMS": "5678816a57faf8b62ecbe3f136e7f08ddf075e036acbc56885d3577549331566"
+            "SHA256SUMS": "00af28eb964745ba7119d17fe9a3a0a801815f9fcb577b61846e3b5a5fb8194f"
           }
         }
       },
