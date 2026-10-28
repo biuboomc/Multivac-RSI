@@ -1111,6 +1111,12 @@ class EvalBroker:
                 f"minimum evaluation attempts required ({minimum})",
                 "budget",
             )
+        held = self._stop_holds_research_open()
+        if held is not None:
+            # Selecting a candidate ends research for good, so a policy that
+            # refuses another submit must refuse this too: otherwise the one
+            # irreversible operation is the only unguarded one.
+            raise EvalBrokerError(held, "policy")
         if not any(item.attempt_id == aid for item in self._history):
             raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
         self._selected_attempt_id = aid
@@ -1120,6 +1126,28 @@ class EvalBroker:
         self._publish_iteration_status(feedback_read=self._saw_last_result)
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
+
+    def _stop_holds_research_open(self) -> str | None:
+        """Why the stop policy still wants another attempt, if it does.
+
+        A ``score`` policy ends research at its target or at a cap it was given.
+        Until one of those, the Agent may neither submit nor finalize.
+        """
+        stop = self.iteration_stop
+        if stop.mode != "score":
+            return None
+        completed = len(self._history)
+        if self._target_attempt_id is not None and completed >= int(stop.min_attempts or 1):
+            return None
+        if stop.max_attempts is not None and completed >= int(stop.max_attempts):
+            return None
+        if stop.wall_s is not None and max(0.0, time.time() - self._started_at_wall) >= float(stop.wall_s):
+            return None
+        caps = "".join(text for value, text in (
+            (stop.max_attempts, f", or {stop.max_attempts} completed evaluations"),
+            (stop.wall_s, f", or {stop.wall_s} s of research")) if value is not None)
+        return (f"the stop policy keeps research open until a candidate's primary metric reaches "
+                f"{stop.threshold:g}{caps}; keep improving the candidate")
 
     def _keep_reference(self, rid: Any, req: Mapping[str, Any] | None) -> dict[str, Any]:
         """Keep a measured reference (e.g. the base model) when no candidate beats it.

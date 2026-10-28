@@ -383,3 +383,71 @@ def test_a_score_stop_has_its_own_early_stop_bound(tmp_path):
     assert report == {"stop": "agent", "turns": 4, "completed_attempts": 2}
     assert all(prompt.startswith("[platform notice] The stop policy") for prompt in prompts[1:])
     assert "reaches 0.8. That has not happened yet" in prompts[1]
+
+
+def test_a_score_policy_refuses_to_finalize_before_its_target(tmp_path):
+    """Selecting a candidate ends research, so the policy guards it like a submit."""
+    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+
+    class Evaluator:
+        def prepare(self, target, *, run_dir):
+            return run_dir
+
+        def score(self, value, target, *, run_dir):
+            return EvaluationReceipt('user-eval', 'protocol-v1',
+                                     target['execution_context']['candidate_sha256'],
+                                     {'score': float(Path(value).read_text())})
+
+        def project_feedback(self, receipt, *, policy):
+            return {'metrics': dict(receipt.metrics)}
+
+    # Research ends at a score of 0 or below; nothing else caps it.
+    stop = IterationStop.from_mapping({'mode': 'score', 'threshold': 0.0, 'min_attempts': 1})
+    broker = EvalBroker.open(None, workroot=tmp_path / 'work', run_dir=tmp_path / 'eval',
+        evaluation_adapter=Evaluator(),
+        evaluation_target={'candidate_kind': 'code',
+                           'metrics': [{'id': 'score', 'direction': 'minimize', 'public': True}]},
+        artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path / 'store')), iteration_stop=stop)
+    candidate = broker.workroot / 'solver.txt'
+    candidate.write_text('5')
+    short = broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'})['attempt_id']
+    broker.last_result()
+    with pytest.raises(EvalBrokerError, match='keeps research open'):
+        broker.request_final({'attempt_id': short})
+    # Reaching the target opens the same door.
+    candidate.write_text('0')
+    reached = broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'})['attempt_id']
+    broker.last_result()
+    assert broker.request_final({'attempt_id': reached}) == {'attempt_id': reached, 'selected': True}
+
+
+def test_an_attempts_policy_still_finalizes_freely(tmp_path):
+    """Only a score policy holds research open; the others are unchanged."""
+    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.eval_broker import EvalBroker
+
+    class Evaluator:
+        def prepare(self, target, *, run_dir):
+            return run_dir
+
+        def score(self, value, target, *, run_dir):
+            return EvaluationReceipt('user-eval', 'protocol-v1',
+                                     target['execution_context']['candidate_sha256'],
+                                     {'score': float(Path(value).read_text())})
+
+        def project_feedback(self, receipt, *, policy):
+            return {'metrics': dict(receipt.metrics)}
+
+    stop = IterationStop.from_mapping({'mode': 'attempts', 'min_attempts': 1, 'max_attempts': 5})
+    broker = EvalBroker.open(None, workroot=tmp_path / 'work', run_dir=tmp_path / 'eval',
+        evaluation_adapter=Evaluator(),
+        evaluation_target={'candidate_kind': 'code', 'metrics': [{'id': 'score'}]},
+        artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path / 'store')), iteration_stop=stop)
+    candidate = broker.workroot / 'solver.txt'
+    candidate.write_text('7')
+    aid = broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'})['attempt_id']
+    broker.last_result()
+    assert broker.request_final({'attempt_id': aid})['selected'] is True
