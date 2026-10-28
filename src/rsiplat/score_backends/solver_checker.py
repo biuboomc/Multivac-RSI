@@ -31,6 +31,11 @@ from rsiplat.monitor import payload_digest
 NAME = "solver_checker"
 SCORES = ("relative_gap", "primal_gap", "ratio")
 FEASIBLE_RATE = "feasible_rate"
+# A split of one instance also reports what was measured and what it is
+# measured against, in the problem's own unit. A gap alone reads as a ceiling
+# once it reaches zero, which is where several open-problem runs stopped.
+MEASURED = "measured_value"
+RECORD = "record_value"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PLACEHOLDERS = ("{solver}", "{instance}", "{output}", "{time_limit_s}", "{threads}", "{checker}")
 # Staging, launching, retrieving and clearing one instance, on top of its own time.
@@ -369,9 +374,16 @@ class SolverCheckerRunner:
         detail = {name: {**runs[name], **results[name], "reference": references[name], "score": scores[name]}
                   for name in ids}
         (run_dir / "private_instance_results.json").write_text(json.dumps(detail, indent=2) + "\n", encoding="utf-8")
+        metrics = {metric["id"]: sum(scores.values()) / len(ids),
+                   FEASIBLE_RATE: sum(r.get("feasible") is True for r in results.values()) / len(ids)}
+        if len(ids) == 1:
+            objective = results[ids[0]].get("objective")
+            if (isinstance(objective, (int, float)) and not isinstance(objective, bool)
+                    and math.isfinite(objective)):
+                metrics[MEASURED] = float(objective)
+                metrics[RECORD] = float(references[ids[0]])
         return {"status": "passed", "split": split, "instances": ids, "output_artifact_sha256": output_digest,
-                "metrics": {metric["id"]: sum(scores.values()) / len(ids),
-                            FEASIBLE_RATE: sum(r.get("feasible") is True for r in results.values()) / len(ids)}}
+                "metrics": metrics}
 
 
 class SolverCheckerAdapter:
@@ -389,7 +401,11 @@ class SolverCheckerAdapter:
         if target.get("split") not in self.protocol["splits"] or target.get("split") == self.protocol["agent_split"]:
             raise SolverCheckerError("evaluation requires one frozen Host split")
         names = [m.get("id") if isinstance(m, dict) else None for m in target.get("metrics", ())]
-        if names != [self.protocol["metric"]["id"], FEASIBLE_RATE]:
+        scored = [self.protocol["metric"]["id"], FEASIBLE_RATE]
+        # A one-instance split reports its measurement and record after the scored two.
+        reported = scored + ([MEASURED, RECORD]
+                             if len(self.protocol["splits"][target.get("split")] or ()) == 1 else [])
+        if names not in (scored, reported):
             raise SolverCheckerError("solver-checker reports the configured score, then feasible_rate")
         if target.get("feedback", "aggregate") not in {"aggregate", "none"}:
             raise SolverCheckerError("solver-checker supports aggregate or no feedback")
@@ -417,17 +433,22 @@ class SolverCheckerAdapter:
         except BackendError as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=True) from error
         names = (protocol["metric"]["id"], FEASIBLE_RATE)
+        # A one-instance split may also report the measurement and its record.
+        allowed = ({*names, MEASURED, RECORD} if len(protocol["splits"][target["split"]]) == 1
+                   else set(names))
         metrics = raw.get("metrics")
         if (raw.get("status") != "passed" or raw.get("split") != target["split"]
                 or raw.get("instances") != sorted(protocol["splits"][target["split"]])
-                or not isinstance(metrics, dict) or set(metrics) != set(names)
+                or not isinstance(metrics, dict) or not set(names) <= set(metrics) <= allowed
                 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
                        for v in metrics.values())):
             raise SolverCheckerError("solver-checker result is incomplete or mismatches the split")
         if validate_solver_program(candidate, kind=protocol["candidate_kind"], entrypoint=protocol["entrypoint"],
                                    max_bytes=protocol["max_candidate_bytes"]) != digest:
             raise SolverCheckerError("solver changed during evaluation")
-        receipt = EvaluationReceipt(NAME, self.fingerprint, digest, {name: float(metrics[name]) for name in names},
+        reported = [*names, *(key for key in (MEASURED, RECORD) if key in metrics)]
+        receipt = EvaluationReceipt(NAME, self.fingerprint, digest,
+            {name: float(metrics[name]) for name in reported},
             str(run_dir / "receipt.json"), {"split": target["split"], "instances": len(raw["instances"]),
             "output_artifact_sha256": raw["output_artifact_sha256"], "score": protocol["metric"]["score"]})
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")

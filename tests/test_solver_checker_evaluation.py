@@ -181,6 +181,29 @@ def test_a_checker_that_refuses_the_instance_keeps_its_own_reason(tmp_path):
         evaluation.close(None)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_a_single_instance_split_reports_its_measurement_and_record(tmp_path):
+    """A gap of zero must arrive beside the numbers it came from."""
+    evaluation = plugin(tmp_path, splits={"dev": ["a"], "validation": ["b"], "test": ["c"]})
+    target, _, _, registry = bound(tmp_path, evaluation)
+    declared = {m["id"]: m for m in target["metrics"]}
+    assert "measured_value" in declared and "record_value" in declared
+    assert declared["measured_value"]["public"] is True
+    metrics, _ = _evaluate(tmp_path, evaluation, registry, target, GREEDY, "single")
+    # Instance b needs 20 and one item of value 20 reaches it: one item, the record.
+    assert metrics["measured_value"] == 1.0 and metrics["record_value"] == float(OPTIMAL["b"])
+    assert metrics["mean_gap"] == 0.0, "the gap is zero while the numbers say 1 against a record of 1"
+    evaluation.close(None)
+
+
+def test_a_many_instance_split_keeps_reporting_the_gap_alone(tmp_path):
+    """No single number is "the" measurement across instances, so none is claimed."""
+    evaluation = plugin(tmp_path)
+    target, _, _, _ = bound(tmp_path, evaluation)
+    assert {m["id"] for m in target["metrics"]} == {"mean_gap", "feasible_rate"}
+    evaluation.close(None)
+
+
 def test_agent_split_and_wrong_contract_are_rejected(tmp_path):
     evaluation = plugin(tmp_path)
     target, _, _, registry = bound(tmp_path, evaluation)

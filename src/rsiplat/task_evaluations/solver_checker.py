@@ -164,7 +164,8 @@ class SolverCheckerEvaluation:
         from rsiplat.artifacts import path_identity
         from rsiplat.compute.backend import NetworkMode
         from rsiplat.compute.resolver import ComputeBackendResolver
-        from rsiplat.score_backends.solver_checker import FEASIBLE_RATE, NAME, evaluator_fingerprint
+        from rsiplat.score_backends.solver_checker import (FEASIBLE_RATE, MEASURED, NAME, RECORD,
+                                                            evaluator_fingerprint)
         self.image = assert_image_digest_pinned(self.image)
         if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", self.image):
             raise ValueError("solver-checker image must name a built image digest (@sha256:<64 hex>)")
@@ -207,7 +208,11 @@ class SolverCheckerEvaluation:
         metric = {"id": self.metric["id"], "direction": "minimize", "public": True}
         return {"adapter": NAME, "suite": self.suite, "split": self.split_names["feedback"],
                 "candidate_kind": self.candidate_kind,
-                "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True}],
+                "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
+                            # Reported, never optimised: the Agent reads its own number and the record.
+                            *([{"id": MEASURED, "direction": self.metric["objective"], "public": True},
+                               {"id": RECORD, "direction": self.metric["objective"], "public": True}]
+                              if len(self.splits[self.split_names["feedback"]]) == 1 else [])],
                 "baseline": {"required": True, "comparison": "matched_reference_solver", "metric": self.metric["id"],
                              "reference_id": self.reference_id},
                 "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
