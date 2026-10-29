@@ -1,0 +1,98 @@
+"""A packaged checker must be the one the prepared source pins.
+
+The repo copy is what people edit; a run executes the copy ``prepare_source.py`` placed in the
+site source tree, pinned there by ``SHA256SUMS`` and by the protocol's ``checker_sha256``. Both
+of those guard the source tree against itself, and nothing compared it to the repo — so a MIPLIB
+checker fix once lived only in the repo while every run kept using the stale copy, and the real
+cause stayed hidden for seven hours.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[1]
+PACKAGES = ROOT / "examples" / "task_packages"
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sources_root():
+    """Where prepare_source.py writes, resolved the way a launch resolves it."""
+    explicit = os.environ.get("RSI_TASK_SOURCES")
+    if explicit:
+        return Path(explicit)
+    rsi_root = os.environ.get("RSI_ROOT")
+    if rsi_root:
+        return Path(rsi_root) / "source" / "sources"
+    for profile in sorted((ROOT / "examples" / "sites").glob("*.json")):
+        if profile.name == "example.json":
+            continue  # the committed template carries fake values on purpose
+        values = json.loads(profile.read_text(encoding="utf-8")).get("values") or {}
+        if values.get("rsi_root"):
+            return Path(values["rsi_root"]) / "source" / "sources"
+    return None
+
+
+def _packaged_checkers():
+    return sorted(p for p in PACKAGES.iterdir() if (p / "checker").is_dir())
+
+
+def _pinned(prepared):
+    """The digests SHA256SUMS lists, in the sha256sum format finalize_source writes."""
+    sums = prepared / "SHA256SUMS"
+    if not sums.exists():
+        return None
+    listed = {}
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        digest, _, rel = line.strip().partition("  ")
+        if rel:
+            listed[rel.lstrip("*")] = digest
+    return listed
+
+
+def test_every_packaged_checker_matches_its_prepared_source():
+    root = _sources_root()
+    if root is None or not root.is_dir():
+        pytest.skip("the prepared sources exist only on the cluster")
+    drift, compared = [], 0
+    for package in _packaged_checkers():
+        prepared = root / package.name
+        if not (prepared / "checker").is_dir():
+            continue  # this task was never prepared on this host
+        listed = _pinned(prepared)
+        for item in sorted((package / "checker").rglob("*")):
+            if not item.is_file() or item.suffix == ".pyc":
+                continue
+            rel = item.relative_to(package / "checker").as_posix()
+            copy = prepared / "checker" / rel
+            compared += 1
+            if not copy.is_file():
+                drift.append("%s: checker/%s never reached the prepared source" % (package.name, rel))
+            elif _sha256(item) != _sha256(copy):
+                drift.append("%s: checker/%s differs from the prepared source; re-run prepare_source.py"
+                             " and finalize, then re-pin" % (package.name, rel))
+            elif listed is None:
+                drift.append("%s: the prepared source has no SHA256SUMS to pin checker/%s" % (package.name, rel))
+            elif listed.get("checker/" + rel) != _sha256(copy):
+                drift.append("%s: checker/%s is not what SHA256SUMS pins; finalize was not re-run"
+                             % (package.name, rel))
+    assert compared, "no prepared checker was compared, so this guard proved nothing"
+    assert not drift, drift
+
+
+def test_no_compiled_artifact_sits_in_a_packaged_checker():
+    """Ten packages copytree the whole checker directory into the prepared source, and the
+    protocol pins that directory's digest, so a stray __pycache__ would move the pin."""
+    stray = [str(item.relative_to(ROOT)) for package in _packaged_checkers()
+             for item in sorted((package / "checker").rglob("*"))
+             if item.name == "__pycache__" or item.suffix == ".pyc"]
+    assert not stray, stray
