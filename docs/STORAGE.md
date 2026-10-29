@@ -61,3 +61,34 @@ staging 同样移入；删除在 trash 中超过 24 小时的条目。`--apply` 
 
 真实数据上的 `--apply` 由操作员执行。建议顺序：`status` → 对已结束运行
 `release --level payload`（先 dry run）→ 一天后 `gc`（先 dry run）。
+
+## 终端控制台
+
+`python -m rsiplat.runs` 是上面这些操作的交互式入口，一屏列出全部运行，选中一个
+可以观察或回收。它不绕过任何守卫：删除仍然经由 `storage.release`，仍然拒绝被 pin
+的运行、控制器还活着的运行、以及证据在静默期内变动过的运行。
+
+```bash
+python -m rsiplat.runs --runs-root /path/to/runs --store /path/to/artifact_objects
+python -m rsiplat.runs --runs-root ... --store ... --list   # 打印一次表格后退出
+```
+
+| 键 | 作用 |
+| --- | --- |
+| `↑` `↓` `j` `k` `PgUp` `PgDn` `Home` `End` | 移动选择 |
+| `Enter` | 观察选中的运行：轮次与分数、层激活、预算、驱动调用、账本尾部，每秒刷新 |
+| `d` | 回收：先选 `compact` / `payload` / `delete` 级别，显示计划后再确认；`delete` 需要把运行名完整打出来 |
+| `p` | pin / unpin 选中的运行 |
+| `g` | 回收 object store 中已无运行链接的对象 |
+| `s` | 切换排序：活动时间 / 体积 / 名称 / 评分次数 |
+| `/` | 按运行名、任务或模型过滤 |
+| `r` | 重新读取 |
+| `q` | 返回上一屏，或退出 |
+
+两个体积列的含义不同：`size` 是该运行目录下的全部字节，`reclaim` 是释放它真正能
+拿回的空间。两者之差就是它与其他运行共享的那部分 store 载荷——单独删掉一个运行，
+共享的部分不会回来。`reclaim` 需要全卷归属计算完成后才显示。
+
+全卷扫描在满盘上需要几十分钟，所以列表立即出现、体积随扫描逐个填入；扫完的结果写入
+`$XDG_CACHE_HOME/rsiplat/sizes-*.json`，下次打开直接从上次的数字起步，并在表头标出
+它的新旧程度。缓存丢失或损坏不影响使用。

@@ -163,6 +163,47 @@ def _store_files(store: Path) -> dict:
     return index
 
 
+def store_index(store) -> dict:
+    """(device, inode) -> (object sha256, size, path) for every store payload file."""
+    return _store_files(Path(store))
+
+
+def run_usage(run_dir, index) -> dict:
+    """What one run holds: its own bytes, and which store objects it links.
+
+    Its own bytes are the files nothing else links. The store payloads it links
+    are returned as keys, because whether they come back when the run is
+    released depends on the other runs, which only ``attribute`` sees.
+    """
+    own = total = files = 0
+    linked = set()
+    for _path, info in _files(Path(run_dir)):
+        files += 1
+        total += info.st_size
+        key = (info.st_dev, info.st_ino)
+        if key in index:
+            linked.add(key)
+        elif info.st_nlink == 1:
+            own += info.st_size
+    return {"files": files, "run_unique_bytes": own, "total_bytes": total, "linked": linked}
+
+
+def attribute(usage, index) -> dict:
+    """Split the store between runs: bytes one run alone links, and bytes several share."""
+    holders: dict = {}
+    for name, item in usage.items():
+        for key in item["linked"]:
+            holders.setdefault(key, set()).add(name)
+    exclusive = dict.fromkeys(usage, 0)
+    shared = 0
+    for key, names in holders.items():
+        if len(names) == 1:
+            exclusive[next(iter(names))] += index[key][1]
+        else:
+            shared += index[key][1]
+    return {"exclusive": exclusive, "shared_bytes": shared, "linked": set(holders)}
+
+
 def _object_size(entry: Path) -> int:
     return sum(info.st_size for _path, info in _payload_files(entry))
 
@@ -175,29 +216,18 @@ def _unlinked(entry: Path) -> bool:
 def status(runs_root, store) -> dict:
     runs_root, store = Path(runs_root), Path(store)
     index = _store_files(store)
-    linked_by, unique, files = {}, {}, {}
-    for run in sorted(path for path in runs_root.iterdir() if path.is_dir()):
-        unique[run.name] = files[run.name] = 0
-        for _path, info in _files(run):
-            files[run.name] += 1
-            key = (info.st_dev, info.st_ino)
-            if key in index:
-                linked_by.setdefault(key, set()).add(run.name)
-            elif info.st_nlink == 1:
-                unique[run.name] += info.st_size
-    exclusive = dict.fromkeys(unique, 0)
-    shared = 0
-    for key, runs in linked_by.items():
-        if len(runs) == 1:
-            exclusive[next(iter(runs))] += index[key][1]
-        else:
-            shared += index[key][1]
+    measured = {run.name: run_usage(run, index)
+                for run in sorted(path for path in runs_root.iterdir() if path.is_dir())}
+    split = attribute(measured, index)
+    exclusive, shared, linked = split["exclusive"], split["shared_bytes"], split["linked"]
+    unique = {name: item["run_unique_bytes"] for name, item in measured.items()}
+    files = {name: item["files"] for name, item in measured.items()}
     usage = shutil.disk_usage(store)
     from rsiplat.run_nodes import list_nodes
     report = {"volume": {"total_bytes": usage.total, "used_bytes": usage.used, "free_bytes": usage.free},
               "store": {"objects": len(list((store / "objects").iterdir())) if (store / "objects").is_dir() else 0,
                         "bytes": sum(size for _sha, size, _path in index.values()),
-                        "unlinked_bytes": sum(size for key, (_sha, size, _path) in index.items() if key not in linked_by),
+                        "unlinked_bytes": sum(size for key, (_sha, size, _path) in index.items() if key not in linked),
                         "linked_by_several_runs_bytes": shared,
                         "trash_entries": len(list((store / "trash").iterdir())) if (store / "trash").is_dir() else 0},
               "runs": []}
@@ -215,15 +245,16 @@ def status(runs_root, store) -> dict:
 
 # Release -------------------------------------------------------------------
 
-def controller_active(run_dir) -> bool:
-    """A controller process whose launch config selects this run directory is alive.
+def selected_run_dirs() -> set:
+    """Run directories that a living controller process selects.
 
     Reads only process command lines and working directories under ``/proc``.
+    One scan answers for every run, so listing many runs does not repeat it.
     """
-    target = Path(run_dir).resolve()
+    selected = set()
     proc = Path("/proc")
     if not proc.is_dir():
-        return False
+        return selected
     for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
@@ -239,12 +270,15 @@ def controller_active(run_dir) -> bool:
                 continue
             try:
                 config = json.loads((cwd / os.fsdecode(arg)).read_text(encoding="utf-8"))
-                selected = Path(str(config.get("run_dir"))).resolve()
+                selected.add(Path(str(config.get("run_dir"))).resolve())
             except (OSError, ValueError, AttributeError):
                 continue
-            if selected == target:
-                return True
-    return False
+    return selected
+
+
+def controller_active(run_dir) -> bool:
+    """A controller process whose launch config selects this run directory is alive."""
+    return Path(run_dir).resolve() in selected_run_dirs()
 
 
 def _last_activity(run_dir: Path) -> float:

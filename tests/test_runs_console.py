@@ -1,0 +1,267 @@
+"""The console reads a run correctly and reclaims it only through the storage guards."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from rsiplat import storage
+from rsiplat.runs import Console, SizeScan, cache_path, load_sizes, score_text, site_roots
+from rsiplat.run_facts import list_facts, read_facts
+
+
+def write(path: Path, payload) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload) + "\n" if not isinstance(payload, str) else payload,
+                    encoding="utf-8")
+
+
+def journal(path: Path, rows) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def layered_run(root: Path, name: str = "layered-demo") -> Path:
+    """A three-layer run that submitted twice, with a committed layer version."""
+    run = root / name
+    # Every layer of a stack is configured with the layer plugin, so the top
+    # config's own package is the layer task; the real one is at the bottom.
+    base = {"package": "/somewhere/examples/task_packages/fewshots_p008_aes_sbox_circuit",
+            "task_setup": {"options": {"evaluation": {"plugin": "solver-checker"}}}}
+    write(run / "control/run_config.json",
+          {"package": "/somewhere/examples/task_packages/rsi_layer",
+           "agent": {"harness": "claude-code", "driver": {"model": "claude-opus-5-5"},
+                     # A real config also carries the gateway and the worker environment.
+                     "env": {"SECRET_LOOKING_VALUE": "must-never-be-read"}},
+           "task_setup": {"options": {"evaluation": {"plugin": "layer",
+                                                   "options": {"base_config": base}}}}})
+    write(run / "control/layer/history.json",
+          {"schema_version": "rsiplat.layer.v1", "index": 2,
+           "rounds": [{"round": 1, "attempt_id": "att-a", "score": 0.0192},
+                      {"round": 2, "attempt_id": "att-b", "score": 0.0096}]})
+    write(run / "control/monitor_result.json",
+          {"ok": False, "stop": "task_finalization_failed",
+           "task_finalization": {"activations": [{"id": "a001", "kind": "round",
+                                                  "decision": {"kind": "commit", "version": "v001"}}]}})
+    journal(run / "ledger.jsonl",
+            [{"ts": 1000.0, "kind": "note", "wall_s": 0.0, "gpu_s": 0.0, "tokens": 0},
+             {"ts": 8200.0, "kind": "llm", "wall_s": 7200.0, "gpu_s": 0.0, "tokens": 1500},
+             {"ts": 8200.0, "kind": "lease", "wall_s": 7200.0, "gpu_s": 0.0, "tokens": 0,
+              "note": "role=agent state=RELEASED"}])
+    (run / "children/l001-abc").mkdir(parents=True)
+    return run
+
+
+def plain_run(root: Path, name: str = "single-demo") -> Path:
+    """A run with no layer above it, whose attempts are only in the trajectory."""
+    run = root / name
+    write(run / "control/run_config.json",
+          {"package": "/somewhere/examples/task_packages/rsibench_aime26_harbor",
+           "agent": {"harness": "dsh", "driver": {"model": "deepseek-v4.1-flash"}}})
+    # Enough filler that the first attempt sits beyond the tail window.
+    rows = [{"ts": "x", "event": "infer.status", "ok": True} for _ in range(6000)]
+    rows.insert(0, {"event": "eval.last_result", "attempt_id": "eval-1", "aggregate": 0.0333})
+    rows.insert(1, {"event": "reference_completed", "attempt_id": "ref-1",
+                    "metrics": {"accuracy": 0.3167}})
+    # The same attempt reported twice must count once.
+    rows += [{"event": "eval.last_result", "attempt_id": "eval-2", "metrics": {"accuracy": 0.6333}},
+             {"event": "eval.last_result", "attempt_id": "eval-2", "metrics": {"accuracy": 0.6333}}]
+    journal(run / "monitor_trajectory.jsonl", rows)
+    journal(run / "ledger.jsonl", [{"ts": 10.0, "kind": "note", "wall_s": 0.0}])
+    return run
+
+
+def test_a_stacks_height_is_the_top_layers_index_not_the_config_nesting(tmp_path):
+    """A stack nests through child runs, so one config wrapper can mean three layers."""
+    run = layered_run(tmp_path)
+    facts = read_facts(run)
+    assert facts.layers == 3
+    # Not "rsi_layer", which is what every layer of the stack is configured as.
+    assert facts.task == "fewshots_p008_aes_sbox_circuit"
+    assert facts.harness == "claude-code" and facts.model == "claude-opus-5-5"
+    assert facts.scores == (0.0192, 0.0096)
+    assert facts.stop == "task_finalization_failed"
+    assert facts.children == 1
+    assert len(facts.activations) == 1
+
+
+def test_an_attempt_at_the_top_of_a_long_journal_is_still_counted(tmp_path):
+    """A tail-only reader would lose the first attempts of a long run."""
+    run = plain_run(tmp_path)
+    assert (run / "monitor_trajectory.jsonl").stat().st_size > 256 * 1024
+    facts = read_facts(run)
+    # Two distinct attempts; the duplicate report and the reference are not attempts.
+    assert sorted(facts.scores) == [0.0333, 0.6333]
+    assert facts.layers == 1
+
+
+def test_the_listing_says_nothing_about_a_runs_environment(tmp_path):
+    """Whatever a run config carries beside the description stays unread."""
+    layered_run(tmp_path)
+    blob = json.dumps([vars(item) | {"path": str(item.path)} for item in list_facts(tmp_path)],
+                      default=str)
+    assert "must-never-be-read" not in blob and "SECRET_LOOKING_VALUE" not in blob
+
+
+def test_scores_read_as_a_count_and_a_range_without_assuming_a_direction(tmp_path):
+    """A gap task improves downwards, an accuracy task upwards; the column claims neither."""
+    facts = read_facts(layered_run(tmp_path))
+    assert score_text(facts) == "2 0.0096…0.0192"
+    facts.scores = ()
+    assert score_text(facts) == "0"
+
+
+def store_with_shared_payload(tmp_path):
+    """Two runs linking one store object, and one run holding a file of its own."""
+    store, runs = tmp_path / "store", tmp_path / "runs"
+    (store / "objects/aa").mkdir(parents=True)
+    shared = store / "objects/aa/payload"
+    shared.write_bytes(b"s" * 4096)
+    (store / "objects/aa/complete").write_text("", encoding="utf-8")
+    for name in ("run-one", "run-two"):
+        run = runs / name
+        (run / "control").mkdir(parents=True)
+        os.link(shared, run / "linked.bin")
+    (runs / "run-one/own.bin").write_bytes(b"o" * 2048)
+    return runs, store
+
+
+def test_the_consoles_sizes_are_the_same_accounting_as_storage_status(tmp_path):
+    """The scanner must not grow a second opinion about what a release frees."""
+    runs, store = store_with_shared_payload(tmp_path)
+    report = {item["run"]: item for item in storage.status(runs, store)["runs"]}
+    scan = SizeScan(runs, store)
+    scan.run()
+    assert scan.reclaim == {name: item["reclaim_if_released_bytes"] for name, item in report.items()}
+    # A payload two runs link comes back on neither release.
+    assert scan.reclaim["run-two"] == 0
+    assert scan.reclaim["run-one"] == 2048
+    assert scan.total["run-one"] == 4096 + 2048
+
+
+def test_release_refuses_a_pinned_or_busy_run_through_the_storage_guards(tmp_path, monkeypatch):
+    """The console adds no path around the guards that protect a run."""
+    runs, store = store_with_shared_payload(tmp_path)
+    run = runs / "run-one"
+    asked = []
+
+    class Window:
+        def getmaxyx(self):
+            return (24, 100)
+
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(Console, "ask", lambda self, window, prompt: asked.pop(0))
+
+    storage.pin(run)
+    asked[:] = ["delete"]
+    console.release(Window(), read_facts(run))
+    assert "pinned" in console.message and run.is_dir()
+
+    storage.pin(run, remove=True)
+    monkeypatch.setattr(storage, "controller_active", lambda path: True)
+    asked[:] = ["delete"]
+    console.release(Window(), read_facts(run))
+    assert "controller" in console.message and run.is_dir()
+
+
+def test_delete_happens_only_when_the_run_name_is_typed_back(tmp_path, monkeypatch):
+    """A y/n is too cheap a gate for an irreversible removal."""
+    runs, store = store_with_shared_payload(tmp_path)
+    run = runs / "run-one"
+    os.utime(run / "control", (time.time() - 10000, time.time() - 10000))
+    answers = []
+
+    class Window:
+        def getmaxyx(self):
+            return (24, 100)
+
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(Console, "ask", lambda self, window, prompt: answers.pop(0))
+    monkeypatch.setattr(storage, "controller_active", lambda path: False)
+
+    answers[:] = ["delete", "yes"]
+    console.release(Window(), read_facts(run))
+    assert console.message == "cancelled" and run.is_dir()
+
+    answers[:] = ["delete", "run-one"]
+    console.release(Window(), read_facts(run))
+    assert not run.is_dir() and "deleted run-one" in console.message
+    # The shared payload stays: the other run still links it.
+    assert (store / "objects/aa/payload").is_file()
+
+
+def test_collecting_says_so_when_every_payload_is_still_linked(tmp_path, monkeypatch):
+    runs, store = store_with_shared_payload(tmp_path)
+
+    class Window:
+        def getmaxyx(self):
+            return (24, 100)
+
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(Console, "ask", lambda self, window, prompt: pytest.fail("must not ask"))
+    console.collect(Window())
+    assert "still linked" in console.message
+def test_a_finished_scan_is_remembered_and_the_next_console_starts_from_it(tmp_path):
+    """Measuring a full volume takes tens of minutes; a console that forgot would be useless."""
+    runs, store = store_with_shared_payload(tmp_path)
+    cache = tmp_path / "cache/sizes.json"
+    scan = SizeScan(runs, store, cache=cache)
+    scan.run()
+    remembered = load_sizes(cache)
+    assert remembered["total"]["run-one"] == 4096 + 2048
+    assert remembered["reclaim"] == scan.reclaim
+    assert remembered["measured_at"] > 0
+
+    console = Console(runs, store, quiet_s=0.0, cache=cache)
+    assert {item.name: item.reclaim_bytes for item in console.facts} == scan.reclaim
+
+
+def test_a_missing_or_damaged_cache_is_not_an_error(tmp_path):
+    runs, store = store_with_shared_payload(tmp_path)
+    assert load_sizes(tmp_path / "cache/none.json") == {}
+    damaged = tmp_path / "cache/bad.json"
+    damaged.parent.mkdir(parents=True)
+    damaged.write_text("{not json", encoding="utf-8")
+    assert load_sizes(damaged) == {}
+    console = Console(runs, store, quiet_s=0.0, cache=damaged)
+    assert all(item.total_bytes is None for item in console.facts)
+
+
+def test_the_cache_is_separate_for_each_pair_of_roots(tmp_path):
+    assert cache_path(tmp_path, tmp_path / "a") != cache_path(tmp_path, tmp_path / "b")
+
+
+def test_the_progress_line_names_the_phase_rather_than_looking_stuck(tmp_path):
+    """Indexing the store happens before any run is measured, and takes minutes."""
+    runs, store = store_with_shared_payload(tmp_path)
+    scan = SizeScan(runs, store)
+    assert scan.progress() == "indexing store"
+    scan.run()
+    assert scan.progress() == ""
+
+
+def test_the_roots_come_from_the_site_profile_so_neither_is_typed_by_hand(tmp_path):
+    """Both roots are written down already; a mistyped path is a needless way to fail."""
+    profile = tmp_path / "site.json"
+    profile.write_text(json.dumps({
+        "schema_version": "rsiplat.site.v1",
+        "runs_root": "/somewhere/rsi/runs",
+        "values": {"rsi_root": "/somewhere/rsi"},
+    }), encoding="utf-8")
+    runs_root, store = site_roots(profile)
+    assert runs_root == Path("/somewhere/rsi/runs")
+    # Where every run config puts it: {site:rsi_root}/artifact_objects.
+    assert store == Path("/somewhere/rsi/artifact_objects")
+
+
+def test_a_profile_that_records_neither_root_is_skipped_rather_than_half_used(tmp_path):
+    profile = tmp_path / "site.json"
+    profile.write_text(json.dumps({"runs_root": "/only/this"}), encoding="utf-8")
+    assert site_roots(profile) == (None, None)
+    damaged = tmp_path / "bad.json"
+    damaged.write_text("{not json", encoding="utf-8")
+    assert site_roots(damaged) == (None, None)
