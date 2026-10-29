@@ -266,6 +266,22 @@ def budget(run: Path) -> dict:
     return _cached(run / "ledger.jsonl", "budget", compute)
 
 
+def chart(run: Path) -> dict:
+    """The Monitor's step chart for this run: attempts, effort, best-so-far, rationales.
+
+    Reading it costs a pass over the submission audit, the trajectory and every
+    ledger of the stack, so it is recomputed only when the run's own journals
+    change. A run with no scored submission answers with its status, not an error.
+    """
+    def compute():
+        from rsiplat.monitoring.curves import step_chart
+        try:
+            return step_chart(run)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return {"status": "unavailable", "reason": f"{type(error).__name__}: {error}"}
+    return _cached(run / "gate_audit.jsonl", "chart", compute)
+
+
 def live_runs() -> set:
     """Run directories a controller process is working on right now.
 
@@ -307,5 +323,5 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["ACTIVITY", "RunFacts", "ago", "budget", "clock", "counts", "human", "list_facts",
-           "live_runs", "read_facts", "stream_lines", "tail_lines"]
+__all__ = ["ACTIVITY", "RunFacts", "ago", "budget", "chart", "clock", "counts", "human",
+           "list_facts", "live_runs", "read_facts", "stream_lines", "tail_lines"]

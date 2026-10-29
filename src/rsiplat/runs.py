@@ -10,16 +10,19 @@ Enter watches one the way ``top`` watches processes; ``d`` releases one the way
 and a run whose evidence changed within the quiet period, and which knows that a
 frozen payload shared with other runs comes back only once nothing links it.
 
-Sizes arrive while you read: measuring a full volume takes minutes, so the list
-appears at once and each run's bytes land as they are counted. ``size`` is what
-the run holds; ``reclaim`` is what releasing it would actually free, and it stays
-a dash until the whole volume has been attributed -- those two numbers differ by
-however much the run shares with its neighbours.
+Sizes are asked for, not assumed: measuring a full volume reads every file of
+every run, so the plain listing neither scans nor shows them, and ``--sizes``
+(or ``z`` once open) turns them on. They then arrive while you read, starting
+from what the last scan measured. ``size`` is what the run holds; ``reclaim`` is
+what releasing it would actually free, and it stays a dash until the whole
+volume has been attributed -- the two differ by however much the run shares with
+its neighbours.
 
 Nothing is removed without a confirmation typed here, and deleting a run asks for
 its name in full.
 
-usage: python -m rsiplat.runs            # both roots from the site profile
+usage: python -m rsiplat.runs            # list runs; no disk scan
+       python -m rsiplat.runs --sizes   # also measure what each one holds
        python -m rsiplat.runs --runs-root RUNS --store STORE
 """
 
@@ -37,12 +40,15 @@ import time
 from pathlib import Path
 
 from rsiplat import storage
-from rsiplat.run_facts import (RunFacts, ago, budget, clock, counts, human, list_facts, live_runs,
-                               read_facts, tail_lines)
+from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
+from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, human, list_facts,
+                               live_runs, read_facts, tail_lines)
 
 REFRESH_MS = 1000
-#: Sort orders the list cycles through.
+#: Sort orders the list cycles through; "size" only once sizes are measured.
 ORDERS = ("activity", "size", "name", "scores")
+#: The improvement column's heading; an f-string expression may not hold an escape.
+DELTA = "\u0394"
 #: Where a finished scan leaves its numbers for the next console.
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "rsiplat"
 
@@ -118,6 +124,7 @@ class SizeScan(threading.Thread):
         self.indexed = False
         self.error = ""
         self.finished = False
+        self.stopped = threading.Event()
 
     def run(self) -> None:
         try:
@@ -131,6 +138,8 @@ class SizeScan(threading.Thread):
                                       "bytes": sum(size for _sha, size, _path in index.values())}
             usage = {}
             for run in runs:
+                if self.stopped.is_set():
+                    return  # asked to stop: partial numbers are not worth remembering
                 measured = storage.run_usage(run, index)
                 usage[run.name] = measured
                 with self.lock:
@@ -178,6 +187,34 @@ class SizeScan(threading.Thread):
             return dict(self.store_summary)
 
 
+class Palette:
+    """Named colours, and the same names as plain attributes where there are none.
+
+    A terminal without colour still gets bold and dim, so every distinction the
+    screen makes survives; nothing is signalled by colour alone.
+    """
+
+    NAMES = ("head", "good", "warn", "bad", "accent", "muted")
+
+    def __init__(self):
+        self.pairs = {}
+        try:
+            if not curses.has_colors():
+                return
+            curses.start_color()
+            curses.use_default_colors()
+            wanted = (curses.COLOR_CYAN, curses.COLOR_GREEN, curses.COLOR_YELLOW,
+                      curses.COLOR_RED, curses.COLOR_CYAN, curses.COLOR_BLUE)
+            for index, (name, colour) in enumerate(zip(self.NAMES, wanted), start=1):
+                curses.init_pair(index, colour, -1)
+                self.pairs[name] = curses.color_pair(index)
+        except curses.error:
+            self.pairs = {}
+
+    def __call__(self, name: str = "", attr: int = 0) -> int:
+        return self.pairs.get(name, 0) | attr
+
+
 def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
     """Write clipped to the window; the bottom-right cell would otherwise raise."""
     height, width = window.getmaxyx()
@@ -200,11 +237,13 @@ def score_text(facts: RunFacts) -> str:
 class Console:
     """The screen, its selection, and the actions reachable from it."""
 
-    def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None):
+    def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None,
+                 sizes: bool = False):
         self.runs_root, self.store = Path(runs_root), Path(store)
         self.quiet_s = quiet_s
         self.cache = cache
-        self.remembered = load_sizes(cache) if cache else {}
+        self.show_sizes = sizes
+        self.remembered = load_sizes(cache) if (cache and sizes) else {}
         self.facts: list[RunFacts] = []
         self.live: set = set()
         self.order = "activity"
@@ -213,6 +252,9 @@ class Console:
         self.offset = 0
         self.message = ""
         self.scan: SizeScan | None = None
+        # Replaced with a Palette once curses has a terminal; until then every
+        # name resolves to its plain attribute, which is what a pipe or a test gets.
+        self.ink = lambda name="", attr=0: attr
         self.reload()
 
     # Data ------------------------------------------------------------------
@@ -225,10 +267,32 @@ class Console:
         for item in self.facts:
             item.total_bytes = (self.remembered.get("total") or {}).get(item.name)
             item.reclaim_bytes = (self.remembered.get("reclaim") or {}).get(item.name)
-        if self.scan is None or self.scan.finished:
+        if self.show_sizes and (self.scan is None or self.scan.finished):
             self.scan = SizeScan(self.runs_root, self.store, cache=self.cache)
             self.scan.start()
         self.resort()
+
+    def measure(self, on: bool) -> None:
+        """Turn the size columns on or off, starting or stopping the scan with them."""
+        self.show_sizes = on
+        if on:
+            self.remembered = load_sizes(self.cache) if self.cache else {}
+            self.reload()
+            self.message = "measuring; the columns fill in as runs are counted"
+            return
+        if self.scan is not None and not self.scan.finished:
+            self.scan.stopped.set()
+        self.scan = None
+        for item in self.facts:
+            item.total_bytes = item.reclaim_bytes = None
+        if self.order == "size":
+            self.order = "activity"
+        self.message = "sizes off; nothing is reading the disk"
+
+    @property
+    def orders(self) -> tuple:
+        """Sorting by size means nothing until something has measured it."""
+        return ORDERS if self.show_sizes else tuple(name for name in ORDERS if name != "size")
 
     def resort(self) -> None:
         if self.scan:
@@ -278,10 +342,12 @@ class Console:
             head += f" · sizes {ago(time.time() - measured_at)} old · {progress}"
         elif progress:
             head += " · " + progress
-        put(window, 0, 0, head.ljust(width - 1), curses.A_REVERSE)
+        put(window, 0, 0, head.ljust(width - 1), self.ink("head", curses.A_REVERSE | curses.A_BOLD))
         columns = (f"{'run':<34}{'task':<22}{'driver':<26}{'L':>2} {'state':<9}"
-                   f"{'started':<13}{'h':>5} {'scored':<16}{'size':>7}{'reclaim':>9}")
-        put(window, 1, 0, columns, curses.A_BOLD)
+                   f"{'started':<13}{'h':>5} {'scored':<16}{'trend':<10}")
+        if self.show_sizes:
+            columns += f"{'size':>7}{'reclaim':>9}"
+        put(window, 1, 0, columns, self.ink("muted", curses.A_BOLD))
 
         body = max(1, height - 4)
         self.cursor = max(0, min(self.cursor, max(0, len(rows) - 1)))
@@ -293,17 +359,115 @@ class Console:
             text = (f"{item.name[:33]:<34}{item.task[:21]:<22}"
                     f"{(item.harness + '/' + item.model)[:25]:<26}{item.layers:>2} "
                     f"{(state + marks)[:8]:<9}{clock(item.started):<13}{hours:>5} "
-                    f"{score_text(item)[:15]:<16}{human(item.total_bytes):>7}"
-                    f"{human(item.reclaim_bytes):>9}")
-            attr = curses.A_REVERSE if self.offset + line == self.cursor else 0
+                    f"{score_text(item)[:15]:<16}{sparkline(item.scores, 9):<10}")
+            if self.show_sizes:
+                text += f"{human(item.total_bytes):>7}{human(item.reclaim_bytes):>9}"
+            selected = self.offset + line == self.cursor
+            attr = self.ink("good" if self.is_live(item) else
+                            "muted" if item.released else
+                            "warn" if item.stop else "")
             if self.is_live(item):
                 attr |= curses.A_BOLD
+            if selected:
+                attr = curses.A_REVERSE | (curses.A_BOLD if self.is_live(item) else 0)
             put(window, line + 2, 0, text, attr)
 
         footer = self.message or ("enter watch · d release · p pin · g collect store · s sort:"
-                                  + self.order + " · / filter · r reload · q quit")
-        put(window, height - 1, 0, footer[:width - 1].ljust(width - 1), curses.A_REVERSE)
+                                  + self.order + " · / filter · z sizes:"
+                                  + ("on" if self.show_sizes else "off")
+                                  + " · r reload · q quit")
+        put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
+            self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
+
+    def pane(self, window, line: int, title: str, right: str = "") -> int:
+        """A titled rule across the screen; returns the next line to write on."""
+        _height, width = window.getmaxyx()
+        room = max(0, width - 1)
+        left = f"\u2500\u2500 {title} " if title else "\u2500" * 3
+        tail = f" {right} \u2500\u2500" if right else ""
+        middle = "\u2500" * max(0, room - len(left) - len(tail))
+        put(window, line, 0, (left + middle + tail)[:room], self.ink("muted"))
+        if title:
+            put(window, line, 3, title, self.ink("accent", curses.A_BOLD))
+        if right:
+            put(window, line, max(0, room - len(tail) + 1), right, self.ink("muted"))
+        return line + 1
+
+    def draw_curve(self, window, line: int, curve: dict, width: int, height: int) -> int:
+        """Best-so-far score against the tokens the whole stack had spent by then."""
+        points = [point for point in (curve.get("points") or ())
+                  if isinstance(point.get("best"), (int, float))
+                  or isinstance(point.get("score"), (int, float))]
+        if not points:
+            reason = curve.get("status") or "no scores yet"
+            put(window, line, 2, f"no research curve yet ({reason})", self.ink("muted"))
+            return line + 1
+        series = [(float(point.get("stack_tokens") or 0),
+                   float(point["best"] if isinstance(point.get("best"), (int, float)) else point["score"]))
+                  for point in points]
+        metric = str(curve.get("metric") or "score")
+        direction = str(curve.get("direction") or "")
+        best = series[-1][1]
+        line = self.pane(window, line, f"{metric} · best {best:.6g} · against the stack's tokens",
+                         f"{len(points)} attempts · {direction}" if direction else f"{len(points)} attempts")
+        plot_width = max(10, width - 12)
+        samples = step_samples(series, plot_width)
+        numbers = [value for value in samples if value is not None]
+        low, high = (min(numbers), max(numbers)) if numbers else (0.0, 1.0)
+        # Height means "better", not "larger": a minimised metric is plotted
+        # upside down so progress still rises. The labels stay the real numbers.
+        falling = direction == "minimize"
+        drawn = [None if value is None else -value for value in samples] if falling else samples
+        top, bottom = (low, high) if falling else (high, low)
+        rows = area(drawn, width=plot_width, height=height)
+        for index, row in enumerate(rows):
+            # Label the top and bottom of the value axis, nothing in between.
+            label = f"{top:.4g}" if index == 0 else (f"{bottom:.4g}" if index == len(rows) - 1 else "")
+            put(window, line, 0, f"{label:>9} \u2502", self.ink("muted"))
+            put(window, line, 11, row, self.ink("good"))
+            line += 1
+        left, right = series[0][0], series[-1][0]
+        put(window, line, 0, " " * 9 + " \u2570" + "\u2500" * plot_width, self.ink("muted"))
+        line += 1
+        put(window, line, 11, ticks([x for x, _ in series], left, right, plot_width), self.ink("accent"))
+        line += 1
+        put(window, line, 11, axis(left, right, plot_width, unit=lambda value: f"{value / 1e6:.3g}M tok"),
+            self.ink("muted"))
+        return line + 1
+
+    def draw_attempts(self, window, line: int, curve: dict, width: int, room: int) -> int:
+        """Every submission with its score, whether it improved, and what it changed."""
+        points = list(curve.get("points") or ())
+        if not points:
+            return line
+        line = self.pane(window, line, "attempts")
+        put(window, line, 2, f"{'#':>3}  {'at':<13}{'score':<12}{DELTA:<3}what changed",
+            self.ink("muted", curses.A_BOLD))
+        line += 1
+        for point in points[-max(1, room - 2):]:
+            improved, kind = point.get("improved"), str(point.get("kind") or "")
+            mark, ink = (" ", "muted")
+            if improved is True:
+                mark, ink = "\u2191", "good"
+            elif improved is False:
+                mark, ink = "\u2013", "muted"
+            index = "ref" if kind == "reference" else str(point.get("index") or "?")
+            score = point.get("score")
+            label = str(point.get("label") or point.get("changed_surface") or "")
+            if point.get("selected"):
+                label = "\u2605 " + label
+            put(window, line, 2,
+                f"{index:>3}  {str(point.get('submitted_at') or '')[11:19]:<13}"
+                f"{(format(score, '.6g') if isinstance(score, (int, float)) else '-'):<12}"
+                f"{mark:<3}{label[:max(0, width - 36)]}",
+                self.ink(ink if kind != "reference" else "muted"))
+            line += 1
+        for item in curve.get("pending") or ():
+            put(window, line, 2, f"{'':>3}  {'submitted':<13}{'pending':<12}   "
+                                 f"{str(item.get('attempt_id') or '')[:40]}", self.ink("warn"))
+            line += 1
+        return line
 
     def draw_run(self, window, facts: RunFacts) -> None:
         window.erase()
@@ -311,66 +475,80 @@ class Console:
         live = self.is_live(facts)
         tally = counts(facts.path)
         charged = budget(facts.path)
-        put(window, 0, 0, f"{facts.name}".ljust(width - 1), curses.A_REVERSE)
+        curve = chart(facts.path)
+        stack_tokens = curve.get("total_tokens") if isinstance(curve.get("total_tokens"), (int, float)) else 0
+        state = "running" if live else facts.state
+        state_ink = "good" if live else ("warn" if facts.stop else "muted")
+
+        put(window, 0, 0, f" {facts.name} ".ljust(width - 1),
+            self.ink("head", curses.A_REVERSE | curses.A_BOLD))
+        put(window, 0, max(0, width - 2 - len(state) - len(ago(facts.idle_s)) - 9),
+            f" {state} \u00b7 idle {ago(facts.idle_s)} ", self.ink("head", curses.A_REVERSE))
+
         line = 2
-        for text in (
-            f"task     {facts.task}",
-            f"driver   {facts.harness} / {facts.model}   layers {facts.layers}"
-            + (f"   children {facts.children}" if facts.children else ""),
-            f"state    {'running' if live else facts.state}"
-            + (f" ({facts.stop})" if facts.stop else "")
-            + f"   idle {ago(facts.idle_s)}"
-            + ("   pinned" if facts.pinned else "") + ("   released" if facts.released else ""),
-            f"window   {clock(facts.started)} → {clock(facts.ended)}"
-            + (f"   {facts.hours:.1f}h" if facts.hours is not None else ""),
-            f"charged  wall {charged['wall_s'] / 3600:.1f}h   gpu {charged['gpu_s'] / 3600:.1f}h"
-            f"   tokens {charged['tokens']:,.0f}",
-            f"calls    {tally['llm_request']} requests   {tally['llm']} answers"
-            f"   {tally['turn_error']} turn_error   {tally['driver_upstream_failure']} upstream_failure"
-            f"   {tally['refusal']} refusals",
-            f"holds    {human(facts.total_bytes)}   reclaim on release {human(facts.reclaim_bytes)}",
+        marks = "  ".join(filter(None, (f"{facts.layers} layers" if facts.layers > 1 else "single layer",
+                                        f"{facts.children} child runs" if facts.children else "",
+                                        "pinned" if facts.pinned else "",
+                                        "released" if facts.released else "")))
+        for label, body, ink in (
+            ("task", facts.task, "accent"),
+            ("driver", f"{facts.harness} / {facts.model}   {marks}", ""),
+            ("state", f"{state}" + (f" ({facts.stop})" if facts.stop else ""), state_ink),
+            ("window", f"{clock(facts.started)} \u2192 {clock(facts.ended)}"
+                       + (f"   {facts.hours:.1f}h" if facts.hours is not None else "")
+                       + f"   wall {charged['wall_s'] / 3600:.1f}h   gpu {charged['gpu_s'] / 3600:.1f}h", ""),
+            ("tokens", f"{charged['tokens']:,.0f} this layer"
+                       + (f"   {stack_tokens:,.0f} whole stack" if stack_tokens else ""), ""),
+            ("calls", f"{tally['llm_request']} requests   {tally['llm']} answers"
+                      + ("   (this layer; each layer keeps its own ledger)"
+                         if facts.layers > 1 else ""), ""),
+            ("health", f"{tally['turn_error']} turn_error   {tally['driver_upstream_failure']}"
+                       f" upstream_failure   {tally['refusal']} refusals",
+             "bad" if tally["turn_error"] or tally["driver_upstream_failure"] else "good"),
         ):
-            put(window, line, 2, text)
+            put(window, line, 2, f"{label:<9}", self.ink("muted"))
+            put(window, line, 12, body, self.ink(ink))
+            line += 1
+        if self.show_sizes:
+            put(window, line, 2, f"{'holds':<9}", self.ink("muted"))
+            put(window, line, 12, f"{human(facts.total_bytes)}   reclaim on release "
+                                  f"{human(facts.reclaim_bytes)}", self.ink())
             line += 1
 
         line += 1
-        put(window, line, 2, "rounds", curses.A_BOLD)
-        line += 1
-        for item in facts.rounds[-8:]:
-            score = item.get("score")
-            put(window, line, 4, f"{item.get('round', '?'):>3}  {item.get('at', '') or '':<22}"
-                                 f"{score if score is None else format(score, '.6g'):<12}"
-                                 f"{str(item.get('changed_surface') or '')[:width - 46]}")
-            line += 1
-        if not facts.rounds:
-            put(window, line, 4, "none")
-            line += 1
+        if height - line > 12:
+            line = self.draw_curve(window, line, curve, width, min(5, (height - line) // 4)) + 1
 
-        if facts.activations:
-            line += 1
-            put(window, line, 2, "layer activations", curses.A_BOLD)
-            line += 1
-            for item in facts.activations[-5:]:
+        activations = facts.activations
+        room = height - line - 2 - (len(activations[-4:]) + 2 if activations else 0) - 4
+        if room > 3:
+            line = self.draw_attempts(window, line, curve, width, min(room, 10)) + 1
+
+        if activations and height - line > 4:
+            line = self.pane(window, line, "layer activations")
+            for item in activations[-4:]:
                 decision = item.get("decision") or {}
-                put(window, line, 4, f"{str(item.get('id') or ''):<6}{str(item.get('kind') or ''):<7}"
-                                     f"{str(decision.get('kind') or ''):<8}"
-                                     f"{str(decision.get('note') or '')[:width - 32]}")
+                kind = str(decision.get("kind") or "")
+                put(window, line, 2, f"{str(item.get('id') or ''):<6}{str(item.get('kind') or ''):<7}"
+                                     f"{kind:<8}{str(decision.get('note') or '')[:max(0, width - 26)]}",
+                    self.ink("good" if kind == "commit" else "muted"))
                 line += 1
+            line += 1
 
-        line += 1
-        put(window, line, 2, "recent", curses.A_BOLD)
-        line += 1
-        room = height - line - 2
-        if room > 0:
-            for row in tail_lines(facts.path / "ledger.jsonl", limit=room):
-                put(window, line, 4, f"{clock(row.get('ts'), '%H:%M:%S'):<10}"
-                                     f"{str(row.get('kind') or ''):<14}{str(row.get('note') or '')[:width - 32]}")
+        if height - line > 3:
+            line = self.pane(window, line, "recent")
+            for row in tail_lines(facts.path / "ledger.jsonl", limit=max(1, height - line - 2)):
+                note = str(row.get("note") or "")
+                put(window, line, 2, f"{clock(row.get('ts'), '%H:%M:%S'):<10}"
+                                     f"{str(row.get('kind') or ''):<14}{note[:max(0, width - 28)]}",
+                    self.ink("warn" if "error" in note or "FAILED" in note else "muted"))
                 line += 1
-                if line >= height - 2:
+                if line >= height - 1:
                     break
 
-        footer = self.message or "d release · p pin · r reload · q back"
-        put(window, height - 1, 0, footer[:width - 1].ljust(width - 1), curses.A_REVERSE)
+        footer = self.message or "d release \u00b7 p pin \u00b7 r reload \u00b7 q back"
+        put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
+            self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
 
     # Actions ---------------------------------------------------------------
@@ -468,6 +646,7 @@ class Console:
     # Loop ------------------------------------------------------------------
 
     def loop(self, window) -> None:
+        self.ink = Palette()
         curses.curs_set(0)
         window.nodelay(True)
         window.timeout(REFRESH_MS)
@@ -525,7 +704,10 @@ class Console:
             elif key in (curses.KEY_ENTER, 10, 13):
                 watching = self.selected
             elif key == ord("s"):
-                self.order = ORDERS[(ORDERS.index(self.order) + 1) % len(ORDERS)]
+                orders = self.orders
+                self.order = orders[(orders.index(self.order) + 1) % len(orders)]
+            elif key == ord("z"):
+                self.measure(not self.show_sizes)
             elif key == ord("/"):
                 self.filter = self.ask(window, "filter:")
                 self.cursor = 0
@@ -545,6 +727,9 @@ def main(argv=None) -> int:
     parser.add_argument("--runs-root", help="default: the site profile's runs_root")
     parser.add_argument("--store", help="default: the site profile's rsi_root/artifact_objects")
     parser.add_argument("--site", help="a site profile to read the roots from")
+    parser.add_argument("--sizes", action="store_true",
+                        help="also measure what each run holds and what releasing it would free;"
+                             " this reads every file under the runs root, which takes minutes")
     parser.add_argument("--quiet-s", type=float, default=3600.0,
                         help="a run whose evidence changed this recently is not released")
     parser.add_argument("--list", action="store_true",
@@ -571,7 +756,8 @@ def main(argv=None) -> int:
                   f"{(item.harness + '/' + item.model)[:27]:<28}{item.layers:>2} "
                   f"{state:<10}{clock(item.started):<13}{hours:>6} {score_text(item)}")
         return 0
-    console = Console(runs_root, store, quiet_s=args.quiet_s, cache=cache_path(runs_root, store))
+    console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
+                      cache=cache_path(runs_root, store))
     curses.wrapper(console.loop)
     return 0
 

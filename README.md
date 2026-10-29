@@ -253,7 +253,7 @@ src/rsiplat/
 ├── task_setups/, task_evaluations/, score_backends/ 通用任务准备、注册的评测插件与评分实现
 ├── layers.py, child_runs.py, self_iteration.py      多层栈与自我迭代
 ├── run_nodes.py, storage.py                         运行节点分叉、存储上限与回收
-├── runs.py, run_facts.py                            终端里的运行控制台（列出、观察、回收）
+├── runs.py, run_facts.py, run_chart.py              终端里的运行控制台（列出、观察、回收）
 └── monitoring/                                      只读 Monitor 控制台（无外部依赖）
 examples/
 ├── task_packages/     每个任务一个目录

@@ -216,7 +216,7 @@ def test_a_finished_scan_is_remembered_and_the_next_console_starts_from_it(tmp_p
     assert remembered["reclaim"] == scan.reclaim
     assert remembered["measured_at"] > 0
 
-    console = Console(runs, store, quiet_s=0.0, cache=cache)
+    console = Console(runs, store, quiet_s=0.0, cache=cache, sizes=True)
     assert {item.name: item.reclaim_bytes for item in console.facts} == scan.reclaim
 
 
@@ -227,7 +227,7 @@ def test_a_missing_or_damaged_cache_is_not_an_error(tmp_path):
     damaged.parent.mkdir(parents=True)
     damaged.write_text("{not json", encoding="utf-8")
     assert load_sizes(damaged) == {}
-    console = Console(runs, store, quiet_s=0.0, cache=damaged)
+    console = Console(runs, store, quiet_s=0.0, cache=damaged, sizes=True)
     assert all(item.total_bytes is None for item in console.facts)
 
 
@@ -265,3 +265,43 @@ def test_a_profile_that_records_neither_root_is_skipped_rather_than_half_used(tm
     damaged = tmp_path / "bad.json"
     damaged.write_text("{not json", encoding="utf-8")
     assert site_roots(damaged) == (None, None)
+
+
+def test_opening_the_console_reads_no_run_size_at_all(tmp_path):
+    """Measuring a volume reads every file of every run; the plain listing must not."""
+    runs, store = store_with_shared_payload(tmp_path)
+    console = Console(runs, store, quiet_s=0.0, cache=tmp_path / "c.json")
+    assert console.show_sizes is False
+    assert console.scan is None, "no scan may start before it is asked for"
+    assert all(item.total_bytes is None and item.reclaim_bytes is None for item in console.facts)
+    # Sorting by a number nothing has measured is not offered.
+    assert "size" not in console.orders
+
+
+def test_asking_for_sizes_starts_the_scan_and_withdrawing_stops_it(tmp_path):
+    runs, store = store_with_shared_payload(tmp_path)
+    console = Console(runs, store, quiet_s=0.0, cache=tmp_path / "c.json")
+    console.measure(True)
+    assert console.show_sizes and console.scan is not None
+    assert "size" in console.orders
+    console.scan.join(timeout=30)
+    console.resort()  # what each redraw does, and where measured bytes reach the rows
+    assert any(item.total_bytes for item in console.facts)
+
+    console.order = "size"
+    console.measure(False)
+    assert console.show_sizes is False and console.scan is None
+    assert all(item.total_bytes is None for item in console.facts)
+    # A sort that is no longer offered must not be left selected.
+    assert console.order == "activity"
+
+
+def test_a_scan_asked_to_stop_remembers_nothing(tmp_path):
+    """Half a volume's numbers must not be cached as if they were the whole."""
+    runs, store = store_with_shared_payload(tmp_path)
+    cache = tmp_path / "c.json"
+    scan = SizeScan(runs, store, cache=cache)
+    scan.stopped.set()
+    scan.run()
+    assert load_sizes(cache) == {}
+    assert scan.reclaim == {}

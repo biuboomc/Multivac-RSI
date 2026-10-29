@@ -65,30 +65,48 @@ staging 同样移入；删除在 trash 中超过 24 小时的条目。`--apply` 
 ## 终端控制台
 
 `python -m rsiplat.runs` 是上面这些操作的交互式入口，一屏列出全部运行，选中一个
-可以观察或回收。它不绕过任何守卫：删除仍然经由 `storage.release`，仍然拒绝被 pin
-的运行、控制器还活着的运行、以及证据在静默期内变动过的运行。
+可以观察或回收。两个根目录默认从站点配置读（`runs_root` 与 `values.rsi_root`），
+不需要手写。它不绕过任何守卫：删除仍然经由 `storage.release`，仍然拒绝被 pin 的
+运行、控制器还活着的运行、以及证据在静默期内变动过的运行。
 
 ```bash
-python -m rsiplat.runs --runs-root /path/to/runs --store /path/to/artifact_objects
-python -m rsiplat.runs --runs-root ... --store ... --list   # 打印一次表格后退出
+python -m rsiplat.runs                      # 列出运行；不读任何体积
+python -m rsiplat.runs --sizes              # 同时测量体积（会扫全卷，数十分钟）
+python -m rsiplat.runs --list               # 打印一次表格后退出
+python -m rsiplat.runs --runs-root R --store S   # 不用站点配置时显式指定
 ```
 
 | 键 | 作用 |
 | --- | --- |
 | `↑` `↓` `j` `k` `PgUp` `PgDn` `Home` `End` | 移动选择 |
-| `Enter` | 观察选中的运行：轮次与分数、层激活、预算、驱动调用、账本尾部，每秒刷新 |
+| `Enter` | 观察选中的运行 |
 | `d` | 回收：先选 `compact` / `payload` / `delete` 级别，显示计划后再确认；`delete` 需要把运行名完整打出来 |
 | `p` | pin / unpin 选中的运行 |
 | `g` | 回收 object store 中已无运行链接的对象 |
-| `s` | 切换排序：活动时间 / 体积 / 名称 / 评分次数 |
+| `z` | 开关体积测量；关掉会**停止**正在进行的扫描，而不是让它继续读盘 |
+| `s` | 切换排序：活动时间 / 体积 / 名称 / 评分次数（体积未测量时不提供按体积排序） |
 | `/` | 按运行名、任务或模型过滤 |
 | `r` | 重新读取 |
 | `q` | 返回上一屏，或退出 |
+
+### 体积是按需的
+
+测量一个满卷要读遍每个运行的每个文件，是数十分钟的事，所以**默认既不扫盘也不显示
+体积列**，由 `--sizes` 或 `z` 要求。要求之后它们随扫描逐个填入，并从上次扫完的结果
+起步；结果写在 `$XDG_CACHE_HOME/rsiplat/sizes-*.json`，表头标出它的新旧程度，缓存
+丢失或损坏不影响使用。
 
 两个体积列的含义不同：`size` 是该运行目录下的全部字节，`reclaim` 是释放它真正能
 拿回的空间。两者之差就是它与其他运行共享的那部分 store 载荷——单独删掉一个运行，
 共享的部分不会回来。`reclaim` 需要全卷归属计算完成后才显示。
 
-全卷扫描在满盘上需要几十分钟，所以列表立即出现、体积随扫描逐个填入；扫完的结果写入
-`$XDG_CACHE_HOME/rsiplat/sizes-*.json`，下次打开直接从上次的数字起步，并在表头标出
-它的新旧程度。缓存丢失或损坏不影响使用。
+### 观察一个运行
+
+`Enter` 打开的那一屏复用 Monitor 的研究曲线（`rsiplat.monitoring.curves.step_chart`），
+所以终端和 Monitor 看到的是同一条曲线，而不是两份各自算的：每次提交的分数对着
+**整个层栈**当时已花的 token，加上最好成绩、哪几次是改进、以及 Agent 自己写的改动
+理由。高度表示“更好”——最小化的指标会被上下翻转绘制，否则进步会画成退步——坐标轴
+上的数字仍然是问题本身的数值。
+
+屏上的计数各自标明范围：栈里每层有自己的账本，所以 `calls` 是这一层的，而曲线的
+token 是整个栈的。
