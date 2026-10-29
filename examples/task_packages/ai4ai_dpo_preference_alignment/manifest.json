@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "ai4ai-dpo-preference-alignment",
+  "package_kind": "task",
   "task_spec": "task_spec.json",
   "eval_profiles": ["eval/proxy.json", "eval/formal.json"],
   "opening_brief": "opening_brief.md",

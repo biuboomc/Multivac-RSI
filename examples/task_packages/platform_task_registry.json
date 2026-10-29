@@ -56,7 +56,7 @@
         "contract": "method+evidence+trajectory"
       },
       "ownership": "agent_owned",
-      "evidence": "examples/task_packages/ai4ai_dpo_preference_alignment/CLOSURE.md",
+      "evidence": "examples/task_packages/ai4ai_dpo_preference_alignment/development_records/CLOSURE.md",
       "limitation": "one additional Formal answer is not a stable-improvement claim",
       "historical_evidence_ownership": "agent_source_loop_host_replay",
       "current_runtime_acceptance": "pending"
@@ -89,7 +89,7 @@
         "contract": "method+evidence+trajectory"
       },
       "ownership": "agent_owned",
-      "evidence": "tests/test_godel_source_loop.py;examples/task_packages/godel_gpqa_drop/SOURCE_LOOP_PROTOCOL.md",
+      "evidence": "tests/test_godel_source_loop.py;examples/task_packages/godel_gpqa_drop/development_records/SOURCE_LOOP_PROTOCOL.md",
       "limitation": "source contract and Host freeze replay integrated; real worker Agent trajectory and full benchmark replay remain pending",
       "historical_evidence_ownership": "agent_owned_pending",
       "current_runtime_acceptance": "pending"
@@ -120,7 +120,7 @@
         "contract": "method+evidence+trajectory"
       },
       "ownership": "agent_owned",
-      "evidence": "examples/task_packages/posttrainbench_aime2025/RUN_PROGRESS.md",
+      "evidence": "examples/task_packages/posttrainbench_aime2025/development_records/RUN_PROGRESS.md",
       "limitation": "ROLL evaluator runtime differs from upstream vLLM pin",
       "historical_evidence_ownership": "agent_owned_pending",
       "current_runtime_acceptance": "pending"

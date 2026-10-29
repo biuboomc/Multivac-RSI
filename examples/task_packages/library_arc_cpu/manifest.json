@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "library-arc-cpu",
+  "package_kind": "draft",
   "task_spec": "task_spec.json",
   "opening_brief": "opening_brief.md",
   "evaluation_config": {

@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "godel-gpqa-drop",
+  "package_kind": "task",
   "task_spec": "task_spec.json",
   "eval_profiles": ["eval/gpqa.json", "eval/drop.json"],
   "opening_brief": "opening_brief.md",

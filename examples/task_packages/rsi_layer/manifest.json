@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "rsi-layer",
+  "package_kind": "control",
   "task_spec": "task_spec.json",
   "opening_brief": "opening_brief.md",
   "monitor_rules": "monitor_rules.json",

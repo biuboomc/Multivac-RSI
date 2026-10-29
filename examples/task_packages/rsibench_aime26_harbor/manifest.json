@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "rsibench-aime26-harbor",
+  "package_kind": "task",
   "task_spec": "task_spec.json",
   "eval_profiles": [
     "eval/profile_full_30_2026.json"

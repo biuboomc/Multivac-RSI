@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "posttrainbench-aime2025",
+  "package_kind": "task",
   "task_spec": "task_spec.json",
   "eval_profiles": ["eval/aime2025.json"],
   "opening_brief": "opening_brief.md",

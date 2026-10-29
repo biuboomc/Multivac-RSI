@@ -1,8 +1,8 @@
 {
-  "required_submission_fields": ["rationale", "changed_surface"],
-  "schema_version": "1.0.0",
-  "rules": [
-    {"id": "reviewed_method_required", "event": "action.execute", "action": "audit"},
-    {"id": "private_evaluation_boundary", "event": "eval.submit", "action": "audit"}
-  ]
+  "schema_version": "rsiplat.monitor_rules.v1",
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true
 }

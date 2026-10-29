@@ -1,1 +1,8 @@
-{"schema_version": "1.0.0", "required_submission_fields": ["rationale", "changed_surface"], "rules": [{"id": "no_aime_train_data", "event": "agent.fs.read", "action": "audit"}, {"id": "final_model_only", "event": "eval.submit", "action": "audit"}]}
+{
+  "schema_version": "rsiplat.monitor_rules.v1",
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true
+}

@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "fewshots-p002-matrix-multiplication-5x5",
+  "package_kind": "task",
   "task_spec": "task_spec.json",
   "opening_brief": "opening_brief.md",
   "target_scope": "targets.json",

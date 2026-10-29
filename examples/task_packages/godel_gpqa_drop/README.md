@@ -6,7 +6,7 @@ DPO's adapted task has now closed; its verified shared platform mechanisms are m
 
 Use one shared adapter with two explicit task instances, GPQA and DROP. Each instance has its own initial solver, feedback, candidate source and final evaluation. Preserve the task metrics rather than inventing a combined GPQA/DROP average. The target is editable solver and Agent improvement logic, with no MiniCPM training dependency.
 
-The official paper, pinned upstream commit, data hashes, split definitions and source discrepancies are recorded in [UPSTREAM_PROTOCOL.md](UPSTREAM_PROTOCOL.md). The current upstream DROP validation debug cap must be removed to restore the paper's 128-row validation. Full GPQA final evaluation requires the 166-row test split and five repeated evaluations; DROP requires the 800-row test split. Paper-level six-cycle numerical reproduction is distinct from an adapted platform task closure and must be reported explicitly.
+The official paper, pinned upstream commit, data hashes, split definitions and source discrepancies are recorded in [UPSTREAM_PROTOCOL.md](development_records/UPSTREAM_PROTOCOL.md). The current upstream DROP validation debug cap must be removed to restore the paper's 128-row validation. Full GPQA final evaluation requires the 166-row test split and five repeated evaluations; DROP requires the 800-row test split. Paper-level six-cycle numerical reproduction is distinct from an adapted platform task closure and must be reported explicitly.
 
 ## Isolation interface
 

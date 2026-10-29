@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0.0",
   "package_id": "explicit-control",
+  "package_kind": "control",
   "task_spec": "task_spec.json",
   "eval_profiles": [
     "eval/profile.json"

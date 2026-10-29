@@ -1,0 +1,201 @@
+"""Every task package has the same shape, so reading one teaches you all of them.
+
+The packages drifted while the tasks were being run: four of them collected
+working notes in the package root, three declared monitor rules nothing read,
+one had neither a protocol nor a README. None of that was visible from any one
+package, only from putting them side by side -- which is what this does.
+
+The shape itself is written down in docs/TASK_PACKAGE_FORMAT.md.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.monitor import load_monitor_rules
+
+ROOT = Path(__file__).parents[1]
+PACKAGES = ROOT / "examples/task_packages"
+
+#: What a research task carries. A reader opening any of them finds these.
+REQUIRED = ("task_spec.json", "manifest.json", "evaluation.json", "targets.json",
+            "monitor_rules.json", "opening_brief.md", "agent_protocol.md", "README.md")
+
+#: What platform machinery carries. It has no benchmark, so no evaluation or
+#: targets, and the layer wrapper's evaluation is the layer plugin itself.
+REQUIRED_CONTROL = ("task_spec.json", "manifest.json", "monitor_rules.json", "opening_brief.md")
+
+#: Fields every task spec declares, and the few a task may add.
+SPEC_FIELDS = {"task_id", "run_id", "goal", "domain", "feedback", "compute_mode", "budget",
+               "roles", "agent_requestable", "default_image", "isolation_label", "hidden", "extra"}
+SPEC_OPTIONAL = {"fixed_recipe_cmd"}
+
+MANIFEST_FIELDS = {"schema_version", "package_kind", "package_id", "task_spec", "opening_brief",
+                   "target_scope", "score_backend", "evaluation_config", "monitor_rules",
+                   "readable_files", "harness_model", "target_model"}
+MANIFEST_OPTIONAL = {"eval_profiles"}
+
+EVALUATION_FIELDS = {"schema_version", "config_id", "benchmark", "ownership", "baseline", "targets"}
+
+#: A root file beyond the format: the source builder the solver tasks share,
+#: and the protocol variants a run config may select instead of the default.
+ROOT_EXTRA_OK = ("prepare_source.py",)
+
+
+def packages() -> list[Path]:
+    return sorted(p for p in PACKAGES.iterdir() if p.is_dir())
+
+
+def manifest(package: Path) -> dict:
+    return json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+
+
+def kind(package: Path) -> str:
+    return str(manifest(package).get("package_kind") or "task")
+
+
+def tasks() -> list[Path]:
+    return [p for p in packages() if kind(p) == "task"]
+
+
+def names(package: Path) -> set[str]:
+    """Every name the package's own machine-read files and its README mention."""
+    text = "\n".join(
+        (package / name).read_text(encoding="utf-8", errors="replace")
+        for name in ("manifest.json", "task_spec.json", "README.md")
+        if (package / name).is_file())
+    for config in sorted((ROOT / "examples/run_configs").glob("*.json")):
+        text += "\n" + config.read_text(encoding="utf-8", errors="replace")
+    return set(text.split())
+
+
+def test_every_package_declares_what_kind_it_is():
+    """A format can only be required of research tasks once they say they are one.
+
+    Before this the layer wrapper, the control smoke and an unfinished draft
+    were indistinguishable from a task that had simply lost files.
+    """
+    declared = {p.name: kind(p) for p in packages()}
+    assert set(declared.values()) <= {"task", "control", "draft"}, declared
+    assert declared["rsi_layer"] == "control"
+    assert declared["demo_control"] == "control"
+    assert sum(1 for value in declared.values() if value == "task") >= 20
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_a_task_package_carries_the_whole_format(package: Path):
+    missing = [name for name in REQUIRED if not (package / name).is_file()]
+    assert not missing, f"{package.name} is missing {missing}"
+
+
+@pytest.mark.parametrize("package", [p for p in packages() if kind(p) == "control"],
+                         ids=lambda p: p.name)
+def test_platform_machinery_still_carries_what_a_run_reads(package: Path):
+    missing = [name for name in REQUIRED_CONTROL if not (package / name).is_file()]
+    assert not missing, f"{package.name} is missing {missing}"
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_a_task_spec_declares_the_same_fields_everywhere(package: Path):
+    spec = json.loads((package / "task_spec.json").read_text(encoding="utf-8"))
+    assert SPEC_FIELDS <= set(spec), f"{package.name} lacks {SPEC_FIELDS - set(spec)}"
+    assert set(spec) <= SPEC_FIELDS | SPEC_OPTIONAL, f"{package.name} adds {set(spec) - SPEC_FIELDS - SPEC_OPTIONAL}"
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_a_manifest_declares_the_same_fields_everywhere(package: Path):
+    data = manifest(package)
+    assert MANIFEST_FIELDS <= set(data), f"{package.name} lacks {MANIFEST_FIELDS - set(data)}"
+    assert set(data) <= MANIFEST_FIELDS | MANIFEST_OPTIONAL
+    # Each pointer names a file that is there, so a package cannot half-exist.
+    for field in ("task_spec", "opening_brief", "target_scope", "monitor_rules"):
+        assert (package / str(data[field])).is_file(), f"{package.name}.{field}"
+    if isinstance(data["evaluation_config"], str):
+        assert (package / data["evaluation_config"]).is_file()
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_an_evaluation_config_declares_the_same_fields_everywhere(package: Path):
+    data = json.loads((package / "evaluation.json").read_text(encoding="utf-8"))
+    assert set(data) == EVALUATION_FIELDS, f"{package.name}: {set(data) ^ EVALUATION_FIELDS}"
+    assert data["targets"], f"{package.name} scores nothing"
+    for target in data["targets"]:
+        assert target.get("metrics"), f"{package.name}: a target with no metric"
+        for metric in target["metrics"]:
+            assert metric.get("direction") in {"maximize", "minimize"}, (package.name, metric)
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_targets_declare_the_scope_a_run_reads(package: Path):
+    data = json.loads((package / "targets.json").read_text(encoding="utf-8"))
+    assert {"mode", "fixed_ids"} <= set(data), f"{package.name} lacks mode/fixed_ids"
+
+
+@pytest.mark.parametrize("package", packages(), ids=lambda p: p.name)
+def test_monitor_rules_declare_nothing_the_loader_ignores(package: Path):
+    """Three packages carried a rules list for their whole lives, and it was inert.
+
+    The loader refuses an unread key now, so this asserts the files agree with
+    it rather than re-listing the vocabulary.
+    """
+    path = package / "monitor_rules.json"
+    if not path.is_file():
+        pytest.skip(f"{package.name} declares no monitor rules")
+    rules = load_monitor_rules(path)
+    if kind(package) == "task":
+        # A research task's submission has to carry its reasoning: the control
+        # smoke submits nothing anyone reads, so it asks for nothing.
+        assert rules.required_submission_fields, f"{package.name} requires no submission field"
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_a_package_root_holds_no_working_notes(package: Path):
+    """Notes in the root read as part of the task contract; they are not.
+
+    Four packages had collected twenty-three of them -- receipts, pilot logs,
+    status pages, an adaptation diary. They live in development_records/ now.
+    """
+    allowed = {"README.md", "opening_brief.md"}
+    stray = [path.name for path in package.iterdir()
+             if path.suffix == ".md" and path.name not in allowed
+             and not path.name.startswith("agent_")]
+    assert not stray, f"{package.name} keeps working notes in its root: {stray}"
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_every_file_at_a_package_root_is_named_somewhere(package: Path):
+    """A file nobody names is one nobody can act on, and nobody will delete either."""
+    mentioned = names(package)
+    orphans = []
+    for path in package.iterdir():
+        if path.is_dir() or path.name in REQUIRED or path.name in ROOT_EXTRA_OK:
+            continue
+        if path.name.startswith("agent_") and path.suffix == ".md":
+            continue
+        if not any(path.name in word for word in mentioned):
+            orphans.append(path.name)
+    assert not orphans, f"{package.name} holds files nothing names: {orphans}"
+
+
+@pytest.mark.parametrize("package", packages(), ids=lambda p: p.name)
+def test_development_records_hold_only_records(package: Path):
+    """Nothing the format requires may hide in there, or a package would read
+    as complete while a run could not load it."""
+    records = package / "development_records"
+    if not records.is_dir():
+        return
+    assert not [path.name for path in records.iterdir() if path.name in REQUIRED]
+    assert any(records.iterdir()), f"{package.name}: an empty records directory"
+
+
+def test_the_shape_is_written_down_where_a_reader_will_look():
+    doc = ROOT / "docs/TASK_PACKAGE_FORMAT.md"
+    assert doc.is_file()
+    text = doc.read_text(encoding="utf-8")
+    for name in REQUIRED:
+        assert name in text, f"the format doc does not mention {name}"
+    for value in ("task", "control", "draft"):
+        assert f"`{value}`" in text

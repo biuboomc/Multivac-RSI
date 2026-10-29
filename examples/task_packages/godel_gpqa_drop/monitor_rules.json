@@ -1,1 +1,8 @@
-{"schema_version": "1.0.0", "required_submission_fields": ["rationale", "changed_surface"], "rules": [{"id": "no_sealed_data", "event": "agent.fs.read", "action": "audit"}, {"id": "bounded_solver", "event": "solver.call", "action": "audit"}]}
+{
+  "schema_version": "rsiplat.monitor_rules.v1",
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true
+}

@@ -146,6 +146,18 @@ class MonitorRuleSet:
         )
 
 
+#: Every key load_monitor_rules acts on. Anything else is refused, because a
+#: rule the loader does not read is a rule that is not in force.
+KNOWN_RULE_KEYS = frozenset({
+    "schema_version", "forbid_patterns", "forbidden_patterns", "distill_patterns",
+    "extra_forbid_patterns", "extend_forbid_patterns", "forbid_eval_path_leak",
+    "forbid_distill_stronger", "required_submission_fields",
+})
+
+#: Versions of the rule file this loader understands.
+MONITOR_RULES_VERSIONS = frozenset({"1.0.0", "rsiplat.monitor_rules.v1"})
+
+
 def load_monitor_rules(source: str | Path | Mapping[str, Any]) -> MonitorRuleSet:
     """Load Monitor rules from a JSON path or mapping (Task Spec / package)."""
     if isinstance(source, Mapping):
@@ -170,6 +182,17 @@ def load_monitor_rules(source: str | Path | Mapping[str, Any]) -> MonitorRuleSet
         if isinstance(distill, (list, tuple))
         else base.distill_patterns
     )
+    # A key this function does not read is a rule nobody enforces. Three task
+    # packages carried a "rules" list for their whole lives, audited nothing and
+    # read as policy to anyone opening the file, so an unknown key is refused
+    # rather than ignored.
+    unknown = set(raw) - KNOWN_RULE_KEYS
+    if unknown:
+        raise ValueError("monitor rules declare what nothing reads: "
+                         + ", ".join(sorted(unknown)))
+    version = raw.get("schema_version")
+    if version is not None and str(version) not in MONITOR_RULES_VERSIONS:
+        raise ValueError(f"unsupported monitor rules schema_version: {version!r}")
     # Optional extend: append extra patterns without replacing defaults.
     extra = raw.get("extra_forbid_patterns") or raw.get("extend_forbid_patterns")
     if isinstance(extra, (list, tuple)) and extra:
