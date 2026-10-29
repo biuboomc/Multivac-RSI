@@ -79,6 +79,22 @@ def site_roots(site: Path | None = None) -> tuple:
     return None, None
 
 
+def open_browser(url: str) -> None:
+    """Open the page where there is a browser to open it in.
+
+    A control host usually has none, and the page is reached through a tunnel
+    from the machine that does, so failing to open one is not a failure.
+    """
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+            or os.environ.get("BROWSER") or sys.platform == "darwin"):
+        return
+    import webbrowser
+    try:
+        webbrowser.open(url)
+    except Exception:  # noqa: BLE001 - a missing browser must not end the console
+        pass
+
+
 def cache_path(runs_root: Path, store: Path) -> Path:
     """One cache file per (runs root, store) pair."""
     key = hashlib.sha256(f"{Path(runs_root).resolve()}\0{Path(store).resolve()}".encode()).hexdigest()
@@ -242,8 +258,12 @@ class Console:
     """The screen, its selection, and the actions reachable from it."""
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None,
-                 sizes: bool = False):
+                 sizes: bool = False, web_release: bool = False):
         self.runs_root, self.store = Path(runs_root), Path(store)
+        #: The web console this one opened, while it is open.
+        self.web = None
+        #: Whether ``w`` opens a page that may reclaim storage.
+        self.web_release = bool(web_release)
         self.quiet_s = quiet_s
         self.cache = cache
         self.show_sizes = sizes
@@ -293,6 +313,37 @@ class Console:
         if self.order == "size":
             self.order = "activity"
         self.message = "sizes off; nothing is reading the disk"
+
+    def web_console(self, on: bool) -> None:
+        """Open or close the page, and say how to reach it from another machine."""
+        if not on:
+            if self.web is not None:
+                self.web.stop()
+                self.web = None
+            self.message = "web console closed"
+            return
+        if self.web is not None:
+            self.message = f"web console is already at {self.web.url}"
+            return
+        from rsiplat import runs_web
+        try:
+            self.web = runs_web.serve(self.runs_root, self.store, quiet_s=self.quiet_s,
+                                      cache=self.cache, sizes=self.show_sizes,
+                                      allow_release=self.web_release)
+        except OSError as error:
+            self.message = f"could not open the web console: {error}"
+            return
+        open_browser(self.web.url)
+        self.message = f"web console at {self.web.url}"
+
+    def web_banner(self) -> str:
+        """The line the list keeps while the page is open; it holds the secret."""
+        service = self.web
+        if service is None:
+            return ""
+        return (f"web {service.url}"
+                + ("" if service.allow_release else " (read-only)")
+                + f" · from your machine: {service.tunnel()} · w closes it")
 
     @property
     def orders(self) -> tuple:
@@ -390,7 +441,8 @@ class Console:
             columns += f"{'size':>7}{'reclaim':>9}"
         put(window, 1, 0, columns, self.ink("muted", curses.A_BOLD))
 
-        body = max(1, height - 4)
+        banner = self.web_banner()
+        body = max(1, height - 4 - (1 if banner else 0))
         self.cursor = max(0, min(self.cursor, max(0, len(rows) - 1)))
         self.offset = max(min(self.offset, self.cursor), self.cursor - body + 1, 0)
         for line, (kind, item) in enumerate(rows[self.offset:self.offset + body]):
@@ -425,11 +477,14 @@ class Console:
                 attr = curses.A_REVERSE | (curses.A_BOLD if self.is_live(item) else 0)
             put(window, line + 2, 0, ("  " + text) if self.group != "none" else text, attr)
 
+        if banner:
+            put(window, height - 2, 0, banner[:width - 1].ljust(width - 1),
+                self.ink("accent", curses.A_BOLD))
         footer = self.message or ("enter watch · d release · p pin · g collect · s sort:"
                                   + self.order + " · t by:" + self.group
                                   + " · / filter · z sizes:"
                                   + ("on" if self.show_sizes else "off")
-                                  + " · r reload · q quit")
+                                  + " · w web · r reload · q quit")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -771,6 +826,7 @@ class Console:
                 if watching is not None:
                     watching = None
                     continue
+                self.web_console(False)
                 return
             if key == curses.KEY_RESIZE:
                 continue
@@ -804,6 +860,8 @@ class Console:
                 self.order = orders[(orders.index(self.order) + 1) % len(orders)]
             elif key == ord("z"):
                 self.measure(not self.show_sizes)
+            elif key == ord("w"):
+                self.web_console(self.web is None)
             elif key == ord("t"):
                 names = tuple(GROUPS)
                 self.group = names[(names.index(self.group) + 1) % len(names)]
@@ -840,6 +898,14 @@ def main(argv=None) -> int:
                         help="a run whose evidence changed this recently is not released")
     parser.add_argument("--list", action="store_true",
                         help="print the table once and exit, instead of opening the console")
+    parser.add_argument("--web", action="store_true",
+                        help="serve the console as a page instead of opening the terminal one;"
+                             " the terminal console opens the same page with w")
+    parser.add_argument("--web-port", type=int, default=0,
+                        help="the loopback port to serve on; 0 lets the system choose")
+    parser.add_argument("--web-allow-release", action="store_true",
+                        help="let the page reclaim storage, through the same guards and the same"
+                             " typed confirmation; without it the page is read-only")
     args = parser.parse_args(argv)
     found_runs, found_store = site_roots(Path(args.site) if args.site else None)
     runs_root = Path(args.runs_root) if args.runs_root else found_runs
@@ -851,6 +917,22 @@ def main(argv=None) -> int:
     if not runs_root.is_dir():
         print(f"runs root not found: {runs_root}", file=sys.stderr)
         return 2
+    if args.web:
+        from rsiplat import runs_web
+        service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
+                                 cache=cache_path(runs_root, store), sizes=args.sizes,
+                                 port=args.web_port, allow_release=args.web_allow_release)
+        print(f"web console at {service.url}")
+        print(f"from your machine: {service.tunnel()}")
+        if not args.web_allow_release:
+            print("read-only; pass --web-allow-release to reclaim storage from the page")
+        open_browser(service.url)
+        try:
+            service.thread.join()
+        except KeyboardInterrupt:
+            pass
+        service.stop()
+        return 0
     if args.list:
         live = live_runs()
         print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<10}{'started':<13}"
@@ -863,7 +945,8 @@ def main(argv=None) -> int:
                   f"{state:<10}{clock(item.started):<13}{hours:>6} {score_text(item)}")
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
-                      cache=cache_path(runs_root, store))
+                      cache=cache_path(runs_root, store),
+                      web_release=args.web_allow_release)
     console.group = args.group
     curses.wrapper(console.loop)
     return 0
