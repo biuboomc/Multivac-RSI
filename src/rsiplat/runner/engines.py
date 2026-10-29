@@ -185,6 +185,8 @@ class DshHarness(CliHarnessGlue):
     license_note = "DeepSeek Harness — MIT (deepseek-harness-sdk / dsh)"
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
+    # The SDK takes the prompt in-process, so no command line carries it.
+    prompt_delivery = "sdk"
     driver_proxy_routed = True
 
     def __init__(self):
@@ -514,6 +516,7 @@ class CodexHarness(CliHarnessGlue):
     license_note = "OpenAI Codex CLI — Apache-2.0 (@openai/codex)"
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
+    prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
 
@@ -791,9 +794,13 @@ class CodexHarness(CliHarnessGlue):
         argv.extend(["-o", str(out)])
         if not base_url and model:
             argv.extend(["-c", f"model={_toml_string(model)}"])
-        argv.append(self._augment_prompt(prompt))
+        # Both `codex exec [PROMPT]` and `codex exec resume [SESSION_ID] [PROMPT]`
+        # document "-" as read the instructions from stdin. Passing the text as well
+        # would append it a second time as a <stdin> block.
+        text = self._augment_prompt(prompt)
+        argv.append("-")
         try:
-            proc = self.invoke(argv)
+            proc = self.invoke_with_prompt(argv, text)
             self._codex_turn_count = int(getattr(self, "_codex_turn_count", 0) or 0) + 1
             reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
             turn = self._codex_result_from_process(
@@ -881,6 +888,9 @@ class OpenCodeHarness(CliHarnessGlue):
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
     binary_candidates = ("opencode", "opencode-ai")
     install_env = "RSI_OPENCODE_HOME"
+    # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
+    # and feed stdin, so this one prompt stays on the command line.
+    prompt_delivery = "argv"
     # OpenCode hangs on non-TTY pipes (capture_output); needs a PTY.
     needs_pty = True
 
@@ -989,6 +999,8 @@ class PiHarness(CliHarnessGlue):
     license_note = "Pi agent harness — MIT (@earendil-works/pi-coding-agent)"
     binary_candidates = ("pi",)
     install_env = "RSI_PI_HOME"
+    # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
+    prompt_delivery = "argv"
     # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
     needs_pty = True
 
@@ -1154,6 +1166,7 @@ class ClaudeCodeHarness(CliHarnessGlue):
     license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms)"
     binary_candidates = ("claude",)
     install_env = "RSI_CLAUDE_CODE_HOME"
+    prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
 
@@ -1265,14 +1278,11 @@ class ClaudeCodeHarness(CliHarnessGlue):
         argv = [binary, "-p", "--output-format", "json", "--dangerously-skip-permissions",
                 "--resume" if resume else "--session-id", session]
         try:
-            # The prompt goes on stdin, not in argv: a task prompt naming a
-            # command the Agent later cleans up by matching command lines would
-            # otherwise make the Agent's own session a match for it.
-            proc = self.invoke(argv, stdin_text=prompt, use_pty=False)
-            if proc.returncode != 0 and self.STDIN_PROMPT_UNSUPPORTED in f"{proc.stdout}{proc.stderr}".lower():
-                # A build that only takes the prompt as an argument: a turn that
-                # runs beats keeping it out of the command line.
-                proc = self.invoke([*argv, "--", prompt], use_pty=False)
+            # A build that only takes the prompt as an argument still gets a turn
+            # that runs; that beats keeping it out of the command line.
+            proc = self.invoke_with_prompt(
+                argv, prompt, argv_tail=("--", prompt),
+                unsupported_marker=self.STDIN_PROMPT_UNSUPPORTED)
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
         reply = None

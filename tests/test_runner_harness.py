@@ -51,8 +51,8 @@ def test_codex_argv_shape(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     calls = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
-        calls.append(list(argv))
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
+        calls.append((list(argv), stdin_text))
         class P:
             returncode = 0
             stdout = "done"
@@ -65,11 +65,16 @@ def test_codex_argv_shape(tmp_path: Path, monkeypatch):
     h.start(workdir=tmp_path, config={})
     r = h.run_turn("fix task")
     assert r.status == "ok"
-    assert calls and calls[0][0] == "/usr/bin/codex"
-    assert "exec" in calls[0]
-    assert "-a" in calls[0] and "never" in calls[0]
-    assert "--ignore-user-config" in calls[0]
-    assert calls[0][-1].startswith("fix task")
+    argv, stdin_text = calls[0]
+    assert argv[0] == "/usr/bin/codex"
+    assert "exec" in argv
+    assert "-a" in argv and "never" in argv
+    assert "--ignore-user-config" in argv
+    # "-" is how both `codex exec` and `codex exec resume` ask to read the prompt
+    # from stdin; passing the text as well makes Codex append it a second time.
+    assert argv[-1] == "-"
+    assert stdin_text is not None and stdin_text.startswith("fix task")
+    assert not any("fix task" in part for part in argv)
 
 
 def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
@@ -102,7 +107,7 @@ def test_opencode_model_flag(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("RSI_OPENCODE_PROVIDER", "newapi")
     calls = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         calls.append(list(argv))
         class P:
             returncode = 0
@@ -130,7 +135,7 @@ def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeyp
     calls = []
     envs = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         calls.append(list(argv))
         envs.append(self._engine_env())
         class P:
@@ -150,7 +155,8 @@ def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeyp
     assert "--disable" in argv and "remote_compaction_v2" in argv
     assert "model_auto_compact_token_limit=100000000" in argv
     assert "openai_base_url" not in " ".join(argv)
-    assert argv[-1].startswith("fix task")
+    # The prompt is piped now, so the command line ends at the stdin marker.
+    assert argv[-1] == "-"
     cfg = tmp_path / ".codex" / "config.toml"
     assert cfg.is_file()
     body = cfg.read_text(encoding="utf-8")
@@ -176,7 +182,7 @@ def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENAI_BASE_URL", "http://proxy.test/v1")
     calls = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         calls.append(list(argv))
         class P:
             returncode = 0
@@ -207,7 +213,7 @@ def test_codex_resume_keeps_worker_cwd_without_unsupported_dash_c(tmp_path: Path
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://proxy.test/v1")
     calls = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         calls.append(list(argv))
         class P:
             returncode = 0
@@ -235,7 +241,7 @@ def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("RSI_CODEX_PROVIDER", "myproxy")
     calls = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         calls.append(list(argv))
         class P:
             returncode = 0
@@ -411,7 +417,7 @@ def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
 
     calls = []
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         calls.append(list(argv))
         class P:
             returncode = 0
@@ -505,7 +511,7 @@ def test_codex_model_turn_end_degrades_when_done(tmp_path: Path, monkeypatch):
     )
     out = tmp_path / ".rsi-last-message.txt"
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         out.write_text("lease release lease-abc\nDONE\n", encoding="utf-8")
         return CompletedProcess(argv, 1, stdout="done body", stderr=err)
 
@@ -527,7 +533,7 @@ def test_codex_model_turn_end_stays_error_without_done(tmp_path: Path, monkeypat
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://example.test/v1")
     err = "Requests ending with a model turn are not supported"
 
-    def fake_invoke(self, argv, *, timeout_s=None):
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
         return CompletedProcess(argv, 1, stdout="still planning", stderr=err)
 
     monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/usr/bin/codex")
@@ -730,3 +736,27 @@ def test_codex_reads_the_harness_profile_resumes_its_session_and_exports_it(tmp_
     assert [source.label for source in harness.trace_sources("s")] == ["native/rollout-1.jsonl"]
     assert harness.run_turn("again", session_id="s").error_kind == "budget_exhausted"
     assert harness.run_turn("again", session_id="s").error_kind == "driver_upstream_failed"
+
+
+def test_an_engine_keeps_the_prompt_off_the_command_line_unless_it_needs_a_tty():
+    """A prompt in argv is readable from /proc by everything in the sandbox.
+
+    A tasr26 turn killed itself that way: the Agent swept /proc for command lines
+    matching the task's own run.sh, and its harness argv carried the task prompt.
+    Only a CLI that hangs without a TTY has an excuse, because invoke() cannot
+    allocate a PTY and feed a stdin pipe at the same time.
+    """
+    from rsiplat.runner import engines
+    from rsiplat.runner.cli_glue import CliHarnessGlue
+
+    classes = [value for value in vars(engines).values()
+               if isinstance(value, type) and issubclass(value, CliHarnessGlue)
+               and value is not CliHarnessGlue and getattr(value, "engine_id", "")]
+    assert len(classes) >= 5, [c.__name__ for c in classes]
+    for cls in classes:
+        mode = cls.prompt_delivery
+        assert mode in {"stdin", "argv", "sdk"}, (cls.engine_id, mode)
+        if mode == "argv":
+            assert cls.needs_pty, f"{cls.engine_id} could pipe its prompt but puts it in argv"
+        if mode == "stdin":
+            assert not cls.needs_pty, f"{cls.engine_id} cannot pipe a prompt under a PTY"

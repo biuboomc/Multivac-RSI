@@ -73,6 +73,13 @@ class CliHarnessGlue:
     # Every model request the engine makes goes to the configured driver
     # endpoint with the scoped key, so a Host budget proxy can meter it.
     driver_proxy_routed: bool = False
+    # How the turn prompt reaches the engine. A prompt in argv is readable from
+    # /proc by every process in the sandbox, the Agent's own among them, so a
+    # task prompt naming a command the Agent later kills by matching command
+    # lines makes the Agent's own session a match for it -- that is how a
+    # tasr26 turn SIGTERMed itself. "stdin" needs the pipe path, so an engine
+    # with needs_pty cannot use it; "sdk" never builds a command line at all.
+    prompt_delivery: str = "argv"
 
     def __init__(self) -> None:
         self._workdir: Path | None = None
@@ -251,6 +258,30 @@ class CliHarnessGlue:
             cwd=str(self._workdir),
             env=self._engine_env(),
         )
+
+    def invoke_with_prompt(
+        self,
+        argv: Sequence[str],
+        text: str,
+        *,
+        argv_tail: Sequence[str] | None = None,
+        timeout_s: int | None = None,
+        unsupported_marker: str = "",
+    ) -> subprocess.CompletedProcess[str]:
+        """Run ``argv`` with the prompt off the command line where the engine allows it.
+
+        Under ``prompt_delivery == "stdin"`` the text is piped and ``argv`` already says
+        where the engine expects to read it. ``unsupported_marker`` is what a build that
+        refuses a piped prompt prints; only then is ``argv_tail`` appended, because an
+        engine handed the prompt both ways may send it twice.
+        """
+        if self.prompt_delivery != "stdin":
+            return self.invoke([*argv, *(argv_tail or (text,))], timeout_s=timeout_s)
+        proc = self.invoke(argv, timeout_s=timeout_s, stdin_text=text, use_pty=False)
+        if (proc.returncode != 0 and unsupported_marker
+                and unsupported_marker in f"{proc.stdout}{proc.stderr}".lower()):
+            return self.invoke([*argv, *(argv_tail or (text,))], timeout_s=timeout_s, use_pty=False)
+        return proc
 
     def _invoke_pty(
         self,
