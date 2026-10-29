@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from rsiplat import storage
-from rsiplat.runs import Console, SizeScan, cache_path, load_sizes, score_text, site_roots
+from rsiplat.runs import (Console, GROUPS, SizeScan, cache_path, load_sizes, score_text,
+                          site_roots)
 from rsiplat.run_facts import list_facts, read_facts
 
 
@@ -305,3 +306,92 @@ def test_a_scan_asked_to_stop_remembers_nothing(tmp_path):
     scan.run()
     assert load_sizes(cache) == {}
     assert scan.reclaim == {}
+
+
+def two_tasks(tmp_path):
+    """Four runs: two of one task under two drivers, two of another."""
+    runs = tmp_path / "runs"
+    for name, task, harness, model in (
+        ("a-opus", "fewshots_p008_aes_sbox_circuit", "claude-code", "claude-opus-5-5"),
+        ("b-dsh", "fewshots_p008_aes_sbox_circuit", "dsh", "deepseek-v4.1-flash"),
+        ("c-opus", "miplib2017_primal", "claude-code", "claude-opus-5-5"),
+        ("d-opus", "miplib2017_primal", "claude-code", "claude-opus-5-5"),
+    ):
+        run = runs / name
+        write(run / "control/run_config.json",
+              {"package": f"/p/examples/task_packages/{task}",
+               "agent": {"harness": harness, "driver": {"model": model}}})
+        journal(run / "ledger.jsonl", [{"ts": 10.0, "kind": "note"}])
+    (tmp_path / "store/objects").mkdir(parents=True)
+    return runs, tmp_path / "store"
+
+
+def test_grouping_puts_a_heading_before_each_groups_runs_and_keeps_every_run(tmp_path):
+    runs, store = two_tasks(tmp_path)
+    console = Console(runs, store, quiet_s=0.0)
+    assert [kind for kind, _ in console.shown] == ["run"] * 4
+
+    console.group = "task"
+    rows = console.shown
+    assert [kind for kind, _ in rows].count("group") == 2
+    # Every run still appears exactly once, under its own heading.
+    listed = [item.name for kind, item in rows if kind == "run"]
+    assert sorted(listed) == ["a-opus", "b-dsh", "c-opus", "d-opus"]
+    assert len(console.group_runs("miplib2017_primal")) == 2
+
+    console.group = "driver"
+    assert len(console.group_runs("claude-code / claude-opus-5-5")) == 3
+    console.group = "agent"
+    assert len(console.group_runs("dsh")) == 1
+    assert len(console.group_runs("claude-code")) == 3
+
+
+def test_a_heading_is_not_a_run_so_watching_it_does_nothing(tmp_path):
+    runs, store = two_tasks(tmp_path)
+    console = Console(runs, store, quiet_s=0.0)
+    console.group = "task"
+    console.cursor = 0
+    assert isinstance(console.selected, tuple) and console.selected[0] == "group"
+    assert console.selected_run is None
+    console.cursor = 1
+    assert console.selected_run is not None
+
+
+def test_releasing_a_group_needs_its_name_and_reports_what_was_refused(tmp_path, monkeypatch):
+    """One pinned run in the group must be named, not quietly skipped."""
+    runs, store = two_tasks(tmp_path)
+    for name in ("c-opus", "d-opus"):
+        import os
+        import time
+        os.utime(runs / name / "control", (time.time() - 10000,) * 2)
+    answers = []
+
+    class Window:
+        def getmaxyx(self):
+            return (24, 100)
+
+    console = Console(runs, store, quiet_s=0.0)
+    console.group = "task"
+    monkeypatch.setattr(Console, "ask", lambda self, window, prompt: answers.pop(0))
+    monkeypatch.setattr(storage, "controller_active", lambda path: False)
+    storage.pin(runs / "d-opus")
+
+    answers[:] = ["delete", "wrong-name"]
+    console.release_group(Window(), "miplib2017_primal")
+    assert console.message.startswith("cancelled") and (runs / "c-opus").is_dir()
+
+    answers[:] = ["delete", "miplib2017_primal"]
+    console.release_group(Window(), "miplib2017_primal")
+    assert not (runs / "c-opus").is_dir(), "the releasable run should be gone"
+    assert (runs / "d-opus").is_dir(), "the pinned run must survive"
+    assert "d-opus" in console.message and "pinned" in console.message
+    # The other task is untouched.
+    assert (runs / "a-opus").is_dir() and (runs / "b-dsh").is_dir()
+
+
+def test_every_grouping_the_console_offers_can_be_applied(tmp_path):
+    runs, store = two_tasks(tmp_path)
+    console = Console(runs, store, quiet_s=0.0)
+    for name in GROUPS:
+        console.group = name
+        assert console.shown, name

@@ -47,6 +47,10 @@ from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, huma
 REFRESH_MS = 1000
 #: Sort orders the list cycles through; "size" only once sizes are measured.
 ORDERS = ("activity", "size", "name", "scores")
+#: What a run can be grouped under; each is a field of its own facts.
+GROUPS = {"none": None, "task": lambda item: item.task,
+          "driver": lambda item: f"{item.harness} / {item.model}",
+          "agent": lambda item: item.harness}
 #: The improvement column's heading; an f-string expression may not hold an escape.
 DELTA = "\u0394"
 #: Where a finished scan leaves its numbers for the next console.
@@ -247,6 +251,7 @@ class Console:
         self.facts: list[RunFacts] = []
         self.live: set = set()
         self.order = "activity"
+        self.group = "none"
         self.filter = ""
         self.cursor = 0
         self.offset = 0
@@ -306,7 +311,8 @@ class Console:
         self.facts.sort(key=keys[self.order])
 
     @property
-    def shown(self) -> list[RunFacts]:
+    def matching(self) -> list:
+        """The runs the filter leaves, ungrouped."""
         if not self.filter:
             return self.facts
         needle = self.filter.lower()
@@ -315,9 +321,42 @@ class Console:
                 or needle in item.model.lower()]
 
     @property
-    def selected(self) -> RunFacts | None:
+    def shown(self) -> list:
+        """Rows to draw: ("run", facts) throughout, with ("group", name) headings when grouped.
+
+        The runs keep the order the sort put them in; a group's heading goes
+        before the first of its runs, so grouping never reshuffles within a group.
+        """
+        runs = self.matching
+        key = GROUPS[self.group]
+        if key is None:
+            return [("run", item) for item in runs]
+        rows, seen = [], set()
+        for name in dict.fromkeys(key(item) for item in runs):
+            rows.append(("group", name))
+            rows.extend(("run", item) for item in runs if key(item) == name and item.name not in seen)
+            seen.update(item.name for item in runs if key(item) == name)
+        return rows
+
+    def group_runs(self, name: str) -> list:
+        """The runs under one heading, as the screen shows them."""
+        key = GROUPS[self.group]
+        return [item for kind, item in self.shown
+                if kind == "run" and key is not None and key(item) == name]
+
+    @property
+    def selected(self):
+        """The row under the cursor: a RunFacts, or a group name as ("group", name)."""
         rows = self.shown
-        return rows[self.cursor] if 0 <= self.cursor < len(rows) else None
+        if not 0 <= self.cursor < len(rows):
+            return None
+        kind, value = rows[self.cursor]
+        return value if kind == "run" else (kind, value)
+
+    @property
+    def selected_run(self) -> RunFacts | None:
+        found = self.selected
+        return found if isinstance(found, RunFacts) else None
 
     def is_live(self, facts: RunFacts) -> bool:
         return facts.path.resolve() in self.live
@@ -336,6 +375,8 @@ class Console:
             head += f" · store {human(store['bytes'])}"
             if "unlinked_bytes" in store:
                 head += f" (unlinked {human(store['unlinked_bytes'])})"
+        if self.group != "none":
+            head += f" · by {self.group}"
         progress = self.scan.progress() if self.scan else ""
         measured_at = self.remembered.get("measured_at")
         if progress and measured_at:
@@ -352,7 +393,19 @@ class Console:
         body = max(1, height - 4)
         self.cursor = max(0, min(self.cursor, max(0, len(rows) - 1)))
         self.offset = max(min(self.offset, self.cursor), self.cursor - body + 1, 0)
-        for line, item in enumerate(rows[self.offset:self.offset + body]):
+        for line, (kind, item) in enumerate(rows[self.offset:self.offset + body]):
+            if kind == "group":
+                members = self.group_runs(item)
+                measured = [run.reclaim_bytes for run in members if run.reclaim_bytes is not None]
+                scored = sum(1 for run in members if run.scores)
+                tail = (f"{len(members)} run{'' if len(members) == 1 else 's'}"
+                        f" · {scored} with scores"
+                        + (f" · reclaim {human(sum(measured))}" if measured else ""))
+                attr = self.ink("accent", curses.A_BOLD)
+                if self.offset + line == self.cursor:
+                    attr = curses.A_REVERSE | curses.A_BOLD
+                put(window, line + 2, 0, f"{item:<56}{tail}"[:width - 1].ljust(width - 1), attr)
+                continue
             state = "running" if self.is_live(item) else item.state
             marks = ("P" if item.pinned else "") + ("R" if item.released else "")
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
@@ -370,10 +423,11 @@ class Console:
                 attr |= curses.A_BOLD
             if selected:
                 attr = curses.A_REVERSE | (curses.A_BOLD if self.is_live(item) else 0)
-            put(window, line + 2, 0, text, attr)
+            put(window, line + 2, 0, ("  " + text) if self.group != "none" else text, attr)
 
-        footer = self.message or ("enter watch · d release · p pin · g collect store · s sort:"
-                                  + self.order + " · / filter · z sizes:"
+        footer = self.message or ("enter watch · d release · p pin · g collect · s sort:"
+                                  + self.order + " · t by:" + self.group
+                                  + " · / filter · z sizes:"
                                   + ("on" if self.show_sizes else "off")
                                   + " · r reload · q quit")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
@@ -609,6 +663,48 @@ class Console:
                             " — run collect to return dropped payloads")
         self.reload()
 
+    def release_group(self, window, name: str) -> None:
+        """Release every run under one heading, each through the same guards."""
+        members = self.group_runs(name)
+        if not members:
+            self.message = "nothing in that group"
+            return
+        level = self.ask(window, f"release {len(members)} runs of {name} "
+                                 f"— level [compact/payload/delete]:")
+        if level not in storage.LEVELS:
+            self.message = "cancelled" if not level else f"unknown level {level!r}"
+            return
+        plans, refused = [], []
+        for item in members:
+            try:
+                plans.append((item, storage.release(item.path, level, runs_root=self.runs_root,
+                                                    store=self.store, apply=False,
+                                                    quiet_s=self.quiet_s)))
+            except storage.StorageError as error:
+                refused.append(f"{item.name}: {error}")
+        if not plans:
+            self.message = f"all {len(refused)} refused: " + "; ".join(refused)[:120]
+            return
+        total = sum(plan.get("bytes", 0)
+                    + plan.get("relinked", {}).get("bytes", 0)
+                    + plan.get("dropped", {}).get("bytes", 0) for _item, plan in plans)
+        summary = (f"{level} {len(plans)} runs of {name} ({human(total)})"
+                   + (f", {len(refused)} refused" if refused else ""))
+        if self.ask(window, summary + " — type the group name to confirm:") != name:
+            self.message = "cancelled" + (f"; {len(refused)} would have been refused" if refused else "")
+            return
+        done, failed = 0, list(refused)
+        for item, _plan in plans:
+            try:
+                storage.release(item.path, level, runs_root=self.runs_root, store=self.store,
+                                apply=True, quiet_s=self.quiet_s)
+                done += 1
+            except storage.StorageError as error:
+                failed.append(f"{item.name}: {error}")
+        self.message = (f"{level} on {done} runs of {name}"
+                        + (f"; refused: {'; '.join(failed)[:100]}" if failed else ""))
+        self.reload()
+
     def pin(self, facts: RunFacts) -> None:
         try:
             storage.pin(facts.path, remove=facts.pinned)
@@ -702,12 +798,16 @@ class Console:
             elif key == curses.KEY_END:
                 self.cursor = len(rows) - 1
             elif key in (curses.KEY_ENTER, 10, 13):
-                watching = self.selected
+                watching = self.selected_run
             elif key == ord("s"):
                 orders = self.orders
                 self.order = orders[(orders.index(self.order) + 1) % len(orders)]
             elif key == ord("z"):
                 self.measure(not self.show_sizes)
+            elif key == ord("t"):
+                names = tuple(GROUPS)
+                self.group = names[(names.index(self.group) + 1) % len(names)]
+                self.cursor = 0
             elif key == ord("/"):
                 self.filter = self.ask(window, "filter:")
                 self.cursor = 0
@@ -715,10 +815,14 @@ class Console:
                 self.reload()
             elif key == ord("g"):
                 self.collect(window)
-            elif key == ord("p") and self.selected:
-                self.pin(self.selected)
-            elif key == ord("d") and self.selected:
-                self.release(window, self.selected)
+            elif key == ord("p") and self.selected_run:
+                self.pin(self.selected_run)
+            elif key == ord("d"):
+                chosen = self.selected
+                if isinstance(chosen, RunFacts):
+                    self.release(window, chosen)
+                elif isinstance(chosen, tuple):
+                    self.release_group(window, chosen[1])
             self.cursor = max(0, min(self.cursor, max(0, len(self.shown) - 1)))
 
 
@@ -727,6 +831,8 @@ def main(argv=None) -> int:
     parser.add_argument("--runs-root", help="default: the site profile's runs_root")
     parser.add_argument("--store", help="default: the site profile's rsi_root/artifact_objects")
     parser.add_argument("--site", help="a site profile to read the roots from")
+    parser.add_argument("--group", choices=tuple(GROUPS), default="none",
+                        help="group the listing by task, by driver or by agent harness")
     parser.add_argument("--sizes", action="store_true",
                         help="also measure what each run holds and what releasing it would free;"
                              " this reads every file under the runs root, which takes minutes")
@@ -758,6 +864,7 @@ def main(argv=None) -> int:
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store))
+    console.group = args.group
     curses.wrapper(console.loop)
     return 0
 
