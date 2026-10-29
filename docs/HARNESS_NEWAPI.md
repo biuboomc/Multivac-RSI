@@ -17,6 +17,30 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
 | `dsh` | OK when wired | provider **`deepseek-official`** (default) + `DEEPSEEK_BASE_URL`/`OPENAI_BASE_URL` + API key; set **`DSH_MAX_TOKENS≤8192`** (default 8192 when base_url set). **Do not** set `DSH_PROVIDER=openai` (no adapter). Gemini rejects `maxOutputTokens=256000`. |
 | `pi` | OK when vendored | `~/.pi/agent/models.json` with `api=openai-completions` + `baseUrl`; `RSI_PI_MODEL`/`RSI_PI_PROVIDER`; needs `node_modules/@earendil-works/chord` (+ siblings) and `libatomic`. |
 
+## 一套配置概括五个 harness
+
+下面每个 harness 的变量名都不是各自读各自的了：它们声明在引擎类上
+（`driver_settings` / `driver_defaults` / `driver_required`，见
+`src/rsiplat/runner/cli_glue.py`），由共用的 `driver_setting()` 解析。所以
+
+* **run config 里选的驱动优先于进程环境**，而且是跨所有名字的优先——worker 镜像里
+  残留的 `RSI_<ENGINE>_MODEL` 不会盖掉这次 run 选的模型。同一来源内部，harness 自己的
+  名字优先于共享的 `OPENAI_*`。
+* **一个 run 忘了选模型，五个 harness 给同一句话**：
+  `codex has no gateway model: set RSI_CODEX_MODEL or OPENAI_MODEL, or select one in the
+  run config's agent driver`。以前是 OpenCode 和 Pi 各自一句、Codex 写出一份没有 model
+  行的 profile、DSH 直接用 SDK 默认模型。
+* 这个要求只在**配置了 endpoint**之后成立。没有 endpoint 就没有网关可谈，Codex 用自己的
+  登录、DSH 用内置 deepseek 适配器，都是正当配置。
+* 写进文件的那一份（Codex 的 `config.toml`、OpenCode 的 `opencode.json`、Pi 的
+  `models.json`）也是声明的：路径、键、每个值取自哪个设置，见
+  `src/rsiplat/runner/provider_config.py`。文件格式本身由各 CLI 规定，改不了。
+* **凭据永远只写变量名**，不写值——Codex `env_key = "OPENAI_API_KEY"`、OpenCode
+  `{env:OPENAI_API_KEY}`、Pi `$OPENAI_API_KEY`。worker 的 workspace 和产物是要收走的，
+  写进去的 key 会跟着一起被收走。
+* DSH 的 provider 默认留空（SDK 自己选内置 deepseek 适配器），Pi 的 provider 默认是
+  `openai` 而其余三个是 `newapi`——这个差别现在写在声明里看得见，不再埋在代码里。
+
 ## DSH env
 
 | Var | Role |

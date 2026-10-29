@@ -144,6 +144,16 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
 KEYLESS_LOCAL_SERVE_KEY = "rsiplat-keyless-local-serve"
 
 
+def _gateway_display(provider: str) -> str:
+    """What a CLI shows for the configured gateway."""
+    return "NewAPI" if provider.lower() == "newapi" else provider
+
+
+def _bare_model(value: str) -> str:
+    """A model id without the provider a run config may have prefixed to it."""
+    return value.split("/", 1)[1] if "/" in value else value
+
+
 def _toml_string(value: str) -> str:
     """Quote a value for Codex ``-c key=...`` TOML overrides."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
@@ -185,6 +195,16 @@ class DshHarness(CliHarnessGlue):
     license_note = "DeepSeek Harness — MIT (deepseek-harness-sdk / dsh)"
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
+    driver_settings = {"base_url": ("DSH_BASE_URL", "DEEPSEEK_BASE_URL", "OPENAI_BASE_URL"),
+                       "model": ("DSH_MODEL", "OPENAI_MODEL"),
+                       "provider": ("DSH_PROVIDER",),
+                       "api_key": ("DSH_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"),
+                       "api_protocol": ("RSI_AGENT_API_PROTOCOL",)}
+    # An unset provider stays unset: the SDK then selects its own builtin
+    # DeepSeek adapter, which is what "deepseek-official" names.  A default
+    # here would send that name explicitly and claim the two are the same.
+    driver_defaults = {"api_protocol": "chat_completions"}
+    driver_required = ("model",)
     # The SDK takes the prompt in-process, so no command line carries it.
     prompt_delivery = "sdk"
     driver_proxy_routed = True
@@ -257,7 +277,7 @@ class DshHarness(CliHarnessGlue):
     def run_turn(self, prompt: str, *, session_id: str | None = None):
         # Validate provider even when the SDK/binary is absent (cli_glue would
         # otherwise return a surface-ready ok diagnostic and hide the misconfig).
-        provider = (os.environ.get("DSH_PROVIDER") or "").strip()
+        provider = self.driver_setting("provider")
         if provider.lower() == "openai":
             return HarnessTurnResult(
                 messages=(),
@@ -282,7 +302,7 @@ class DshHarness(CliHarnessGlue):
     ) -> HarnessTurnResult:
         assert self._workdir is not None and self._surface is not None
         engine_env = self._engine_env()
-        provider = (engine_env.get("DSH_PROVIDER") or "").strip()
+        provider = self.driver_setting("provider")
         if provider.lower() == "openai":
             return HarnessTurnResult(
                 messages=(),
@@ -319,25 +339,24 @@ class DshHarness(CliHarnessGlue):
             except (OSError, ValueError):
                 return HarnessTurnResult(messages=(), status="error", error="DSH provider timeout patch is invalid or changed")
             kwargs["patches"] = (str(patch),)
-        if engine_env.get("DSH_MODEL"):
-            kwargs["model"] = engine_env["DSH_MODEL"]
+        # The gateway through the declaration every engine shares, so a run
+        # config that selects a model reaches DSH as it reaches the others.
+        settings = self.gateway_settings()
+        base_url = settings["base_url"]
+        if base_url:
+            # A configured gateway must be fully configured, with the same
+            # check and the same wording as the other four harnesses. With no
+            # endpoint there is no gateway, and the SDK keeps its own builtin.
+            try:
+                settings = self.gateway()
+            except ValueError as error:
+                return HarnessTurnResult(messages=(), status="error", error=str(error))
+            kwargs["base_url"] = base_url
+        if settings["model"]:
+            kwargs["model"] = settings["model"]
         if provider:
             kwargs["provider"] = provider
-        base_url = (
-            engine_env.get("DSH_BASE_URL")
-            or engine_env.get("DEEPSEEK_BASE_URL")
-            or engine_env.get("OPENAI_BASE_URL")
-            or ""
-        ).strip()
-        if base_url:
-            kwargs["base_url"] = base_url
-        api_key = (
-            self._agent_driver_env.get("OPENAI_API_KEY")
-            or engine_env.get("DSH_API_KEY")
-            or engine_env.get("DEEPSEEK_API_KEY")
-            or engine_env.get("OPENAI_API_KEY")
-            or ""
-        ).strip()
+        api_key = settings["api_key"]
         if not api_key and engine_env.get("RSI_AGENT_DRIVER") == "local_serve":
             # A keyless local serve accepts any bearer, but DSH providers
             # refuse to send a request without one.
@@ -350,7 +369,7 @@ class DshHarness(CliHarnessGlue):
             env=engine_env,
         )
         parameter = engine_env.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
-        protocol = engine_env.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
+        protocol = settings["api_protocol"]
         reasoning_effort = engine_env.get("RSI_DSH_REASONING_EFFORT")
         reasoning_levels = None
         context_window = engine_env.get("RSI_DSH_CONTEXT_WINDOW")
@@ -516,6 +535,7 @@ class CodexHarness(CliHarnessGlue):
     license_note = "OpenAI Codex CLI — Apache-2.0 (@openai/codex)"
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
+    driver_required = ("model",)
     driver_settings = {"base_url": ("RSI_CODEX_BASE_URL", "OPENAI_BASE_URL"),
                        "model": ("RSI_CODEX_MODEL", "OPENAI_MODEL"),
                        "provider": ("RSI_CODEX_PROVIDER",),
@@ -615,10 +635,10 @@ class CodexHarness(CliHarnessGlue):
         return int(raw)
 
     @staticmethod
-    def _provider_retries() -> list[str]:
+    def _provider_retries() -> dict[str, int]:
         # Codex backs off 0.2 s doubling per retry, so its default 5 stream retries ride out ~6 s of
         # gateway trouble; 12 cover ~14 min. Unset keeps Codex's own defaults.
-        lines = []
+        entries = {}
         for key, env in (("request_max_retries", "RSI_CODEX_REQUEST_MAX_RETRIES"),
                          ("stream_max_retries", "RSI_CODEX_STREAM_MAX_RETRIES")):
             raw = (os.environ.get(env) or "").strip()
@@ -626,8 +646,25 @@ class CodexHarness(CliHarnessGlue):
                 continue
             if not raw.isdigit() or int(raw) > 100:
                 raise ValueError(f"{env} must be an integer from 0 to 100")
-            lines.append(f"{key} = {int(raw)}")
-        return lines
+            entries[key] = int(raw)
+        return entries
+
+    @staticmethod
+    def _wire_api() -> str:
+        # Codex CLI >=0.154: only wire_api="responses" is accepted.
+        # RSI_CODEX_WIRE_API=chat is REJECTED ("no longer supported") -- do not set it
+        # expecting chat/completions. If the channel lacks /v1/responses
+        # (newapi-final-validation + claude-opus-5), use OpenCodeHarness (chat path).
+        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "responses").strip().lower()
+        return "responses" if wire != "responses" else wire
+
+    @staticmethod
+    def _network_access() -> bool:
+        # workspace-write default denies connect(2) (UDS EPERM). Minimal relax:
+        # allow network so AF_UNIX connect to agent.gate.sock works without
+        # danger-full-access. Override with RSI_CODEX_NETWORK_ACCESS=0.
+        net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
+        return net not in {"0", "false", "no", "off"}
 
     def _rollouts(self) -> list[Path]:
         if self._workdir is None:
@@ -675,62 +712,52 @@ class CodexHarness(CliHarnessGlue):
         path.write_text(json.dumps(catalog), encoding="utf-8")
         return path
 
-    def _write_codex_provider_config(self, *, base_url: str, catalog: Path | None = None) -> Path:
-        """Write CODEX_HOME/config.toml with a custom model_providers entry.
+    def gateway_config_path(self) -> Path:
+        return self._codex_home() / "config.toml"
+
+    def gateway_document(self, *, catalog: Path | None = None):
+        """Codex's profile: the gateway from the declaration, the rest its own policy.
 
         Proven on control-host: NewAPI works with model_providers + env_key + wire_api
         responses. Built-in openai_base_url + ChatGPT login path returns 401.
         """
-        home = self._codex_home()
-        home.mkdir(parents=True, exist_ok=True)
-        model = self._codex_model()
-        provider = self._codex_provider()
-        display = "NewAPI" if provider.lower() == "newapi" else provider
-        lines: list[str] = []
-        if model:
-            lines.append(f"model = {_toml_string(model)}")
-        lines.append(f"model_provider = {_toml_string(provider)}")
-        # Top-level only (must appear before any [table] header).
-        lines.append(f"model_auto_compact_token_limit = {self._auto_compact_limit()}")
-        # Hosted web search is a provider-side tool the metered driver refuses.
-        # Codex 0.154 reads web_search; models without bundled metadata
-        # otherwise get the hosted tool by default.
-        lines.append('web_search = "disabled"')
-        if catalog is not None:
-            lines.append(f"model_catalog_json = {_toml_string(str(catalog))}")
-        lines.append("")
-        lines.append(f"[model_providers.{provider}]")
-        lines.append(f"name = {_toml_string(display)}")
-        lines.append(f"base_url = {_toml_string(base_url)}")
-        lines.append('env_key = "OPENAI_API_KEY"')
-        # Codex CLI ≥0.154: only wire_api="responses" is accepted.
-        # RSI_CODEX_WIRE_API=chat is REJECTED ("no longer supported") — do not set it
-        # expecting chat/completions. If the channel lacks /v1/responses
-        # (newapi-final-validation + claude-opus-5), use OpenCodeHarness (chat path).
-        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "responses").strip().lower() or "responses"
-        if wire != "responses":
-            wire = "responses"
-        lines.append(f"wire_api = {_toml_string(wire)}")
-        lines.extend(self._provider_retries())
-        lines.append("")
-        lines.append("[features]")
-        lines.extend(f"{name} = false" for name in _CODEX_DISABLED_FEATURES)
-        lines.append("")
-        # Keep RSI_* visible inside Codex shell sandbox (last_connect harvest).
-        lines.append("[shell_environment_policy]")
-        lines.append('inherit = "all"')
-        lines.append("")
-        # workspace-write default denies connect(2) (UDS EPERM). Minimal relax:
-        # allow network so AF_UNIX connect to agent.gate.sock works without
-        # danger-full-access. Override with RSI_CODEX_NETWORK_ACCESS=0.
-        net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
-        if net not in {"0", "false", "no", "off"}:
-            lines.append("[sandbox_workspace_write]")
-            lines.append("network_access = true")
-            lines.append("")
-        cfg = home / "config.toml"
-        cfg.write_text("\n".join(lines), encoding="utf-8")
-        return home
+        from rsiplat.runner.provider_config import (
+            OMIT, Computed, CredentialRef, Setting, Table, document,
+        )
+
+        settings = self.gateway()
+        tables = [
+            Table("", {
+                "model": Setting("model"),
+                "model_provider": Setting("provider"),
+                # Top-level only (must appear before any [table] header).
+                "model_auto_compact_token_limit": self._auto_compact_limit(),
+                # Hosted web search is a provider-side tool the metered driver
+                # refuses. Codex 0.154 reads web_search; models without bundled
+                # metadata otherwise get the hosted tool by default.
+                "web_search": "disabled",
+                "model_catalog_json": str(catalog) if catalog is not None else OMIT,
+            }),
+            Table(Computed(lambda values: "model_providers." + values["provider"]), {
+                "name": Computed(lambda values: _gateway_display(values["provider"])),
+                "base_url": Setting("base_url"),
+                "env_key": CredentialRef("name"),
+                "wire_api": self._wire_api(),
+                **self._provider_retries(),
+            }),
+            Table("features", {name: False for name in _CODEX_DISABLED_FEATURES}),
+            # Keep RSI_* visible inside Codex shell sandbox (last_connect harvest).
+            Table("shell_environment_policy", {"inherit": "all"}),
+        ]
+        if self._network_access():
+            tables.append(Table("sandbox_workspace_write", {"network_access": True}))
+        return document("toml", tuple(tables), settings,
+                        credential_variable=self.driver_settings["api_key"][0])
+
+    def _write_codex_provider_config(self, *, catalog: Path | None = None) -> Path:
+        """Write CODEX_HOME/config.toml from the declaration above."""
+        self.write_gateway_config(catalog=catalog)
+        return self._codex_home()
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -770,7 +797,10 @@ class CodexHarness(CliHarnessGlue):
             argv.extend(["--skip-git-repo-check", "--sandbox", sandbox])
         if base_url:
             # Custom provider config must be loaded — never --ignore-user-config.
-            self._write_codex_provider_config(base_url=base_url, catalog=self._model_catalog(binary))
+            try:
+                self._write_codex_provider_config(catalog=self._model_catalog(binary))
+            except ValueError as error:
+                return HarnessTurnResult(messages=(), status="error", error=str(error))
             # Belt-and-suspenders vs config.toml (Codex 0.145+ --disable).
             argv.extend(["--disable", "remote_compaction_v2"])
             argv.extend(["-c", f"model_auto_compact_token_limit={self._auto_compact_limit()}"])
@@ -893,6 +923,7 @@ class OpenCodeHarness(CliHarnessGlue):
                        "provider": ("RSI_OPENCODE_PROVIDER",),
                        "api_key": ("OPENAI_API_KEY",)}
     driver_defaults = {"provider": "newapi"}
+    driver_required = ("model",)
     # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
     # and feed stdin, so this one prompt stays on the command line.
     prompt_delivery = "argv"
@@ -917,40 +948,38 @@ class OpenCodeHarness(CliHarnessGlue):
         # Same-session multi-turn: track completed turns for ``--continue``.
         self._opencode_turn_count = 0
 
-    def _write_opencode_provider_config(self) -> None:
-        """Write XDG opencode.json for openai-compatible NewAPI (provider=newapi)."""
-        import json
-
-        base_url = self.driver_setting("base_url")
-        api_key = self.driver_setting("api_key")
-        if not base_url or not api_key:
-            return
-        provider = self.driver_setting("provider")
-        model = self.driver_setting("model")
-        if "/" in model:
-            model = model.split("/", 1)[1]
-        if not model:
-            raise ValueError("opencode gateway requires RSI_OPENCODE_MODEL or OPENAI_MODEL")
+    def gateway_config_path(self) -> Path:
         cfg_home = Path(
             os.environ.get("XDG_CONFIG_HOME")
             or str(Path(self._workdir or ".") / ".xdg" / "config")
         )
-        oc_dir = cfg_home / "opencode"
-        oc_dir.mkdir(parents=True, exist_ok=True)
-        cfg = {
+        return cfg_home / "opencode" / "opencode.json"
+
+    def gateway_document(self, **context: object):
+        """XDG opencode.json for an openai-compatible gateway (provider=newapi)."""
+        from rsiplat.runner.provider_config import Computed, CredentialRef, Setting, document
+
+        if not self.driver_setting("base_url") or not self.driver_setting("api_key"):
+            # No gateway configured: OpenCode keeps its own configuration.
+            return None
+        settings = self.gateway()
+        body = {
             "$schema": "https://opencode.ai/config.json",
             "provider": {
-                provider: {
+                Setting("provider"): {
                     "npm": "@ai-sdk/openai-compatible",
-                    "name": "NewAPI" if provider.lower() == "newapi" else provider,
+                    "name": Computed(lambda values: _gateway_display(values["provider"])),
                     # OpenCode resolves this at runtime; the credential must
                     # not be persisted in the worker workspace or artifacts.
-                    "options": {"baseURL": base_url, "apiKey": "{env:OPENAI_API_KEY}"},
-                    "models": {model: {"name": model}},
+                    "options": {"baseURL": Setting("base_url"),
+                                "apiKey": CredentialRef("braced")},
+                    "models": {Setting("model", via=_bare_model):
+                               {"name": Setting("model", via=_bare_model)}},
                 }
             },
         }
-        (oc_dir / "opencode.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        return document("json", body, settings,
+                        credential_variable=self.driver_settings["api_key"][0])
 
     def _run_engine(
         self,
@@ -962,16 +991,19 @@ class OpenCodeHarness(CliHarnessGlue):
     ) -> HarnessTurnResult:
         assert self._workdir is not None
         try:
-            self._write_opencode_provider_config()
+            self.write_gateway_config()
         except ValueError as e:
             return HarnessTurnResult(messages=(), status="error", error=str(e))
         argv = [binary, "run", "--auto", "--dir", str(self._workdir)]
-        model = (os.environ.get("RSI_OPENCODE_MODEL") or os.environ.get("OPENAI_MODEL") or "").strip()
+        # The same declaration the document uses, so the model OpenCode is asked
+        # for is the model the document configures. Reading the process
+        # environment here instead meant a run config could select one model and
+        # a stale worker environment ask for another.
+        model = self.driver_setting("model")
         if model:
-            # OpenCode wants provider/model; allow bare ids via RSI_OPENCODE_PROVIDER.
+            # OpenCode wants provider/model; a bare id takes the declared provider.
             if "/" not in model:
-                provider = (os.environ.get("RSI_OPENCODE_PROVIDER") or "newapi").strip()
-                model = f"{provider}/{model}"
+                model = self.driver_setting("provider") + "/" + model
             argv.extend(["-m", model])
         # Resume same OpenCode conversation across HarnessExecutor.run_turn.
         # Prefer explicit --session when caller passes a real OpenCode id;
@@ -1001,10 +1033,12 @@ class PiHarness(CliHarnessGlue):
     driver_settings = {"base_url": ("RSI_PI_BASE_URL", "OPENAI_BASE_URL"),
                        "model": ("RSI_PI_MODEL", "OPENAI_MODEL"),
                        "provider": ("RSI_PI_PROVIDER",),
-                       "api_key": ("OPENAI_API_KEY",)}
+                       "api_key": ("OPENAI_API_KEY",),
+                       "api_protocol": ("RSI_AGENT_API_PROTOCOL",)}
     # Pi talks to the gateway as a plain OpenAI provider, where the others name
     # the gateway itself; declared rather than buried so the difference is visible.
-    driver_defaults = {"provider": "openai"}
+    driver_defaults = {"provider": "openai", "api_protocol": "chat_completions"}
+    driver_required = ("model",)
     # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
     prompt_delivery = "argv"
     # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
@@ -1042,34 +1076,34 @@ class PiHarness(CliHarnessGlue):
     def _pi_provider(self) -> str:
         return self.driver_setting("provider")
 
-    def _write_pi_models_json(self, *, base_url: str, provider: str, model: str) -> None:
-        """Write ``$HOME/.pi/agent/models.json`` for OpenAI-compatible gateways."""
-        import json
-
+    def gateway_config_path(self) -> Path:
         home = Path(os.environ.get("HOME") or str(self._workdir))
-        agent = home / ".pi" / "agent"
-        agent.mkdir(parents=True, exist_ok=True)
-        if not model:
-            raise ValueError("pi gateway requires RSI_PI_MODEL or OPENAI_MODEL")
-        mid = model
-        responses = os.environ.get("RSI_AGENT_API_PROTOCOL") == "responses"
-        cfg = {
+        return home / ".pi" / "agent" / "models.json"
+
+    def gateway_document(self, **context: object):
+        """``$HOME/.pi/agent/models.json`` for OpenAI-compatible gateways."""
+        from rsiplat.runner.provider_config import Computed, CredentialRef, Setting, document
+
+        settings = self.gateway()
+        responses = settings["api_protocol"] == "responses"
+        body = {
             "providers": {
-                provider: {
-                    "baseUrl": base_url,
+                Setting("provider"): {
+                    "baseUrl": Setting("base_url"),
                     "api": "openai-responses" if responses else "openai-completions",
-                    "apiKey": "$OPENAI_API_KEY",
+                    "apiKey": CredentialRef("dollar"),
                     "compat": {"supportsDeveloperRole": False,
                                **({"supportsMaxOutputTokens": True} if responses else
                                   {"supportsReasoningEffort": False})},
                     "models": [
                         {
-                            "id": mid,
-                            "name": mid,
+                            "id": Setting("model"),
+                            "name": Setting("model"),
                             "reasoning": False,
                             "input": ["text"],
                             "contextWindow": 1_000_000,
-                            "maxTokens": resolve_max_tokens(model=mid),
+                            "maxTokens": Computed(
+                                lambda values: resolve_max_tokens(model=values["model"])),
                             "cost": {
                                 "input": 0,
                                 "output": 0,
@@ -1081,7 +1115,8 @@ class PiHarness(CliHarnessGlue):
                 }
             }
         }
-        (agent / "models.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        return document("json", body, settings,
+                        credential_variable=self.driver_settings["api_key"][0])
 
     def _run_engine(
         self,
@@ -1098,7 +1133,7 @@ class PiHarness(CliHarnessGlue):
         model = self._pi_model()
         if base_url:
             try:
-                self._write_pi_models_json(base_url=base_url, provider=provider, model=model)
+                self.write_gateway_config()
             except ValueError as e:
                 return HarnessTurnResult(messages=(), status="error", error=str(e))
             argv.extend(["--provider", provider])
@@ -1164,6 +1199,18 @@ class ClaudeCodeHarness(CliHarnessGlue):
     license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms)"
     binary_candidates = ("claude",)
     install_env = "RSI_CLAUDE_CODE_HOME"
+    driver_settings = {"base_url": ("RSI_AGENT_BASE_URL",), "model": ("RSI_AGENT_MODEL",),
+                       "api_key": ("OPENAI_API_KEY",), "api_protocol": ("RSI_AGENT_API_PROTOCOL",)}
+    # The CLI speaks one protocol to one endpoint, where a gateway engine's
+    # unset protocol is chat completions; declared, not a third `.get` default.
+    driver_defaults = {"api_protocol": "messages"}
+    driver_required = ("base_url", "model")
+    #: Every model alias the CLI may pick -- main, background, subagents -- is
+    #: the one configured driver model, because the Host proxy accepts only
+    #: that model. A list, so a new alias is a name here and not a code path.
+    model_aliases = ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+                     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                     "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
     prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
@@ -1236,22 +1283,21 @@ class ClaudeCodeHarness(CliHarnessGlue):
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
-        model = (env.get("RSI_AGENT_MODEL") or "").strip()
-        base = (env.get("RSI_AGENT_BASE_URL") or "").strip().rstrip("/")
-        if env.get("RSI_AGENT_API_PROTOCOL", "messages") != "messages":
+        # The gateway through the shared declaration: one missing model is one
+        # error, with the same wording, whichever harness a run selected.
+        settings = self.gateway()
+        model = settings["model"]
+        base = settings["base_url"].rstrip("/")
+        if settings["api_protocol"] != "messages":
             raise ValueError("claude-code needs a driver with api_protocol=messages")
-        if not model or not base:
-            raise ValueError("claude-code needs the configured driver model and base URL")
         home = self._config_dir().parent
         home.mkdir(parents=True, exist_ok=True)
         env.pop("ANTHROPIC_API_KEY", None)
         env.update({
             "HOME": str(home), "CLAUDE_CONFIG_DIR": str(self._config_dir()),
             "ANTHROPIC_BASE_URL": base[:-3] if base.endswith("/v1") else base,
-            "ANTHROPIC_AUTH_TOKEN": env.get("OPENAI_API_KEY", ""),
-            "ANTHROPIC_MODEL": model, "ANTHROPIC_SMALL_FAST_MODEL": model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
-            "ANTHROPIC_DEFAULT_SONNET_MODEL": model, "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
-            "CLAUDE_CODE_SUBAGENT_MODEL": model,
+            "ANTHROPIC_AUTH_TOKEN": settings["api_key"],
+            **{alias: model for alias in self.model_aliases},
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(resolve_max_tokens(model=model)),
             "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",

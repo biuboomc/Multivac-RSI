@@ -88,20 +88,71 @@ class CliHarnessGlue:
     #: What a setting is when nothing names it.
     driver_defaults: Mapping[str, str] = {}
 
+    #: Gateway settings a run must supply once this engine is talking to a
+    #: gateway at all.  Declared so that a model a run forgot to select is one
+    #: error with one wording: it used to be a different one per engine, and
+    #: for two of them no error at all -- Codex wrote a profile with no model
+    #: line in it and DSH left the model to whatever its SDK defaults to.
+    #: An engine checks them where it takes the gateway into use, because an
+    #: engine with no configured endpoint is not talking to one and keeps
+    #: whatever its own CLI or SDK does by itself.
+    driver_required: tuple[str, ...] = ()
+
     def driver_setting(self, name: str) -> str:
         """One gateway setting, with the precedence every engine shares.
 
-        The agent driver a run configured wins over the process environment:
-        a run config that selects a model must reach the harness, whichever
-        harness it is.
+        The agent driver a run configured wins over the process environment,
+        across every name it declares: a run config that selects a model must
+        reach the harness, whichever harness it is, and a worker image that
+        still carries a harness-specific name from some earlier run must not
+        outrank it.  Within one source the engine's own name comes first.
         """
-        sources = (getattr(self, "_agent_driver_env", None) or {}, os.environ)
-        for key in self.driver_settings.get(name, ()):
-            for source in sources:
+        names = self.driver_settings.get(name, ())
+        for source in (getattr(self, "_agent_driver_env", None) or {}, os.environ):
+            for key in names:
                 value = str(source.get(key) or "").strip()
                 if value:
                     return value
         return self.driver_defaults.get(name, "")
+
+    def gateway_settings(self) -> dict[str, str]:
+        """Every declared setting, resolved once and nothing required of them."""
+        return {name: self.driver_setting(name) for name in self.driver_settings}
+
+    def gateway(self) -> dict[str, str]:
+        """Every declared setting, resolved once, with what a run must supply checked."""
+        from rsiplat.runner.provider_config import unconfigured
+
+        values = self.gateway_settings()
+        for name in self.driver_required:
+            if not values.get(name):
+                raise ValueError(unconfigured(self.engine_id, name, self.driver_settings))
+        return values
+
+    def gateway_document(self, **context: object):
+        """What this engine writes to configure the gateway, or ``None``.
+
+        ``None`` is not an omission: DSH passes the gateway to its SDK as call
+        arguments and Claude Code exports it as environment, so neither has a
+        file to declare.  Both still declare their settings and requirements.
+        """
+        return None
+
+    def gateway_config_path(self) -> Path:
+        """Where the document goes; only an engine that has one implements it."""
+        raise NotImplementedError(f"{self.engine_id} configures no gateway file")
+
+    def write_gateway_config(self, **context: object) -> Path | None:
+        """Resolve, check and write this engine's gateway configuration."""
+        document = self.gateway_document(**context)
+        if document is None:
+            # Nothing to write: either the engine configures the gateway some
+            # other way, or no gateway is configured and the CLI keeps its own.
+            return None
+        path = self.gateway_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(document.render(), encoding="utf-8")
+        return path
 
     def __init__(self) -> None:
         self._workdir: Path | None = None

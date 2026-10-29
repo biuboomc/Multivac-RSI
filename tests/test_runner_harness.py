@@ -762,54 +762,285 @@ def test_an_engine_keeps_the_prompt_off_the_command_line_unless_it_needs_a_tty()
             assert not cls.needs_pty, f"{cls.engine_id} cannot pipe a prompt under a PTY"
 
 
-# One configuration shape for every harness ------------------------------------
+# One configuration shape for every harness -------------------------------------
 
-GATEWAY_HARNESSES = ("codex", "opencode", "pi")
-
-
-def gateway_engine(name):
-    from rsiplat.runner.engines import CodexHarness, OpenCodeHarness, PiHarness
-    return {"codex": CodexHarness, "opencode": OpenCodeHarness, "pi": PiHarness}[name]()
+#: Every harness the platform adapts.  The declaration is what makes one run
+#: config mean one thing for all five, so the two that write no gateway file
+#: belong to it exactly as much as the three that do.
+HARNESSES = ("codex", "opencode", "pi", "dsh", "claude-code")
 
 
-@pytest.mark.parametrize("name", GATEWAY_HARNESSES)
-def test_a_run_configs_driver_reaches_every_harness(name, monkeypatch):
-    """The point of one configuration shape: selecting a model must not depend on the harness.
+def harness(name):
+    from rsiplat.runner.engines import ENGINE_CLASSES
+    return ENGINE_CLASSES[name]()
 
-    Codex consulted the configured driver and OpenCode and Pi did not, so the
-    same run config produced a different gateway for different harnesses.
+
+def test_the_declaration_covers_every_engine_the_platform_adapts():
+    """A new engine that skips it would quietly read its own names again.
+
+    Read off the module rather than the registry, which a test double joins.
     """
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://from-the-process-environment")
-    monkeypatch.setenv("OPENAI_MODEL", "model-from-the-process-environment")
-    engine = gateway_engine(name)
-    engine._agent_driver_env = {"OPENAI_BASE_URL": "http://from-the-run-config",
-                                "OPENAI_MODEL": "model-from-the-run-config"}
-    assert engine.driver_setting("base_url") == "http://from-the-run-config"
-    assert engine.driver_setting("model") == "model-from-the-run-config"
+    from rsiplat.runner import engines
+    from rsiplat.runner.cli_glue import CliHarnessGlue
+    adapted = {value.engine_id for value in vars(engines).values()
+               if isinstance(value, type) and issubclass(value, CliHarnessGlue)
+               and value is not CliHarnessGlue and getattr(value, "engine_id", "")}
+    assert adapted == set(HARNESSES)
 
 
-@pytest.mark.parametrize("name", GATEWAY_HARNESSES)
-def test_a_harness_specific_name_outranks_the_shared_one_for_every_harness(name, monkeypatch):
+@pytest.mark.parametrize("name", HARNESSES)
+def test_a_run_config_outranks_the_worker_environment_for_every_harness(name, monkeypatch):
+    """A run config that selects a model must reach the harness, whichever it is.
+
+    Codex consulted the configured driver and OpenCode and Pi did not, so one
+    run config produced a different gateway for different harnesses; DSH and
+    Claude Code read their own names in their own order and were outside the
+    declaration altogether.  The precedence has to hold across names too: a
+    worker image still carrying a harness-specific name from an earlier run
+    must not outrank the model this run selected, which is what the loops used
+    to do while the docstring promised the opposite.
+    """
+    engine = harness(name)
+    for setting in ("base_url", "model"):
+        names = engine.driver_settings[setting]
+        monkeypatch.setenv(names[0], "from-the-worker-environment")
+        engine._agent_driver_env[names[-1]] = "from-the-run-config"
+    assert engine.driver_setting("base_url") == "from-the-run-config"
+    assert engine.driver_setting("model") == "from-the-run-config"
+
+
+@pytest.mark.parametrize("name", HARNESSES)
+def test_a_harness_specific_name_outranks_the_shared_one_within_one_source(name, monkeypatch):
     """OpenCode read OPENAI_BASE_URL before its own key, the reverse of the others."""
-    engine = gateway_engine(name)
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://shared")
-    monkeypatch.setenv(engine.driver_settings["base_url"][0], "http://specific")
+    engine = harness(name)
+    names = engine.driver_settings["base_url"]
+    if len(names) < 2:
+        pytest.skip(f"{name} declares one name for its gateway endpoint")
+    monkeypatch.setenv(names[-1], "http://shared")
+    monkeypatch.setenv(names[0], "http://specific")
     assert engine.driver_setting("base_url") == "http://specific"
 
 
-@pytest.mark.parametrize("name", GATEWAY_HARNESSES)
+@pytest.mark.parametrize("name", HARNESSES)
 def test_every_harness_declares_the_whole_gateway_so_none_is_half_configured(name):
-    engine = gateway_engine(name)
-    assert set(engine.driver_settings) == {"base_url", "model", "provider", "api_key"}
+    engine = harness(name)
+    declared = set(engine.driver_settings)
+    # The three every gateway needs.  A provider is declared by the four CLIs
+    # that name one, an api_protocol by the three that read a wire dialect, and
+    # nothing else is a gateway setting.
+    assert {"base_url", "model", "api_key"} <= declared
+    assert declared <= {"base_url", "model", "api_key", "provider", "api_protocol"}
     # Each setting names at least one environment variable, most specific first.
     assert all(names for names in engine.driver_settings.values())
-    # A provider is the one setting with a default, because a gateway has a kind.
-    assert engine.driver_setting("provider")
+    # What a run must supply, and what it may leave out, both come from the
+    # declaration rather than from where an engine happens to check.
+    assert "model" in engine.driver_required
+    assert set(engine.driver_required) <= declared
+    assert set(engine.driver_defaults) <= declared
+
+
+@pytest.mark.parametrize("name", HARNESSES)
+def test_every_harness_reports_a_model_a_run_did_not_select_the_same_way(name, monkeypatch):
+    """One mistake used to have five answers.
+
+    OpenCode and Pi each raised their own wording, Codex wrote a profile with
+    no model line in it and let the CLI pick, DSH left the model to its SDK's
+    default, and Claude Code named two settings in one message.
+    """
+    engine = harness(name)
+    for names in engine.driver_settings.values():
+        for key in names:
+            monkeypatch.delenv(key, raising=False)
+    engine._agent_driver_env = {engine.driver_settings["base_url"][-1]: "http://gateway.test/v1"}
+    with pytest.raises(ValueError) as raised:
+        engine.gateway()
+    assert str(raised.value).startswith(f"{name} has no gateway model:")
+    assert engine.driver_settings["model"][0] in str(raised.value)
+
+
+def test_a_harness_with_no_configured_endpoint_requires_nothing_of_a_run(tmp_path: Path, monkeypatch):
+    """There is no gateway to half-configure when no endpoint names one.
+
+    DSH against its own builtin DeepSeek provider, and Codex or OpenCode on
+    their own authentication, are configurations in their own right, so the
+    check belongs where an engine takes a gateway into use and not to every
+    turn. Requiring it of every turn broke eight DSH tests that configure no
+    endpoint at all, which is how the rule came to be written this way.
+    """
+    import sys
+    import types
+    from rsiplat.runner.engines import DshHarness
+
+    captured = {}
+
+    class FakeHarness:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def run(self, prompt, session_id=None):
+            class R:
+                final_response = "PONG"
+                finish_reason = "stop"
+            return R()
+
+    module = types.ModuleType("deepseek_harness")
+    module.DeepSeekHarness = FakeHarness
+    monkeypatch.setitem(sys.modules, "deepseek_harness", module)
+    for names in DshHarness.driver_settings.values():
+        for key in names:
+            monkeypatch.delenv(key, raising=False)
+    engine = DshHarness()
+    engine.start(workdir=tmp_path, config={})
+    assert engine.run_turn("hi").status == "ok"
+    # No endpoint, so no model was demanded and none was invented either.
+    assert "model" not in captured and "base_url" not in captured
+    assert "model" in engine.driver_required
+
+
+@pytest.mark.parametrize("name", HARNESSES)
+def test_a_harness_that_writes_a_gateway_file_says_where_it_goes(name):
+    """And one that does not says so, rather than leaving the question open.
+
+    DSH hands the gateway to its SDK as call arguments and a content-addressed
+    patch, and Claude Code exports it as environment; both still declare their
+    settings and what a run must supply.
+    """
+    engine = harness(name)
+    engine._workdir = Path("/tmp/not-read-by-this-test")
+    if "gateway_config_path" not in vars(type(engine)):
+        assert name in {"dsh", "claude-code"}
+        with pytest.raises(NotImplementedError, match="configures no gateway file"):
+            engine.gateway_config_path()
+        return
+    assert engine.gateway_config_path().name
 
 
 def test_a_setting_nothing_names_is_empty_rather_than_a_stale_value(monkeypatch):
-    engine = gateway_engine("codex")
+    engine = harness("codex")
     for name in ("RSI_CODEX_BASE_URL", "OPENAI_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
     assert engine.driver_setting("base_url") == ""
     assert engine.driver_setting("nothing_declares_this") == ""
+
+
+def test_opencode_asks_for_the_model_its_own_document_configures(tmp_path: Path, monkeypatch):
+    """The document took the run config's model and ``-m`` the environment's.
+
+    So a run could configure one model and request another, which OpenCode
+    answers with an unknown-model error naming a model the run never chose.
+    """
+    import json
+    from rsiplat.runner.engines import OpenCodeHarness
+
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("RSI_OPENCODE_MODEL", "left-over-from-an-earlier-run")
+    monkeypatch.setenv("RSI_TEST_DRIVER_KEY", "fixture-key")
+    monkeypatch.setattr(OpenCodeHarness, "resolve_binary", lambda self: "/bin/opencode")
+    monkeypatch.setattr(OpenCodeHarness, "invoke", fake_invoke)
+    engine = OpenCodeHarness()
+    engine.start(workdir=tmp_path, config={"agent_driver": {
+        "kind": "openai_compatible", "base_url": "http://gateway.test/v1",
+        "model": "the-model-this-run-selected", "api_key_env": "RSI_TEST_DRIVER_KEY"}})
+    assert engine.run_turn("go").status == "ok"
+    assert "-m" in calls[0]
+    assert calls[0][calls[0].index("-m") + 1] == "newapi/the-model-this-run-selected"
+    written = json.loads(engine.gateway_config_path().read_text(encoding="utf-8"))
+    assert list(written["provider"]["newapi"]["models"]) == ["the-model-this-run-selected"]
+    # The credential is named, never written.
+    assert written["provider"]["newapi"]["options"]["apiKey"] == "{env:OPENAI_API_KEY}"
+    assert "fixture-key" not in engine.gateway_config_path().read_text(encoding="utf-8")
+
+
+def test_dsh_takes_the_shared_gateway_names_like_the_other_four(tmp_path: Path, monkeypatch):
+    """DSH read a chain of its own, and DSH_MODEL alone.
+
+    A fragment naming only the shared OPENAI_MODEL reached three harnesses and
+    not this one, which then ran on whatever model its SDK defaults to.
+    """
+    import sys
+    import types
+    from rsiplat.runner.engines import DshHarness
+
+    captured = {}
+
+    class FakeHarness:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def run(self, prompt, session_id=None):
+            class R:
+                final_response = "PONG"
+                finish_reason = "stop"
+            return R()
+
+    mod = types.ModuleType("deepseek_harness")
+    mod.DeepSeekHarness = FakeHarness
+    monkeypatch.setitem(sys.modules, "deepseek_harness", mod)
+    for name in ("DSH_MODEL", "DSH_BASE_URL", "DEEPSEEK_BASE_URL", "DSH_API_KEY",
+                 "DEEPSEEK_API_KEY", "DSH_PROVIDER", "RSI_DSH_REASONING_EFFORT",
+                 "RSI_DSH_CONTEXT_WINDOW"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_MODEL", "the-shared-name-only")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    engine = DshHarness()
+    engine.start(workdir=tmp_path, config={})
+    assert engine.run_turn("hi").status == "ok"
+    assert captured.get("model") == "the-shared-name-only"
+    assert captured.get("base_url") == "http://gateway.test/v1"
+
+
+def test_claude_code_points_every_model_alias_at_the_configured_model(tmp_path: Path, monkeypatch):
+    """The CLI picks a model per role -- main, background, subagents -- and the
+    Host proxy accepts only the one the run configured, so every alias is that
+    model.  A declared list of names, so adding one is not a new code path."""
+    from rsiplat.runner.engines import ClaudeCodeHarness
+
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("RSI_AGENT_MODEL", "the-configured-model")
+    monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "messages")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    engine = ClaudeCodeHarness()
+    engine.start(workdir=tmp_path, config={})
+    env = engine._engine_env()
+    assert len(engine.model_aliases) == 6
+    assert {env[alias] for alias in engine.model_aliases} == {"the-configured-model"}
+    assert env["ANTHROPIC_AUTH_TOKEN"] == "fixture-key"
+    # The CLI must not find a second credential and prefer it over the scoped one.
+    assert "ANTHROPIC_API_KEY" not in env
+
+
+def test_claude_code_refuses_a_driver_that_does_not_speak_its_protocol(tmp_path: Path, monkeypatch):
+    """The protocol had three different defaults for one setting: this engine
+    read it as messages when unset, Pi and DSH as chat completions.  Declared
+    per engine now, so the difference is visible instead of being three
+    ``.get`` calls apart."""
+    from rsiplat.runner.engines import ClaudeCodeHarness
+
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("RSI_AGENT_MODEL", "m")
+    monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "chat_completions")
+    engine = ClaudeCodeHarness()
+    engine.start(workdir=tmp_path, config={})
+    with pytest.raises(ValueError, match="api_protocol=messages"):
+        engine._engine_env()
+    assert harness("claude-code").driver_defaults["api_protocol"] == "messages"
+    assert harness("pi").driver_defaults["api_protocol"] == "chat_completions"
