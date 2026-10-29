@@ -85,7 +85,7 @@ def main():
     checker = Path(__file__).resolve().parent / "checker"
     if (out / "checker").exists():
         shutil.rmtree(out / "checker")
-    shutil.copytree(checker, out / "checker")
+    shutil.copytree(checker, out / "checker", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (out / "SOURCE.md").write_text(
         "# Few Shots " + meta["id"] + " source\n\n"
         "Built by prepare_source.py from a clone of few-shots/few-shots.\n"

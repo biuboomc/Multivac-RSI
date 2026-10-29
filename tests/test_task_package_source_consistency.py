@@ -89,10 +89,37 @@ def test_every_packaged_checker_matches_its_prepared_source():
     assert not drift, drift
 
 
-def test_no_compiled_artifact_sits_in_a_packaged_checker():
-    """Ten packages copytree the whole checker directory into the prepared source, and the
-    protocol pins that directory's digest, so a stray __pycache__ would move the pin."""
-    stray = [str(item.relative_to(ROOT)) for package in _packaged_checkers()
-             for item in sorted((package / "checker").rglob("*"))
+def test_no_compiled_artifact_reached_a_prepared_source():
+    """The prepared checker directory is what the protocol pins, so bytecode in it moves the pin.
+
+    The packaged copy is not checked: importing a checker makes CPython write
+    bytecode beside it, which the solver tests do, so a working tree legitimately
+    holds __pycache__ and only the prepared source must be clean.
+    """
+    root = _sources_root()
+    if root is None or not root.is_dir():
+        pytest.skip("the prepared sources exist only on the cluster")
+    prepared = [root / package.name / "checker" for package in _packaged_checkers()]
+    stray = [str(item) for directory in prepared if directory.is_dir()
+             for item in sorted(directory.rglob("*"))
              if item.name == "__pycache__" or item.suffix == ".pyc"]
     assert not stray, stray
+
+
+def test_a_whole_directory_copy_cannot_carry_bytecode_into_the_prepared_source():
+    """Ten packages copytree the checker wholesale; each must exclude compiled artifacts."""
+    import ast
+    unguarded = []
+    for package in sorted(PACKAGES.iterdir()):
+        script = package / "prepare_source.py"
+        if not script.is_file():
+            continue
+        for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "copytree"):
+                continue
+            ignore = next((word.value for word in node.keywords if word.arg == "ignore"), None)
+            excluded = {arg.value for arg in getattr(ignore, "args", ())
+                        if isinstance(arg, ast.Constant)}
+            if not {"__pycache__", "*.pyc"} <= excluded:
+                unguarded.append(f"{package.name}:{node.lineno}")
+    assert not unguarded, unguarded
