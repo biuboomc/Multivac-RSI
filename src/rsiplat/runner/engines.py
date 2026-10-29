@@ -516,6 +516,11 @@ class CodexHarness(CliHarnessGlue):
     license_note = "OpenAI Codex CLI — Apache-2.0 (@openai/codex)"
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
+    driver_settings = {"base_url": ("RSI_CODEX_BASE_URL", "OPENAI_BASE_URL"),
+                       "model": ("RSI_CODEX_MODEL", "OPENAI_MODEL"),
+                       "provider": ("RSI_CODEX_PROVIDER",),
+                       "api_key": ("OPENAI_API_KEY",)}
+    driver_defaults = {"provider": "newapi"}
     prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
@@ -589,19 +594,14 @@ class CodexHarness(CliHarnessGlue):
         )
         return prompt + hint
 
-    def _codex_setting(self, *names: str) -> str:
-        # The configured agent driver (the budgeted proxy) wins over the process environment.
-        sources = (getattr(self, "_agent_driver_env", None) or {}, os.environ)
-        return next((source[name] for source in sources for name in names if source.get(name)), "").strip()
-
     def _codex_model(self) -> str:
-        return self._codex_setting("RSI_CODEX_MODEL", "OPENAI_MODEL")
+        return self.driver_setting("model")
 
     def _codex_base_url(self) -> str:
-        return self._codex_setting("RSI_CODEX_BASE_URL", "OPENAI_BASE_URL")
+        return self.driver_setting("base_url")
 
     def _codex_provider(self) -> str:
-        return (os.environ.get("RSI_CODEX_PROVIDER") or "newapi").strip() or "newapi"
+        return self.driver_setting("provider")
 
     def _codex_home(self) -> Path:
         assert self._workdir is not None
@@ -888,6 +888,11 @@ class OpenCodeHarness(CliHarnessGlue):
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
     binary_candidates = ("opencode", "opencode-ai")
     install_env = "RSI_OPENCODE_HOME"
+    driver_settings = {"base_url": ("RSI_OPENCODE_BASE_URL", "OPENAI_BASE_URL"),
+                       "model": ("RSI_OPENCODE_MODEL", "OPENAI_MODEL"),
+                       "provider": ("RSI_OPENCODE_PROVIDER",),
+                       "api_key": ("OPENAI_API_KEY",)}
+    driver_defaults = {"provider": "newapi"}
     # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
     # and feed stdin, so this one prompt stays on the command line.
     prompt_delivery = "argv"
@@ -916,18 +921,12 @@ class OpenCodeHarness(CliHarnessGlue):
         """Write XDG opencode.json for openai-compatible NewAPI (provider=newapi)."""
         import json
 
-        base_url = (
-            os.environ.get("OPENAI_BASE_URL")
-            or os.environ.get("RSI_OPENCODE_BASE_URL")
-            or ""
-        ).strip()
-        api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+        base_url = self.driver_setting("base_url")
+        api_key = self.driver_setting("api_key")
         if not base_url or not api_key:
             return
-        provider = (os.environ.get("RSI_OPENCODE_PROVIDER") or "newapi").strip() or "newapi"
-        model = (
-            os.environ.get("RSI_OPENCODE_MODEL") or os.environ.get("OPENAI_MODEL") or ""
-        ).strip()
+        provider = self.driver_setting("provider")
+        model = self.driver_setting("model")
         if "/" in model:
             model = model.split("/", 1)[1]
         if not model:
@@ -999,6 +998,13 @@ class PiHarness(CliHarnessGlue):
     license_note = "Pi agent harness — MIT (@earendil-works/pi-coding-agent)"
     binary_candidates = ("pi",)
     install_env = "RSI_PI_HOME"
+    driver_settings = {"base_url": ("RSI_PI_BASE_URL", "OPENAI_BASE_URL"),
+                       "model": ("RSI_PI_MODEL", "OPENAI_MODEL"),
+                       "provider": ("RSI_PI_PROVIDER",),
+                       "api_key": ("OPENAI_API_KEY",)}
+    # Pi talks to the gateway as a plain OpenAI provider, where the others name
+    # the gateway itself; declared rather than buried so the difference is visible.
+    driver_defaults = {"provider": "openai"}
     # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
     prompt_delivery = "argv"
     # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
@@ -1028,21 +1034,13 @@ class PiHarness(CliHarnessGlue):
         return env
 
     def _pi_base_url(self) -> str:
-        return (
-            os.environ.get("RSI_PI_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
-            or ""
-        ).strip()
+        return self.driver_setting("base_url")
 
     def _pi_model(self) -> str:
-        return (
-            os.environ.get("RSI_PI_MODEL")
-            or os.environ.get("OPENAI_MODEL")
-            or ""
-        ).strip()
+        return self.driver_setting("model")
 
     def _pi_provider(self) -> str:
-        return (os.environ.get("RSI_PI_PROVIDER") or "openai").strip() or "openai"
+        return self.driver_setting("provider")
 
     def _write_pi_models_json(self, *, base_url: str, provider: str, model: str) -> None:
         """Write ``$HOME/.pi/agent/models.json`` for OpenAI-compatible gateways."""

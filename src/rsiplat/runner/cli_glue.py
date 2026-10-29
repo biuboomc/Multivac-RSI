@@ -81,6 +81,28 @@ class CliHarnessGlue:
     # with needs_pty cannot use it; "sdk" never builds a command line at all.
     prompt_delivery: str = "argv"
 
+    #: Which environment names carry each gateway setting, most specific first.
+    #: Declaring them is what lets one run config mean one thing for every
+    #: engine; before this, each engine read its own names in its own order.
+    driver_settings: Mapping[str, tuple] = {}
+    #: What a setting is when nothing names it.
+    driver_defaults: Mapping[str, str] = {}
+
+    def driver_setting(self, name: str) -> str:
+        """One gateway setting, with the precedence every engine shares.
+
+        The agent driver a run configured wins over the process environment:
+        a run config that selects a model must reach the harness, whichever
+        harness it is.
+        """
+        sources = (getattr(self, "_agent_driver_env", None) or {}, os.environ)
+        for key in self.driver_settings.get(name, ()):
+            for source in sources:
+                value = str(source.get(key) or "").strip()
+                if value:
+                    return value
+        return self.driver_defaults.get(name, "")
+
     def __init__(self) -> None:
         self._workdir: Path | None = None
         self._surface: HarnessSurface | None = None

@@ -760,3 +760,56 @@ def test_an_engine_keeps_the_prompt_off_the_command_line_unless_it_needs_a_tty()
             assert cls.needs_pty, f"{cls.engine_id} could pipe its prompt but puts it in argv"
         if mode == "stdin":
             assert not cls.needs_pty, f"{cls.engine_id} cannot pipe a prompt under a PTY"
+
+
+# One configuration shape for every harness ------------------------------------
+
+GATEWAY_HARNESSES = ("codex", "opencode", "pi")
+
+
+def gateway_engine(name):
+    from rsiplat.runner.engines import CodexHarness, OpenCodeHarness, PiHarness
+    return {"codex": CodexHarness, "opencode": OpenCodeHarness, "pi": PiHarness}[name]()
+
+
+@pytest.mark.parametrize("name", GATEWAY_HARNESSES)
+def test_a_run_configs_driver_reaches_every_harness(name, monkeypatch):
+    """The point of one configuration shape: selecting a model must not depend on the harness.
+
+    Codex consulted the configured driver and OpenCode and Pi did not, so the
+    same run config produced a different gateway for different harnesses.
+    """
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://from-the-process-environment")
+    monkeypatch.setenv("OPENAI_MODEL", "model-from-the-process-environment")
+    engine = gateway_engine(name)
+    engine._agent_driver_env = {"OPENAI_BASE_URL": "http://from-the-run-config",
+                                "OPENAI_MODEL": "model-from-the-run-config"}
+    assert engine.driver_setting("base_url") == "http://from-the-run-config"
+    assert engine.driver_setting("model") == "model-from-the-run-config"
+
+
+@pytest.mark.parametrize("name", GATEWAY_HARNESSES)
+def test_a_harness_specific_name_outranks_the_shared_one_for_every_harness(name, monkeypatch):
+    """OpenCode read OPENAI_BASE_URL before its own key, the reverse of the others."""
+    engine = gateway_engine(name)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://shared")
+    monkeypatch.setenv(engine.driver_settings["base_url"][0], "http://specific")
+    assert engine.driver_setting("base_url") == "http://specific"
+
+
+@pytest.mark.parametrize("name", GATEWAY_HARNESSES)
+def test_every_harness_declares_the_whole_gateway_so_none_is_half_configured(name):
+    engine = gateway_engine(name)
+    assert set(engine.driver_settings) == {"base_url", "model", "provider", "api_key"}
+    # Each setting names at least one environment variable, most specific first.
+    assert all(names for names in engine.driver_settings.values())
+    # A provider is the one setting with a default, because a gateway has a kind.
+    assert engine.driver_setting("provider")
+
+
+def test_a_setting_nothing_names_is_empty_rather_than_a_stale_value(monkeypatch):
+    engine = gateway_engine("codex")
+    for name in ("RSI_CODEX_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    assert engine.driver_setting("base_url") == ""
+    assert engine.driver_setting("nothing_declares_this") == ""
