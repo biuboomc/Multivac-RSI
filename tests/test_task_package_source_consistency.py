@@ -85,24 +85,30 @@ def test_every_packaged_checker_matches_its_prepared_source():
             elif listed.get("checker/" + rel) != _sha256(copy):
                 drift.append("%s: checker/%s is not what SHA256SUMS pins; finalize was not re-run"
                              % (package.name, rel))
+        # Ten packages copy the checker directory wholesale and the protocol pins
+        # that directory's digest, so a compiled artifact that rode along moves it.
+        for item in sorted((prepared / "checker").rglob("*")):
+            if item.name == "__pycache__" or item.suffix == ".pyc":
+                drift.append("%s: the prepared checker carries %s, which moves the pinned"
+                             " directory digest" % (package.name, item.relative_to(prepared)))
     assert compared, "no prepared checker was compared, so this guard proved nothing"
     assert not drift, drift
 
 
-def test_no_compiled_artifact_reached_a_prepared_source():
-    """The prepared checker directory is what the protocol pins, so bytecode in it moves the pin.
+def test_no_compiled_artifact_is_tracked_under_a_task_package():
+    """A committed __pycache__ would ride into every prepared source and move the pin.
 
-    The packaged copy is not checked: importing a checker makes CPython write
-    bytecode beside it, which the solver tests do, so a working tree legitimately
-    holds __pycache__ and only the prepared source must be clean.
+    The check is on what git tracks, not on the working tree: running the suite can
+    import a checker and leave a local __pycache__, which would make a working-tree
+    assertion depend on what ran before it.
     """
-    root = _sources_root()
-    if root is None or not root.is_dir():
-        pytest.skip("the prepared sources exist only on the cluster")
-    prepared = [root / package.name / "checker" for package in _packaged_checkers()]
-    stray = [str(item) for directory in prepared if directory.is_dir()
-             for item in sorted(directory.rglob("*"))
-             if item.name == "__pycache__" or item.suffix == ".pyc"]
+    import subprocess
+
+    tracked = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "examples/task_packages"],
+        capture_output=True, text=True, check=True).stdout.split()
+    assert tracked, "no task package files are tracked, so this guard proved nothing"
+    stray = [name for name in tracked if "__pycache__" in name or name.endswith(".pyc")]
     assert not stray, stray
 
 
