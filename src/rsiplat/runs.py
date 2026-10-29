@@ -53,6 +53,8 @@ GROUPS = {"none": None, "task": lambda item: item.task,
           "agent": lambda item: item.harness}
 #: The improvement column's heading; an f-string expression may not hold an escape.
 DELTA = "\u0394"
+#: Distinguishes "not looked up yet" from "looked up and there is none".
+_UNSET = object()
 #: Where a finished scan leaves its numbers for the next console.
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "rsiplat"
 
@@ -258,12 +260,18 @@ class Console:
     """The screen, its selection, and the actions reachable from it."""
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None,
-                 sizes: bool = False, web_release: bool = False):
+                 sizes: bool = False, web_release: bool = False, web_launch: bool = False):
         self.runs_root, self.store = Path(runs_root), Path(store)
         #: The web console this one opened, while it is open.
         self.web = None
+        #: The site a launch acts on, looked up once when first needed.
+        self._site = _UNSET
+        #: The task roll-up, computed when the screen is first asked for.
+        self._rollup = None
         #: Whether ``w`` opens a page that may reclaim storage.
         self.web_release = bool(web_release)
+        #: Whether ``w`` opens a page that may start and stop runs.
+        self.web_launch = bool(web_launch)
         self.quiet_s = quiet_s
         self.cache = cache
         self.show_sizes = sizes
@@ -314,6 +322,168 @@ class Console:
             self.order = "activity"
         self.message = "sizes off; nothing is reading the disk"
 
+    # Lifecycle -------------------------------------------------------------
+
+    def site(self):
+        """The site a launch acts on, found once; absent is not an error here."""
+        if self._site is _UNSET:
+            from rsiplat.run_control import ControlError, site_profile
+            try:
+                self._site = site_profile()
+            except ControlError:
+                self._site = None
+        return self._site
+
+    def start_run(self, window) -> None:
+        """Launch a run: name the example, name the run, check, then confirm.
+
+        The check writes the bound configuration and runs the plugin check
+        without starting a controller, so the confirmation is asked after the
+        configuration has been proved rather than before.
+        """
+        from rsiplat.run_control import ControlError, examples, launch
+        found = self.site()
+        if found is None:
+            self.message = "no site profile, so there is nothing to launch on"
+            return
+        site_path, site = found
+        example = self.ask(window, "example (tab is not completion; type the name):")
+        if example not in examples():
+            self.message = "cancelled" if not example else f"unknown run config {example!r}"
+            return
+        run_id = self.ask(window, f"{example} — new run id:")
+        if not run_id:
+            self.message = "cancelled"
+            return
+        patches = [name for name in
+                   self.ask(window, "config fragments, comma separated (empty for none):").split(",")
+                   if name.strip()]
+        try:
+            self.message = "checking; this snapshots the committed tree first"
+            self.draw_list(window)
+            curses.doupdate()
+            checked = launch(site_path, site, example, run_id,
+                             patches=tuple(name.strip() for name in patches), check_only=True)
+        except ControlError as error:
+            self.message = f"refused: {error}"
+            return
+        if not checked.get("check_ok"):
+            self.message = f"check failed for {run_id}; nothing started (see its check.log)"
+            return
+        if self.ask(window, f"check passed — launch {run_id}? [yes/no]:") != "yes":
+            self.message = "cancelled; the checked configuration stays recorded"
+            return
+        try:
+            started = launch(site_path, site, example, run_id,
+                             patches=tuple(name.strip() for name in patches))
+        except ControlError as error:
+            self.message = f"refused: {error}"
+            return
+        self.message = f"launched {run_id}" + (f" (pid {started['pid']})" if started.get("pid") else "")
+        self.reload()
+
+    def stop_run(self, window, facts: RunFacts) -> None:
+        from rsiplat.run_control import ControlError, controller, stop
+        found = self.site()
+        if found is None:
+            self.message = "no site profile, so no controller was recorded"
+            return
+        _path, site = found
+        state = controller(site, facts.name)
+        if not state["recorded"]:
+            self.message = f"no controller was recorded for {facts.name}"
+            return
+        if not state["alive"]:
+            self.message = f"the controller for {facts.name} is already gone"
+            return
+        if self.ask(window, f"stop {facts.name} (pid {state['pid']}) — type the run name:") != facts.name:
+            self.message = "cancelled"
+            return
+        try:
+            result = stop(site, facts.name, wait_s=5.0)
+        except ControlError as error:
+            self.message = f"refused: {error}"
+            return
+        self.message = (f"SIGTERM sent to {facts.name}; it unwinds through cleanup"
+                        + ("" if result["alive"] else " — already exited"))
+        self.reload()
+
+    def clone_run(self, window, facts: RunFacts) -> None:
+        from rsiplat.run_control import ControlError, clone, launch_inputs
+        found = self.site()
+        if found is None:
+            self.message = "no site profile, so there is nothing to launch on"
+            return
+        site_path, site = found
+        inputs = launch_inputs(site, facts.name)
+        if inputs is None:
+            self.message = (f"{facts.name} predates recorded launch inputs; "
+                            "press n and launch from an example instead")
+            return
+        new_id = self.ask(window, f"repeat {inputs.get('example')} — new run id:")
+        if not new_id:
+            self.message = "cancelled"
+            return
+        try:
+            self.message = "checking"
+            self.draw_list(window)
+            curses.doupdate()
+            checked = clone(site_path, site, facts.name, new_id, check_only=True)
+        except ControlError as error:
+            self.message = f"refused: {error}"
+            return
+        if not checked.get("check_ok"):
+            self.message = f"check failed for {new_id}; nothing started"
+            return
+        if self.ask(window, f"check passed — launch {new_id}? [yes/no]:") != "yes":
+            self.message = "cancelled"
+            return
+        try:
+            started = clone(site_path, site, facts.name, new_id)
+        except ControlError as error:
+            self.message = f"refused: {error}"
+            return
+        self.message = f"launched {new_id} from {facts.name}'s inputs"
+        self.reload()
+
+    def draw_tasks(self, window) -> None:
+        """What each task's runs add up to, grouped by how tall the stack was."""
+        from rsiplat.run_compare import rollup
+        window.erase()
+        height, width = window.getmaxyx()
+        put(window, 0, 0, "what each task's runs reached".ljust(width - 1),
+            self.ink("head", curses.A_REVERSE | curses.A_BOLD))
+        if self._rollup is None:
+            put(window, 2, 0, "reading every run's curve…", self.ink("muted"))
+            window.noutrefresh()
+            return
+        line = 1
+        put(window, line, 0, f"{'task':<30}{'metric':<18}{'dir':<9}{'L':>2}{'runs':>5}"
+                             f"{'reference':>12}{'reached':>10}{'gained':>10}{'up':>5}",
+            self.ink("muted", curses.A_BOLD))
+        line += 1
+        for item in self._rollup:
+            if line >= height - 1:
+                break
+            for row in item["by_layers"]:
+                if line >= height - 1:
+                    break
+                references = ", ".join(f"{value:.4g}" for value in row["references"]) or "-"
+                reached = "-" if row["best_candidate"] is None else f"{row['best_candidate']:.4g}"
+                gained = "-" if row["gained_best"] is None else f"{row['gained_best']:+.4g}"
+                attr = self.ink("good") if (row["gained_best"] or 0) > 0 else 0
+                put(window, line, 0,
+                    f"{item['task'][:29]:<30}{str(item['metric'])[:17]:<18}"
+                    f"{str(item['direction'])[:8]:<9}{row['layers']:>2}{row['runs']:>5}"
+                    f"{references[:11]:>12}{reached:>10}{gained:>10}"
+                    f"{row['improved_runs']:>2}/{row['runs']:<2}", attr)
+                line += 1
+        put(window, height - 1, 0,
+            ("reached = the best a candidate got to · gained = the furthest one run moved from "
+             "its own reference · q back")[:width - 1].ljust(width - 1),
+            self.ink("head", curses.A_REVERSE))
+        window.noutrefresh()
+
     def web_console(self, on: bool) -> None:
         """Open or close the page, and say how to reach it from another machine."""
         if not on:
@@ -329,7 +499,8 @@ class Console:
         try:
             self.web = runs_web.serve(self.runs_root, self.store, quiet_s=self.quiet_s,
                                       cache=self.cache, sizes=self.show_sizes,
-                                      allow_release=self.web_release)
+                                      allow_release=self.web_release,
+                                      allow_launch=self.web_launch)
         except OSError as error:
             self.message = f"could not open the web console: {error}"
             return
@@ -484,6 +655,7 @@ class Console:
                                   + self.order + " · t by:" + self.group
                                   + " · / filter · z sizes:"
                                   + ("on" if self.show_sizes else "off")
+                                  + " · n new · x stop · y clone · T tasks"
                                   + " · w web · r reload · q quit")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
@@ -802,8 +974,11 @@ class Console:
         window.nodelay(True)
         window.timeout(REFRESH_MS)
         watching: RunFacts | None = None
+        tasks = False
         while True:
-            if watching is not None:
+            if tasks:
+                self.draw_tasks(window)
+            elif watching is not None:
                 self.draw_run(window, watching)
             else:
                 self.resort()
@@ -811,7 +986,10 @@ class Console:
             curses.doupdate()
             key = window.getch()
             if key == -1:
-                if watching is not None:
+                if tasks and self._rollup is None:
+                    from rsiplat.run_compare import rollup
+                    self._rollup = rollup(self.facts)
+                elif watching is not None:
                     refreshed = read_facts(watching.path) if watching.path.is_dir() else None
                     if refreshed is None:
                         watching = None
@@ -823,12 +1001,20 @@ class Console:
                 continue
             self.message = ""
             if key in (ord("q"), 27):
+                if tasks:
+                    tasks = False
+                    continue
                 if watching is not None:
                     watching = None
                     continue
                 self.web_console(False)
                 return
             if key == curses.KEY_RESIZE:
+                continue
+            if tasks:
+                if key == ord("r"):
+                    self.reload()
+                    self._rollup = None
                 continue
             if watching is not None:
                 if key == ord("d"):
@@ -837,6 +1023,10 @@ class Console:
                         watching = None
                 elif key == ord("p"):
                     self.pin(watching)
+                elif key == ord("x"):
+                    self.stop_run(window, watching)
+                elif key == ord("y"):
+                    self.clone_run(window, watching)
                 elif key == ord("r"):
                     self.reload()
                 continue
@@ -862,6 +1052,15 @@ class Console:
                 self.measure(not self.show_sizes)
             elif key == ord("w"):
                 self.web_console(self.web is None)
+            elif key == ord("T"):
+                tasks = True
+                self._rollup = None
+            elif key == ord("n"):
+                self.start_run(window)
+            elif key == ord("x") and self.selected_run:
+                self.stop_run(window, self.selected_run)
+            elif key == ord("y") and self.selected_run:
+                self.clone_run(window, self.selected_run)
             elif key == ord("t"):
                 names = tuple(GROUPS)
                 self.group = names[(names.index(self.group) + 1) % len(names)]
@@ -906,6 +1105,9 @@ def main(argv=None) -> int:
     parser.add_argument("--web-allow-release", action="store_true",
                         help="let the page reclaim storage, through the same guards and the same"
                              " typed confirmation; without it the page is read-only")
+    parser.add_argument("--web-allow-launch", action="store_true",
+                        help="let the page start, stop and repeat runs; it spends the site's"
+                             " compute, so it is a separate permission from reclaiming")
     args = parser.parse_args(argv)
     found_runs, found_store = site_roots(Path(args.site) if args.site else None)
     runs_root = Path(args.runs_root) if args.runs_root else found_runs
@@ -921,11 +1123,14 @@ def main(argv=None) -> int:
         from rsiplat import runs_web
         service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
                                  cache=cache_path(runs_root, store), sizes=args.sizes,
-                                 port=args.web_port, allow_release=args.web_allow_release)
+                                 port=args.web_port, allow_release=args.web_allow_release,
+                                 allow_launch=args.web_allow_launch)
         print(f"web console at {service.url}")
         print(f"from your machine: {service.tunnel()}")
         if not args.web_allow_release:
             print("read-only; pass --web-allow-release to reclaim storage from the page")
+        if not args.web_allow_launch:
+            print("pass --web-allow-launch to start, stop and repeat runs from the page")
         open_browser(service.url)
         try:
             service.thread.join()
@@ -946,7 +1151,7 @@ def main(argv=None) -> int:
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store),
-                      web_release=args.web_allow_release)
+                      web_release=args.web_allow_release, web_launch=args.web_allow_launch)
     console.group = args.group
     curses.wrapper(console.loop)
     return 0

@@ -234,6 +234,16 @@ def main(argv=None) -> int:
     launch_dir.mkdir(parents=True, exist_ok=False)
     (launch_dir / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
                                             encoding="utf-8")
+    # What this launch was given, so the run can be repeated. The bound config
+    # beside it is the result, not the inputs: until this was written down, the
+    # example name and fragments went to stdout and a finished run could not say
+    # what produced it.
+    (launch_dir / "launch_inputs.json").write_text(json.dumps({
+        "schema_version": "rsiplat.launch_inputs.v1", "run_id": args.run_id,
+        "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
+        "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
+        "site": str(args.site),
+    }, indent=2) + "\n", encoding="utf-8")
     env = controller_env(site, snap, args.run_id)
     profile = site.get("controller_profile") or "/dev/null"
     shell = ['bash', '-c', 'source "$1" >/dev/null 2>&1 || true; shift; exec "$@"', '_', profile]

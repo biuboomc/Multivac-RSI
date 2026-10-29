@@ -1,0 +1,179 @@
+"""Several runs on one axis, and what a task's runs add up to.
+
+One run's curve answers "did this get better". It cannot answer the question
+the runs were made to answer -- whether a layered stack beats a single agent on
+the same task -- because that needs the runs side by side, measured the same
+way, with what differs between them stated rather than assumed.
+
+So two things here. ``compare`` puts the chosen runs' best-so-far curves on one
+axis and refuses to pretend they are comparable when they are not: a different
+metric, or a different direction, is not a difference of degree. ``rollup``
+takes a task's runs and groups them by how tall the stack was, reporting each
+group's own numbers -- the reference it started from, the best it reached, and
+the distance between them in the metric's own units.
+
+Neither returns a relative score. A fraction of the way to some ceiling implies
+a ceiling that nobody measured; the distance from the reference is a fact about
+the problem.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from rsiplat.run_facts import RunFacts, chart, read_facts
+
+
+def _points(curve: dict) -> list[dict]:
+    return [point for point in (curve.get("points") or []) if point.get("best") is not None]
+
+
+def reference(curve: dict) -> float | None:
+    """The score the starting model got, before any research went into it."""
+    for point in curve.get("points") or []:
+        if point.get("kind") == "reference" and point.get("score") is not None:
+            return float(point["score"])
+    return None
+
+
+def series(run: Path, facts: RunFacts | None = None) -> dict:
+    """One run as a line: where it started, where it got to, what it spent."""
+    facts = facts or read_facts(Path(run))
+    curve = chart(Path(run))
+    if curve.get("status") != "ok":
+        return {"run": facts.name, "task": facts.task, "status": curve.get("status") or "unavailable",
+                "reason": curve.get("reason", ""), "layers": facts.layers,
+                "harness": facts.harness, "model": facts.model, "points": []}
+    points = _points(curve)
+    start = reference(curve)
+    best = points[-1]["best"] if points else None
+    # What the research itself reached. The best-so-far line starts at the
+    # reference, so without this a run that never beat its own starting model
+    # reports the starting model's score as its best.
+    candidates = [point["score"] for point in curve.get("points") or []
+                  if point.get("kind") != "reference" and point.get("score") is not None]
+    direction = curve.get("direction")
+    gained = None
+    if start is not None and best is not None:
+        gained = (best - start) if direction == "maximize" else (start - best)
+    return {
+        "run": facts.name, "task": facts.task, "status": "ok",
+        "layers": facts.layers, "harness": facts.harness, "model": facts.model,
+        "driver": f"{facts.harness} / {facts.model}",
+        "metric": curve.get("metric"), "direction": direction,
+        "reference": start, "best": best,
+        "best_candidate": (max(candidates) if direction == "maximize" else min(candidates))
+                           if candidates else None,
+        # How far this run moved from its own start, in the metric's own units
+        # and positive meaning better whichever way the metric points. Never
+        # negative: the best-so-far line begins at the reference, so a run that
+        # went backwards gained nothing and its shortfall shows as a
+        # best_candidate on the wrong side of the reference. Not a fraction of
+        # anything -- a share of some maximum implies a maximum nobody measured.
+        "gained": gained,
+        "attempts": len([p for p in curve.get("points") or [] if p.get("kind") != "reference"]),
+        "improved": len([p for p in curve.get("points") or [] if p.get("improved")]),
+        "tokens": curve.get("total_tokens"),
+        "points": [{"tokens": point.get("stack_tokens") or 0, "best": point["best"],
+                    "score": point.get("score"), "improved": bool(point.get("improved")),
+                    "kind": point.get("kind"), "label": point.get("label") or ""}
+                   for point in points],
+    }
+
+
+def compare(runs, facts_by_name: dict | None = None) -> dict:
+    """The chosen runs on one axis, with what makes them incomparable named."""
+    lines = []
+    for run in runs:
+        path = Path(run)
+        lines.append(series(path, (facts_by_name or {}).get(path.name)))
+    scored = [line for line in lines if line["status"] == "ok"]
+    tasks = {line["task"] for line in scored}
+    metrics = {line["metric"] for line in scored}
+    directions = {line["direction"] for line in scored}
+    reasons = []
+    if len(tasks) > 1:
+        reasons.append("different tasks: " + ", ".join(sorted(tasks)))
+    if len(metrics) > 1:
+        reasons.append("different metrics: " + ", ".join(sorted(str(m) for m in metrics)))
+    if len(directions) > 1:
+        reasons.append("different directions: " + ", ".join(sorted(str(d) for d in directions)))
+    references = {line["reference"] for line in scored if line["reference"] is not None}
+    if len(references) > 1:
+        # The same task can be measured from different starting points; the
+        # curves still share an axis, but "who got further" is not the same
+        # question as "who got higher".
+        reasons.append("different references: " + ", ".join(f"{value:g}" for value in sorted(references)))
+    return {
+        "series": lines,
+        "metric": next(iter(metrics)) if len(metrics) == 1 else None,
+        "direction": next(iter(directions)) if len(directions) == 1 else None,
+        "task": next(iter(tasks)) if len(tasks) == 1 else None,
+        "comparable": not reasons and len(scored) > 1,
+        "reasons": reasons,
+        "scored": len(scored), "asked": len(lines),
+    }
+
+
+def rollup(facts_list) -> list[dict]:
+    """Per task, what its runs reached, grouped by how tall the stack was.
+
+    This is the shape of the question the layered runs were made to answer. It
+    does not answer it: a group of one, or two groups on different harnesses,
+    is not a controlled comparison, so every group carries its own count and the
+    drivers it used and the caller can see whether anything is being compared.
+    """
+    by_task: dict[str, list] = {}
+    for facts in facts_list:
+        by_task.setdefault(facts.task, []).append(facts)
+    out = []
+    for task, members in sorted(by_task.items()):
+        groups: dict[int, list] = {}
+        metric = direction = None
+        for facts in members:
+            line = series(facts.path, facts)
+            if line["status"] != "ok":
+                continue
+            metric = metric or line["metric"]
+            direction = direction or line["direction"]
+            groups.setdefault(facts.layers, []).append(line)
+        if not groups:
+            continue
+        rows = []
+        for layers, lines in sorted(groups.items()):
+            gains = [line["gained"] for line in lines if line["gained"] is not None]
+            reached = [line["best_candidate"] for line in lines if line["best_candidate"] is not None]
+            starts = sorted({line["reference"] for line in lines if line["reference"] is not None})
+            better = max if direction == "maximize" else min
+            rows.append({
+                "layers": layers, "runs": len(lines),
+                "drivers": sorted({line["driver"] for line in lines}),
+                # The best a candidate reached, which is not the best-so-far
+                # line's end: that starts at the reference, so a group where
+                # nothing beat its starting model would otherwise report the
+                # starting model's score as what the research reached.
+                "best_candidate": better(reached) if reached else None,
+                "best_run": max(lines, key=lambda line: line["gained"] if line["gained"] is not None else -1e30)["run"],
+                # The runs in a group need not start from the same model, so
+                # this is the range rather than one number.
+                "references": starts,
+                "mixed_reference": len(starts) > 1,
+                "gained_best": max(gains) if gains else None,
+                "improved_runs": sum(1 for gain in gains if gain > 0),
+                "tokens": sum(line["tokens"] or 0 for line in lines),
+            })
+        # Two stack heights driven by different models compare the models as
+        # much as the heights, which is the state every layered task is in: the
+        # single-layer runs and the stacked ones were driven by whatever was
+        # being tried at the time. A control needs a driver on both sides.
+        shared = set.intersection(*(set(row["drivers"]) for row in rows)) if len(rows) > 1 else set()
+        out.append({"task": task, "metric": metric, "direction": direction,
+                    "runs": sum(row["runs"] for row in rows), "by_layers": rows,
+                    "shared_drivers": sorted(shared),
+                    # Not "is layering better": only whether anything here could
+                    # answer that. Two heights, and a driver that ran at both.
+                    "has_control": len(rows) > 1 and bool(shared)})
+    return out
+
+
+__all__ = ["compare", "reference", "rollup", "series"]

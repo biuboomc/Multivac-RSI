@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from rsiplat import storage
+from rsiplat.run_compare import compare, rollup
 from rsiplat.run_facts import (budget, chart, counts, human, list_facts, live_runs,
                                read_facts, tail_lines)
 
@@ -78,6 +79,9 @@ class Catalog:
     the drawing thread is changing.
     """
 
+    #: Set by the service that owns this catalog; the page shows what it may do.
+    can_launch = False
+
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float = 3600.0,
                  cache: Path | None = None, sizes: bool = False):
         from rsiplat.runs import SizeScan, load_sizes
@@ -94,6 +98,7 @@ class Catalog:
         self.scan = None
         self.remembered = load_sizes(cache) if (cache and sizes) else {}
         self.show_sizes = False
+        self._site = None
         if sizes:
             self.measure(True)
         else:
@@ -129,6 +134,17 @@ class Catalog:
                 self.scan.start()
             self.refresh(force=True)
 
+    def site(self):
+        """The site profile a launch acts on, loaded once and kept.
+
+        A console that cannot find one still lists and reclaims runs; it just
+        cannot start them, which is what it then says.
+        """
+        if self._site is None:
+            from rsiplat.run_control import site_profile
+            self._site = site_profile()
+        return self._site
+
     def listing(self) -> dict:
         self.refresh()
         with self.lock:
@@ -139,6 +155,7 @@ class Catalog:
                           "progress": self.scan.progress() if self.scan else "",
                           "store": self.scan.summary() if self.scan else {}},
                 "quiet_s": self.quiet_s,
+                "can_launch": self.can_launch,
             }
 
     def find(self, name: str):
@@ -169,10 +186,14 @@ class Service:
     """A bound, running web console: its URL, its secret and how to stop it."""
 
     def __init__(self, catalog: Catalog, *, host: str = "127.0.0.1", port: int = 0,
-                 allow_release: bool = False):
+                 allow_release: bool = False, allow_launch: bool = False):
         self.catalog = catalog
         self.token = secrets.token_urlsafe(24)
         self.allow_release = bool(allow_release)
+        # Starting a run spends a site's compute and stopping one ends work in
+        # progress, so it is its own permission and not part of reclaiming.
+        self.allow_launch = bool(allow_launch)
+        catalog.can_launch = self.allow_launch
         self.server = Quiet((host, port), _handler(self))
         self.host, self.port = self.server.server_address[:2]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -286,16 +307,43 @@ def _handler(service: Service):
             if route == "/api/runs":
                 self._json(200, self.catalog.listing())
                 return
+            if route == "/api/tasks":
+                self.catalog.refresh()
+                self._json(200, {"tasks": rollup(self.catalog.facts)})
+                return
+            if route == "/api/launch/options":
+                if not service.allow_launch:
+                    self._json(403, {"error": "this console was opened without launch rights"})
+                    return
+                from rsiplat.run_control import examples, fragments
+                self._json(200, {"examples": examples(), "fragments": fragments()})
+                return
             if route.startswith("/api/run/"):
                 name = unquote(route[len("/api/run/"):])
                 facts = self.catalog.find(name) if RUN_NAME.fullmatch(name) else None
                 if facts is None:
                     self._json(404, {"error": "no such run"})
                     return
+                control = {"recorded": False, "alive": False}
+                inputs = None
+                try:
+                    _site_path, site = self.catalog.site()
+                    from rsiplat.run_control import controller, launch_inputs
+                    control, inputs = controller(site, name), launch_inputs(site, name)
+                except Exception:  # noqa: BLE001 - a console without a site still lists runs
+                    pass
                 self._json(200, {
                     "facts": describe(facts, self.catalog.live),
                     "counts": counts(facts.path), "budget": budget(facts.path),
                     "chart": chart(facts.path),
+                    "controller": control,
+                    # Only the inputs, never the bound configuration: that one
+                    # carries the site's paths and endpoints.
+                    "launch_inputs": None if inputs is None else {
+                        "example": inputs.get("example"), "patches": inputs.get("patches") or [],
+                        "parent_run": inputs.get("parent_run"), "from_node": inputs.get("from_node"),
+                        "commit": inputs.get("commit")},
+                    "can_launch": service.allow_launch,
                     "rounds": [dict(item) for item in facts.rounds],
                     "activations": [dict(item) for item in facts.activations],
                     "tail": tail_lines(facts.path / "monitor_trajectory.jsonl", 60),
@@ -332,6 +380,23 @@ def _handler(service: Service):
                 facts.pinned = not facts.pinned
                 self._json(200, {"ok": True, "pinned": facts.pinned})
                 return
+            if route == "/api/compare":
+                names = [str(name) for name in (payload.get("runs") or [])][:16]
+                chosen = [facts for facts in (self.catalog.find(name) for name in names)
+                          if facts is not None]
+                if not chosen:
+                    self._json(404, {"error": "no such run"})
+                    return
+                self._json(200, compare([facts.path for facts in chosen],
+                                        {facts.name: facts for facts in chosen}))
+                return
+            if route in ("/api/launch", "/api/stop", "/api/clone") and not service.allow_launch:
+                self._json(403, {"error": "this console was opened without launch rights;"
+                                          " start it with --web-allow-launch to run them from here"})
+                return
+            if route in ("/api/launch", "/api/stop", "/api/clone"):
+                self._lifecycle(route, payload)
+                return
             if route in ("/api/release", "/api/collect") and not service.allow_release:
                 self._json(403, {"error": "this console was opened read-only;"
                                           " start it with --web-allow-release to reclaim from here"})
@@ -350,6 +415,41 @@ def _handler(service: Service):
                 self._json(200, {"ok": True, "applied": apply, "plan": plan})
                 return
             self._json(404, {"error": "not found"})
+
+        def _lifecycle(self, route: str, payload: dict) -> None:
+            """Start, stop or repeat a run, through rsiplat.run_control.
+
+            Every one of these is two requests: the page asks what would happen
+            and only then asks for it. A launch checks its plugins without
+            starting a controller; a stop wants the run's own name typed back.
+            """
+            from rsiplat.run_control import ControlError, clone, launch, stop
+            try:
+                site_path, site = self.catalog.site()
+            except Exception as error:  # noqa: BLE001 - the reason is what helps here
+                self._json(409, {"error": f"no site profile: {error}"})
+                return
+            try:
+                if route == "/api/launch":
+                    result = launch(site_path, site, str(payload.get("example") or ""),
+                                    str(payload.get("run_id") or ""),
+                                    patches=tuple(str(p) for p in (payload.get("patches") or [])),
+                                    check_only=bool(payload.get("check_only")))
+                elif route == "/api/clone":
+                    result = clone(site_path, site, str(payload.get("run") or ""),
+                                   str(payload.get("new_run_id") or ""),
+                                   check_only=bool(payload.get("check_only")))
+                else:
+                    name = str(payload.get("run") or "")
+                    if str(payload.get("confirm") or "") != name:
+                        self._json(400, {"error": "type the run's name to confirm"})
+                        return
+                    result = stop(site, name)
+            except ControlError as error:
+                self._json(409, {"error": str(error)})
+                return
+            self.catalog.refresh(force=True)
+            self._json(200, {"ok": True, **result})
 
         def _release(self, payload: dict) -> None:
             facts = self._named_run(payload)
@@ -385,10 +485,11 @@ def _handler(service: Service):
 
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,
           sizes: bool = False, host: str = "127.0.0.1", port: int = 0,
-          allow_release: bool = False) -> Service:
+          allow_release: bool = False, allow_launch: bool = False) -> Service:
     """Open the web console on a loopback port and return the running service."""
     catalog = Catalog(runs_root, store, quiet_s=quiet_s, cache=cache, sizes=sizes)
-    return Service(catalog, host=host, port=port, allow_release=allow_release)
+    return Service(catalog, host=host, port=port, allow_release=allow_release,
+                   allow_launch=allow_launch)
 
 
 PAGE = r"""<!doctype html>
@@ -407,12 +508,19 @@ PAGE = r"""<!doctype html>
      offset under-shoots when the header wraps and leaves rows showing
      through it. */
   --head: 53px;
+  /* Series colours for a comparison, in fixed order and never cycled: an
+     eighth run would get a hue someone has already read as another run, so
+     the page refuses a ninth instead. */
+  --s0: #2f6f4f; --s1: #1f6feb; --s2: #9a5b12; --s3: #7a3fa0;
+  --s4: #0d7d7d; --s5: #9a2f2f; --s6: #4a6b1f; --s7: #a04070;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #14151a; --panel: #1b1d23; --line: #2b2e36; --ink: #e8e6e1;
     --soft: #a2a09a; --faint: #6f6d68; --accent: #6cc295; --warn: #e0a24a;
     --bad: #e07a7a; --live: #6ea8fe; --grid: #23262d;
+    --s0: #6cc295; --s1: #6ea8fe; --s2: #e0a24a; --s3: #c08ee0;
+    --s4: #5ec8c8; --s5: #e07a7a; --s6: #a8c86a; --s7: #e08ab4;
   }
 }
 * { box-sizing: border-box; }
@@ -426,6 +534,9 @@ header {
   position: sticky; top: 0; z-index: 3;
 }
 h1 { font-size: 14px; margin: 0; letter-spacing: .08em; text-transform: uppercase; }
+nav { display: flex; gap: 4px; }
+nav button { border-color: transparent; color: var(--soft); }
+nav button[aria-current="true"] { color: var(--ink); border-color: var(--line); background: var(--bg); }
 .meta { color: var(--soft); }
 .meta b { color: var(--ink); font-weight: 600; }
 .grow { flex: 1 1 auto; }
@@ -437,6 +548,7 @@ button { cursor: pointer; }
 button:hover { border-color: var(--soft); }
 button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 button.danger { color: var(--bad); border-color: var(--bad); }
+button:disabled { opacity: .45; cursor: default; }
 main { display: grid; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 1100px) {
   main.open { grid-template-columns: minmax(0, 1fr) minmax(0, 560px); }
@@ -458,6 +570,7 @@ th {
 }
 th.num, td.num { text-align: right; }
 th.clip, td.clip { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
+th.pick, td.pick { width: 2ch; cursor: default; }
 /* Clipping hides a column rather than shrinking it, so a narrow screen drops
    the ones it can do without instead of silently cutting off the scores. */
 @media (max-width: 900px) {
@@ -485,7 +598,7 @@ aside {
   min-width: 0;
 }
 aside h2 { font-size: 13px; margin: 14px 0 2px; }
-aside h3 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+aside h3, section h3 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
            color: var(--soft); margin: 18px 0 6px; font-weight: 500; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 1px 12px; margin: 6px 0; }
 dt { color: var(--soft); }
@@ -509,13 +622,31 @@ pre.tail {
 }
 .note { color: var(--soft); white-space: normal; margin: 6px 0; }
 .error { color: var(--bad); white-space: normal; }
+.ok { color: var(--accent); white-space: normal; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 footer { color: var(--faint); padding: 0 16px 24px; white-space: normal; }
+.card { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin: 12px 0;
+        background: var(--panel); }
+.card h2 { font-size: 13px; margin: 0 0 2px; }
+.bar { height: 8px; border-radius: 2px; background: var(--grid); position: relative; min-width: 60px; }
+.bar > i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--accent); }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: baseline; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0; color: var(--soft); }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 10px 0; padding: 8px 12px; }
+legend { color: var(--soft); padding: 0 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 108px; overflow: auto; }
+.chips label { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
+.chips input { margin-right: 4px; }
 </style>
 </head>
 <body>
 <header>
   <h1>rsiplat runs</h1>
+  <nav>
+    <button data-view="runs" aria-current="true">runs</button>
+    <button data-view="tasks">tasks</button>
+    <button data-view="compare">compare</button>
+  </nav>
   <span class="meta" id="summary"></span>
   <span class="grow"></span>
   <input id="filter" placeholder="filter" size="14" autocomplete="off">
@@ -526,22 +657,29 @@ footer { color: var(--faint); padding: 0 16px 24px; white-space: normal; }
     <option value="agent">by agent</option>
   </select>
   <button id="sizes" aria-pressed="false" title="walks every file under the runs root">measure volume</button>
+  <button id="new-run">new run</button>
   <button id="reload">reload</button>
 </header>
 <main id="main">
-  <section>
+  <section id="view-runs">
+    <div id="launcher"></div>
     <table>
       <thead><tr id="head"></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <footer id="foot"></footer>
   </section>
+  <section id="view-tasks" hidden></section>
+  <section id="view-compare" hidden></section>
   <aside id="detail" hidden></aside>
 </main>
 <script>
 "use strict";
 const BASE = location.pathname.replace(/\/?$/, "/");
+const SERIES = 8;
 const COLUMNS = [
+  { key: "pick", label: "", pick: true,
+    cell: r => `<input type="checkbox" data-pick="${esc(r.name)}"${state.picked.has(r.name) ? " checked" : ""}>` },
   { key: "state", label: "state", cell: r => `<span class="pill ${r.state}">${r.state}</span>` },
   { key: "name", label: "run", clip: true, cell: r => `<span class="name">${esc(r.name)}</span>`
       + (r.pinned ? ' <span class="dim" title="pinned">pin</span>' : "") },
@@ -559,14 +697,24 @@ const COLUMNS = [
   { key: "reclaim_bytes", label: "free", num: true, sizes: true, cell: r => r.reclaim_human },
 ];
 const state = { runs: [], sort: "started", desc: true, group: "none", filter: "",
-                selected: null, sizes: false, detail: null, busy: false };
+                selected: null, sizes: false, detail: null, busy: false, view: "runs",
+                picked: new Set(), tasks: null, comparison: null, canLaunch: false,
+                options: null };
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = n => Math.abs(n) >= 1000 || Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "");
+const fmt = n => n == null ? "-" : Math.abs(n) >= 1000 || Number.isInteger(n)
+  ? String(n) : Number(n.toPrecision(4)).toString();
 const signed = n => (n > 0 ? "+" : "") + fmt(n);
 const stamp = t => t ? new Date(t * 1000).toISOString().slice(5, 16).replace("T", " ") : "-";
 const big = n => n == null ? "-" : n.toLocaleString();
+
+function bytes(n) {
+  const units = ["B", "K", "M", "G", "T"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + units[i];
+}
 
 async function api(path, body) {
   const options = body ? { method: "POST", body: JSON.stringify(body),
@@ -612,20 +760,13 @@ function visible() {
   return out;
 }
 
-function columns() {
-  return COLUMNS.filter(column => !column.sizes || state.sizes);
-}
-
-function measureHeader() {
-  const header = document.querySelector("header");
-  document.documentElement.style.setProperty("--head", header.offsetHeight + "px");
-}
+const columns = () => COLUMNS.filter(c => !c.sizes || state.sizes);
+const classOf = c => [c.num ? "num" : c.clip ? "clip" : c.pick ? "pick" : "",
+                      c.low ? "low" : ""].join(" ").trim();
 
 function drawHead() {
   document.getElementById("head").innerHTML = columns().map(column =>
-    `<th class="${[column.num ? "num" : column.clip ? "clip" : "",
-                    column.low ? "low" : ""].join(" ").trim()}" data-key="${column.key}">`
-    + esc(column.label)
+    `<th class="${classOf(column)}" data-key="${column.key}">` + esc(column.label)
     + (state.sort === column.key ? (state.desc ? " ▾" : " ▴") : "") + "</th>").join("");
 }
 
@@ -642,21 +783,12 @@ function drawRows() {
         + `</span></td></tr>`;
     }
     const run = row.run;
-    const picked = state.selected === run.name;
-    return `<tr data-run="${esc(run.name)}" aria-selected="${picked}">`
-      + cols.map(c => `<td class="${[c.num ? "num" : c.clip ? "clip" : "",
-                                     c.low ? "low" : ""].join(" ").trim()}"`
+    return `<tr data-run="${esc(run.name)}" aria-selected="${state.selected === run.name}">`
+      + cols.map(c => `<td class="${classOf(c)}"`
           + (c.clip ? ` title="${esc(run[c.key])}"` : "")
           + `>${c.cell(run)}</td>`).join("") + "</tr>";
   }).join("");
   document.getElementById("rows").innerHTML = html;
-}
-
-function bytes(n) {
-  const units = ["B", "K", "M", "G", "T"];
-  let i = 0, v = n;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
-  return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + units[i];
 }
 
 function drawSummary(data) {
@@ -664,6 +796,7 @@ function drawSummary(data) {
   const free = state.runs.reduce((t, r) => t + (r.reclaim_bytes || 0), 0);
   const parts = [`<b>${state.runs.length}</b> runs`];
   if (live) parts.push(`<b>${live}</b> running`);
+  if (state.picked.size) parts.push(`<b>${state.picked.size}</b> picked`);
   if (state.sizes && free) parts.push(`<b>${bytes(free)}</b> reclaimable`);
   if (data.sizes.progress) parts.push(esc(data.sizes.progress));
   document.getElementById("summary").innerHTML = parts.join(" &middot; ");
@@ -672,70 +805,90 @@ function drawSummary(data) {
     + ` · a run whose evidence changed in the last ${Math.round(data.quiet_s / 60)} min is not released`;
 }
 
-// The research curve: best-so-far against what the whole stack has spent.
-function curve(chart) {
-  if (!chart || chart.status !== "ok") {
-    return `<p class="note">${esc(chart && chart.reason || "no scored submission yet")}</p>`;
-  }
-  const W = 520, H = 190, L = 44, R = 12, T = 10, B = 24;
-  const points = chart.points.filter(p => p.best != null);
-  if (!points.length) return `<p class="note">no scored submission yet</p>`;
-  const minimize = chart.direction === "minimize";
-  const xs = points.map(p => p.stack_tokens || 0).concat(chart.pending.map(p => p.stack_tokens || 0));
-  const ys = points.map(p => p.best).concat(points.map(p => p.score).filter(v => v != null));
-  const x0 = 0, x1 = Math.max(...xs, 1);
+// --- charts -----------------------------------------------------------------
+
+// Height means better, whichever way the metric points, and the axis keeps the
+// problem's own numbers: a minimised metric is drawn flipped, not rescaled.
+function plot(lines, { metric, direction, width = 560, height = 210 }) {
+  const L = 52, R = 12, T = 10, B = 26;
+  const drawn = lines.filter(line => line.points && line.points.length);
+  if (!drawn.length) return `<p class="note">no scored submission yet</p>`;
+  const xs = drawn.flatMap(line => line.points.map(p => p.tokens || 0));
+  const ys = drawn.flatMap(line => line.points.flatMap(p => [p.best, p.score]))
+    .filter(v => v != null);
+  const x1 = Math.max(...xs, 1);
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
   if (y0 === y1) { y0 -= 1; y1 += 1; }
   const pad = (y1 - y0) * 0.08;
   y0 -= pad; y1 += pad;
-  const X = v => L + (W - L - R) * ((v - x0) / (x1 - x0 || 1));
-  const Y = v => T + (H - T - B) * (minimize ? (v - y0) / (y1 - y0) : 1 - (v - y0) / (y1 - y0));
-  let d = "";
-  points.forEach((p, i) => {
-    const px = X(p.stack_tokens || 0), py = Y(p.best);
-    d += i === 0 ? `M${px.toFixed(1)},${py.toFixed(1)}` : `H${px.toFixed(1)}`;
-    d += `V${py.toFixed(1)}`;
-  });
-  const lines = [];
+  const minimize = direction === "minimize";
+  const X = v => L + (width - L - R) * (v / x1);
+  const Y = v => T + (height - T - B) * (minimize ? (v - y0) / (y1 - y0) : 1 - (v - y0) / (y1 - y0));
+  const grid = [];
   for (let i = 0; i <= 4; i += 1) {
     const v = y0 + (y1 - y0) * i / 4, y = Y(v);
-    lines.push(`<line class="gridline" x1="${L}" y1="${y.toFixed(1)}" x2="${W - R}" y2="${y.toFixed(1)}"/>`
+    grid.push(`<line class="gridline" x1="${L}" y1="${y.toFixed(1)}" x2="${width - R}" y2="${y.toFixed(1)}"/>`
       + `<text class="tick" x="${L - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end">${esc(fmt(v))}</text>`);
   }
-  const dots = points.map(p =>
-    `<circle class="pt ${p.kind === "reference" ? "reference" : p.improved ? "improved" : ""}"`
-    + ` cx="${X(p.stack_tokens || 0).toFixed(1)}" cy="${Y(p.score).toFixed(1)}" r="${p.kind === "reference" ? 4 : 3}">`
-    + `<title>${esc((p.label || p.attempt_id) + " — " + fmt(p.score))}</title></circle>`).join("");
-  const waiting = chart.pending.map(p =>
-    `<line class="pending" x1="${X(p.stack_tokens || 0).toFixed(1)}" y1="${T}"`
-    + ` x2="${X(p.stack_tokens || 0).toFixed(1)}" y2="${H - B}">`
-    + `<title>${esc(p.attempt_id + " — " + (p.state || "in evaluation"))}</title></line>`).join("");
-  const decisions = (chart.layers || []).map(a =>
-    `<line class="layer" x1="${X(a.stack_tokens || 0).toFixed(1)}" y1="${T}"`
-    + ` x2="${X(a.stack_tokens || 0).toFixed(1)}" y2="${H - B}">`
-    + `<title>${esc(`L${a.layer} ${a.decision} — ${a.note || ""}`)}</title></line>`).join("");
-  return `<svg viewBox="0 0 ${W} ${H}" role="img"
-      aria-label="best ${esc(chart.metric || "score")} against stack tokens">
-    ${lines.join("")}
-    <line class="axis" x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}"/>
-    <line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${H - B}"/>
-    ${decisions}${waiting}
-    <path class="best" d="${d}"/>${dots}
-    <text class="tick" x="${L}" y="${H - 8}">0</text>
-    <text class="tick" x="${W - R}" y="${H - 8}" text-anchor="end">${esc(big(x1))} tokens</text>
-  </svg>
-  <p class="note">best ${esc(chart.metric || "score")} so far (${esc(chart.direction)})
-   against what the whole stack had spent when each attempt was submitted.
-   Orange is the reference, green an improvement, blue dashes an upper layer's decision,
-   grey dashes a submission still in evaluation.</p>`;
+  const paths = drawn.map((line, i) => {
+    let d = "";
+    line.points.forEach((p, n) => {
+      const px = X(p.tokens || 0), py = Y(p.best);
+      d += n === 0 ? `M${px.toFixed(1)},${py.toFixed(1)}` : `H${px.toFixed(1)}`;
+      d += `V${py.toFixed(1)}`;
+    });
+    const colour = line.colour || "var(--accent)";
+    // The reference is a hollow ring in the line's own colour, not a colour of
+    // its own: a hue kept for it is a hue the third run has already been given,
+    // and two things in one colour is the one thing a legend cannot fix.
+    const dots = line.points.map(p => {
+      const ref = p.kind === "reference";
+      return `<circle cx="${X(p.tokens || 0).toFixed(1)}"`
+      + ` cy="${Y(p.score != null ? p.score : p.best).toFixed(1)}"`
+      + ` r="${ref ? 4.5 : 3}" fill="${ref ? "var(--bg)" : colour}"`
+      + (ref ? ` stroke="${colour}" stroke-width="2"` : "")
+      + `><title>${esc((line.name ? line.name + " — " : "") + (ref ? "reference " : "")
+          + (p.label || "") + " " + fmt(p.score != null ? p.score : p.best))}</title></circle>`;
+    }).join("");
+    return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="1.5"/>${dots}`;
+  }).join("");
+  return `<svg viewBox="0 0 ${width} ${height}" role="img"
+      aria-label="best ${esc(metric || "score")} against stack tokens">
+    ${grid.join("")}
+    <line class="axis" x1="${L}" y1="${height - B}" x2="${width - R}" y2="${height - B}"/>
+    <line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${height - B}"/>
+    ${paths}
+    <text class="tick" x="${L}" y="${height - 8}">0</text>
+    <text class="tick" x="${width - R}" y="${height - 8}" text-anchor="end">${esc(big(x1))} tokens</text>
+  </svg>`;
 }
+
+function curve(chart) {
+  if (!chart || chart.status !== "ok") {
+    return `<p class="note">${esc(chart && chart.reason || "no scored submission yet")}</p>`;
+  }
+  const line = { name: "", colour: "var(--accent)",
+    points: (chart.points || []).filter(p => p.best != null).map(p => ({
+      tokens: p.stack_tokens, best: p.best, score: p.score, kind: p.kind,
+      label: p.label || p.attempt_id })) };
+  const svg = plot([line], { metric: chart.metric, direction: chart.direction });
+  const waiting = (chart.pending || []).length;
+  const decisions = (chart.layers || []).length;
+  return svg + `<p class="note">best ${esc(chart.metric || "score")} so far
+   (${esc(chart.direction)}) against what the whole stack had spent when each attempt was
+   submitted. The hollow ring is the reference.`
+   + (waiting ? ` ${waiting} submission(s) still in evaluation.` : "")
+   + (decisions ? ` ${decisions} upper-layer decision(s).` : "") + `</p>`;
+}
+
+// --- the run panel ----------------------------------------------------------
 
 function drawDetail(data) {
   const aside = document.getElementById("detail");
   if (!data) { aside.hidden = true; document.getElementById("main").classList.remove("open"); return; }
   aside.hidden = false;
   document.getElementById("main").classList.add("open");
-  const f = data.facts, c = data.counts, b = data.budget;
+  const f = data.facts, c = data.counts, b = data.budget, ctl = data.controller || {};
   const attempts = ((data.chart && data.chart.points) || []).filter(p => p.kind !== "reference");
   aside.innerHTML = `
     <h2>${esc(f.name)}</h2>
@@ -756,6 +909,13 @@ function drawDetail(data) {
       <dt>refusals</dt><dd>${big(c.refusal || 0)}</dd>
       ${f.stop ? `<dt>stopped</dt><dd>${esc(f.stop)}</dd>` : ""}
       ${state.sizes ? `<dt>size</dt><dd>${esc(f.total_human)} (${esc(f.reclaim_human)} reclaimable)</dd>` : ""}
+      <dt>controller</dt><dd>${ctl.recorded
+        ? (ctl.alive ? `alive, pid ${ctl.pid}` : `gone (pid ${ctl.pid})`) : "not recorded"}</dd>
+      <dt>launched from</dt><dd>${data.launch_inputs
+        ? esc(data.launch_inputs.example)
+          + ((data.launch_inputs.patches || []).length
+             ? " + " + esc((data.launch_inputs.patches || []).join(", ")) : "")
+        : '<span class="dim">not recorded; this run predates launch inputs</span>'}</dd>
     </dl>
     <h3>attempts</h3>
     <ol class="attempts">${attempts.length ? attempts.map(p => `<li>
@@ -763,16 +923,19 @@ function drawDetail(data) {
       <span class="dim">#${p.index}</span>
       <span class="label">${esc(p.label || p.attempt_id)}</span></li>`).join("")
       : '<li class="dim">none scored yet</li>'}</ol>
-    <h3>reclaim</h3>
+    <h3>run</h3>
     <div class="row" id="actions">
       <button data-act="pin">${f.pinned ? "unpin" : "pin"}</button>
+      <button data-act="compare">${state.picked.has(f.name) ? "unpick" : "pick for compare"}</button>
+      ${data.can_launch ? `<button data-act="clone">clone</button>` : ""}
+      ${data.can_launch && ctl.alive ? `<button class="danger" data-act="stop">stop</button>` : ""}
       ${data.can_release ? `<select id="level">
         <option value="compact">compact</option>
         <option value="payload">payload</option>
         <option value="delete">delete</option>
       </select>
       <button data-act="plan">what would it free</button>`
-      : '<span class="dim">read-only console</span>'}
+      : '<span class="dim">reclaim is read-only</span>'}
     </div>
     <div id="plan"></div>
     <h3>last trajectory entries</h3>
@@ -786,9 +949,47 @@ function drawDetail(data) {
 async function act(what, name) {
   const plan = document.getElementById("plan");
   try {
-    if (what === "pin") {
-      await api("api/pin", { run: name });
-      await openRun(name);
+    if (what === "pin") { await api("api/pin", { run: name }); await openRun(name); return; }
+    if (what === "compare") { pick(name, !state.picked.has(name)); await openRun(name); return; }
+    if (what === "stop") {
+      plan.innerHTML = `<p class="note">stopping sends one SIGTERM; the controller unwinds
+        through cleanup and a second signal would be fatal. Type the run's name to confirm.</p>
+        <div class="row"><input id="confirm" size="24" placeholder="${esc(name)}" autocomplete="off">
+        <button class="danger" data-act="stop-apply">stop it</button></div>`;
+      plan.querySelector("button").addEventListener("click", () => act("stop-apply", name));
+      return;
+    }
+    if (what === "stop-apply") {
+      const confirm = document.getElementById("confirm").value;
+      if (confirm !== name) { plan.innerHTML = `<p class="error">that is not the run's name</p>`; return; }
+      const result = await api("api/stop", { run: name, confirm });
+      plan.innerHTML = `<p class="ok">${esc(result.signalled ? "signalled" : result.note)}</p>`;
+      await load();
+      return;
+    }
+    if (what === "clone") {
+      const suggestion = name.replace(/[a-z]?$/, "") + "-again";
+      plan.innerHTML = `<p class="note">launches the same example and fragments again under a new
+        run id. It checks the plugins first and starts nothing until you confirm.</p>
+        <div class="row"><input id="confirm" size="28" value="${esc(suggestion)}" autocomplete="off">
+        <button data-act="clone-check">check</button></div>`;
+      plan.querySelector("button").addEventListener("click", () => act("clone-check", name));
+      return;
+    }
+    if (what === "clone-check" || what === "clone-apply") {
+      const newId = document.getElementById("confirm").value;
+      const checking = what === "clone-check";
+      const result = await api("api/clone", { run: name, new_run_id: newId, check_only: checking });
+      if (checking) {
+        plan.innerHTML = `<p class="${result.check_ok ? "ok" : "error"}">check
+          ${result.check_ok ? "passed" : "failed"} for ${esc(newId)} from ${esc(result.example)}.</p>`
+          + (result.check_ok ? `<div class="row"><button class="danger" data-act="clone-apply">launch it</button></div>` : "");
+        const button = plan.querySelector("button");
+        if (button) button.addEventListener("click", () => act("clone-apply", name));
+      } else {
+        plan.innerHTML = `<p class="ok">launched ${esc(newId)}${result.pid ? `, pid ${result.pid}` : ""}</p>`;
+        await load();
+      }
       return;
     }
     const level = document.getElementById("level").value;
@@ -808,9 +1009,8 @@ async function act(what, name) {
     }
     if (what === "apply") {
       const confirm = document.getElementById("confirm").value;
-      const result = await api("api/release",
-        { run: name, level, apply: true, confirm });
-      plan.innerHTML = `<p class="note">${esc(level)} applied: freed up to
+      const result = await api("api/release", { run: name, level, apply: true, confirm });
+      plan.innerHTML = `<p class="ok">${esc(level)} applied: freed up to
         ${esc(result.freed_human)}.${level === "delete" ? ""
         : " Collect the store to return dropped payloads."}</p>`;
       await load();
@@ -834,13 +1034,210 @@ async function openRun(name) {
   drawRows();
 }
 
+// --- tasks: what a task's runs add up to ------------------------------------
+
+function drawTasks() {
+  const view = document.getElementById("view-tasks");
+  if (!state.tasks) { view.innerHTML = `<p class="note">reading every run's curve…</p>`; return; }
+  if (!state.tasks.length) { view.innerHTML = `<p class="note">no run has a scored curve yet</p>`; return; }
+  view.innerHTML = `<p class="note">Every run of a task, grouped by how tall its stack was.
+    <b>reached</b> is the best a candidate got to, which is not where the best-so-far line ends:
+    that line starts at the reference, so a group where nothing beat its starting model would
+    otherwise report the starting model's score as its result. <b>gained</b> is the furthest any
+    one run moved from its own reference, in the metric's own units, positive meaning better.
+    A group of one is not a control.</p>`
+    + state.tasks.map(task => {
+      const best = Math.max(...task.by_layers.map(r => Math.abs(r.gained_best || 0)), 1e-12);
+      return `<div class="card">
+      <h2>${esc(task.task)}</h2>
+      <p class="note">${esc(String(task.metric))} · ${esc(String(task.direction))}
+        · ${task.runs} run${task.runs === 1 ? "" : "s"}
+        ${task.has_control
+          ? `· <span class="dim">compared at ${esc(task.shared_drivers.join(", "))}</span>`
+          : `· <span class="dim">${task.by_layers.length < 2
+              ? "only one stack height, so nothing to compare against"
+              : "the stack heights share no driver, so this compares models as much as height"}</span>`}</p>
+      <table><thead><tr>
+        <th class="num">layers</th><th class="num">runs</th><th class="num">reference</th>
+        <th class="num">reached</th><th class="num">gained</th><th class="num">improved</th>
+        <th>how far</th><th class="clip">drivers</th>
+      </tr></thead><tbody>${task.by_layers.map(r => `<tr>
+        <td class="num">${r.layers}</td>
+        <td class="num">${r.runs}</td>
+        <td class="num">${r.references.map(v => esc(fmt(v))).join(", ") || "-"}
+          ${r.mixed_reference ? '<span class="dim" title="the runs did not start from the same model">*</span>' : ""}</td>
+        <td class="num">${esc(fmt(r.best_candidate))}</td>
+        <td class="num ${r.gained_best > 0 ? "up" : "dim"}">${r.gained_best == null ? "-" : esc(signed(r.gained_best))}</td>
+        <td class="num">${r.improved_runs}/${r.runs}</td>
+        <td><div class="bar"><i style="width:${(100 * Math.abs(r.gained_best || 0) / best).toFixed(1)}%"></i></div></td>
+        <td class="clip" title="${esc(r.drivers.join(", "))}">${esc(r.drivers.join(", "))}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+    }).join("");
+}
+
+// --- compare: several runs on one axis --------------------------------------
+
+function pick(name, on) {
+  if (on) {
+    if (state.picked.size >= SERIES) return;
+    state.picked.add(name);
+  } else {
+    state.picked.delete(name);
+  }
+  state.comparison = null;
+  drawRows();
+  const data = { sizes: { progress: "" }, roots: { runs: "", store: "" }, quiet_s: 3600 };
+  const summary = document.getElementById("summary");
+  if (summary) drawSummary(state.lastListing || data);
+}
+
+async function drawCompare() {
+  const view = document.getElementById("view-compare");
+  const names = [...state.picked];
+  if (!names.length) {
+    view.innerHTML = `<p class="note">Pick runs with the checkbox in the list, up to ${SERIES}.
+      Their best-so-far curves go on one axis against what each stack spent.</p>`;
+    return;
+  }
+  if (!state.comparison) {
+    view.innerHTML = `<p class="note">reading ${names.length} curves…</p>`;
+    try {
+      state.comparison = await api("api/compare", { runs: names });
+    } catch (error) {
+      view.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+      return;
+    }
+  }
+  const data = state.comparison;
+  const scored = data.series.filter(s => s.status === "ok");
+  const lines = scored.map((s, i) => ({ ...s, name: s.run, colour: `var(--s${i % SERIES})` }));
+  const legend = lines.map((s, i) =>
+    `<span><span class="swatch" style="background:var(--s${i % SERIES})"></span>
+     ${esc(s.run)} <span class="dim">L${s.layers}</span></span>`).join("")
+    + `<span class="dim">a hollow ring is where that run started</span>`;
+  view.innerHTML = `
+    ${data.reasons.length ? `<p class="note"><b>These are not like for like.</b>
+      ${data.reasons.map(esc).join("; ")}. The curves still share an axis, but the comparison
+      between them is not one measurement against another.</p>` : ""}
+    ${plot(lines, { metric: data.metric, direction: data.direction, width: 900, height: 300 })}
+    <div class="legend">${legend}</div>
+    <h3>side by side</h3>
+    <table><thead><tr>
+      <th class="clip">run</th><th class="num">L</th><th class="clip">driver</th>
+      <th class="clip">task</th><th class="num">reference</th><th class="num">reached</th>
+      <th class="num">gained</th><th class="num">attempts</th><th class="num">improved</th>
+      <th class="num">tokens</th>
+    </tr></thead><tbody>${data.series.map(s => s.status !== "ok"
+      ? `<tr><td class="clip">${esc(s.run)}</td><td colspan="9" class="dim">${esc(s.reason || s.status)}</td></tr>`
+      : `<tr>
+        <td class="clip" title="${esc(s.run)}">${esc(s.run)}</td>
+        <td class="num">${s.layers}</td>
+        <td class="clip" title="${esc(s.driver)}">${esc(s.driver)}</td>
+        <td class="clip" title="${esc(s.task)}">${esc(s.task)}</td>
+        <td class="num">${esc(fmt(s.reference))}</td>
+        <td class="num">${esc(fmt(s.best_candidate))}</td>
+        <td class="num ${s.gained > 0 ? "up" : "dim"}">${s.gained == null ? "-" : esc(signed(s.gained))}</td>
+        <td class="num">${s.attempts}</td>
+        <td class="num">${s.improved}</td>
+        <td class="num">${big(s.tokens)}</td></tr>`).join("")}</tbody></table>
+    <div class="row"><button id="clear-picked">clear</button></div>`;
+  const clear = document.getElementById("clear-picked");
+  if (clear) clear.addEventListener("click", () => {
+    state.picked.clear(); state.comparison = null; drawRows(); drawCompare();
+  });
+}
+
+// --- launching --------------------------------------------------------------
+
+async function drawLauncher(open) {
+  const box = document.getElementById("launcher");
+  if (!open) { box.innerHTML = ""; return; }
+  if (!state.canLaunch) {
+    box.innerHTML = `<p class="note">This console was opened without launch rights.
+      Start it with <code>--web-allow-launch</code> to start and stop runs from here.</p>`;
+    return;
+  }
+  if (!state.options) state.options = await api("api/launch/options");
+  const { examples, fragments } = state.options;
+  box.innerHTML = `<fieldset><legend>new run</legend>
+    <div class="row">
+      <select id="example">${examples.map(n => `<option>${esc(n)}</option>`).join("")}</select>
+      <input id="run-id" size="30" placeholder="run id" autocomplete="off">
+      <button id="launch-check">check</button>
+      <button id="launch-cancel">cancel</button>
+    </div>
+    <div class="chips">${fragments.map(n =>
+      `<label><input type="checkbox" value="${esc(n)}">${esc(n)}</label>`).join("")}</div>
+    <div id="launch-result"></div></fieldset>`;
+  document.getElementById("launch-cancel").addEventListener("click", () => drawLauncher(false));
+  document.getElementById("launch-check").addEventListener("click", () => doLaunch(true));
+}
+
+function launchArgs() {
+  return {
+    example: document.getElementById("example").value,
+    run_id: document.getElementById("run-id").value.trim(),
+    patches: [...document.querySelectorAll(".chips input:checked")].map(i => i.value),
+  };
+}
+
+async function doLaunch(checkOnly) {
+  const out = document.getElementById("launch-result");
+  const args = launchArgs();
+  out.innerHTML = `<p class="note">${checkOnly ? "checking" : "launching"} ${esc(args.run_id)}…
+    this takes a moment: it snapshots the committed tree first.</p>`;
+  try {
+    const result = await api("api/launch", { ...args, check_only: checkOnly });
+    if (checkOnly) {
+      out.innerHTML = `<p class="${result.check_ok ? "ok" : "error"}">check
+        ${result.check_ok ? "passed" : "failed"}; nothing has started.</p>`
+        + (result.check_ok
+          ? `<div class="row"><button class="danger" id="launch-go">launch ${esc(args.run_id)}</button></div>`
+          : `<p class="note">the check log is beside the launch record.</p>`);
+      const go = document.getElementById("launch-go");
+      if (go) go.addEventListener("click", () => doLaunch(false));
+    } else {
+      out.innerHTML = `<p class="ok">launched ${esc(args.run_id)}${result.pid ? `, pid ${result.pid}` : ""}</p>`;
+      await load();
+    }
+  } catch (error) {
+    out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  }
+}
+
+// --- views ------------------------------------------------------------------
+
+function showView(name) {
+  state.view = name;
+  for (const button of document.querySelectorAll("nav button")) {
+    button.setAttribute("aria-current", String(button.dataset.view === name));
+  }
+  document.getElementById("view-runs").hidden = name !== "runs";
+  document.getElementById("view-tasks").hidden = name !== "tasks";
+  document.getElementById("view-compare").hidden = name !== "compare";
+  if (name === "tasks") {
+    drawTasks();
+    if (!state.tasks) api("api/tasks").then(data => { state.tasks = data.tasks; drawTasks(); })
+      .catch(error => { document.getElementById("view-tasks").innerHTML =
+        `<p class="error">${esc(error.message)}</p>`; });
+  }
+  if (name === "compare") drawCompare();
+}
+
+function measureHeader() {
+  const header = document.querySelector("header");
+  document.documentElement.style.setProperty("--head", header.offsetHeight + "px");
+}
+
 async function load() {
   if (state.busy) return;
   state.busy = true;
   try {
     const data = await api("api/runs");
+    state.lastListing = data;
     state.runs = data.runs;
     state.sizes = data.sizes.on;
+    state.canLaunch = !!data.can_launch;
     document.getElementById("sizes").setAttribute("aria-pressed", String(state.sizes));
     drawHead();
     drawRows();
@@ -853,6 +1250,12 @@ async function load() {
 }
 
 document.getElementById("rows").addEventListener("click", event => {
+  const box = event.target.closest("input[data-pick]");
+  if (box) {
+    pick(box.dataset.pick, box.checked);
+    event.stopPropagation();
+    return;
+  }
   const row = event.target.closest("tr[data-run]");
   if (!row) return;
   if (state.selected === row.dataset.run) {
@@ -865,7 +1268,7 @@ document.getElementById("rows").addEventListener("click", event => {
 });
 document.getElementById("head").addEventListener("click", event => {
   const key = event.target.dataset.key;
-  if (!key) return;
+  if (!key || key === "pick") return;
   state.desc = state.sort === key ? !state.desc : true;
   state.sort = key;
   drawHead();
@@ -879,23 +1282,37 @@ document.getElementById("group").addEventListener("change", event => {
   state.group = event.target.value;
   drawRows();
 });
-document.getElementById("reload").addEventListener("click", load);
+document.getElementById("reload").addEventListener("click", () => {
+  state.tasks = null; state.comparison = null;
+  load();
+  if (state.view !== "runs") showView(state.view);
+});
+document.getElementById("new-run").addEventListener("click", () => {
+  showView("runs");
+  drawLauncher(true);
+});
 document.getElementById("sizes").addEventListener("click", async () => {
   await api("api/sizes", { on: !state.sizes });
   await load();
 });
+for (const button of document.querySelectorAll("nav button")) {
+  button.addEventListener("click", () => showView(button.dataset.view));
+}
 document.addEventListener("keydown", event => {
   if (event.target.tagName === "INPUT" || event.target.tagName === "SELECT") return;
   if (event.key === "Escape") { state.selected = null; drawDetail(null); drawRows(); }
   if (event.key === "/") { event.preventDefault(); document.getElementById("filter").focus(); }
   if (event.key === "r") load();
+  if (event.key === "1") showView("runs");
+  if (event.key === "2") showView("tasks");
+  if (event.key === "3") showView("compare");
 });
 
 measureHeader();
 addEventListener("resize", measureHeader);
 load();
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || state.view !== "runs") return;
   load();
   if (state.selected) openRun(state.selected);
 }, 4000);

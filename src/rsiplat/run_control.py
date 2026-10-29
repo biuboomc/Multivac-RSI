@@ -1,0 +1,217 @@
+"""Starting, stopping and repeating a run, from a console rather than a shell.
+
+A launch here *is* ``scripts/launch_example.py``: this module finds the site,
+offers the examples and fragments it can be given, runs it, and reads back what
+it recorded.  It deliberately does not rebuild any of what that script does --
+the snapshot of the committed tree, the site binding, the storage floor, the
+credentials that reach the controller's environment and nothing else -- because
+a second launch path is a second set of rules about what a run is.
+
+Stopping is one SIGTERM to the controller the launch recorded.  ``run_config``
+installs a handler that unwinds through cleanup once and treats a second signal
+as fatal, so a stop that is sent twice is worse than one sent once; nothing here
+escalates to SIGKILL.
+
+Repeating a run needs to know what produced it, which until now nothing
+recorded: the launch wrote the bound configuration and the controller's pid, and
+the example name and fragments it was given went to stdout and were gone.  A
+launch now also writes ``launch_inputs.json`` beside them.  Runs made before
+that have no inputs to repeat, and this module says so rather than guessing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+#: A run id, which is also a directory name under the runs root and the
+#: records root. Nothing here builds a path out of anything looser.
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+#: An example or fragment name, which is a file stem under the snapshot.
+CONFIG_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class ControlError(RuntimeError):
+    """A launch or a stop that was refused, with the reason a person needs."""
+
+
+def site_profile(path: Path | None = None) -> tuple[Path, dict]:
+    """The site this console acts on, and its profile.
+
+    The same discovery the listing uses: a profile the deployment keeps locally,
+    never the committed template, which carries placeholder values on purpose.
+    """
+    from rsiplat.site_profile import load_site
+
+    candidates = [path] if path else [p for p in sorted((REPO / "examples" / "sites").glob("*.json"))
+                                      if p.name != "example.json"]
+    for candidate in candidates:
+        try:
+            return Path(candidate), load_site(candidate)
+        except (OSError, ValueError):
+            continue
+    raise ControlError("no usable site profile; pass one with --site")
+
+
+def examples(repo: Path | None = None) -> list[str]:
+    """Every run config a launch can be given, by name."""
+    root = (repo or REPO) / "examples" / "run_configs"
+    return sorted(path.stem for path in root.glob("*.json"))
+
+
+def fragments(repo: Path | None = None) -> list[str]:
+    """Every merge patch a launch can be given, by name."""
+    root = (repo or REPO) / "examples" / "config_fragments"
+    return sorted(path.stem for path in root.glob("*.json"))
+
+
+def record_dir(site: dict, run_id: str) -> Path:
+    if not RUN_ID.fullmatch(run_id):
+        raise ControlError(f"not a run id: {run_id!r}")
+    return Path(site["records_root"]) / run_id
+
+
+def launch_inputs(site: dict, run_id: str) -> dict | None:
+    """What a run was launched from, when the launch recorded it."""
+    path = record_dir(site, run_id) / "launch_inputs.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def controller(site: dict, run_id: str) -> dict:
+    """The controller the launch recorded, and whether it is still there."""
+    path = record_dir(site, run_id) / "controller.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"recorded": False, "alive": False}
+    pid = data.get("pid")
+    alive = False
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+            alive = True
+        except ProcessLookupError:
+            alive = False
+        except PermissionError:
+            # Someone else's process now holds that number; not ours to signal.
+            alive = False
+    return {"recorded": True, "pid": pid, "alive": alive,
+            "started": data.get("started"), "commit": data.get("commit")}
+
+
+def plan_launch(site: dict, example: str, run_id: str, *, patches=(), parent_run: str | None = None,
+                from_node: str | None = None, repo: Path | None = None) -> dict:
+    """What a launch would do, with everything it can refuse checked first."""
+    if not CONFIG_NAME.fullmatch(example) or example not in examples(repo):
+        raise ControlError(f"unknown run config: {example!r}")
+    for name in patches:
+        if not CONFIG_NAME.fullmatch(name) or name not in fragments(repo):
+            raise ControlError(f"unknown config fragment: {name!r}")
+    if not RUN_ID.fullmatch(run_id):
+        raise ControlError("a run id is letters, digits, dot, dash or underscore")
+    run_dir = Path(site["runs_root"]) / run_id
+    if run_dir.exists():
+        raise ControlError(f"a run of that name already exists: {run_id}")
+    if record_dir(site, run_id).exists():
+        raise ControlError(f"a launch record of that name already exists: {run_id}")
+    free = None
+    floor = None
+    if "storage" in site:
+        from rsiplat.storage import free_bytes, parse_storage
+        limits = parse_storage(site["storage"])
+        free, floor = free_bytes(site["runs_root"]), limits.get("min_free_bytes")
+        if floor is not None and free < floor:
+            raise ControlError(f"runs volume is below the site's free-space floor "
+                               f"({free} < {floor}); reclaim first")
+    return {"example": example, "run_id": run_id, "patches": list(patches),
+            "parent_run": parent_run, "from_node": from_node,
+            "run_dir": str(run_dir), "free_bytes": free, "floor_bytes": floor}
+
+
+def launch(site_path: Path, site: dict, example: str, run_id: str, *, patches=(),
+           parent_run: str | None = None, from_node: str | None = None,
+           check_only: bool = False, repo: Path | None = None, timeout_s: float = 900.0) -> dict:
+    """Run the launch script, and return what it reported.
+
+    ``check_only`` writes the bound configuration and checks its plugins without
+    starting a controller, which is how a console offers a launch before it
+    commits to one.
+    """
+    plan = plan_launch(site, example, run_id, patches=patches, parent_run=parent_run,
+                       from_node=from_node, repo=repo)
+    script = (repo or REPO) / "scripts" / "launch_example.py"
+    argv = [sys.executable, str(script), "--site", str(site_path), example, run_id]
+    for name in patches:
+        argv += ["--patch", name]
+    if parent_run:
+        argv += ["--parent-run", parent_run]
+    if from_node:
+        argv += ["--from-node", from_node]
+    if check_only:
+        argv.append("--check-only")
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s,
+                              cwd=str(repo or REPO), stdin=subprocess.DEVNULL)
+    except subprocess.SubprocessError as error:
+        raise ControlError(f"launch did not complete: {error}") from error
+    summary: dict = {}
+    for line in reversed((done.stdout or "").splitlines()):
+        try:
+            summary = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if done.returncode != 0 and not summary:
+        # The script's own refusals are the useful message; its traceback is not.
+        tail = (done.stderr or done.stdout or "").strip().splitlines()[-3:]
+        raise ControlError("launch refused: " + " / ".join(tail) if tail else "launch refused")
+    return {**plan, **summary, "check_only": check_only, "ok": done.returncode == 0}
+
+
+def stop(site: dict, run_id: str, *, wait_s: float = 0.0) -> dict:
+    """Ask the controller to stop: one SIGTERM, never a second and never a kill."""
+    state = controller(site, run_id)
+    if not state["recorded"]:
+        raise ControlError(f"no controller was recorded for {run_id}")
+    if not state["alive"]:
+        return {**state, "signalled": False, "note": "the controller is already gone"}
+    try:
+        os.kill(int(state["pid"]), signal.SIGTERM)
+    except (OSError, ValueError) as error:
+        raise ControlError(f"could not signal the controller: {error}") from error
+    deadline = time.time() + max(0.0, wait_s)
+    while time.time() < deadline:
+        if not controller(site, run_id)["alive"]:
+            break
+        time.sleep(0.5)
+    return {**controller(site, run_id), "signalled": True,
+            "note": "the controller unwinds through cleanup; a second signal would be fatal"}
+
+
+def clone(site_path: Path, site: dict, run_id: str, new_run_id: str, *,
+          check_only: bool = False, repo: Path | None = None) -> dict:
+    """Launch again from what an earlier run was launched with."""
+    inputs = launch_inputs(site, run_id)
+    if inputs is None:
+        raise ControlError(f"{run_id} has no recorded launch inputs, so there is nothing to repeat; "
+                           "launch from an example instead")
+    return launch(site_path, site, str(inputs.get("example") or ""), new_run_id,
+                  patches=tuple(inputs.get("patches") or ()),
+                  parent_run=inputs.get("parent_run"), from_node=inputs.get("from_node"),
+                  check_only=check_only, repo=repo)
+
+
+__all__ = ["ControlError", "clone", "controller", "examples", "fragments", "launch",
+           "launch_inputs", "plan_launch", "site_profile", "stop"]

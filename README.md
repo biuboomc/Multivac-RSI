@@ -255,6 +255,7 @@ src/rsiplat/
 ├── run_nodes.py, storage.py                         运行节点分叉、存储上限与回收
 ├── runs.py, run_facts.py, run_chart.py              终端里的运行控制台（列出、观察、回收）
 ├── runs_web.py                                      同一个控制台的网页形态（w / --web）
+├── run_control.py, run_compare.py                   从控制台启停/重放 run；多 run 对照与任务汇总
 └── monitoring/                                      只读 Monitor 控制台（无外部依赖）
 examples/
 ├── task_packages/     每个任务一个目录

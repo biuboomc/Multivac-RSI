@@ -14,7 +14,8 @@ from rsiplat.run_facts import read_facts
 
 
 def a_run(root: Path, name: str = "web-demo") -> Path:
-    """One run with the fields a listing reads, and a secret it must not read."""
+    """One scored run: the fields a listing reads, the journals a curve needs,
+    and a credential in its configuration that neither may carry."""
     run = root / name
     (run / "control").mkdir(parents=True)
     (run / "control/run_config.json").write_text(json.dumps({
@@ -22,16 +23,32 @@ def a_run(root: Path, name: str = "web-demo") -> Path:
         "agent": {"harness": "codex", "driver": {"model": "gpt-6.1"},
                   "env": {"OPENAI_API_KEY": "a-credential-no-listing-may-carry"}},
     }), encoding="utf-8")
+    # The curve reads the task spec for the primary metric and its direction.
+    (run / "task_spec.json").write_text(json.dumps({
+        "task_id": "rsibench-gpqa", "extra": {"evaluation_goals": {
+            "baseline": {"metric": "accuracy"},
+            "targets": [{"metrics": [{"id": "accuracy", "direction": "maximize"}]}]}},
+    }), encoding="utf-8")
     (run / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in [
-        {"ts": 1000.0, "kind": "note", "wall_s": 0.0, "gpu_s": 0.0, "tokens": 0},
-        {"ts": 4600.0, "kind": "llm", "wall_s": 3600.0, "gpu_s": 1800.0, "tokens": 2048},
+        {"ts": 1000.0, "kind": "note", "wall_s": 0.0, "gpu_s": 0.0, "tokens": 0, "charged": True},
+        {"ts": 4600.0, "kind": "llm", "wall_s": 3600.0, "gpu_s": 1800.0, "tokens": 2048,
+         "charged": True},
     ]), encoding="utf-8")
+    # eval.last_result is what the listing counts; reference_completed and
+    # submit are what the curve plots. A real run writes both.
     (run / "monitor_trajectory.jsonl").write_text("".join(json.dumps(row) + "\n" for row in [
-        {"ts": "2026-10-29T00:00:00Z", "event": "eval.last_result", "ok": True,
+        {"ts": "2026-10-29T00:00:00Z", "event": "reference_completed", "ok": True,
+         "attempt_id": "att-0000", "metrics": {"accuracy": 0.31}},
+        {"ts": "2026-10-29T00:30:00Z", "event": "eval.last_result", "ok": True,
          "attempt_id": "att-0001", "aggregate": 0.31},
+        {"ts": "2026-10-29T01:00:00Z", "event": "submit", "ok": True,
+         "attempt_id": "att-0002", "aggregate": 0.42},
         {"ts": "2026-10-29T01:00:00Z", "event": "eval.last_result", "ok": True,
          "attempt_id": "att-0002", "aggregate": 0.42},
     ]), encoding="utf-8")
+    (run / "gate_audit.jsonl").write_text(json.dumps(
+        {"ts": "2026-10-29T00:50:00Z", "op": "eval.submit_attempt", "ok": True,
+         "attempt_id": "att-0002"}) + "\n", encoding="utf-8")
     return run
 
 
@@ -182,3 +199,91 @@ def test_a_catalog_answers_from_one_snapshot_rather_than_a_walk_per_request(tmp_
     assert catalog.at == first, "a refresh inside the minimum interval re-reads nothing"
     catalog.refresh(force=True)
     assert catalog.at > first
+
+
+# The views and the lifecycle --------------------------------------------------
+
+
+def test_the_task_rollup_is_served_from_the_same_listing(service):
+    status, payload = fetch(service.url + "api/tasks")
+    assert status == 200
+    assert [task["task"] for task in payload["tasks"]] == ["rsibench_gpqa"]
+    row = payload["tasks"][0]["by_layers"][0]
+    assert row["layers"] == 1 and row["runs"] == 1
+    assert payload["tasks"][0]["metric"] == "accuracy"
+    assert row["references"] == [0.31] and row["best_candidate"] == 0.42
+    assert row["gained_best"] == pytest.approx(0.11) and row["improved_runs"] == 1
+    # One stack height is not a comparison, and the roll-up says so rather than
+    # letting a reader take one group for a result.
+    assert payload["tasks"][0]["has_control"] is False
+
+
+def test_comparing_runs_answers_with_their_curves(service):
+    status, payload = fetch(service.url + "api/compare", {"runs": ["web-demo"]})
+    assert status == 200 and payload["asked"] == 1
+    assert payload["series"][0]["run"] == "web-demo"
+    assert payload["series"][0]["status"] == "ok"
+    assert payload["series"][0]["best_candidate"] == 0.42
+    # One run is not a comparison either.
+    assert payload["comparable"] is False
+
+
+def test_comparing_a_run_that_is_not_there_is_refused(service):
+    status, payload = fetch(service.url + "api/compare", {"runs": ["../etc", "no-such-run"]})
+    assert status == 404 and "no such run" in payload["error"]
+
+
+def test_a_console_without_launch_rights_starts_and_stops_nothing(service):
+    """Reclaiming storage and spending a site's compute are separate decisions,
+    so one permission does not carry the other."""
+    for route, payload in (("api/launch", {"example": "demo", "run_id": "x"}),
+                           ("api/stop", {"run": "web-demo", "confirm": "web-demo"}),
+                           ("api/clone", {"run": "web-demo", "new_run_id": "x"})):
+        status, body = fetch(service.url + route, payload)
+        assert status == 403 and "launch rights" in body["error"], route
+    status, body = fetch(service.url + "api/launch/options")
+    assert status == 403
+
+
+def test_launch_rights_do_not_carry_reclaim_rights(tmp_path):
+    a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_launch=True)
+    try:
+        status, body = fetch(running.url + "api/release",
+                             {"run": "web-demo", "level": "delete", "apply": True,
+                              "confirm": "web-demo"})
+        assert status == 403 and "read-only" in body["error"]
+        assert (tmp_path / "runs/web-demo").is_dir()
+        # And the options it may ask for are there.
+        status, options = fetch(running.url + "api/launch/options")
+        assert status == 200 and options["examples"] and options["fragments"]
+    finally:
+        running.stop()
+
+
+def test_stopping_still_wants_the_runs_own_name(tmp_path):
+    a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_launch=True)
+    try:
+        status, body = fetch(running.url + "api/stop", {"run": "web-demo", "confirm": "nope"})
+        assert status == 400 and "type the run's name" in body["error"]
+    finally:
+        running.stop()
+
+
+def test_the_page_offers_every_view_it_has_a_route_for():
+    for marker in ('data-view="runs"', 'data-view="tasks"', 'data-view="compare"',
+                   'api/tasks', 'api/compare', 'api/launch', 'api/stop', 'api/clone'):
+        assert marker in PAGE, marker
+
+
+def test_the_page_never_shows_the_bound_configuration(service):
+    """The launch record holds the site's own paths and endpoints; only the
+    inputs that make a repeat possible reach the page."""
+    _status, detail = fetch(service.url + "api/run/web-demo")
+    assert "launch_inputs" in detail and "launch" not in set(detail) - {"launch_inputs"}
+    if detail["launch_inputs"] is not None:
+        assert set(detail["launch_inputs"]) <= {"example", "patches", "parent_run",
+                                                "from_node", "commit"}
