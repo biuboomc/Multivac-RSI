@@ -341,3 +341,22 @@ def test_the_secret_is_still_required_when_it_is_the_only_thing_in_front(service
     assert status == 404
     status, _body = fetch(f"http://127.0.0.1:{service.port}/api/runs")
     assert status == 404, "a path with no secret must not reach the api"
+
+
+def test_a_proxy_in_front_turns_the_page_into_an_address_to_open(service):
+    """When the deployment already exposes this host's loopback ports through
+    something authenticated, the tunnel is redundant and the page simply has an
+    address. Only the site knows that address, so it gives the template."""
+    base = "https://console.example.org/workspace/w-1/jupyter/proxy/{port}/"
+    assert service.public_url(base) == (
+        f"https://console.example.org/workspace/w-1/jupyter/proxy/{service.port}/"
+        f"{service.token}/")
+    # A template with no port is not one, and no template is no address: either
+    # way a guess here would be a link that fails.
+    assert service.public_url("") == ""
+    assert service.public_url("https://console.example.org/no-port/") == ""
+
+
+def test_a_missing_trailing_slash_in_the_template_is_not_the_site_problem(service):
+    base = "https://console.example.org/proxy/{port}"
+    assert service.public_url(base).endswith(f"/{service.port}/{service.token}/")

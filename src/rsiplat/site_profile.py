@@ -35,7 +35,7 @@ OPTIONAL_RJOB_FIELDS = {
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
-               "values", "storage", "operator_ssh",
+               "values", "storage", "operator_ssh", "web_public_base",
                *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
 VALUE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 VALUE_PLACEHOLDER = re.compile(r"\{site:([a-z][a-z0-9_]*)\}")
@@ -56,6 +56,10 @@ def load_site(path: str | Path) -> dict:
     if "operator_ssh" in site and not (isinstance(site["operator_ssh"], str) and site["operator_ssh"]):
         raise ValueError("site operator_ssh must be the destination an operator's ssh reaches "
                          "this host by")
+    base = site.get("web_public_base")
+    if base is not None and not (isinstance(base, str) and "{port}" in base
+                                 and urlsplit(base).scheme in ("http", "https")):
+        raise ValueError("site web_public_base must be an http(s) URL template holding {port}")
     values = site.get("values", {})
     if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
                                                and isinstance(value, str) and value for name, value in values.items()):

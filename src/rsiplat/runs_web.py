@@ -230,6 +230,22 @@ class Service:
         return (f"ssh -N -L {self.port}:127.0.0.1:{self.port} "
                 f"{user_host or ssh_destination() or '<how you reach this host>'}")
 
+    def public_url(self, base: str) -> str:
+        """Where a browser reaches this page when a proxy fronts this host.
+
+        Some deployments already expose this machine's loopback ports through
+        something that authenticates, which makes the tunnel redundant and the
+        page an address one can simply open. Only the site knows the shape of
+        that address, so it supplies the template and this fills in the port
+        and the page's own secret.
+        """
+        if not base or "{port}" not in base:
+            return ""
+        prefix = base.format(port=self.port)
+        if not prefix.endswith("/"):
+            prefix += "/"
+        return prefix + (f"{self.token}/" if self.token else "")
+
     def authorized(self, token: str) -> bool:
         # An empty secret is not a secret every caller happens to know: the
         # no-secret mode never asks this, and nothing else may pass by guessing.

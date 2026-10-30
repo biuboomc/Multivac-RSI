@@ -13,7 +13,7 @@ import pytest
 
 from rsiplat import storage
 from rsiplat.runs import (Console, GROUPS, SizeScan, cache_path, load_sizes, operator_ssh,
-                          score_text, site_roots)
+                          score_text, site_roots, web_public_base)
 from rsiplat.run_facts import list_facts, read_facts
 
 
@@ -535,3 +535,41 @@ def test_the_destination_is_read_from_the_profile_and_is_optional(tmp_path):
     profile.write_text(json.dumps({"runs_root": "/srv/runs"}), encoding="utf-8")
     assert operator_ssh(profile) == ""
     assert operator_ssh(tmp_path / "absent.json") == ""
+
+
+def test_with_a_proxy_in_front_the_banner_gives_one_address_and_no_tunnel(tmp_path, monkeypatch):
+    """The operator is already on this host and asked not to have to tunnel to
+    look at the page. Where the deployment fronts the machine with something
+    authenticated, there is nothing to tunnel."""
+    runs, store = two_tasks(tmp_path)
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 93.184.216.34 22")
+    console = Console(runs, store, quiet_s=0.0, operator_ssh="an-alias",
+                      public_base="https://console.example.org/jupyter/proxy/{port}/")
+    console.web_console(True)
+    try:
+        banner = console.web_banner()
+        assert "ssh -N -L" not in banner and "an-alias" not in banner, banner
+        assert f"/proxy/{console.web.port}/{console.web.token}/" in banner
+        assert "(read-only)" in banner
+        assert "no tunnel" in console.message and "ssh" not in console.message
+    finally:
+        console.web_console(False)
+
+
+def test_without_a_recorded_proxy_the_tunnel_is_still_how_it_is_reached(tmp_path):
+    runs, store = two_tasks(tmp_path)
+    console = Console(runs, store, quiet_s=0.0, operator_ssh="an-alias")
+    console.web_console(True)
+    try:
+        assert "ssh -N -L" in console.web_banner()
+    finally:
+        console.web_console(False)
+
+
+def test_the_proxy_template_is_read_from_the_site_profile(tmp_path):
+    profile = tmp_path / "site.json"
+    profile.write_text(json.dumps(
+        {"web_public_base": "https://console.example.org/jupyter/proxy/{port}/"}), encoding="utf-8")
+    assert web_public_base(profile).endswith("/proxy/{port}/")
+    profile.write_text(json.dumps({"runs_root": "/srv/runs"}), encoding="utf-8")
+    assert web_public_base(profile) == ""

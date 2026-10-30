@@ -90,6 +90,20 @@ def operator_ssh(site: Path | None = None) -> str:
     return ""
 
 
+def web_public_base(site: Path | None = None) -> str:
+    """How a browser reaches a loopback port of this host, as a URL template.
+
+    A deployment that already fronts this machine with something authenticated
+    makes the tunnel redundant: the page has an address to open. The template
+    holds ``{port}``, and only the deployment can know it.
+    """
+    for values in site_profiles(site):
+        base = values.get("web_public_base")
+        if isinstance(base, str) and base:
+            return base
+    return ""
+
+
 def site_roots(site: Path | None = None) -> tuple:
     """This site's runs root and object store, as its own profile records them."""
     for values in site_profiles(site):
@@ -322,7 +336,7 @@ class Console:
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None,
                  sizes: bool = False, web_release: bool = False, web_launch: bool = False,
-                 web_port: int = 0, operator_ssh: str = ""):
+                 web_port: int = 0, operator_ssh: str = "", public_base: str = ""):
         self.runs_root, self.store = Path(runs_root), Path(store)
         #: The runs volume, sampled off the drawing path.
         self.volume = Volume(self.store)
@@ -340,6 +354,8 @@ class Console:
         self.web_port = int(web_port)
         #: How an operator reaches this host, so the tunnel command is runnable.
         self.operator_ssh = str(operator_ssh)
+        #: How a browser reaches a port of this host, when something fronts it.
+        self.public_base = str(public_base)
         self.quiet_s = quiet_s
         self.cache = cache
         self.show_sizes = sizes
@@ -574,6 +590,12 @@ class Console:
             self.message = f"could not open the web console: {error}"
             return
         open_browser(self.web.url)
+        public = self.web.public_url(self.public_base)
+        if public:
+            # Something authenticated already fronts this host, so there is one
+            # address and no step before it.
+            self.message = f"no tunnel needed - the page is at {public}"
+            return
         # The URL is on this host's loopback address, so from anywhere else it
         # reaches that machine's own loopback and nothing is listening there.
         known = self.operator_ssh or runs_web.ssh_destination()
@@ -588,12 +610,14 @@ class Console:
         service = self.web
         if service is None:
             return ""
-        # The tunnel comes first because it is step one: the URL is on this
-        # host's loopback address and reaches nothing from anywhere else.
+        read_only = "" if service.allow_release else " (read-only)"
+        public = service.public_url(self.public_base)
+        if public:
+            return f"web · open {public}{read_only} · w closes it"
+        # Otherwise the tunnel comes first, because it is step one: the URL is on
+        # this host's loopback address and reaches nothing from anywhere else.
         return (f"web · 1. on your machine: {service.tunnel(self.operator_ssh)}"
-                f" · 2. open {service.url}"
-                + ("" if service.allow_release else " (read-only)")
-                + " · w closes it")
+                f" · 2. open {service.url}{read_only} · w closes it")
 
     @property
     def orders(self) -> tuple:
@@ -1210,7 +1234,8 @@ def main(argv=None) -> int:
     if not runs_root.is_dir():
         print(f"runs root not found: {runs_root}", file=sys.stderr)
         return 2
-    destination = operator_ssh(Path(args.site) if args.site else None)
+    chosen_site = Path(args.site) if args.site else None
+    destination, public_base = operator_ssh(chosen_site), web_public_base(chosen_site)
     if args.web:
         from rsiplat import runs_web
         service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
@@ -1218,7 +1243,11 @@ def main(argv=None) -> int:
                                  port=args.web_port, allow_release=args.web_allow_release,
                                  allow_launch=args.web_allow_launch,
                                  path_secret=not args.web_behind_proxy)
-        if args.web_behind_proxy:
+        public = service.public_url(public_base)
+        if public and not args.web_behind_proxy:
+            print(f"open {public}")
+            print("   (no tunnel: the site records something authenticated in front of this host)")
+        elif args.web_behind_proxy:
             # The proxy in front owns the address, and it is the one the browser
             # already has; printing a loopback URL here would only mislead.
             print(f"serving on {service.url} with no secret in the path, for the proxy in front")
@@ -1227,7 +1256,7 @@ def main(argv=None) -> int:
             print(f"1. on the machine with the browser: {service.tunnel(destination)}")
             print(f"2. open {service.url}")
             print("   (the address above is this host's loopback, so the tunnel comes first)")
-        if not (args.web_behind_proxy or destination or runs_web.ssh_destination()):
+        if not (public or args.web_behind_proxy or destination or runs_web.ssh_destination()):
             print("    the forwarded port is what matters; the destination is however you reach this"
                   " host - record it as operator_ssh in the site profile to have it printed here")
         if not args.web_allow_release:
@@ -1255,7 +1284,7 @@ def main(argv=None) -> int:
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store),
                       web_release=args.web_allow_release, web_launch=args.web_allow_launch,
-                      web_port=args.web_port, operator_ssh=destination)
+                      web_port=args.web_port, operator_ssh=destination, public_base=public_base)
     console.group = args.group
     curses.wrapper(console.loop)
     return 0

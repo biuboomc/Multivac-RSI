@@ -351,3 +351,16 @@ def test_a_site_may_record_how_an_operator_reaches_it(tmp_path):
     path.write_text(json.dumps({**site(tmp_path), "operator_ssh": ""}), encoding="utf-8")
     with pytest.raises(ValueError):
         module.load_site(path)
+
+
+def test_a_site_may_record_where_a_browser_reaches_its_ports(tmp_path):
+    """A template with no {port} in it would be an address for the wrong port."""
+    module = launcher()
+    path = tmp_path / "site.json"
+    good = "https://console.example.org/workspace/w-1/jupyter/proxy/{port}/"
+    path.write_text(json.dumps({**site(tmp_path), "web_public_base": good}), encoding="utf-8")
+    assert module.load_site(path)["web_public_base"] == good
+    for bad in ("console.example.org/proxy/{port}/", "https://console.example.org/proxy/", ""):
+        path.write_text(json.dumps({**site(tmp_path), "web_public_base": bad}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            module.load_site(path)
