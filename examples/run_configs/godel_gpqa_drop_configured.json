@@ -177,6 +177,12 @@
           },
           "scope": "adapted solver-source improvement; not full unrestricted Godel recursion"
         }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:registry}/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
+          "infer": "{site:registry}/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a"
+        }
       }
     }
   }

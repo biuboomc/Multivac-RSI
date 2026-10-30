@@ -168,6 +168,10 @@
           "max_concurrent_leases": 12,
           "max_gpu_per_lease": 1,
           "max_concurrent_gpus": 8
+        },
+        "lease_images": {
+          "env": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+          "worker": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
         }
       }
     }

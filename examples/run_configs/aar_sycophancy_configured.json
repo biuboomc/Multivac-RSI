@@ -176,6 +176,9 @@
         }
       },
       "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
         "inventory": {
           "target_model": "MiniCPM5-2B full weights",
           "method_action": "reviewed_training",

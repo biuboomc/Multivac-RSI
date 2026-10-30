@@ -5,7 +5,7 @@
       "role": "heval",
       "adapter": "lm_eval_harness",
       "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-      "tag": "registry.example/project-gpu/account_images:rsiplat-lmeval-0413-20261012",
+      "tag": "{site:user_images}:rsiplat-lmeval-0413-20261012",
       "requirements": "requirements.lock",
       "wheelhouse": "wheels",
       "python": "/usr/local/bin/python",

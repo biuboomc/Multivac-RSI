@@ -26,7 +26,13 @@ class GpqaWeightsEvaluation:
         from rsiplat.score_backends.rsibench_gpqa_evaluation import evaluator_fingerprint
         package = context.package
         extra = package.task_spec.extra
-        self.image = assert_image_digest_pinned(self.image or str(extra["eval_image"]))
+        image = self.image or (extra.get("eval_image") or "")
+        if not image:
+            # It used to be a task spec field, which put one deployment's registry
+            # inside a package that is otherwise portable.
+            raise ValueError("rsibench-gpqa-weights needs eval_image in the run config's "
+                             "evaluation options (digest-pinned)")
+        self.image = assert_image_digest_pinned(str(image))
         if self.require_training_service and "train" not in extra.get("service_only_roles", []):
             raise ValueError("GPQA training requires the configured service-only TRAIN route")
         self.profile = package.primary_profile

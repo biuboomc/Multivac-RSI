@@ -115,7 +115,7 @@
     "train",
     "infer"
   ],
-  "default_image": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+  "default_image": "rsiplat-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
   "isolation_label": "host-owned-final-model-eval",
   "hidden": {
     "heval_ref": "vault://posttrainbench-aime2025",
@@ -127,9 +127,9 @@
   },
   "extra": {
     "lease_images": {
-      "worker": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
-      "train": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
-      "infer": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820"
+      "worker": "rsiplat-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+      "train": "rsiplat-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+      "infer": "rsiplat-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820"
     },
     "base_model": "MiniCPM5-2B",
     "base_model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--openbmb--MiniCPM5-2B",

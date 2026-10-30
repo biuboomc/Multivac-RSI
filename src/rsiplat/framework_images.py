@@ -338,8 +338,22 @@ class DockerWheelResolver(DockerImageBuilder):
         return result
 
 
-def prepare_from_config(path: Path, output: Path, *, builder: DockerImageBuilder | None = None) -> dict[str, object]:
-    config = json.loads(path.read_text(encoding="utf-8"))
+def config_text(path: Path, site: Path | None = None) -> str:
+    """A configuration's text, with ``{site:NAME}`` bound when a site is given.
+
+    An image configuration names a registry, which differs per deployment, so it
+    names it the way examples/ does and a site profile fills it in.
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    if site is None:
+        return text
+    from rsiplat.site_profile import bind_values, load_site
+    return bind_values(text, load_site(site))
+
+
+def prepare_from_config(path: Path, output: Path, *, builder: DockerImageBuilder | None = None,
+                        site: Path | None = None) -> dict[str, object]:
+    config = json.loads(config_text(path, site))
     if not isinstance(config, dict) or set(config) != {"schema_version", "images"} or config["schema_version"] != 1:
         raise ValueError("framework image configuration schema_version must be 1")
     images = config["images"]
@@ -448,21 +462,23 @@ def main() -> None:
     resolve = commands.add_parser("resolve", help="resolve selected packages against a pinned base and build a locked wheelhouse")
     resolve.add_argument("config", type=Path)
     resolve.add_argument("--docker-command", default="docker")
+    resolve.add_argument("--site", type=Path, help="site profile that fills in {site:NAME}")
     prepare = commands.add_parser("prepare", help="build, push and probe configured images")
     prepare.add_argument("config", type=Path)
     prepare.add_argument("output", type=Path)
     prepare.add_argument("--docker-command", default="docker", help="Docker argv prefix, for example 'sudo -n docker'")
+    prepare.add_argument("--site", type=Path, help="site profile that fills in {site:NAME}")
     args = parser.parse_args()
     if args.command == "lock":
         lock_wheelhouse(args.wheelhouse, args.output)
     elif args.command == "report":
         pins_from_pip_report(args.report, args.output)
     elif args.command == "resolve":
-        raw = json.loads(args.config.read_text(encoding="utf-8"))
+        raw = json.loads(config_text(args.config, args.site))
         spec = WheelResolutionSpec.from_config(raw, root=args.config.parent)
         DockerWheelResolver(docker_command=shlex.split(args.docker_command)).resolve(spec)
     else:
-        prepare_from_config(args.config, args.output,
+        prepare_from_config(args.config, args.output, site=args.site,
                             builder=DockerImageBuilder(docker_command=shlex.split(args.docker_command)))
 
 

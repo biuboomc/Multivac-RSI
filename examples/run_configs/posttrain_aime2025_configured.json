@@ -178,6 +178,13 @@
           "samples": 30,
           "scope": "adapted MiniCPM post-training; original model/runtime replacements documented"
         }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:project_images}@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+          "train": "{site:project_images}@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+          "infer": "{site:project_images}@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820"
+        }
       }
     }
   },

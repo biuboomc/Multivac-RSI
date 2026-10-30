@@ -118,7 +118,9 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
         # Every run the launch starts, a layer stack's base run included, gets the site's disk limits.
         config.setdefault("storage", dict(site["storage"]))
     agent["session_id"] = run_id
-    agent["worker"]["runtime_source_root"] = str(snap)
+    if "worker" in agent:
+        # An agent that runs as a local process has no worker to give a source to.
+        agent["worker"]["runtime_source_root"] = str(snap)
     _bind_children(config, site, snap, run_id)
     leftover = [p for p in PLACEHOLDERS if p in json.dumps(config)]
     if leftover:

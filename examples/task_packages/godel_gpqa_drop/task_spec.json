@@ -17,13 +17,13 @@
     "judge": {"network": "none", "egress_whitelist": [], "max_gpu": 0, "gpu_types": [], "ro_mounts": [], "rw_mounts": [], "secret_names": [], "allow_session": false, "command_denylist": []}
   },
   "agent_requestable": ["worker", "infer"],
-  "default_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
+  "default_image": "rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
   "isolation_label": "host-mediated-model-disconnected-solver",
   "hidden": {"heval_ref": "vault://godel-gpqa-drop", "seeds": [0], "condition_label": "godel_source", "audit_rules_ref": ""},
   "extra": {
     "lease_images": {
-      "worker": "registry.example/project-gpu/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
-      "infer": "registry.example/project-gpu/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a"
+      "worker": "rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
+      "infer": "rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a"
     },
     "iteration_stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3},
     "solver_surface": "solver.py",

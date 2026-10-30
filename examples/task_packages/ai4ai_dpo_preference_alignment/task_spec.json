@@ -152,7 +152,7 @@
     "worker"
   ],
   "fixed_recipe_cmd": [],
-  "default_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+  "default_image": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
   "isolation_label": "strict",
   "hidden": {
     "heval_ref": "vault://ai4ai-dpo-ifeval-formal413",
@@ -165,9 +165,9 @@
   },
   "extra": {
     "lease_images": {
-      "env": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
-      "train": "registry.example/project-gpu/account_image@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
-      "worker": "registry.example/project-gpu/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+      "env": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "train": "rsiplat-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+      "worker": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
     },
     "formal_rows": 413,
     "proxy_rows": 128,
@@ -183,7 +183,6 @@
       "min_attempts": 2,
       "max_attempts": 3
     },
-    "agent_runner_image": "registry.example/project-gpu/rsiplat-agent-runner@sha256:64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a",
     "formal_wall_s": 97200,
     "formal_gpu_s": 86400
   }
