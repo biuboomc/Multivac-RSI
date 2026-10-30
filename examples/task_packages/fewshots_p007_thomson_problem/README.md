@@ -12,7 +12,7 @@ then a separate lease runs `verify/verify.py` unmodified on the certificate that
 
 - Metric: `coulomb_energy`, the `objective` score: the verifier's own number, smaller is better. An invalid
   certificate scores 10000000.
-- Baseline: hands back the certificate the problem ships with, so its gap is 0.0.
+- Baseline: hands back the certificate the problem ships with, so it scores that certificate's Coulomb energy.
 - Budget: 1800 s per attempt on 2 CPUs, 8 GiB; verifier timeout 300 s.
 - Splits: the same problem three times (`p007`, `p007-f`, `p007-t`). A Few
   Shots problem is a single public instance and it is the target, so there is nothing to hold out;

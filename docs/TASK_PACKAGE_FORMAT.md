@@ -95,9 +95,21 @@ forbid_eval_path_leak  forbid_distill_stronger  required_submission_fields
 
 这张表是站点数据的快照，不是仓库事实；`python -m rsiplat.runs --list` 随时给出当前版本。
 
-## 一个已知的不一致
+## 镜像：包只给摘要，registry 在 run config
 
-`examples/run_configs/` 里每一个 run config 都具名 `package:agent_protocol.md`，只有
-`aar_sycophancy_configured.json` 和 `library_arc_cpu.json` 没有 `agent.brief`。
-`anthropic_aar_sycophancy` 现在有了协议文件，但它的 run config 仍然不指向它——Agent 看到的
-还是 `opening_brief.md`。要不要改那个 config 是任务内容的决定，所以这里只记录，不替你改。
+一个包声明镜像时只写**仓库名加摘要**（`rsiplat-agent-runner@sha256:…`），不写 registry
+主机、项目命名空间或账号名——那些是部署的事。真正会被 pull 的引用由 run config 用
+`{site:registry}` / `{site:user_images}` / `{site:project_images}` 给出，并在
+`task_setup.options.overrides.lease_images` 里按角色覆盖包里的声明。覆盖是**合并**的，
+而且和包里的值走同一套检查、同样进 frozen run authority。
+
+镜像身份是摘要，所以包里那个名字只是标签：`matches_configured_image` 按 `@sha256:` 比较，
+Agent 申请的 lease 带着 site 限定的全引用也照样匹配包里声明的角色镜像。
+
+两个曾经写着 registry 的字段已经没有了：`extra.agent_runner_image` 全平台没有任何读取方
+（worker 镜像来自 run config 的 `agent.worker.image`），`extra.eval_image` 只有
+`rsibench-gpqa-weights` 读，现在作为 run config 的 evaluation option 传入，缺了会直说。
+
+站点值一律不进仓库，这条由 `tests/test_site_values_stay_local.py` 守着：它读本机那份
+**git-ignored** 的 site profile，拿里面的值去搜所有被 git 跟踪的文件；本机没有 site profile
+就跳过（没有可泄的东西）。所以这个检查自己不需要知道任何站点值。

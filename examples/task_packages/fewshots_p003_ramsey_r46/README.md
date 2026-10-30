@@ -4,7 +4,8 @@ Ramsey lower bounds are explicit colourings: concrete objects nobody can yet con
 
 One of ten independent Few Shots tasks, each its own package and run. Status: package, run config
 and checker tested; the baseline certificate reproduces the published score through the official
-verifier inside the task image. No run launched.
+verifier inside the task image. One run launched 2026-10-28, under the gap scoring this task no longer uses; the
+inventory is in `docs/TASK_PACKAGE_FORMAT.md`.
 
 Evaluation plugin: `solver-checker`. The candidate is the directory `solver/` with entrypoint
 `run.sh`, writing `certificate.json`; the Host runs a frozen copy in a fresh offline `heval` lease,
@@ -12,7 +13,7 @@ then a separate lease runs `verify/verify.py` unmodified on the certificate that
 
 - Metric: `vertices`, the `objective` score: the verifier's own number, larger is better. An invalid
   certificate scores 0.
-- Baseline: hands back the certificate the problem ships with, so its gap is 0.0.
+- Baseline: hands back the certificate the problem ships with, so it scores that certificate's vertices.
 - Budget: 900 s per attempt on 2 CPUs, 8 GiB; verifier timeout 180 s.
 - Splits: the same problem three times (`p003`, `p003-f`, `p003-t`). A Few
   Shots problem is a single public instance and it is the target, so there is nothing to hold out;

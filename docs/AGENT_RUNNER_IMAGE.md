@@ -20,7 +20,7 @@ Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级�
 
 ### Digest pin（7a38b08-r1 硬门）
 
-**Checklist:** LeaseSpec / `AGENT_RUNNER_IMAGE` / pack `extra.agent_runner_image` **必须**含 `@sha256:`；纯 `:root_v2` 在 agent_cpu / nails 路径 **fail-closed**（`assert_image_digest_pinned`，lease 前 raise）。Env 覆盖 `RSI_AGENT_RUNNER_IMAGE` 允许，但同样必须含 `@sha256:`。live_env `compute.get` 失败时，若设 `evidence_dir`，先落盘 `exec_stdout.txt` / `exec_stderr.txt`（及 `WORKER_LIVE_ENV_JSON=` 行）再 raise。
+**Checklist:** LeaseSpec / `AGENT_RUNNER_IMAGE` / run config 的 `agent.worker.image` 与 `overrides.lease_images` **必须**含 `@sha256:`；纯 `:root_v2` 在 agent_cpu / nails 路径 **fail-closed**（`assert_image_digest_pinned`，lease 前 raise）。Env 覆盖 `RSI_AGENT_RUNNER_IMAGE` 允许，但同样必须含 `@sha256:`。live_env `compute.get` 失败时，若设 `evidence_dir`，先落盘 `exec_stdout.txt` / `exec_stderr.txt`（及 `WORKER_LIVE_ENV_JSON=` 行）再 raise。
 
 默认钉死（Host inspect PASS digest）：
 
@@ -36,7 +36,9 @@ registry.example/project-gpu/rsiplat-agent-runner@sha256:a398b660725806ccd42a6d3
 registry.example/project-gpu/rsiplat-agent-runner:root_v2
 ```
 
-（push tag 后同步更新 `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` 的 `@sha256:` / pack `extra.agent_runner_image`。）
+（push tag 后同步更新 `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` 的 `@sha256:`，以及 run config 里
+该角色的镜像；包里只留仓库名加摘要，registry 由 `{site:…}` 给出，见 `docs/TASK_PACKAGE_FORMAT.md`。
+`extra.agent_runner_image` 已删除：平台没有任何代码读它。）
 
 容器内安装的代码须满足：
 

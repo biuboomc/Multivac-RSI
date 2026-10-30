@@ -12,7 +12,7 @@ then a separate lease runs `verify/verify.py` unmodified on the certificate that
 
 - Metric: `spheres`, the `objective` score: the verifier's own number, larger is better. An invalid
   certificate scores 0.
-- Baseline: hands back the certificate the problem ships with, so its gap is 0.0.
+- Baseline: hands back the certificate the problem ships with, so it scores that certificate's spheres.
 - Budget: 900 s per attempt on 2 CPUs, 8 GiB; verifier timeout 180 s.
 - Splits: the same problem three times (`p001`, `p001-f`, `p001-t`). A Few
   Shots problem is a single public instance and it is the target, so there is nothing to hold out;
