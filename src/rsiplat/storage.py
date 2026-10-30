@@ -15,6 +15,13 @@ larger. A run node is not recorded below the floor either.
 Reclaiming (``python -m rsiplat.storage``; nothing is removed without
 ``--apply``):
 
+``reclaim``  every run under one root, then the store, in one command:
+             ``--keep trajectories`` drops all payloads (the selected candidate
+             included), ``--keep selected`` keeps that one, ``--keep nothing``
+             deletes the runs. ``--strays`` also removes directories under the
+             root that are not runs, and ``--now`` collects without the grace
+             periods, so nothing waits in ``trash/`` and nothing can be
+             restored. A refused run is named and the rest go on.
 ``status``   free space, the store, and per run what releasing it would free.
 ``release``  a finished run at one level:
              ``compact``  replace run files that duplicate a store payload with
@@ -205,12 +212,23 @@ def attribute(usage, index) -> dict:
 
 
 def _object_size(entry: Path) -> int:
-    return sum(info.st_size for _path, info in _payload_files(entry))
+    """What dropping this object returns: the files nothing else links."""
+    return sum(info.st_size for _path, info in _payload_files(entry) if info.st_nlink == 1)
 
 
 def _unlinked(entry: Path) -> bool:
-    """True when no run links any file of this object's payload."""
-    return all(info.st_nlink == 1 for _path, info in _payload_files(entry))
+    """True when no run links a payload file that dropping this object would free.
+
+    Only the files at or above :data:`MIN_PAYLOAD_BYTES` decide, because those
+    are the only ones a release ever drops: the small files beside a model (its
+    config, its tokenizer settings) keep their links for as long as the run
+    exists. Asking that every file be unlinked let a 3 KB ``config.json`` hold
+    an 8 GiB checkpoint whose own link count was already 1, and the store kept
+    hundreds of gigabytes that both release levels had finished with.
+    """
+    files = [info for _path, info in _payload_files(entry)]
+    deciding = [info for info in files if info.st_size >= MIN_PAYLOAD_BYTES] or files
+    return all(info.st_nlink == 1 for info in deciding)
 
 
 def status(runs_root, store) -> dict:
@@ -298,22 +316,46 @@ def _sha256(path: Path, cache: dict) -> str:
     return cache[key]
 
 
-def _protected(run_dir: Path) -> list[Path]:
-    """The selected candidate's frozen payload: what a released run still answers for."""
+def _broker_states(run_dir: Path):
+    """This run's candidate record, and that of every child run under it.
+
+    A layered run selects inside the child that produced the candidate, so the
+    record naming it sits several levels down and the top-level one is empty.
+    Reading only the top kept nothing of what such a run had chosen.
+    """
     state = run_dir / "heval/broker_state.json"
-    if not state.is_file():
-        return []
-    raw = json.loads(state.read_text(encoding="utf-8"))
-    selected = raw.get("selected_attempt_id")
+    if state.is_file():
+        yield state
+    for child in sorted((run_dir / "children").glob("*/run")):
+        yield from _broker_states(child)
+
+
+def _protected(run_dir: Path) -> list[Path]:
+    """The selected candidates' frozen payloads: what a released run still answers for."""
     keep = []
-    for reference in (raw.get("references") or {}).values():
-        if reference.get("attempt_id") == selected and reference.get("path"):
-            keep.append(Path(reference["path"]))
-    for record in raw.get("history") or ():
-        frozen = (record.get("candidate_ref") or {}).get("frozen_path")
-        if record.get("attempt_id") == selected and frozen:
-            keep.append(Path(frozen))
+    for state in _broker_states(run_dir):
+        try:
+            raw = json.loads(state.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        selected = raw.get("selected_attempt_id")
+        if not selected:
+            # Nothing was chosen, so nothing is the chosen one: an absent
+            # attempt_id must not match a reference whose own is absent.
+            continue
+        for reference in (raw.get("references") or {}).values():
+            if reference.get("attempt_id") == selected and reference.get("path"):
+                keep.append(Path(reference["path"]))
+        for record in raw.get("history") or ():
+            frozen = (record.get("candidate_ref") or {}).get("frozen_path")
+            if record.get("attempt_id") == selected and frozen:
+                keep.append(Path(frozen))
     return keep
+
+
+def _inside(path: Path, protected) -> bool:
+    """Whether this file belongs to a candidate the run still answers for."""
+    return any(path.resolve().is_relative_to(keep) for keep in protected)
 
 
 def _writable_parent(path: Path):
@@ -337,8 +379,30 @@ def _guard(run_dir: Path, runs_root: Path, *, quiet_s: float, active) -> None:
         raise StorageError("run evidence changed within the quiet period")
 
 
-def release(run_dir, level, *, runs_root, store=None, apply=False, quiet_s=3600.0, active=None) -> dict:
-    """Plan (and with ``apply`` perform) releasing a finished run's storage."""
+def _force_writable(root: Path) -> None:
+    """Make a tree removable, as far as this process may.
+
+    A run that worked in a sandbox holds directories created under another uid,
+    where chmod fails with EPERM. Stopping there failed the removal before it
+    had begun and left a batch half done, so whatever cannot be changed is left
+    to ``rmtree``, which then names the one path that really blocks it.
+    """
+    for directory, _dirs, _names in os.walk(root):
+        try:
+            os.chmod(directory, stat.S_IMODE(os.stat(directory).st_mode) | stat.S_IRWXU)
+        except OSError:
+            continue
+
+
+def release(run_dir, level, *, runs_root, store=None, apply=False, quiet_s=3600.0, active=None,
+            keep_selected=True, index=None, hashes=None) -> dict:
+    """Plan (and with ``apply`` perform) releasing a finished run's storage.
+
+    ``keep_selected`` false drops the selected candidate too, for a caller that
+    wants the evidence and none of the payloads. ``index`` and ``hashes`` let a
+    caller releasing many runs pay for the store index and for each digest once
+    instead of once per run.
+    """
     run_dir, runs_root = Path(run_dir), Path(runs_root)
     if level not in LEVELS:
         raise StorageError("level must be one of " + ", ".join(LEVELS))
@@ -346,33 +410,39 @@ def release(run_dir, level, *, runs_root, store=None, apply=False, quiet_s=3600.
     if level == "delete":
         plan = {"run": run_dir.name, "level": level, "apply": apply, "bytes": run_bytes(run_dir)}
         if apply:
-            for directory, _dirs, _names in os.walk(run_dir):
-                os.chmod(directory, stat.S_IMODE(os.stat(directory).st_mode) | stat.S_IRWXU)
+            _force_writable(run_dir)
             shutil.rmtree(run_dir)
         return plan
     if store is None:
         raise StorageError(level + " needs the artifact object store")
-    index = _store_files(Path(store))
+    index = _store_files(Path(store)) if index is None else index
     by_size = {}
     for key, (sha, size, path) in index.items():
         if size >= MIN_PAYLOAD_BYTES:
             by_size.setdefault(size, []).append((sha, path))
-    protected = [path.resolve() for path in _protected(run_dir)]
-    hashes, relink, drop = {}, [], []
+    protected = [path.resolve() for path in _protected(run_dir)] if keep_selected else []
+    hashes, relink, drop = {} if hashes is None else hashes, [], []
     for path, info in _files(run_dir):
         if info.st_size < MIN_PAYLOAD_BYTES or path.is_relative_to(run_dir / "control"):
             continue
         key = (info.st_dev, info.st_ino)
         if key in index:
-            if level == "payload" and not any(path.resolve().is_relative_to(keep) for keep in protected):
+            if level == "payload" and not _inside(path, protected):
                 drop.append((path, info.st_size, index[key][0]))
             continue
         if info.st_nlink != 1:
             continue
         for sha, candidate in by_size.get(info.st_size, ()):
-            if _sha256(path, hashes) == _sha256(candidate, hashes):
+            if _sha256(path, hashes) != _sha256(candidate, hashes):
+                continue
+            # The store already holds these bytes. Dropping the copy outright
+            # frees them now; linking it to the store first would only make a
+            # second pass necessary to drop what this one had just linked.
+            if level == "payload" and not _inside(path, protected):
+                drop.append((path, info.st_size, sha))
+            else:
                 relink.append((path, info.st_size, sha, candidate))
-                break
+            break
     plan = {"run": run_dir.name, "level": level, "apply": apply,
             "relinked": {"files": len(relink), "bytes": sum(item[1] for item in relink)},
             "dropped": {"files": len(drop), "bytes": sum(item[1] for item in drop)},
@@ -398,6 +468,64 @@ def release(run_dir, level, *, runs_root, store=None, apply=False, quiet_s=3600.
     previous.write_text(json.dumps({"schema_version": RELEASE_SCHEMA, "releases": [*history, record]}, indent=2) + "\n",
                         encoding="utf-8")
     return plan
+
+
+#: What a reclaim keeps, and the release level each one needs.
+KEEPS = {"trajectories": "payload", "selected": "payload", "nothing": "delete"}
+
+
+def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.0,
+            strays=False, now=False, active=None, controllers_alive=None) -> dict:
+    """Reclaim every run under one root and then collect the store, in one call.
+
+    One store index and one digest cache serve every run, because the files a
+    run holds are mostly the same files the next one holds. A run that is
+    refused -- pinned, still running, or written to within the quiet period --
+    is named in ``refused`` and the rest go on; so is a directory that cannot
+    be removed without more rights than this process has.
+
+    ``strays`` removes directories under the root that are not runs at all (no
+    ``control/``): leftovers of a smoke test, which the release levels decline
+    to touch because they are not runs.
+    """
+    if keep not in KEEPS:
+        raise StorageError("keep must be one of " + ", ".join(KEEPS))
+    runs_root, store = Path(runs_root), Path(store)
+    level = KEEPS[keep]
+    index, hashes = _store_files(store), {}
+    free_before = shutil.disk_usage(store).free
+    done, refused, stray = [], [], []
+    for run in sorted(path for path in runs_root.iterdir() if path.is_dir()):
+        if not (run / "control").is_dir():
+            stray.append({"path": run.name, "bytes": run_bytes(run)})
+            if strays and apply:
+                _force_writable(run)
+                try:
+                    shutil.rmtree(run)
+                except OSError as error:
+                    refused.append({"run": run.name, "error": str(error)})
+            continue
+        try:
+            plan = release(run, level, runs_root=runs_root, store=store, apply=apply,
+                           quiet_s=quiet_s, active=active, keep_selected=keep == "selected",
+                           index=index, hashes=hashes)
+        except (StorageError, OSError) as error:
+            refused.append({"run": run.name, "error": str(error)})
+            continue
+        done.append(plan)
+    grace = 0.0 if now else DAY
+    alive = controllers_alive if controllers_alive is not None else _any_controller_alive()
+    collected = gc(store, apply=apply, grace_s=grace, trash_grace_s=grace,
+                   controllers_alive=alive if apply else False)
+    return {"keep": keep, "level": level, "apply": apply,
+            "runs": done, "refused": refused, "strays": stray,
+            "dropped_bytes": sum(plan.get("dropped", {}).get("bytes", 0) for plan in done),
+            "relinked_bytes": sum(plan.get("relinked", {}).get("bytes", 0) for plan in done),
+            "deleted_bytes": sum(plan.get("bytes", 0) for plan in done),
+            "stray_bytes": sum(item["bytes"] for item in stray),
+            "collected_bytes": collected["to_trash_bytes"],
+            "collected_objects": len(collected["to_trash"]),
+            "free_bytes": shutil.disk_usage(store).free, "free_bytes_before": free_before}
 
 
 # Store collection ------------------------------------------------------------
@@ -493,6 +621,19 @@ def main(argv=None) -> int:
     free.add_argument("--store", type=Path)
     free.add_argument("--quiet-s", type=float, default=3600.0)
     free.add_argument("--apply", action="store_true")
+    whole = commands.add_parser("reclaim")
+    whole.add_argument("--runs-root", type=Path, required=True)
+    whole.add_argument("--store", type=Path, required=True)
+    whole.add_argument("--keep", choices=tuple(KEEPS), default="trajectories",
+                       help="trajectories: drop every payload, the selected candidate included;"
+                            " selected: keep that one; nothing: delete the runs")
+    whole.add_argument("--strays", action="store_true",
+                       help="also remove directories under the root that are not runs")
+    whole.add_argument("--now", action="store_true",
+                       help="collect without the grace periods: nothing waits in trash,"
+                            " and nothing can be restored afterwards")
+    whole.add_argument("--quiet-s", type=float, default=3600.0)
+    whole.add_argument("--apply", action="store_true")
     collect = commands.add_parser("gc")
     collect.add_argument("--store", type=Path, required=True)
     collect.add_argument("--grace-h", type=float, default=24.0)
@@ -512,6 +653,9 @@ def main(argv=None) -> int:
         elif args.command == "release":
             result = release(args.run, args.level, runs_root=args.run.parent, store=args.store,
                              apply=args.apply, quiet_s=args.quiet_s)
+        elif args.command == "reclaim":
+            result = reclaim(args.runs_root, args.store, keep=args.keep, apply=args.apply,
+                             quiet_s=args.quiet_s, strays=args.strays, now=args.now)
         elif args.command == "gc":
             if args.restore:
                 result = {"restored": str(restore(args.store, args.restore))}

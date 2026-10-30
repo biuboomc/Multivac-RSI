@@ -142,9 +142,99 @@ def test_host_forwards_its_storage_guard_to_the_gate(gpu_host):
 def test_dry_run_plans_without_changing_anything(fixture):
     before = _inodes(fixture.run)
     plan = _release(fixture, "payload")
-    assert plan["relinked"] == {"files": 1, "bytes": SIZE} and plan["dropped"] == {"files": 1, "bytes": SIZE}
+    # Both in one pass: the link into the store, and the copy of bytes the
+    # store already holds. The selected candidate is neither.
+    assert plan["relinked"] == {"files": 0, "bytes": 0}
+    assert plan["dropped"] == {"files": 2, "bytes": 2 * SIZE}
     assert plan["kept_selected"] == [str(fixture.frozen.resolve())]
     assert _inodes(fixture.run) == before and not (fixture.run / storage.RELEASE_FILE).exists()
+
+
+def test_a_copy_of_a_stored_payload_needs_only_one_pass(fixture):
+    copy = fixture.run / "workspace/copy.bin"
+    _release(fixture, "payload", apply=True)
+    assert not copy.exists(), "the store holds those bytes, so the copy goes now"
+    assert fixture.copied.read_bytes() == _content(b"c"), "and the content is still in the store"
+    again = _release(fixture, "payload", apply=True)
+    assert again["relinked"]["files"] == 0 and again["dropped"]["files"] == 0
+
+
+def test_the_selected_candidate_goes_too_when_only_trajectories_are_kept(fixture):
+    plan = storage.release(fixture.run, "payload", runs_root=fixture.runs, store=fixture.store,
+                           apply=True, active=lambda run: False, keep_selected=False)
+    assert plan["kept_selected"] == [] and not (fixture.frozen / "model.bin").exists()
+    assert (fixture.run / "ledger.jsonl").read_text() == "{}\n", "the evidence stays either way"
+
+
+def test_a_layered_run_keeps_what_its_child_run_selected(fixture):
+    frozen = fixture.run / "children/l001-abc/run/heval/frozen_candidates/att-9"
+    frozen.mkdir(parents=True)
+    os.link(fixture.copied, frozen / "model.bin")
+    (frozen.parents[1] / "broker_state.json").write_text(json.dumps({
+        "selected_attempt_id": "att-9", "references": {},
+        "history": [{"attempt_id": "att-9", "candidate_ref": {"frozen_path": str(frozen)}}]}))
+    # The run keeps its own selection and the one its child made.
+    assert storage._protected(fixture.run) == [fixture.frozen, frozen]
+    plan = _release(fixture, "payload")
+    assert str(frozen.resolve()) in plan["kept_selected"]
+
+
+def test_nothing_is_protected_when_nothing_was_selected(fixture):
+    state = fixture.run / "heval/broker_state.json"
+    raw = json.loads(state.read_text())
+    raw["selected_attempt_id"] = None
+    raw["references"] = {"pristine": {"attempt_id": None, "path": str(fixture.frozen)}}
+    state.write_text(json.dumps(raw))
+    os.utime(state, (time.time() - 7200,) * 2)
+    assert storage._protected(fixture.run) == []
+
+
+def test_a_small_file_left_linked_does_not_pin_a_checkpoint(fixture):
+    """A release never drops a file under MIN_PAYLOAD_BYTES, so the config
+    beside a checkpoint keeps its link; the checkpoint decides on its own."""
+    entry = fixture.store / "objects" / ("d" * 64)
+    (entry / "payload").mkdir(parents=True)
+    (entry / "payload/model.bin").write_bytes(_content(b"m"))
+    (entry / "payload/config.json").write_text("{}")
+    (entry / "complete").write_text("")
+    os.utime(entry / "complete", (time.time() - 2 * storage.DAY,) * 2)
+    (fixture.run / "artifacts/art-2").mkdir(parents=True)
+    os.link(entry / "payload/config.json", fixture.run / "artifacts/art-2/config.json")
+    assert storage._unlinked(entry)
+    # And the bytes it reports are the ones that come back, not the config's.
+    assert [(item["object"], item["bytes"]) for item in storage.gc(fixture.store)["to_trash"]] \
+        == [(entry.name, SIZE)]
+
+
+def test_reclaim_does_every_run_and_names_what_it_refused(fixture):
+    stray = fixture.runs / "leftover-smoke"
+    (stray / "out").mkdir(parents=True)
+    (stray / "out/blob.bin").write_bytes(_content(b"s"))
+    second = fixture.runs / "run-b"
+    (second / "control").mkdir(parents=True)
+    storage.pin(second, reason="keep for the report")
+    plan = storage.reclaim(fixture.runs, fixture.store, active=lambda run: False,
+                           controllers_alive=False)
+    assert [item["run"] for item in plan["runs"]] == ["run-a"]
+    assert plan["refused"] == [{"run": "run-b", "error": "run is pinned"}]
+    assert plan["strays"] == [{"path": "leftover-smoke", "bytes": SIZE}]
+    # The link, the copy and the selected candidate: trajectories keep none.
+    assert plan["dropped_bytes"] == 3 * SIZE and plan["keep"] == "trajectories"
+    assert stray.is_dir() and (fixture.run / "artifacts/art-1/model.bin").exists()
+
+
+def test_reclaim_applies_and_takes_the_strays_when_told_to(fixture):
+    stray = fixture.runs / "leftover-smoke"
+    stray.mkdir()
+    (stray / "blob.bin").write_bytes(_content(b"s"))
+    plan = storage.reclaim(fixture.runs, fixture.store, apply=True, strays=True, now=True,
+                           active=lambda run: False, controllers_alive=False)
+    assert not stray.exists() and not (fixture.run / "artifacts/art-1/model.bin").exists()
+    assert not (fixture.frozen / "model.bin").exists()
+    assert (fixture.run / "ledger.jsonl").read_text() == "{}\n"
+    assert plan["collected_objects"] == 3, "with no grace the store is collected in the same call"
+    assert not any((fixture.store / "trash").iterdir()), "and nothing waits to be restored"
+    assert plan["free_bytes"] >= plan["free_bytes_before"]
 
 
 def test_compact_relinks_copies_without_losing_anything(fixture):
@@ -167,16 +257,19 @@ def test_payload_release_keeps_the_selected_candidate_and_lets_gc_free_the_rest(
     assert (run / "workspace/unique.bin").read_bytes() == _content(b"u")
     later = time.time() + 2 * storage.DAY
     plan = storage.gc(store, now=later)
-    assert plan["to_trash"] == [{"object": fixture.other.parent.name, "bytes": SIZE}]
+    # The object the run linked, and the one its copy stood for; not the
+    # selected candidate, which the run still answers for.
+    assert {item["object"] for item in plan["to_trash"]} == {fixture.other.parent.name,
+                                                             fixture.copied.parent.name}
     assert fixture.other.exists()  # a dry run moves nothing
     storage.gc(store, apply=True, now=later)
-    assert not fixture.other.exists() and fixture.selected.exists() and fixture.copied.exists()
-    trashed, = (store / "trash").iterdir()
+    assert not fixture.other.exists() and fixture.selected.exists()
+    assert len(list((store / "trash").iterdir())) == 2
     storage.restore(store, fixture.other.parent.name)
     assert fixture.other.read_bytes() == _content(b"a")
     storage.gc(store, apply=True, now=later)
     assert storage.gc(store, apply=True, now=later + storage.DAY / 2)["deleted"] == []
-    assert storage.gc(store, apply=True, now=later + 2 * storage.DAY)["deleted"] == [trashed.name]
+    assert len(storage.gc(store, apply=True, now=later + 2 * storage.DAY)["deleted"]) == 2
     assert not any((store / "trash").iterdir())
 
 
@@ -241,7 +334,7 @@ def test_cli_prints_plans_and_refusals(fixture, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["apply"] is False
     assert not (fixture.store / ".lock").exists()
     assert storage.main(["release", str(fixture.run), "--level", "payload", "--store", str(fixture.store)]) == 0
-    assert json.loads(capsys.readouterr().out)["dropped"]["files"] == 1
+    assert json.loads(capsys.readouterr().out)["dropped"]["files"] == 2  # the link and the copy
     assert storage.main(["release", str(fixture.run), "--level", "delete", "--quiet-s", "999999"]) == 2
     assert "quiet period" in json.loads(capsys.readouterr().out)["error"]
     assert fixture.run.is_dir()

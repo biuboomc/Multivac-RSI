@@ -25,12 +25,28 @@
 store 中创建锁文件或目录。
 
 ```bash
+python -m rsiplat.storage reclaim --runs-root RUNS_ROOT --store STORE --keep trajectories
 python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
 python -m rsiplat.storage release RUNS_ROOT/RUN --level payload --store STORE
 python -m rsiplat.storage gc --store STORE
 python -m rsiplat.storage gc --store STORE --restore SHA256
 python -m rsiplat.storage pin RUNS_ROOT/RUN [--node startup] --reason "..."
 ```
+
+`reclaim`：一条命令做完整套——遍历 runs root 下每个运行、按 `--keep` 释放，再
+collect store。
+
+| `--keep` | 保留 | 扔掉 |
+| --- | --- | --- |
+| `trajectories`（默认） | 轨迹与 `control/`（<1 MiB 的文件一律不碰） | 全部 payload，**含**选定候选 |
+| `selected` | 轨迹，外加选定候选的冻结副本 | 其余 payload |
+| `nothing` | 无 | 整个运行目录 |
+
+`--strays` 连 runs root 下**不是运行**的遗留目录一起删（没有 `control/` 的那些，
+`release` 三个级别都会拒绝它们，于是只能手工 `rm`）。`--now` 不走 grace：对象在
+同一次调用里移入 trash 并被真删，此后 `--restore` 无从捞回。被拒绝的运行（pin、
+运行中、静默期内）在 `refused` 里点名，其余继续，不会因为一个失败中断整批。
+store 索引与每个文件的摘要全程只算一次，而不是每个运行重算一遍。
 
 `status`：卷空间；store 对象数、未被链接的字节、被多个运行共享的字节、trash；
 每个运行独占的字节和释放后可回收的字节、是否 pin、是否已释放、节点。
@@ -40,7 +56,7 @@ python -m rsiplat.storage pin RUNS_ROOT/RUN [--node startup] --reason "..."
 | 级别 | 做什么 | 丢失 |
 | --- | --- | --- |
 | `compact` | 运行中与 store 对象内容相同的大文件（≥1 MiB）换成指向对象的硬链接 | 无 |
-| `payload` | 另外删除运行对 store 对象的链接（选定候选的冻结副本除外），`gc` 之后可释放 | 大文件；小证据文件与 `control/` 保留 |
+| `payload` | 另外删除运行对 store 对象的链接（选定候选的冻结副本除外，`reclaim --keep trajectories` 连它一起扔），`gc` 之后可释放；内容已在 store 的独立副本在**同一遍**里直接删除，不需要跑第二遍 | 大文件；小证据文件与 `control/` 保留 |
 | `delete` | 删除整个运行目录 | 全部 |
 
 以下情况拒绝：运行被 pin；有存活的控制器指向该运行目录；`ledger.jsonl`、
@@ -48,9 +64,14 @@ python -m rsiplat.storage pin RUNS_ROOT/RUN [--node startup] --reason "..."
 静默期（默认 1 小时）内有改动；目录不直接位于 runs root 下。执行后写
 `control/storage_release.json`，该运行不能再 resume。
 
-`gc`：把完成超过 24 小时、且没有任何运行链接的对象移入 `trash/`；中断的
-staging 同样移入；删除在 trash 中超过 24 小时的条目。`--apply` 持 store 排他锁；
-任何运行控制器存活时拒绝（旧版本控制器链接对象时不持锁）。
+`gc`：把完成超过 24 小时、且**其中 ≥1 MiB 的文件都没有任何运行链接**的对象移入
+`trash/`；中断的 staging 同样移入；删除在 trash 中超过 24 小时的条目。判据只看
+≥1 MiB 的文件，因为 `release` 从不删更小的文件：模型目录里的 `config.json`、
+`tokenizer_config.json` 会一直保留运行的链接，若要求 payload 里每个文件都无链接，
+一个 3 KB 的 config 就能把同目录 8 GiB 的 checkpoint 永久钉在 store 里。报出的
+字节数同样只计真正会回来的部分（链接数为 1 的文件）。`--grace-h 0
+--trash-grace-h 0` 在同一次调用里移入并删除，没有撤销窗口。`--apply` 持 store
+排他锁；任何运行控制器存活时拒绝（旧版本控制器链接对象时不持锁）。
 
 ## 并发安全
 
@@ -59,8 +80,10 @@ staging 同样移入；删除在 trash 中超过 24 小时的条目。`--apply` 
 
 ## 操作约定
 
-真实数据上的 `--apply` 由操作员执行。建议顺序：`status` → 对已结束运行
-`release --level payload`（先 dry run）→ 一天后 `gc`（先 dry run）。
+真实数据上的 `--apply` 由操作员执行。建议：`reclaim`（先 dry run，看每个运行的
+计划和总量）→ `reclaim --apply`。要留恢复窗口就不加 `--now`，隔一天再跑一次
+`gc --apply` 把 trash 清掉；不需要窗口就一次 `reclaim --apply --now`。单个运行的
+处置仍然可以用 `release`。
 
 ## 终端控制台
 
