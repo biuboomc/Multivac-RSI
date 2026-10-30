@@ -1,0 +1,98 @@
+# 库支持矩阵
+
+平台**不安装任何库**。一次运行在配置里选一个训练/推理/评测适配器，Host 侧的镜像准备步骤
+把那个适配器的依赖装进它自己的钉死镜像（见 [框架镜像准备](FRAMEWORK_IMAGE_PREPARATION.md)）。
+所以这张表不是一份已安装清单，而是**配置可以指名什么**，每一项带一个诚实的状态。
+
+这张表由 `src/rsiplat/library_catalog.py` 持有，`tests/test_library_catalog.py` 强制：
+凡状态声称有代码的，它的 entrypoint 必须真的能解析；这份文档和那份代码必须列同样的条目。
+在此之前的那张表没有任何代码读它，于是 7 个 entrypoint 里有 3 个指向不存在的模块而无人发现。
+
+## 状态的含义
+
+| 状态 | 含义 |
+| --- | --- |
+| `descriptor_only` | 只登记：列在这里，什么都没建 |
+| `image_prepared` | 镜像就绪：已有钉死镜像装着它并被回执探过版本，还没有平台适配器 |
+| `adapter_unverified` | 适配器未验证：代码在，没对真模型跑过 |
+| `smoke_verified` | 冒烟通过：对真模型端到端跑过一次 |
+| `implemented` | 已实现：接通、被运行用过、有测试覆盖 |
+
+## 训练（13 项，其中 1 项有代码）
+
+| id | 项目 | 定位 | 状态 | 备注 |
+| --- | --- | --- | --- | --- |
+| `llamafactory` | hiyouga/LLaMA-Factory | configured SFT, LoRA and preference alignment | `implemented` | 0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; one SFT step on a tiny offline model verified |
+| `ms_swift` | modelscope/ms-swift | fine-tuning and post-training over a wide model range | `descriptor_only` |  |
+| `axolotl` | axolotl-ai-cloud/axolotl | SFT, LoRA and preference training from config files | `descriptor_only` |  |
+| `unsloth` | unslothai/unsloth | memory- and speed-oriented fine-tuning and post-training | `descriptor_only` |  |
+| `trl` | huggingface/trl | post-training components: SFT, DPO, GRPO | `descriptor_only` |  |
+| `verl` | volcengine/verl | distributed RL post-training: rollout, reward, policy update | `descriptor_only` |  |
+| `dare` | dare | diffusion language model training and alignment | `descriptor_only` | SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; trains on verl and evaluates on OpenCompass, so both must be adapted first |
+| `openrlhf` | OpenRLHF/OpenRLHF | RLHF and agent RL organized over Ray | `descriptor_only` |  |
+| `roll` | alibaba/ROLL | reinforcement learning for large models across post-training flows | `descriptor_only` | its image is the pinned base the prepared training and evaluation images derive from |
+| `slime` | THUDM/slime | RL training with tight training/rollout coupling | `descriptor_only` |  |
+| `nemo_rl` | NVIDIA/NeMo-RL | distributed RL post-training in the NVIDIA stack | `descriptor_only` |  |
+| `megatron_lm` | NVIDIA/Megatron-LM | large-scale pretraining with model and pipeline parallelism | `descriptor_only` |  |
+| `litgpt` | Lightning-AI/litgpt | pretraining, fine-tuning and deployment recipes | `descriptor_only` |  |
+
+## 推理（10 项，其中 1 项有代码）
+
+| id | 项目 | 定位 | 状态 | 备注 |
+| --- | --- | --- | --- | --- |
+| `vllm_batch` | vllm-project/vllm | high-throughput batch generation on a frozen checkpoint | `implemented` | 0.20.2 pinned prebuilt image verified; loads a checkpoint the training adapter produced. The Driver side is a separate service (managed-vllm) |
+| `sglang` | sgl-project/sglang | inference and serving with structured generation | `descriptor_only` |  |
+| `tensorrt_llm` | NVIDIA/TensorRT-LLM | compiled inference for NVIDIA GPUs | `descriptor_only` |  |
+| `lmdeploy` | InternLM/lmdeploy | quantization, batch inference and serving | `descriptor_only` |  |
+| `llama_cpp` | ggml-org/llama.cpp | lightweight GGUF and quantized inference | `descriptor_only` |  |
+| `mlx_lm` | ml-explore/mlx-lm | local inference and fine-tuning on Apple Silicon | `descriptor_only` | no Linux GPU unit runs it; only reachable as an endpoint from a developer machine |
+| `ollama` | ollama/ollama | local model management and an API server | `descriptor_only` |  |
+| `triton_server` | triton-inference-server/server | general serving layer hosting several execution backends | `descriptor_only` |  |
+| `ray_serve` | ray-project/ray | distributed serving: composition, scaling, inference pipelines | `descriptor_only` |  |
+| `tgi` | huggingface/text-generation-inference | model serving | `descriptor_only` | upstream repository is archived; adapt only for an existing deployment |
+
+## 评测（22 项，其中 10 项有代码）
+
+| id | 项目 | 定位 | 状态 | 备注 |
+| --- | --- | --- | --- | --- |
+| `lm_eval_harness` | EleutherAI/lm-evaluation-harness | standard reproducible LLM benchmarks | `smoke_verified` | 0.4.13 image prepared with 18 hash-locked wheels (plus a 69-wheel CPU image for endpoint evaluations); scored a frozen checkpoint on native ARC Easy test/2. The adapter never imports lm_eval: the image supplies it |
+| `opencompass` | open-compass/OpenCompass | many-model, many-dataset capability evaluation | `descriptor_only` | also the evaluation side DARE depends on |
+| `evalscope` | modelscope/evalscope | LLM and VLM capability, custom evaluation and performance testing | `descriptor_only` |  |
+| `lighteval` | huggingface/lighteval | LLM evaluation across several backends | `descriptor_only` |  |
+| `inspect_ai` | UKGovernmentBEIS/inspect_ai | custom LLM and agent evaluation with tool use and multi-turn tasks | `smoke_verified` | trusted native task accepts a frozen policy file; real tool and image smokes and an Agent-owned two-round policy loop verified; official benchmarks and Compute-backed isolation remain unverified |
+| `vlmevalkit` | open-compass/VLMEvalKit | multimodal benchmark evaluation | `descriptor_only` |  |
+| `lmms_eval` | EvolvingLMMs-Lab/lmms-eval | text, image, video and audio task evaluation | `descriptor_only` |  |
+| `harbor` | harbor | agent environment evaluation: task execution, trajectories, acceptance | `implemented` | runs the AIME26 weights task; the agent loop and its proxy run on the control host |
+| `ragas` | explodinggradients/ragas | retrieval, answer and pipeline quality for RAG applications | `descriptor_only` |  |
+| `deepeval` | confident-ai/deepeval | metrics, test cases and regression tests for LLM applications and agents | `descriptor_only` |  |
+| `promptfoo` | promptfoo/promptfoo | configured comparison, regression and red-teaming of prompts, RAG and agents | `descriptor_only` |  |
+| `solver_checker` | rsiplat | run a submitted solver program and check its certificate | `implemented` | fifteen packages share it: the ten Few Shots probes and the five challenge tasks |
+| `rsibench_gpqa_heval` | rsiplat | score a weights candidate on a fixed GPQA Diamond split | `implemented` | the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist |
+| `posttrain_aime2025` | rsiplat | hand a final model to the upstream AIME2025 official runner | `implemented` | the catalog pointed at score_backends.posttrain_aime, which does not exist. 675 lines over seven in-tree files; belongs in the task package |
+| `ai4ai_formal` | rsiplat | score a source patch against the formal hidden split | `implemented` |  |
+| `godel_host_eval` | rsiplat | score a submitted solver on GPQA and DROP | `implemented` |  |
+| `aar_sycophancy` | rsiplat | score weights on the sycophancy suite with a capability gate | `implemented` |  |
+| `layer` | rsiplat | evaluate the layer below as this layer's candidate | `implemented` | a multi-layer run is a run config whose evaluation is this plugin |
+| `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` |  |
+| `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `descriptor_only` |  |
+| `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `descriptor_only` |  |
+| `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `descriptor_only` |  |
+
+## 性能测试（2 项，其中 0 项有代码）
+
+| id | 项目 | 定位 | 状态 | 备注 |
+| --- | --- | --- | --- | --- |
+| `guidellm` | neuralmagic/guidellm | load-test a serving deployment for throughput, latency and saturation | `descriptor_only` |  |
+| `genai_perf` | triton-inference-server/perf_analyzer | per-request and generation performance analysis | `descriptor_only` | Perf Analyzer and GenAI-Perf ship together |
+
+## 基础组件（6 项，其中 0 项有代码）
+
+| id | 项目 | 定位 | 状态 | 备注 |
+| --- | --- | --- | --- | --- |
+| `pytorch` | pytorch/pytorch | tensors, autograd, and the floor every trainer and engine stands on | `image_prepared` | Torch 2.10 with CUDA 13 in the pinned ROLL base |
+| `transformers` | huggingface/transformers | model implementations, tokenizers, Trainer, basic inference | `image_prepared` | 5.2 in the ROLL base; the LlamaFactory image pins 4.52 or earlier, which is why training and inference use separate images |
+| `peft` | huggingface/peft | LoRA and other parameter-efficient methods, and adapter handling | `descriptor_only` |  |
+| `accelerate` | huggingface/accelerate | multi-device execution, distribution and mixed precision | `descriptor_only` |  |
+| `deepspeed` | deepspeedai/DeepSpeed | ZeRO and memory optimization for distributed training and inference | `descriptor_only` |  |
+| `fsdp` | pytorch/pytorch | PyTorch sharding of parameters, gradients and optimizer state | `descriptor_only` | a mechanism inside PyTorch, selected by a trainer rather than installed |
+

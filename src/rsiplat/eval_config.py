@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from rsiplat import library_catalog
 from rsiplat.iteration_stop import STOP_MODES, IterationStop
 
 
@@ -384,6 +385,14 @@ def validate_ownership_config(config: UnifiedEvaluationConfig, *, task_extra: Ma
 
 @dataclass(frozen=True)
 class AdapterDescriptor:
+    """How an evaluation adapter scores, beside what :mod:`rsiplat.library_catalog` says it is.
+
+    The shape -- which modalities it scores, which candidate kinds it accepts --
+    is evaluation's own business. How far the library has been taken, and what
+    code it resolves to, live once in the catalog, because this table carried
+    three entry points naming modules that did not exist and nothing read it.
+    """
+
     id: str
     project: str
     modalities: tuple[str, ...]
@@ -393,25 +402,42 @@ class AdapterDescriptor:
     notes: str = ""
 
 
-# Catalog entries are deliberately honest: only adapters wired into
-# rsiplat.score_backends should be marked implemented.
-OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = (
-    AdapterDescriptor("rsibench_gpqa_heval", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="rsiplat.score_backends.rsibench_gpqa_heval"),
-    AdapterDescriptor("posttrain_aime2025", "rsiplat", ("llm",), ("final_model",), status="implemented", host_entrypoint="rsiplat.score_backends.posttrain_aime"),
-    AdapterDescriptor("ai4ai_formal", "rsiplat", ("llm",), ("source_patch",), status="implemented", host_entrypoint="rsiplat.score_backends.ai4ai_dpo"),
-    AdapterDescriptor("ai4ai_dpo", "AI4AI-Bench", ("llm",), ("source_patch",), status="runtime_adapter_unverified", host_entrypoint="rsiplat.score_backends.ai4ai_dpo:Ai4aiDpoSourceScorer", notes="source patch proxy/formal phases; Host runner required"),
-    AdapterDescriptor("godel_host_eval", "rsiplat", ("llm",), ("source_solver",), status="implemented", host_entrypoint="task-package:godel_host_eval"),
-    AdapterDescriptor("aar_sycophancy", "rsiplat", ("llm",), ("weights",), status="implemented", host_entrypoint="task-package:aar_sycophancy"),
-    AdapterDescriptor("lm_eval_harness", "EleutherAI/lm-evaluation-harness", ("llm",), ("weights", "final_model"), status="native_runtime_smoke_verified", host_entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter", notes="pinned ROLL image ran native ARC Easy test/2 with frozen model digest; full task lifecycle and other suites remain unverified"),
-    AdapterDescriptor("opencompass", "open-compass/OpenCompass", ("llm", "vlm"), ("weights", "final_model"), notes="text/multimodal benchmark runner"),
-    AdapterDescriptor("evalscope", "modelscope/evalscope", ("llm", "vlm", "agent"), ("weights", "final_model"), notes="ModelScope evaluation orchestration"),
-    AdapterDescriptor("inspect_ai", "UKGovernmentBEIS/inspect_ai", ("llm", "vlm", "agent"), ("code",), status="native_library_real_model_smoke_verified", host_entrypoint="rsiplat.evaluators.inspect_ai:InspectAiAdapter", notes="trusted native task accepts frozen policy file; real Gemini tool/image smokes and Agent-owned two-round policy loop verified; official benchmark and Compute-backed isolation remain unverified"),
-    AdapterDescriptor("vlmevalkit", "open-compass/VLMEvalKit", ("vlm",), ("weights", "final_model"), notes="VLM datasets and judge protocols"),
-    AdapterDescriptor("agentbench", "THUDM/AgentBench", ("agent",), ("code", "weights", "final_model"), notes="tool-use/agent task suites"),
-    AdapterDescriptor("browsergym", "ServiceNow/browsergym", ("agent",), ("code", "final_model"), notes="browser environments; environment-owned scoring"),
-    AdapterDescriptor("swebench", "SWE-bench/SWE-bench", ("agent",), ("code",), notes="repository patch evaluation"),
-    AdapterDescriptor("tau_bench", "sierra-research/tau-bench", ("agent",), ("code", "final_model"), notes="tool/API interaction evaluation"),
+#: The evaluation shape of each catalogued eval adapter: modalities, then the
+#: candidate kinds it accepts.
+_EVAL_SHAPES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("rsibench_gpqa_heval", ("llm",), ("weights",)),
+    ("posttrain_aime2025", ("llm",), ("final_model",)),
+    ("ai4ai_formal", ("llm",), ("source_patch",)),
+    ("godel_host_eval", ("llm",), ("source_solver",)),
+    ("aar_sycophancy", ("llm",), ("weights",)),
+    ("solver_checker", ("llm",), ("solver_program",)),
+    ("harbor", ("llm",), ("weights",)),
+    ("layer", ("llm",), ("layer_harness",)),
+    ("lm_eval_harness", ("llm",), ("weights", "final_model")),
+    ("opencompass", ("llm", "vlm"), ("weights", "final_model")),
+    ("evalscope", ("llm", "vlm", "agent"), ("weights", "final_model")),
+    ("lighteval", ("llm",), ("weights", "final_model")),
+    ("inspect_ai", ("llm", "vlm", "agent"), ("code",)),
+    ("vlmevalkit", ("vlm",), ("weights", "final_model")),
+    ("lmms_eval", ("llm", "vlm"), ("weights", "final_model")),
+    ("ragas", ("llm",), ("code",)),
+    ("deepeval", ("llm", "agent"), ("code",)),
+    ("promptfoo", ("llm", "agent"), ("code", "prompt")),
+    ("agentbench", ("agent",), ("code", "weights", "final_model")),
+    ("browsergym", ("agent",), ("code", "final_model")),
+    ("swebench", ("agent",), ("code",)),
+    ("tau_bench", ("agent",), ("code", "final_model")),
 )
+
+
+def _descriptor(identifier: str, modalities: tuple[str, ...], kinds: tuple[str, ...]) -> AdapterDescriptor:
+    entry = library_catalog.entry(identifier)
+    return AdapterDescriptor(entry.id, entry.project, modalities, kinds, status=entry.status,
+                             host_entrypoint=entry.entrypoint, notes=entry.notes)
+
+
+OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = tuple(
+    _descriptor(identifier, modalities, kinds) for identifier, modalities, kinds in _EVAL_SHAPES)
 
 
 def adapter_catalog() -> tuple[AdapterDescriptor, ...]:

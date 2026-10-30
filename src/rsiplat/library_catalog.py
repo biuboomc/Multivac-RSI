@@ -1,0 +1,232 @@
+"""Which upstream libraries a configuration may name, and how far each is proven.
+
+The platform installs no library. A run selects a training, inference or
+evaluation adapter, and a Host-side step installs that adapter's dependencies
+into its own pinned image (``docs/FRAMEWORK_IMAGE_PREPARATION.md``). So this is
+not an inventory of what is installed anywhere: it is the list of what a
+configuration may ask for, each with one honest status.
+
+Being tested is the point of it. The eval-only table this replaces was read by
+nothing, and two of its entry points had come to name modules that do not
+exist -- ``score_backends.rsibench_gpqa_heval`` and
+``score_backends.posttrain_aime`` -- with nobody finding out.
+``tests/test_library_catalog.py`` resolves the entry point of everything that
+claims code, and holds this list and ``docs/LIBRARY_SUPPORT.md`` to the same
+contents, so a claim here costs something.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+#: Which contract an entry serves. ``perf`` measures a serving deployment
+#: rather than scoring a candidate; ``base`` is a dependency that lives inside
+#: a prepared image, named here because a run config pins its version.
+ROLES = ("train", "infer", "eval", "perf", "base")
+
+#: How far a library has been taken, least proven first.
+#:
+#: ``descriptor_only``     named here, nothing built.
+#: ``image_prepared``      a pinned image carries it, probed by the preparation
+#:                         receipt; no platform adapter yet.
+#: ``adapter_unverified``  adapter code exists, never run against a real model.
+#: ``smoke_verified``      ran once end to end against a real model.
+#: ``implemented``         wired, used by a run, covered by tests.
+STATUSES = ("descriptor_only", "image_prepared", "adapter_unverified", "smoke_verified", "implemented")
+
+#: Statuses that claim code, and must therefore name an entry point that resolves.
+CLAIMS_CODE = ("adapter_unverified", "smoke_verified", "implemented")
+
+#: An entry point the platform does not own: the task package supplies it.
+TASK_PACKAGE_PREFIX = "task-package:"
+
+
+@dataclass(frozen=True)
+class LibraryEntry:
+    """One library a configuration may name."""
+
+    role: str
+    id: str
+    project: str
+    purpose: str
+    status: str = "descriptor_only"
+    entrypoint: str = ""
+    notes: str = ""
+
+
+CATALOG: tuple[LibraryEntry, ...] = (
+    # -- training ----------------------------------------------------------
+    LibraryEntry("train", "llamafactory", "hiyouga/LLaMA-Factory",
+                 "configured SFT, LoRA and preference alignment",
+                 status="implemented", entrypoint="rsiplat.trainers.llamafactory:LlamaFactoryAdapter",
+                 notes="0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; "
+                       "one SFT step on a tiny offline model verified"),
+    LibraryEntry("train", "ms_swift", "modelscope/ms-swift",
+                 "fine-tuning and post-training over a wide model range"),
+    LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
+                 "SFT, LoRA and preference training from config files"),
+    LibraryEntry("train", "unsloth", "unslothai/unsloth",
+                 "memory- and speed-oriented fine-tuning and post-training"),
+    LibraryEntry("train", "trl", "huggingface/trl",
+                 "post-training components: SFT, DPO, GRPO"),
+    LibraryEntry("train", "verl", "volcengine/verl",
+                 "distributed RL post-training: rollout, reward, policy update"),
+    LibraryEntry("train", "dare", "dare", "diffusion language model training and alignment",
+                 notes="SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; "
+                       "trains on verl and evaluates on OpenCompass, so both must be adapted first"),
+    LibraryEntry("train", "openrlhf", "OpenRLHF/OpenRLHF",
+                 "RLHF and agent RL organized over Ray"),
+    LibraryEntry("train", "roll", "alibaba/ROLL",
+                 "reinforcement learning for large models across post-training flows",
+                 notes="its image is the pinned base the prepared training and evaluation images derive from"),
+    LibraryEntry("train", "slime", "THUDM/slime",
+                 "RL training with tight training/rollout coupling"),
+    LibraryEntry("train", "nemo_rl", "NVIDIA/NeMo-RL",
+                 "distributed RL post-training in the NVIDIA stack"),
+    LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",
+                 "large-scale pretraining with model and pipeline parallelism"),
+    LibraryEntry("train", "litgpt", "Lightning-AI/litgpt",
+                 "pretraining, fine-tuning and deployment recipes"),
+    # -- inference ---------------------------------------------------------
+    LibraryEntry("infer", "vllm_batch", "vllm-project/vllm",
+                 "high-throughput batch generation on a frozen checkpoint",
+                 status="implemented", entrypoint="rsiplat.inferencers.vllm:VllmBatchAdapter",
+                 notes="0.20.2 pinned prebuilt image verified; loads a checkpoint the training adapter "
+                       "produced. The Driver side is a separate service (managed-vllm)"),
+    LibraryEntry("infer", "sglang", "sgl-project/sglang",
+                 "inference and serving with structured generation"),
+    LibraryEntry("infer", "tensorrt_llm", "NVIDIA/TensorRT-LLM",
+                 "compiled inference for NVIDIA GPUs"),
+    LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
+                 "quantization, batch inference and serving"),
+    LibraryEntry("infer", "llama_cpp", "ggml-org/llama.cpp",
+                 "lightweight GGUF and quantized inference"),
+    LibraryEntry("infer", "mlx_lm", "ml-explore/mlx-lm",
+                 "local inference and fine-tuning on Apple Silicon",
+                 notes="no Linux GPU unit runs it; only reachable as an endpoint from a developer machine"),
+    LibraryEntry("infer", "ollama", "ollama/ollama",
+                 "local model management and an API server"),
+    LibraryEntry("infer", "triton_server", "triton-inference-server/server",
+                 "general serving layer hosting several execution backends"),
+    LibraryEntry("infer", "ray_serve", "ray-project/ray",
+                 "distributed serving: composition, scaling, inference pipelines"),
+    LibraryEntry("infer", "tgi", "huggingface/text-generation-inference",
+                 "model serving",
+                 notes="upstream repository is archived; adapt only for an existing deployment"),
+    # -- evaluation, upstream ---------------------------------------------
+    LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
+                 "standard reproducible LLM benchmarks",
+                 status="smoke_verified", entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter",
+                 notes="0.4.13 image prepared with 18 hash-locked wheels (plus a 69-wheel CPU image for "
+                       "endpoint evaluations); scored a frozen checkpoint on native ARC Easy test/2. "
+                       "The adapter never imports lm_eval: the image supplies it"),
+    LibraryEntry("eval", "opencompass", "open-compass/OpenCompass",
+                 "many-model, many-dataset capability evaluation",
+                 notes="also the evaluation side DARE depends on"),
+    LibraryEntry("eval", "evalscope", "modelscope/evalscope",
+                 "LLM and VLM capability, custom evaluation and performance testing"),
+    LibraryEntry("eval", "lighteval", "huggingface/lighteval",
+                 "LLM evaluation across several backends"),
+    LibraryEntry("eval", "inspect_ai", "UKGovernmentBEIS/inspect_ai",
+                 "custom LLM and agent evaluation with tool use and multi-turn tasks",
+                 status="smoke_verified", entrypoint="rsiplat.evaluators.inspect_ai:InspectAiAdapter",
+                 notes="trusted native task accepts a frozen policy file; real tool and image smokes and "
+                       "an Agent-owned two-round policy loop verified; official benchmarks and "
+                       "Compute-backed isolation remain unverified"),
+    LibraryEntry("eval", "vlmevalkit", "open-compass/VLMEvalKit",
+                 "multimodal benchmark evaluation"),
+    LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
+                 "text, image, video and audio task evaluation"),
+    LibraryEntry("eval", "harbor", "harbor",
+                 "agent environment evaluation: task execution, trajectories, acceptance",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.harbor:HarborWeightsEvaluation",
+                 notes="runs the AIME26 weights task; the agent loop and its proxy run on the control host"),
+    LibraryEntry("eval", "ragas", "explodinggradients/ragas",
+                 "retrieval, answer and pipeline quality for RAG applications"),
+    LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
+                 "metrics, test cases and regression tests for LLM applications and agents"),
+    LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
+                 "configured comparison, regression and red-teaming of prompts, RAG and agents"),
+    # -- evaluation, task-specific and in-tree today ----------------------
+    LibraryEntry("eval", "solver_checker", "rsiplat",
+                 "run a submitted solver program and check its certificate",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation",
+                 notes="fifteen packages share it: the ten Few Shots probes and the five challenge tasks"),
+    LibraryEntry("eval", "rsibench_gpqa_heval", "rsiplat",
+                 "score a weights candidate on a fixed GPQA Diamond split",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation",
+                 notes="the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist"),
+    LibraryEntry("eval", "posttrain_aime2025", "rsiplat",
+                 "hand a final model to the upstream AIME2025 official runner",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.aime:AimeOfficialEvaluation",
+                 notes="the catalog pointed at score_backends.posttrain_aime, which does not exist. "
+                       "675 lines over seven in-tree files; belongs in the task package"),
+    LibraryEntry("eval", "ai4ai_formal", "rsiplat",
+                 "score a source patch against the formal hidden split",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"),
+    LibraryEntry("eval", "godel_host_eval", "rsiplat",
+                 "score a submitted solver on GPQA and DROP",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.godel:GodelSolverEvaluation"),
+    LibraryEntry("eval", "aar_sycophancy", "rsiplat",
+                 "score weights on the sycophancy suite with a capability gate",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.aar:AarSycophancyEvaluation"),
+    LibraryEntry("eval", "layer", "rsiplat",
+                 "evaluate the layer below as this layer's candidate",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.layer:LayerEvaluation",
+                 notes="a multi-layer run is a run config whose evaluation is this plugin"),
+    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
+    LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
+                 "browser environments with environment-owned scoring"),
+    LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation"),
+    LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench", "tool and API interaction evaluation"),
+    # -- performance -------------------------------------------------------
+    LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
+                 "load-test a serving deployment for throughput, latency and saturation"),
+    LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
+                 "per-request and generation performance analysis",
+                 notes="Perf Analyzer and GenAI-Perf ship together"),
+    # -- base components ---------------------------------------------------
+    LibraryEntry("base", "pytorch", "pytorch/pytorch",
+                 "tensors, autograd, and the floor every trainer and engine stands on",
+                 status="image_prepared",
+                 notes="Torch 2.10 with CUDA 13 in the pinned ROLL base"),
+    LibraryEntry("base", "transformers", "huggingface/transformers",
+                 "model implementations, tokenizers, Trainer, basic inference",
+                 status="image_prepared",
+                 notes="5.2 in the ROLL base; the LlamaFactory image pins 4.52 or earlier, which is why "
+                       "training and inference use separate images"),
+    LibraryEntry("base", "peft", "huggingface/peft",
+                 "LoRA and other parameter-efficient methods, and adapter handling"),
+    LibraryEntry("base", "accelerate", "huggingface/accelerate",
+                 "multi-device execution, distribution and mixed precision"),
+    LibraryEntry("base", "deepspeed", "deepspeedai/DeepSpeed",
+                 "ZeRO and memory optimization for distributed training and inference"),
+    LibraryEntry("base", "fsdp", "pytorch/pytorch",
+                 "PyTorch sharding of parameters, gradients and optimizer state",
+                 notes="a mechanism inside PyTorch, selected by a trainer rather than installed"),
+)
+
+
+def catalog(role: str | None = None) -> tuple[LibraryEntry, ...]:
+    """Every entry, or those serving one contract."""
+    if role is None:
+        return CATALOG
+    if role not in ROLES:
+        raise ValueError("role must be one of " + ", ".join(ROLES))
+    return tuple(entry for entry in CATALOG if entry.role == role)
+
+
+def entry(identifier: str) -> LibraryEntry:
+    """The entry with this id."""
+    for item in CATALOG:
+        if item.id == identifier:
+            return item
+    raise KeyError(identifier)
+
+
+def proven(role: str | None = None) -> tuple[LibraryEntry, ...]:
+    """Entries whose status claims working code."""
+    return tuple(item for item in catalog(role) if item.status in CLAIMS_CODE)
+
+
+__all__ = ["CATALOG", "CLAIMS_CODE", "LibraryEntry", "ROLES", "STATUSES",
+           "TASK_PACKAGE_PREFIX", "catalog", "entry", "proven"]

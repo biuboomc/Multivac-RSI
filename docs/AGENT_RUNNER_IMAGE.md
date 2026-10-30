@@ -20,7 +20,7 @@ Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级�
 
 ### Digest pin（7a38b08-r1 硬门）
 
-**Checklist:** LeaseSpec / `AGENT_RUNNER_IMAGE` / run config 的 `agent.worker.image` 与 `overrides.lease_images` **必须**含 `@sha256:`；纯 `:root_v2` 在 agent_cpu / nails 路径 **fail-closed**（`assert_image_digest_pinned`，lease 前 raise）。Env 覆盖 `RSI_AGENT_RUNNER_IMAGE` 允许，但同样必须含 `@sha256:`。live_env `compute.get` 失败时，若设 `evidence_dir`，先落盘 `exec_stdout.txt` / `exec_stderr.txt`（及 `WORKER_LIVE_ENV_JSON=` 行）再 raise。
+**Checklist:** LeaseSpec / run config 的 `agent.worker.image` 与 `overrides.lease_images` **必须**含 `@sha256:`；纯 `:root_v2` 在 agent_cpu / nails 路径 **fail-closed**（`assert_image_digest_pinned`，lease 前 raise）。Env 覆盖 `RSI_AGENT_RUNNER_IMAGE` 允许，但同样必须含 `@sha256:`。live_env `compute.get` 失败时，若设 `evidence_dir`，先落盘 `exec_stdout.txt` / `exec_stderr.txt`（及 `WORKER_LIVE_ENV_JSON=` 行）再 raise。
 
 默认钉死（Host inspect PASS digest）：
 
@@ -36,9 +36,13 @@ registry.example/project-gpu/rsiplat-agent-runner@sha256:a398b660725806ccd42a6d3
 registry.example/project-gpu/rsiplat-agent-runner:root_v2
 ```
 
-（push tag 后同步更新 `src/rsiplat/agent_cpu.py::AGENT_RUNNER_IMAGE` 的 `@sha256:`，以及 run config 里
+（push tag 后更新 run config 里
 该角色的镜像；包里只留仓库名加摘要，registry 由 `{site:…}` 给出，见 `docs/TASK_PACKAGE_FORMAT.md`。
 `extra.agent_runner_image` 已删除：平台没有任何代码读它。）
+
+源码里**没有**镜像常量：`agent_cpu.resolve_agent_runner_image` 只从传入的 image 或
+`RSI_AGENT_RUNNER_IMAGE` 取，两者都没有就 raise（`agent runner image is required`），
+不含 `@sha256:` 也 raise。所以镜像只有两个来源：run config 和那个环境变量。
 
 容器内安装的代码须满足：
 
@@ -74,7 +78,7 @@ Codex CLI（如 `@openai/codex@0.154.0`）把期望的 bubblewrap sha256 **编�
 - **禁止：** 系统 `/usr/bin/bwrap` / distro bubblewrap 0.6.x（约 72KB；本仓库曾误 vendor，got=`d7880722…`）
 - **本地同步：** `bash scripts/sync-codex-bwrap.sh`（写 `vendor/bin/bwrap`，gitignore；对钉校验）
 - **构建硬门：** `:full` Dockerfile 在 COPY 后 `sha256sum` 与钉比对，不匹配则 build fail
-- **重建：** bwrap 变更必须 `docker build --no-cache --target full`（COPY 层缓存会留下旧二进制），再 push `:root_v2` 并更新 `AGENT_RUNNER_IMAGE` `@sha256:` pin
+- **重建：** bwrap 变更必须 `docker build --no-cache --target full`（COPY 层缓存会留下旧二进制），再 push `:root_v2` 并更新 run config / `RSI_AGENT_RUNNER_IMAGE` 的 `@sha256:` pin
 - **契约：** `pytest tests/test_bwrap_codex_digest.py`
 
 
