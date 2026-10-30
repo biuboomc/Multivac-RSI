@@ -256,12 +256,56 @@ def score_text(facts: RunFacts) -> str:
     return f"{len(facts.scores)} {min(facts.scores):.4g}…{max(facts.scores):.4g}"
 
 
+class Volume:
+    """A volume's own numbers, read away from the drawing path.
+
+    ``shutil.disk_usage`` is one ``statvfs``, which on a shared network volume
+    can block for a long time and can fail outright. Inside a redraw that froze
+    a console and then ended it with a traceback over the screen. Here the
+    answer is sampled by a worker at most every ``every_s``, the last good one
+    is kept, and a stalled sample leaves the screen drawing.
+    """
+
+    def __init__(self, path: Path, every_s: float = 10.0):
+        self.path, self.every_s = Path(path), float(every_s)
+        self._usage = None
+        self._unreadable = ""
+        self._at = 0.0
+        self._worker = None
+        self._lock = threading.Lock()
+
+    def read(self):
+        """The last good usage and why the last sample failed, starting one if due."""
+        with self._lock:
+            due = (time.monotonic() - self._at) >= self.every_s
+            busy = self._worker is not None and self._worker.is_alive()
+            if due and not busy:
+                self._worker = threading.Thread(target=self._sample, daemon=True)
+                self._worker.start()
+            return self._usage, self._unreadable
+
+    def _sample(self) -> None:
+        try:
+            usage, unreadable = shutil.disk_usage(self.path), ""
+        except OSError as problem:
+            usage, unreadable = None, type(problem).__name__
+        with self._lock:
+            self._at = time.monotonic()
+            if usage is not None:
+                self._usage, self._unreadable = usage, ""
+            else:
+                self._unreadable = unreadable
+
+
 class Console:
     """The screen, its selection, and the actions reachable from it."""
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None,
-                 sizes: bool = False, web_release: bool = False, web_launch: bool = False):
+                 sizes: bool = False, web_release: bool = False, web_launch: bool = False,
+                 web_port: int = 0):
         self.runs_root, self.store = Path(runs_root), Path(store)
+        #: The runs volume, sampled off the drawing path.
+        self.volume = Volume(self.store)
         #: The web console this one opened, while it is open.
         self.web = None
         #: The site a launch acts on, looked up once when first needed.
@@ -272,6 +316,8 @@ class Console:
         self.web_release = bool(web_release)
         #: Whether ``w`` opens a page that may start and stop runs.
         self.web_launch = bool(web_launch)
+        #: The port ``w`` asks for; a fixed one keeps a tunnel usable across sessions.
+        self.web_port = int(web_port)
         self.quiet_s = quiet_s
         self.cache = cache
         self.show_sizes = sizes
@@ -499,22 +545,30 @@ class Console:
         try:
             self.web = runs_web.serve(self.runs_root, self.store, quiet_s=self.quiet_s,
                                       cache=self.cache, sizes=self.show_sizes,
+                                      port=self.web_port,
                                       allow_release=self.web_release,
                                       allow_launch=self.web_launch)
         except OSError as error:
             self.message = f"could not open the web console: {error}"
             return
         open_browser(self.web.url)
-        self.message = f"web console at {self.web.url}"
+        # The URL is on this host's loopback address, so from anywhere else it
+        # reaches that machine's own loopback and nothing is listening there.
+        self.message = (f"the page needs a tunnel: run  {self.web.tunnel()}  on your own machine, "
+                        "then open the address in the banner "
+                        "(if that is not how you reach this host, use your own ssh alias)")
 
     def web_banner(self) -> str:
         """The line the list keeps while the page is open; it holds the secret."""
         service = self.web
         if service is None:
             return ""
-        return (f"web {service.url}"
+        # The tunnel comes first because it is step one: the URL is on this
+        # host's loopback address and reaches nothing from anywhere else.
+        return (f"web · 1. on your machine: {service.tunnel()}"
+                f" · 2. open {service.url}"
                 + ("" if service.allow_release else " (read-only)")
-                + f" · from your machine: {service.tunnel()} · w closes it")
+                + " · w closes it")
 
     @property
     def orders(self) -> tuple:
@@ -589,10 +643,19 @@ class Console:
         window.erase()
         height, width = window.getmaxyx()
         rows = self.shown
-        usage = shutil.disk_usage(self.store)
+        usage, unreadable = self.volume.read()
         store = (self.scan.summary() if self.scan else {}) or (self.remembered.get("store") or {})
-        head = (f"{len(self.facts)} runs · volume {human(usage.total)} used {human(usage.used)} "
-                f"free {human(usage.free)}")
+        head = f"{len(self.facts)} runs"
+        if usage is not None:
+            head += (f" · volume {human(usage.total)} used {human(usage.used)} "
+                     f"free {human(usage.free)}")
+        if unreadable:
+            # Keeping the last good numbers and saying the volume did not answer
+            # is better than a traceback over the screen, which is what reading
+            # it inside the redraw gave when the shared volume stalled.
+            head += f" · volume unreadable ({unreadable})"
+        elif usage is None:
+            head += " · volume reading"
         if store.get("bytes"):
             head += f" · store {human(store['bytes'])}"
             if "unlinked_bytes" in store:
@@ -1125,8 +1188,10 @@ def main(argv=None) -> int:
                                  cache=cache_path(runs_root, store), sizes=args.sizes,
                                  port=args.web_port, allow_release=args.web_allow_release,
                                  allow_launch=args.web_allow_launch)
-        print(f"web console at {service.url}")
-        print(f"from your machine: {service.tunnel()}")
+        print(f"1. on the machine with the browser: {service.tunnel()}")
+        print(f"2. open {service.url}")
+        print("   (the address above is this host's loopback, so the tunnel comes first;")
+        print("    if that destination is not how you reach this host, use your own ssh alias)")
         if not args.web_allow_release:
             print("read-only; pass --web-allow-release to reclaim storage from the page")
         if not args.web_allow_launch:
@@ -1151,7 +1216,7 @@ def main(argv=None) -> int:
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store),
-                      web_release=args.web_allow_release, web_launch=args.web_allow_launch)
+                      web_release=args.web_allow_release, web_launch=args.web_allow_launch, web_port=args.web_port)
     console.group = args.group
     curses.wrapper(console.loop)
     return 0

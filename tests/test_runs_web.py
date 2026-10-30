@@ -163,13 +163,17 @@ def test_the_page_loads_nothing_from_anywhere_else(service):
     assert status == 200 or body
 
 
-def test_the_tunnel_command_names_the_port_it_actually_bound(service):
+def test_the_tunnel_command_names_the_port_it_actually_bound(service, monkeypatch):
     assert f"-L {service.port}:127.0.0.1:{service.port}" in service.tunnel("control-host")
     assert service.tunnel("control-host").endswith("control-host")
-    # Unasked, the destination stays a placeholder: the host's own hostname is
-    # not what an ssh config reaches it by, so printing it would be a command
-    # that looks right and does not work.
-    assert service.tunnel().endswith("<this host>")
+    # Unasked, it uses the address this session arrived on, because that is one
+    # the client demonstrably reached; the host's own hostname is not, and
+    # printing that gives a command that looks right and does not work.
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 198.51.100.10 22")
+    monkeypatch.setenv("USER", "operator")
+    assert service.tunnel().endswith("operator@198.51.100.10")
+    monkeypatch.delenv("SSH_CONNECTION")
+    assert service.tunnel().endswith("<this host>"), "with no session there is nothing to name"
 
 
 def test_measuring_is_off_until_the_page_asks_for_it(service):

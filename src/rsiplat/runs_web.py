@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import re
 import secrets
 import threading
@@ -206,11 +207,11 @@ class Service:
     def tunnel(self, user_host: str = "") -> str:
         """The command that reaches this console from another machine.
 
-        The destination stays a placeholder unless the caller knows it: a
-        control host's own hostname is not the name the ssh config reaches it
-        by, and printing it gives a command that does not work.
+        The destination is the one this shell arrived on when that is known,
+        because a control host's own hostname is usually not the name an ssh
+        config reaches it by, and a placeholder is a command nobody can run.
         """
-        return f"ssh -N -L {self.port}:127.0.0.1:{self.port} {user_host or '<this host>'}"
+        return f"ssh -N -L {self.port}:127.0.0.1:{self.port} {user_host or ssh_destination() or '<this host>'}"
 
     def authorized(self, token: str) -> bool:
         return hmac.compare_digest(token, self.token)
@@ -481,6 +482,20 @@ def _handler(service: Service):
                                                   + plan.get("dropped", {}).get("bytes", 0))})
 
     return Handler
+
+
+def ssh_destination() -> str:
+    """``user@host`` for the machine this shell was reached from, if it was.
+
+    SSH_CONNECTION records which of the server's addresses the client dialled,
+    which is the address a tunnel from that client should use. It can still be
+    wrong behind a jump host, so the caller says it is a suggestion.
+    """
+    connection = (os.environ.get("SSH_CONNECTION") or "").split()
+    if len(connection) < 3:
+        return ""
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    return f"{user}@{connection[2]}" if user else connection[2]
 
 
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,

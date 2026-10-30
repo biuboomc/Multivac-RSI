@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -395,3 +397,111 @@ def test_every_grouping_the_console_offers_can_be_applied(tmp_path):
     for name in GROUPS:
         console.group = name
         assert console.shown, name
+
+
+# The two faults an operator hit ------------------------------------------------
+
+
+class Screen:
+    """Enough of a curses window to draw a whole list into."""
+
+    def __init__(self, height=24, width=120):
+        self.size = (height, width)
+        self.lines: dict = {}
+
+    def getmaxyx(self):
+        return self.size
+
+    def erase(self):
+        self.lines.clear()
+
+    def addnstr(self, y, x, text, n, attr=0):
+        self.lines[y] = self.lines.get(y, "")[:x] + text[:n]
+
+    def clrtoeol(self):
+        pass
+
+    def noutrefresh(self):
+        pass
+
+
+def test_a_volume_that_will_not_answer_does_not_end_the_console(tmp_path, monkeypatch):
+    """statvfs on a shared volume can block and can fail. Reading it inside the
+    redraw froze one console and then ended it with a traceback over the screen
+    it had been drawing, so the header says so instead."""
+    runs, store = two_tasks(tmp_path)
+    console = Console(runs, store, quiet_s=0.0)
+    console.facts = list_facts(runs)
+
+    monkeypatch.setattr("rsiplat.runs.shutil.disk_usage",
+                        lambda path: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    console.volume = type(console.volume)(store, every_s=0.0)
+    screen = Screen()
+    for _ in range(3):  # sample, then read what the sample left
+        console.draw_list(screen)
+        time.sleep(0.2)
+    assert "volume unreadable" in screen.lines[0], screen.lines[0]
+    assert "runs" in screen.lines[0], "the listing is still drawn"
+
+    # And once it answers again, the numbers come back without a restart.
+    monkeypatch.undo()
+    time.sleep(0.2)
+    console.draw_list(screen)
+    time.sleep(0.3)
+    console.draw_list(screen)
+    assert "volume " in screen.lines[0] and "unreadable" not in screen.lines[0], screen.lines[0]
+
+
+def test_the_volume_is_never_read_on_the_drawing_path(tmp_path, monkeypatch):
+    """A redraw happens on every keypress, so it may not make a filesystem call
+    that can block for minutes."""
+    runs, store = two_tasks(tmp_path)
+    console = Console(runs, store, quiet_s=0.0)
+    called = []
+    answer = shutil.disk_usage(store)
+
+    def sample(path):
+        called.append(threading.current_thread().name)
+        return answer
+
+    monkeypatch.setattr("rsiplat.runs.shutil.disk_usage", sample)
+    console.volume = type(console.volume)(store, every_s=3600.0)
+    for _ in range(5):
+        console.draw_list(Screen())
+    time.sleep(0.3)
+    assert called, "the volume is still sampled"
+    assert all(name != "MainThread" for name in called), called
+    assert len(called) == 1, "sampled once for five redraws, not five times"
+
+
+
+def test_the_page_tells_the_operator_to_tunnel_before_it_gives_the_url(tmp_path, monkeypatch):
+    """The URL is on this host's loopback address: opened from the operator's own
+    machine it reaches that machine, where nothing is listening. One operator
+    clicked it and could not understand why it failed."""
+    runs, store = two_tasks(tmp_path)
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 198.51.100.10 22")
+    monkeypatch.setenv("USER", "operator")
+    console = Console(runs, store, quiet_s=0.0)
+    console.web_console(True)
+    try:
+        banner = console.web_banner()
+        assert banner.index("ssh -N -L") < banner.index("http://127.0.0.1"), banner
+        assert "operator@198.51.100.10" in banner, "the address this session arrived on"
+        assert "(read-only)" in banner, "a page that may not reclaim says so"
+        assert f"{console.web.port}:127.0.0.1:{console.web.port}" in banner
+        assert console.message.index("ssh -N -L") < console.message.index("then open")
+    finally:
+        console.web_console(False)
+    assert console.web is None and "closed" in console.message
+
+
+def test_a_tunnel_hint_without_an_ssh_session_says_so_rather_than_guessing(tmp_path, monkeypatch):
+    runs, store = two_tasks(tmp_path)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    console = Console(runs, store, quiet_s=0.0)
+    console.web_console(True)
+    try:
+        assert "<this host>" in console.web.tunnel()
+    finally:
+        console.web_console(False)
