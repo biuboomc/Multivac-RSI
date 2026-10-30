@@ -527,6 +527,8 @@ class EvalBroker:
         retry_failed = req.get("retry_failed", False)
         if not isinstance(retry_failed, bool):
             raise EvalBrokerError("retry_failed must be boolean", "policy")
+        if requester is Requester.AGENT:
+            self._after_selection("evaluating a reference")
         rid = str(req.get("reference_id") or "")
         if rid not in self._reference_candidates:
             raise EvalBrokerError("unknown evaluation reference_id", "policy")
@@ -684,6 +686,8 @@ class EvalBroker:
         return self._submit_attempt(req,requester=requester,binding=binding)
 
     def _submit_attempt(self, req, *, requester, binding=None):
+        if requester is Requester.AGENT:
+            self._after_selection("submitting another attempt")
         self._reject_profile_path(req)
         metadata_check=self.monitor.check_submission_metadata(req)
         if not metadata_check.allow:
@@ -1126,6 +1130,21 @@ class EvalBroker:
         self._publish_iteration_status(feedback_read=self._saw_last_result)
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
+
+    def _after_selection(self, operation: str) -> None:
+        """Refuse an operation that would spend after a candidate was selected.
+
+        Once a candidate is selected the final protocol is the Host's, so a new
+        attempt or a new reference evaluation cannot change the result; a run
+        that kept asking spent ten hours doing it. Choosing *differently* among
+        evaluations that already exist is still allowed, because keeping the
+        measured reference when nothing beat it is exactly that choice. Reading
+        operations are untouched, so the Agent can see the state it is in.
+        """
+        if self._selected_attempt_id:
+            raise EvalBrokerError(
+                f"research is over: {self._selected_attempt_id} is the final candidate, so {operation} "
+                "is no longer available", "policy")
 
     def _stop_holds_research_open(self) -> str | None:
         """Why the stop policy still wants another attempt, if it does.

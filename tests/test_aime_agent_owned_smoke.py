@@ -108,7 +108,8 @@ def test_aime_agent_owned_local_final_model_loop(tmp_path: Path):
             session_id="aime-agent-session",
             stop=IterationStop.from_mapping({"mode": "attempts", "min_attempts": 2, "max_attempts": 2}),
         )
-        assert report == {"stop": "attempts", "turns": 2, "completed_attempts": 2}
+        # The Agent selected on its second turn, which is what ends the session.
+        assert report == {"stop": "selected", "turns": 2, "completed_attempts": 2}
         assert len(scores) == 2
         verdict = audit_agent_owned_run(run_dir, configured_ownership="agent_owned")
         assert verdict.agent_owned, verdict.to_dict()["issues"]

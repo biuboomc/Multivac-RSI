@@ -53,8 +53,10 @@ def test_agent_continuation_uses_same_sdk_history_and_session_without_host_promp
     try:
         report = run_owned_session(harness, prompt='initial task', workdir=tmp_path, session_id='owned-session',
             stop=IterationStop.from_mapping({'mode': 'agent_decides'}),
-            progress_reader=lambda: {'completed_attempts': 1, 'feedback_read': True, 'selected_attempt_id': 'chosen'})
-        assert report == {'stop': 'agent', 'turns': 2, 'completed_attempts': 1}
+            # Nothing selected: a session that has chosen stops, and this one is
+            # here to show the continuation reusing one SDK session.
+            progress_reader=lambda: {'completed_attempts': 0, 'feedback_read': True, 'selected_attempt_id': None})
+        assert report == {'stop': 'agent', 'turns': 2, 'completed_attempts': 0}
         assert observed['prompts'] == ['initial task', 'Agent exact continuation: wait on the existing attempt']
         assert observed['session_ids'] == ['owned-session', 'owned-session']
         assert observed['instances'] == observed['entered'] == 1 and observed['closed'] == 0

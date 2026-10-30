@@ -275,13 +275,12 @@ def run_owned_session(
         reason=time_stop()
         if reason:
             return {'stop':reason,'turns':turn,'completed_attempts':completed}
-        # Broker caps new evaluations. Do not cut off an Agent-authored
-        # finalization turn merely because the last evaluation completed.
-        if feedback_read and state.get("selected_attempt_id"):
-            if stop.mode in {"attempts", "score"} and stop.max_attempts is not None and completed >= stop.max_attempts:
-                return {"stop": "attempts", "turns": turn, "completed_attempts": completed}
-            if stop.mode == "score" and state.get("target_attempt_id") and completed >= stop.min_attempts:
-                return {"stop": "score", "turns": turn, "completed_attempts": completed}
+        # The turn that selects a candidate is allowed to finish, and then
+        # research is over: the selection is irreversible, the final protocol is
+        # the Host's, and the broker refuses everything else. A session that
+        # went on taking turns here spent ten hours polling eval.status.
+        if state.get("selected_attempt_id"):
+            return {"stop": "selected", "turns": turn, "completed_attempts": completed}
         decision = continuation_from_turn(result, workdir)
         if decision.state in {"missing", "invalid"}:
             if continuations_retried < continuation_retries:

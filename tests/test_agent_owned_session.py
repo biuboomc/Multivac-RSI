@@ -56,11 +56,13 @@ def test_agent_owned_session_enforces_attempt_cap_without_host_continuation(tmp_
         Harness(), prompt="initial goal", workdir=tmp_path, session_id="s1",
         stop=IterationStop.from_mapping({"mode": "attempts", "min_attempts": 2, "max_attempts": 2}),
     )
-    assert report == {"stop": "attempts", "turns": 2, "completed_attempts": 2}
+    # The cap is what stopped the evaluations; the selection in the same turn is
+    # what ends the session, and it is reported as the reason.
+    assert report == {"stop": "selected", "turns": 2, "completed_attempts": 2}
     assert prompts == ["initial goal", "agent step 2"]
 
 
-def test_attempt_cap_allows_agent_authored_selection_turn(tmp_path):
+def test_the_selection_turn_runs_and_then_research_is_over(tmp_path):
     prompts = []
     state = {'completed_attempts': 1, 'feedback_read': True, 'selected_attempt_id': None}
     class Harness:
@@ -72,8 +74,30 @@ def test_attempt_cap_allows_agent_authored_selection_turn(tmp_path):
             return SimpleNamespace(status='ok')
     report = run_owned_session(Harness(), prompt='evaluate my candidate', workdir=tmp_path,
         stop=IterationStop(mode='attempts', min_attempts=1, max_attempts=1), progress_reader=lambda: state)
-    assert report == {'stop': 'attempts', 'turns': 2, 'completed_attempts': 1}
+    # The turn that selects is not cut off by the attempt cap, and the loop
+    # stops right after it rather than reporting the cap that happened to coincide.
+    assert report == {'stop': 'selected', 'turns': 2, 'completed_attempts': 1}
     assert prompts == ['evaluate my candidate', 'compare candidates and select']
+
+
+def test_a_session_does_not_continue_after_it_has_chosen(tmp_path):
+    """One run selected its candidate and then polled eval.status for ten hours.
+    No cap was reached and the Agent kept authoring continuations, so nothing
+    ended it; the selection itself has to."""
+    prompts = []
+    state = {'completed_attempts': 1, 'feedback_read': True, 'selected_attempt_id': None}
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                state['selected_attempt_id'] = 'agent-choice'
+            # The Agent would go on asking for another turn for as long as it is given one.
+            return SimpleNamespace(status='ok',
+                                   messages=[SimpleNamespace(meta={'next_prompt': 'poll eval.status'})])
+    report = run_owned_session(Harness(), prompt='select and then wait', workdir=tmp_path,
+        stop=IterationStop(mode='agent_decides', min_attempts=1), progress_reader=lambda: state)
+    assert report == {'stop': 'selected', 'turns': 1, 'completed_attempts': 1}
+    assert prompts == ['select and then wait'], "no turn after the selection"
 
 
 def test_agent_stop_without_final_selection_is_not_success(tmp_path):
@@ -130,10 +154,24 @@ def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate
     try:
         report = run_owned_session(Harness(), prompt='initial', workdir=broker.workroot,
             stop=stop, progress_reader=broker.iteration_status)
-        assert report == {'stop': 'attempts', 'turns': 3, 'completed_attempts': 2}
+        assert report == {'stop': 'selected', 'turns': 3, 'completed_attempts': 2}
         assert prompts == ['initial', 'revise', 'choose earlier candidate']
         assert broker.selected_payload_path().read_text() == '1'
         assert broker.selected_attempt_id == ids[0]
+        # And the broker refuses everything that only means something while
+        # research is open, so a session that ignored the loop could not spend more.
+        from rsiplat.compute.lease import Requester
+        agent = {'requester': Requester.AGENT}
+        for call in (lambda: broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'}, **agent),
+                     lambda: broker.submit_reference({'reference_id': 'anything'}, **agent)):
+            with pytest.raises(EvalBrokerError, match='research is over'):
+                call()
+        # Reading where it stands still works: that is how it learns why.
+        assert broker.iteration_status()['selected_attempt_id'] == ids[0]
+        # Choosing differently among the evaluations that already exist is not
+        # spending, and it is how an Agent keeps the reference when nothing beat it.
+        assert broker.request_final({'attempt_id': ids[1]})['selected'] is True
+        assert broker.iteration_status()['selected_attempt_id'] == ids[1]
     finally:
         broker.close()
 
@@ -335,7 +373,9 @@ def test_score_stop_parses_its_target_and_caps():
 
 def test_score_target_ends_the_session_once_the_agent_has_selected(tmp_path):
     prompts = []
-    state = {"completed_attempts": 1, "feedback_read": True, "selected_attempt_id": "att-1", "target_attempt_id": None}
+    # A score policy refuses finalization before its target, so nothing is
+    # selected yet; the second turn reaches the target and selects.
+    state = {"completed_attempts": 1, "feedback_read": True, "selected_attempt_id": None, "target_attempt_id": None}
     class Harness:
         def run_turn(self, prompt, *, session_id):
             prompts.append(prompt)
@@ -344,13 +384,14 @@ def test_score_target_ends_the_session_once_the_agent_has_selected(tmp_path):
             return SimpleNamespace(status="ok", messages=[SimpleNamespace(meta={"next_prompt": "next experiment"})])
     report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, progress_reader=lambda: state,
                                stop=IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "max_attempts": 50}))
-    assert report == {"stop": "score", "turns": 2, "completed_attempts": 2}
+    assert report == {"stop": "selected", "turns": 2, "completed_attempts": 2}
     assert prompts == ["goal", "next experiment"]
 
 
 def test_score_stop_keeps_research_going_when_the_agent_stops_early(tmp_path):
     prompts = []
-    state = {"completed_attempts": 2, "feedback_read": True, "selected_attempt_id": "att-2", "target_attempt_id": None}
+    # The target is unreached, so the policy has not let it select anything.
+    state = {"completed_attempts": 2, "feedback_read": True, "selected_attempt_id": None, "target_attempt_id": None}
     replies = iter([None, "try a new data mix", None, None])
 
     class Harness:
@@ -362,15 +403,16 @@ def test_score_stop_keeps_research_going_when_the_agent_stops_early(tmp_path):
     stop = IterationStop.from_mapping({"mode": "score", "threshold": 0.6, "max_attempts": 50, "wall_s": 432000})
     report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, progress_reader=lambda: state,
                                stop=stop, continuation_retries=1)
-    # Told once, the Agent continues; insisting twice in a row then ends the session.
-    assert report == {"stop": "agent", "turns": 4, "completed_attempts": 2}
+    # Told once, the Agent continues; insisting twice in a row then ends the
+    # session, and with nothing selected that session is unfinished.
+    assert report == {"stop": "selection_missing", "turns": 4, "completed_attempts": 2}
     assert prompts[1].startswith("[platform notice] The stop policy") and "reaches 0.6, or 50 evaluations" in prompts[1]
     assert prompts[2] == "try a new data mix" and prompts[3].startswith("[platform notice] The stop policy")
 
 
 def test_a_score_stop_has_its_own_early_stop_bound(tmp_path):
     prompts = []
-    state = {"completed_attempts": 2, "feedback_read": True, "selected_attempt_id": "att-2", "target_attempt_id": None}
+    state = {"completed_attempts": 2, "feedback_read": True, "selected_attempt_id": None, "target_attempt_id": None}
 
     class Harness:
         def run_turn(self, prompt, *, session_id):
@@ -380,7 +422,7 @@ def test_a_score_stop_has_its_own_early_stop_bound(tmp_path):
     stop = IterationStop.from_mapping({"mode": "score", "threshold": 0.8})
     report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, progress_reader=lambda: state,
                                stop=stop, continuation_retries=0, score_stop_retries=3)
-    assert report == {"stop": "agent", "turns": 4, "completed_attempts": 2}
+    assert report == {"stop": "selection_missing", "turns": 4, "completed_attempts": 2}
     assert all(prompt.startswith("[platform notice] The stop policy") for prompt in prompts[1:])
     assert "reaches 0.8. That has not happened yet" in prompts[1]
 

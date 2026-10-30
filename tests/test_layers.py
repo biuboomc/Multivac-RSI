@@ -484,7 +484,7 @@ def test_base_runner_carries_the_layer_notice_into_the_next_turn(tmp_path):
     harness = _Harness(tmp_path, [{"prompt": "next A"}, {"prompt": "next B"}, {"stop": True}])
     holds = iter(["[layer notice] harness v001", None])
     report = run_owned_session(harness, prompt="start", workdir=tmp_path, stop=IterationStop(mode="agent_decides"),
-                               progress_reader=lambda: {"completed_attempts": 1, "selected_attempt_id": "a1"},
+                               progress_reader=lambda: {"completed_attempts": 0, "selected_attempt_id": None},
                                layer_hold=lambda: next(holds))
     assert report["stop"] == "agent"
     assert harness.prompts == ["start", "[layer notice] harness v001\n\n[your own continuation]\nnext A", "next B"]
