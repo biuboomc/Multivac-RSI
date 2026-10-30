@@ -95,13 +95,18 @@ def web_public_base(site: Path | None = None) -> str:
 
     A deployment that already fronts this machine with something authenticated
     makes the tunnel redundant: the page has an address to open. The template
-    holds ``{port}``, and only the deployment can know it.
+    holds ``{port}``.
+
+    The site profile may state it, but it does not have to: the deployment
+    leaves both halves of its own address on the machine, so they are read from
+    there. The field is the override for a deployment that cannot be read.
     """
     for values in site_profiles(site):
         base = values.get("web_public_base")
         if isinstance(base, str) and base:
             return base
-    return ""
+    from rsiplat import runs_web
+    return runs_web.detected_public_base()
 
 
 def site_roots(site: Path | None = None) -> tuple:
@@ -610,7 +615,12 @@ class Console:
         service = self.web
         if service is None:
             return ""
-        read_only = "" if service.allow_release else " (read-only)"
+        # Reclaiming storage and spending compute are separate permissions, so
+        # one of them granted does not make the page read-only; saying so of a
+        # page that can stop a run would be the wrong way round.
+        allowed = [name for name, on in (("reclaim", service.allow_release),
+                                         ("start and stop runs", service.allow_launch)) if on]
+        read_only = f" (may {' and '.join(allowed)})" if allowed else " (read-only)"
         public = service.public_url(self.public_base)
         if public:
             return f"web · open {public}{read_only} · w closes it"
@@ -1246,7 +1256,7 @@ def main(argv=None) -> int:
         public = service.public_url(public_base)
         if public and not args.web_behind_proxy:
             print(f"open {public}")
-            print("   (no tunnel: the site records something authenticated in front of this host)")
+            print("   (no tunnel: something authenticated fronts this host)")
         elif args.web_behind_proxy:
             # The proxy in front owns the address, and it is the one the browser
             # already has; printing a loopback URL here would only mislead.

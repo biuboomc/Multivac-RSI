@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from rsiplat import runs_web
 from rsiplat.runs_web import PAGE, Catalog, describe, serve
 from rsiplat.run_facts import read_facts
 
@@ -360,3 +361,69 @@ def test_a_proxy_in_front_turns_the_page_into_an_address_to_open(service):
 def test_a_missing_trailing_slash_in_the_template_is_not_the_site_problem(service):
     base = "https://console.example.org/proxy/{port}"
     assert service.public_url(base).endswith(f"/{service.port}/{service.token}/")
+
+
+# Working the public address out ------------------------------------------------
+
+
+def test_the_gateway_origin_comes_from_what_the_platform_installed(tmp_path, monkeypatch):
+    """A pod cannot see its own ingress, but whatever built it had to be told
+    where to log in, and that is the origin a browser already uses. Finding it
+    beats asking for it: a field nobody fills is a feature nobody has."""
+    script = tmp_path / "authorized_keys.sh"
+    script.write_text("#!/bin/bash\nset -euo pipefail\n/opt/platform/authorizedkeys "
+                      "--auth-server=https://console.example.org\n", encoding="utf-8")
+    monkeypatch.setattr(runs_web, "AUTH_SERVER_FILES",
+                        (str(tmp_path / "absent.sh"), str(script)))
+    assert runs_web.gateway_origin() == "https://console.example.org"
+    monkeypatch.setattr(runs_web, "AUTH_SERVER_FILES", (str(tmp_path / "absent.sh"),))
+    assert runs_web.gateway_origin() == ""
+
+
+def test_the_proxy_path_is_claimed_only_when_the_proxy_answers(monkeypatch):
+    """A path nothing serves is the confident, broken address this console
+    printed once already, so an unanswered probe means no address."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    base = "/gateway/workspace/w-1/jupyter"
+    monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_BASE_URL", base)
+    monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_PORT", "9")
+    assert runs_web.proxy_path() == "", "nothing is listening there"
+
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def do_GET(self):
+            asked.append(self.path)
+            # Demanding a login still proves the route is there; 404 is how an
+            # absent one answers.
+            self.send_response(302 if self.path.endswith("servers-info") else 404)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_PORT", str(httpd.server_address[1]))
+        assert runs_web.proxy_path() == base + "/proxy/{port}/"
+        assert asked == [base + "/server-proxy/servers-info"]
+        monkeypatch.delenv("BRAIN_DAEMON_JUPYTER_BASE_URL")
+        assert runs_web.proxy_path() == "", "no base url, no path"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_an_address_needs_both_halves(monkeypatch):
+    monkeypatch.setattr(runs_web, "gateway_origin", lambda: "https://console.example.org")
+    monkeypatch.setattr(runs_web, "proxy_path", lambda: "")
+    assert runs_web.detected_public_base() == "", "a gateway with no path is not an address"
+    monkeypatch.setattr(runs_web, "proxy_path", lambda: "/j/proxy/{port}/")
+    assert runs_web.detected_public_base() == "https://console.example.org/j/proxy/{port}/"
+    monkeypatch.setattr(runs_web, "gateway_origin", lambda: "")
+    assert runs_web.detected_public_base() == "", "a path with no gateway is not one either"

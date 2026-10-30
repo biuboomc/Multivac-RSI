@@ -547,6 +547,70 @@ def ssh_destination() -> str:
     return f"{user}@{address}" if user else str(address)
 
 
+#: Where a platform leaves the origin of the gateway it talks to. A pod cannot
+#: see its own ingress, but whatever built it had to be told where to log in.
+AUTH_SERVER_FILES = ("/kubebrain/authorized_keys.sh",)
+AUTH_SERVER = re.compile(r"--auth-server=(https?://[A-Za-z0-9.\-]+(?::\d+)?)")
+#: A route that exists but wants a login; 404 is how an absent one answers.
+ROUTE_EXISTS = frozenset({200, 301, 302, 303, 307, 401, 403})
+
+
+def gateway_origin() -> str:
+    """The origin of whatever authenticates in front of this host, if it says so.
+
+    This is the origin an operator's browser already uses, so finding it beats
+    asking for it: a field nobody fills is a feature nobody has.
+    """
+    for path in AUTH_SERVER_FILES:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found = AUTH_SERVER.search(text)
+        if found:
+            return found.group(1)
+    return ""
+
+
+def _route_exists(port: int, path: str, timeout: float = 1.5) -> bool:
+    """Whether something on this port serves that path at all."""
+    from http.client import HTTPConnection
+    connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", path)
+        return connection.getresponse().status in ROUTE_EXISTS
+    except OSError:
+        return False
+    finally:
+        connection.close()
+
+
+def proxy_path() -> str:
+    """The path a proxy on this host serves its own loopback ports under.
+
+    Claimed only when that proxy actually answers. A path nothing serves is
+    exactly the confident, broken address this console printed once already,
+    so an unanswered probe means no address rather than a guess.
+    """
+    base = (os.environ.get("BRAIN_DAEMON_JUPYTER_BASE_URL") or "").rstrip("/")
+    port = os.environ.get("BRAIN_DAEMON_JUPYTER_PORT") or ""
+    if not base.startswith("/") or not port.isdigit():
+        return ""
+    if not _route_exists(int(port), f"{base}/server-proxy/servers-info"):
+        return ""
+    return f"{base}/proxy/{{port}}/"
+
+
+def detected_public_base() -> str:
+    """How a browser reaches a loopback port of this host, worked out from here.
+
+    Both halves have to be found: the gateway that fronts the machine, and the
+    path it serves this host under. One without the other is not an address.
+    """
+    origin, path = gateway_origin(), proxy_path()
+    return origin + path if origin and path else ""
+
+
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,
           sizes: bool = False, host: str = "127.0.0.1", port: int = 0,
           allow_release: bool = False, allow_launch: bool = False,

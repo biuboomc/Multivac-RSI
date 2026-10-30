@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import storage
+from rsiplat import runs_web, storage
 from rsiplat.runs import (Console, GROUPS, SizeScan, cache_path, load_sizes, operator_ssh,
                           score_text, site_roots, web_public_base)
 from rsiplat.run_facts import list_facts, read_facts
@@ -566,10 +566,42 @@ def test_without_a_recorded_proxy_the_tunnel_is_still_how_it_is_reached(tmp_path
         console.web_console(False)
 
 
-def test_the_proxy_template_is_read_from_the_site_profile(tmp_path):
+def test_the_proxy_template_is_read_from_the_site_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(runs_web, "detected_public_base", lambda: "")
     profile = tmp_path / "site.json"
     profile.write_text(json.dumps(
         {"web_public_base": "https://console.example.org/jupyter/proxy/{port}/"}), encoding="utf-8")
     assert web_public_base(profile).endswith("/proxy/{port}/")
+    # No field and nothing to find: no address, rather than a guessed one.
     profile.write_text(json.dumps({"runs_root": "/srv/runs"}), encoding="utf-8")
     assert web_public_base(profile) == ""
+
+
+def test_a_typed_in_template_wins_over_what_was_found(tmp_path, monkeypatch):
+    """Detection is the default because nobody should have to fill a field in;
+    the field stays for a deployment that cannot be read."""
+    monkeypatch.setattr(runs_web, "detected_public_base",
+                        lambda: "https://found.example.org/j/proxy/{port}/")
+    typed = tmp_path / "site.json"
+    typed.write_text(json.dumps(
+        {"web_public_base": "https://typed-in.example.org/proxy/{port}/"}), encoding="utf-8")
+    assert web_public_base(typed).startswith("https://typed-in.example.org")
+    blank = tmp_path / "blank.json"
+    blank.write_text("{}", encoding="utf-8")
+    assert web_public_base(blank).startswith("https://found.example.org")
+
+
+def test_the_banner_names_the_rights_the_page_was_given(tmp_path):
+    """A page that may stop a run is not read-only, whatever it may not do to
+    storage: the two are separate permissions and the label has to follow both."""
+    runs, store = two_tasks(tmp_path)
+    for release, launch, expected in ((False, False, "(read-only)"),
+                                      (True, False, "(may reclaim)"),
+                                      (False, True, "(may start and stop runs)"),
+                                      (True, True, "(may reclaim and start and stop runs)")):
+        console = Console(runs, store, quiet_s=0.0, web_release=release, web_launch=launch)
+        console.web_console(True)
+        try:
+            assert expected in console.web_banner(), (release, launch)
+        finally:
+            console.web_console(False)
