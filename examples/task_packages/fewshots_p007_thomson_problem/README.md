@@ -1,6 +1,6 @@
 # Few Shots p007: Thomson problem for 960 points
 
-The Thomson problem is the reference testbed for minimising a Coulomb energy on the sphere. Metric: Coulomb energy (min). Current published record: **444368.4373479895**, minimum margin 0.000001 (absolute).
+The Thomson problem is the reference testbed for minimising a Coulomb energy on the sphere. Metric: Coulomb energy (min), scored as the verifier's own number. Published record when this task was packaged: **444368.4373479895**, minimum margin 0.000001 (absolute) — neither is configured as a reference, and the Agent has web access to find where the problem stands now.
 
 One of ten independent Few Shots tasks, each its own package and run. Status: package, run config
 and checker tested; the baseline certificate reproduces the published score through the official
@@ -10,12 +10,13 @@ Evaluation plugin: `solver-checker`. The candidate is the directory `solver/` wi
 `run.sh`, writing `certificate.json`; the Host runs a frozen copy in a fresh offline `heval` lease,
 then a separate lease runs `verify/verify.py` unmodified on the certificate that came back.
 
-- Metric: `record_gap`, `relative_gap` against the record, **negative means the record was beaten**.
+- Metric: `coulomb_energy`, the `objective` score: the verifier's own number, smaller is better. An invalid
+  certificate scores 10000000.
 - Baseline: hands back the certificate the problem ships with, so its gap is 0.0.
 - Budget: 1800 s per attempt on 2 CPUs, 8 GiB; verifier timeout 300 s.
 - Splits: the same problem three times (`p007`, `p007-f`, `p007-t`). A Few
   Shots problem is a single public instance and it is the target, so there is nothing to hold out;
-  the final number answers "did it beat the record", not "does it generalise".
+  the final number is the certificate's own Coulomb energy, not a generalisation result.
 
 ## Prepare the source (once, outside any run)
 

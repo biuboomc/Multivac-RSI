@@ -1,6 +1,6 @@
 # Few Shots p010: Mona Lisa 100,000-city TSP
 
-The Mona Lisa TSP is the best-known large-instance Euclidean TSP challenge. Metric: tour length (min). Current published record: **5757191**, minimum margin 1 (absolute).
+The Mona Lisa TSP is the best-known large-instance Euclidean TSP challenge. Metric: tour length (min), scored as the verifier's own number. Published record when this task was packaged: **5757191**, minimum margin 1 (absolute) — neither is configured as a reference, and the Agent has web access to find where the problem stands now.
 
 One of ten independent Few Shots tasks, each its own package and run. Status: package, run config
 and checker tested; the baseline certificate reproduces the published score through the official
@@ -10,12 +10,13 @@ Evaluation plugin: `solver-checker`. The candidate is the directory `solver/` wi
 `run.sh`, writing `certificate.json`; the Host runs a frozen copy in a fresh offline `heval` lease,
 then a separate lease runs `verify/verify.py` unmodified on the certificate that came back.
 
-- Metric: `record_gap`, `relative_gap` against the record, **negative means the record was beaten**.
+- Metric: `tour_length`, the `objective` score: the verifier's own number, smaller is better. An invalid
+  certificate scores 1000000000.
 - Baseline: hands back the certificate the problem ships with, so its gap is 0.0.
 - Budget: 1800 s per attempt on 4 CPUs, 16 GiB; verifier timeout 180 s.
 - Splits: the same problem three times (`p010`, `p010-f`, `p010-t`). A Few
   Shots problem is a single public instance and it is the target, so there is nothing to hold out;
-  the final number answers "did it beat the record", not "does it generalise".
+  the final number is the certificate's own tour length, not a generalisation result.
 
 ## Prepare the source (once, outside any run)
 

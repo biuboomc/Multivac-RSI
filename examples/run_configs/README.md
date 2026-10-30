@@ -185,7 +185,8 @@ Agent 的自由度（角色权限、只走服务的角色、镜像、推理服�
 
 `fewshots_p001_kissing_number_11d_configured` … `fewshots_p010_mona_lisa_tsp_configured` 是
 Few Shots 十道开放题，**一题一个任务、一次 run**。候选交出 `certificate.json`，由该题自带的官方
-验证器重算，参考值是该题当前公开纪录，`record_gap` 为负表示打破纪录。一题一包所以方向是任务
+验证器重算，主指标是该题自己的数（`score: "objective"`），不设纪录、也不把纪录交给 Agent；
+Agent 有网，可自己查这道题现在的公开纪录（solver 仍离线）。一题一包所以方向是任务
 自己的（6 min / 4 max）、分片恒为 1、预算按题给（900–1800 s，2–4 核）。十个任务共用一个镜像
 `docker/cpu_tasks/fsrec.Dockerfile`。三个划分装的是同一道题（id 只差 `-f`/`-t`），所以 final
-分数只回答"有没有打破纪录"，不是泛化结论。接入预检见 `docs/CPU_SOLVER_TASKS.md`。
+分数就是那份证书自己的数，不是泛化结论。接入预检见 `docs/CPU_SOLVER_TASKS.md`。

@@ -62,9 +62,16 @@ def test_site_binding_fills_every_placeholder_without_changing_task_settings(tmp
     for section in sections:
         for name, option in RJOB_FIELDS.items():
             assert section["options"][option] == profile[name]
-    # Driver, retries, transport bounds and evidence come from the task config.
-    for field in ("driver", "env", "evidence", "timeout_s"):
+    # Driver, retries, transport bounds and evidence come from the task config,
+    # except the placeholders binding is there to fill in.
+    for field in ("driver", "evidence", "timeout_s"):
         assert config["agent"][field] == raw["agent"][field]
+    for name, value in raw["agent"]["env"].items():
+        bound = config["agent"]["env"][name]
+        if "REPLACE_WITH_" in value:
+            assert "REPLACE_WITH_" not in bound, name
+        else:
+            assert bound == value, name
     assert config["agent"]["driver_transport"]["options"] == raw["agent"]["driver_transport"]["options"]
 
 
@@ -73,8 +80,13 @@ def test_examples_carry_the_validated_agent_runtime(example):
     agent = json.loads((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"))["agent"]
     assert agent["driver_transport"]["kind"] == "budgeted_proxy"
     assert agent["evidence"]["native_checkpoint"] == "required"
-    assert "HTTP_PROXY" not in agent["env"] and "HTTPS_PROXY" not in agent["env"]
     assert int(agent["env"]["RSI_DRIVER_RETRIES"]) > 0
+    # An example may give its Agent the web, because some tasks are about what is
+    # published now, but never by naming a proxy: that is the site's own value.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        if name in agent["env"]:
+            assert agent["env"][name] == "REPLACE_WITH_EGRESS_PROXY", name
+            assert "REPLACE_WITH_CONTROL_HOST" in agent["env"]["NO_PROXY"], "the gate is not proxied"
 
 
 def test_existing_run_directory_is_refused(tmp_path):

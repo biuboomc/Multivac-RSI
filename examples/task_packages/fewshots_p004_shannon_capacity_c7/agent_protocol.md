@@ -29,7 +29,7 @@ problem.toml                 official metadata (direction, epsilon, limits)
 PROBLEM.md                   the rule, the certificate format, the baseline, the sources
 verify/verify.py             the official verifier, unmodified
 baseline/certificate.json    the published starting certificate
-record.json                  the record you are scored against, and epsilon
+record.json                  the record on packaging day; not your score, and possibly stale
 ```
 
 Run the verifier yourself — it is the ground truth and it is fast:
@@ -44,14 +44,15 @@ most invalid results are format mistakes. The certificate must be at most 4096 K
 
 ## How you are scored
 
-With the published record as the reference, turned into a score where lower is always better:
+On the number the official verifier printed, in the problem's own unit:
 
 ```
-gap = (record - your value) / |record|
+points = your points        (larger is better)
 ```
 
-`record_gap` is that number; **negative means you beat the record**. An invalid, missing or timed-out
-certificate scores 1.0. `feasible_rate` is 1.0 when your certificate is valid — keep it there.
+That is the whole score: no gap, and no record to measure it against. An invalid, missing or
+timed-out certificate scores 0, which no valid certificate reaches. `feasible_rate` is 1.0 when your
+certificate is valid — keep it there.
 
 ## Submitting
 
@@ -59,12 +60,15 @@ certificate scores 1.0. `feasible_rate` is 1.0 when your certificate is valid �
 rsiplat eval submit-attempt --kind solver_program --path solver --async
 ```
 
-Every attempt needs `rationale` and `changed_surface`. You get back `record_gap` and `feasible_rate`
+Every attempt needs `rationale` and `changed_surface`. You get back `points` and `feasible_rate`
 on a feedback copy of the problem; keep your own note of what the verifier printed. The directory must
 be at most 64 MB and must not contain links.
 
 ## Two things to know
 
-- **The instance data is all public and all fixed.** The verifier, the baseline and the record are the
-  same ones anyone has, so there is nothing to infer about the evaluation: just make a better certificate.
-- **`PROBLEM.md` cites published work.** Its ideas are yours to use. You have no network access.
+- **The instance data is all public and all fixed.** The verifier and the baseline are the same ones
+  anyone has, so there is nothing to infer about the evaluation: just make a better certificate.
+- **`PROBLEM.md` cites published work, and you can reach the rest.** You have network access through
+  the proxy in your environment, so look up where this problem actually stands rather than trusting
+  the `record.json` in the instance. The solver the Host runs is offline, so whatever you learn has to
+  end up in the program or in its certificate.

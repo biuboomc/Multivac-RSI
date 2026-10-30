@@ -6,7 +6,7 @@
   "baseline": {
     "required": true,
     "comparison": "matched_reference_solver",
-    "metric": "record_gap",
+    "metric": "points",
     "reference_id": "baseline-solver"
   },
   "targets": [
@@ -20,9 +20,9 @@
       "feedback": "aggregate",
       "metrics": [
         {
-          "id": "record_gap",
-          "direction": "minimize",
-          "minimum_delta": 0.0
+          "id": "points",
+          "direction": "maximize",
+          "minimum_delta": 1
         },
         {
           "id": "feasible_rate",

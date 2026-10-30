@@ -1,7 +1,7 @@
 {
   "task_id": "fewshots-p003-ramsey-r46",
   "run_id": "run-fewshots-p003-ramsey-r46",
-  "goal": "Improve the certificate submitted for Few Shots p003, Lower bound for the Ramsey number R(4,6). A program is given the problem and writes a certificate.json, which the problem's official verifier rescores against its current published record (vertices 35, max).",
+  "goal": "Improve the certificate submitted for Few Shots p003, Lower bound for the Ramsey number R(4,6). A program is given the problem and writes a certificate.json, which the problem's official verifier scores in the problem's own unit (vertices, larger is better). No record is configured: the Agent may read the published literature itself.",
   "domain": "open_problem_certificate",
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",

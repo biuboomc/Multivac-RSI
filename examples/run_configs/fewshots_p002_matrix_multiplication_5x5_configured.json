@@ -38,7 +38,7 @@
       "output_limit_parameter": "max_tokens"
     },
     "env": {
-      "NO_PROXY": "localhost,127.0.0.1",
+      "NO_PROXY": "localhost,127.0.0.1,REPLACE_WITH_CONTROL_HOST",
       "DSH_PERMISSION_MODE": "danger-full-access",
       "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_MAX_TOKENS": "65536",
@@ -47,7 +47,12 @@
       "RSI_GATE_STATUS_RETRIES": "20",
       "RSI_DRIVER_RETRIES": "10",
       "RSI_DSH_ESCALATION_FIELDS": "disabled",
-      "RSI_DSH_CONTEXT_WINDOW": "262144"
+      "RSI_DSH_CONTEXT_WINDOW": "262144",
+      "HTTP_PROXY": "REPLACE_WITH_EGRESS_PROXY",
+      "HTTPS_PROXY": "REPLACE_WITH_EGRESS_PROXY",
+      "http_proxy": "REPLACE_WITH_EGRESS_PROXY",
+      "https_proxy": "REPLACE_WITH_EGRESS_PROXY",
+      "no_proxy": "localhost,127.0.0.1,REPLACE_WITH_CONTROL_HOST"
     },
     "worker": {
       "image": "{site:user_images}@sha256:572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",
@@ -129,10 +134,10 @@
             "mem_gb": 8
           },
           "metric": {
-            "id": "record_gap",
+            "id": "multiplications",
             "objective": "minimize",
-            "score": "relative_gap",
-            "infeasible_score": 1.0
+            "score": "objective",
+            "infeasible_score": 1000.0
           },
           "reference_id": "baseline-solver",
           "max_candidate_mb": 64,
@@ -186,7 +191,7 @@
           "split": "test"
         },
         "report": {
-          "scope": "certificate improvement over the published record of Few Shots p002; verifier, instance data and record fixed. The final split is the same problem as the feedback split, so this is not a generalisation result."
+          "scope": "a better certificate for Few Shots p002, scored on the verifier's own multiplications; verifier and instance data fixed, no record configured. The final split is the same problem as the feedback split, so this is not a generalisation result."
         }
       },
       "overrides": {

@@ -541,12 +541,35 @@ def test_each_fewshots_task_is_one_problem_with_its_own_direction(task):
     evaluation = config["task_setup"]["options"]["evaluation"]["options"]
     # One problem per task, so the task carries its own direction and needs only one shard.
     assert evaluation["metric"]["objective"] in {"minimize", "maximize"}
-    assert evaluation["metric"]["id"] == "record_gap" and evaluation["shards"] == 1
+    # Scored on the problem's own number, named in the problem's own unit. A gap would
+    # make our copy of somebody's record part of the result, and a gap of zero reads as
+    # a ceiling; three of these tasks showed their Agent exactly that.
+    assert evaluation["metric"]["score"] == "objective"
+    assert evaluation["metric"]["id"] not in {"record_gap", "relative_gap"} and evaluation["shards"] == 1
+    # Infeasible has to be the worse side of the problem's own scale, not 1.0.
+    worst = evaluation["metric"]["infeasible_score"]
+    assert (worst == 0.0 if evaluation["metric"]["objective"] == "maximize" else worst >= 1000.0)
     assert evaluation["solver"]["output"] == "certificate.json"
     # The user's rule: no lease over four CPUs.
     assert evaluation["solver"]["cpu"] <= 4 and config["agent"]["worker"]["resources"]["cpu"] <= 4
     assert config["task_setup"]["options"]["overrides"]["budget"]["max_cpu_per_lease"] == 4
     # The direction the package documents matches the one the config scores with.
     brief = (package / "agent_protocol.md").read_text()
-    expected = "your value - record" if evaluation["metric"]["objective"] == "minimize" else "record - your value"
-    assert expected in brief
+    expected = "smaller is better" if evaluation["metric"]["objective"] == "minimize" else "larger is better"
+    assert expected in brief and evaluation["metric"]["id"] in brief
+    assert "gap = (" not in brief, "the probes are not scored on a gap any more"
+
+
+@pytest.mark.parametrize("task", FEWSHOTS_TASKS)
+def test_each_fewshots_agent_may_look_up_where_its_problem_stands(task):
+    """An open problem's record moves, and ours moved under one of these runs: its
+    Agent built the same 106-gate circuit twice because the task's own record file
+    still said 106 when 104 had been published. The Agent reads the literature now,
+    and the solver the Host runs is still offline."""
+    config = example(ROOT / "examples/run_configs" / (task + "_configured.json"))
+    env = config["agent"]["env"]
+    assert env["HTTPS_PROXY"] == "REPLACE_WITH_EGRESS_PROXY" and env["https_proxy"] == env["HTTPS_PROXY"]
+    assert "REPLACE_WITH_CONTROL_HOST" in env["NO_PROXY"]
+    assert config["task_setup"]["options"]["evaluation"]["options"].get("require_offline") is not False
+    protocol = (PACKAGES / task / "agent_protocol.md").read_text()
+    assert "network access" in protocol and "no network access" not in protocol

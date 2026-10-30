@@ -126,8 +126,13 @@ checker 里由 Host 调用即可；把它做成 Agent 可调用设备反而多�
 [few-shots/few-shots](https://github.com/few-shots/few-shots) 的十道开放题
 （p001–p010，跳过沙盒题 p000）各自是一个独立任务包与一次独立 run：
 `fewshots_p001_kissing_number_11d` … `fewshots_p010_mona_lisa_tsp`。候选交出
-`certificate.json`，由该题自带的官方验证器（Python 3.12 标准库）重算分数，参考值是该题当前
-公开纪录。主指标 `record_gap`，**为负表示打破纪录**。
+`certificate.json`，由该题自带的官方验证器（Python 3.12 标准库）重算分数。主指标就是**该题自己
+的数**（`score: "objective"`，如 `vertices` / `gates` / `tour_length`），不是对纪录的 gap：
+纪录会动，而把我们复制的那份纪录写进打分里，就等于让它成为结果的一部分——p008 的那份过期了十一
+个月，它的 Agent 两次做出同样 106 门的电路，始终不知道 104 已经发表。另外三道题被显示成 gap
+恰好 0.0，读起来像"没差距了"。现在不设纪录、也不把纪录交给 Agent，而是**给 Agent 联网**，让它
+自己去查这道题现在到哪了；Host 跑的 solver 仍然离线。无效/超时的证书拿该题自己尺度上的
+`infeasible_score`（max 向为 0，min 向远大于任何合法值），不是 1.0。
 
 - 一题一个包，所以方向是任务自己的（6 个 `minimize` / 4 个 `maximize`），分片恒为 1。
 - 预算按题给：900–1800 s、2–4 核、8–16 GiB，都在 `max_cpu_per_lease: 4` 之内。

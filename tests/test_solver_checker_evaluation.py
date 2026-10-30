@@ -196,6 +196,31 @@ def test_a_single_instance_split_reports_its_measurement_and_record(tmp_path):
     evaluation.close(None)
 
 
+def test_an_objective_score_reports_the_number_itself_and_no_record(tmp_path):
+    """A record is somebody else's published value, so a gap against it is only as
+    current as our copy. An objective score needs none: it is what the candidate
+    achieved, and the Agent is handed no reference values at all."""
+    evaluation = plugin(tmp_path, splits={"dev": ["a"], "validation": ["b"], "test": ["c"]},
+                        metric={"id": "items", "objective": "maximize", "score": "objective",
+                                "infeasible_score": 0.0})
+    target, _, _, registry = bound(tmp_path, evaluation)
+    # Nothing beside the scored pair: the metric already *is* the measurement.
+    assert {m["id"] for m in target["metrics"]} == {"items", "feasible_rate"}
+    metrics, _ = _evaluate(tmp_path, evaluation, registry, target, GREEDY, "single")
+    assert metrics["items"] == 1.0, "one item fits instance b, and that is the score"
+    assert "record_value" not in metrics and "measured_value" not in metrics
+    evaluation.close(None)
+
+
+def test_an_objective_score_hands_the_agent_no_reference_values(tmp_path):
+    evaluation = plugin(tmp_path, metric={"id": "items", "objective": "maximize",
+                                          "score": "objective", "infeasible_score": 0.0})
+    _target, facts, stage, _registry = bound(tmp_path, evaluation)
+    assert (stage / "dev/instances").is_dir() and not (stage / "dev/references.json").exists()
+    assert "dev_references" not in facts, "a record we copied once is not handed over as fact"
+    evaluation.close(None)
+
+
 def test_a_many_instance_split_keeps_reporting_the_gap_alone(tmp_path):
     """No single number is "the" measurement across instances, so none is claimed."""
     evaluation = plugin(tmp_path)
@@ -248,6 +273,19 @@ def test_score_modes_orient_lower_as_better(mode, objective, reference, result):
     assert instance_score({"feasible": True, "objective": value}, reference, metric) == pytest.approx(result)
     assert instance_score({"feasible": False, "objective": value}, reference, metric) == 10.0
     assert instance_score({"feasible": True, "objective": float("nan")}, reference, metric) == 10.0
+
+
+@pytest.mark.parametrize("objective,penalty,value", [("minimize", 1000.0, 105), ("maximize", 0.0, 95)])
+def test_an_objective_score_is_the_value_and_its_penalty_is_the_worse_side(objective, penalty, value):
+    """No reference is consulted, and a feasible result never scores worse than an
+    infeasible one, whichever way the problem points."""
+    metric = {"score": "objective", "objective": objective, "infeasible_score": penalty}
+    for reference in (100, 0, -7):
+        assert instance_score({"feasible": True, "objective": value}, reference, metric) == value
+    assert instance_score({"feasible": False, "objective": value}, 100, metric) == penalty
+    assert instance_score({"feasible": True, "objective": float("nan")}, 100, metric) == penalty
+    beyond = penalty + 1 if objective == "minimize" else penalty - 1
+    assert instance_score({"feasible": True, "objective": beyond}, 100, metric) == penalty
 
 
 @pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")

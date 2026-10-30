@@ -164,7 +164,7 @@ class SolverCheckerEvaluation:
         from rsiplat.artifacts import path_identity
         from rsiplat.compute.backend import NetworkMode
         from rsiplat.compute.resolver import ComputeBackendResolver
-        from rsiplat.score_backends.solver_checker import (FEASIBLE_RATE, MEASURED, NAME, RECORD,
+        from rsiplat.score_backends.solver_checker import (FEASIBLE_RATE, NAME, extra_metrics,
                                                             evaluator_fingerprint)
         self.image = assert_image_digest_pinned(self.image)
         if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", self.image):
@@ -210,9 +210,9 @@ class SolverCheckerEvaluation:
                 "candidate_kind": self.candidate_kind,
                 "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
                             # Reported, never optimised: the Agent reads its own number and the record.
-                            *([{"id": MEASURED, "direction": self.metric["objective"], "public": True},
-                               {"id": RECORD, "direction": self.metric["objective"], "public": True}]
-                              if len(self.splits[self.split_names["feedback"]]) == 1 else [])],
+                            # An objective score is already that number and names no record.
+                            *({"id": name, "direction": self.metric["objective"], "public": True}
+                              for name in extra_metrics(self.protocol, self.split_names["feedback"]))],
                 "baseline": {"required": True, "comparison": "matched_reference_solver", "metric": self.metric["id"],
                              "reference_id": self.reference_id},
                 "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
@@ -244,16 +244,21 @@ class SolverCheckerEvaluation:
                 "checker_argv": self.checker["argv"], "score": self.metric["score"],
                 "objective": self.metric["objective"], "infeasible_score": self.metric["infeasible_score"],
                 "split_sizes": {split: len(ids) for split, ids in self.splits.items()},
-                "dev_instances": "dev/instances", "dev_checker": "dev/checker", "dev_references": "dev/references.json"}
+                "dev_instances": "dev/instances", "dev_checker": "dev/checker",
+                # An objective score measures against nothing, so the Agent is
+                # handed no reference values: a record we copied once would be a
+                # claim about the state of the art that we would have to keep true.
+                **({} if self.metric["score"] == "objective" else {"dev_references": "dev/references.json"})}
 
     def stage(self, context, stage):
         dev = stage / "dev"
         for name in self.splits[self.split_names["agent"]]:
             shutil.copytree(self.data["instances"] / name, dev / "instances" / name)
         shutil.copytree(self.data["checker"], dev / "checker")
-        references = {name: self.protocol["references"][name] for name in self.splits[self.split_names["agent"]]
-                      if name in self.protocol["references"]}
-        (dev / "references.json").write_text(json.dumps(references, indent=2) + "\n", encoding="utf-8")
+        if self.metric["score"] != "objective":
+            references = {name: self.protocol["references"][name] for name in self.splits[self.split_names["agent"]]
+                          if name in self.protocol["references"]}
+            (dev / "references.json").write_text(json.dumps(references, indent=2) + "\n", encoding="utf-8")
 
     def bind(self, context, registry, workspace):
         from rsiplat.host import Host

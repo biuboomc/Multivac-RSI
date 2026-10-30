@@ -29,11 +29,13 @@ from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationExecuti
 from rsiplat.monitor import payload_digest
 
 NAME = "solver_checker"
-SCORES = ("relative_gap", "primal_gap", "ratio")
+SCORES = ("relative_gap", "primal_gap", "ratio", "objective")
 FEASIBLE_RATE = "feasible_rate"
 # A split of one instance also reports what was measured and what it is
 # measured against, in the problem's own unit. A gap alone reads as a ceiling
 # once it reaches zero, which is where several open-problem runs stopped.
+# An ``objective`` score *is* the measurement and names no record, so it adds
+# neither: there is nothing left to disclose and no record claim to make.
 MEASURED = "measured_value"
 RECORD = "record_value"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -167,6 +169,18 @@ def validate_solver_program(path, *, kind, entrypoint, max_bytes):
     return payload_digest(kind=kind, answers={}, path=root)
 
 
+def extra_metrics(protocol, split):
+    """What a split reports beside the scored pair.
+
+    A gap over one instance also reports that measurement and the record it was
+    measured against, because a gap of zero reads as a ceiling. An ``objective``
+    score is already the measurement and claims no record.
+    """
+    if protocol["metric"]["score"] == "objective":
+        return ()
+    return (MEASURED, RECORD) if len(protocol["splits"].get(split) or ()) == 1 else ()
+
+
 def instance_score(result, reference, metric):
     """One instance's score; infeasible, missing or timed-out results get the configured penalty."""
     penalty = float(metric["infeasible_score"])
@@ -186,6 +200,11 @@ def instance_score(result, reference, metric):
         if reference == 0:
             raise SolverCheckerError("ratio scores need a nonzero reference value")
         return min(penalty, objective / reference)
+    if mode == "objective":
+        # The problem's own number, so the reference is not consulted. The
+        # penalty still has to be the worse side: a feasible result may never
+        # score worse than an infeasible one.
+        return min(penalty, objective) if metric["objective"] == "minimize" else max(penalty, objective)
     scale = max(abs(reference), float(metric.get("scale_floor", 1e-9)))
     gap = (objective - reference) / scale if metric["objective"] == "minimize" else (reference - objective) / scale
     return min(penalty, gap)
@@ -376,7 +395,7 @@ class SolverCheckerRunner:
         (run_dir / "private_instance_results.json").write_text(json.dumps(detail, indent=2) + "\n", encoding="utf-8")
         metrics = {metric["id"]: sum(scores.values()) / len(ids),
                    FEASIBLE_RATE: sum(r.get("feasible") is True for r in results.values()) / len(ids)}
-        if len(ids) == 1:
+        if len(ids) == 1 and metric["score"] != "objective":
             objective = results[ids[0]].get("objective")
             if (isinstance(objective, (int, float)) and not isinstance(objective, bool)
                     and math.isfinite(objective)):
@@ -402,9 +421,8 @@ class SolverCheckerAdapter:
             raise SolverCheckerError("evaluation requires one frozen Host split")
         names = [m.get("id") if isinstance(m, dict) else None for m in target.get("metrics", ())]
         scored = [self.protocol["metric"]["id"], FEASIBLE_RATE]
-        # A one-instance split reports its measurement and record after the scored two.
-        reported = scored + ([MEASURED, RECORD]
-                             if len(self.protocol["splits"][target.get("split")] or ()) == 1 else [])
+        # A one-instance gap score reports its measurement and record after the scored two.
+        reported = scored + list(extra_metrics(self.protocol, target.get("split")))
         if names not in (scored, reported):
             raise SolverCheckerError("solver-checker reports the configured score, then feasible_rate")
         if target.get("feedback", "aggregate") not in {"aggregate", "none"}:
@@ -433,9 +451,8 @@ class SolverCheckerAdapter:
         except BackendError as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=True) from error
         names = (protocol["metric"]["id"], FEASIBLE_RATE)
-        # A one-instance split may also report the measurement and its record.
-        allowed = ({*names, MEASURED, RECORD} if len(protocol["splits"][target["split"]]) == 1
-                   else set(names))
+        # A one-instance gap score may also report the measurement and its record.
+        allowed = {*names, *extra_metrics(protocol, target["split"])}
         metrics = raw.get("metrics")
         if (raw.get("status") != "passed" or raw.get("split") != target["split"]
                 or raw.get("instances") != sorted(protocol["splits"][target["split"]])
@@ -446,7 +463,7 @@ class SolverCheckerAdapter:
         if validate_solver_program(candidate, kind=protocol["candidate_kind"], entrypoint=protocol["entrypoint"],
                                    max_bytes=protocol["max_candidate_bytes"]) != digest:
             raise SolverCheckerError("solver changed during evaluation")
-        reported = [*names, *(key for key in (MEASURED, RECORD) if key in metrics)]
+        reported = [*names, *(key for key in extra_metrics(protocol, target["split"]) if key in metrics)]
         receipt = EvaluationReceipt(NAME, self.fingerprint, digest,
             {name: float(metrics[name]) for name in reported},
             str(run_dir / "receipt.json"), {"split": target["split"], "instances": len(raw["instances"]),
