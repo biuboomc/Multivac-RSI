@@ -307,3 +307,37 @@ def test_the_page_never_shows_the_bound_configuration(service):
     if detail["launch_inputs"] is not None:
         assert set(detail["launch_inputs"]) <= {"example", "patches", "parent_run",
                                                 "from_node", "commit"}
+
+
+def test_behind_an_authenticated_proxy_the_page_needs_no_secret(tmp_path):
+    """This deployment has exactly one entry a browser can already reach: an
+    authenticated proxy on this host. Behind it a secret in the path buys
+    nothing and costs the only thing being asked for, an address that can be
+    opened by clicking."""
+    a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", path_secret=False)
+    try:
+        assert running.url == f"http://127.0.0.1:{running.port}/"
+        status, _page = fetch(running.url)
+        assert status == 200
+        status, payload = fetch(running.url + "api/runs")
+        assert status == 200 and [run["name"] for run in payload["runs"]] == ["web-demo"]
+        # An absent secret is not one every caller happens to know.
+        assert running.authorized("") is False and running.authorized("whatever") is False
+    finally:
+        running.stop()
+
+
+def test_without_the_secret_a_bind_nothing_sits_in_front_of_is_refused(tmp_path):
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "store").mkdir()
+    with pytest.raises(ValueError, match="loopback"):
+        serve(tmp_path / "runs", tmp_path / "store", host="0.0.0.0", path_secret=False)
+
+
+def test_the_secret_is_still_required_when_it_is_the_only_thing_in_front(service):
+    status, _body = fetch(service.url.replace(service.token, "not-the-secret"))
+    assert status == 404
+    status, _body = fetch(f"http://127.0.0.1:{service.port}/api/runs")
+    assert status == 404, "a path with no secret must not reach the api"

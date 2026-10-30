@@ -6,7 +6,14 @@ of in curses.  Both read through :mod:`rsiplat.run_facts`, so a run has one
 description and not two, and releasing one goes through :mod:`rsiplat.storage`
 here exactly as it does there -- plan first, then the run's own name typed back.
 
-The server binds to the loopback address and puts a secret in the path, because
+With ``--web-behind-proxy`` the secret is left out, for the one case where it
+buys nothing: an authenticated reverse proxy on the same host (the workspace
+JupyterLab and ``jupyter-server-proxy``, for instance) forwarding to the
+loopback port. Then the page has a stable address that can be opened by
+clicking, and the proxy decides who may reach it. A non-loopback bind is
+refused in that mode, because nothing would be in front of it.
+
+By default the server binds to the loopback address and puts a secret in the path, because
 a listing names a site's tasks, models and endpoints, and releasing a run
 deletes evidence.  Reaching it from another machine is an SSH tunnel, which the
 console prints for you; nothing here opens a port to a network.  Destructive
@@ -188,9 +195,15 @@ class Service:
     """A bound, running web console: its URL, its secret and how to stop it."""
 
     def __init__(self, catalog: Catalog, *, host: str = "127.0.0.1", port: int = 0,
-                 allow_release: bool = False, allow_launch: bool = False):
+                 allow_release: bool = False, allow_launch: bool = False,
+                 path_secret: bool = True):
         self.catalog = catalog
-        self.token = secrets.token_urlsafe(24)
+        if not path_secret and host not in ("127.0.0.1", "::1", "localhost"):
+            # Without the secret the only thing between the page and a caller is
+            # whatever is proxying it, and nothing proxies a public bind.
+            raise ValueError("serving without the path secret needs a loopback bind")
+        #: Empty when something in front of this server does the authenticating.
+        self.token = secrets.token_urlsafe(24) if path_secret else ""
         self.allow_release = bool(allow_release)
         # Starting a run spends a site's compute and stopping one ends work in
         # progress, so it is its own permission and not part of reclaiming.
@@ -203,7 +216,7 @@ class Service:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/{self.token}/"
+        return f"http://127.0.0.1:{self.port}/" + (f"{self.token}/" if self.token else "")
 
     def tunnel(self, user_host: str = "") -> str:
         """The command that reaches this console from another machine.
@@ -218,7 +231,9 @@ class Service:
                 f"{user_host or ssh_destination() or '<how you reach this host>'}")
 
     def authorized(self, token: str) -> bool:
-        return hmac.compare_digest(token, self.token)
+        # An empty secret is not a secret every caller happens to know: the
+        # no-secret mode never asks this, and nothing else may pass by guessing.
+        return bool(self.token) and hmac.compare_digest(token, self.token)
 
     def stop(self) -> None:
         self.server.shutdown()
@@ -255,7 +270,12 @@ def _handler(service: Service):
 
         def _route(self) -> str | None:
             """The path under the secret, or ``None`` when the secret is wrong."""
-            parts = urlparse(self.path).path.split("/", 2)
+            path = urlparse(self.path).path
+            if not service.token:
+                # Served behind something that authenticated the caller already,
+                # so the whole path is the route and there is nothing to check.
+                return path or "/"
+            parts = path.split("/", 2)
             if len(parts) < 2 or not service.authorized(parts[1]):
                 return None
             return "/" + (parts[2] if len(parts) > 2 else "")
@@ -513,11 +533,12 @@ def ssh_destination() -> str:
 
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,
           sizes: bool = False, host: str = "127.0.0.1", port: int = 0,
-          allow_release: bool = False, allow_launch: bool = False) -> Service:
+          allow_release: bool = False, allow_launch: bool = False,
+          path_secret: bool = True) -> Service:
     """Open the web console on a loopback port and return the running service."""
     catalog = Catalog(runs_root, store, quiet_s=quiet_s, cache=cache, sizes=sizes)
     return Service(catalog, host=host, port=port, allow_release=allow_release,
-                   allow_launch=allow_launch)
+                   allow_launch=allow_launch, path_secret=path_secret)
 
 
 PAGE = r"""<!doctype html>

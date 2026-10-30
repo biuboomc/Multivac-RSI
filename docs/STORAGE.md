@@ -129,6 +129,37 @@ ssh -N -L PORT:127.0.0.1:PORT <operator_ssh，或你平时用的别名>
 
 `w` 也认 `--web-port`：固定端口的话同一条隧道可以一直用，不必每次开页面都重开一条。
 
+### 不打隧道：放在一个已经做了认证的代理后面
+
+如果控制机上已经有一个浏览器本来就能到达、并且自己做认证的入口——比如这台机器上的
+JupyterLab 加 `jupyter-server-proxy`——那隧道就是多余的：让那个代理转发到回环端口就行。
+这时路径里那段密钥也不再买到任何东西，只会让地址没法点开，所以可以去掉：
+
+```bash
+python -m rsiplat.runs --web --web-port 8700 --web-behind-proxy
+```
+
+`--web-behind-proxy` **只允许回环绑定**：前面没有东西挡着的地址不该省掉密钥，所以非回环
+绑定会被直接拒绝。页面的写操作仍然要带自定义请求头，回收存储和启停 run 仍然是两个各自
+独立的权限——换了入口不等于换了权限。
+
+配成按需启动，就成了"点一下就有"：server-proxy 的 `servers` 项会在第一次访问那个路径时
+把控制台拉起来，JupyterLab 的启动器里也会多出一块砖。配置写在 Jupyter 自己的配置文件里
+（它读的是哪个文件取决于服务怎么启动的，`--config` 会盖掉搜索路径），不在本仓库里：
+
+```python
+c.ServerProxy.servers = {
+    'runs': {
+        'command': ['/bin/sh', '-c',
+                    'cd <源码快照目录> && PYTHONPATH=src exec python3 -u -m rsiplat.runs'
+                    ' --web --web-port {port} --web-behind-proxy'],
+        'absolute_url': False,
+        'timeout': 60,
+        'launcher_entry': {'title': 'Runs console'},
+    },
+}
+```
+
 **默认只读。** 不带 `--web-allow-release` 时，页面上的回收和 collect 一律返回 403，
 只有 pin 这种可逆操作可用——一个忘在浏览器里的标签页不该能删掉站点的证据。带上之后，
 删除仍然要先看计划、再把运行名完整打出来，和终端里一样；守卫在 `storage.release`

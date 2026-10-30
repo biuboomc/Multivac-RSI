@@ -1193,6 +1193,9 @@ def main(argv=None) -> int:
     parser.add_argument("--web-allow-release", action="store_true",
                         help="let the page reclaim storage, through the same guards and the same"
                              " typed confirmation; without it the page is read-only")
+    parser.add_argument("--web-behind-proxy", action="store_true",
+                        help="serve without the secret in the path, for use behind a proxy that "
+                             "authenticates (jupyter-server-proxy, say); loopback bind only")
     parser.add_argument("--web-allow-launch", action="store_true",
                         help="let the page start, stop and repeat runs; it spends the site's"
                              " compute, so it is a separate permission from reclaiming")
@@ -1213,11 +1216,18 @@ def main(argv=None) -> int:
         service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
                                  cache=cache_path(runs_root, store), sizes=args.sizes,
                                  port=args.web_port, allow_release=args.web_allow_release,
-                                 allow_launch=args.web_allow_launch)
-        print(f"1. on the machine with the browser: {service.tunnel(destination)}")
-        print(f"2. open {service.url}")
-        print("   (the address above is this host's loopback, so the tunnel comes first)")
-        if not (destination or runs_web.ssh_destination()):
+                                 allow_launch=args.web_allow_launch,
+                                 path_secret=not args.web_behind_proxy)
+        if args.web_behind_proxy:
+            # The proxy in front owns the address, and it is the one the browser
+            # already has; printing a loopback URL here would only mislead.
+            print(f"serving on {service.url} with no secret in the path, for the proxy in front")
+            print("open it at whatever path that proxy serves this port under")
+        else:
+            print(f"1. on the machine with the browser: {service.tunnel(destination)}")
+            print(f"2. open {service.url}")
+            print("   (the address above is this host's loopback, so the tunnel comes first)")
+        if not (args.web_behind_proxy or destination or runs_web.ssh_destination()):
             print("    the forwarded port is what matters; the destination is however you reach this"
                   " host - record it as operator_ssh in the site profile to have it printed here")
         if not args.web_allow_release:
