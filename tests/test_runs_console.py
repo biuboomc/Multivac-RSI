@@ -475,10 +475,7 @@ def test_the_volume_is_never_read_on_the_drawing_path(tmp_path, monkeypatch):
 
 
 
-def test_the_page_tells_the_operator_to_tunnel_before_it_gives_the_url(tmp_path, monkeypatch):
-    """The URL is on this host's loopback address: opened from the operator's own
-    machine it reaches that machine, where nothing is listening. One operator
-    clicked it and could not understand why it failed."""
+def test_remote_banner_offers_connection_help_without_assuming_forwarding_is_missing(tmp_path, monkeypatch):
     runs, store = two_tasks(tmp_path)
     monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 93.184.216.34 22")
     monkeypatch.setenv("USER", "operator")
@@ -486,11 +483,11 @@ def test_the_page_tells_the_operator_to_tunnel_before_it_gives_the_url(tmp_path,
     console.web_console(True)
     try:
         banner = console.web_banner()
-        assert banner.index("ssh -N -L") < banner.index("http://127.0.0.1"), banner
-        assert "operator@93.184.216.34" in banner, "a routable arrival address may be suggested"
+        assert console.web.url in banner
+        assert "SSH forwarding help: ?" in banner
+        assert "ssh -N -L" not in banner, "full instructions belong in the help screen"
         assert "(read-only)" in banner, "a page that may not reclaim says so"
-        assert f"{console.web.port}:127.0.0.1:{console.web.port}" in banner
-        assert console.message.index("ssh -N -L") < console.message.index("then open")
+        assert "if unreachable" in console.message and "press ?" in console.message
     finally:
         console.web_console(False)
     assert console.web is None and "closed" in console.message
@@ -518,11 +515,10 @@ def test_the_tunnel_names_the_destination_the_site_recorded(tmp_path, monkeypatc
     console = Console(runs, store, quiet_s=0.0, operator_ssh="the-alias-that-works")
     console.web_console(True)
     try:
-        banner = console.web_banner()
-        assert "the-alias-that-works" in banner and "100.64.0.1" not in banner
-        # With a destination that works there is nothing left to apologise for.
-        assert "however you reach this host" not in console.message
-        assert "the-alias-that-works" in console.message
+        help_text = console.web.connection_help(console.operator_ssh)
+        assert "Host the-alias-that-works" in help_text and "100.64.0.1" not in help_text
+        assert "ssh the-alias-that-works" in help_text
+        assert console.web.tunnel(console.operator_ssh) in help_text
     finally:
         console.web_console(False)
 
@@ -556,18 +552,21 @@ def test_with_a_proxy_in_front_the_banner_gives_one_address_and_no_tunnel(tmp_pa
         console.web_console(False)
 
 
-def test_without_a_recorded_proxy_the_tunnel_is_still_how_it_is_reached(tmp_path):
+def test_local_console_opens_its_url_without_ssh_instructions(tmp_path, monkeypatch):
+    for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        monkeypatch.delenv(key, raising=False)
     runs, store = two_tasks(tmp_path)
     console = Console(runs, store, quiet_s=0.0, operator_ssh="an-alias")
     console.web_console(True)
     try:
-        assert "ssh -N -L" in console.web_banner()
+        assert console.web.url in console.web_banner()
+        assert "SSH" not in console.web_banner()
+        assert "ssh -N -L" not in console.web.connection_help()
     finally:
         console.web_console(False)
 
 
 def test_the_proxy_template_is_read_from_the_site_profile(tmp_path, monkeypatch):
-    monkeypatch.setattr(runs_web, "detected_public_base", lambda: "")
     profile = tmp_path / "site.json"
     profile.write_text(json.dumps(
         {"web_public_base": "https://console.example.org/jupyter/proxy/{port}/"}), encoding="utf-8")
@@ -577,18 +576,16 @@ def test_the_proxy_template_is_read_from_the_site_profile(tmp_path, monkeypatch)
     assert web_public_base(profile) == ""
 
 
-def test_a_typed_in_template_wins_over_what_was_found(tmp_path, monkeypatch):
-    """Detection is the default because nobody should have to fill a field in;
-    the field stays for a deployment that cannot be read."""
-    monkeypatch.setattr(runs_web, "detected_public_base",
-                        lambda: "https://found.example.org/j/proxy/{port}/")
+def test_an_unconfigured_proxy_is_not_discovered_from_platform_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_BASE_URL", "/some-platform-path")
+    monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_PORT", "1234")
     typed = tmp_path / "site.json"
     typed.write_text(json.dumps(
         {"web_public_base": "https://typed-in.example.org/proxy/{port}/"}), encoding="utf-8")
     assert web_public_base(typed).startswith("https://typed-in.example.org")
     blank = tmp_path / "blank.json"
     blank.write_text("{}", encoding="utf-8")
-    assert web_public_base(blank).startswith("https://found.example.org")
+    assert web_public_base(blank) == ""
 
 
 def test_the_banner_names_the_rights_the_page_was_given(tmp_path):
@@ -605,3 +602,47 @@ def test_the_banner_names_the_rights_the_page_was_given(tmp_path):
             assert expected in console.web_banner(), (release, launch)
         finally:
             console.web_console(False)
+
+
+@pytest.mark.parametrize("extra, expected", [([], 8765), (["--web-port", "9876"], 9876)])
+def test_web_entry_uses_a_stable_port_and_prints_reconnect_help(tmp_path, monkeypatch, capsys, extra, expected):
+    from rsiplat import runs as module
+    runs, store = two_tasks(tmp_path)
+    monkeypatch.setenv("SSH_TTY", "/dev/pts/1")
+    monkeypatch.setattr(module, "site_roots", lambda _site: (runs, store))
+    monkeypatch.setattr(module, "operator_ssh", lambda _site: "my-cluster")
+    monkeypatch.setattr(module, "web_public_base", lambda _site: "")
+    monkeypatch.setattr(module, "open_browser", lambda _url: None)
+    actual_serve = runs_web.serve
+    requested = []
+
+    def serve_for_test(*args, **kwargs):
+        requested.append(kwargs["port"])
+        # Keep the test isolated from the real default port, while exercising
+        # the actual server startup, emitted help and shutdown.
+        kwargs["port"] = 0
+        service = actual_serve(*args, **kwargs)
+        monkeypatch.setattr(service.thread, "join", lambda: None)
+        return service
+
+    monkeypatch.setattr(runs_web, "serve", serve_for_test)
+    assert module.main(["--web", *extra]) == 0
+    assert requested == [expected]
+    text = capsys.readouterr().out
+    assert "Host my-cluster" in text and "LocalForward" in text
+    assert "does not change an existing SSH connection" in text
+
+
+def test_remote_browser_is_not_opened_on_the_control_host(monkeypatch):
+    from rsiplat import runs as module
+    import webbrowser
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("SSH_TTY", "/dev/pts/1")
+    module.open_browser("http://127.0.0.1:8765/test/")
+    assert opened == []
+    for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        monkeypatch.delenv(key, raising=False)
+    module.open_browser("http://127.0.0.1:8765/test/")
+    assert opened == ["http://127.0.0.1:8765/test/"]

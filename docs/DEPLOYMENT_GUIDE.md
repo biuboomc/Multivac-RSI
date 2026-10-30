@@ -72,7 +72,7 @@ cp examples/sites/example.json examples/sites/my-site.json
 | `no_proxy` | 按需 | 控制器访问这些地址时绕过 HTTP 代理（模型网关、worker 网段） |
 | `egress_proxy` | 按需 | 配置片段允许 worker 出网时使用的 `http(s)://host:port` |
 | `operator_ssh` | 推荐 | 你自己的 ssh 怎么连上控制机（别名或 `user@host`）；控制台的隧道命令用它，没有就留占位符 |
-| `web_public_base` | 很少 | 覆盖项。控制机的回环端口从浏览器看是什么地址（带 `{port}` 的 http(s) 模板）。一般**不用填**：控制台会从平台装的脚本和本机代理自己推出来，只有推不出来的部署才需要写死 |
+| `web_public_base` | 可选 | 已有反向代理时显式填写的 http(s) 地址模板（带 `{port}`）。默认使用标准 SSH 端口转发，不读取平台认证脚本或探测代理 |
 | `storage` | 推荐 | `{"min_free_bytes", "warn_free_bytes"}`：低于下限拒绝启动和研究提交，低于警告线给出提示 |
 | `values` | 按需 | 配置里 `{site:NAME}` 的取值，名字为 lower_snake_case，值为非空字符串 |
 | `rjob_*` | 仅 rjob | rjob 后端的计费组、镜像、ssh 网关等，只在使用 rjob 时需要 |

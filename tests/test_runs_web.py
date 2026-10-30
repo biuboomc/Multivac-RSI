@@ -283,10 +283,11 @@ def test_launch_rights_do_not_carry_reclaim_rights(tmp_path):
         running.stop()
 
 
-def test_stopping_still_wants_the_runs_own_name(tmp_path):
+def test_stopping_still_wants_the_runs_own_name(tmp_path, monkeypatch):
     a_run(tmp_path / "runs")
     (tmp_path / "store").mkdir()
     running = serve(tmp_path / "runs", tmp_path / "store", allow_launch=True)
+    monkeypatch.setattr(running.catalog, "site", lambda: (tmp_path / "site.json", {}))
     try:
         status, body = fetch(running.url + "api/stop", {"run": "web-demo", "confirm": "nope"})
         assert status == 400 and "type the run's name" in body["error"]
@@ -363,67 +364,33 @@ def test_a_missing_trailing_slash_in_the_template_is_not_the_site_problem(servic
     assert service.public_url(base).endswith(f"/{service.port}/{service.token}/")
 
 
-# Working the public address out ------------------------------------------------
+def test_ssh_help_covers_existing_forwarding_config_and_a_second_terminal(service, monkeypatch):
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 55000 100.64.0.1 22")
+    text = service.connection_help("my-cluster")
+    assert service.url in text
+    assert "Already forwarding" in text and "cannot check" in text
+    assert "~/.ssh/config" in text and "%USERPROFILE%\\.ssh\\config" in text
+    assert "Host my-cluster" in text
+    assert f"LocalForward 127.0.0.1:{service.port} 127.0.0.1:{service.port}" in text
+    assert "Then reconnect: ssh my-cluster" in text
+    assert "does not change an existing SSH connection" in text
+    assert service.tunnel("my-cluster") in text
 
 
-def test_the_gateway_origin_comes_from_what_the_platform_installed(tmp_path, monkeypatch):
-    """A pod cannot see its own ingress, but whatever built it had to be told
-    where to log in, and that is the origin a browser already uses. Finding it
-    beats asking for it: a field nobody fills is a feature nobody has."""
-    script = tmp_path / "authorized_keys.sh"
-    script.write_text("#!/bin/bash\nset -euo pipefail\n/opt/platform/authorizedkeys "
-                      "--auth-server=https://console.example.org\n", encoding="utf-8")
-    monkeypatch.setattr(runs_web, "AUTH_SERVER_FILES",
-                        (str(tmp_path / "absent.sh"), str(script)))
-    assert runs_web.gateway_origin() == "https://console.example.org"
-    monkeypatch.setattr(runs_web, "AUTH_SERVER_FILES", (str(tmp_path / "absent.sh"),))
-    assert runs_web.gateway_origin() == ""
+def test_local_help_needs_no_tunnel_and_an_explicit_proxy_needs_no_detection(service, monkeypatch):
+    for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        monkeypatch.delenv(key, raising=False)
+    text = service.connection_help()
+    assert service.url in text and "LocalForward" not in text
+    monkeypatch.setenv("SSH_TTY", "/dev/pts/1")
+    text = service.connection_help(public_base="https://console.example.org/proxy/{port}/")
+    assert service.public_url("https://console.example.org/proxy/{port}/") in text
+    assert "LocalForward" not in text
 
 
-def test_the_proxy_path_is_claimed_only_when_the_proxy_answers(monkeypatch):
-    """A path nothing serves is the confident, broken address this console
-    printed once already, so an unanswered probe means no address."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    base = "/gateway/workspace/w-1/jupyter"
-    monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_BASE_URL", base)
-    monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_PORT", "9")
-    assert runs_web.proxy_path() == "", "nothing is listening there"
-
-    asked = []
-
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.0"
-
-        def do_GET(self):
-            asked.append(self.path)
-            # Demanding a login still proves the route is there; 404 is how an
-            # absent one answers.
-            self.send_response(302 if self.path.endswith("servers-info") else 404)
-            self.end_headers()
-
-        def log_message(self, *_args):
-            pass
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_PORT", str(httpd.server_address[1]))
-        assert runs_web.proxy_path() == base + "/proxy/{port}/"
-        assert asked == [base + "/server-proxy/servers-info"]
-        monkeypatch.delenv("BRAIN_DAEMON_JUPYTER_BASE_URL")
-        assert runs_web.proxy_path() == "", "no base url, no path"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-def test_an_address_needs_both_halves(monkeypatch):
-    monkeypatch.setattr(runs_web, "gateway_origin", lambda: "https://console.example.org")
-    monkeypatch.setattr(runs_web, "proxy_path", lambda: "")
-    assert runs_web.detected_public_base() == "", "a gateway with no path is not an address"
-    monkeypatch.setattr(runs_web, "proxy_path", lambda: "/j/proxy/{port}/")
-    assert runs_web.detected_public_base() == "https://console.example.org/j/proxy/{port}/"
-    monkeypatch.setattr(runs_web, "gateway_origin", lambda: "")
-    assert runs_web.detected_public_base() == "", "a path with no gateway is not one either"
+def test_ssh_config_host_pattern_does_not_include_the_login_user(service, monkeypatch):
+    monkeypatch.setenv("SSH_TTY", "/dev/pts/1")
+    text = service.connection_help("operator@control.example")
+    assert "Host control.example" in text
+    assert "Host operator@control.example" not in text
+    assert "Then reconnect: ssh operator@control.example" in text

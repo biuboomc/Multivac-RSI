@@ -40,6 +40,7 @@ import time
 from pathlib import Path
 
 from rsiplat import storage
+from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
 from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, human, list_facts,
                                live_runs, read_facts, tail_lines)
@@ -91,22 +92,12 @@ def operator_ssh(site: Path | None = None) -> str:
 
 
 def web_public_base(site: Path | None = None) -> str:
-    """How a browser reaches a loopback port of this host, as a URL template.
-
-    A deployment that already fronts this machine with something authenticated
-    makes the tunnel redundant: the page has an address to open. The template
-    holds ``{port}``.
-
-    The site profile may state it, but it does not have to: the deployment
-    leaves both halves of its own address on the machine, so they are read from
-    there. The field is the override for a deployment that cannot be read.
-    """
+    """An explicitly configured reverse-proxy URL, otherwise ordinary SSH."""
     for values in site_profiles(site):
         base = values.get("web_public_base")
         if isinstance(base, str) and base:
             return base
-    from rsiplat import runs_web
-    return runs_web.detected_public_base()
+    return ""
 
 
 def site_roots(site: Path | None = None) -> tuple:
@@ -126,8 +117,10 @@ def open_browser(url: str) -> None:
     A control host usually has none, and the page is reached through a tunnel
     from the machine that does, so failing to open one is not a failure.
     """
+    if ssh_session():
+        return
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
-            or os.environ.get("BROWSER") or sys.platform == "darwin"):
+            or os.environ.get("BROWSER") or sys.platform in ("darwin", "win32")):
         return
     import webbrowser
     try:
@@ -594,21 +587,15 @@ class Console:
         except OSError as error:
             self.message = f"could not open the web console: {error}"
             return
-        open_browser(self.web.url)
         public = self.web.public_url(self.public_base)
+        open_browser(public or self.web.url)
         if public:
             # Something authenticated already fronts this host, so there is one
             # address and no step before it.
             self.message = f"no tunnel needed - the page is at {public}"
             return
-        # The URL is on this host's loopback address, so from anywhere else it
-        # reaches that machine's own loopback and nothing is listening there.
-        known = self.operator_ssh or runs_web.ssh_destination()
-        self.message = (f"the page needs a tunnel: run  {self.web.tunnel(self.operator_ssh)}  "
-                        "on your own machine, then open the address in the banner"
-                        + ("" if known else " (the forwarded port is what matters; the destination is "
-                                            "however you reach this host - put it in the site profile "
-                                            "as operator_ssh and this command becomes runnable)"))
+        self.message = ("open the address above; if unreachable press ? for SSH config / connection command"
+                        if runs_web.ssh_session() else f"open {self.web.url}")
 
     def web_banner(self) -> str:
         """The line the list keeps while the page is open; it holds the secret."""
@@ -624,10 +611,32 @@ class Console:
         public = service.public_url(self.public_base)
         if public:
             return f"web · open {public}{read_only} · w closes it"
-        # Otherwise the tunnel comes first, because it is step one: the URL is on
-        # this host's loopback address and reaches nothing from anywhere else.
-        return (f"web · 1. on your machine: {service.tunnel(self.operator_ssh)}"
-                f" · 2. open {service.url}{read_only} · w closes it")
+        return (f"web · open {service.url}{read_only}"
+                + (" · SSH forwarding help: ?" if ssh_session() else "")
+                + " · w closes it")
+
+    def web_help(self, window) -> None:
+        """Show copyable connection instructions without crowding the status line."""
+        if self.web is None:
+            self.message = "press w to open the web console first"
+            return
+        lines = self.web.connection_help(self.operator_ssh, public_base=self.public_base).splitlines()
+        offset = 0
+        while True:
+            window.erase()
+            height, width = window.getmaxyx()
+            put(window, 0, 0, "web console connection help"[:width - 1])
+            for y, line in enumerate(lines[offset:offset + max(1, height - 3)], 1):
+                put(window, y, 0, line[:width - 1])
+            put(window, height - 1, 0, "up/down scroll · q/Esc return"[:width - 1])
+            window.refresh()
+            key = window.getch()
+            if key in (ord("q"), 27):
+                return
+            if key in (curses.KEY_DOWN, ord("j")):
+                offset = min(offset + 1, max(0, len(lines) - max(1, height - 3)))
+            elif key in (curses.KEY_UP, ord("k")):
+                offset = max(0, offset - 1)
 
     @property
     def orders(self) -> tuple:
@@ -778,7 +787,7 @@ class Console:
                                   + " · / filter · z sizes:"
                                   + ("on" if self.show_sizes else "off")
                                   + " · n new · x stop · y clone · T tasks"
-                                  + " · w web · r reload · q quit")
+                                  + " · w web · ? connection help · r reload · q quit")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -1133,6 +1142,9 @@ class Console:
                 return
             if key == curses.KEY_RESIZE:
                 continue
+            if key == ord("?"):
+                self.web_help(window)
+                continue
             if tasks:
                 if key == ord("r"):
                     self.reload()
@@ -1222,14 +1234,15 @@ def main(argv=None) -> int:
     parser.add_argument("--web", action="store_true",
                         help="serve the console as a page instead of opening the terminal one;"
                              " the terminal console opens the same page with w")
-    parser.add_argument("--web-port", type=int, default=0,
-                        help="the loopback port to serve on; 0 lets the system choose")
+    parser.add_argument("--web-port", type=int, default=DEFAULT_PORT,
+                        help=f"the loopback port to serve on (default: {DEFAULT_PORT}); "
+                             "use the same port in your SSH LocalForward")
     parser.add_argument("--web-allow-release", action="store_true",
                         help="let the page reclaim storage, through the same guards and the same"
                              " typed confirmation; without it the page is read-only")
     parser.add_argument("--web-behind-proxy", action="store_true",
                         help="serve without the secret in the path, for use behind a proxy that "
-                             "authenticates (jupyter-server-proxy, say); loopback bind only")
+                             "authenticates; loopback bind only")
     parser.add_argument("--web-allow-launch", action="store_true",
                         help="let the page start, stop and repeat runs; it spends the site's"
                              " compute, so it is a separate permission from reclaiming")
@@ -1248,32 +1261,29 @@ def main(argv=None) -> int:
     destination, public_base = operator_ssh(chosen_site), web_public_base(chosen_site)
     if args.web:
         from rsiplat import runs_web
-        service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
-                                 cache=cache_path(runs_root, store), sizes=args.sizes,
-                                 port=args.web_port, allow_release=args.web_allow_release,
-                                 allow_launch=args.web_allow_launch,
-                                 path_secret=not args.web_behind_proxy)
-        public = service.public_url(public_base)
-        if public and not args.web_behind_proxy:
-            print(f"open {public}")
-            print("   (no tunnel: something authenticated fronts this host)")
-        elif args.web_behind_proxy:
+        try:
+            service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
+                                     cache=cache_path(runs_root, store), sizes=args.sizes,
+                                     port=args.web_port, allow_release=args.web_allow_release,
+                                     allow_launch=args.web_allow_launch,
+                                     path_secret=not args.web_behind_proxy)
+        except OSError as error:
+            print(f"could not open web console on port {args.web_port}: {error}; "
+                  "close the existing console or choose --web-port PORT and update LocalForward",
+                  file=sys.stderr)
+            return 2
+        if args.web_behind_proxy and not public_base:
             # The proxy in front owns the address, and it is the one the browser
             # already has; printing a loopback URL here would only mislead.
             print(f"serving on {service.url} with no secret in the path, for the proxy in front")
             print("open it at whatever path that proxy serves this port under")
         else:
-            print(f"1. on the machine with the browser: {service.tunnel(destination)}")
-            print(f"2. open {service.url}")
-            print("   (the address above is this host's loopback, so the tunnel comes first)")
-        if not (public or args.web_behind_proxy or destination or runs_web.ssh_destination()):
-            print("    the forwarded port is what matters; the destination is however you reach this"
-                  " host - record it as operator_ssh in the site profile to have it printed here")
+            print(service.connection_help(destination, public_base=public_base))
         if not args.web_allow_release:
             print("read-only; pass --web-allow-release to reclaim storage from the page")
         if not args.web_allow_launch:
             print("pass --web-allow-launch to start, stop and repeat runs from the page")
-        open_browser(service.url)
+        open_browser(service.public_url(public_base) or service.url)
         try:
             service.thread.join()
         except KeyboardInterrupt:

@@ -6,12 +6,10 @@ of in curses.  Both read through :mod:`rsiplat.run_facts`, so a run has one
 description and not two, and releasing one goes through :mod:`rsiplat.storage`
 here exactly as it does there -- plan first, then the run's own name typed back.
 
-With ``--web-behind-proxy`` the secret is left out, for the one case where it
-buys nothing: an authenticated reverse proxy on the same host (the workspace
-JupyterLab and ``jupyter-server-proxy``, for instance) forwarding to the
-loopback port. Then the page has a stable address that can be opened by
-clicking, and the proxy decides who may reach it. A non-loopback bind is
-refused in that mode, because nothing would be in front of it.
+With ``--web-behind-proxy`` the secret is left out for an explicitly configured,
+authenticated reverse proxy forwarding to the loopback port. The proxy decides
+who may reach it. A non-loopback bind is refused in that mode. This service
+does not discover or depend on any deployment's proxy.
 
 By default the server binds to the loopback address and puts a secret in the path, because
 a listing names a site's tasks, models and endpoints, and releasing a run
@@ -45,6 +43,13 @@ from rsiplat.run_facts import (budget, chart, counts, human, list_facts, live_ru
 RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 #: How stale a listing may be before a request pays for a fresh one.
 MIN_REFRESH_S = 1.5
+#: A stable port lets an ordinary SSH LocalForward work across console sessions.
+DEFAULT_PORT = 8765
+
+
+def ssh_session() -> bool:
+    """Whether this process was started in a standard SSH session."""
+    return any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
 
 
 def describe(facts, live: set) -> dict:
@@ -229,6 +234,37 @@ class Service:
         """
         return (f"ssh -N -L {self.port}:127.0.0.1:{self.port} "
                 f"{user_host or ssh_destination() or '<how you reach this host>'}")
+
+    def connection_help(self, user_host: str = "", *, public_base: str = "") -> str:
+        """An address, and standard SSH instructions when viewed remotely.
+
+        The remote process cannot inspect the browser machine's SSH config or
+        know whether it already forwards a port. Explain the fallback without
+        declaring a working forwarding session broken.
+        """
+        public = self.public_url(public_base)
+        if public:
+            return f"Open in your browser: {public}"
+        if not ssh_session():
+            return f"Open in your browser: {self.url}"
+        destination = user_host or ssh_destination()
+        alias = destination.rsplit("@", 1)[-1] if destination else "your-ssh-alias"
+        return "\n".join([
+            "Open in your LOCAL browser:",
+            f"  {self.url}",
+            "Already forwarding this port? Open the address above.",
+            "This remote process cannot check your local SSH forwarding.",
+            "If it does not open, edit the SSH config on your LOCAL computer:",
+            "  ~/.ssh/config  (Windows: %USERPROFILE%\\.ssh\\config)",
+            "Add LocalForward under the Host entry you normally connect to:",
+            f"  Host {alias}",
+            f"      LocalForward 127.0.0.1:{self.port} 127.0.0.1:{self.port}",
+            f"Then reconnect: ssh {destination or alias}",
+            "Editing config does not change an existing SSH connection.",
+            "Or leave this session open and run in another LOCAL terminal:",
+            f"  {self.tunnel(user_host)}",
+            "If the local port is busy, check for an existing forwarding session.",
+        ])
 
     def public_url(self, base: str) -> str:
         """Where a browser reaches this page when a proxy fronts this host.
@@ -545,70 +581,6 @@ def ssh_destination() -> str:
         return ""
     user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
     return f"{user}@{address}" if user else str(address)
-
-
-#: Where a platform leaves the origin of the gateway it talks to. A pod cannot
-#: see its own ingress, but whatever built it had to be told where to log in.
-AUTH_SERVER_FILES = ("/kubebrain/authorized_keys.sh",)
-AUTH_SERVER = re.compile(r"--auth-server=(https?://[A-Za-z0-9.\-]+(?::\d+)?)")
-#: A route that exists but wants a login; 404 is how an absent one answers.
-ROUTE_EXISTS = frozenset({200, 301, 302, 303, 307, 401, 403})
-
-
-def gateway_origin() -> str:
-    """The origin of whatever authenticates in front of this host, if it says so.
-
-    This is the origin an operator's browser already uses, so finding it beats
-    asking for it: a field nobody fills is a feature nobody has.
-    """
-    for path in AUTH_SERVER_FILES:
-        try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        found = AUTH_SERVER.search(text)
-        if found:
-            return found.group(1)
-    return ""
-
-
-def _route_exists(port: int, path: str, timeout: float = 1.5) -> bool:
-    """Whether something on this port serves that path at all."""
-    from http.client import HTTPConnection
-    connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        connection.request("GET", path)
-        return connection.getresponse().status in ROUTE_EXISTS
-    except OSError:
-        return False
-    finally:
-        connection.close()
-
-
-def proxy_path() -> str:
-    """The path a proxy on this host serves its own loopback ports under.
-
-    Claimed only when that proxy actually answers. A path nothing serves is
-    exactly the confident, broken address this console printed once already,
-    so an unanswered probe means no address rather than a guess.
-    """
-    base = (os.environ.get("BRAIN_DAEMON_JUPYTER_BASE_URL") or "").rstrip("/")
-    port = os.environ.get("BRAIN_DAEMON_JUPYTER_PORT") or ""
-    if not base.startswith("/") or not port.isdigit():
-        return ""
-    if not _route_exists(int(port), f"{base}/server-proxy/servers-info"):
-        return ""
-    return f"{base}/proxy/{{port}}/"
-
-
-def detected_public_base() -> str:
-    """How a browser reaches a loopback port of this host, worked out from here.
-
-    Both halves have to be found: the gateway that fronts the machine, and the
-    path it serves this host under. One without the other is not an address.
-    """
-    origin, path = gateway_origin(), proxy_path()
-    return origin + path if origin and path else ""
 
 
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,
