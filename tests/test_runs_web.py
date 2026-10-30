@@ -169,11 +169,27 @@ def test_the_tunnel_command_names_the_port_it_actually_bound(service, monkeypatc
     # Unasked, it uses the address this session arrived on, because that is one
     # the client demonstrably reached; the host's own hostname is not, and
     # printing that gives a command that looks right and does not work.
-    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 198.51.100.10 22")
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 93.184.216.34 22")
     monkeypatch.setenv("USER", "operator")
-    assert service.tunnel().endswith("operator@198.51.100.10")
+    assert service.tunnel().endswith("operator@93.184.216.34")
     monkeypatch.delenv("SSH_CONNECTION")
-    assert service.tunnel().endswith("<this host>"), "with no session there is nothing to name"
+    assert service.tunnel().endswith("<how you reach this host>")
+
+
+@pytest.mark.parametrize("arrival", ["100.64.0.1", "10.4.0.35", "192.168.1.5", "127.0.0.1", "not-an-address"])
+def test_an_address_the_network_will_not_route_is_not_suggested(service, monkeypatch, arrival):
+    """The address this shell arrived on is the server's own, and behind a gateway
+    it is carrier-NAT: an operator copied one and got a connection timed out. A
+    suggestion that looks authoritative and fails is worse than none."""
+    monkeypatch.setenv("SSH_CONNECTION", f"10.1.2.3 55000 {arrival} 22")
+    monkeypatch.setenv("USER", "operator")
+    command = service.tunnel()
+    # The loopback address belongs to the forwarding spec, so read the destination alone.
+    forwarding = f"-L {service.port}:127.0.0.1:{service.port} "
+    assert forwarding in command, command
+    destination = command.split(forwarding, 1)[1]
+    assert destination == "<how you reach this host>", command
+    assert "operator" not in destination and arrival not in destination
 
 
 def test_measuring_is_off_until_the_page_asks_for_it(service):

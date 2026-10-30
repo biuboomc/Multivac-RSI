@@ -17,6 +17,7 @@ them, so a page left open in a browser cannot delete a site's evidence.
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -207,11 +208,14 @@ class Service:
     def tunnel(self, user_host: str = "") -> str:
         """The command that reaches this console from another machine.
 
-        The destination is the one this shell arrived on when that is known,
-        because a control host's own hostname is usually not the name an ssh
-        config reaches it by, and a placeholder is a command nobody can run.
+        The destination is the site profile's ``operator_ssh`` when it has one,
+        because only the deployment knows the name an operator's ssh config
+        reaches it by; failing that, the address this shell arrived on, when
+        the client could dial it again; failing that, a placeholder, because a
+        wrong destination is worse than an obvious blank.
         """
-        return f"ssh -N -L {self.port}:127.0.0.1:{self.port} {user_host or ssh_destination() or '<this host>'}"
+        return (f"ssh -N -L {self.port}:127.0.0.1:{self.port} "
+                f"{user_host or ssh_destination() or '<how you reach this host>'}")
 
     def authorized(self, token: str) -> bool:
         return hmac.compare_digest(token, self.token)
@@ -485,17 +489,26 @@ def _handler(service: Service):
 
 
 def ssh_destination() -> str:
-    """``user@host`` for the machine this shell was reached from, if it was.
+    """``user@host`` for this shell's own arrival address, when that can be dialled.
 
-    SSH_CONNECTION records which of the server's addresses the client dialled,
-    which is the address a tunnel from that client should use. It can still be
-    wrong behind a jump host, so the caller says it is a suggestion.
+    SSH_CONNECTION records which of the server's addresses the client reached,
+    which is not always one the client can reach again: on a cluster behind a
+    gateway it is a carrier-NAT address, and an operator who copied it got a
+    connection timeout. A suggestion that looks authoritative and fails is
+    worse than none, so only a globally routable address is offered; otherwise
+    the destination is the operator's own alias, which only they know.
     """
     connection = (os.environ.get("SSH_CONNECTION") or "").split()
     if len(connection) < 3:
         return ""
+    try:
+        address = ipaddress.ip_address(connection[2])
+    except ValueError:
+        return ""
+    if not address.is_global:
+        return ""
     user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
-    return f"{user}@{connection[2]}" if user else connection[2]
+    return f"{user}@{address}" if user else str(address)
 
 
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,

@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from rsiplat import storage
-from rsiplat.runs import (Console, GROUPS, SizeScan, cache_path, load_sizes, score_text,
-                          site_roots)
+from rsiplat.runs import (Console, GROUPS, SizeScan, cache_path, load_sizes, operator_ssh,
+                          score_text, site_roots)
 from rsiplat.run_facts import list_facts, read_facts
 
 
@@ -480,14 +480,14 @@ def test_the_page_tells_the_operator_to_tunnel_before_it_gives_the_url(tmp_path,
     machine it reaches that machine, where nothing is listening. One operator
     clicked it and could not understand why it failed."""
     runs, store = two_tasks(tmp_path)
-    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 198.51.100.10 22")
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 93.184.216.34 22")
     monkeypatch.setenv("USER", "operator")
     console = Console(runs, store, quiet_s=0.0)
     console.web_console(True)
     try:
         banner = console.web_banner()
         assert banner.index("ssh -N -L") < banner.index("http://127.0.0.1"), banner
-        assert "operator@198.51.100.10" in banner, "the address this session arrived on"
+        assert "operator@93.184.216.34" in banner, "a routable arrival address may be suggested"
         assert "(read-only)" in banner, "a page that may not reclaim says so"
         assert f"{console.web.port}:127.0.0.1:{console.web.port}" in banner
         assert console.message.index("ssh -N -L") < console.message.index("then open")
@@ -502,6 +502,36 @@ def test_a_tunnel_hint_without_an_ssh_session_says_so_rather_than_guessing(tmp_p
     console = Console(runs, store, quiet_s=0.0)
     console.web_console(True)
     try:
-        assert "<this host>" in console.web.tunnel()
+        assert console.web.tunnel().endswith("<how you reach this host>")
     finally:
         console.web_console(False)
+
+
+def test_the_tunnel_names_the_destination_the_site_recorded(tmp_path, monkeypatch):
+    """An operator copied the arrival address out of this banner and got a
+    connection timed out: behind a gateway that address is carrier-NAT and only
+    the server can see it. The route in belongs to the deployment, so when the
+    profile states one it is what the banner prints."""
+    runs, store = two_tasks(tmp_path)
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 100.64.0.1 22")
+    monkeypatch.setenv("USER", "operator")
+    console = Console(runs, store, quiet_s=0.0, operator_ssh="the-alias-that-works")
+    console.web_console(True)
+    try:
+        banner = console.web_banner()
+        assert "the-alias-that-works" in banner and "100.64.0.1" not in banner
+        # With a destination that works there is nothing left to apologise for.
+        assert "however you reach this host" not in console.message
+        assert "the-alias-that-works" in console.message
+    finally:
+        console.web_console(False)
+
+
+def test_the_destination_is_read_from_the_profile_and_is_optional(tmp_path):
+    profile = tmp_path / "site.json"
+    profile.write_text(json.dumps({"operator_ssh": "operator@gateway"}), encoding="utf-8")
+    assert operator_ssh(profile) == "operator@gateway"
+    # A deployment that has not recorded one gets the placeholder, not a guess.
+    profile.write_text(json.dumps({"runs_root": "/srv/runs"}), encoding="utf-8")
+    assert operator_ssh(profile) == ""
+    assert operator_ssh(tmp_path / "absent.json") == ""

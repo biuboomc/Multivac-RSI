@@ -59,8 +59,8 @@ _UNSET = object()
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "rsiplat"
 
 
-def site_roots(site: Path | None = None) -> tuple:
-    """This site's runs root and object store, as its own profile records them.
+def site_profiles(site: Path | None = None):
+    """Every readable site profile, in the order they are searched.
 
     A site profile is local to its deployment and is not committed, so the
     committed template is skipped: it carries placeholder values on purpose.
@@ -70,9 +70,29 @@ def site_roots(site: Path | None = None) -> tuple:
                                     if path.name != "example.json"]
     for profile in profiles:
         try:
-            values = json.loads(Path(profile).read_text(encoding="utf-8"))
+            yield json.loads(Path(profile).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+
+
+def operator_ssh(site: Path | None = None) -> str:
+    """The destination an operator's own ssh reaches this host by, if recorded.
+
+    The console prints a tunnel command, and the running process cannot work
+    out what to put in it: SSH_CONNECTION holds the address the client arrived
+    on, which behind a gateway is carrier-NAT and times out when dialled again.
+    The route in belongs to the deployment, so the site profile states it.
+    """
+    for values in site_profiles(site):
+        destination = values.get("operator_ssh")
+        if isinstance(destination, str) and destination:
+            return destination
+    return ""
+
+
+def site_roots(site: Path | None = None) -> tuple:
+    """This site's runs root and object store, as its own profile records them."""
+    for values in site_profiles(site):
         runs_root = values.get("runs_root")
         rsi_root = (values.get("values") or {}).get("rsi_root")
         if runs_root and rsi_root:
@@ -302,7 +322,7 @@ class Console:
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float, cache: Path | None = None,
                  sizes: bool = False, web_release: bool = False, web_launch: bool = False,
-                 web_port: int = 0):
+                 web_port: int = 0, operator_ssh: str = ""):
         self.runs_root, self.store = Path(runs_root), Path(store)
         #: The runs volume, sampled off the drawing path.
         self.volume = Volume(self.store)
@@ -318,6 +338,8 @@ class Console:
         self.web_launch = bool(web_launch)
         #: The port ``w`` asks for; a fixed one keeps a tunnel usable across sessions.
         self.web_port = int(web_port)
+        #: How an operator reaches this host, so the tunnel command is runnable.
+        self.operator_ssh = str(operator_ssh)
         self.quiet_s = quiet_s
         self.cache = cache
         self.show_sizes = sizes
@@ -554,9 +576,12 @@ class Console:
         open_browser(self.web.url)
         # The URL is on this host's loopback address, so from anywhere else it
         # reaches that machine's own loopback and nothing is listening there.
-        self.message = (f"the page needs a tunnel: run  {self.web.tunnel()}  on your own machine, "
-                        "then open the address in the banner "
-                        "(if that is not how you reach this host, use your own ssh alias)")
+        known = self.operator_ssh or runs_web.ssh_destination()
+        self.message = (f"the page needs a tunnel: run  {self.web.tunnel(self.operator_ssh)}  "
+                        "on your own machine, then open the address in the banner"
+                        + ("" if known else " (the forwarded port is what matters; the destination is "
+                                            "however you reach this host - put it in the site profile "
+                                            "as operator_ssh and this command becomes runnable)"))
 
     def web_banner(self) -> str:
         """The line the list keeps while the page is open; it holds the secret."""
@@ -565,7 +590,7 @@ class Console:
             return ""
         # The tunnel comes first because it is step one: the URL is on this
         # host's loopback address and reaches nothing from anywhere else.
-        return (f"web · 1. on your machine: {service.tunnel()}"
+        return (f"web · 1. on your machine: {service.tunnel(self.operator_ssh)}"
                 f" · 2. open {service.url}"
                 + ("" if service.allow_release else " (read-only)")
                 + " · w closes it")
@@ -1182,16 +1207,19 @@ def main(argv=None) -> int:
     if not runs_root.is_dir():
         print(f"runs root not found: {runs_root}", file=sys.stderr)
         return 2
+    destination = operator_ssh(Path(args.site) if args.site else None)
     if args.web:
         from rsiplat import runs_web
         service = runs_web.serve(runs_root, store, quiet_s=args.quiet_s,
                                  cache=cache_path(runs_root, store), sizes=args.sizes,
                                  port=args.web_port, allow_release=args.web_allow_release,
                                  allow_launch=args.web_allow_launch)
-        print(f"1. on the machine with the browser: {service.tunnel()}")
+        print(f"1. on the machine with the browser: {service.tunnel(destination)}")
         print(f"2. open {service.url}")
-        print("   (the address above is this host's loopback, so the tunnel comes first;")
-        print("    if that destination is not how you reach this host, use your own ssh alias)")
+        print("   (the address above is this host's loopback, so the tunnel comes first)")
+        if not (destination or runs_web.ssh_destination()):
+            print("    the forwarded port is what matters; the destination is however you reach this"
+                  " host - record it as operator_ssh in the site profile to have it printed here")
         if not args.web_allow_release:
             print("read-only; pass --web-allow-release to reclaim storage from the page")
         if not args.web_allow_launch:
@@ -1216,7 +1244,8 @@ def main(argv=None) -> int:
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store),
-                      web_release=args.web_allow_release, web_launch=args.web_allow_launch, web_port=args.web_port)
+                      web_release=args.web_allow_release, web_launch=args.web_allow_launch,
+                      web_port=args.web_port, operator_ssh=destination)
     console.group = args.group
     curses.wrapper(console.loop)
     return 0

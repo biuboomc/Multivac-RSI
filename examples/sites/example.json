@@ -26,6 +26,7 @@
   ],
   "egress_proxy": "http://10.0.0.10:17890",
   "tmp_root": "/var/tmp",
+  "operator_ssh": "operator@control-host.example.org",
   "storage": {
     "min_free_bytes": 322122547200,
     "warn_free_bytes": 536870912000

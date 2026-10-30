@@ -335,3 +335,19 @@ def test_fragments_bind_site_values_and_need_the_fields_they_name(tmp_path):
     profile.pop("egress_proxy")
     with pytest.raises(ValueError, match="needs the site profile's egress_proxy"):
         module.derive_launch(profile, ROOT, "rsibench_aime26_configured", "run-v", patches=["agent_web_access"])
+
+
+def test_a_site_may_record_how_an_operator_reaches_it(tmp_path):
+    """The console prints a tunnel command, and nothing in the running process
+    knows what to put in it: the address a session arrived on is the server's
+    own, and behind a gateway it cannot be dialled back. Only the deployment
+    knows the name an operator's ssh config reaches it by."""
+    module = launcher()
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps({**site(tmp_path), "operator_ssh": "operator@gateway.example.org"}),
+                    encoding="utf-8")
+    assert module.load_site(path)["operator_ssh"] == "operator@gateway.example.org"
+    # It is optional, but an empty one would print a command ending in nothing.
+    path.write_text(json.dumps({**site(tmp_path), "operator_ssh": ""}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        module.load_site(path)
