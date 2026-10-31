@@ -84,14 +84,14 @@ def resolve(group, selections, *, package_root=None, missing=""):
     if not selections:
         return ()
     resolved = []
-    installed = None
+    discovered = None
     for selection in selections:
         name, separator, value = str(selection).partition("=")
         name, value = name.strip(), value.strip()
         if not separator:
-            if installed is None:
-                installed = _installed(group)
-            matches = [entry for entry in installed if entry.name == name]
+            if discovered is None:
+                discovered = installed(group)
+            matches = [entry for entry in discovered if entry.name == name]
             if len(matches) != 1:
                 if missing:
                     raise ValueError(missing + ": " + name)
@@ -112,7 +112,12 @@ def needs_package_root(selection) -> bool:
     return bool(separator) and value.strip().startswith(PACKAGE)
 
 
-def _installed(group):
+def installed(group):
+    """Every installed entry point in one selection group.
+
+    Public because entry-point discovery belongs to this module alone: a caller
+    that reads ``metadata.entry_points`` itself drifts from the grammar here.
+    """
     discovered = metadata.entry_points()
     if hasattr(discovered, "select"):
         return list(discovered.select(group=group))
