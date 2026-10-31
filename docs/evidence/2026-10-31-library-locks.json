@@ -37,6 +37,40 @@
       ]
     },
     {
+      "id": "evalscope",
+      "version": "1.14.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 112,
+      "requirements_sha256": "ab60aaf324aaa7e36640ca0aefc139d62b77424bf2f85cccd142fdaf3c3d1147",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "endpoint_result": {
+        "benchmark": "general_qa, evalscope's own custom-dataset benchmark, three local rows",
+        "eval_type": "server -- 1.14.1 refuses 'service' and names the right one in the error",
+        "samples": 3,
+        "metrics": {
+          "rouge_l_recall": 0.3333,
+          "rouge_l_f1": 0.0833,
+          "bleu_1": 0.0
+        },
+        "also_measured": {
+          "avg_latency_s": 2.2,
+          "avg_output_tps": 13.94,
+          "avg_input_tokens": 12,
+          "avg_output_tokens": 31
+        },
+        "reading": "the scores say more about the fixture than about the model: one-word references against sentence-long answers. What is verified is that evalscope loaded a local set, drove the endpoint, computed BLEU and ROUGE and per-request latency, and wrote a report, offline but for the endpoint",
+        "wall_s": 9.3
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "only the custom-dataset path is exercised; the 219 built-in benchmarks download from ModelScope and none was tried"
+      ]
+    },
+    {
       "id": "guidellm",
       "version": "0.8.1",
       "status": "descriptor_only",

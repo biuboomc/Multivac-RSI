@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "evalscope",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-evalscope-1141-20261031",
+      "requirements": "resolved/evalscope/requirements.lock",
+      "wheelhouse": "resolved/evalscope/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "evalscope",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "from evalscope import TaskConfig; print(TaskConfig.__name__)"
+      ],
+      "packages": {
+        "evalscope": "1.14.1"
+      }
+    }
+  ]
+}

@@ -59,7 +59,7 @@
 | --- | --- | --- | --- | --- |
 | `lm_eval_harness` | EleutherAI/lm-evaluation-harness | standard reproducible LLM benchmarks | `smoke_verified` | 0.4.13 image prepared with 18 hash-locked wheels (plus a 69-wheel CPU image for endpoint evaluations); scored a frozen checkpoint on native ARC Easy test/2. The adapter never imports lm_eval: the image supplies it |
 | `opencompass` | open-compass/OpenCompass | many-model, many-dataset capability evaluation | `descriptor_only` | also the evaluation side DARE depends on |
-| `evalscope` | modelscope/evalscope | LLM and VLM capability, custom evaluation and performance testing | `descriptor_only` |  |
+| `evalscope` | modelscope/evalscope | LLM and VLM capability, custom evaluation and performance testing | `library_locked` | 1.14.1 locked to 112 hashed wheels against python@sha256:78387bc3 and installed offline from them; general_qa over the configured endpoint scored three rows and timed each request in 9.3s (docs/evidence/2026-10-31-library-locks.json) |
 | `lighteval` | huggingface/lighteval | LLM evaluation across several backends | `descriptor_only` |  |
 | `inspect_ai` | UKGovernmentBEIS/inspect_ai | custom LLM and agent evaluation with tool use and multi-turn tasks | `smoke_verified` | trusted native task accepts a frozen policy file; real tool and image smokes and an Agent-owned two-round policy loop verified; official benchmarks and Compute-backed isolation remain unverified |
 | `vlmevalkit` | open-compass/VLMEvalKit | multimodal benchmark evaluation | `descriptor_only` |  |

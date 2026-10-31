@@ -124,7 +124,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "many-model, many-dataset capability evaluation",
                  notes="also the evaluation side DARE depends on"),
     LibraryEntry("eval", "evalscope", "modelscope/evalscope",
-                 "LLM and VLM capability, custom evaluation and performance testing"),
+                 "LLM and VLM capability, custom evaluation and performance testing",
+                 status="library_locked",
+                 notes="1.14.1 locked to 112 hashed wheels against python@sha256:78387bc3 and"
+                       " installed offline from them; general_qa over the configured endpoint"
+                       " scored three rows and timed each request in 9.3s"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "lighteval", "huggingface/lighteval",
                  "LLM evaluation across several backends"),
     LibraryEntry("eval", "inspect_ai", "UKGovernmentBEIS/inspect_ai",
