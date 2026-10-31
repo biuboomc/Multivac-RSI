@@ -20,28 +20,17 @@
 是 `image_prepared`，不再在等什么——每个 digest 和它探到的版本见
 [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
 
-### 还差一个自带非 pip 组件的基座（4 项）
+### 还差一个自带非 pip 组件的基座（1 项）
 
-下面三项同样 `library_locked`、同样跑出了真结果，但**它们的真结果是在加过东西的镜像里跑出来的**，所以写不出 prepare 描述符——`FrameworkImageSpec` 只装 pip 发行包：
-
-- `deepspeed` 在 CPU 加速器上建进程组时即时编译 `deepspeed_shm_comm`，镜像里要有 `g++` 和 `libgomp1`。
-- `browsergym` 装进来的是浏览器驱动而不是浏览器，要一份浏览器二进制加 chromium 的运行时库（playwright 1.44.0 自己的 `install --with-deps` 在这个基座上直接失败，它写的是 Debian 12 的包名；而装完之后不能 purge 掉发行版 chromium，那会把 `libgobject-2.0.so.0` 一起带走）。
-- `ollama` 的 pip 包只是客户端，服务端是 1.5 GB 的 `tar.zst`，和客户端完全不同的版本号。
-
-缺的不是平台能力：`base_image` 本来就可以指任何镜像，`ExistingFrameworkImageSpec`（`kind: "prebuilt"`）还能直接收一个别人建好的镜像。
-缺的是**一个建好并推上去、按 digest 钉死的基座**。
-注意其中一项已经躺在推好的镜像里了：共用的训练镜像装着 deepspeed 0.19.9，探测也确认了这个版本，
-按状态的字面意思它够得上 `image_prepared`。这里仍然把它算作没完成，因为那个镜像里没有 `g++`、
-也没有 `libgomp1`，锁记录里那次 ZeRO 的真结果是在另一个加过这两样的镜像里跑出来的——
-拿那张回执去给它记一个「镜像就绪」，等于记了一个跑不动它的镜像。
-
-2026-11-01 加入第四项 `triton_server`，它缺的东西最明确：PyPI 上的 `tritonserver` 2.73.0 只是
-那个「in-process Python API」的绑定，`import tritonserver` 直接
+这一组原来有四项，2026-10-31 走掉了三项——怎么走的见下面[自带非 pip 组件的镜像怎么做](#自带非-pip-组件的镜像怎么做)。
+剩下的 `triton_server` 缺的东西最明确：PyPI 上的 `tritonserver` 2.73.0 只是那个
+「in-process Python API」的绑定，`import tritonserver` 直接
 `ImportError: libtritonserver.so: cannot open shared object file`。真正的服务端是 NVIDIA 容器里的
 一个 C++ 库，任何 Python index 上都没有，所以 `resolve` 再怎么锁也锁不出来——它要的是一个本来就带着
-Triton 的基座。注意它和上面三项不同：上面三项都已经跑出过真结果，它连 import 都过不去。
+Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑出过真结果，它连 import 都过不去，
+所以它要的不只是一个基座，是先有基座、再拿它去跑出第一个真结果。
 
-`browsergym`、`deepspeed`、`ollama`、`triton_server`
+`triton_server`
 
 ### 已在 GPU 上跑出真结果，还差镜像推送和适配器（9 项）
 
@@ -117,6 +106,39 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `smoke_verified` | 冒烟通过：对真模型端到端跑过一次 |
 | `implemented` | 已实现：接通、被运行用过、有测试覆盖 |
 
+## 自带非 pip 组件的镜像怎么做
+
+`FrameworkImageSpec` 只装 pip 发行包，所以当一个库要的东西 pip 根本给不了时，`prepare` 写不出
+描述符。这不是平台缺能力：`base_image` 本来就可以指任何镜像，而
+`ExistingFrameworkImageSpec`（`kind: "prebuilt"`）可以直接收一个已经建好的镜像，只按 digest 探它
+装了什么，不建也不推。2026-10-31 有三个库是这么过去的：各自建好镜像、按 digest 推到操作者自己的
+仓库、用 `prebuilt` 核对，然后**在那个 digest 里把这个库的真活再跑一遍**——所以它们的证据比只被
+探过版本的那十二个更硬，但它们和那十二个一样还没有适配器。
+
+- `deepspeed`：在 CPU 加速器上建进程组时会即时编译 `deepspeed_shm_comm`，镜像里必须有 `g++` 和
+  `libgomp1`，否则 `init_distributed` 直接 `c++: not found`。补上 g++ 14.2.0 和 libgomp1 之后，
+  ZeRO stage 2 在 gloo 上把一个真模型推了三步，loss 6.6581 → 5.8803。
+  注意共用的那个训练镜像也装着 deepspeed 0.19.9、探测也确认了这个版本——但那个镜像里没有 g++，
+  拿它去记一个「镜像就绪」等于记了一个跑不动它的镜像，所以 `deepspeed` 的记录指的是这个镜像。
+- `browsergym`：pip 装进来的是浏览器驱动，不是浏览器。要用发行版的 chromium 包补齐运行时库，而且
+  **装完不能 purge**——purge 会把 `libgobject-2.0.so.0` 一起带走，playwright 自带的 chrome 随后以
+  127 退出。浏览器本体用 `playwright install chromium` 装；playwright 1.44.0 自己的
+  `install --with-deps` 在这个基座上直接失败，它写的是 Debian 12 的包名，而基座是 Debian 13
+  （`ttf-unifont` 根本没有候选）。补齐之后一次真的 episode 在那个 digest 里跑完：reset 给了全部
+  十五个观测键（含截图），AXTree 先说 `Not clicked`，点环境自己分配的那个 bid 没有 action error，
+  AXTree 再说 `Clicked once`。读观测要用 `browsergym.utils.obs.flatten_axtree_to_str`，因为
+  `axtree_object` 是原始的 CDP 树。
+- `ollama`：pip 包只是客户端，而且和服务端的版本号完全不同——客户端 0.6.3，服务端 v0.40.13，
+  后者是 1.5 GB 的 `tar.zst`，不是 wheel，放在镜像的 `/opt/ollama` 下。补上之后整条路在那个 digest
+  里跑通且完全不出网：`ollama create` 从本地 GGUF 经 Modelfile 建出模型（所以没从 ollama 的
+  registry 拉任何东西），锁住的客户端列出它、读到它的细节（qwen2、630.17M、Q4_K_M）、两次对话都答对。
+  嵌入要服务端带 `--embeddings` 才有，否则答 501。
+
+三个 digest、各自探到的发行包版本、各自的 `prebuilt` 回执、以及在那个 digest 里跑出来的真结果，
+逐条记在
+[`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)；
+描述符在 `examples/framework_images/pjlab_{deepspeed,browsergym,ollama}_existing.json`。
+
 ## 训练（13 项，其中 1 项有代码）
 
 | id | 项目 | 定位 | 状态 | 备注 |
@@ -145,7 +167,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `lmdeploy` | InternLM/lmdeploy | quantization, batch inference and serving | `library_locked` | 0.18.0 locked to 33 hashed wheels against the digest-pinned GPU base; TurboMind loaded the real 14B Qwen3 checkpoint in 26.9s and generated at 248.9 output tokens/s over 8 batched requests, greedy decode byte- identical to transformers' own on all three probes. It keeps the base's torch 2.10.0+cu130 and upgrades transformers to 5.22.1 (docs/evidence/2026-10-31-library-locks.json) |
 | `llama_cpp` | ggml-org/llama.cpp | lightweight GGUF and quantized inference | `image_prepared` | llama-cpp-python 0.3.36 locked to 6 hashed wheels against python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own index, so no compiler is needed. With no network at all it loaded a 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on four threads, answering all three prompts correctly (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `mlx_lm` | ml-explore/mlx-lm | local inference and fine-tuning on Apple Silicon | `descriptor_only` | no Linux GPU unit runs it; only reachable as an endpoint from a developer machine |
-| `ollama` | ollama/ollama | local model management and an API server | `library_locked` | the python package is only a client, and it versions separately: client 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server binary added to the image the whole thing ran with no network at all: `ollama create` built a model from a local GGUF through a Modelfile, so nothing was pulled from ollama's registry, and the locked client listed it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with correct answers in 1.45s. Embeddings answer 501 unless the server is started with --embeddings (docs/evidence/2026-10-31-library-locks.json) |
+| `ollama` | ollama/ollama | local model management and an API server | `image_prepared` | the python package is only a client, and it versions separately: client 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server binary added to the image the whole thing ran with no network at all: `ollama create` built a model from a local GGUF through a Modelfile, so nothing was pulled from ollama's registry, and the locked client listed it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with correct answers in 1.45s. Embeddings answer 501 unless the server is started with --embeddings (docs/evidence/2026-10-31-library-locks.json). An image carrying that server binary under /opt/ollama is now pushed digest-pinned and checked through ExistingFrameworkImageSpec, and the whole run above was repeated inside that exact digest with no network at all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter |
 | `triton_server` | triton-inference-server/server | general serving layer hosting several execution backends | `descriptor_only` |  |
 | `ray_serve` | ray-project/ray | distributed serving: composition, scaling, inference pipelines | `library_locked` | ray 2.59.0 locked to a single hashed wheel against the digest-pinned GPU base, because that base already carries the starlette, fastapi and uvicorn that ray[serve] would otherwise pull; on one H200 a Serve deployment placed a GPU actor, loaded the real 14B Qwen3 checkpoint and answered six sequential HTTP requests at 34.9 output tokens/s, which is transformers' speed inside the actor rather than an engine comparison. No autoscaling and no multi-node placement were exercised (docs/evidence/2026-10-31-library-locks.json) |
 | `tgi` | huggingface/text-generation-inference | model serving | `descriptor_only` | upstream repository is archived; adapt only for an existing deployment |
@@ -173,7 +195,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `aar_sycophancy` | rsiplat | score weights on the sycophancy suite with a capability gate | `implemented` |  |
 | `layer` | rsiplat | evaluate the layer below as this layer's candidate | `implemented` | a multi-layer run is a run config whose evaluation is this plugin |
 | `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` |  |
-| `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `library_locked` | 0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0. A real episode ran with no network at all: reset gave all fifteen observation keys including a screenshot, its own AXTree said `Not clicked`, click on the bid the environment itself assigned returned no action error, and the AXTree then said `Clicked once`. The wheels alone are not enough to do that -- the image needs a browser binary and chromium's runtime libraries (docs/evidence/2026-10-31-library-locks.json) |
+| `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `image_prepared` | 0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0. A real episode ran with no network at all: reset gave all fifteen observation keys including a screenshot, its own AXTree said `Not clicked`, click on the bid the environment itself assigned returned no action error, and the AXTree then said `Clicked once`. The wheels alone are not enough to do that -- the image needs a browser binary and chromium's runtime libraries (docs/evidence/2026-10-31-library-locks.json). Such an image now exists and is pushed digest-pinned: the distribution's own chromium package supplies those libraries and is kept, because purging it takes libgobject-2.0.so.0 with it and playwright's chrome then exits 127, and `playwright install chromium` places the pinned 1117 build -- `install --with-deps` cannot, it names Debian 12 packages and this base is Debian 13. The episode above was repeated inside that exact digest with no network at all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter |
 | `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `image_prepared` | 5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57 log parsers registered. Its grading path needs no container and was run for real: pytest logs this machine actually produced graded to resolved=true and resolved=false as the guard test passed or failed, with PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The container-based evaluation it exists for still needs docker in the unit (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `descriptor_only` |  |
 
@@ -192,6 +214,6 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `transformers` | huggingface/transformers | model implementations, tokenizers, Trainer, basic inference | `image_prepared` | 5.2 in the ROLL base; the LlamaFactory image pins 4.52 or earlier, which is why training and inference use separate images |
 | `peft` | huggingface/peft | LoRA and other parameter-efficient methods, and adapter handling | `image_prepared` | 0.21.2 locked with the shared training lock, 47 hashed wheels against python@sha256:78387bc3; with no network at all a LoRA adapter over q_proj and v_proj left 460,800 of 134,515,008 parameters trainable (0.34%) and six steps moved the loss 6.6581 to 5.4824 in 1.4s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `accelerate` | huggingface/accelerate | multi-device execution, distribution and mixed precision | `image_prepared` | 1.15.0 locked with the shared training lock, 47 hashed wheels against python@sha256:78387bc3; it placed the model and optimizer on cpu and carried the backward pass of the peft run above (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
-| `deepspeed` | deepspeedai/DeepSpeed | ZeRO and memory optimization for distributed training and inference | `library_locked` | 0.19.9 locked with the shared training lock, 47 hashed wheels against python@sha256:78387bc3, but the wheel is not self-sufficient: on a CPU accelerator it JIT-builds deepspeed_shm_comm when the process group comes up, so the image must carry g++ and libgomp1 or init_distributed fails with `c++: not found`. Given those, a ZeRO stage 2 engine on gloo stepped a real model three times, loss 6.6581 to 5.8803 (docs/evidence/2026-10-31-library-locks.json) |
+| `deepspeed` | deepspeedai/DeepSpeed | ZeRO and memory optimization for distributed training and inference | `image_prepared` | 0.19.9 locked with the shared training lock, 47 hashed wheels against python@sha256:78387bc3, but the wheel is not self-sufficient: on a CPU accelerator it JIT-builds deepspeed_shm_comm when the process group comes up, so the image must carry g++ and libgomp1 or init_distributed fails with `c++: not found`. Given those, a ZeRO stage 2 engine on gloo stepped a real model three times, loss 6.6581 to 5.8803 (docs/evidence/2026-10-31-library-locks.json). That image now exists: it adds g++ 14.2.0 and libgomp1 to the same lock, is pushed digest-pinned to the operator's own repository, and was checked through ExistingFrameworkImageSpec rather than built by prepare, because FrameworkImageSpec installs pip distributions only. The ZeRO run above was then repeated inside that exact digest with no network at all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter |
 | `fsdp` | pytorch/pytorch | PyTorch sharding of parameters, gradients and optimizer state | `descriptor_only` | a mechanism inside PyTorch, selected by a trainer rather than installed |
 

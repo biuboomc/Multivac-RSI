@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "heval",
+      "adapter": "browsergym",
+      "image": "{site:user_images}@sha256:338ac55a039655e1e15b0f555a266d9a11e9ddc020c64e9a5b9a66d5e20413a4",
+      "python": "/usr/local/bin/python",
+      "version_package": "browsergym",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import ctypes, glob, browsergym.core; ctypes.CDLL('libgobject-2.0.so.0'); found = glob.glob('/opt/pw/chromium-*/chrome-linux/chrome'); assert found, 'no chromium in the image'; print(found[0])"
+      ],
+      "packages": {
+        "browsergym": "0.14.3",
+        "browsergym-core": "0.14.3",
+        "playwright": "1.44.0",
+        "gymnasium": "1.4.0"
+      }
+    }
+  ]
+}

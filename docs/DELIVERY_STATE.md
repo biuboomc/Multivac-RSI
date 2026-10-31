@@ -30,7 +30,7 @@
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 12 是"已经写好并验证过的数量"。
 
-## 二、另外 12 个库：有锁、有真结果、还没有适配器
+## 二、另外 9 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -39,10 +39,8 @@
 | 契约 | `library_locked` |
 | --- | --- |
 | 训练 | 6（`litgpt`、`megatron_lm`、`ms_swift`、`openrlhf`、`unsloth`、`verl`） |
-| 推理 | 4（`lmdeploy`、`ollama`、`ray_serve`、`sglang`） |
-| 评测 | 1（`browsergym`） |
-| 基础组件 | 1（`deepspeed`） |
-| 合计 | **12** |
+| 推理 | 3（`lmdeploy`、`ray_serve`、`sglang`） |
+| 合计 | **9** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
@@ -69,16 +67,21 @@
 
 **要一次镜像推送**（`prepare` 会 build+push+probe 一步完成）：
 
-- 已经做完的那部分：12 个库在 2026-10-31 推完了镜像，到了 `image_prepared`。推进的是
+- 已经做完的那部分：2026-10-31 这 15 个库全部拿到了钉死镜像，到了 `image_prepared`。推进的是
   操作者自己的镜像仓库（和 worker 镜像同一个），不是共享的项目仓库。每个 digest、锁的
   sha256、以及从推上去的镜像里探回来的发行包版本，逐条记在
   [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
-  到了 `image_prepared` 不等于能用：这 12 个都还没有适配器，运行配置还不能按名字选它们。
-- 还剩 3 个（`deepspeed`、`browsergym`、`ollama`）的镜像需要 pip 装不出来的东西——
-  `g++`+`libgomp1`、浏览器二进制+chromium 运行库、1.5 GB 的服务端二进制。
-  这**不是平台缺能力**：`base_image` 本来就能指任何镜像，
-  `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）还能直接收一个别人建好的镜像。
-  缺的是一个建好推上去、按 digest 钉死的基座。
+  其中 12 个是 `prepare` 一步建+推+探出来的；另外 3 个（`deepspeed`、`browsergym`、`ollama`）
+  的镜像要带 pip 装不出来的东西——`g++`+`libgomp1`、chromium 运行库加浏览器本体、1.5 GB 的
+  服务端二进制——所以是先各自建好、按 digest 推上去，再用
+  `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）核对，做法记在
+  [库支持矩阵](LIBRARY_SUPPORT.md#自带非-pip-组件的镜像怎么做)。
+  这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十二个硬一层。
+  但到了 `image_prepared` 都不等于能用：这 15 个都还没有适配器，运行配置还不能按名字选它们。
+- 还剩 `triton_server` 要一个本来就带 Triton 的基座：PyPI 上的 `tritonserver` 只是
+  in-process API 的绑定，`import tritonserver` 就 `ImportError: libtritonserver.so`，
+  真正的服务端是 NVIDIA 容器里的 C++ 库，任何 index 上都没有。它比上面三项还差一层——
+  那三项都已经跑出过真结果，它连 import 都过不去。
 - 同一条路也解决 3 个不在 pip 索引里的库（`promptfoo` 要 npm，
   `agentbench` 和 `tau_bench` 只在 GitHub）。
 

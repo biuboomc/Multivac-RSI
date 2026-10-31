@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "infer",
+      "adapter": "ollama",
+      "image": "{site:user_images}@sha256:36efcbac7fbdeab117dece3a8869cdb812ff9afe858d6566055dfae18b3c39c2",
+      "python": "/usr/local/bin/python",
+      "version_package": "ollama",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import subprocess, ollama; done = subprocess.run(['/opt/ollama/bin/ollama', '--version'], capture_output=True, text=True); print((done.stdout + done.stderr).strip().splitlines()[-1])"
+      ],
+      "packages": {
+        "ollama": "0.6.3"
+      }
+    }
+  ]
+}

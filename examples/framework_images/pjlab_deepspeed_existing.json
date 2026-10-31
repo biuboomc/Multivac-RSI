@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "train",
+      "adapter": "deepspeed",
+      "image": "{site:user_images}@sha256:abdb3c7f36faf4fa582ea9f1af391d5503dabe7372c9d8d9241eeab3e5aeec41",
+      "python": "/usr/local/bin/python",
+      "version_package": "deepspeed",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import ctypes, shutil, deepspeed; assert shutil.which('c++'), 'no c++ in the image'; ctypes.CDLL('libgomp.so.1'); print(deepspeed.__version__)"
+      ],
+      "packages": {
+        "deepspeed": "0.19.9",
+        "torch": "2.9.1+cpu",
+        "transformers": "5.22.1",
+        "peft": "0.21.2",
+        "accelerate": "1.15.0"
+      }
+    }
+  ]
+}

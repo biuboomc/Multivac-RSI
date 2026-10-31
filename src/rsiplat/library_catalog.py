@@ -190,7 +190,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="no Linux GPU unit runs it; only reachable as an endpoint from a developer machine"),
     LibraryEntry("infer", "ollama", "ollama/ollama",
                  "local model management and an API server",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="the python package is only a client, and it versions separately: client"
                        " 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server"
                        " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server"
@@ -200,7 +200,11 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with"
                        " correct answers in 1.45s. Embeddings answer 501 unless the server is"
                        " started with --embeddings"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". An image carrying that server binary under /opt/ollama is now pushed"
+                       " digest-pinned and checked through ExistingFrameworkImageSpec, and the"
+                       " whole run above was repeated inside that exact digest with no network at"
+                       " all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
                  "general serving layer hosting several execution backends"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
@@ -339,7 +343,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with"
                        " all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0."
                        " A real episode ran with no network at all: reset gave all fifteen"
@@ -348,7 +352,15 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " no action error, and the AXTree then said `Clicked once`. The wheels"
                        " alone are not enough to do that -- the image needs a browser binary and"
                        " chromium's runtime libraries"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Such an image now exists and is pushed digest-pinned: the"
+                       " distribution's own chromium package supplies those libraries and is kept,"
+                       " because purging it takes libgobject-2.0.so.0 with it and playwright's"
+                       " chrome then exits 127, and `playwright install chromium` places the"
+                       " pinned 1117 build -- `install --with-deps` cannot, it names Debian 12"
+                       " packages and this base is Debian 13. The episode above was repeated"
+                       " inside that exact digest with no network at all"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
     LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
                  status="image_prepared",
                  notes="5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57"
@@ -427,14 +439,20 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("base", "deepspeed", "deepspeedai/DeepSpeed",
                  "ZeRO and memory optimization for distributed training and inference",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.19.9 locked with the shared training lock, 47 hashed wheels against"
                        " python@sha256:78387bc3, but the wheel is not self-sufficient: on a CPU"
                        " accelerator it JIT-builds deepspeed_shm_comm when the process group comes"
                        " up, so the image must carry g++ and libgomp1 or init_distributed fails with"
                        " `c++: not found`. Given those, a ZeRO stage 2 engine on gloo stepped a real"
                        " model three times, loss 6.6581 to 5.8803"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". That image now exists: it adds g++ 14.2.0 and libgomp1 to the same"
+                       " lock, is pushed digest-pinned to the operator's own repository, and was"
+                       " checked through ExistingFrameworkImageSpec rather than built by prepare,"
+                       " because FrameworkImageSpec installs pip distributions only. The ZeRO run"
+                       " above was then repeated inside that exact digest with no network at all"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
     LibraryEntry("base", "fsdp", "pytorch/pytorch",
                  "PyTorch sharding of parameters, gradients and optimizer state",
                  notes="a mechanism inside PyTorch, selected by a trainer rather than installed"),

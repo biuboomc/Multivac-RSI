@@ -351,7 +351,7 @@
         "loss_last": 5.8803,
         "seconds": 4.6
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no base image with the toolchain is pinned by digest, so the prepare descriptor cannot be written yet",
@@ -515,7 +515,7 @@
         },
         "action_set": "browsergym.core.action.highlevel.HighLevelActionSet(subsets=['chat','bid'])"
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no base with a browser is pinned by digest, so no prepare descriptor can be written",
@@ -578,7 +578,7 @@
           "message": "This server does not support embeddings. Start it with --embeddings"
         }
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no base carrying the server is pinned by digest, so no prepare descriptor can be written",

@@ -26,6 +26,7 @@
         "from deepeval.metrics import AnswerRelevancyMetric; print(AnswerRelevancyMetric.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "4.3.2"
     },
     {
@@ -54,6 +55,7 @@
         "from evalscope import TaskConfig; print(TaskConfig.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "1.14.1"
     },
     {
@@ -82,6 +84,7 @@
         "import genai_perf; print(genai_perf.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.0.16"
     },
     {
@@ -110,6 +113,7 @@
         "import guidellm; print(guidellm.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.8.1"
     },
     {
@@ -142,6 +146,7 @@
         "import lighteval; print(lighteval.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.13.0"
     },
     {
@@ -171,6 +176,7 @@
         "import llama_cpp; print(llama_cpp.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.3.36"
     },
     {
@@ -201,6 +207,7 @@
         "import opencompass; print(opencompass.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.5.4"
     },
     {
@@ -229,6 +236,7 @@
         "from ragas.metrics.collections import Faithfulness; print(Faithfulness.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.4.3"
     },
     {
@@ -259,6 +267,7 @@
         "import swebench; print(swebench.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "5.0.2"
     },
     {
@@ -291,6 +300,7 @@
         "import peft; print(peft.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "0.21.2"
     },
     {
@@ -323,6 +333,7 @@
         "import peft; print(peft.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "1.15.0"
     },
     {
@@ -354,16 +365,237 @@
         "import trl; print(trl.__name__)"
       ],
       "status": "image_prepared",
+      "verified": "prepared",
       "version": "1.17.1"
+    },
+    {
+      "adapter": "deepspeed",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "carries_beyond_the_lock": [
+        "g++ 14.2.0 and libgomp1, from the distribution's own packages"
+      ],
+      "configuration_sha256": "fcab4acc7530d46ec7a9e21858b94accb16e562a4e94381966e0a0cd0cb32d4b",
+      "descriptor": "examples/framework_images/pjlab_deepspeed_existing.json",
+      "distribution": "deepspeed",
+      "id": "deepspeed",
+      "image": "registry.example/project-gpu/account_images@sha256:abdb3c7f36faf4fa582ea9f1af391d5503dabe7372c9d8d9241eeab3e5aeec41",
+      "locked_wheels": 47,
+      "measured_in_this_digest": {
+        "accelerate": "1.15.0",
+        "deepspeed": {
+          "backend": "gloo",
+          "global_steps": 3,
+          "loss_first": 6.6581,
+          "loss_last": 5.8803,
+          "loss_series": [
+            6.6581,
+            6.2397,
+            5.8803
+          ],
+          "optimizer": "DeepSpeedZeroOptimizer",
+          "seconds": 4.7,
+          "version": "0.19.9",
+          "world_size": 1,
+          "zero_stage": 2
+        },
+        "deepspeed_toolchain": {
+          "cc": "/usr/bin/cc",
+          "cxx": "/usr/bin/c++"
+        },
+        "peft": "0.21.2",
+        "peft_accelerate": {
+          "base_parameters": 134515008,
+          "device": "cpu",
+          "lora_trainable": 460800,
+          "loss_first": 6.6581,
+          "loss_last": 5.4824,
+          "loss_series": [
+            6.6581,
+            6.4678,
+            6.2486,
+            6.0044,
+            5.7458,
+            5.4824
+          ],
+          "seconds": 1.1,
+          "trainable_fraction": 0.003426
+        },
+        "torch": "2.9.1+cpu",
+        "transformers": "5.22.1"
+      },
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name"
+      ],
+      "probed_packages": {
+        "accelerate": "1.15.0",
+        "deepspeed": "0.19.9",
+        "peft": "0.21.2",
+        "torch": "2.9.1+cpu",
+        "transformers": "5.22.1"
+      },
+      "receipt": "runtime/framework_images/20261031/deepspeed_existing.json",
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "role": "train",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import ctypes, shutil, deepspeed; assert shutil.which('c++'), 'no c++ in the image'; ctypes.CDLL('libgomp.so.1'); print(deepspeed.__version__)"
+      ],
+      "smoke_output": "runtime/framework_images/20261031/deepspeed_smoke.json",
+      "status": "image_prepared",
+      "verified": "prebuilt",
+      "version": "0.19.9"
+    },
+    {
+      "adapter": "ollama",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "carries_beyond_the_lock": [
+        "the ollama server v0.40.13 under /opt/ollama -- a 1.5GB tar.zst, not a wheel, versioned separately from the python client"
+      ],
+      "configuration_sha256": "e1a00732cf38822540181cefa45ae16b1e481c4d0191b507225df2c5b7d09035",
+      "descriptor": "examples/framework_images/pjlab_ollama_existing.json",
+      "distribution": "ollama",
+      "id": "ollama",
+      "image": "registry.example/project-gpu/account_images@sha256:36efcbac7fbdeab117dece3a8869cdb812ff9afe858d6566055dfae18b3c39c2",
+      "locked_wheels": 12,
+      "measured_in_this_digest": {
+        "answers": [
+          {
+            "eval_count": 3,
+            "prompt": "Reply with only the number: what is 7 + 5?",
+            "reply": "12",
+            "total_duration_ms": 3945.1
+          },
+          {
+            "eval_count": 2,
+            "prompt": "Reply with only the word: what colour is a ripe banana?",
+            "reply": "Yellow",
+            "total_duration_ms": 2709.7
+          }
+        ],
+        "chat_seconds": 6.66,
+        "client": "0.6.3",
+        "embed": {
+          "message": "This server does not support embeddings. Start it with `--embeddings` (status code: 501)",
+          "status_code": 501
+        },
+        "eval_tokens": 5,
+        "model_details": {
+          "family": "qwen2",
+          "parameter_size": "630.17M",
+          "quantization_level": "Q4_K_M"
+        },
+        "models": [
+          "smoke:latest"
+        ],
+        "tokens_per_second": 0.75
+      },
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name"
+      ],
+      "probed_packages": {
+        "ollama": "0.6.3"
+      },
+      "receipt": "runtime/framework_images/20261031/ollama_existing.json",
+      "requirements_sha256": "3b1c041248a7321d3f48f40fe14f8ad2fcd3432211e57bc07a2f0a4d4243d3e2",
+      "role": "infer",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import subprocess, ollama; done = subprocess.run(['/opt/ollama/bin/ollama', '--version'], capture_output=True, text=True); print((done.stdout + done.stderr).strip().splitlines()[-1])"
+      ],
+      "smoke_output": "runtime/framework_images/20261031/ollama_smoke.json",
+      "status": "image_prepared",
+      "verified": "prebuilt",
+      "version": "0.6.3"
+    },
+    {
+      "adapter": "browsergym",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "carries_beyond_the_lock": [
+        "the distribution's chromium package, installed for its runtime libraries and deliberately kept: purging it takes libgobject-2.0.so.0 with it and playwright's own chrome then exits 127",
+        "playwright's pinned chromium build under /opt/pw/chromium-1117, which `playwright install chromium` downloads and `install --with-deps` cannot place on this base -- it names Debian 12 packages and the base is Debian 13"
+      ],
+      "configuration_sha256": "3b46df8d115d2c1c478dbec6d5ec9c445f574d4caac2ea423b2f33e9879bb3aa",
+      "descriptor": "examples/framework_images/pjlab_browsergym_existing.json",
+      "distribution": "browsergym",
+      "id": "browsergym",
+      "image": "registry.example/project-gpu/account_images@sha256:338ac55a039655e1e15b0f555a266d9a11e9ddc020c64e9a5b9a66d5e20413a4",
+      "locked_wheels": 182,
+      "measured_in_this_digest": {
+        "after": {
+          "last_action_error": "",
+          "reward": 0,
+          "says_clicked": true,
+          "says_not_clicked": false,
+          "terminated": false,
+          "truncated": false
+        },
+        "axtree_is_text": true,
+        "before": {
+          "says_clicked": false,
+          "says_not_clicked": true
+        },
+        "browsergym": "0.14.3",
+        "browsergym_core": "0.14.3",
+        "button_bid": "7",
+        "gymnasium": "1.4.0",
+        "observation_keys": [
+          "active_page_index",
+          "axtree_object",
+          "chat_messages",
+          "dom_object",
+          "elapsed_time",
+          "extra_element_properties",
+          "focused_element_bid",
+          "goal",
+          "goal_object",
+          "last_action",
+          "last_action_error",
+          "open_pages_titles",
+          "open_pages_urls",
+          "screenshot",
+          "url"
+        ],
+        "open_pages_urls": [
+          "file:///page/page.html"
+        ],
+        "playwright": "1.44.0"
+      },
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name"
+      ],
+      "probed_packages": {
+        "browsergym": "0.14.3",
+        "browsergym-core": "0.14.3",
+        "gymnasium": "1.4.0",
+        "playwright": "1.44.0"
+      },
+      "receipt": "runtime/framework_images/20261031/browsergym_existing.json",
+      "requirements_sha256": "c0b3c691b94626d535170fc672e20a39542d74f23a949e40725d0a32e0c064e5",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import ctypes, glob, browsergym.core; ctypes.CDLL('libgobject-2.0.so.0'); found = glob.glob('/opt/pw/chromium-*/chrome-linux/chrome'); assert found, 'no chromium in the image'; print(found[0])"
+      ],
+      "smoke_output": "runtime/framework_images/20261031/browsergym_smoke.json",
+      "status": "image_prepared",
+      "verified": "prebuilt",
+      "version": "0.14.3"
     }
   ],
   "lock_record": "docs/evidence/2026-10-31-library-locks.json",
-  "not_claimed": {
-    "deepspeed": "the training image below carries deepspeed 0.19.9 and the probe confirmed that version, so it would pass for image_prepared on the letter of the status. It is deliberately left at library_locked anyway: on a CPU accelerator deepspeed JIT-builds deepspeed_shm_comm when the process group comes up, this image has no g++ and no libgomp1, and the ZeRO result in the lock record was measured in a derived image that had both. Claiming it from this receipt would claim an image that cannot run it."
-  },
   "prepared": "20261031",
+  "read_carefully": {
+    "an_image_is_not_an_adapter": "image_prepared is as far as any of these goes. None has an entry point, so no run configuration can select one by name, and none counts towards the adapted totals in docs/DELIVERY_STATE.md.",
+    "deepspeed_appears_twice": "the shared training image (verified=prepared, the peft and accelerate records) also carries deepspeed 0.19.9 and the probe confirmed that version there. deepspeed's own record is the prebuilt one, because the training image has no g++ and no libgomp1, and on a CPU accelerator deepspeed JIT-builds deepspeed_shm_comm when the process group comes up. The ZeRO run below is in the image that has both."
+  },
   "receipts": "the unsanitised receipts stay outside git, in the runtime directory named by each record's receipt field.",
   "registry": "the operator's own image repository -- the same one the worker image lives in, not a shared project repository. Rewritten here as registry.example/project-gpu/account_images; the digests are real.",
   "schema_version": 1,
-  "what_this_is": "the twelve locked libraries whose images were built, pushed and probed on 2026-10-31. prepare does build, push and probe in one step: it reads every distribution version back out of the pushed image with importlib.metadata and refuses the image if one differs from the descriptor, so each digest below is an image that really carries the versions beside it."
+  "what_this_is": "all fifteen locked libraries now have a digest-pinned image, built and pushed on 2026-10-31. Every record names the digest its versions were read out of; none of them claims an adapter. Two kinds, and the difference matters: verified=prepared means prepare built, pushed and probed the image in one step, reading every distribution version back out of the pushed image with importlib.metadata and refusing it if one differed from the descriptor. verified=prebuilt means the image carries something pip cannot install, so FrameworkImageSpec could not describe it (it takes pip distributions only); it was built separately, pushed digest-pinned, and checked through ExistingFrameworkImageSpec, which probes a digest without building or pushing. The three prebuilt ones were additionally run inside the pinned digest -- measured_in_this_digest is that run's own output, captured with no network at all -- which the twelve prepared ones were not."
 }
