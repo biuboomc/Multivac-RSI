@@ -5,5 +5,9 @@
     "guidellm": "0.8.1"
   },
   "index_url": "https://pypi.org/simple/",
+  "extra_index_urls": [
+    "https://download.pytorch.org/whl/cpu"
+  ],
+  "constraints": "constraints_guidellm.txt",
   "output_dir": "resolved/guidellm"
 }

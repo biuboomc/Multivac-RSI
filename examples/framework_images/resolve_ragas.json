@@ -5,5 +5,6 @@
     "ragas": "0.4.3"
   },
   "index_url": "https://pypi.org/simple/",
+  "constraints": "constraints_ragas.txt",
   "output_dir": "resolved/ragas"
 }

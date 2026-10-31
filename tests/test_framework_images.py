@@ -238,3 +238,64 @@ def test_a_resolution_proxy_has_to_look_like_one():
     for bad in ({"proxy": ""}, {"no_proxy": ("a,b",)}, {"no_proxy": ("",)}):
         with pytest.raises(ValueError, match="wheel resolution"):
             DockerWheelResolver(**bad)
+
+
+def test_resolution_may_name_a_second_index_and_hold_a_dependency_back(tmp_path):
+    """Two of the first three libraries needed one of these. ragas installs and
+    cannot import, because pip takes a langchain-community release that removed
+    what ragas asks for; guidellm resolves torch's CUDA wheel for a harness that
+    will never see a GPU."""
+    output = tmp_path / "resolved"
+    (tmp_path / "hold.txt").write_text("# ragas 0.4.3 breaks on 0.4.x\nlangchain-community<0.4\n",
+                                       encoding="utf-8")
+    spec = WheelResolutionSpec.from_config({"base_image": "registry/base@sha256:" + "a" * 64,
+        "python": "/usr/bin/python3", "packages": {"demo": "1.0"},
+        "index_url": "https://packages.example/simple", "output_dir": "resolved",
+        "extra_index_urls": ["https://wheels.example/cpu"], "constraints": "hold.txt"}, root=tmp_path)
+    assert spec.extra_index_urls == ("https://wheels.example/cpu",)
+    assert spec.constraints == (tmp_path / "hold.txt").resolve()
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "--dry-run" in argv:
+            (output / "report.json").write_text(json.dumps({"install": [{"metadata": {"name": "demo", "version": "1.0"}}]}))
+        else:
+            with zipfile.ZipFile(output / "wheels" / "demo-1.0-py3-none-any.whl", "w") as archive:
+                archive.writestr("demo-1.0.dist-info/METADATA", "Name: demo\nVersion: 1.0\n")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    result = DockerWheelResolver(run).resolve(spec)
+    assert result["extra_index_urls"] == ["https://wheels.example/cpu"]
+    assert len(result["constraints_sha256"]) == 64
+    # The extra index reaches both steps, because the pinned download needs it too.
+    for argv in calls:
+        assert "PIP_EXTRA_INDEX_URL=https://wheels.example/cpu" in argv
+    # The constraints reach resolution, where they decide something.
+    dry, pinned = calls
+    assert dry[dry.index("-c") + 1] == "/w/constraints.txt"
+    assert "-c" not in pinned, "nothing is resolved from the pinned set, so nothing to constrain"
+    assert (output / "constraints.txt").read_text(encoding="utf-8").endswith("langchain-community<0.4\n")
+
+
+def test_a_constraint_has_to_be_a_constraint(tmp_path):
+    for body, expected in (("", "comment or one name"),
+                           ("# only a comment\n", "comment or one name"),
+                           ("langchain-community\n", "comment or one name"),
+                           ("rm -rf /\n", "comment or one name")):
+        (tmp_path / "hold.txt").write_text(body, encoding="utf-8")
+        with pytest.raises(ValueError, match=expected):
+            WheelResolutionSpec.from_config({"base_image": "registry/base@sha256:" + "a" * 64,
+                "python": "/usr/bin/python3", "packages": {"demo": "1.0"},
+                "index_url": "https://packages.example/simple", "output_dir": "resolved",
+                "constraints": "hold.txt"}, root=tmp_path)
+    with pytest.raises(ValueError, match="escapes the configuration directory"):
+        WheelResolutionSpec.from_config({"base_image": "registry/base@sha256:" + "a" * 64,
+            "python": "/usr/bin/python3", "packages": {"demo": "1.0"},
+            "index_url": "https://packages.example/simple", "output_dir": "resolved",
+            "constraints": "../outside.txt"}, root=tmp_path)
+    with pytest.raises(ValueError, match="extra_index_urls"):
+        WheelResolutionSpec.from_config({"base_image": "registry/base@sha256:" + "a" * 64,
+            "python": "/usr/bin/python3", "packages": {"demo": "1.0"},
+            "index_url": "https://packages.example/simple", "output_dir": "resolved",
+            "extra_index_urls": ["not-a-url"]}, root=tmp_path)

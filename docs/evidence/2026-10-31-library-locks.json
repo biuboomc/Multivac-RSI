@@ -71,6 +71,19 @@
       ]
     },
     {
+      "id": "ragas",
+      "version": "0.4.3",
+      "status": "descriptor_only",
+      "blocked": "the wheel set resolves and installs -- 91 hashed wheels -- and then importing ragas.evaluation dies: ragas/llms/base.py does `from langchain_community.chat_models.vertexai import ChatVertexAI`, and langchain-community 0.4.2 (which is being sunset) no longer has it. ragas declares langchain-community with no upper bound, so pip takes 0.4.2 and the library cannot run. Not our packaging: the same install fails on its own import",
+      "resolved_without_constraints": {
+        "langchain-community": "0.4.2",
+        "langchain-core": "1.7.3",
+        "langchain": "1.4.7"
+      },
+      "fix_attempted": "examples/framework_images/constraints_ragas.txt holds langchain-community below 0.4 and the resolution is being redone with it; 0.3.31 is the last of that line",
+      "why_it_mattered": "the resolver had no way to hold a dependency back, which is half of why extra_index_urls and constraints exist now"
+    },
+    {
       "id": "guidellm",
       "version": "0.8.1",
       "status": "descriptor_only",
@@ -78,7 +91,8 @@
       "also_affects": [
         "lighteval (accelerate -> torch)",
         "opencompass (accelerate -> torch)"
-      ]
+      ],
+      "fix_attempted": "examples/framework_images/constraints_guidellm.txt pins torch==2.9.1+cpu and the descriptor adds https://download.pytorch.org/whl/cpu as an extra index, so the CUDA wheel is never fetched for a harness that drives an endpoint"
     }
   ]
 }

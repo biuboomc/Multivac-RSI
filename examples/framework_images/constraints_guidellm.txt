@@ -1,0 +1,3 @@
+# guidellm requires torch; this harness drives an endpoint and never a GPU,
+# so resolve the CPU build from the extra index rather than the CUDA wheel.
+torch==2.9.1+cpu

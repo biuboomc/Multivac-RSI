@@ -189,6 +189,9 @@ class ExistingFrameworkImageSpec:
                    _smoke_command(raw.get("smoke_command"), python))
 
 
+_CONSTRAINT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:==|<=|>=|<|>|!=|~=)[A-Za-z0-9][A-Za-z0-9_.+!*-]*$")
+
+
 @dataclass(frozen=True)
 class WheelResolutionSpec:
     base_image: str
@@ -197,11 +200,18 @@ class WheelResolutionSpec:
     index_url: str
     trusted_hosts: tuple[str, ...]
     output_dir: Path
+    #: Further indexes to resolve from, for a distribution PyPI has only one
+    #: build of -- torch's CUDA wheel where an evaluation harness wants its CPU one.
+    extra_index_urls: tuple[str, ...] = ()
+    #: A pip constraints file, for holding a dependency back from a release that
+    #: breaks the library asking for it.
+    constraints: Path | None = None
 
     @classmethod
     def from_config(cls, raw: Mapping[str, object], *, root: Path) -> "WheelResolutionSpec":
         required = {"base_image", "python", "packages", "index_url", "output_dir"}
-        if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (required | {"trusted_hosts"}):
+        optional = {"trusted_hosts", "extra_index_urls", "constraints"}
+        if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (required | optional):
             raise ValueError("wheel resolution configuration fields are incomplete or unknown")
         base, python, packages, index_url = (raw[key] for key in ("base_image", "python", "packages", "index_url"))
         if not isinstance(base, str) or not _DIGEST_IMAGE.fullmatch(base):
@@ -224,7 +234,23 @@ class WheelResolutionSpec:
         path = (root / output).resolve()
         if not path.is_relative_to(root.resolve()) or path.is_symlink():
             raise ValueError("wheel resolution output_dir escapes the configuration directory")
-        return cls(base, python, dict(packages), index_url, tuple(trusted), path)
+        extra = raw.get("extra_index_urls", [])
+        if (not isinstance(extra, list) or len(set(extra)) != len(extra)
+                or any(not isinstance(url, str) or not re.fullmatch(r"https?://[^\s]+", url) for url in extra)):
+            raise ValueError("wheel resolution extra_index_urls must be distinct HTTP(S) index URLs")
+        constraints = raw.get("constraints")
+        if constraints is not None:
+            if not isinstance(constraints, str) or not constraints or Path(constraints).is_absolute():
+                raise ValueError("constraints must be a relative path inside the configuration directory")
+            constraints = (root / constraints).resolve()
+            if not constraints.is_relative_to(root.resolve()) or constraints.is_symlink() or not constraints.is_file():
+                raise ValueError("constraints file is missing or escapes the configuration directory")
+            lines = [line.strip() for line in constraints.read_text(encoding="utf-8").splitlines()]
+            kept = [line for line in lines if line and not line.startswith("#")]
+            if not kept or any(not _CONSTRAINT.fullmatch(line) for line in kept):
+                raise ValueError("every constraints line must be a comment or one name and version specifier")
+        return cls(base, python, dict(packages), index_url, tuple(trusted), path,
+                   tuple(extra), constraints)
 
 
 class DockerImageBuilder:
@@ -340,15 +366,21 @@ class DockerWheelResolver(DockerImageBuilder):
         output.mkdir(parents=True, exist_ok=True)
         (output / "wheels").mkdir()
         user = ("--user", f"{os.getuid()}:{os.getgid()}") if hasattr(os, "getuid") else ()
-        prefix = (*self._docker_command, "run", "--rm", *user, *self._egress(),
+        extra = ("-e", "PIP_EXTRA_INDEX_URL=" + " ".join(spec.extra_index_urls)) if spec.extra_index_urls else ()
+        prefix = (*self._docker_command, "run", "--rm", *user, *self._egress(), *extra,
                   "-e", "PIP_INDEX_URL=" + spec.index_url,
                   "-e", "PIP_TRUSTED_HOST=" + " ".join(spec.trusted_hosts),
                   "-e", "PIP_DEFAULT_TIMEOUT=60", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
                   "-e", "HOME=/w", "-v", str(output) + ":/w",
                   "--entrypoint", spec.python, spec.base_image)
         requested = [f"{name}=={version}" for name, version in sorted(spec.packages.items())]
+        held = ()
+        if spec.constraints is not None:
+            # Inside the mount, so the container sees it without a second volume.
+            shutil.copyfile(spec.constraints, output / "constraints.txt")
+            held = ("-c", "/w/constraints.txt")
         self._command((*prefix, "-m", "pip", "install", "--dry-run", "--no-input",
-                       "--report", "/w/report.json", *requested))
+                       *held, "--report", "/w/report.json", *requested))
         pins = pins_from_pip_report(output / "report.json", output / "pins.txt")
         self._command((*prefix, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "/w/wheels",
                        "-r", "/w/pins.txt"))
@@ -358,6 +390,8 @@ class DockerWheelResolver(DockerImageBuilder):
         result = {"base_image": spec.base_image, "python": spec.python,
                   "requested_packages": dict(spec.packages), "resolved_packages": pins,
                   "proxied_egress": self._proxy is not None,
+                  "extra_index_urls": list(spec.extra_index_urls),
+                  "constraints_sha256": _sha256(output / "constraints.txt") if spec.constraints else None,
                   "requirements_sha256": _sha256(output / "requirements.lock")}
         (output / "resolution.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return result
