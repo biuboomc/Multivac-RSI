@@ -118,7 +118,18 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "local inference and fine-tuning on Apple Silicon",
                  notes="no Linux GPU unit runs it; only reachable as an endpoint from a developer machine"),
     LibraryEntry("infer", "ollama", "ollama/ollama",
-                 "local model management and an API server"),
+                 "local model management and an API server",
+                 status="library_locked",
+                 notes="the python package is only a client, and it versions separately: client"
+                       " 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server"
+                       " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server"
+                       " binary added to the image the whole thing ran with no network at all:"
+                       " `ollama create` built a model from a local GGUF through a Modelfile, so"
+                       " nothing was pulled from ollama's registry, and the locked client listed"
+                       " it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with"
+                       " correct answers in 1.45s. Embeddings answer 501 unless the server is"
+                       " started with --embeddings"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
                  "general serving layer hosting several execution backends"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
@@ -222,7 +233,17 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="a multi-layer run is a run config whose evaluation is this plugin"),
     LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
-                 "browser environments with environment-owned scoring"),
+                 "browser environments with environment-owned scoring",
+                 status="library_locked",
+                 notes="0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with"
+                       " all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0."
+                       " A real episode ran with no network at all: reset gave all fifteen"
+                       " observation keys including a screenshot, its own AXTree said"
+                       " `Not clicked`, click on the bid the environment itself assigned returned"
+                       " no action error, and the AXTree then said `Clicked once`. The wheels"
+                       " alone are not enough to do that -- the image needs a browser binary and"
+                       " chromium's runtime libraries"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
                  status="library_locked",
                  notes="5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57"

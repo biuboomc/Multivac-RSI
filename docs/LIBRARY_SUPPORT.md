@@ -14,24 +14,29 @@
 每一条未完成的记录都属于下面四组之一，`tests/test_library_catalog.py` 强制这个覆盖是完整的：
 一条既不是已完成状态、又不出现在任何一组里的记录会让测试失败。
 
-### 只等一次镜像推送或一个适配器（13 项）
+### 只等一次镜像推送（12 项）
 
 这些库已经 `library_locked`：有哈希完整的离线锁、从锁装进钉死基座、并跑出了真结果——训练类跑掉一次真的 loss 下降，推理类真的载入权重生成，评测和性能类对配置的端点跑出真数字。
-它们到不了 `image_prepared` 只是因为 `prepare` 会 build+push+probe 一步完成，而往共享项目 registry 发布镜像需要明确授权；描述符都在 `examples/framework_images/pjlab_*.json`。
+prepare 描述符都写好了，在 `examples/framework_images/pjlab_*.json`，一条命令的事；
+它们到不了 `image_prepared` 只是因为 `prepare` 会 build+push+probe 一步完成，而往共享项目 registry 发布镜像需要明确授权。
 
-其中三项还各有一个自己的拦路石，都记在 `docs/evidence/2026-10-31-library-locks.json` 里：
-`deepspeed` 的 wheel 不自足——CPU 加速器上建进程组时它会即时编译 `deepspeed_shm_comm`，所以镜像里必须有 `g++` 和 `libgomp1`；而 `FrameworkImageSpec` 只装 pip 发行包，这是选基座的事，不是描述符能补的，所以它还缺一个带工具链、按 digest 钉死的基座。
-`genai_perf` 测不了这个端点的流式路径（它对每个 chunk 取 `choices[0]`，而端点最后会发一个 `choices` 为空的 usage chunk），并且它只数 `content`，所以推理模型的解码量它基本看不见：四个请求里 85 个生成 token，它只报了 8 个。
-`lighteval` 要六条约束才解得出来，最后一条 `xxhash==3.5.0` 决定它能不能跑完：它的 detail logger 在主路径上把一个 str 交给 `xxhash.xxh64`，而 python-xxhash 4.0 不再接受 str。它的镜像还需要 `git`，而且建 task registry 时要能出网。
+其中两项另有自己的限制，不影响推送但影响怎么用它：`genai_perf` 测不了这个端点的流式路径，而且只数 `content`，所以推理模型的解码量它基本看不见（四个请求 85 个生成 token，它报了 8 个）；
+`lighteval` 要六条约束才解得出来，最后一条 `xxhash==3.5.0` 决定它能不能跑完，而且它的镜像还需要 `git`、建 task registry 时要能出网。
 
-`accelerate`、`deepeval`、`deepspeed`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`llama_cpp`、`opencompass`、`peft`、`ragas`、`swebench`、`trl`
+`accelerate`、`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`llama_cpp`、`opencompass`、`peft`、`ragas`、`swebench`、`trl`
 
-### 在这台机上能做，排在队里（2 项）
+### 还差一个自带非 pip 组件的基座（3 项）
 
-只需要一个端点或 CPU 就能跑出真结果，`resolve` 的能力都够了，只缺时间。
-`browsergym` 正在解依赖；`ollama` 的 python 包只是客户端（12 个 wheel 已锁），真结果要那个本身不是 wheel 的 ollama 服务端。
+这三项同样 `library_locked`、同样跑出了真结果，但**它们的真结果是在加过东西的镜像里跑出来的**，所以写不出 prepare 描述符——`FrameworkImageSpec` 只装 pip 发行包：
 
-`browsergym`、`ollama`
+- `deepspeed` 在 CPU 加速器上建进程组时即时编译 `deepspeed_shm_comm`，镜像里要有 `g++` 和 `libgomp1`。
+- `browsergym` 装进来的是浏览器驱动而不是浏览器，要一份浏览器二进制加 chromium 的运行时库（playwright 1.44.0 自己的 `install --with-deps` 在这个基座上直接失败，它写的是 Debian 12 的包名；而装完之后不能 purge 掉发行版 chromium，那会把 `libgobject-2.0.so.0` 一起带走）。
+- `ollama` 的 pip 包只是客户端，服务端是 1.5 GB 的 `tar.zst`，和客户端完全不同的版本号。
+
+缺的不是平台能力：`base_image` 本来就可以指任何镜像，`ExistingFrameworkImageSpec`（`kind: "prebuilt"`）还能直接收一个别人建好的镜像。
+缺的是**一个建好并推上去、按 digest 钉死的基座**——和上面一组是同一个推送授权。
+
+`browsergym`、`deepspeed`、`ollama`
 
 ### 要一块 GPU 才能跑出真结果（18 项）
 
@@ -84,7 +89,7 @@
 | `lmdeploy` | InternLM/lmdeploy | quantization, batch inference and serving | `descriptor_only` |  |
 | `llama_cpp` | ggml-org/llama.cpp | lightweight GGUF and quantized inference | `library_locked` | llama-cpp-python 0.3.36 locked to 6 hashed wheels against python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own index, so no compiler is needed. With no network at all it loaded a 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on four threads, answering all three prompts correctly (docs/evidence/2026-10-31-library-locks.json) |
 | `mlx_lm` | ml-explore/mlx-lm | local inference and fine-tuning on Apple Silicon | `descriptor_only` | no Linux GPU unit runs it; only reachable as an endpoint from a developer machine |
-| `ollama` | ollama/ollama | local model management and an API server | `descriptor_only` |  |
+| `ollama` | ollama/ollama | local model management and an API server | `library_locked` | the python package is only a client, and it versions separately: client 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server binary added to the image the whole thing ran with no network at all: `ollama create` built a model from a local GGUF through a Modelfile, so nothing was pulled from ollama's registry, and the locked client listed it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with correct answers in 1.45s. Embeddings answer 501 unless the server is started with --embeddings (docs/evidence/2026-10-31-library-locks.json) |
 | `triton_server` | triton-inference-server/server | general serving layer hosting several execution backends | `descriptor_only` |  |
 | `ray_serve` | ray-project/ray | distributed serving: composition, scaling, inference pipelines | `descriptor_only` |  |
 | `tgi` | huggingface/text-generation-inference | model serving | `descriptor_only` | upstream repository is archived; adapt only for an existing deployment |
@@ -112,7 +117,7 @@
 | `aar_sycophancy` | rsiplat | score weights on the sycophancy suite with a capability gate | `implemented` |  |
 | `layer` | rsiplat | evaluate the layer below as this layer's candidate | `implemented` | a multi-layer run is a run config whose evaluation is this plugin |
 | `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` |  |
-| `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `descriptor_only` |  |
+| `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `library_locked` | 0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0. A real episode ran with no network at all: reset gave all fifteen observation keys including a screenshot, its own AXTree said `Not clicked`, click on the bid the environment itself assigned returned no action error, and the AXTree then said `Clicked once`. The wheels alone are not enough to do that -- the image needs a browser binary and chromium's runtime libraries (docs/evidence/2026-10-31-library-locks.json) |
 | `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `library_locked` | 5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57 log parsers registered. Its grading path needs no container and was run for real: pytest logs this machine actually produced graded to resolved=true and resolved=false as the guard test passed or failed, with PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The container-based evaluation it exists for still needs docker in the unit (docs/evidence/2026-10-31-library-locks.json) |
 | `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `descriptor_only` |  |
 

@@ -339,7 +339,7 @@
           "g++ (Debian 14.2.0)",
           "libgomp1"
         ],
-        "platform_consequence": "FrameworkImageSpec carries pip distributions only, so this is a base-image choice, not something a descriptor can add: deepspeed needs a base that already has the toolchain"
+        "platform_consequence": "FrameworkImageSpec carries pip distributions only, so this is a base-image choice rather than something a descriptor can add. base_image accepts any image, so the fix is a base with the toolchain, built and pushed and pinned by digest"
       },
       "cpu_result": {
         "ran": "deepspeed.initialize with ZeRO stage 2 on gloo, --network=none, 4 CPUs, on a base with g++ and libgomp1 added",
@@ -472,6 +472,119 @@
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
         "the evaluation it exists for is untested: run_evaluation builds a container per instance, which needs docker inside the unit, and the test ids graded here are ours rather than a real instance's"
+      ]
+    },
+    {
+      "id": "browsergym",
+      "version": "0.14.3",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 182,
+      "requirements_sha256": "c0b3c691b94626d535170fc672e20a39542d74f23a949e40725d0a32e0c064e5",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "locked_components": [
+        "browsergym 0.14.3 and its nine sub-packages (core, experiments, miniwob, webarena, webarenalite, webarena-verified, visualwebarena, assistantbench, workarena 0.5.3)",
+        "playwright 1.44.0",
+        "gymnasium 1.4.0",
+        "weblinx-browsergym 0.0.3"
+      ],
+      "image_requirement": {
+        "found": "the wheels install a browser driver, not a browser. Without a browser binary and chromium's runtime libraries no episode can start",
+        "playwright_install_with_deps_fails": "playwright 1.44.0's `install --with-deps` names Debian 12 packages and this base is Debian 13: ttf-unifont and ttf-ubuntu-font-family have no installation candidate, and it aborts with 'Failed to install browsers'",
+        "what_worked": "let apt install the distro chromium so its dependencies come in, then `playwright install chromium` for playwright's own pinned build (chromium-1117)",
+        "do_not_purge": "removing the distro chromium afterwards takes libgobject-2.0.so.0 with it and playwright's chrome exits 127 with 'error while loading shared libraries' -- what the image needs is those libraries, not that browser",
+        "platform_consequence": "the second library here whose image needs something pip cannot deliver (deepspeed needs g++ and libgomp1). This is not a missing platform capability: base_image accepts any image and ExistingFrameworkImageSpec (kind: \"prebuilt\") accepts one built elsewhere. What is missing is a base that carries these things, built and pushed and pinned by digest -- the same authorization the locks are waiting on"
+      },
+      "offline_result": {
+        "ran": "gymnasium.make('browsergym/openended', headless=True) over a local file:// page, --network=none, 4 CPUs",
+        "observation_keys": 15,
+        "page_url": "file:///page/page.html",
+        "before": {
+          "axtree_says_not_clicked": true,
+          "axtree_says_clicked": false
+        },
+        "action": "click('7') -- bid 7 is what the environment assigned to the button, read back out of its own flattened AXTree",
+        "after": {
+          "axtree_says_not_clicked": false,
+          "axtree_says_clicked": true,
+          "last_action_error": "",
+          "reward": 0,
+          "terminated": false,
+          "truncated": false
+        },
+        "action_set": "browsergym.core.action.highlevel.HighLevelActionSet(subsets=['chat','bid'])"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no base with a browser is pinned by digest, so no prepare descriptor can be written",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "none of the real task suites was run: miniwob needs its HTML served, webarena and visualwebarena need hosted sites, workarena needs a ServiceNow instance",
+        "the page here is ours; the environment-owned scoring those suites provide is untested"
+      ]
+    },
+    {
+      "id": "ollama",
+      "version": "0.6.3",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 12,
+      "requirements_sha256": "3b1c041248a7321d3f48f40fe14f8ad2fcd3432211e57bc07a2f0a4d4243d3e2",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "two_versions": {
+        "client": "the pip package, 0.6.3 -- this is what the lock covers",
+        "server": "v0.40.13, a 1.5GB ollama-linux-amd64.tar.zst GitHub release asset; there is no CPU-only slim asset any more, and the file is .tar.zst while this host has no zstd, so it is unpacked in a build stage that installs one"
+      },
+      "image_requirement": {
+        "found": "the wheels give a client and no server, so the locked image alone cannot answer a single request",
+        "needs": [
+          "the ollama server binary and its lib/ollama runners on the image",
+          "LD_LIBRARY_PATH pointing at lib/ollama"
+        ],
+        "platform_consequence": "the third library here whose image needs something pip cannot deliver, alongside deepspeed and browsergym. base_image accepts any image, so the fix is the same: a base carrying the server, built and pushed and pinned by digest"
+      },
+      "offline_result": {
+        "ran": "ollama serve plus `ollama create smoke -f Modelfile`, then the locked python client against 127.0.0.1:11434, --network=none, 4 CPUs",
+        "model_source": "FROM /models/gguf/qwen2.5-0.5b-instruct-q4_k_m.gguf -- a Modelfile over a local file, so no pull from ollama's registry and no network at all",
+        "server_version": "0.40.13",
+        "client_version": "0.6.3",
+        "models_listed": [
+          "smoke:latest"
+        ],
+        "model_details": {
+          "family": "qwen2",
+          "parameter_size": "630.17M",
+          "quantization_level": "Q4_K_M"
+        },
+        "answers": [
+          {
+            "prompt": "what is 7 + 5",
+            "reply": "12",
+            "eval_count": 3,
+            "total_duration_ms": 1327.6
+          },
+          {
+            "prompt": "colour of a ripe banana",
+            "reply": "Yellow",
+            "eval_count": 2,
+            "total_duration_ms": 117.9
+          }
+        ],
+        "chat_seconds": 1.45,
+        "embeddings": {
+          "status_code": 501,
+          "message": "This server does not support embeddings. Start it with --embeddings"
+        }
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no base carrying the server is pinned by digest, so no prepare descriptor can be written",
+        "no platform inference adapter, so nothing a run config can select",
+        "the model management it exists for is untested: nothing was pulled from ollama's registry, no tags, no concurrent requests, no GPU",
+        "embeddings were never obtained, only refused"
       ]
     }
   ]
