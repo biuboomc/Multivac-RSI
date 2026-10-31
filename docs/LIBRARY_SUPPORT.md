@@ -55,13 +55,7 @@ Triton 的基座。注意它和上面三项不同：上面三项都已经跑出�
 
 `litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`sglang`、`unsloth`、`verl`
 
-### 要一块 GPU 才能跑出真结果（1 项）
-
-装得上不等于跑得起来。训练框架要跑完一步、推理框架要真的载入权重，才算 `smoke_verified`；在 CPU 上只能证明可安装。这一组的下一步是 GPU lease，不是打包。
-
-`tensorrt_llm`
-
-### 不在索引里，或在这里跑不了（13 项）
+### 不在索引里，或在这里跑不了（14 项）
 
 不是待办。`resolve` 只从 index 取包，所以其中三项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），PyPI 上的 `agentbench` 0.0.1 和 `promptfoo` 0.2.0 都不是这两个项目——promptfoo 本身是个 Node 工具，要 npm 而不是 pip。
 另外三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
@@ -88,7 +82,30 @@ metadata 同时硬钉 `peft==0.21.2` 和 `transformers==5.20.1`，而 peft 0.21.
 两个 pin 都是 `==`，放宽任何一个都违反它自己的 metadata，所以这不是解析选错了版本，是上游的问题；
 没试过的路是换一个更早的 axolotl 版本。
 
-`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`promptfoo`、`roll`、`slime`、`tau_bench`、`tgi`、`vlmevalkit`
+`tensorrt_llm` 是最后一项，它走得比前面几项都远，最后停在两件和它自己无关的事情上。
+
+先说成功的部分：1.2.1 要 `https://pypi.nvidia.com` 加 PyPI **两个 index** 才解得出来（`colored`
+只在 PyPI 上），60 个 wheel、约 10 GB，在钉死的基座上**完全离线装上了**（90 秒），
+`import tensorrt_llm` 过了，它看得见 H200，链接的是 TensorRT 10.14.1.48。
+
+第一件卡住的事是**它把基座自己的扩展弄坏了**：它用自己钉的 torch 2.9.1+cu128 换掉基座的
+2.10.0+cu130，于是基座里按 2.10/cu130 编出来的 `vllm/_C.abi3.so` 和
+`transformer_engine_torch...so` 全部 `undefined symbol: c10_cuda_check_implementation`。
+这是「什么能和什么共用一个镜像」这个问题最锋利的一个例子：它只能独占一层。
+
+第二件是 engine 根本没建起来。TensorRT-LLM 的 executor worker 会把自己绑到 **CPU 0**，而
+rjob 容器的 cpuset 只给了 `[14, 15]`，于是
+`OSError: [Errno 22] Invalid argument` → `ValueError: CPU number 0 is not eligible; choose
+between [14, 15]` → `RuntimeError: Executor worker returned error`。
+（在此之前还踩了两脚：容器里 OpenMPI 默认走 UCX，`ucp_ep_create failed: Address not valid`，
+要把 MPI 限到 `OMPI_MCA_pml=ob1`/`self,vader`；而且它用 `mpi4py.futures` 起 worker，
+那个机制按**路径**重新 import `__main__`，所以用 stdin heredoc 跑会死在
+`FileNotFoundError: /workspace/<stdin>`，脚本必须是磁盘上的真文件。）
+
+所以它缺的不是一块卡——卡已经给过了。它要的是一个让它能绑 CPU 0 的容器，
+以及一个不和基座抢 torch 的镜像层。
+
+`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`promptfoo`、`roll`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
