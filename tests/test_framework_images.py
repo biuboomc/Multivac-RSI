@@ -196,3 +196,45 @@ def test_configured_resolution_produces_offline_hash_lock(tmp_path):
     assert len(calls) == 2 and "--dry-run" in calls[0] and "--no-deps" in calls[1]
     with pytest.raises(ValueError, match="must be empty"):
         DockerWheelResolver(run).resolve(spec)
+
+
+def test_resolution_reaches_its_index_through_the_site_proxy(tmp_path):
+    """A site whose hosts only reach the internet through a proxy could not
+    resolve a wheel set at all: the one networked step had no way to be given
+    one, and a container here times out without it."""
+    output = tmp_path / "resolved"
+    spec = WheelResolutionSpec.from_config({"base_image": "registry/base@sha256:" + "a" * 64,
+        "python": "/usr/bin/python3", "packages": {"demo": "1.0"},
+        "index_url": "https://packages.example/simple", "output_dir": "resolved"}, root=tmp_path)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "--dry-run" in argv:
+            (output / "report.json").write_text(json.dumps({"install": [{"metadata": {"name": "demo", "version": "1.0"}}]}))
+        else:
+            with zipfile.ZipFile(output / "wheels" / "demo-1.0-py3-none-any.whl", "w") as archive:
+                archive.writestr("demo-1.0.dist-info/METADATA", "Name: demo\nVersion: 1.0\n")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    result = DockerWheelResolver(run, proxy="http://10.0.0.10:17890",
+                                 no_proxy=("mirror.internal",)).resolve(spec)
+    assert result["proxied_egress"] is True
+    for argv in calls:
+        assert "HTTPS_PROXY=http://10.0.0.10:17890" in argv and "HTTP_PROXY=http://10.0.0.10:17890" in argv
+        assert "NO_PROXY=localhost,127.0.0.1,mirror.internal" in argv
+
+    plain = tmp_path / "plain"
+    bare = WheelResolutionSpec.from_config({"base_image": "registry/base@sha256:" + "a" * 64,
+        "python": "/usr/bin/python3", "packages": {"demo": "1.0"},
+        "index_url": "https://packages.example/simple", "output_dir": "plain"}, root=tmp_path)
+    calls.clear()
+    output = plain
+    assert DockerWheelResolver(run).resolve(bare)["proxied_egress"] is False
+    assert not [part for argv in calls for part in argv if "PROXY" in part]
+
+
+def test_a_resolution_proxy_has_to_look_like_one():
+    for bad in ({"proxy": ""}, {"no_proxy": ("a,b",)}, {"no_proxy": ("",)}):
+        with pytest.raises(ValueError, match="wheel resolution"):
+            DockerWheelResolver(**bad)

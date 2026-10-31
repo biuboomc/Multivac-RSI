@@ -307,7 +307,31 @@ class DockerImageBuilder:
 
 
 class DockerWheelResolver(DockerImageBuilder):
-    """Resolve against a pinned base, then produce an offline hash-locked set."""
+    """Resolve against a pinned base, then produce an offline hash-locked set.
+
+    Resolution is the one step that needs the network, and at a site whose hosts
+    reach the internet only through a proxy it needs that proxy -- there was no
+    way to give it one, so `resolve` could not run at such a site at all. The
+    proxy comes from the site profile rather than the configuration, because it
+    is a deployment fact and configurations carry no site values. An index that
+    is reachable without the proxy belongs in the site's ``no_proxy``.
+    """
+
+    def __init__(self, *args, proxy: str | None = None, no_proxy: Sequence[str] = (), **kwargs):
+        super().__init__(*args, **kwargs)
+        if proxy is not None and (not isinstance(proxy, str) or not proxy.strip()):
+            raise ValueError("wheel resolution proxy must be a proxy URL or None")
+        if any(not isinstance(host, str) or not host.strip() or "," in host for host in no_proxy):
+            raise ValueError("wheel resolution no_proxy must be hostnames or addresses")
+        self._proxy = proxy
+        self._no_proxy = tuple(no_proxy)
+
+    def _egress(self) -> tuple[str, ...]:
+        if self._proxy is None:
+            return ()
+        skip = ",".join(("localhost", "127.0.0.1", *self._no_proxy))
+        return ("-e", "HTTPS_PROXY=" + self._proxy, "-e", "HTTP_PROXY=" + self._proxy,
+                "-e", "NO_PROXY=" + skip, "-e", "no_proxy=" + skip)
 
     def resolve(self, spec: WheelResolutionSpec) -> dict[str, object]:
         output = spec.output_dir
@@ -316,7 +340,7 @@ class DockerWheelResolver(DockerImageBuilder):
         output.mkdir(parents=True, exist_ok=True)
         (output / "wheels").mkdir()
         user = ("--user", f"{os.getuid()}:{os.getgid()}") if hasattr(os, "getuid") else ()
-        prefix = (*self._docker_command, "run", "--rm", *user,
+        prefix = (*self._docker_command, "run", "--rm", *user, *self._egress(),
                   "-e", "PIP_INDEX_URL=" + spec.index_url,
                   "-e", "PIP_TRUSTED_HOST=" + " ".join(spec.trusted_hosts),
                   "-e", "PIP_DEFAULT_TIMEOUT=60", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
@@ -333,6 +357,7 @@ class DockerWheelResolver(DockerImageBuilder):
             raise RuntimeError("resolved wheelhouse differs from pip dry-run install set")
         result = {"base_image": spec.base_image, "python": spec.python,
                   "requested_packages": dict(spec.packages), "resolved_packages": pins,
+                  "proxied_egress": self._proxy is not None,
                   "requirements_sha256": _sha256(output / "requirements.lock")}
         (output / "resolution.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return result
@@ -476,7 +501,14 @@ def main() -> None:
     elif args.command == "resolve":
         raw = json.loads(config_text(args.config, args.site))
         spec = WheelResolutionSpec.from_config(raw, root=args.config.parent)
-        DockerWheelResolver(docker_command=shlex.split(args.docker_command)).resolve(spec)
+        proxy, skip = None, ()
+        if args.site is not None:
+            from rsiplat.site_profile import load_site
+            site = load_site(args.site)
+            proxy, skip = site.get("egress_proxy"), tuple(site.get("no_proxy") or ())
+        resolver = DockerWheelResolver(docker_command=shlex.split(args.docker_command),
+                                       proxy=proxy, no_proxy=skip)
+        print(json.dumps(resolver.resolve(spec), indent=2, sort_keys=True))
     else:
         prepare_from_config(args.config, args.output, site=args.site,
                             builder=DockerImageBuilder(docker_command=shlex.split(args.docker_command)))
