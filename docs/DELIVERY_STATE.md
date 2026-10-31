@@ -30,7 +30,7 @@
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 12 是"已经写好并验证过的数量"。
 
-## 二、另外 11 个库：有锁、有真结果、还没有适配器
+## 二、另外 12 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -38,11 +38,11 @@
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 5（`litgpt`、`megatron_lm`、`openrlhf`、`unsloth`、`verl`） |
+| 训练 | 6（`litgpt`、`megatron_lm`、`ms_swift`、`openrlhf`、`unsloth`、`verl`） |
 | 推理 | 4（`lmdeploy`、`ollama`、`ray_serve`、`sglang`） |
 | 评测 | 1（`browsergym`） |
 | 基础组件 | 1（`deepspeed`） |
-| 合计 | **11** |
+| 合计 | **12** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。

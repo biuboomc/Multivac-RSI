@@ -62,7 +62,15 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; "
                        "one SFT step on a tiny offline model verified"),
     LibraryEntry("train", "ms_swift", "modelscope/ms-swift",
-                 "fine-tuning and post-training over a wide model range"),
+                 "fine-tuning and post-training over a wide model range",
+                 status="library_locked",
+                 notes="4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; "
+                       "on one H200 its own swift sft CLI drove 6 steps against the real 14B "
+                       "Qwen3 checkpoint fully offline and wrote a checkpoint, exit 0 in "
+                       "102s. The loss over those six steps is noise, not learning, and the "
+                       "run did not record whether it trained an adapter or the full model. "
+                       "4.6.0 has no swift.llm and no train_type: the tuner selector is "
+                       "tuner_type (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
                  "SFT, LoRA and preference training from config files"),
     LibraryEntry("train", "unsloth", "unslothai/unsloth",

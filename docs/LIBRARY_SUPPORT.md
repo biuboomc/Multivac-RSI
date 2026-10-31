@@ -20,7 +20,7 @@
 是 `image_prepared`，不再在等什么——每个 digest 和它探到的版本见
 [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
 
-### 还差一个自带非 pip 组件的基座（3 项）
+### 还差一个自带非 pip 组件的基座（4 项）
 
 这三项同样 `library_locked`、同样跑出了真结果，但**它们的真结果是在加过东西的镜像里跑出来的**，所以写不出 prepare 描述符——`FrameworkImageSpec` 只装 pip 发行包：
 
@@ -35,9 +35,15 @@
 也没有 `libgomp1`，锁记录里那次 ZeRO 的真结果是在另一个加过这两样的镜像里跑出来的——
 拿那张回执去给它记一个「镜像就绪」，等于记了一个跑不动它的镜像。
 
-`browsergym`、`deepspeed`、`ollama`
+2026-11-01 加入第四项 `triton_server`，它缺的东西最明确：PyPI 上的 `tritonserver` 2.73.0 只是
+那个「in-process Python API」的绑定，`import tritonserver` 直接
+`ImportError: libtritonserver.so: cannot open shared object file`。真正的服务端是 NVIDIA 容器里的
+一个 C++ 库，任何 Python index 上都没有，所以 `resolve` 再怎么锁也锁不出来——它要的是一个本来就带着
+Triton 的基座。注意它和上面三项不同：上面三项都已经跑出过真结果，它连 import 都过不去。
 
-### 已在 GPU 上跑出真结果，还差镜像推送和适配器（8 项）
+`browsergym`、`deepspeed`、`ollama`、`triton_server`
+
+### 已在 GPU 上跑出真结果，还差镜像推送和适配器（9 项）
 
 这一组已经不缺 GPU 了。每一项都有一份哈希完整的离线锁，在钉死的 GPU 基座上**完全离线**装上，并且在一块 H200 上跑出了一个真数字：推理框架是真的载入了那份 14B 的 Qwen3 权重、量过吞吐，并且把贪心解码和 transformers 自己的 generate() 逐字节对过；训练框架是真的走完了若干步优化器，loss 真的在降。
 
@@ -47,18 +53,18 @@
 
 还有一条是关于「装上了」和「跑起来了」不是一回事：unsloth 装得上、也真的训了，但它赖以存在的融合算子和改写过的 autograd 在这个基座上**没有生效**（triton_kernels 和 xformers 版本不对），所以那一次训练实际上等于 peft LoRA，不能拿来给 unsloth 记一个速度。每一项还差什么，逐条写在证据记录的 `not_yet` 里。
 
-`litgpt`、`lmdeploy`、`megatron_lm`、`openrlhf`、`ray_serve`、`sglang`、`unsloth`、`verl`
+`litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`sglang`、`unsloth`、`verl`
 
-### 要一块 GPU 才能跑出真结果（4 项）
+### 要一块 GPU 才能跑出真结果（1 项）
 
 装得上不等于跑得起来。训练框架要跑完一步、推理框架要真的载入权重，才算 `smoke_verified`；在 CPU 上只能证明可安装。这一组的下一步是 GPU lease，不是打包。
 
-`axolotl`、`ms_swift`、`tensorrt_llm`、`triton_server`
+`tensorrt_llm`
 
-### 不在索引里，或在这里跑不了（12 项）
+### 不在索引里，或在这里跑不了（13 项）
 
-不是待办。`resolve` 只从 index 取包，所以前三项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），PyPI 上的 `agentbench` 0.0.1 和 `promptfoo` 0.2.0 都不是这两个项目——promptfoo 本身是个 Node 工具，要 npm 而不是 pip。
-后三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
+不是待办。`resolve` 只从 index 取包，所以其中三项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），PyPI 上的 `agentbench` 0.0.1 和 `promptfoo` 0.2.0 都不是这两个项目——promptfoo 本身是个 Node 工具，要 npm 而不是 pip。
+另外三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
 
 2026-11-01 又有六项挪了进来。前四项的共同点是：**PyPI 上那个名字不是这个项目**，所以 `resolve` 锁的
 会是另一份代码，给它一块 GPU 也没用。
@@ -72,10 +78,17 @@
 - `vlmevalkit` 根本不在 PyPI 上：`vlmeval`、`vlmevalkit`、`VLMEvalKit` 三个名字都是 404。
 
 最后一项是另一种原因：`lmms_eval` 锁得很干净（48 个 wheel，离线装得上），但它是多模态评测框架，
-而这台集群上离线只有一个纯文本的 Qwen3 权重和一个 gpt2，没有任何视觉语言模型，也没有缓存的多模态
+而这台集群上离线只有一份纯文本的 14B Qwen3 权重——`hf_cache` 里那个 gpt2 只有 config.json 和 tokenizer，**一个权重文件都没有**，两个 job 是撞上去才发现的——没有任何视觉语言模型，也没有缓存的多模态
 数据集，而 job 是没有网的。所以它缺的不是 GPU，是一份权重和一份数据。
 
-`agentbench`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`promptfoo`、`roll`、`slime`、`tau_bench`、`tgi`、`vlmevalkit`
+`axolotl` 是第七项，原因又不一样：它**装得上，但上游钉死的那套依赖自己跑不起来**。0.21.1 的
+metadata 同时硬钉 `peft==0.21.2` 和 `transformers==5.20.1`，而 peft 0.21.2 的
+`peft/utils/constants.py` 要 `from transformers import BloomPreTrainedModel`——transformers
+5.20.1 已经不再暴露这个名字。于是 `axolotl train` 在读配置之前就 ImportError 死掉。
+两个 pin 都是 `==`，放宽任何一个都违反它自己的 metadata，所以这不是解析选错了版本，是上游的问题；
+没试过的路是换一个更早的 axolotl 版本。
+
+`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`promptfoo`、`roll`、`slime`、`tau_bench`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -92,7 +105,7 @@
 | id | 项目 | 定位 | 状态 | 备注 |
 | --- | --- | --- | --- | --- |
 | `llamafactory` | hiyouga/LLaMA-Factory | configured SFT, LoRA and preference alignment | `implemented` | 0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; one SFT step on a tiny offline model verified |
-| `ms_swift` | modelscope/ms-swift | fine-tuning and post-training over a wide model range | `descriptor_only` |  |
+| `ms_swift` | modelscope/ms-swift | fine-tuning and post-training over a wide model range | `library_locked` | 4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own swift sft CLI drove 6 steps against the real 14B Qwen3 checkpoint fully offline and wrote a checkpoint, exit 0 in 102s. The loss over those six steps is noise, not learning, and the run did not record whether it trained an adapter or the full model. 4.6.0 has no swift.llm and no train_type: the tuner selector is tuner_type (docs/evidence/2026-10-31-library-locks.json) |
 | `axolotl` | axolotl-ai-cloud/axolotl | SFT, LoRA and preference training from config files | `descriptor_only` |  |
 | `unsloth` | unslothai/unsloth | memory- and speed-oriented fine-tuning and post-training | `library_locked` | 2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to 6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the triton_kernels and xformers it expects do not match this base and it declined to patch the MLP autograd, so no speed or memory claim follows from this run (docs/evidence/2026-10-31-library-locks.json) |
 | `trl` | huggingface/trl | post-training components: SFT, DPO, GRPO | `image_prepared` | 1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu; an SFTTrainer run with no network at all took a 134,515,008-parameter model through twelve supervised steps, loss 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |

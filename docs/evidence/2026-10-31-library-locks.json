@@ -1022,6 +1022,59 @@
         "torch": "unchanged at 2.10.0+cu130",
         "reading": "verl's 9 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
       }
+    },
+    {
+      "id": "ms_swift",
+      "version": "4.6.0",
+      "distribution": "ms-swift",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 16,
+      "requirements_sha256": "c4dddd7ce262a6c2e63125f939cdfd3c96608c748cf9b490a93d89dbf4d6d7d3",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 3s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-ms-swift-20261101-020923-64489042 on one NVIDIA H200",
+        "workload": "`swift sft`, ms-swift's own command-line entry point, run against the local qwen3-14b-answerfact-step2000 checkpoint over a 24-row local chat JSONL for 6 steps -- not a dataset from its hub and not a benchmark",
+        "training": {
+          "command": "swift sft --model <local 14B> --model_type qwen3 --template qwen3 --tuner_backend peft --lora_rank 8 --target_modules q_proj k_proj v_proj o_proj --max_steps 6",
+          "exit_code": 0,
+          "seconds": 102,
+          "logged_steps": 6,
+          "first_loss": 2.826474189758301,
+          "final_loss": 2.778907060623169,
+          "loss_curve": [
+            2.8265,
+            3.8632,
+            5.2864,
+            5.2767,
+            3.8084,
+            2.7789
+          ],
+          "trainer_state": "/var/tmp/swift_out/v0-20261031-181026/checkpoint-6/trainer_state.json"
+        },
+        "reading": "what is verified is that ms-swift's own CLI drives a real training loop against a real 14B checkpoint offline and writes a checkpoint and a trainer state. The loss is NOT evidence of learning: over six steps on twenty-four rows it goes up before it comes down (2.83, 3.86, 5.29, 5.28, 3.81, 2.78), which is noise, not a curve.",
+        "api_drift_found": {
+          "swift.llm": "gone in 4.6.0 -- sft_main, SftArguments and pretrain_main are exported from the top-level `swift` package, and an older `from swift.llm import ...` fails with a bare ModuleNotFoundError that looks like a broken install and is not one",
+          "train_type": "removed; SftArguments has 329 fields and the tuner selector is now `tuner_type`",
+          "model_type_and_template": "both have to be named for this checkpoint: it matches ['qwen3','qwen3_emb','qwen3_reranker'] by model and ['qwen3','deepseek_r1','qwen3_guard','yufeng_xguard','qwen3_thinking','qwen3_nothinking'] by template, and ms-swift refuses to guess",
+          "cost": "three jobs were spent discovering these one at a time"
+        }
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "the run did not record whether those six steps trained a LoRA adapter or the full model: `tuner_type` was left at its default and the checkpoint directory was not read back for an adapter_config.json, so the trainable-parameter count is unknown",
+        "nothing converged: six steps over twenty-four rows with a non-monotonic loss shows the trainer runs, not that a fine-tune works",
+        "none of the reasons to choose ms-swift was exercised: no RLHF trainer, no megatron backend, no sequence parallelism, no export or quantisation path, and none of its own dataset hub"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "trl": "the lock adds trl 0.29.1, datasets 4.8.4 and the aliyun/oss client ms-swift needs for its own hub",
+        "reading": "ms-swift's 16 wheels take the base's torch as they find it"
+      }
     }
   ]
 }
