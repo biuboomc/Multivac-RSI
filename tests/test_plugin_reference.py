@@ -88,9 +88,10 @@ def test_the_same_file_selected_twice_is_imported_once(package):
                                     "b = package:adapters/single.py:MARK"), package_root=package)
     factory = first.load()
     assert second.load() == "single"
-    imported = [name for name in sys.modules if name.startswith(plugin_reference.MODULE_PREFIX)]
-    assert len(imported) == 1, imported
-    assert sys.modules[imported[0]].factory is factory
+    module = sys.modules[factory.__module__]
+    assert module.__name__.startswith(plugin_reference.MODULE_PREFIX)
+    assert module.factory is factory and module.MARK == "single"
+    assert module.__file__ == str((package / "adapters/single.py").resolve())
 
 
 def test_a_reference_may_not_leave_the_task_package(package, tmp_path):

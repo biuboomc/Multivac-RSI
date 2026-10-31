@@ -65,7 +65,7 @@
 | `vlmevalkit` | open-compass/VLMEvalKit | multimodal benchmark evaluation | `descriptor_only` |  |
 | `lmms_eval` | EvolvingLMMs-Lab/lmms-eval | text, image, video and audio task evaluation | `descriptor_only` |  |
 | `harbor` | harbor | agent environment evaluation: task execution, trajectories, acceptance | `implemented` | runs the AIME26 weights task; the agent loop and its proxy run on the control host |
-| `ragas` | explodinggradients/ragas | retrieval, answer and pipeline quality for RAG applications | `descriptor_only` |  |
+| `ragas` | explodinggradients/ragas | retrieval, answer and pipeline quality for RAG applications | `library_locked` | 0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with langchain-community held below 0.4 because 0.4.2 removed what ragas/llms/base.py imports; Faithfulness over the configured endpoint scored 1.0 against 0.0 in 12.7s (docs/evidence/2026-10-31-library-locks.json) |
 | `deepeval` | confident-ai/deepeval | metrics, test cases and regression tests for LLM applications and agents | `library_locked` | 4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json) |
 | `promptfoo` | promptfoo/promptfoo | configured comparison, regression and red-teaming of prompts, RAG and agents | `descriptor_only` |  |
 | `solver_checker` | rsiplat | run a submitted solver program and check its certificate | `implemented` | fifteen packages share it: the ten Few Shots probes and the five challenge tasks |

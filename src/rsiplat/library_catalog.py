@@ -147,7 +147,13 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  status="implemented", entrypoint="rsiplat.task_evaluations.harbor:HarborWeightsEvaluation",
                  notes="runs the AIME26 weights task; the agent loop and its proxy run on the control host"),
     LibraryEntry("eval", "ragas", "explodinggradients/ragas",
-                 "retrieval, answer and pipeline quality for RAG applications"),
+                 "retrieval, answer and pipeline quality for RAG applications",
+                 status="library_locked",
+                 notes="0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with"
+                       " langchain-community held below 0.4 because 0.4.2 removed what"
+                       " ragas/llms/base.py imports; Faithfulness over the configured endpoint"
+                       " scored 1.0 against 0.0 in 12.7s"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
                  "metrics, test cases and regression tests for LLM applications and agents",
                  status="library_locked",

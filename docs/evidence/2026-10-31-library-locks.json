@@ -73,15 +73,39 @@
     {
       "id": "ragas",
       "version": "0.4.3",
-      "status": "descriptor_only",
-      "blocked": "the wheel set resolves and installs -- 91 hashed wheels -- and then importing ragas.evaluation dies: ragas/llms/base.py does `from langchain_community.chat_models.vertexai import ChatVertexAI`, and langchain-community 0.4.2 (which is being sunset) no longer has it. ragas declares langchain-community with no upper bound, so pip takes 0.4.2 and the library cannot run. Not our packaging: the same install fails on its own import",
-      "resolved_without_constraints": {
-        "langchain-community": "0.4.2",
-        "langchain-core": "1.7.3",
-        "langchain": "1.4.7"
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 93,
+      "requirements_sha256": "73ea7b69e6a9c8d3ae348d1ff860e0bc9310badbe4a3d20ce7d92bf48dc90429",
+      "constraints_sha256": "6528f97bf0bd5d8de51e767f56ada18fba957b11ea822a5401427f7625db9653",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "what_the_constraint_changed": {
+        "without": {
+          "langchain-community": "0.4.2",
+          "outcome": "install succeeds, `import ragas.evaluation` raises ModuleNotFoundError on langchain_community.chat_models.vertexai"
+        },
+        "with": {
+          "langchain-community": "0.3.31",
+          "outcome": "imports and runs"
+        }
       },
-      "fix_attempted": "examples/framework_images/constraints_ragas.txt holds langchain-community below 0.4 and the resolution is being redone with it; 0.3.31 is the last of that line",
-      "why_it_mattered": "the resolver had no way to hold a dependency back, which is half of why extra_index_urls and constraints exist now"
+      "endpoint_result": {
+        "metric": "ragas.metrics.collections.Faithfulness",
+        "judge": "ragas.llms.llm_factory(provider='openai', client=AsyncOpenAI(base_url=...))",
+        "cases": {
+          "grounded answer": 1.0,
+          "answer that invents a date and a city": 0.0
+        },
+        "separates_grounded_from_invented": true,
+        "wall_s": 12.7
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "only an LLM-judged metric is exercised; the metrics that need embeddings were not, because the configured endpoint was not asked for an embedding model"
+      ]
     },
     {
       "id": "guidellm",
