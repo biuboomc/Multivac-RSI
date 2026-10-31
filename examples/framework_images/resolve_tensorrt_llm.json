@@ -1,0 +1,10 @@
+{
+  "base_image": "{site:gpu_base}",
+  "python": "/usr/bin/python3",
+  "packages": {
+    "tensorrt-llm": "1.2.1"
+  },
+  "index_url": "https://pypi.nvidia.com",
+  "extra_index_urls": ["https://pypi.org/simple/"],
+  "output_dir": "resolved/tensorrt_llm"
+}
