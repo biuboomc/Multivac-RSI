@@ -129,10 +129,11 @@ SETTLED = ("implemented", "smoke_verified", "image_prepared")
 
 
 def test_every_unfinished_library_says_what_it_is_waiting_for():
-    """Thirty-nine rows at descriptor_only or library_locked read as one backlog.
-    They are four different problems, and only one of them is work, so the
+    """The rows at descriptor_only or library_locked read as one backlog.
+    They are several different problems, and only one of them is work, so the
     document groups them and this holds the grouping to the catalog: a row that
-    is neither settled nor in a group fails here rather than going unnoticed."""
+    is neither settled nor in a group fails here rather than going unnoticed,
+    and a group that misstates how many it lists fails too."""
     text = DOC.read_text(encoding="utf-8")
     section = text.partition("## 剩下的在等什么")[2].partition("## 状态的含义")[0]
     assert section.strip(), "the document does not say what the unfinished rows wait for"

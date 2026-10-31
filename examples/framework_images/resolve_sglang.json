@@ -1,0 +1,9 @@
+{
+  "base_image": "{site:gpu_base}",
+  "python": "/usr/bin/python3",
+  "packages": {
+    "sglang": "0.5.6"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "output_dir": "resolved/sglang"
+}

@@ -37,11 +37,21 @@
 
 `browsergym`、`deepspeed`、`ollama`
 
-### 要一块 GPU 才能跑出真结果（18 项）
+### 已在 GPU 上跑出真结果，还差镜像推送和适配器（4 项）
+
+这一组已经不缺 GPU 了。每一项都有一份哈希完整的离线锁，在钉死的 GPU 基座上**完全离线**装上，并且在一块 H200 上跑出了一个真数字：推理框架是真的载入了那份 14B 的 Qwen3 权重、量过吞吐，并且把贪心解码和 transformers 自己的 generate() 逐字节对过；训练框架是真的走完了若干步优化器，loss 真的在降。
+
+还差两件事：**一次镜像推送**（于是没有按 digest 钉死的回执），和**一个平台适配器**（于是运行配置还点不到它）。
+
+锁与锁之间还有一个真实的冲突，记在证据里而不是留给以后踩：sglang 把基座的 torch 2.10.0+cu130 换成它自己钉的 2.9.1+cu128；lmdeploy 不动 torch，但把 transformers 从 5.2.0 升到 5.22.1；litgpt 什么都不动。所以这些锁**不能共用一个镜像**，前两个各自要自己的那一层。
+
+`litgpt`、`lmdeploy`、`ray_serve`、`sglang`
+
+### 要一块 GPU 才能跑出真结果（14 项）
 
 装得上不等于跑得起来。训练框架要跑完一步、推理框架要真的载入权重，才算 `smoke_verified`；在 CPU 上只能证明可安装。这一组的下一步是 GPU lease，不是打包。
 
-`axolotl`、`dare`、`litgpt`、`lmdeploy`、`lmms_eval`、`megatron_lm`、`ms_swift`、`nemo_rl`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`slime`、`tensorrt_llm`、`triton_server`、`unsloth`、`verl`、`vlmevalkit`
+`axolotl`、`dare`、`lmms_eval`、`megatron_lm`、`ms_swift`、`nemo_rl`、`openrlhf`、`roll`、`slime`、`tensorrt_llm`、`triton_server`、`unsloth`、`verl`、`vlmevalkit`
 
 ### 不在索引里，或在这里跑不了（6 项）
 
@@ -76,21 +86,21 @@
 | `slime` | THUDM/slime | RL training with tight training/rollout coupling | `descriptor_only` |  |
 | `nemo_rl` | NVIDIA/NeMo-RL | distributed RL post-training in the NVIDIA stack | `descriptor_only` |  |
 | `megatron_lm` | NVIDIA/Megatron-LM | large-scale pretraining with model and pipeline parallelism | `descriptor_only` |  |
-| `litgpt` | Lightning-AI/litgpt | pretraining, fine-tuning and deployment recipes | `descriptor_only` |  |
+| `litgpt` | Lightning-AI/litgpt | pretraining, fine-tuning and deployment recipes | `library_locked` | 0.5.13 locked to 9 hashed wheels against the digest-pinned GPU base, and the only GPU lock so far that changes nothing the base already carries; on one H200 its own 162,322,944-parameter GPT took 24 optimizer steps, loss 10.9252 to 0.006 and next-token accuracy to 1.0 at 31,769.9 train tokens/s. No checkpoint was converted (docs/evidence/2026-10-31-library-locks.json) |
 
 ## 推理（10 项，其中 1 项有代码）
 
 | id | 项目 | 定位 | 状态 | 备注 |
 | --- | --- | --- | --- | --- |
 | `vllm_batch` | vllm-project/vllm | high-throughput batch generation on a frozen checkpoint | `implemented` | 0.20.2 pinned prebuilt image verified; loads a checkpoint the training adapter produced. The Driver side is a separate service (managed-vllm) |
-| `sglang` | sgl-project/sglang | inference and serving with structured generation | `descriptor_only` |  |
+| `sglang` | sgl-project/sglang | inference and serving with structured generation | `library_locked` | 0.5.6 locked to 46 hashed wheels against the digest-pinned GPU base; on one H200 it served the real 14B Qwen3 checkpoint at 453.9 output tokens/s over 8 concurrent requests, and its greedy decode came out byte-identical to transformers' own on all three probes. It installs torch 2.9.1+cu128 over the base's 2.10.0+cu130 (docs/evidence/2026-10-31-library-locks.json) |
 | `tensorrt_llm` | NVIDIA/TensorRT-LLM | compiled inference for NVIDIA GPUs | `descriptor_only` |  |
-| `lmdeploy` | InternLM/lmdeploy | quantization, batch inference and serving | `descriptor_only` |  |
+| `lmdeploy` | InternLM/lmdeploy | quantization, batch inference and serving | `library_locked` | 0.18.0 locked to 33 hashed wheels against the digest-pinned GPU base; TurboMind loaded the real 14B Qwen3 checkpoint in 26.9s and generated at 248.9 output tokens/s over 8 batched requests, greedy decode byte- identical to transformers' own on all three probes. It keeps the base's torch 2.10.0+cu130 and upgrades transformers to 5.22.1 (docs/evidence/2026-10-31-library-locks.json) |
 | `llama_cpp` | ggml-org/llama.cpp | lightweight GGUF and quantized inference | `image_prepared` | llama-cpp-python 0.3.36 locked to 6 hashed wheels against python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own index, so no compiler is needed. With no network at all it loaded a 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on four threads, answering all three prompts correctly (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `mlx_lm` | ml-explore/mlx-lm | local inference and fine-tuning on Apple Silicon | `descriptor_only` | no Linux GPU unit runs it; only reachable as an endpoint from a developer machine |
 | `ollama` | ollama/ollama | local model management and an API server | `library_locked` | the python package is only a client, and it versions separately: client 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server binary added to the image the whole thing ran with no network at all: `ollama create` built a model from a local GGUF through a Modelfile, so nothing was pulled from ollama's registry, and the locked client listed it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with correct answers in 1.45s. Embeddings answer 501 unless the server is started with --embeddings (docs/evidence/2026-10-31-library-locks.json) |
 | `triton_server` | triton-inference-server/server | general serving layer hosting several execution backends | `descriptor_only` |  |
-| `ray_serve` | ray-project/ray | distributed serving: composition, scaling, inference pipelines | `descriptor_only` |  |
+| `ray_serve` | ray-project/ray | distributed serving: composition, scaling, inference pipelines | `library_locked` | ray 2.59.0 locked to a single hashed wheel against the digest-pinned GPU base, because that base already carries the starlette, fastapi and uvicorn that ray[serve] would otherwise pull; on one H200 a Serve deployment placed a GPU actor, loaded the real 14B Qwen3 checkpoint and answered six sequential HTTP requests at 34.9 output tokens/s, which is transformers' speed inside the actor rather than an engine comparison. No autoscaling and no multi-node placement were exercised (docs/evidence/2026-10-31-library-locks.json) |
 | `tgi` | huggingface/text-generation-inference | model serving | `descriptor_only` | upstream repository is archived; adapt only for an existing deployment |
 
 ## 评测（22 项，其中 10 项有代码）

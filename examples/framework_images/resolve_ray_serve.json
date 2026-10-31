@@ -1,0 +1,9 @@
+{
+  "base_image": "{site:gpu_base}",
+  "python": "/usr/bin/python3",
+  "packages": {
+    "ray": "2.59.0"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "output_dir": "resolved/ray_serve"
+}

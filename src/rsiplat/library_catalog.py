@@ -97,7 +97,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",
                  "large-scale pretraining with model and pipeline parallelism"),
     LibraryEntry("train", "litgpt", "Lightning-AI/litgpt",
-                 "pretraining, fine-tuning and deployment recipes"),
+                 "pretraining, fine-tuning and deployment recipes",
+                 status="library_locked",
+                 notes="0.5.13 locked to 9 hashed wheels against the digest-pinned GPU base, "
+                       "and the only GPU lock so far that changes nothing the base already "
+                       "carries; on one H200 its own 162,322,944-parameter GPT took 24 "
+                       "optimizer steps, loss 10.9252 to 0.006 and next-token accuracy to 1.0 "
+                       "at 31,769.9 train tokens/s. No checkpoint was converted "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     # -- inference ---------------------------------------------------------
     LibraryEntry("infer", "vllm_batch", "vllm-project/vllm",
                  "high-throughput batch generation on a frozen checkpoint",
@@ -105,11 +112,25 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="0.20.2 pinned prebuilt image verified; loads a checkpoint the training adapter "
                        "produced. The Driver side is a separate service (managed-vllm)"),
     LibraryEntry("infer", "sglang", "sgl-project/sglang",
-                 "inference and serving with structured generation"),
+                 "inference and serving with structured generation",
+                 status="library_locked",
+                 notes="0.5.6 locked to 46 hashed wheels against the digest-pinned GPU base; "
+                       "on one H200 it served the real 14B Qwen3 checkpoint at 453.9 output "
+                       "tokens/s over 8 concurrent requests, and its greedy decode came out "
+                       "byte-identical to transformers' own on all three probes. It installs "
+                       "torch 2.9.1+cu128 over the base's 2.10.0+cu130 "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "tensorrt_llm", "NVIDIA/TensorRT-LLM",
                  "compiled inference for NVIDIA GPUs"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
-                 "quantization, batch inference and serving"),
+                 "quantization, batch inference and serving",
+                 status="library_locked",
+                 notes="0.18.0 locked to 33 hashed wheels against the digest-pinned GPU base; "
+                       "TurboMind loaded the real 14B Qwen3 checkpoint in 26.9s and generated "
+                       "at 248.9 output tokens/s over 8 batched requests, greedy decode byte- "
+                       "identical to transformers' own on all three probes. It keeps the "
+                       "base's torch 2.10.0+cu130 and upgrades transformers to 5.22.1 "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "llama_cpp", "ggml-org/llama.cpp",
                  "lightweight GGUF and quantized inference",
                  status="image_prepared",
@@ -143,7 +164,16 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
                  "general serving layer hosting several execution backends"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
-                 "distributed serving: composition, scaling, inference pipelines"),
+                 "distributed serving: composition, scaling, inference pipelines",
+                 status="library_locked",
+                 notes="ray 2.59.0 locked to a single hashed wheel against the digest-pinned "
+                       "GPU base, because that base already carries the starlette, fastapi "
+                       "and uvicorn that ray[serve] would otherwise pull; on one H200 a Serve "
+                       "deployment placed a GPU actor, loaded the real 14B Qwen3 checkpoint "
+                       "and answered six sequential HTTP requests at 34.9 output tokens/s, "
+                       "which is transformers' speed inside the actor rather than an engine "
+                       "comparison. No autoscaling and no multi-node placement were exercised "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "tgi", "huggingface/text-generation-inference",
                  "model serving",
                  notes="upstream repository is archived; adapt only for an existing deployment"),
