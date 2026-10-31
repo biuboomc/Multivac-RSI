@@ -121,18 +121,34 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
     if "worker" in agent:
         # An agent that runs as a local process has no worker to give a source to.
         agent["worker"]["runtime_source_root"] = str(snap)
-    _bind_children(config, site, snap, run_id)
+    _bind_children(config, site, snap, run_id, example.parent)
     leftover = [p for p in PLACEHOLDERS if p in json.dumps(config)]
     if leftover:
         raise ValueError(f"unbound placeholders: {leftover}")
+    if "{site:" in json.dumps(config):
+        # A literal {site: is valid in no field of a bound configuration, and a
+        # run that carries one fails far from its cause: the backend reports an
+        # unparseable value and the controller only sees a lease reach FAILED.
+        raise ValueError("configuration still carries an unbound {site:...} placeholder")
     return config
 
 
-def _bind_children(value, site: dict, snap: Path, run_id: str) -> None:
-    """Replace each ``base_config`` path (a layer stack's base task) with that config bound for this site.
+def _bind_children(value, site: dict, snap: Path, run_id: str, config_dir: Path) -> None:
+    """Bind a layer stack's lower layer: its ``base_config`` and its ``base_patch``.
 
-    The lowest layer run starts from that object with its parent's overlay (its
-    run directory and harness); the base config file is never re-read.
+    Replace each ``base_config`` path (a layer stack's base task) with that config
+    bound for this site. The lowest layer run starts from that object with its
+    parent's overlay (its run directory and harness); the base config file is
+    never re-read.
+
+    A ``base_patch`` file is bound here for the same reason, and it has to be:
+    the layer plugin reads such a path while the controller runs from the
+    snapshot, and the site profile is git-ignored by design, so it is not in that
+    archive and there is nothing there to bind against. A ``{site:NAME}`` left in
+    a patch reaches the compute backend literally, which arrives as an
+    unparseable image rather than as a configuration error. Binding it here also
+    makes the patch the stack records -- ``prepare()`` hashes it into the layer
+    fingerprint -- the patch it ran with, which a path never was.
     """
     if isinstance(value, dict):
         for key, item in value.items():
@@ -144,11 +160,33 @@ def _bind_children(value, site: dict, snap: Path, run_id: str) -> None:
                 # The layer above sets the run directory of the run it starts.
                 child["run_dir"] = str(Path(site["runs_root"]) / run_id / "children" / "unbound")
                 value[key] = child
+            elif key == "base_patch":
+                value[key] = _bind_patch(item, site, snap, run_id, config_dir)
             else:
-                _bind_children(item, site, snap, run_id)
+                _bind_children(item, site, snap, run_id, config_dir)
     elif isinstance(value, list):
         for item in value:
-            _bind_children(item, site, snap, run_id)
+            _bind_children(item, site, snap, run_id, config_dir)
+
+
+def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
+    """Each ``base_patch`` item: a file read and bound, or an object left alone.
+
+    ``{config_dir}`` in such a file is the example's folder, as it is in a
+    ``--patch`` fragment and in the example itself.
+    """
+    items = patch if isinstance(patch, list) else [patch]
+    bound = []
+    for item in items:
+        if not isinstance(item, str):
+            bound.append(item)
+            continue
+        path = Path(item).resolve()
+        if not path.is_relative_to(snap / "examples") or path.suffix != ".json":
+            raise ValueError(f"a base_patch file must name an example JSON patch: {item}")
+        text = path.read_text(encoding="utf-8").replace("{config_dir}", str(config_dir))
+        bound.append(json.loads(_bind_text(text, site, run_id)))
+    return bound if isinstance(patch, list) else bound[0]
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,

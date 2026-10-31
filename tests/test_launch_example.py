@@ -245,7 +245,42 @@ def test_base_config_must_name_an_example(tmp_path):
     module = launcher()
     config = {"task_setup": {"options": {"evaluation": {"options": {"base_config": "/etc/passwd"}}}}}
     with pytest.raises(ValueError, match="example run config"):
-        module._bind_children(config, site(tmp_path), ROOT, "run-x")
+        module._bind_children(config, site(tmp_path), ROOT, "run-x", ROOT / "examples/run_configs")
+
+
+def test_a_base_patch_file_reaches_the_lower_layer_bound(tmp_path):
+    """A patch named by a path used to reach the compute backend unbound.
+
+    The layer plugin reads such a file while the controller runs from the
+    snapshot, which has no site profile in it, so binding has to happen here.
+    """
+    module = launcher()
+    config = module.derive_launch(site(tmp_path), ROOT, "layered_gpqa", "run-b")
+    patches = config["task_setup"]["options"]["evaluation"]["options"]["base_patch"]
+    assert patches and all(isinstance(patch, dict) for patch in patches), \
+        "a base_patch file must be read and bound at launch, not left as a path"
+    assert "{site:" not in json.dumps(config), \
+        "a bound configuration carries no site placeholder, in a patch or anywhere else"
+    # Two of the fragments this example names carry {site:user_images} and
+    # {site:rsi_root}; the profile's own values must stand in their place.
+    values = json.loads(SITE.read_text(encoding="utf-8"))["values"]
+    bound = json.dumps(patches)
+    assert values["user_images"] in bound and values["rsi_root"] in bound
+
+
+def test_a_base_patch_file_must_name_an_example(tmp_path):
+    module = launcher()
+    config = {"task_setup": {"options": {"evaluation": {"options": {"base_patch": ["/etc/passwd"]}}}}}
+    with pytest.raises(ValueError, match="base_patch file"):
+        module._bind_children(config, site(tmp_path), ROOT, "run-x", ROOT / "examples/run_configs")
+
+
+def test_an_inline_base_patch_is_left_as_it_is(tmp_path):
+    module = launcher()
+    inline = {"agent": {"env": {"RSI_DRIVER_RETRIES": "60"}}}
+    config = {"task_setup": {"options": {"evaluation": {"options": {"base_patch": [inline]}}}}}
+    module._bind_children(config, site(tmp_path), ROOT, "run-x", ROOT / "examples/run_configs")
+    assert config["task_setup"]["options"]["evaluation"]["options"]["base_patch"] == [inline]
 
 
 def test_fragments_patch_the_bound_example_in_order(tmp_path):
