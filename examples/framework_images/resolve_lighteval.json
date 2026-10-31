@@ -3,7 +3,8 @@
   "python": "/usr/local/bin/python",
   "packages": {
     "lighteval": "0.13.0",
-    "litellm": "1.106.6"
+    "litellm": "1.106.6",
+    "diskcache": "5.6.3"
   },
   "index_url": "https://pypi.org/simple/",
   "extra_index_urls": [

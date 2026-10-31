@@ -155,6 +155,208 @@
         "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
         "token counts come from a stand-in tokenizer, so they measure the harness and the endpoint's timing rather than the served model's tokenisation"
       ]
+    },
+    {
+      "id": "trl",
+      "version": "1.17.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 54,
+      "requirements_sha256": "ee5b64d99b546b9276dbfc8e7cab94d36fa9e0c51d542a3547015cd44ebe187e",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "constraints": "torch==2.9.1+cpu from the PyTorch CPU index",
+      "cpu_result": {
+        "ran": "trl.SFTTrainer, --network=none, 4 CPUs, HF_HUB_OFFLINE=1",
+        "model": "HuggingFaceTB/SmolLM2-135M-Instruct, staged on disk",
+        "dataset_carrier": "datasets.Dataset built in the process from 32 chat rows",
+        "trainable_parameters": 134515008,
+        "steps": 12,
+        "loss_first": 5.1235,
+        "loss_last": 2.2891,
+        "token_accuracy_first": 0.4107,
+        "token_accuracy_last": 0.6364,
+        "train_runtime_s": 17.55,
+        "samples_per_second": 1.367,
+        "transformers": "5.22.1",
+        "torch": "2.9.1+cpu"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "only SFT: DPO and GRPO were imported but never run",
+        "CPU only; no GPU, no multi-device, no real post-training dataset"
+      ]
+    },
+    {
+      "id": "opencompass",
+      "version": "0.5.4",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 123,
+      "requirements_sha256": "9fc67fa8a7c2b5325e364b2a2719e8d6ecc86a335fa998547535e8dbdfe6f2ec",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "constraints": "pyarrow<18, and torch==2.9.1+cpu from the PyTorch CPU index",
+      "upstream_incompatibility": {
+        "found": "opencompass 0.5.4 requires numpy<2.0.0,>=1.23.4, and datasets pulls pyarrow, whose 18 and later releases need numpy 2 at run time but do not declare it in their metadata",
+        "symptom": "ImportError: pyarrow requires NumPy 2.0 or newer, found 1.26.4",
+        "legal_metadata": true,
+        "held_back_to": "pyarrow<18 (17.0.0 is the last release built against numpy 1)",
+        "verified_after_constraint": "pyarrow 17.0.0, numpy 1.26.4, opencompass 0.5.4 all import"
+      },
+      "endpoint_result": {
+        "ran": "opencompass <config> -w /out --debug, exit 0",
+        "model_class": "opencompass.models.OpenAISDK",
+        "dataset": "opencompass.datasets.CustomDataset over a five-item jsonl carried beside the config, references as lists",
+        "postprocessor": "think_pred with re_pattern '</think>\\s*(.*)', because the model returns its reasoning in the same content field",
+        "evaluator": "EMEvaluator",
+        "score": 100.0,
+        "correct": 5,
+        "items": 5,
+        "wall_s": 25
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "none of the built-in benchmarks was run: they fetch from ModelScope or HuggingFace",
+        "a five-item arithmetic set proves the pipeline, not the library's real coverage"
+      ]
+    },
+    {
+      "id": "genai_perf",
+      "version": "0.0.16",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 70,
+      "requirements_sha256": "e3d233a44ad57a4d6e6d9a90d2c9106803b666fbc509e33d63270d267bd84806",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "entry_points": [
+        "genai-perf",
+        "perf_analyzer"
+      ],
+      "endpoint_result": {
+        "ran": "genai-perf profile --endpoint-type chat --request-count 4 --concurrency 1, real prompts from a jsonl, tokenizer gpt2 staged on disk, exit 0",
+        "requests": 4,
+        "request_latency_ms": {
+          "avg": 1250.45,
+          "min": 925.45,
+          "max": 2136.39,
+          "p50": 969.98
+        },
+        "request_throughput_per_s": 0.8,
+        "output_token_throughput_per_s": 0.8,
+        "input_sequence_length_tokens": 12.75,
+        "output_sequence_length_tokens": 1.0,
+        "wall_s": 11
+      },
+      "upstream_incompatibility": {
+        "found": "genai_perf 0.0.16 reads choices[0] of every streamed chunk (_extract_openai_chat_text_output), and this endpoint ends a stream with a usage-only chunk whose choices are empty",
+        "symptom": "IndexError: list index out of range, after all requests have been sent",
+        "evidence": "its own profile.json: 4 requests, 20 chunks in the first, exactly one with \"choices\": [] carrying the usage block",
+        "worked_around_by": "profiling without --streaming, which costs the TTFT and inter-token-latency metrics"
+      },
+      "measurement_caveat": {
+        "found": "genai-perf counts only the content field, so a reasoning model's decode work is almost invisible to it",
+        "measured": "73 reasoning tokens against 8 text tokens over the four requests: it reports 8 of the 85 tokens the endpoint actually generated",
+        "also": "synthetic prompts made it worse: with random tokens every request spent its whole output budget reasoning (text_tokens 0 at both 64 and 512) and the run measured zero, which is why the smoke feeds real prompts"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform perf adapter, so nothing a run config can select",
+        "streaming metrics (TTFT, inter-token latency) unmeasured against this endpoint",
+        "never pointed at a model we serve ourselves, which is what it is for"
+      ]
+    },
+    {
+      "id": "peft",
+      "version": "0.21.2",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 47,
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "shared_lock": "examples/framework_images/resolve_training_base.json, with pytorch, transformers, accelerate and deepspeed",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "cpu_result": {
+        "ran": "peft.get_peft_model with LoraConfig(r=8, alpha=16, q_proj+v_proj), --network=none, 4 CPUs",
+        "base_parameters": 134515008,
+        "lora_trainable": 460800,
+        "trainable_fraction": 0.003426,
+        "steps": 6,
+        "loss_first": 6.6581,
+        "loss_last": 5.4824,
+        "seconds": 1.4
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "only LoRA: no QLoRA, no adapter merge, no save-and-reload round trip",
+        "CPU only, single process"
+      ]
+    },
+    {
+      "id": "accelerate",
+      "version": "1.15.0",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 47,
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "shared_lock": "examples/framework_images/resolve_training_base.json",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "cpu_result": {
+        "ran": "accelerate.Accelerator(cpu=True).prepare(model, optimizer) and Accelerator.backward over the peft run above",
+        "device": "cpu",
+        "steps": 6,
+        "loss_first": 6.6581,
+        "loss_last": 5.4824
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "the thing it exists for is untested: no multi-device, no distributed launch, no mixed precision, no `accelerate launch`"
+      ]
+    },
+    {
+      "id": "deepspeed",
+      "version": "0.19.9",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 47,
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "shared_lock": "examples/framework_images/resolve_training_base.json",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "image_requirement": {
+        "found": "the wheel is not self-sufficient. On a CPU accelerator DeepSpeed JIT-builds its deepspeed_shm_comm extension when the process group comes up, so the image needs a C++ toolchain at run time, not just at build time",
+        "symptom": "RuntimeError: Error building extension 'deepspeed_shm_comm' ... /bin/sh: 1: c++: not found, on the pinned python slim base",
+        "needs": [
+          "g++ (Debian 14.2.0)",
+          "libgomp1"
+        ],
+        "platform_consequence": "FrameworkImageSpec carries pip distributions only, so this is a base-image choice, not something a descriptor can add: deepspeed needs a base that already has the toolchain"
+      },
+      "cpu_result": {
+        "ran": "deepspeed.initialize with ZeRO stage 2 on gloo, --network=none, 4 CPUs, on a base with g++ and libgomp1 added",
+        "zero_stage": 2,
+        "world_size": 1,
+        "optimizer": "DeepSpeedZeroOptimizer",
+        "steps": 3,
+        "loss_first": 6.6581,
+        "loss_last": 5.8803,
+        "seconds": 4.6
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no base image with the toolchain is pinned by digest, so the prepare descriptor cannot be written yet",
+        "stage 3, offload and multi-rank untested; one rank on gloo is not what ZeRO is for"
+      ]
     }
   ]
 }

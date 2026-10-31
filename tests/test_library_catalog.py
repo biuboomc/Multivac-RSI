@@ -69,16 +69,27 @@ def test_the_evaluation_adapter_descriptors_take_their_status_from_the_catalog()
 
 
 def test_the_document_and_the_catalog_say_the_same_thing():
-    """A matrix in prose drifts from a matrix in code unless something checks."""
+    """A matrix in prose drifts from a matrix in code unless something checks.
+
+    Comparing ids alone was not enough: six rows kept a status the catalog had
+    already moved past, and nothing failed."""
     text = DOC.read_text(encoding="utf-8")
     # Only the five-column entry rows; the status glossary above them is
     # also a table whose first column is in backticks.
-    listed = set(re.findall(r"^\| `([a-z0-9_]+)` \| [^|]+ \| [^|]+ \| `[a-z_]+` \|",
-                            text, flags=re.MULTILINE))
-    assert listed == {item.id for item in library_catalog.CATALOG}, \
-        sorted(listed ^ {item.id for item in library_catalog.CATALOG})
+    rows = {match.group(1): match for match in re.finditer(
+        r"^\| `([a-z0-9_]+)` \| ([^|]*) \| ([^|]*) \| `([a-z_]+)` \| ([^|]*)\|$",
+        text, flags=re.MULTILINE)}
+    assert set(rows) == {item.id for item in library_catalog.CATALOG}, \
+        sorted(set(rows) ^ {item.id for item in library_catalog.CATALOG})
     for item in library_catalog.CATALOG:
-        assert item.status in text, item.status
+        row = rows[item.id]
+        assert row.group(2).strip() == item.project, item.id
+        assert row.group(3).strip() == item.purpose, item.id
+        assert row.group(4) == item.status, \
+            item.id + " is " + item.status + " in the catalog and " + row.group(4) + " in the document"
+        assert row.group(5).strip() == (item.notes or "").strip(), item.id
+    for status in library_catalog.STATUSES:
+        assert status in text, status
 
 
 def test_counts_a_reader_will_quote():

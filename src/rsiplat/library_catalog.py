@@ -68,7 +68,13 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("train", "unsloth", "unslothai/unsloth",
                  "memory- and speed-oriented fine-tuning and post-training"),
     LibraryEntry("train", "trl", "huggingface/trl",
-                 "post-training components: SFT, DPO, GRPO"),
+                 "post-training components: SFT, DPO, GRPO",
+                 status="library_locked",
+                 notes="1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with"
+                       " torch==2.9.1+cpu; an SFTTrainer run with no network at all took a"
+                       " 134,515,008-parameter model through twelve supervised steps, loss"
+                       " 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "verl", "volcengine/verl",
                  "distributed RL post-training: rollout, reward, policy update"),
     LibraryEntry("train", "dare", "dare", "diffusion language model training and alignment",
@@ -122,7 +128,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "The adapter never imports lm_eval: the image supplies it"),
     LibraryEntry("eval", "opencompass", "open-compass/OpenCompass",
                  "many-model, many-dataset capability evaluation",
-                 notes="also the evaluation side DARE depends on"),
+                 status="library_locked",
+                 notes="0.5.4 locked to 123 hashed wheels against python@sha256:78387bc3; it needs"
+                       " pyarrow<18, because it caps numpy below 2.0 while pyarrow 18 and later need"
+                       " numpy 2 at run time without declaring it. Inference, think-tag"
+                       " post-processing, exact-match scoring and the summary table ran end to end"
+                       " over the configured endpoint for a five-item dataset carried beside the"
+                       " config: score 100.00, exit 0, 25s. Also the evaluation side DARE depends on"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "evalscope", "modelscope/evalscope",
                  "LLM and VLM capability, custom evaluation and performance testing",
                  status="library_locked",
@@ -201,7 +214,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
                  "per-request and generation performance analysis",
-                 notes="Perf Analyzer and GenAI-Perf ship together"),
+                 status="library_locked",
+                 notes="0.0.16 locked to 70 hashed wheels against python@sha256:78387bc3, carrying"
+                       " both the genai-perf and perf_analyzer entry points; four requests at"
+                       " concurrency one against the configured endpoint measured 1250.45ms average"
+                       " latency (925.45 to 2136.39) and 0.80 req/s. It cannot profile this endpoint"
+                       " streaming, and it counts only `content`, so a reasoning model's decode work"
+                       " is mostly invisible to it. Perf Analyzer and GenAI-Perf ship together"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     # -- base components ---------------------------------------------------
     LibraryEntry("base", "pytorch", "pytorch/pytorch",
                  "tensors, autograd, and the floor every trainer and engine stands on",
@@ -213,11 +233,30 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="5.2 in the ROLL base; the LlamaFactory image pins 4.52 or earlier, which is why "
                        "training and inference use separate images"),
     LibraryEntry("base", "peft", "huggingface/peft",
-                 "LoRA and other parameter-efficient methods, and adapter handling"),
+                 "LoRA and other parameter-efficient methods, and adapter handling",
+                 status="library_locked",
+                 notes="0.21.2 locked with the shared training lock, 47 hashed wheels against"
+                       " python@sha256:78387bc3; with no network at all a LoRA adapter over q_proj"
+                       " and v_proj left 460,800 of 134,515,008 parameters trainable (0.34%) and six"
+                       " steps moved the loss 6.6581 to 5.4824 in 1.4s"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("base", "accelerate", "huggingface/accelerate",
-                 "multi-device execution, distribution and mixed precision"),
+                 "multi-device execution, distribution and mixed precision",
+                 status="library_locked",
+                 notes="1.15.0 locked with the shared training lock, 47 hashed wheels against"
+                       " python@sha256:78387bc3; it placed the model and optimizer on cpu and carried"
+                       " the backward pass of the peft run above"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("base", "deepspeed", "deepspeedai/DeepSpeed",
-                 "ZeRO and memory optimization for distributed training and inference"),
+                 "ZeRO and memory optimization for distributed training and inference",
+                 status="library_locked",
+                 notes="0.19.9 locked with the shared training lock, 47 hashed wheels against"
+                       " python@sha256:78387bc3, but the wheel is not self-sufficient: on a CPU"
+                       " accelerator it JIT-builds deepspeed_shm_comm when the process group comes"
+                       " up, so the image must carry g++ and libgomp1 or init_distributed fails with"
+                       " `c++: not found`. Given those, a ZeRO stage 2 engine on gloo stepped a real"
+                       " model three times, loss 6.6581 to 5.8803"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("base", "fsdp", "pytorch/pytorch",
                  "PyTorch sharding of parameters, gradients and optimizer state",
                  notes="a mechanism inside PyTorch, selected by a trainer rather than installed"),

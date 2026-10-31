@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "opencompass",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-opencompass-054-20261031",
+      "requirements": "resolved/opencompass/requirements.lock",
+      "wheelhouse": "resolved/opencompass/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "opencompass",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import opencompass; print(opencompass.__name__)"
+      ],
+      "packages": {
+        "opencompass": "0.5.4",
+        "pyarrow": "17.0.0",
+        "numpy": "1.26.4"
+      }
+    }
+  ]
+}

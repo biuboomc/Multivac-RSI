@@ -1,3 +1,15 @@
 # lighteval reaches torch through accelerate, and an endpoint-driven evaluation
 # never sees a GPU; resolve the CPU build from the extra index.
 torch==2.9.1+cpu
+# lighteval asks for huggingface-hub>=0.30.2 while its own dependencies cap it
+# below 1.0, so pip walks down from 1.25 one release at a time and the resolve
+# never finishes. Name the version instead of letting it search for it.
+huggingface-hub==0.35.3
+# The AWS trio has exactly one point that satisfies everyone here: litellm wants
+# boto3>=1.43.117, boto3 1.43.117 wants botocore>=1.43.117,<1.44, and the only
+# aiobotocore that reaches botocore 1.43 at all is 3.10.0, which wants
+# botocore>=1.43.115,<1.43.118. So botocore is 1.43.117 or there is no solution --
+# pip found that out the slow way, backtracking until it gave up.
+aiobotocore==3.10.0
+boto3==1.43.117
+botocore==1.43.117
