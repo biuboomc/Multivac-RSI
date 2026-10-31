@@ -799,16 +799,27 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     json.dump(outcome,output,indent=2);output.write('\n')
 
 
+def _overlay_patches(path: Path) -> list:
+    """One overlay file's patches, each kept whole."""
+    from rsiplat.child_runs import overlay_list
+    return overlay_list(json.loads(Path(path).read_text(encoding="utf-8")), "overlay " + str(path))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
     parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")
     parser.add_argument("--check-plugins", action="store_true", help="also import selected task/service factories and validate arguments, without constructing services")
     parser.add_argument('--resume',type=Path,help='explicit native checkpoint continuation manifest; recreates a worker')
-    parser.add_argument("--overlay", type=Path, help="JSON merge patch, or list of them, applied to the config (a parent run's child settings)")
+    parser.add_argument("--overlay", type=Path, action="append", metavar="FILE",
+                        help="JSON merge patch, or list of them, applied to the config; repeat to"
+                             " compose one-dimension fragments in the order given")
     args = parser.parse_args(argv)
     try:
-        overlay = json.loads(args.overlay.read_text(encoding="utf-8")) if args.overlay is not None else None
+        # Patches do not compose, so each file stays a whole patch in its own
+        # right and they are applied in the order the operator named them.
+        overlay = [patch for path in (args.overlay or ())
+                   for patch in _overlay_patches(path)] or None
         config = RunConfig.load(args.config, overlay=overlay)
         from rsiplat.run_resume import RunResume
         resume=RunResume.load(args.resume) if args.resume is not None else None

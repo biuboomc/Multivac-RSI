@@ -1,13 +1,4 @@
 {
-  "agent": {
-    "driver": {
-      "model": "gpt-6.1-sol",
-      "api_key_env": "RSI_GPT_DRIVER_KEY"
-    },
-    "env": {
-      "RSI_SCORE_STOP_RETRIES": "100"
-    }
-  },
   "task_setup": {
     "options": {
       "overrides": {

@@ -84,7 +84,9 @@
         "options": {
           "base_config": "{config_dir}/layered_gpqa_base.json",
           "base_patch": [
-            "{config_dir}/../config_fragments/gpqa_access_infer.json",
+            "{config_dir}/../config_fragments/framework_images_vllm_minicpm.json",
+            "{config_dir}/../config_fragments/inference_vllm_minicpm.json",
+            "{config_dir}/../config_fragments/gpqa_access_infer_setup.json",
             {
               "task_setup": {
                 "options": {

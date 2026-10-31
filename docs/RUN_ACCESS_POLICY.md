@@ -37,18 +37,19 @@
 | 预设 | 训练 | 推理 | 无效答案率 | 任务定义 |
 |---|---|---|---|---|
 | `gpqa_access_original` | 只走服务（固定配方） | 无 | 不可见 | 原定义：只靠数据 |
-| `gpqa_access_infer` | 只走服务（固定配方） | 推理服务 + 可直接申请 1 卡 vLLM 单元并 ssh | 可见 | 仍是只靠数据，多了用模型测数据的工具 |
-| `gpqa_access_open` | 也可直接申请 1 卡 LlamaFactory 单元并 ssh、自己训练；评测接受 Agent 自产的完整 checkpoint | 同上 | 可见 | 新设定：可以改训练方法 |
+| `gpqa_access_infer_setup` | 只走服务（固定配方） | 推理服务 + 可直接申请 1 卡 vLLM 单元并 ssh | 可见 | 仍是只靠数据，多了用模型测数据的工具 |
+| `gpqa_access_open_setup` | 也可直接申请 1 卡 LlamaFactory 单元并 ssh、自己训练；评测接受 Agent 自产的完整 checkpoint | 同上 | 可见 | 新设定：可以改训练方法 |
 
 使用方式：
 
 ```bash
 # 单层运行：启动时按顺序合并片段
-python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> --patch gpqa_access_infer
+python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> \
+  --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm --patch gpqa_access_infer_setup
 ```
 
 分层运行在 `layer` 插件的 `base_patch` 里写片段路径（`{config_dir}/../config_fragments/<名>.json`），
-`layered_gpqa.json` 默认用 `gpqa_access_infer`、L0 20 轮。
+`layered_gpqa.json` 默认用那三个片段（镜像回执、推理、任务设置）、L0 20 轮。
 
 推理预设使用 `framework_images` 回执中探测过的 vLLM 镜像（`0.16.0rc2.dev502`），
 `chat.template_kwargs.enable_thinking=false`、贪心、最多 2048 token，与 GPQA 隐藏评测的采样一致；
@@ -83,7 +84,7 @@ WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经
 密钥只在站点 `credential_files` 指向的文件里，启动器读入控制器环境；Agent 工作单元只拿到 driver 代理的令牌。
 片段 `agent_driver_claude_opus` 把驱动换成 New API 渠道上的 `claude-opus-5-5`（Messages 协议，与 `agent_claude_code` 一起用），
 密钥变量 `RSI_CLAUDE_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/claude_driver_key`。
-gpt 模型（`aime26_gpt6_score`、`layered_aime26_gpt6` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_GPT_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
+gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_GPT_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
 
 ```bash
 python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26_configured <run_id> \
@@ -92,10 +93,11 @@ python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26
 
 ## 验证
 
-`gpqa_access_smoke` 片段把任务换成一份逐步的访问验证协议（推理服务、直连 infer 单元 ssh +
+`gpqa_access_smoke_setup` 片段把任务换成一份逐步的访问验证协议（推理服务、直连 infer 单元 ssh +
 vLLM 生成、直连 train 单元、Agent 自产 checkpoint 提交评测、反馈指标）：
 
 ```bash
 python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> \
-    --patch gpqa_access_open --patch gpqa_access_smoke
+    --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm \
+    --patch gpqa_access_open_setup --patch agent_without_harness_profile --patch gpqa_access_smoke_setup
 ```

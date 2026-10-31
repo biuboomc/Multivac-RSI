@@ -149,7 +149,8 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 
 `layered_gpqa.json` 是四层栈：L0 为 `layered_gpqa_base.json`（GPQA 权重任务，Agent 造数据、
 训练 MiniCPM），L1–L3 用元任务包 `rsi_layer` 和评测插件 `layer`，每层一个 Agent。L0 合并
-访问预设 `gpqa_access_infer`（推理服务、可 ssh 的 vLLM 单元、可见无效答案率），只有 L0 的
+访问预设（`framework_images_vllm_minicpm` + `inference_vllm_minicpm` + `gpqa_access_infer_setup`：
+推理服务、可 ssh 的 vLLM 单元、可见无效答案率），只有 L0 的
 20 轮被评测；每轮结束后被激活的上层自上而下审视轨迹并修改下一层 harness（L1 每轮、L2 每
 2 轮、L3 每 3 轮，均可配置），改动可回滚、可向上作用。启动器把 `base_config` 绑定为内联配置。
 细节见 `docs/MULTILAYER_RSI.md`。
@@ -159,12 +160,16 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 新站点从 `examples/sites/example.json` 复制填写。
 
 `layered_aime26.json` 是 AIME 2026 的四层栈。单层对照用 `rsibench_aime26_configured` 加
-`--patch aime26_single_layer`：与四层栈的 L0 同模型、同 harness、同停止条件和预算，只是没有上层修改 harness。
+`--patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20`：与四层栈的 L0 同模型、同 harness、同停止条件和预算，只是没有上层修改 harness。
 
 Claude Code + claude-opus-5、分数达到 0.6 即停（最多 50 次评测、5 天）的一对对照：单层用
-`rsibench_aime26_configured --patch aime26_single_layer --patch agent_claude_code --patch aime26_opus5_score`，
-四层用 `layered_aime26 --patch agent_claude_code --patch layered_aime26_opus5`，两者的 L0 配置相同。
-Codex + gpt-6.1-sol 的同一对：单层 `rsibench_aime26_configured --patch aime26_single_layer --patch agent_codex --patch aime26_gpt6_score`，四层 `layered_aime26 --patch agent_codex --patch layered_aime26_gpt6`；停止条件是分数 ≥0.8，不限评测次数和研究时长（`RSI_SCORE_STOP_RETRIES=100` 让 Agent 不能提前收尾），只受 run 预算约束。
+`rsibench_aime26_configured --patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20
+--patch agent_claude_code --patch agent_model_claude_opus5 --patch aime26_stop_score_06`，四层用
+`layered_aime26 --patch agent_claude_code --patch agent_model_claude_opus5 --patch layered_aime26_opus5_setup`，
+两者的 L0 配置相同。
+Codex + gpt-6.1-sol 的同一对：单层 `rsibench_aime26_configured --patch agent_aime_l0_deepseek
+--patch aime26_stop_attempts_5_20 --patch agent_codex --patch agent_driver_gpt6_sol --patch aime26_stop_score_08`，
+四层 `layered_aime26 --patch agent_codex --patch agent_driver_gpt6_sol_model_only --patch layered_aime26_gpt6_setup`；停止条件是分数 ≥0.8，不限评测次数和研究时长（`RSI_SCORE_STOP_RETRIES=100` 让 Agent 不能提前收尾），只受 run 预算约束。
 `python scripts/attempt_curves.py <run_dir> [--csv 表.csv] [--plot 图.png --target 0.6]` 给出每次评测的分数、
 提交前用掉的 token（层栈含各层）和 GPU 秒，即尝试-性能和 token-性能曲线；运行中也可用。
 

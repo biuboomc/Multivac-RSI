@@ -26,7 +26,7 @@ single aggregate score. New platform changes must preserve these task-specific
 protocols and rerun the affected branch's contract checks.
 
 The machine-readable adaptation manifest is
-`examples/task_packages/platform_task_registry.json`; validate it with
+`examples/task_packages/five_reproduction_registry.json`; validate it with
 `scripts/validate_platform_task_registry.py` before changing shared contracts.
 
 ## Registry cross-check

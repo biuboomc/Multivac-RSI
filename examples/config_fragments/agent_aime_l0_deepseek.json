@@ -1,0 +1,13 @@
+{
+  "agent": {
+    "driver": {
+      "model": "deepseek-v4.1-flash"
+    },
+    "harness_profile": "{config_dir}/../multilayer/aime_l0/harness",
+    "env": {
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+    }
+  }
+}

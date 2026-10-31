@@ -1,0 +1,23 @@
+{
+  "framework_images": {
+    "schema_version": 1,
+    "images": [
+      {
+        "adapter": "vllm_batch",
+        "image": "{site:user_images}@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "packages": {
+          "vllm": "0.16.0rc2.dev502+gade81f17f.cu130"
+        },
+        "python": "/usr/bin/python3",
+        "role": "infer",
+        "smoke_command": [
+          "/usr/bin/python3",
+          "-c",
+          "import vllm"
+        ],
+        "source": "prebuilt_verified",
+        "version_package": "vllm"
+      }
+    ]
+  }
+}

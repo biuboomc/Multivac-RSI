@@ -1,9 +1,4 @@
 {
-  "agent": {
-    "driver": {
-      "model": "claude-opus-5"
-    }
-  },
   "task_setup": {
     "options": {
       "overrides": {

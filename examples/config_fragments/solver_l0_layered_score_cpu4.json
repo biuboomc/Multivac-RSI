@@ -1,10 +1,4 @@
 {
-  "agent": {
-    "env": {
-      "RSI_DSH_REASONING_EFFORT": "xhigh",
-      "RSI_DSH_REASONING_LEVELS": "{\"high\": \"high\", \"xhigh\": \"xhigh\"}"
-    }
-  },
   "task_setup": {
     "options": {
       "evaluation": {

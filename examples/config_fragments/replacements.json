@@ -1,0 +1,62 @@
+{
+  "schema_version": "rsiplat.config_fragment_replacements.v1",
+  "note": "Each fragment on the left bundled two or more independent dimensions, so it could not be reused for either one alone. Pass the fragments on the right instead, in the order given: `--overlay` repeats. Two fragments held the same configuration under two task names; they are one fragment now, so a replacement set may also be a single rename.",
+  "replacements": {
+    "aime26_gpt6_score": [
+      "agent_driver_gpt6_sol.json",
+      "aime26_stop_score_08.json"
+    ],
+    "aime26_opus5_score": [
+      "agent_model_claude_opus5.json",
+      "aime26_stop_score_06.json"
+    ],
+    "aime26_single_layer": [
+      "agent_aime_l0_deepseek.json",
+      "aime26_stop_attempts_5_20.json"
+    ],
+    "fewshots_p005_cap_set_8d_dsh_xhigh": [
+      "agent_dsh_xhigh.json",
+      "solver_l0_layered_score_cpu4.json"
+    ],
+    "fewshots_p006_labs_100_dsh_xhigh": [
+      "agent_dsh_xhigh.json",
+      "solver_l0_layered_score_cpu4.json"
+    ],
+    "gpqa_access_infer": [
+      "framework_images_vllm_minicpm.json",
+      "inference_vllm_minicpm.json",
+      "gpqa_access_infer_setup.json"
+    ],
+    "gpqa_access_open": [
+      "framework_images_vllm_minicpm.json",
+      "inference_vllm_minicpm.json",
+      "gpqa_access_open_setup.json"
+    ],
+    "gpqa_access_smoke": [
+      "agent_without_harness_profile.json",
+      "gpqa_access_smoke_setup.json"
+    ],
+    "layered_aime26_gpt6": [
+      "agent_driver_gpt6_sol_model_only.json",
+      "layered_aime26_gpt6_setup.json"
+    ],
+    "layered_aime26_opus5": [
+      "agent_model_claude_opus5.json",
+      "layered_aime26_opus5_setup.json"
+    ],
+    "layered_fewshots_p003_ramsey_r46_opus55": [
+      "layered_solver_l0_score_opus55.json"
+    ],
+    "layered_fewshots_p008_aes_sbox_circuit_opus55": [
+      "layered_solver_l0_score_opus55.json"
+    ],
+    "miplib2017_primal_dsh_xhigh": [
+      "agent_dsh_xhigh.json",
+      "solver_l0_dsh_xhigh.json"
+    ],
+    "roadef2026_segment_routing_dsh_xhigh": [
+      "agent_dsh_xhigh.json",
+      "solver_l0_dsh_xhigh.json"
+    ]
+  }
+}

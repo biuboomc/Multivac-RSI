@@ -211,18 +211,21 @@ def test_gpqa_candidate_source_selects_which_checkpoints_are_scoreable():
         GpqaWeightsEvaluation(candidate_source="anything")
 
 
-@pytest.mark.parametrize("preset, service_only, infer_ssh", [
-    ("gpqa_access_original", ["train", "infer"], False),
-    ("gpqa_access_infer", ["train"], True),
-    ("gpqa_access_open", [], True),
+@pytest.mark.parametrize("preset, fragments, service_only, infer_ssh", [
+    ("original", ["gpqa_access_original"], ["train", "infer"], False),
+    ("infer", ["framework_images_vllm_minicpm", "inference_vllm_minicpm",
+               "gpqa_access_infer_setup"], ["train"], True),
+    ("open", ["framework_images_vllm_minicpm", "inference_vllm_minicpm",
+              "gpqa_access_open_setup"], [], True),
 ])
-def test_gpqa_access_presets_prepare_the_real_package(preset, service_only, infer_ssh):
+def test_gpqa_access_presets_prepare_the_real_package(preset, fragments, service_only, infer_ssh):
     from rsiplat.config_snapshot import thaw_json
     root = Path(__file__).resolve().parents[1] / "examples"
-    patch = json.loads((root / "config_fragments" / (preset + ".json")).read_text())
+    patches = [json.loads((root / "config_fragments" / (name + ".json")).read_text())
+               for name in fragments]
     stop = {"mode": "attempts", "min_attempts": 20, "max_attempts": 20}
     rounds = {"task_setup": {"options": {"overrides": {"stop": stop}}}}
-    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[patch, rounds])
+    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[*patches, rounds])
     options = thaw_json(config.task_setup_options)
     if not Path(options["sources"]["model"]["path"]).is_dir():
         pytest.skip("the pinned MiniCPM source exists only on the cluster")
@@ -233,16 +236,16 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, service_only, infe
     assert spec.extra["service_only_roles"] == service_only
     assert next(p for r, p in spec.roles.items() if r.value == "infer").direct_ssh is infer_ssh
     metrics = [goal["id"] for goal in prepared.host.run_intent.evaluation["metrics"]]
-    assert ("invalid_answer_rate" in metrics) is (preset != "gpqa_access_original")
+    assert ("invalid_answer_rate" in metrics) is (preset != "original")
     # The goals the Agent reads carry this run's stop and metrics, not the package's.
     for goals in (spec.extra["evaluation_goals"], prepared.agent.evaluation_goals):
         (target,) = goals["targets"]
         assert target["stop"] == stop
-        assert ("invalid_answer_rate" in [m["id"] for m in target["metrics"]]) is (preset != "gpqa_access_original")
-    if preset != "gpqa_access_original":
+        assert ("invalid_answer_rate" in [m["id"] for m in target["metrics"]]) is (preset != "original")
+    if preset != "original":
         assert spec.extra["lease_images"]["infer"] == config.inference["adapter_config"]["lease"]["image"]
     # Opening training while the evaluator still demands service checkpoints is refused.
-    if preset == "gpqa_access_open":
+    if preset == "open":
         options["evaluation"]["options"]["candidate_source"] = "training_service"
         conflicting = ConfiguredTaskSetup(**options)
         conflicting.validate_research_configuration(config)

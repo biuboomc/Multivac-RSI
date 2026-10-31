@@ -52,7 +52,7 @@ def validate(path: Path) -> list[str]:
 
 
 def main() -> int:
-    path = Path(__file__).parents[1] / "examples" / "task_packages" / "platform_task_registry.json"
+    path = Path(__file__).parents[1] / "examples" / "task_packages" / "five_reproduction_registry.json"
     errors = validate(path)
     if errors:
         for error in errors:

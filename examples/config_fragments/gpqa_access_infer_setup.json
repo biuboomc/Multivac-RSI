@@ -1,0 +1,43 @@
+{
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "service_only_roles": [
+          "train"
+        ],
+        "roles": {
+          "infer": {
+            "max_gpu": 1,
+            "allow_session": true,
+            "direct_ssh": true
+          }
+        },
+        "lease_images": {
+          "infer": "framework:infer/vllm_batch"
+        },
+        "evaluation": {
+          "metrics": [
+            {
+              "id": "invalid_answer_rate",
+              "direction": "minimize",
+              "public": true
+            }
+          ]
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md",
+          "package:agent_access.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          "data",
+          "self",
+          "queries"
+        ]
+      }
+    }
+  }
+}

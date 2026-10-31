@@ -1,5 +1,7 @@
 {
   "schema_version": "rsiplat.platform_task_registry.v1",
+  "scope": "The five research reproductions, and only those. The task packages are the directories beside this file; examples/task_packages/ holds twenty-three of them and tests/test_task_package_format.py enumerates them. This file records how the five reproductions were adapted to the one runtime.",
+  "evidence_scope": "Historical results; current unified runtime acceptance remains pending.",
   "tasks": [
     {
       "id": "rsibench_gpqa_diamond",
@@ -159,6 +161,5 @@
       "historical_evidence_ownership": "host_orchestrated_gpu_adaptation",
       "current_runtime_acceptance": "pending"
     }
-  ],
-  "evidence_scope": "Historical results; current unified runtime acceptance remains pending."
+  ]
 }

@@ -253,7 +253,9 @@ def test_fragments_patch_the_bound_example_in_order(tmp_path):
     from rsiplat.run_config import RunConfig
     module = launcher()
     config = module.derive_launch(site(tmp_path), ROOT, "layered_gpqa_base", "run-p",
-                                  patches=["gpqa_access_open", "gpqa_access_smoke"])
+                                  patches=["framework_images_vllm_minicpm", "inference_vllm_minicpm",
+                                           "gpqa_access_open_setup", "agent_without_harness_profile",
+                                           "gpqa_access_smoke_setup"])
     assert "harness_profile" not in config["agent"] and config["inference"]["training_outputs"] is True
     path = tmp_path / "launch.json"
     path.write_text(json.dumps(config))
@@ -274,10 +276,14 @@ def test_single_layer_aime_is_the_l0_of_the_layered_stack(tmp_path):
     options = layered["task_setup"]["options"]["evaluation"]["options"]
     # The layer plugin hands its lower run base_patch plus the carved budget; the fragment is exactly that.
     lower = merge_overlay(options["base_patch"][0], {"task_setup": {"options": {"overrides": {"budget": options["budget"]}}}})
-    fragment = json.loads((ROOT / "examples/config_fragments/aime26_single_layer.json").read_text(encoding="utf-8"))
+    single_layer = ("agent_aime_l0_deepseek", "aime26_stop_attempts_5_20")
+    fragment = {}
+    for name in single_layer:
+        fragment = merge_overlay(fragment, json.loads(
+            (ROOT / "examples/config_fragments" / (name + ".json")).read_text(encoding="utf-8")))
     assert fragment == lower
     config = launcher().derive_launch(site(tmp_path), ROOT, Path(options["base_config"]).stem, "run-s",
-                                      patches=["aime26_single_layer"])
+                                      patches=["agent_aime_l0_deepseek", "aime26_stop_attempts_5_20"])
     harness = Path(config["agent"]["harness_profile"])
     assert harness.resolve() == (ROOT / "examples/multilayer/aime_l0/harness").resolve() and harness.is_dir()
     path = tmp_path / "launch.json"
@@ -285,29 +291,39 @@ def test_single_layer_aime_is_the_l0_of_the_layered_stack(tmp_path):
     RunConfig.load(path).check()
 
 
-@pytest.mark.parametrize("agent, score_name, stack_name, harness", [
-    ("agent_claude_code", "aime26_opus5_score", "layered_aime26_opus5", "claude-code"),
-    ("agent_codex", "aime26_gpt6_score", "layered_aime26_gpt6", "codex")])
-def test_aime_model_runs_share_one_l0_with_a_score_stop(tmp_path, agent, score_name, stack_name, harness):
+@pytest.mark.parametrize("agent, score_names, stack_names, harness", [
+    ("agent_claude_code", ["agent_model_claude_opus5", "aime26_stop_score_06"],
+     ["agent_model_claude_opus5", "layered_aime26_opus5_setup"], "claude-code"),
+    ("agent_codex", ["agent_driver_gpt6_sol", "aime26_stop_score_08"],
+     ["agent_driver_gpt6_sol_model_only", "layered_aime26_gpt6_setup"], "codex")])
+def test_aime_model_runs_share_one_l0_with_a_score_stop(tmp_path, agent, score_names, stack_names, harness):
+    """The model and the stop are separate fragments now; together they are the
+    run that one bundled fragment used to be."""
     from rsiplat.child_runs import apply_overlays, merge_overlay
     from rsiplat.run_config import RunConfig
 
     def fragment(name):
         return json.loads((ROOT / "examples/config_fragments" / f"{name}.json").read_text(encoding="utf-8"))
-    score, stack = fragment(score_name), fragment(stack_name)
+    score = apply_overlays({}, [fragment(name) for name in score_names])
+    stack = apply_overlays({}, [fragment(name) for name in stack_names])
     layered = json.loads((ROOT / "examples/run_configs/layered_aime26.json").read_text(encoding="utf-8"))
     lower = stack["task_setup"]["options"]["evaluation"]["options"]
     # The L0 takes the single-layer patches in the same order; the layer plugin carves its budget.
-    assert lower["base_patch"] == [layered["task_setup"]["options"]["evaluation"]["options"]["base_patch"][0],
-                                   fragment(agent),
-                                   merge_overlay(score, {"task_setup": {"options": {"overrides": {"budget": None}}}})]
+    assert lower["base_patch"][:2] == [layered["task_setup"]["options"]["evaluation"]["options"]["base_patch"][0],
+                                       fragment(agent)]
+    # The third patch is the top layer's own model and stop. Compare it applied,
+    # not as an object: a patch carrying a null cannot be reconstructed by
+    # merging, because RFC 7396 removes the key rather than recording it.
+    assert apply_overlays({}, [lower["base_patch"][2]]) == merge_overlay(
+        score, {"task_setup": {"options": {"overrides": {"budget": None}}}})
     assert lower["budget"] == score["task_setup"]["options"]["overrides"]["budget"]
     assert stack["agent"]["driver"] == score["agent"]["driver"]
     module = launcher()
     single = module.derive_launch(site(tmp_path), ROOT, "rsibench_aime26_configured", "run-s",
-                                  patches=["aime26_single_layer", agent, score_name])
+                                  patches=["agent_aime_l0_deepseek", "aime26_stop_attempts_5_20",
+                                           agent, *score_names])
     top = module.derive_launch(site(tmp_path), ROOT, "layered_aime26", "run-l",
-                               patches=[agent, stack_name])
+                               patches=[agent, *stack_names])
     options = top["task_setup"]["options"]["evaluation"]["options"]
     base = apply_overlays(options["base_config"], [*options["base_patch"],
                           {"task_setup": {"options": {"overrides": {"budget": options["budget"]}}}}])

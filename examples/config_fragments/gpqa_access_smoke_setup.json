@@ -1,7 +1,4 @@
 {
-  "agent": {
-    "harness_profile": null
-  },
   "task_setup": {
     "options": {
       "agent": {

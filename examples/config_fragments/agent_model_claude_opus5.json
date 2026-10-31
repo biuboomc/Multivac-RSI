@@ -1,0 +1,7 @@
+{
+  "agent": {
+    "driver": {
+      "model": "claude-opus-5"
+    }
+  }
+}

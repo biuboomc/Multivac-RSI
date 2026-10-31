@@ -75,7 +75,7 @@ token预算执行。未知资源用量保持null。
 
 ## Agent入口和启动配置
 
-GPQA的`examples/config_fragments/gpqa_access_infer.json`是一份完整的启动配置示例
+GPQA的`examples/config_fragments/inference_vllm_minicpm.json`是一份完整的推理配置示例
 （MiniCPM基础模型、训练产出、框架镜像回执中的vLLM镜像），开放方式见
 [RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)。
 

@@ -4,10 +4,15 @@ import json
 from pathlib import Path
 
 
-def test_platform_task_registry_has_five_explicit_adaptations():
-    path = Path(__file__).parents[1] / "examples/task_packages/platform_task_registry.json"
+def test_the_registry_says_it_covers_the_five_reproductions_and_not_the_packages():
+    """Five entries in a file called platform_task_registry.json, sitting among
+    twenty-three task package directories, reads as an index that lost eighteen."""
+    path = Path(__file__).parents[1] / "examples/task_packages/five_reproduction_registry.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["schema_version"] == "rsiplat.platform_task_registry.v1"
+    assert "five research reproductions" in raw["scope"]
+    packages = [p for p in path.parent.iterdir() if p.is_dir()]
+    assert len(packages) > len(raw["tasks"]), "the registry is not an index of the packages"
     tasks = raw["tasks"]
     assert len(tasks) == 5
     assert {task["candidate_kind"] for task in tasks} == {

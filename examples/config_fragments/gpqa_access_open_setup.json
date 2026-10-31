@@ -1,0 +1,52 @@
+{
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "service_only_roles": [],
+        "roles": {
+          "infer": {
+            "max_gpu": 1,
+            "allow_session": true,
+            "direct_ssh": true
+          },
+          "train": {
+            "max_gpu": 1,
+            "allow_session": true,
+            "direct_ssh": true
+          }
+        },
+        "lease_images": {
+          "infer": "framework:infer/vllm_batch",
+          "train": "{site:user_images}@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca"
+        },
+        "evaluation": {
+          "metrics": [
+            {
+              "id": "invalid_answer_rate",
+              "direction": "minimize",
+              "public": true
+            }
+          ]
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md",
+          "package:agent_access.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          "data",
+          "self",
+          "queries"
+        ]
+      },
+      "evaluation": {
+        "options": {
+          "candidate_source": "agent"
+        }
+      }
+    }
+  }
+}

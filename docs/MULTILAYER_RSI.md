@@ -66,7 +66,9 @@ state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activatio
 ```json
 "evaluation": {"plugin": "layer", "options": {
   "base_config": "{config_dir}/layered_gpqa_base.json",
-  "base_patch": ["{config_dir}/../config_fragments/gpqa_access_infer.json",
+  "base_patch": ["{config_dir}/../config_fragments/framework_images_vllm_minicpm.json",
+                 "{config_dir}/../config_fragments/inference_vllm_minicpm.json",
+                 "{config_dir}/../config_fragments/gpqa_access_infer_setup.json",
                  {"task_setup": {"options": {"overrides": {"stop": {"mode": "attempts", "min_attempts": 20, "max_attempts": 20}}}}}],
   "layer_harness": "{config_dir}/../multilayer/layer/harness",
   "layers": [
@@ -102,7 +104,7 @@ Worker 读评测进度（`eval.status`）时若与 Host 的连接在回复前断
 | 配置 | 说明 |
 |---|---|
 | `layered_gpqa_base.json` | L0：GPQA 权重任务（造数据、训练 MiniCPM、评测） |
-| `layered_gpqa.json` | 四层栈（L0 + L1..L3），L0 用 `gpqa_access_infer` 预设、20 轮；L1 每轮、L2 每 2 轮、L3 每 3 轮 |
+| `layered_gpqa.json` | 四层栈（L0 + L1..L3），L0 用那三个 GPQA 访问片段、20 轮；L1 每轮、L2 每 2 轮、L3 每 3 轮 |
 
 上层共用元任务包 `examples/task_packages/rsi_layer`，初始 harness 在
 `examples/multilayer/layer/harness`。
