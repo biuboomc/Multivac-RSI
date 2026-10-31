@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "scope": "How far each library in docs/LIBRARY_SUPPORT.md has actually been taken, with the evidence behind its status. A lock here means `rsiplat-images resolve` produced a hash-complete offline wheel set against the pinned base and the library installs from it with --require-hashes --no-index. An endpoint result means the library produced a real score against a configured model, not that it imported.",
+  "endpoint": {
+    "base_url": "https://api.example.com/v1",
+    "model": "deepseek-v4.1-flash",
+    "note": "a reasoning model: 13 of 16 completion tokens were reasoning tokens in the first probe, so a judge prompt needs a generous max_tokens"
+  },
+  "libraries": [
+    {
+      "id": "deepeval",
+      "version": "4.3.2",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 66,
+      "requirements_sha256": "1d93fec7c1eedec4648660164f3813f40269fcf596492e2e75af33d5a1770e5a",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "endpoint_result": {
+        "metric": "deepeval.metrics.AnswerRelevancyMetric",
+        "judge": "deepeval.models.OpenAIModel(base_url=..., generation_kwargs={max_tokens: 8192})",
+        "scores": [
+          1.0,
+          0.0
+        ],
+        "cases": [
+          "relevant answer to capital of France",
+          "irrelevant answer to the same question"
+        ],
+        "separates_relevant_from_irrelevant": true,
+        "wall_s": 14.3
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform evaluation adapter, so nothing a run config can select"
+      ]
+    },
+    {
+      "id": "guidellm",
+      "version": "0.8.1",
+      "status": "descriptor_only",
+      "blocked": "requires torch, so the pip dry-run downloads GB through the site proxy; 35 minutes produced no report.json and it was stopped",
+      "also_affects": [
+        "lighteval (accelerate -> torch)",
+        "opencompass (accelerate -> torch)"
+      ]
+    }
+  ]
+}

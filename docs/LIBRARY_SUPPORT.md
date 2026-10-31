@@ -14,6 +14,7 @@
 | 状态 | 含义 |
 | --- | --- |
 | `descriptor_only` | 只登记：列在这里，什么都没建 |
+| `library_locked` | 已锁定：有一份哈希完整的离线锁，库能从它装进钉死的基础镜像并跑出真结果；还没推镜像、没有平台适配器 |
 | `image_prepared` | 镜像就绪：已有钉死镜像装着它并被回执探过版本，还没有平台适配器 |
 | `adapter_unverified` | 适配器未验证：代码在，没对真模型跑过 |
 | `smoke_verified` | 冒烟通过：对真模型端到端跑过一次 |
@@ -65,7 +66,7 @@
 | `lmms_eval` | EvolvingLMMs-Lab/lmms-eval | text, image, video and audio task evaluation | `descriptor_only` |  |
 | `harbor` | harbor | agent environment evaluation: task execution, trajectories, acceptance | `implemented` | runs the AIME26 weights task; the agent loop and its proxy run on the control host |
 | `ragas` | explodinggradients/ragas | retrieval, answer and pipeline quality for RAG applications | `descriptor_only` |  |
-| `deepeval` | confident-ai/deepeval | metrics, test cases and regression tests for LLM applications and agents | `descriptor_only` |  |
+| `deepeval` | confident-ai/deepeval | metrics, test cases and regression tests for LLM applications and agents | `library_locked` | 4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json) |
 | `promptfoo` | promptfoo/promptfoo | configured comparison, regression and red-teaming of prompts, RAG and agents | `descriptor_only` |  |
 | `solver_checker` | rsiplat | run a submitted solver program and check its certificate | `implemented` | fifteen packages share it: the ten Few Shots probes and the five challenge tasks |
 | `rsibench_gpqa_heval` | rsiplat | score a weights candidate on a fixed GPQA Diamond split | `implemented` | the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist |

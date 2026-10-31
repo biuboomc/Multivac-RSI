@@ -1,5 +1,6 @@
 """The library catalog is only worth having if a claim in it costs something."""
 import importlib
+import json
 from pathlib import Path
 import re
 
@@ -83,3 +84,30 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 53
     assert len(library_catalog.proven()) == 12
+
+
+LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
+
+
+def test_a_locked_library_has_the_lock_it_claims():
+    """`library_locked` costs the same as any other claim: a record naming the
+    base image it was resolved against, how many wheels the lock hashes, and
+    what the library actually produced."""
+    record = json.loads(LOCKS.read_text(encoding="utf-8"))
+    evidence = {item["id"]: item for item in record["libraries"]}
+    for item in library_catalog.CATALOG:
+        if item.status != "library_locked":
+            continue
+        assert item.id in evidence, item.id + " claims a lock with no record in " + LOCKS.name
+        entry = evidence[item.id]
+        assert entry["status"] == item.status, item.id
+        assert entry["version"] and entry["version"] in item.notes, item.id
+        assert "@sha256:" in entry["base_image"], item.id
+        assert entry["locked_wheels"] > 0 and len(entry["requirements_sha256"]) == 64, item.id
+        assert entry["not_yet"], item.id + " claims a lock without saying what is still missing"
+
+
+def test_the_lock_record_only_describes_catalogued_libraries():
+    record = json.loads(LOCKS.read_text(encoding="utf-8"))
+    for item in record["libraries"]:
+        assert library_catalog.entry(item["id"]).status == item["status"], item["id"]

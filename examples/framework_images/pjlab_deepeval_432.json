@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "deepeval",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-deepeval-432-20261031",
+      "requirements": "resolved/deepeval/requirements.lock",
+      "wheelhouse": "resolved/deepeval/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "deepeval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "from deepeval.metrics import AnswerRelevancyMetric; print(AnswerRelevancyMetric.__name__)"
+      ],
+      "packages": {
+        "deepeval": "4.3.2"
+      }
+    }
+  ]
+}

@@ -31,7 +31,8 @@ ROLES = ("train", "infer", "eval", "perf", "base")
 #: ``adapter_unverified``  adapter code exists, never run against a real model.
 #: ``smoke_verified``      ran once end to end against a real model.
 #: ``implemented``         wired, used by a run, covered by tests.
-STATUSES = ("descriptor_only", "image_prepared", "adapter_unverified", "smoke_verified", "implemented")
+STATUSES = ("descriptor_only", "library_locked", "image_prepared", "adapter_unverified",
+            "smoke_verified", "implemented")
 
 #: Statuses that claim code, and must therefore name an entry point that resolves.
 CLAIMS_CODE = ("adapter_unverified", "smoke_verified", "implemented")
@@ -143,7 +144,11 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "ragas", "explodinggradients/ragas",
                  "retrieval, answer and pipeline quality for RAG applications"),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
-                 "metrics, test cases and regression tests for LLM applications and agents"),
+                 "metrics, test cases and regression tests for LLM applications and agents",
+                 status="library_locked",
+                 notes="4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed"
+                       " offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the"
+                       " configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents"),
     # -- evaluation, task-specific and in-tree today ----------------------
