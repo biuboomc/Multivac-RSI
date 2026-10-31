@@ -19,9 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 #: Where a shipped configuration can select a plugin by name.
 CONFIG_ROOTS = ("examples/run_configs", "examples/task_packages", "examples/config_fragments",
                 "examples/minimal_agent_loop")
-#: A single name is chosen by one of these keys; `bounds_plugin` is why the
-#: first version of this script reported three live plugins as unselected.
-NAME_KEYS = ("plugin", "backend")
+#: A single name is chosen by one of these keys, plus any `*_plugin`. Guessing
+#: this list was wrong twice -- `bounds_plugin` made three live plugins look
+#: unselected, and `score_backend` hid a whole benchmark binding -- so it was
+#: enumerated by asking which keys in the shipped configurations actually hold a
+#: registered plugin name or a score_backends module name. `path`, `suite`,
+#: `id`, `condition_label`, `config_id` and `job_prefix` also matched, every
+#: time because a label or a path happened to read "layer"; they are not
+#: selections and are left out.
+NAME_KEYS = ("plugin", "backend", "score_backend", "adapter", "eval_profile")
 #: Several names are chosen by one of these.
 LIST_KEYS = ("plugins", "compute_plugins", "evaluation_plugins", "task_setup_plugins",
              "driver_service_plugins", "driver_bound_plugins", "adapter_plugins")
@@ -91,13 +97,58 @@ def selections(root: Path = ROOT) -> dict[str, set[str]]:
     return found
 
 
-def report(root: Path = ROOT) -> list[tuple[str, str, int, list[str]]]:
+def spellings(name: str) -> tuple[str, ...]:
+    """A plugin is spelled with hyphens as an entry point and with underscores
+    as a module, and configurations use both: `plugin: solver-checker` and
+    `adapter: solver_checker` select the same thing."""
+    return tuple(dict.fromkeys((name, name.replace("-", "_"), name.replace("_", "-"))))
+
+
+def users(name: str, chosen: dict[str, set[str]] | None = None,
+          root: Path = ROOT) -> set[str]:
+    """Every configuration file that selects this plugin, under either spelling."""
+    chosen = selections(root) if chosen is None else chosen
+    found: set[str] = set()
+    for spelling in spellings(name):
+        found |= chosen.get(spelling, set())
+    return found
+
+
+def owners(name: str, chosen: dict[str, set[str]] | None = None,
+           root: Path = ROOT) -> tuple[set[str], set[str]]:
+    """(task packages, standalone configurations) that select this plugin.
+
+    Files are the wrong unit: `godel_gpqa_drop` names its evaluation in four of
+    its own files, which counted as four users and made a single benchmark's
+    code look shared. A benchmark is a task package, or a run configuration
+    that belongs to no package.
+    """
+    packages: set[str] = set()
+    configurations: set[str] = set()
+    for relative in users(name, chosen, root):
+        parts = Path(relative).parts
+        if len(parts) > 2 and parts[1] == "task_packages":
+            packages.add(parts[2])
+        else:
+            configurations.add(parts[-1])
+    return packages, configurations
+
+
+def is_shared(name: str, chosen: dict[str, set[str]] | None = None,
+              root: Path = ROOT) -> bool:
+    """More than one benchmark selects it, so it is a platform capability."""
+    packages, configurations = owners(name, chosen, root)
+    return max(len(packages), len(configurations)) > 1
+
+
+def report(root: Path = ROOT) -> list[tuple[str, str, int, int, list[str]]]:
     chosen = selections(root)
-    rows: list[tuple[str, str, int, list[str]]] = []
+    rows: list[tuple[str, str, int, int, list[str]]] = []
     for group in GROUPS:
         for entry in sorted(installed(group), key=lambda item: item.name):
-            users = sorted(chosen.get(entry.name, ()))
-            rows.append((group, entry.name, len(users), users))
+            packages, configurations = owners(entry.name, chosen, root)
+            rows.append((group, entry.name, len(packages), len(configurations),
+                         sorted(packages) + sorted(configurations)))
     return rows
 
 
@@ -107,13 +158,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--unused", action="store_true", help="only entries nothing selects")
     options = parser.parse_args(argv)
     wanted = set(options.group or GROUPS)
-    for group, name, count, users in report():
-        if group not in wanted or (options.unused and count):
+    for group, name, packages, configurations, chose in report():
+        total = max(packages, configurations)
+        if group not in wanted or (options.unused and total):
             continue
-        shape = "shared" if count > 1 else ("one benchmark" if count == 1 else "NOTHING SELECTS IT")
-        print("%-26s %-26s %2d  %-14s %s"
-              % (group.rpartition(".")[2], name, count, shape,
-                 " ".join(Path(user).name for user in users[:3])))
+        shape = ("shared" if total > 1
+                 else ("one benchmark" if total else "NOTHING SELECTS IT"))
+        print("%-26s %-26s packages=%-2d configs=%-2d %-14s %s"
+              % (group.rpartition(".")[2], name, packages, configurations, shape,
+                 " ".join(Path(user).name for user in chose[:3])))
     return 0
 
 

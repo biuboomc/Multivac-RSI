@@ -23,10 +23,12 @@ def _report():
 
 report = _report()
 
-#: Evaluations more than one shipped configuration selects. These are platform
+#: Evaluations more than one benchmark selects, counting a benchmark as a task
+#: package or a run configuration belonging to none. These are platform
 #: capabilities: moving one into a task package would either duplicate it per
 #: package or break the containment rule, since a `package:` reference cannot
-#: reach outside its own package.
+#: reach outside its own package. Counting files instead gave the wrong answer
+#: twice -- a benchmark names its own evaluation in several of its own files.
 SHARED_EVALUATIONS = {"layer", "rsibench-gpqa-weights", "solver-checker"}
 
 
@@ -34,7 +36,8 @@ def test_nothing_registered_is_unselected():
     """Three of seven entry points once pointed at modules that did not exist
     and nobody noticed. A registered plugin no configuration selects is the
     same kind of silence."""
-    unselected = [(group, name) for group, name, count, _users in report.report() if not count]
+    unselected = [(group, name) for group, name, packages, configurations, _chose
+                  in report.report() if not max(packages, configurations)]
     assert not unselected, unselected
 
 
@@ -43,10 +46,10 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
     eleven, so neither is a hard-coded task config; the rest are one benchmark
     each. If that changes, the plan for moving them changes with it."""
     shared, single = set(), set()
-    for group, name, count, _users in report.report():
+    for group, name, packages, configurations, _chose in report.report():
         if group != "rsiplat.task_evaluations":
             continue
-        (shared if count > 1 else single).add(name)
+        (shared if max(packages, configurations) > 1 else single).add(name)
     assert shared == SHARED_EVALUATIONS, sorted(shared ^ SHARED_EVALUATIONS)
     assert single and not single & SHARED_EVALUATIONS, sorted(single)
 
@@ -80,3 +83,22 @@ def test_a_selection_carrying_a_location_is_counted_by_name(tmp_path):
     path.write_text('{"plugins": {"rsiplat.task_evaluations": ["mine = package:a.py:X"]}}',
                     encoding="utf-8")
     assert report.selected_names(path) == {"mine"}
+
+
+def test_a_benchmark_naming_its_own_evaluation_repeatedly_is_still_one_benchmark():
+    """`godel_gpqa_drop` selects godel-solver in four of its own files. By files
+    that is four users; by benchmarks it is one, which is the question."""
+    files = report.users("godel-solver")
+    packages, configurations = report.owners("godel-solver")
+    assert len(files) > 2, sorted(files)
+    assert packages == {"godel_gpqa_drop"}, sorted(packages)
+    assert len(configurations) == 1, sorted(configurations)
+    assert not report.is_shared("godel-solver")
+
+
+def test_both_spellings_of_a_name_count_as_the_same_plugin():
+    """A configuration writes `plugin: solver-checker` and `adapter:
+    solver_checker` for the same thing."""
+    assert "solver_checker" in report.spellings("solver-checker")
+    assert "solver-checker" in report.spellings("solver_checker")
+    assert report.is_shared("solver-checker")

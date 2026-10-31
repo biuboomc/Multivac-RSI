@@ -61,39 +61,57 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 （这是故意的，见上面的约束），所以被多个任务共用的插件搬进任何一个包，
 要么其余的包看不见它，要么每个包各存一份。
 
-所以先量，再决定。`scripts/report_plugin_selection.py` 数的是
-**出厂配置到底选了什么**（`plugin`、`backend`、任何 `*_plugin` 键，以及列表式的选择项；
-有一份出厂配置是用 Python 拼的，所以 `.py` 也扫）：
+所以先量，再决定。两个脚本，都在 `scripts/` 下：
 
-| 评测插件 | 被几份出厂配置选中 | 结论 |
+`report_plugin_selection.py` 数**出厂配置到底选了什么**。单位是**benchmark**，
+不是文件——一个任务包会在自己的四个文件里都写上自己的评测，按文件数就成了"四个用户"。
+一个 benchmark = 一个任务包，或一份不属于任何包的运行配置。
+
+| 评测插件 | 任务包 | 运行配置 | 结论 |
+| --- | --- | --- | --- |
+| `solver-checker` | **15** | 15 | 平台能力：5 个 CPU 求解任务 + 10 个 Few Shots 探针 |
+| `layer` | 1 | **11** | 平台能力：分层运行的骨架 |
+| `rsibench-gpqa-weights` | 0 | **4** | 平台能力：GPQA 的四种配置 |
+| `harbor-weights` | 1 | 1 | 一个 benchmark |
+| `godel-solver` | 1 | 1 | 一个 benchmark |
+| `posttrain-aime-official` | 0 | 1 | 一个 benchmark |
+| `rsibench-gpqa-harness` | 0 | 1 | 一个 benchmark |
+| `aar-sycophancy-native` | 0 | 1 | 一个 benchmark |
+| `ai4ai-dpo-formal` | 0 | 1 | 一个 benchmark |
+
+`report_benchmark_code.py` 顺着 import 图再顺着**字符串**（worker 侧模块是被按名字投递的，
+不是 import 的），把 `score_backends/` 的每个文件归给能到它的评测，再和上表 join：
+
+| | 文件 | 行 |
 | --- | --- | --- |
-| `solver-checker` | 15 | 平台能力：5 个 CPU 求解任务 + 10 个 Few Shots 探针共用 |
-| `layer` | 11 | 平台能力：分层运行的骨架 |
-| `rsibench-gpqa-weights` | 4 | 平台能力：GPQA 的四种配置共用 |
-| `harbor-weights` | 1 | 一个 benchmark 的代码 |
-| `posttrain-aime-official` | 1 | 一个 benchmark 的代码 |
-| `rsibench-gpqa-harness` | 1 | 一个 benchmark 的代码 |
-| `godel-solver` | 1 | 一个 benchmark 的代码 |
-| `aar-sycophancy-native` | 1 | 一个 benchmark 的代码 |
-| `ai4ai-dpo-formal` | 1 | 一个 benchmark 的代码 |
+| 只属于一个 benchmark，可以搬 | 29 | **5255** |
+| 多个 benchmark 共用，留在平台 | 3 | 883 |
+| 没有任何评测能到（只有它自己的测试提到） | 2 | 373 |
 
-**九个里有三个是真正共用的，它们留在平台是对的**——它们不是"写死的任务配置"，
-而是多个任务按名字选的平台能力。剩下六个才是候选。
+**可以搬的 29 个文件 5255 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
+来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
+而这六个 benchmark 全都要 GPU：GPQA 两个、AIME 两个（official 与 harbor）、
+ai4ai-dpo 要训练、AAR 要判分端点加一次 reviewed train。
+唯一能在纯 CPU 上跑出结果的 `solver-checker`，恰恰是被 15 个任务包共用、不该搬的那个。
 
-每一个候选都卡在同一件事上：**搬动要用那个 benchmark 自己的运行来证明没搬坏**。
-它们各自都有 worker 侧的部件和一份自指纹，所以"代码一字不改、只换位置"也不能靠读代码确认。
-而这六个全都要 GPU：GPQA 两个、AIME 两个（official 与 harbor）、ai4ai-dpo 要训练、
-AAR 要判分端点加一次 reviewed train。唯一能在纯 CPU 上跑出结果的 `solver-checker`，
-恰恰是被 15 份配置共用、不该搬的那个。
+**顺带量出来的两个文件**：`godel_reference_replay`（111 行）和 `rsibench_gpqa_projection`
+（262 行）——`src/` 和 `examples/` 里没有任何东西提到它们，只有各自的测试。记在这里，没有删。
 
-`tests/test_plugin_selection.py` 把这张表钉住：没有任何注册插件是没人选的
-（曾经 7 个 entry point 里 3 个指向不存在的模块而无人发现），
-而"共用"那一组必须正好是上面三个——哪天多了一个用户，这个计划就得跟着改。
+量这件事本身出过三次错，每次都是去核对才发现的，所以两个脚本的注释里写着错在哪：
+扫描器最初只认 `plugin` 键，把三个活着的插件报成"没人选"（driver bounds 用 `bounds_plugin`，
+还有一份出厂配置是用 Python 拼的）；补键时漏了 `score_backend`，整条 benchmark 绑定因此隐身；
+按名字追 worker 模块时用了裸子串，而 `eval_config.py` 里恰好引号括着 `"solver_checker"`，
+于是九个评测一起"拥有"了它。键的清单最后是**从出厂配置里枚举出来的**，不是猜的。
+
+`tests/test_plugin_selection.py` 把这些钉住：没有任何注册插件是没人选的
+（曾经 7 个 entry point 里 3 个指向不存在的模块而无人发现）、"共用"那一组必须正好是上面三个、
+每个评测 entry point 都要能加载、以及那三次错各自对应的那个用例。
 
 ## 代码与测试
 
 - `src/rsiplat/plugin_reference.py` —— 语法、解析、包内约束、按路径 import。
-- `scripts/report_plugin_selection.py` 与 `tests/test_plugin_selection.py` —— 7 条，量并钉住出厂配置到底选了什么。
+- `scripts/report_plugin_selection.py`、`scripts/report_benchmark_code.py` 与
+  `tests/test_plugin_selection.py` —— 9 条，量并钉住出厂配置到底选了什么、以及哪些代码只属于一个 benchmark。
 - `tests/test_plugin_reference.py` —— 16 条，含逃出任务包的三种写法、
   一次完整运行配置选中任务包自带的 backend、以及任务包自带的评测插件走完 bind。
 - 支持矩阵见 [库支持矩阵](LIBRARY_SUPPORT.md)。
