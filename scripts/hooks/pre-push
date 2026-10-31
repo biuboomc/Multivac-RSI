@@ -1,0 +1,23 @@
+#!/bin/sh
+# Refuse a push whose tracked files carry a value from this deployment's site
+# profile. Site values belong in a git-ignored profile, and a push is the only
+# moment the mistake becomes someone else's.
+#
+# Install for a checkout:  scripts/install_git_hooks.sh
+# Deliberate override:     git push --no-verify
+root=$(git rev-parse --show-toplevel) || exit 0
+check="$root/scripts/site_leak_check.py"
+if [ ! -f "$check" ]; then
+    # A branch without the check is exactly the case this guards, so look for
+    # it beside this hook instead of letting the push through unchecked.
+    check="$(cd "$(dirname "$0")" && pwd)/../site_leak_check.py"
+fi
+[ -f "$check" ] || exit 0
+if ! python3 "$check" "$root"; then
+    echo ""
+    echo "push refused: name these through {site:NAME} and keep the values in"
+    echo "examples/sites/<name>.json, which is git-ignored. If this branch"
+    echo "predates the site-value scrub, rebase it onto the scrubbed history"
+    echo "rather than pushing it. To push anyway: git push --no-verify"
+    exit 1
+fi

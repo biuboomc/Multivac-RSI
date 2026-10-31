@@ -88,6 +88,35 @@ python -c "from rsiplat.site_profile import load_site; load_site('examples/sites
 git status --short examples/sites/   # 不应出现 my-site.json
 ```
 
+### 3.1 装上推送前的防护
+
+站点值只要被 push 出去一次，就不再只是本地的事。装上仓库自带的 hook，让带站点值的 push
+被拒掉：
+
+```bash
+scripts/install_git_hooks.sh
+```
+
+它只写一条 `core.hooksPath`，`git config --unset core.hooksPath` 即可撤销。hook 调用
+`scripts/site_leak_check.py`，这个脚本也可以单独跑，对任意一份 checkout：
+
+```bash
+python3 scripts/site_leak_check.py /path/to/checkout
+```
+
+它读那份 checkout 里（git 忽略的）站点档案，在 git 跟踪的文件里找那些档案自己的值，
+所以它不需要知道任何具体的站点值。确实要推时，`git push --no-verify` 是 git 自己的出口。
+
+**这条 hook 救不了没有本地站点档案的 checkout**：没有可比对的东西，它就只能放行并把这件事说出来。
+那样的 checkout 可以指一份：
+
+```bash
+git config rsiplat.siteprofile /path/to/site.json
+```
+
+一个 checkout 若停在站点值清理之前的历史上，正确的做法是把它 rebase 到清理后的历史，
+而不是从它推出去——它每一次 push 都会把那些值带回远端。
+
 ## 4. 接入算力：选一个后端，或写一个新的
 
 ### 4.1 内置后端
