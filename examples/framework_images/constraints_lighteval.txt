@@ -13,3 +13,10 @@ huggingface-hub==0.35.3
 aiobotocore==3.10.0
 boto3==1.43.117
 botocore==1.43.117
+# lighteval 0.13.0's detail logger hashes `doc.query`, a str, with
+# xxhash.xxh64 -- and that logger runs on the main path, not only under
+# --save-details. python-xxhash 3.x hashed a str's utf-8 bytes; 4.0 removed
+# that and raises "Strings must be encoded before hashing", so every evaluation
+# dies after the model has already answered. 3.5.0 gives the same digest 4.x
+# gives for the equivalent bytes.
+xxhash==3.5.0

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "infer",
+      "adapter": "llama_cpp",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-llama-cpp-0336-20261031",
+      "requirements": "resolved/llama_cpp/requirements.lock",
+      "wheelhouse": "resolved/llama_cpp/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "llama-cpp-python",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import llama_cpp; print(llama_cpp.__name__)"
+      ],
+      "packages": {
+        "llama-cpp-python": "0.3.36",
+        "numpy": "2.5.4"
+      }
+    }
+  ]
+}

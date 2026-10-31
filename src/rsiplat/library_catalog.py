@@ -106,7 +106,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving"),
     LibraryEntry("infer", "llama_cpp", "ggml-org/llama.cpp",
-                 "lightweight GGUF and quantized inference"),
+                 "lightweight GGUF and quantized inference",
+                 status="library_locked",
+                 notes="llama-cpp-python 0.3.36 locked to 6 hashed wheels against"
+                       " python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own"
+                       " index, so no compiler is needed. With no network at all it loaded a"
+                       " 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on"
+                       " four threads, answering all three prompts correctly"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "mlx_lm", "ml-explore/mlx-lm",
                  "local inference and fine-tuning on Apple Silicon",
                  notes="no Linux GPU unit runs it; only reachable as an endpoint from a developer machine"),
@@ -144,7 +151,18 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " scored three rows and timed each request in 9.3s"
                        " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "lighteval", "huggingface/lighteval",
-                 "LLM evaluation across several backends"),
+                 "LLM evaluation across several backends",
+                 status="library_locked",
+                 notes="0.13.0 locked to 151 hashed wheels against python@sha256:78387bc3, and it"
+                       " took six constraints to get there -- the last one, xxhash==3.5.0, is what"
+                       " makes it able to finish at all: its detail logger hashes a str with"
+                       " xxhash.xxh64 on the main path, and python-xxhash 4.0 stopped accepting"
+                       " str. With that pinned, gsm8k over the configured endpoint through litellm"
+                       " scored extractive_match 1.0 on four samples in 54.7s, exit 0. The image"
+                       " also needs a git binary (or GIT_PYTHON_REFRESH=quiet) and, to build its"
+                       " task registry at all, network: one of the 646 default tasks downloads"
+                       " tinyBenchmarks.pkl from GitHub at import time"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "inspect_ai", "UKGovernmentBEIS/inspect_ai",
                  "custom LLM and agent evaluation with tool use and multi-turn tasks",
                  status="smoke_verified", entrypoint="rsiplat.evaluators.inspect_ai:InspectAiAdapter",
@@ -205,7 +223,16 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring"),
-    LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation"),
+    LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
+                 status="library_locked",
+                 notes="5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57"
+                       " log parsers registered. Its grading path needs no container and was run"
+                       " for real: pytest logs this machine actually produced graded to"
+                       " resolved=true and resolved=false as the guard test passed or failed, with"
+                       " PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads"
+                       " (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The"
+                       " container-based evaluation it exists for still needs docker in the unit"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench", "tool and API interaction evaluation"),
     # -- performance -------------------------------------------------------
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",

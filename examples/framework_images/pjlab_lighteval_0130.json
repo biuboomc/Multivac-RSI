@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "lighteval",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-lighteval-0130-20261031",
+      "requirements": "resolved/lighteval/requirements.lock",
+      "wheelhouse": "resolved/lighteval/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "lighteval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import lighteval; print(lighteval.__name__)"
+      ],
+      "packages": {
+        "lighteval": "0.13.0",
+        "litellm": "1.106.6",
+        "xxhash": "3.5.0",
+        "botocore": "1.43.117",
+        "huggingface-hub": "0.35.3"
+      }
+    }
+  ]
+}

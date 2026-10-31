@@ -14,24 +14,24 @@
 每一条未完成的记录都属于下面四组之一，`tests/test_library_catalog.py` 强制这个覆盖是完整的：
 一条既不是已完成状态、又不出现在任何一组里的记录会让测试失败。
 
-### 只等一次镜像推送或一个适配器（10 项）
+### 只等一次镜像推送或一个适配器（13 项）
 
-这些库已经 `library_locked`：有哈希完整的离线锁、从锁装进钉死基座、并跑出了真结果——训练类跑掉一次真的 loss 下降，评测和性能类对配置的端点跑出真数字。
-它们到不了 `image_prepared` 只是因为 `prepare` 会 build+push+probe 一步完成，而往共享项目 registry 发布镜像需要明确授权。
-`deepeval`、`evalscope`、`guidellm`、`ragas` 的描述符都在 `examples/framework_images/pjlab_*.json`，一条命令的事。
+这些库已经 `library_locked`：有哈希完整的离线锁、从锁装进钉死基座、并跑出了真结果——训练类跑掉一次真的 loss 下降，推理类真的载入权重生成，评测和性能类对配置的端点跑出真数字。
+它们到不了 `image_prepared` 只是因为 `prepare` 会 build+push+probe 一步完成，而往共享项目 registry 发布镜像需要明确授权；描述符都在 `examples/framework_images/pjlab_*.json`。
 
-两项还各有一个自己的拦路石，都记在 `docs/evidence/2026-10-31-library-locks.json` 里：
-`deepspeed` 的 wheel 不自足——CPU 加速器上建进程组时它会即时编译 `deepspeed_shm_comm`，所以镜像里必须有 `g++` 和 `libgomp1`；而 `FrameworkImageSpec` 只装 pip 发行包，这是选基座的事，不是描述符能补的，所以还缺一个带工具链、按 digest 钉死的基座。
+其中三项还各有一个自己的拦路石，都记在 `docs/evidence/2026-10-31-library-locks.json` 里：
+`deepspeed` 的 wheel 不自足——CPU 加速器上建进程组时它会即时编译 `deepspeed_shm_comm`，所以镜像里必须有 `g++` 和 `libgomp1`；而 `FrameworkImageSpec` 只装 pip 发行包，这是选基座的事，不是描述符能补的，所以它还缺一个带工具链、按 digest 钉死的基座。
 `genai_perf` 测不了这个端点的流式路径（它对每个 chunk 取 `choices[0]`，而端点最后会发一个 `choices` 为空的 usage chunk），并且它只数 `content`，所以推理模型的解码量它基本看不见：四个请求里 85 个生成 token，它只报了 8 个。
+`lighteval` 要六条约束才解得出来，最后一条 `xxhash==3.5.0` 决定它能不能跑完：它的 detail logger 在主路径上把一个 str 交给 `xxhash.xxh64`，而 python-xxhash 4.0 不再接受 str。它的镜像还需要 `git`，而且建 task registry 时要能出网。
 
-`accelerate`、`deepeval`、`deepspeed`、`evalscope`、`genai_perf`、`guidellm`、`opencompass`、`peft`、`ragas`、`trl`
+`accelerate`、`deepeval`、`deepspeed`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`llama_cpp`、`opencompass`、`peft`、`ragas`、`swebench`、`trl`
 
-### 在这台机上能做，排在队里（8 项）
+### 在这台机上能做，排在队里（2 项）
 
-只需要一个端点或 CPU 就能跑出真结果。`resolve` 现在能经站点代理出网、能钉 CPU torch、能按住会把调用方弄坏的依赖，所以这一组不缺平台能力，只缺时间。
-`lighteval` 的解依赖会在 `huggingface-hub` 和 `boto3` 上无限回溯（第一次跑了 38 分钟还没收敛），已按住版本重解；`ollama` 的 python 包只是客户端，锁了 12 个 wheel 也跑不出真结果——真结果要那个本身不是 wheel 的 ollama 服务端。
+只需要一个端点或 CPU 就能跑出真结果，`resolve` 的能力都够了，只缺时间。
+`browsergym` 正在解依赖；`ollama` 的 python 包只是客户端（12 个 wheel 已锁），真结果要那个本身不是 wheel 的 ollama 服务端。
 
-`agentbench`、`browsergym`、`lighteval`、`llama_cpp`、`ollama`、`promptfoo`、`swebench`、`tau_bench`
+`browsergym`、`ollama`
 
 ### 要一块 GPU 才能跑出真结果（18 项）
 
@@ -39,11 +39,12 @@
 
 `axolotl`、`dare`、`litgpt`、`lmdeploy`、`lmms_eval`、`megatron_lm`、`ms_swift`、`nemo_rl`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`slime`、`tensorrt_llm`、`triton_server`、`unsloth`、`verl`、`vlmevalkit`
 
-### 在这里跑不了，原因已记录（3 项）
+### 不在索引里，或在这里跑不了（6 项）
 
-不是待办。`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
+不是待办。`resolve` 只从 index 取包，所以前三项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），PyPI 上的 `agentbench` 0.0.1 和 `promptfoo` 0.2.0 都不是这两个项目——promptfoo 本身是个 Node 工具，要 npm 而不是 pip。
+后三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
 
-`fsdp`、`mlx_lm`、`tgi`
+`agentbench`、`fsdp`、`mlx_lm`、`promptfoo`、`tau_bench`、`tgi`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -81,7 +82,7 @@
 | `sglang` | sgl-project/sglang | inference and serving with structured generation | `descriptor_only` |  |
 | `tensorrt_llm` | NVIDIA/TensorRT-LLM | compiled inference for NVIDIA GPUs | `descriptor_only` |  |
 | `lmdeploy` | InternLM/lmdeploy | quantization, batch inference and serving | `descriptor_only` |  |
-| `llama_cpp` | ggml-org/llama.cpp | lightweight GGUF and quantized inference | `descriptor_only` |  |
+| `llama_cpp` | ggml-org/llama.cpp | lightweight GGUF and quantized inference | `library_locked` | llama-cpp-python 0.3.36 locked to 6 hashed wheels against python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own index, so no compiler is needed. With no network at all it loaded a 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on four threads, answering all three prompts correctly (docs/evidence/2026-10-31-library-locks.json) |
 | `mlx_lm` | ml-explore/mlx-lm | local inference and fine-tuning on Apple Silicon | `descriptor_only` | no Linux GPU unit runs it; only reachable as an endpoint from a developer machine |
 | `ollama` | ollama/ollama | local model management and an API server | `descriptor_only` |  |
 | `triton_server` | triton-inference-server/server | general serving layer hosting several execution backends | `descriptor_only` |  |
@@ -95,7 +96,7 @@
 | `lm_eval_harness` | EleutherAI/lm-evaluation-harness | standard reproducible LLM benchmarks | `smoke_verified` | 0.4.13 image prepared with 18 hash-locked wheels (plus a 69-wheel CPU image for endpoint evaluations); scored a frozen checkpoint on native ARC Easy test/2. The adapter never imports lm_eval: the image supplies it |
 | `opencompass` | open-compass/OpenCompass | many-model, many-dataset capability evaluation | `library_locked` | 0.5.4 locked to 123 hashed wheels against python@sha256:78387bc3; it needs pyarrow<18, because it caps numpy below 2.0 while pyarrow 18 and later need numpy 2 at run time without declaring it. Inference, think-tag post-processing, exact-match scoring and the summary table ran end to end over the configured endpoint for a five-item dataset carried beside the config: score 100.00, exit 0, 25s. Also the evaluation side DARE depends on (docs/evidence/2026-10-31-library-locks.json) |
 | `evalscope` | modelscope/evalscope | LLM and VLM capability, custom evaluation and performance testing | `library_locked` | 1.14.1 locked to 112 hashed wheels against python@sha256:78387bc3 and installed offline from them; general_qa over the configured endpoint scored three rows and timed each request in 9.3s (docs/evidence/2026-10-31-library-locks.json) |
-| `lighteval` | huggingface/lighteval | LLM evaluation across several backends | `descriptor_only` |  |
+| `lighteval` | huggingface/lighteval | LLM evaluation across several backends | `library_locked` | 0.13.0 locked to 151 hashed wheels against python@sha256:78387bc3, and it took six constraints to get there -- the last one, xxhash==3.5.0, is what makes it able to finish at all: its detail logger hashes a str with xxhash.xxh64 on the main path, and python-xxhash 4.0 stopped accepting str. With that pinned, gsm8k over the configured endpoint through litellm scored extractive_match 1.0 on four samples in 54.7s, exit 0. The image also needs a git binary (or GIT_PYTHON_REFRESH=quiet) and, to build its task registry at all, network: one of the 646 default tasks downloads tinyBenchmarks.pkl from GitHub at import time (docs/evidence/2026-10-31-library-locks.json) |
 | `inspect_ai` | UKGovernmentBEIS/inspect_ai | custom LLM and agent evaluation with tool use and multi-turn tasks | `smoke_verified` | trusted native task accepts a frozen policy file; real tool and image smokes and an Agent-owned two-round policy loop verified; official benchmarks and Compute-backed isolation remain unverified |
 | `vlmevalkit` | open-compass/VLMEvalKit | multimodal benchmark evaluation | `descriptor_only` |  |
 | `lmms_eval` | EvolvingLMMs-Lab/lmms-eval | text, image, video and audio task evaluation | `descriptor_only` |  |
@@ -112,7 +113,7 @@
 | `layer` | rsiplat | evaluate the layer below as this layer's candidate | `implemented` | a multi-layer run is a run config whose evaluation is this plugin |
 | `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` |  |
 | `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `descriptor_only` |  |
-| `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `descriptor_only` |  |
+| `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `library_locked` | 5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57 log parsers registered. Its grading path needs no container and was run for real: pytest logs this machine actually produced graded to resolved=true and resolved=false as the guard test passed or failed, with PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The container-based evaluation it exists for still needs docker in the unit (docs/evidence/2026-10-31-library-locks.json) |
 | `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `descriptor_only` |  |
 
 ## 性能测试（2 项，其中 0 项有代码）

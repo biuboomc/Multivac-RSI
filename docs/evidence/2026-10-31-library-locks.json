@@ -357,6 +357,122 @@
         "no base image with the toolchain is pinned by digest, so the prepare descriptor cannot be written yet",
         "stage 3, offload and multi-rank untested; one rank on gloo is not what ZeRO is for"
       ]
+    },
+    {
+      "id": "lighteval",
+      "version": "0.13.0",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 151,
+      "requirements_sha256": "99ca766f7c78f12dd1614070cc7f7e94463ca4806713be9e2183817a79bdae1b",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "constraints_and_why": [
+        "torch==2.9.1+cpu, from the PyTorch CPU index: lighteval reaches torch through accelerate and an endpoint evaluation never sees a GPU",
+        "huggingface-hub==0.35.3: lighteval asks for >=0.30.2 while its dependencies cap it below 1.0, so pip walked down from 1.25 one release at a time and the resolve was killed at 38 minutes without converging",
+        "aiobotocore==3.10.0, boto3==1.43.117, botocore==1.43.117: there is exactly one point that satisfies everyone -- litellm wants boto3>=1.43.117, that boto3 wants botocore>=1.43.117,<1.44, and the only aiobotocore reaching botocore 1.43 wants botocore<1.43.118. Without it pip reported ResolutionImpossible",
+        "diskcache==5.6.3: litellm's disk cache needs it and lighteval's LiteLLM model imports that module, so without it the import fails with 'Please install litellm with litellm[caching]'",
+        "xxhash==3.5.0: see upstream_incompatibility below"
+      ],
+      "upstream_incompatibility": {
+        "found": "lighteval 0.13.0's details logger calls xxhash.xxh64(doc.query) on a str (logging/info_loggers.py:272), and it runs on the main path -- not only under --save-details. python-xxhash 3.x hashed a str's utf-8 bytes; 4.0 removed that",
+        "symptom": "TypeError: Strings must be encoded before hashing, raised after the model has already answered every sample, so the evaluation is lost at the end",
+        "verified": "in this image xxhash 4.0.2 raises on a str while 3.5.0 returns 44bc2cf5ad770999 for 'abc', the same digest 4.x gives for b'abc'",
+        "held_back_to": "xxhash==3.5.0"
+      },
+      "image_requirements": {
+        "git": "GitPython refuses to import without a git binary: 'Bad git executable'. The image needs git, or GIT_PYTHON_REFRESH=quiet",
+        "network_to_build_the_task_registry": "constructing Registry() imports all 646 default task modules, and one downloads tinyBenchmarks.pkl from raw.githubusercontent.com at import time; nltk also fetches punkt. An offline image cannot even list lighteval's tasks"
+      },
+      "endpoint_result": {
+        "ran": "lighteval endpoint litellm 'model_name=openai/<model>,base_url=<endpoint>' 'gsm8k|0' --max-samples 4, exit 0",
+        "task": "gsm8k, 0-shot (task names in 0.13.0 are bare, not suite|task|fewshot|truncate)",
+        "metric": "extractive_match",
+        "score": 1.0,
+        "stderr": 0.0,
+        "samples": 4,
+        "evaluation_seconds": 54.68,
+        "wall_s": 76
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "four samples of one task out of 646; nothing says anything about the rest",
+        "--save-details still cannot be used, and the image has no git"
+      ]
+    },
+    {
+      "id": "llama_cpp",
+      "version": "0.3.36",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 6,
+      "requirements_sha256": "408a49e4fb313f21b42e748adeeedd4fd866c0fb7bc93801c2e23c2497bc008a",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "extra_index_urls": [
+        "https://abetlen.github.io/llama-cpp-python/whl/cpu"
+      ],
+      "note_on_the_index": "PyPI ships llama-cpp-python as a source distribution that compiles llama.cpp, which this base cannot do. The project's own CPU wheel index has a prebuilt cp312 wheel, so the lock is 6 wheels and needs no toolchain -- the opposite of deepspeed's problem, solved by naming a second index rather than a different base",
+      "cpu_result": {
+        "ran": "llama_cpp.Llama(n_ctx=512, n_threads=4, seed=17), --network=none, 4 CPUs",
+        "model": "Qwen/Qwen2.5-0.5B-Instruct-GGUF qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "model_bytes": 491400032,
+        "n_embd": 896,
+        "n_vocab": 151936,
+        "load_seconds": 1.16,
+        "generate_seconds": 1.3,
+        "completion_tokens": 32,
+        "tokens_per_second": 24.6,
+        "answers_correct": "3 of 3: '12', 'Yellow', and a correct sentence about unit tests"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform inference adapter, so nothing a run config can select",
+        "one 0.5B Q4_K_M model on CPU; no larger model, no GPU offload, no server mode",
+        "its OpenAI-compatible server (llama_cpp.server) was never started"
+      ]
+    },
+    {
+      "id": "swebench",
+      "version": "5.0.2",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 77,
+      "requirements_sha256": "5c8fa93976e2ba71b7a5d16dc44bbad5332018b5f9ec5723baa2cefaff068230",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "result": {
+        "ran": "swebench.harness.grading.get_eval_report over logs a real pytest run on this machine wrote, wrapped in swebench's own '>>>>> Start/End Test Output' markers and parsed by parse_log_pytest",
+        "parsers_registered": 57,
+        "fixed_log": {
+          "resolved": true,
+          "FAIL_TO_PASS_success": 1,
+          "PASS_TO_PASS_success": 3,
+          "PASS_TO_PASS_failure": 0
+        },
+        "broken_log": {
+          "resolved": false,
+          "FAIL_TO_PASS_failure": 1,
+          "PASS_TO_PASS_success": 3,
+          "PASS_TO_PASS_failure": 0
+        },
+        "how_the_two_logs_differ": "one environment variable flips a single guard test, so the same suite produced both verdicts",
+        "dataset_loads": {
+          "name": "princeton-nlp/SWE-bench_Lite",
+          "instance_id": "astropy__astropy-12907",
+          "fail_to_pass": 2,
+          "pass_to_pass": 13
+        }
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "the evaluation it exists for is untested: run_evaluation builds a container per instance, which needs docker inside the unit, and the test ids graded here are ours rather than a real instance's"
+      ]
     }
   ]
 }

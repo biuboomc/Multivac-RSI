@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "swebench",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-swebench-502-20261031",
+      "requirements": "resolved/swebench/requirements.lock",
+      "wheelhouse": "resolved/swebench/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "swebench",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import swebench; print(swebench.__name__)"
+      ],
+      "packages": {
+        "swebench": "5.0.2",
+        "datasets": "5.1.0",
+        "docker": "7.2.0"
+      }
+    }
+  ]
+}
