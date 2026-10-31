@@ -141,9 +141,17 @@ def test_every_unfinished_library_says_what_it_is_waiting_for():
     # The prose names statuses and paths too; only catalog ids have to match.
     grouped &= {item.id for item in library_catalog.CATALOG}
     assert grouped == unfinished, sorted(grouped ^ unfinished)
-    headings = re.findall(r"^### (.+)（(\d+) 项）$", section, flags=re.MULTILINE)
-    assert len(headings) == 4, headings
-    assert sum(int(count) for _title, count in headings) == len(unfinished)
+    groups = re.findall(r"^### (.+?)（(\d+) 项）\n(.*?)(?=^### |\Z)", section,
+                        flags=re.MULTILINE | re.DOTALL)
+    assert groups, section
+    # Counting the headings is not the point; each one stating how many it
+    # really lists is. A group that empties is deleted rather than left at zero,
+    # which is what happened to the twelve that were waiting for one image push.
+    for title, count, body in groups:
+        listed = set(re.findall(r"`([a-z0-9_]+)`", body)) & {
+            item.id for item in library_catalog.CATALOG}
+        assert int(count) == len(listed), (title, count, sorted(listed))
+    assert sum(int(count) for _title, count, _body in groups) == len(unfinished)
 
 
 def test_a_settled_library_is_not_also_listed_as_waiting():
@@ -153,3 +161,46 @@ def test_a_settled_library_is_not_also_listed_as_waiting():
     for item in library_catalog.CATALOG:
         if item.status in SETTLED:
             assert item.id not in grouped, item.id + " is " + item.status + " and still listed as waiting"
+
+
+IMAGES = Path(__file__).parents[1] / "docs/evidence/2026-10-31-framework-images-pushed.json"
+
+#: The two base components the pinned ROLL base already carries, rather than a
+#: preparation of their own, so there is no receipt of this kind for them.
+FROM_THE_ROLL_BASE = ("pytorch", "transformers")
+
+
+def test_an_image_prepared_library_has_the_receipt_it_claims():
+    """`image_prepared` costs what every other claim costs.
+
+    It means a digest-pinned image really carries the library, and `prepare`
+    proves that by reading every configured distribution version back out of
+    the pushed image and refusing the image if one differs. So the record has
+    to name the digest it read them from -- and what is still missing, because
+    carrying a library is not running it."""
+    record = json.loads(IMAGES.read_text(encoding="utf-8"))
+    evidence = {item["id"]: item for item in record["images"]}
+    prepared = {item.id for item in library_catalog.CATALOG
+                if item.status == "image_prepared"} - set(FROM_THE_ROLL_BASE)
+    assert set(evidence) == prepared, sorted(set(evidence) ^ prepared)
+    for identifier, item in evidence.items():
+        entry = library_catalog.entry(identifier)
+        assert item["status"] == entry.status, identifier
+        assert item["version"] and item["version"] in entry.notes, identifier
+        assert item["distribution"] in item["probed_packages"], identifier
+        assert item["probed_packages"][item["distribution"]] == item["version"], identifier
+        assert re.fullmatch(r"[\w./-]+@sha256:[0-9a-f]{64}", item["image"]), identifier
+        assert "@sha256:" in item["base_image"], identifier
+        assert item["locked_wheels"] > 0, identifier
+        assert len(item["requirements_sha256"]) == 64, identifier
+        assert item["not_yet"], identifier + " claims an image without saying what is missing"
+
+
+def test_the_image_record_names_no_registry_of_its_own():
+    """A real receipt's image is a digest in this deployment's own registry, and
+    that repository is a site value, so only the sanitised form is committed --
+    the digest itself is content and stays real."""
+    record = json.loads(IMAGES.read_text(encoding="utf-8"))
+    assert record["images"], "the record claims no images at all"
+    for item in record["images"]:
+        assert item["image"].startswith("registry.example/"), item["id"]

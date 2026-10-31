@@ -62,7 +62,9 @@ def test_the_locked_count_and_names_match_the_catalog():
             by_role[item.role].add(item.id)
     names = {"训练": "train", "推理": "infer", "评测": "eval", "性能": "perf", "基础组件": "base"}
     total = 0
-    for cells in table_rows("## 二、另外 15 个库"):
+    locked_heading = "## 二、另外 %d 个库" % sum(
+        1 for item in library_catalog.CATALOG if item.status == "library_locked")
+    for cells in table_rows(locked_heading):
         if cells[0] == "合计":
             assert int(cells[1]) == sum(len(ids) for ids in by_role.values()), cells
             continue
@@ -86,9 +88,11 @@ def test_the_report_names_the_adapters_it_credits():
 def test_the_report_points_at_the_evidence_it_rests_on():
     text = DOC.read_text(encoding="utf-8")
     for target in ("evidence/2026-10-31-library-locks.json", "PLUGIN_REFERENCES.md",
+                   "evidence/2026-10-31-framework-images-pushed.json",
                    "LIBRARY_SUPPORT.md", "scripts/report_benchmark_code.py"):
         assert target in text, target
     for relative in ("docs/evidence/2026-10-31-library-locks.json",
+                     "docs/evidence/2026-10-31-framework-images-pushed.json",
                      "docs/PLUGIN_REFERENCES.md", "docs/LIBRARY_SUPPORT.md",
                      "scripts/report_benchmark_code.py"):
         assert (DOC.parents[1] / relative).exists(), relative

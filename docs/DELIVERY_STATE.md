@@ -30,7 +30,7 @@
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 12 是"已经写好并验证过的数量"。
 
-## 二、另外 15 个库：有锁、有真结果、还没有适配器
+## 二、另外 3 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -38,12 +38,10 @@
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 1（`trl`） |
-| 推理 | 2（`llama_cpp`、`ollama`） |
-| 评测 | 7（`deepeval`、`evalscope`、`lighteval`、`opencompass`、`ragas`、`swebench`、`browsergym`） |
-| 性能 | 2（`guidellm`、`genai_perf`） |
-| 基础组件 | 3（`peft`、`accelerate`、`deepspeed`） |
-| 合计 | **15** |
+| 推理 | 1（`ollama`） |
+| 评测 | 1（`browsergym`） |
+| 基础组件 | 1（`deepspeed`） |
+| 合计 | **3** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
@@ -68,11 +66,14 @@
 
 ## 四、其余的卡在什么上
 
-**要一次镜像推送**（`prepare` 会 build+push+probe 一步完成，往共享项目 registry
-发布镜像需要明确授权）：
+**要一次镜像推送**（`prepare` 会 build+push+probe 一步完成）：
 
-- 12 个 `library_locked` 的库到 `image_prepared`，描述符都在 `examples/framework_images/pjlab_*.json`。
-- 另外 3 个（`deepspeed`、`browsergym`、`ollama`）的镜像还需要 pip 装不出来的东西——
+- 已经做完的那部分：12 个库在 2026-10-31 推完了镜像，到了 `image_prepared`。推进的是
+  操作者自己的镜像仓库（和 worker 镜像同一个），不是共享的项目仓库。每个 digest、锁的
+  sha256、以及从推上去的镜像里探回来的发行包版本，逐条记在
+  [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
+  到了 `image_prepared` 不等于能用：这 12 个都还没有适配器，运行配置还不能按名字选它们。
+- 还剩 3 个（`deepspeed`、`browsergym`、`ollama`）的镜像需要 pip 装不出来的东西——
   `g++`+`libgomp1`、浏览器二进制+chromium 运行库、1.5 GB 的服务端二进制。
   这**不是平台缺能力**：`base_image` 本来就能指任何镜像，
   `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）还能直接收一个别人建好的镜像。

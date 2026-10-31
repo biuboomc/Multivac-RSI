@@ -1,0 +1,369 @@
+{
+  "images": [
+    {
+      "adapter": "deepeval",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "4fc3437303f8a264d63bea96d08fc555c9158ca0eba11cb4f32714d384e8e9c5",
+      "descriptor": "examples/framework_images/pjlab_deepeval_432.json",
+      "distribution": "deepeval",
+      "id": "deepeval",
+      "image": "registry.example/project-gpu/account_images@sha256:38452836665c5ce5ff7a15573c7652e39b51f5bafb10326366d993878d951060",
+      "locked_wheels": 66,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "deepeval": "4.3.2"
+      },
+      "receipt": "runtime/framework_images/20261031/deepeval_432.json",
+      "requirements_sha256": "1d93fec7c1eedec4648660164f3813f40269fcf596492e2e75af33d5a1770e5a",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "from deepeval.metrics import AnswerRelevancyMetric; print(AnswerRelevancyMetric.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "4.3.2"
+    },
+    {
+      "adapter": "evalscope",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "9ff3944b8a87c545513f0a2b76fb030e871bc8896531ad73d92ff9c3b4f2e2db",
+      "descriptor": "examples/framework_images/pjlab_evalscope_1141.json",
+      "distribution": "evalscope",
+      "id": "evalscope",
+      "image": "registry.example/project-gpu/account_images@sha256:529c1f23fe2a0d54bbd9fff33cf7c6578985412f1310df9e4a4de944750d8213",
+      "locked_wheels": 112,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "evalscope": "1.14.1"
+      },
+      "receipt": "runtime/framework_images/20261031/evalscope_1141.json",
+      "requirements_sha256": "ab60aaf324aaa7e36640ca0aefc139d62b77424bf2f85cccd142fdaf3c3d1147",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "from evalscope import TaskConfig; print(TaskConfig.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "1.14.1"
+    },
+    {
+      "adapter": "genai_perf",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "2dcdfd0cadce6bed1b9b7d8cacc1adde2313457f8d09c3953a1ffb1d5bc0f712",
+      "descriptor": "examples/framework_images/pjlab_genai_perf_0016.json",
+      "distribution": "genai-perf",
+      "id": "genai_perf",
+      "image": "registry.example/project-gpu/account_images@sha256:04e8d95ea820a08f3c8f06defcee061485fb082f7efd89234babe1c8cf725893",
+      "locked_wheels": 70,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "genai-perf": "0.0.16"
+      },
+      "receipt": "runtime/framework_images/20261031/genai_perf_0016.json",
+      "requirements_sha256": "e3d233a44ad57a4d6e6d9a90d2c9106803b666fbc509e33d63270d267bd84806",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import genai_perf; print(genai_perf.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.0.16"
+    },
+    {
+      "adapter": "guidellm",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "2db989b4e098fe78fd2cbd24f3bb85876df942c25acf30bad2a8a7a7882924c6",
+      "descriptor": "examples/framework_images/pjlab_guidellm_081.json",
+      "distribution": "guidellm",
+      "id": "guidellm",
+      "image": "registry.example/project-gpu/account_images@sha256:370f280f4fc62f9e412b6d2f9444766e6f8bc3d65bcc8abdcbe01209910f89cf",
+      "locked_wheels": 86,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "guidellm": "0.8.1"
+      },
+      "receipt": "runtime/framework_images/20261031/guidellm_081.json",
+      "requirements_sha256": "8d4b40e32710f2fbdb297c65f152cc816afe97ef3d0d9f57f4f74964b929a82d",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import guidellm; print(guidellm.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.8.1"
+    },
+    {
+      "adapter": "lighteval",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "534b71e4d71f1fefd2f0b2d8cc8b47f8c19f8ce8dac69e9cb69899474d8adf63",
+      "descriptor": "examples/framework_images/pjlab_lighteval_0130.json",
+      "distribution": "lighteval",
+      "id": "lighteval",
+      "image": "registry.example/project-gpu/account_images@sha256:26d3232c0f797099f9739acede9edab3e447681eb8d72711726e7259c6482426",
+      "locked_wheels": 151,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "botocore": "1.43.117",
+        "huggingface-hub": "0.35.3",
+        "lighteval": "0.13.0",
+        "litellm": "1.106.6",
+        "xxhash": "3.5.0"
+      },
+      "receipt": "runtime/framework_images/20261031/lighteval_0130.json",
+      "requirements_sha256": "99ca766f7c78f12dd1614070cc7f7e94463ca4806713be9e2183817a79bdae1b",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import lighteval; print(lighteval.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.13.0"
+    },
+    {
+      "adapter": "llama_cpp",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "ffc1cfb3ea3f65cb26e5190f68aeaa1f293806691ac618e1f5e4fd54c34a919c",
+      "descriptor": "examples/framework_images/pjlab_llama_cpp_0336.json",
+      "distribution": "llama-cpp-python",
+      "id": "llama_cpp",
+      "image": "registry.example/project-gpu/account_images@sha256:562e359fb56967cdf4cd3862a49353fc20fef599bfd1ba99fbecd273c23d03dc",
+      "locked_wheels": 6,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "llama-cpp-python": "0.3.36",
+        "numpy": "2.5.4"
+      },
+      "receipt": "runtime/framework_images/20261031/llama_cpp_0336.json",
+      "requirements_sha256": "408a49e4fb313f21b42e748adeeedd4fd866c0fb7bc93801c2e23c2497bc008a",
+      "role": "infer",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import llama_cpp; print(llama_cpp.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.3.36"
+    },
+    {
+      "adapter": "opencompass",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "4b4f983085b2bc762ffe5d440458358b9c76abd2d84cce5eaeeb644293d4d861",
+      "descriptor": "examples/framework_images/pjlab_opencompass_054.json",
+      "distribution": "opencompass",
+      "id": "opencompass",
+      "image": "registry.example/project-gpu/account_images@sha256:34b2293a5a4e52fc8b75d410eaf6515e859530ffd551e8e4fc9ff271db24481d",
+      "locked_wheels": 123,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "numpy": "1.26.4",
+        "opencompass": "0.5.4",
+        "pyarrow": "17.0.0"
+      },
+      "receipt": "runtime/framework_images/20261031/opencompass_054.json",
+      "requirements_sha256": "9fc67fa8a7c2b5325e364b2a2719e8d6ecc86a335fa998547535e8dbdfe6f2ec",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import opencompass; print(opencompass.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.5.4"
+    },
+    {
+      "adapter": "ragas",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "2b3f489e31dc80250770d1e533f8561bf34960bdd6d9c2b0fe2c38b601d52ca7",
+      "descriptor": "examples/framework_images/pjlab_ragas_043.json",
+      "distribution": "ragas",
+      "id": "ragas",
+      "image": "registry.example/project-gpu/account_images@sha256:4014c949bd200044af22682ea4b955e00f606ca82506e7da1b23351da56d7677",
+      "locked_wheels": 93,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "ragas": "0.4.3"
+      },
+      "receipt": "runtime/framework_images/20261031/ragas_043.json",
+      "requirements_sha256": "73ea7b69e6a9c8d3ae348d1ff860e0bc9310badbe4a3d20ce7d92bf48dc90429",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "from ragas.metrics.collections import Faithfulness; print(Faithfulness.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.4.3"
+    },
+    {
+      "adapter": "swebench",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "ee51f03bf6fb7a975ea51bb93b5740a6891e9008fa33d362911c658b97d609bc",
+      "descriptor": "examples/framework_images/pjlab_swebench_502.json",
+      "distribution": "swebench",
+      "id": "swebench",
+      "image": "registry.example/project-gpu/account_images@sha256:c0b2a7740c3e42368aac7aa1ce410072a6b555db7a0d9247d6e50684090933a9",
+      "locked_wheels": 77,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "datasets": "5.1.0",
+        "docker": "7.2.0",
+        "swebench": "5.0.2"
+      },
+      "receipt": "runtime/framework_images/20261031/swebench_502.json",
+      "requirements_sha256": "5c8fa93976e2ba71b7a5d16dc44bbad5332018b5f9ec5723baa2cefaff068230",
+      "role": "heval",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import swebench; print(swebench.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "5.0.2"
+    },
+    {
+      "adapter": "training_base",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "96adc68d3dbb7c2b71ff76c9c34ea8c7677601dce3a574c833a1dbfb4f6c8976",
+      "descriptor": "examples/framework_images/pjlab_training_base_20261031.json",
+      "distribution": "peft",
+      "id": "peft",
+      "image": "registry.example/project-gpu/account_images@sha256:7ce04fa61377e72c626c94dc9d29a783f4a6e4259ffad8d63bddd229926e60e9",
+      "locked_wheels": 47,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "accelerate": "1.15.0",
+        "deepspeed": "0.19.9",
+        "peft": "0.21.2",
+        "torch": "2.9.1+cpu",
+        "transformers": "5.22.1"
+      },
+      "receipt": "runtime/framework_images/20261031/training_base_20261031.json",
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "role": "train",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import peft; print(peft.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "0.21.2"
+    },
+    {
+      "adapter": "training_base",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "96adc68d3dbb7c2b71ff76c9c34ea8c7677601dce3a574c833a1dbfb4f6c8976",
+      "descriptor": "examples/framework_images/pjlab_training_base_20261031.json",
+      "distribution": "accelerate",
+      "id": "accelerate",
+      "image": "registry.example/project-gpu/account_images@sha256:7ce04fa61377e72c626c94dc9d29a783f4a6e4259ffad8d63bddd229926e60e9",
+      "locked_wheels": 47,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "accelerate": "1.15.0",
+        "deepspeed": "0.19.9",
+        "peft": "0.21.2",
+        "torch": "2.9.1+cpu",
+        "transformers": "5.22.1"
+      },
+      "receipt": "runtime/framework_images/20261031/training_base_20261031.json",
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "role": "train",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import peft; print(peft.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "1.15.0"
+    },
+    {
+      "adapter": "trl",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "builder_sha256": "187cb91ed19ed5aab89999fe6912bbe5a81552f57167ca00176892e41e970862",
+      "configuration_sha256": "a73b54a4443052a851d5095952730a77aab69494b6a7214fa5b96b826fbdf804",
+      "descriptor": "examples/framework_images/pjlab_trl_1171.json",
+      "distribution": "trl",
+      "id": "trl",
+      "image": "registry.example/project-gpu/account_images@sha256:9fc08af867fa5a36b546ca49dbaa68554c920aceb5d5a19ba6694d17a05ee054",
+      "locked_wheels": 54,
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "the image was probed for its package versions, not exercised -- the real result behind this library was measured from the same lock outside this image"
+      ],
+      "probed_packages": {
+        "accelerate": "1.15.0",
+        "torch": "2.9.1+cpu",
+        "transformers": "5.22.1",
+        "trl": "1.17.1"
+      },
+      "receipt": "runtime/framework_images/20261031/trl_1171.json",
+      "requirements_sha256": "ee5b64d99b546b9276dbfc8e7cab94d36fa9e0c51d542a3547015cd44ebe187e",
+      "role": "train",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import trl; print(trl.__name__)"
+      ],
+      "status": "image_prepared",
+      "version": "1.17.1"
+    }
+  ],
+  "lock_record": "docs/evidence/2026-10-31-library-locks.json",
+  "not_claimed": {
+    "deepspeed": "the training image below carries deepspeed 0.19.9 and the probe confirmed that version, so it would pass for image_prepared on the letter of the status. It is deliberately left at library_locked anyway: on a CPU accelerator deepspeed JIT-builds deepspeed_shm_comm when the process group comes up, this image has no g++ and no libgomp1, and the ZeRO result in the lock record was measured in a derived image that had both. Claiming it from this receipt would claim an image that cannot run it."
+  },
+  "prepared": "20261031",
+  "receipts": "the unsanitised receipts stay outside git, in the runtime directory named by each record's receipt field.",
+  "registry": "the operator's own image repository -- the same one the worker image lives in, not a shared project repository. Rewritten here as registry.example/project-gpu/account_images; the digests are real.",
+  "schema_version": 1,
+  "what_this_is": "the twelve locked libraries whose images were built, pushed and probed on 2026-10-31. prepare does build, push and probe in one step: it reads every distribution version back out of the pushed image with importlib.metadata and refuses the image if one differs from the descriptor, so each digest below is an image that really carries the versions beside it."
+}

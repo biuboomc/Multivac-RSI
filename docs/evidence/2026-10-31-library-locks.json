@@ -30,7 +30,7 @@
         "separates_relevant_from_irrelevant": true,
         "wall_s": 14.3
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select"
@@ -63,7 +63,7 @@
         "reading": "the scores say more about the fixture than about the model: one-word references against sentence-long answers. What is verified is that evalscope loaded a local set, drove the endpoint, computed BLEU and ROUGE and per-request latency, and wrote a report, offline but for the endpoint",
         "wall_s": 9.3
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
@@ -100,7 +100,7 @@
         "separates_grounded_from_invented": true,
         "wall_s": 12.7
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
@@ -149,7 +149,7 @@
         "a tokenizer. synthetic_text builds prompts of a token length, so it calls AutoTokenizer.from_pretrained(model) -- and deepseek-v4.1-flash is not a Hugging Face repository, so it fails with 'not a local folder and is not a valid model identifier'. An explicit public tokenizer (gpt2 here) makes it run, at the cost that prompt and output token counts are that tokenizer's, not the served model's",
         "the API key as a backend field, which the environment does not supply: GUIDELLM__OPENAI__API_KEY is reported as set but not recognized, and without a key the run completes with 3 of 3 requests 401. A backend field on the command line would be in the process list, so the scenario file is written inside the container from the environment and deleted before the run ends"
       ],
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
@@ -181,7 +181,7 @@
         "transformers": "5.22.1",
         "torch": "2.9.1+cpu"
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform training adapter, so nothing a run config can select",
@@ -217,7 +217,7 @@
         "items": 5,
         "wall_s": 25
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
@@ -264,7 +264,7 @@
         "measured": "73 reasoning tokens against 8 text tokens over the four requests: it reports 8 of the 85 tokens the endpoint actually generated",
         "also": "synthetic prompts made it worse: with random tokens every request spent its whole output budget reasoning (text_tokens 0 at both 64 and 512) and the run measured zero, which is why the smoke feeds real prompts"
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform perf adapter, so nothing a run config can select",
@@ -292,7 +292,7 @@
         "loss_last": 5.4824,
         "seconds": 1.4
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "only LoRA: no QLoRA, no adapter merge, no save-and-reload round trip",
@@ -316,7 +316,7 @@
         "loss_first": 6.6581,
         "loss_last": 5.4824
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "the thing it exists for is untested: no multi-device, no distributed launch, no mixed precision, no `accelerate launch`"
@@ -394,7 +394,7 @@
         "evaluation_seconds": 54.68,
         "wall_s": 76
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
@@ -427,7 +427,7 @@
         "tokens_per_second": 24.6,
         "answers_correct": "3 of 3: '12', 'Yellow', and a correct sentence about unit tests"
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform inference adapter, so nothing a run config can select",
@@ -467,7 +467,7 @@
           "pass_to_pass": 13
         }
       },
-      "status": "library_locked",
+      "status": "image_prepared",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",

@@ -69,12 +69,17 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "memory- and speed-oriented fine-tuning and post-training"),
     LibraryEntry("train", "trl", "huggingface/trl",
                  "post-training components: SFT, DPO, GRPO",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with"
                        " torch==2.9.1+cpu; an SFTTrainer run with no network at all took a"
                        " 134,515,008-parameter model through twelve supervised steps, loss"
                        " 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("train", "verl", "volcengine/verl",
                  "distributed RL post-training: rollout, reward, policy update"),
     LibraryEntry("train", "dare", "dare", "diffusion language model training and alignment",
@@ -107,13 +112,18 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "quantization, batch inference and serving"),
     LibraryEntry("infer", "llama_cpp", "ggml-org/llama.cpp",
                  "lightweight GGUF and quantized inference",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="llama-cpp-python 0.3.36 locked to 6 hashed wheels against"
                        " python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own"
                        " index, so no compiler is needed. With no network at all it loaded a"
                        " 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on"
                        " four threads, answering all three prompts correctly"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("infer", "mlx_lm", "ml-explore/mlx-lm",
                  "local inference and fine-tuning on Apple Silicon",
                  notes="no Linux GPU unit runs it; only reachable as an endpoint from a developer machine"),
@@ -146,24 +156,34 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "The adapter never imports lm_eval: the image supplies it"),
     LibraryEntry("eval", "opencompass", "open-compass/OpenCompass",
                  "many-model, many-dataset capability evaluation",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.5.4 locked to 123 hashed wheels against python@sha256:78387bc3; it needs"
                        " pyarrow<18, because it caps numpy below 2.0 while pyarrow 18 and later need"
                        " numpy 2 at run time without declaring it. Inference, think-tag"
                        " post-processing, exact-match scoring and the summary table ran end to end"
                        " over the configured endpoint for a five-item dataset carried beside the"
                        " config: score 100.00, exit 0, 25s. Also the evaluation side DARE depends on"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "evalscope", "modelscope/evalscope",
                  "LLM and VLM capability, custom evaluation and performance testing",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="1.14.1 locked to 112 hashed wheels against python@sha256:78387bc3 and"
                        " installed offline from them; general_qa over the configured endpoint"
                        " scored three rows and timed each request in 9.3s"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "lighteval", "huggingface/lighteval",
                  "LLM evaluation across several backends",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.13.0 locked to 151 hashed wheels against python@sha256:78387bc3, and it"
                        " took six constraints to get there -- the last one, xxhash==3.5.0, is what"
                        " makes it able to finish at all: its detail logger hashes a str with"
@@ -173,7 +193,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " also needs a git binary (or GIT_PYTHON_REFRESH=quiet) and, to build its"
                        " task registry at all, network: one of the 646 default tasks downloads"
                        " tinyBenchmarks.pkl from GitHub at import time"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "inspect_ai", "UKGovernmentBEIS/inspect_ai",
                  "custom LLM and agent evaluation with tool use and multi-turn tasks",
                  status="smoke_verified", entrypoint="rsiplat.evaluators.inspect_ai:InspectAiAdapter",
@@ -190,18 +215,28 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="runs the AIME26 weights task; the agent loop and its proxy run on the control host"),
     LibraryEntry("eval", "ragas", "explodinggradients/ragas",
                  "retrieval, answer and pipeline quality for RAG applications",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with"
                        " langchain-community held below 0.4 because 0.4.2 removed what"
                        " ragas/llms/base.py imports; Faithfulness over the configured endpoint"
                        " scored 1.0 against 0.0 in 12.7s"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
                  "metrics, test cases and regression tests for LLM applications and agents",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed"
                        " offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the"
-                       " configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json)"),
+                       " configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents"),
     # -- evaluation, task-specific and in-tree today ----------------------
@@ -245,7 +280,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " chromium's runtime libraries"
                        " (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57"
                        " log parsers registered. Its grading path needs no container and was run"
                        " for real: pytest logs this machine actually produced graded to"
@@ -253,23 +288,38 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads"
                        " (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The"
                        " container-based evaluation it exists for still needs docker in the unit"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench", "tool and API interaction evaluation"),
     # -- performance -------------------------------------------------------
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
                  "load-test a serving deployment for throughput, latency and saturation",
-                 status="library_locked",
-                 notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"),
+                 status="image_prepared",
+                 notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
                  "per-request and generation performance analysis",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.0.16 locked to 70 hashed wheels against python@sha256:78387bc3, carrying"
                        " both the genai-perf and perf_analyzer entry points; four requests at"
                        " concurrency one against the configured endpoint measured 1250.45ms average"
                        " latency (925.45 to 2136.39) and 0.80 req/s. It cannot profile this endpoint"
                        " streaming, and it counts only `content`, so a reasoning model's decode work"
                        " is mostly invisible to it. Perf Analyzer and GenAI-Perf ship together"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     # -- base components ---------------------------------------------------
     LibraryEntry("base", "pytorch", "pytorch/pytorch",
                  "tensors, autograd, and the floor every trainer and engine stands on",
@@ -282,19 +332,29 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "training and inference use separate images"),
     LibraryEntry("base", "peft", "huggingface/peft",
                  "LoRA and other parameter-efficient methods, and adapter handling",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.21.2 locked with the shared training lock, 47 hashed wheels against"
                        " python@sha256:78387bc3; with no network at all a LoRA adapter over q_proj"
                        " and v_proj left 460,800 of 134,515,008 parameters trainable (0.34%) and six"
                        " steps moved the loss 6.6581 to 5.4824 in 1.4s"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("base", "accelerate", "huggingface/accelerate",
                  "multi-device execution, distribution and mixed precision",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="1.15.0 locked with the shared training lock, 47 hashed wheels against"
                        " python@sha256:78387bc3; it placed the model and optimizer on cpu and carried"
                        " the backward pass of the peft run above"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"),
     LibraryEntry("base", "deepspeed", "deepspeedai/DeepSpeed",
                  "ZeRO and memory optimization for distributed training and inference",
                  status="library_locked",
