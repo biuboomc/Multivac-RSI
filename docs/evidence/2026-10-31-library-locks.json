@@ -1035,12 +1035,12 @@
       "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 3s on the GPU node, no network at all",
       "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
       "gpu_result": {
-        "job": "libgpu-ms-swift-20261101-020923-64489042 on one NVIDIA H200",
+        "job": "libgpu-ms-swift-20261101-020923-64489042 and the confirming run libgpu-ms-swift-20261101-021859-40177446, both on one NVIDIA H200",
         "workload": "`swift sft`, ms-swift's own command-line entry point, run against the local qwen3-14b-answerfact-step2000 checkpoint over a 24-row local chat JSONL for 6 steps -- not a dataset from its hub and not a benchmark",
         "training": {
-          "command": "swift sft --model <local 14B> --model_type qwen3 --template qwen3 --tuner_backend peft --lora_rank 8 --target_modules q_proj k_proj v_proj o_proj --max_steps 6",
+          "command": "swift sft --model <local 14B> --model_type qwen3 --template qwen3 --tuner_type lora --tuner_backend peft --lora_rank 8 --target_modules q_proj k_proj v_proj o_proj --max_steps 6",
           "exit_code": 0,
-          "seconds": 102,
+          "seconds": 103,
           "logged_steps": 6,
           "first_loss": 2.826474189758301,
           "final_loss": 2.778907060623169,
@@ -1059,14 +1059,38 @@
           "swift.llm": "gone in 4.6.0 -- sft_main, SftArguments and pretrain_main are exported from the top-level `swift` package, and an older `from swift.llm import ...` fails with a bare ModuleNotFoundError that looks like a broken install and is not one",
           "train_type": "removed; SftArguments has 329 fields and the tuner selector is now `tuner_type`",
           "model_type_and_template": "both have to be named for this checkpoint: it matches ['qwen3','qwen3_emb','qwen3_reranker'] by model and ['qwen3','deepseek_r1','qwen3_guard','yufeng_xguard','qwen3_thinking','qwen3_nothinking'] by template, and ms-swift refuses to guess",
-          "cost": "three jobs were spent discovering these one at a time"
+          "cost": "four jobs were spent on these: three discovering the arguments one error at a time, and one reading the checkpoint back"
+        },
+        "checkpoint_read_back": {
+          "checkpoint": "checkpoint-6",
+          "files": [
+            "adapter_config.json",
+            "adapter_model.safetensors",
+            "optimizer.pt",
+            "scheduler.pt",
+            "trainer_state.json",
+            "args.json"
+          ],
+          "adapter": {
+            "peft_type": "LORA",
+            "r": 8,
+            "lora_alpha": 16.0,
+            "target_modules": [
+              "v_proj",
+              "o_proj",
+              "k_proj",
+              "q_proj"
+            ],
+            "task_type": "CAUSAL_LM"
+          },
+          "saved_parameter_count": 10485760,
+          "reading": "it trained a rank-8 LoRA, not the full model: the only tensor file saved is adapter_model.safetensors and it holds 10,485,760 parameters, the same count the unsloth and openrlhf runs report for the same rank on the same checkpoint. The two runs produced an identical loss curve, so the first one -- which left tuner_type at its default -- was LoRA as well, and `swift sft` does not default to a full fine-tune the way the megatron-side default suggested it might"
         }
       },
       "status": "library_locked",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform training adapter, so nothing a run config can select",
-        "the run did not record whether those six steps trained a LoRA adapter or the full model: `tuner_type` was left at its default and the checkpoint directory was not read back for an adapter_config.json, so the trainable-parameter count is unknown",
         "nothing converged: six steps over twenty-four rows with a non-monotonic loss shows the trainer runs, not that a fine-tune works",
         "none of the reasons to choose ms-swift was exercised: no RLHF trainer, no megatron backend, no sequence parallelism, no export or quantisation path, and none of its own dataset hub"
       ],

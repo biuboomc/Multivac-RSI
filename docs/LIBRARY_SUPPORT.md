@@ -22,7 +22,7 @@
 
 ### 还差一个自带非 pip 组件的基座（4 项）
 
-这三项同样 `library_locked`、同样跑出了真结果，但**它们的真结果是在加过东西的镜像里跑出来的**，所以写不出 prepare 描述符——`FrameworkImageSpec` 只装 pip 发行包：
+下面三项同样 `library_locked`、同样跑出了真结果，但**它们的真结果是在加过东西的镜像里跑出来的**，所以写不出 prepare 描述符——`FrameworkImageSpec` 只装 pip 发行包：
 
 - `deepspeed` 在 CPU 加速器上建进程组时即时编译 `deepspeed_shm_comm`，镜像里要有 `g++` 和 `libgomp1`。
 - `browsergym` 装进来的是浏览器驱动而不是浏览器，要一份浏览器二进制加 chromium 的运行时库（playwright 1.44.0 自己的 `install --with-deps` 在这个基座上直接失败，它写的是 Debian 12 的包名；而装完之后不能 purge 掉发行版 chromium，那会把 `libgobject-2.0.so.0` 一起带走）。
@@ -105,7 +105,7 @@ metadata 同时硬钉 `peft==0.21.2` 和 `transformers==5.20.1`，而 peft 0.21.
 | id | 项目 | 定位 | 状态 | 备注 |
 | --- | --- | --- | --- | --- |
 | `llamafactory` | hiyouga/LLaMA-Factory | configured SFT, LoRA and preference alignment | `implemented` | 0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; one SFT step on a tiny offline model verified |
-| `ms_swift` | modelscope/ms-swift | fine-tuning and post-training over a wide model range | `library_locked` | 4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own swift sft CLI drove 6 steps against the real 14B Qwen3 checkpoint fully offline and wrote a checkpoint, exit 0 in 102s. The loss over those six steps is noise, not learning, and the run did not record whether it trained an adapter or the full model. 4.6.0 has no swift.llm and no train_type: the tuner selector is tuner_type (docs/evidence/2026-10-31-library-locks.json) |
+| `ms_swift` | modelscope/ms-swift | fine-tuning and post-training over a wide model range | `library_locked` | 4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own swift sft CLI took the real 14B Qwen3 checkpoint through 6 steps fully offline, exit 0 in 103s, and the checkpoint read back as a rank-8 LoRA of 10,485,760 saved parameters. The loss over those six steps is noise, not learning. 4.6.0 has no swift.llm and no train_type: the tuner selector is tuner_type (docs/evidence/2026-10-31-library-locks.json) |
 | `axolotl` | axolotl-ai-cloud/axolotl | SFT, LoRA and preference training from config files | `descriptor_only` |  |
 | `unsloth` | unslothai/unsloth | memory- and speed-oriented fine-tuning and post-training | `library_locked` | 2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to 6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the triton_kernels and xformers it expects do not match this base and it declined to patch the MLP autograd, so no speed or memory claim follows from this run (docs/evidence/2026-10-31-library-locks.json) |
 | `trl` | huggingface/trl | post-training components: SFT, DPO, GRPO | `image_prepared` | 1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu; an SFTTrainer run with no network at all took a 134,515,008-parameter model through twelve supervised steps, loss 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
