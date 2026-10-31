@@ -196,7 +196,9 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench", "tool and API interaction evaluation"),
     # -- performance -------------------------------------------------------
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
-                 "load-test a serving deployment for throughput, latency and saturation"),
+                 "load-test a serving deployment for throughput, latency and saturation",
+                 status="library_locked",
+                 notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
                  "per-request and generation performance analysis",
                  notes="Perf Analyzer and GenAI-Perf ship together"),

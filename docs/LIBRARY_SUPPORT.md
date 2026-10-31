@@ -84,7 +84,7 @@
 
 | id | 项目 | 定位 | 状态 | 备注 |
 | --- | --- | --- | --- | --- |
-| `guidellm` | neuralmagic/guidellm | load-test a serving deployment for throughput, latency and saturation | `descriptor_only` |  |
+| `guidellm` | neuralmagic/guidellm | load-test a serving deployment for throughput, latency and saturation | `library_locked` | 0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json) |
 | `genai_perf` | triton-inference-server/perf_analyzer | per-request and generation performance analysis | `descriptor_only` | Perf Analyzer and GenAI-Perf ship together |
 
 ## 基础组件（6 项，其中 0 项有代码）

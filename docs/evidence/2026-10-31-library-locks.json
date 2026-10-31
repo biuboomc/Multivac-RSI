@@ -110,13 +110,51 @@
     {
       "id": "guidellm",
       "version": "0.8.1",
-      "status": "descriptor_only",
-      "blocked": "requires torch, so the pip dry-run downloads GB through the site proxy; 35 minutes produced no report.json and it was stopped",
-      "also_affects": [
-        "lighteval (accelerate -> torch)",
-        "opencompass (accelerate -> torch)"
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "extra_index_urls": [
+        "https://download.pytorch.org/whl/cpu"
       ],
-      "fix_attempted": "examples/framework_images/constraints_guidellm.txt pins torch==2.9.1+cpu and the descriptor adds https://download.pytorch.org/whl/cpu as an extra index, so the CUDA wheel is never fetched for a harness that drives an endpoint"
+      "locked_wheels": 86,
+      "requirements_sha256": "8d4b40e32710f2fbdb297c65f152cc816afe97ef3d0d9f57f4f74964b929a82d",
+      "constraints_sha256": "7c3990f000b7c83e4632df17e862904eec2dc06aa6005794ca6723101e7f1b3e",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "what_the_constraint_changed": {
+        "without": "torch resolved from PyPI, which is the CUDA build: the dry-run downloaded for 35 minutes without producing a report and was stopped",
+        "with": {
+          "torch": "2.9.1+cpu",
+          "nvidia_wheels": 0,
+          "wheelhouse": "311 MB"
+        }
+      },
+      "endpoint_result": {
+        "profile": "concurrent, one stream, three requests, 24-token synthetic prompts, 256 output tokens",
+        "requests": {
+          "successful": 3,
+          "errored": 0,
+          "incomplete": 0
+        },
+        "measured": {
+          "requests_per_second": 0.292,
+          "output_tokens_per_second": 74.83,
+          "request_latency_s_mean": 2.561,
+          "time_to_first_token_ms_mean": 960.9,
+          "inter_token_latency_ms_mean": 6.17,
+          "time_per_output_token_ms_mean": 9.9
+        },
+        "wall_s": 16.6
+      },
+      "two_things_it_needed": [
+        "a tokenizer. synthetic_text builds prompts of a token length, so it calls AutoTokenizer.from_pretrained(model) -- and deepseek-v4.1-flash is not a Hugging Face repository, so it fails with 'not a local folder and is not a valid model identifier'. An explicit public tokenizer (gpt2 here) makes it run, at the cost that prompt and output token counts are that tokenizer's, not the served model's",
+        "the API key as a backend field, which the environment does not supply: GUIDELLM__OPENAI__API_KEY is reported as set but not recognized, and without a key the run completes with 3 of 3 requests 401. A backend field on the command line would be in the process list, so the scenario file is written inside the container from the environment and deleted before the run ends"
+      ],
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
+        "token counts come from a stand-in tokenizer, so they measure the harness and the endpoint's timing rather than the served model's tokenisation"
+      ]
     }
   ]
 }
