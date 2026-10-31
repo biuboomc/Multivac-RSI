@@ -1,0 +1,17 @@
+{
+  "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+  "python": "/usr/local/bin/python",
+  "packages": {
+    "torch": "2.9.1+cpu",
+    "transformers": "5.22.1",
+    "peft": "0.21.2",
+    "accelerate": "1.15.0",
+    "deepspeed": "0.19.9"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "extra_index_urls": [
+    "https://download.pytorch.org/whl/cpu"
+  ],
+  "constraints": "constraints_training_base.txt",
+  "output_dir": "resolved/training_base"
+}

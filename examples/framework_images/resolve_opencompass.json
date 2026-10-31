@@ -5,5 +5,9 @@
     "opencompass": "0.5.4"
   },
   "index_url": "https://pypi.org/simple/",
+  "extra_index_urls": [
+    "https://download.pytorch.org/whl/cpu"
+  ],
+  "constraints": "constraints_opencompass.txt",
   "output_dir": "resolved/opencompass"
 }

@@ -1,0 +1,3 @@
+# The base components are resolved on CPU so a step can be proved without a GPU
+# lease; a training image for real work pins its own CUDA torch instead.
+torch==2.9.1+cpu

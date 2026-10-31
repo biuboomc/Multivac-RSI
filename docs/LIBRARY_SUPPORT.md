@@ -9,6 +9,34 @@
 凡状态声称有代码的，它的 entrypoint 必须真的能解析；这份文档和那份代码必须列同样的条目。
 在此之前的那张表没有任何代码读它，于是 7 个 entrypoint 里有 3 个指向不存在的模块而无人发现。
 
+## 剩下的在等什么
+
+每一条未完成的记录都属于下面四组之一，`tests/test_library_catalog.py` 强制这个覆盖是完整的：
+一条既不是已完成状态、又不出现在任何一组里的记录会让测试失败。
+
+### 只等一次镜像推送（4 项）
+
+这四个库已经 `library_locked`：有哈希完整的离线锁、从锁装进钉死基座、并对配置的端点跑出了真结果。它们到不了 `image_prepared` 只是因为 `prepare` 会 build+push+probe一步完成，而往共享项目 registry 发布镜像需要明确授权。描述符都在`examples/framework_images/pjlab_*.json`，一条命令的事。
+
+`deepeval`、`evalscope`、`guidellm`、`ragas`
+
+### 在这台机上能做，排在队里（14 项）
+
+只需要一个端点或 CPU 就能跑出真结果。`resolve` 现在能经站点代理出网、能钉 CPU torch、能按住会把调用方弄坏的依赖，所以这一组不缺平台能力，只缺时间。
+
+`accelerate`、`agentbench`、`browsergym`、`deepspeed`、`genai_perf`、`lighteval`、`llama_cpp`、`ollama`、`opencompass`、`peft`、`promptfoo`、`swebench`、`tau_bench`、`trl`
+
+### 要一块 GPU 才能跑出真结果（18 项）
+
+装得上不等于跑得起来。训练框架要跑完一步、推理框架要真的载入权重，才算 `smoke_verified`；在 CPU 上只能证明可安装。这一组的下一步是 GPU lease，不是打包。
+
+`axolotl`、`dare`、`litgpt`、`lmdeploy`、`lmms_eval`、`megatron_lm`、`ms_swift`、`nemo_rl`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`slime`、`tensorrt_llm`、`triton_server`、`unsloth`、`verl`、`vlmevalkit`
+
+### 在这里跑不了，原因已记录（3 项）
+
+不是待办。`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
+
+`fsdp`、`mlx_lm`、`tgi`
 ## 状态的含义
 
 | 状态 | 含义 |

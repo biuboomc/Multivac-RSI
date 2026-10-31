@@ -111,3 +111,34 @@ def test_the_lock_record_only_describes_catalogued_libraries():
     record = json.loads(LOCKS.read_text(encoding="utf-8"))
     for item in record["libraries"]:
         assert library_catalog.entry(item["id"]).status == item["status"], item["id"]
+
+
+#: A status that means the library has been taken as far as this machine can.
+SETTLED = ("implemented", "smoke_verified", "image_prepared")
+
+
+def test_every_unfinished_library_says_what_it_is_waiting_for():
+    """Thirty-nine rows at descriptor_only or library_locked read as one backlog.
+    They are four different problems, and only one of them is work, so the
+    document groups them and this holds the grouping to the catalog: a row that
+    is neither settled nor in a group fails here rather than going unnoticed."""
+    text = DOC.read_text(encoding="utf-8")
+    section = text.partition("## 剩下的在等什么")[2].partition("## 状态的含义")[0]
+    assert section.strip(), "the document does not say what the unfinished rows wait for"
+    grouped = set(re.findall(r"`([a-z0-9_]+)`", section))
+    unfinished = {item.id for item in library_catalog.CATALOG if item.status not in SETTLED}
+    # The prose names statuses and paths too; only catalog ids have to match.
+    grouped &= {item.id for item in library_catalog.CATALOG}
+    assert grouped == unfinished, sorted(grouped ^ unfinished)
+    headings = re.findall(r"^### (.+)（(\d+) 项）$", section, flags=re.MULTILINE)
+    assert len(headings) == 4, headings
+    assert sum(int(count) for _title, count in headings) == len(unfinished)
+
+
+def test_a_settled_library_is_not_also_listed_as_waiting():
+    text = DOC.read_text(encoding="utf-8")
+    section = text.partition("## 剩下的在等什么")[2].partition("## 状态的含义")[0]
+    grouped = set(re.findall(r"`([a-z0-9_]+)`", section))
+    for item in library_catalog.CATALOG:
+        if item.status in SETTLED:
+            assert item.id not in grouped, item.id + " is " + item.status + " and still listed as waiting"
