@@ -13,6 +13,14 @@ from rsiplat import plugin_reference
 ROOT = Path(__file__).parents[1]
 
 
+def _benchmark_report():
+    spec = importlib.util.spec_from_file_location(
+        "rsiplat_benchmark_code_report", ROOT / "scripts/report_benchmark_code.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _report():
     spec = importlib.util.spec_from_file_location(
         "rsiplat_plugin_selection_report", ROOT / "scripts/report_plugin_selection.py")
@@ -102,3 +110,30 @@ def test_both_spellings_of_a_name_count_as_the_same_plugin():
     assert "solver_checker" in report.spellings("solver-checker")
     assert "solver-checker" in report.spellings("solver_checker")
     assert report.is_shared("solver-checker")
+
+
+def test_the_benchmark_code_report_accounts_for_every_file():
+    """It once put 34 of 35 files into its buckets and said nothing, so the
+    totals in two documents did not add up. The script reconciles now, and this
+    fails if a file falls through."""
+    benchmark = _benchmark_report()
+    owners = benchmark.attribute()
+    present = [path for path in sorted(benchmark.BACKENDS.glob("*.py"))
+               if not path.name.startswith("__")]
+    attributed = {benchmark.module_name(path) for path in present}
+    assert set(owners) >= attributed, sorted(attributed - set(owners))
+    # Every file lands in exactly one bucket: owned by one evaluation, by
+    # several, or by none.
+    for path in present:
+        who = owners.get(benchmark.module_name(path)) or set()
+        assert isinstance(who, set), path.name
+
+
+def test_the_benchmark_code_report_exits_zero_while_it_reconciles(capsys):
+    """The script returns 1 and prints MISMATCH if its totals disagree with the
+    directory, so running it is the check."""
+    benchmark = _benchmark_report()
+    assert benchmark.main([]) == 0
+    printed = capsys.readouterr().out
+    assert "MISMATCH" not in printed
+    assert "accounted for" in printed

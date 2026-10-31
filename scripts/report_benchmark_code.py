@@ -173,23 +173,46 @@ def main(argv: list[str] | None = None) -> int:
         print("  %-40s %4d lines  (%s)" % (name.rpartition(".")[2], count, why))
     print("  -> %d files, %d lines" % (len(platform), sum(c for _n, c, _w in platform)))
 
-    if orphan:
-        print("\nno evaluation reaches it, by import or by name:")
-        for name, count in orphan:
-            stem = name.rpartition(".")[2]
-            chose = sorted(selection.users(stem, chosen))
-            if chose:
-                # A host binding a configuration names directly, with
-                # `score_backend`, is selected without any evaluation importing
-                # it -- reachability alone would call this dead.
-                where = " ".join(Path(user).parts[2] if len(Path(user).parts) > 2
-                                 and Path(user).parts[1] == "task_packages"
-                                 else Path(user).name for user in chose[:2])
-                print("  %-40s %4d lines  selected directly by %s"
-                      % (stem, count, where))
-            else:
-                print("  %-40s %4d lines  nothing in src/ or examples/ names it"
-                      % (stem, count))
+    bound: list[tuple[str, int, str]] = []
+    unnamed: list[tuple[str, int]] = []
+    for name, count in orphan:
+        stem = name.rpartition(".")[2]
+        chose = sorted(selection.users(stem, chosen))
+        if chose:
+            # A host binding a configuration names directly, with
+            # `score_backend`, is selected without any evaluation importing it
+            # -- reachability alone would call this dead.
+            where = " ".join(Path(user).parts[2]
+                             if len(Path(user).parts) > 2 and Path(user).parts[1] == "task_packages"
+                             else Path(user).name for user in chose[:2])
+            bound.append((stem, count, where))
+        else:
+            unnamed.append((stem, count))
+
+    if bound:
+        print("\nno evaluation reaches it, but a configuration selects it by name:")
+        for stem, count, where in bound:
+            print("  %-40s %4d lines  %s" % (stem, count, where))
+        print("  -> %d files, %d lines" % (len(bound), sum(c for _s, c, _w in bound)))
+    if unnamed:
+        print("\nnothing reaches it and nothing in src/ or examples/ names it:")
+        for stem, count in unnamed:
+            print("  %-40s %4d lines" % (stem, count))
+        print("  -> %d files, %d lines" % (len(unnamed), sum(c for _s, c in unnamed)))
+
+    # The buckets once accounted for 34 of 35 files and said nothing, so they
+    # reconcile against the directory now.
+    counted = (sum(len(rows) for rows in movable.values()) + len(platform)
+               + len(bound) + len(unnamed))
+    counted_lines = (sum(count for rows in movable.values() for _n, count in rows)
+                     + sum(c for _n, c, _w in platform)
+                     + sum(c for _s, c, _w in bound) + sum(c for _s, c in unnamed))
+    present = sorted(p for p in BACKENDS.glob("*.py") if not p.name.startswith("__"))
+    print("\n%d of %d files and %d of %d lines accounted for (excluding __init__.py)"
+          % (counted, len(present), counted_lines, sum(lines(p) for p in present)))
+    if counted != len(present) or counted_lines != sum(lines(p) for p in present):
+        print("  MISMATCH -- a file falls through the buckets")
+        return 1
     return 0
 
 

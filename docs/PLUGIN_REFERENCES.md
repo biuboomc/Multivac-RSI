@@ -86,7 +86,9 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | --- | --- | --- |
 | 只属于一个 benchmark，可以搬 | 29 | **5255** |
 | 多个 benchmark 共用，留在平台 | 3 | 883 |
-| 没有任何评测能到（只有它自己的测试提到） | 2 | 373 |
+| 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
+| 什么都到不了，`src/` 和 `examples/` 里也没东西提到 | 2 | 373 |
+| 合计（不含 1 行的 `__init__.py`） | **35** | **6518** |
 
 **可以搬的 29 个文件 5255 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
@@ -96,6 +98,9 @@ ai4ai-dpo 要训练、AAR 要判分端点加一次 reviewed train。
 
 **顺带量出来的两个文件**：`godel_reference_replay`（111 行）和 `rsibench_gpqa_projection`
 （262 行）——`src/` 和 `examples/` 里没有任何东西提到它们，只有各自的测试。记在这里，没有删。
+还有 `godel_solver`（7 行）是另一回事：没有评测 import 或投递它，但 `godel_gpqa_drop`
+用 `score_backend` 直接按名字选它——只看可达性会把它当成死代码。
+这一类正是为什么脚本要自己对账：它一度只覆盖了 35 个文件里的 34 个，而没有任何提示。
 
 量这件事本身出过三次错，每次都是去核对才发现的，所以两个脚本的注释里写着错在哪：
 扫描器最初只认 `plugin` 键，把三个活着的插件报成"没人选"（driver bounds 用 `bounds_plugin`，
@@ -111,7 +116,7 @@ ai4ai-dpo 要训练、AAR 要判分端点加一次 reviewed train。
 
 - `src/rsiplat/plugin_reference.py` —— 语法、解析、包内约束、按路径 import。
 - `scripts/report_plugin_selection.py`、`scripts/report_benchmark_code.py` 与
-  `tests/test_plugin_selection.py` —— 9 条，量并钉住出厂配置到底选了什么、以及哪些代码只属于一个 benchmark。
+  `tests/test_plugin_selection.py` —— 11 条，量并钉住出厂配置到底选了什么、以及哪些代码只属于一个 benchmark。
 - `tests/test_plugin_reference.py` —— 16 条，含逃出任务包的三种写法、
   一次完整运行配置选中任务包自带的 backend、以及任务包自带的评测插件走完 bind。
 - 支持矩阵见 [库支持矩阵](LIBRARY_SUPPORT.md)。
