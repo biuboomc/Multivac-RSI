@@ -84,8 +84,39 @@
         "options": {
           "base_config": "{config_dir}/ai4ai_dpo_configured.json",
           "base_patch": [
-            "{config_dir}/../config_fragments/agent_claude_code.json",
-            "{config_dir}/../config_fragments/agent_driver_claude_opus5_tensoris.json",
+            {
+              "agent": {
+                "harness": "claude-code",
+                "session_id": "claude-code-agent",
+                "evidence": {
+                  "native_checkpoint": "disabled"
+                },
+                "driver": {
+                  "api_protocol": "messages",
+                  "output_limit_parameter": "max_tokens"
+                },
+                "env": {
+                  "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+                  "DSH_PERMISSION_MODE": null,
+                  "RSI_DSH_FILE_TOOLS": null,
+                  "RSI_DSH_ESCALATION_FIELDS": null,
+                  "RSI_DSH_CONTEXT_WINDOW": null,
+                  "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+                },
+                "worker": {
+                  "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+                }
+              }
+            },
+            {
+              "agent": {
+                "driver": {
+                  "base_url": "https://api.example.com/v1",
+                  "model": "claude-opus-5",
+                  "api_key_env": "RSI_TENSORIS_DRIVER_KEY"
+                }
+              }
+            },
             {
               "agent": {
                 "harness_profile": "{config_dir}/../multilayer/ai4ai_l0/harness",
