@@ -43,12 +43,14 @@ class TaskEvaluation(Protocol):
     # plugins that set supports_resume = True are restored.
 
 
-def load_task_evaluation(name: str, options: Mapping[str, object]):
-    from importlib.metadata import entry_points
-    matches = [entry for entry in entry_points(group=ENTRY_POINT_GROUP) if entry.name == name]
-    if len(matches) != 1:
-        raise ValueError("task evaluation plugin is not registered: " + name)
-    factory = matches[0].load()
+def load_task_evaluation(name: str, options: Mapping[str, object], *, package_root=None):
+    """``name`` is an installed plugin, or where its code is -- see
+    :mod:`rsiplat.plugin_reference`. A benchmark's protocol belongs with its
+    task package at least as much as it belongs in this distribution."""
+    from rsiplat.plugin_reference import resolve
+    entry, = resolve(ENTRY_POINT_GROUP, (name,), package_root=package_root,
+                     missing="task evaluation plugin is not registered")
+    factory = entry.load()
     if not callable(factory):
         raise TypeError("task evaluation plugin must be a factory")
     return validate_task_evaluation(factory(**dict(options)))

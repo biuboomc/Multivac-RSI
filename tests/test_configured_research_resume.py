@@ -77,7 +77,7 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     class Entry:
         name='restorable'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     config=replace(config,task_setup='restorable',training=cfg)
     if case in {'inference','tracked_inference'}:
         library=tmp_path/'inference-fixture';(library/'vllm').mkdir(parents=True)

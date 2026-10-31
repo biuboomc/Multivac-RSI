@@ -118,11 +118,10 @@ def load_activation(spec: Mapping | None):
     options = dict(spec.get("options") or {})
     factory = BUILTIN_ACTIVATIONS.get(spec["plugin"])
     if factory is None:
-        from importlib.metadata import entry_points
-        matches = [entry for entry in entry_points(group=ACTIVATION_GROUP) if entry.name == spec["plugin"]]
-        if len(matches) != 1:
-            raise ValueError("layer activation plugin is not registered: " + spec["plugin"])
-        factory = matches[0].load()
+        from rsiplat.plugin_reference import resolve
+        entry, = resolve(ACTIVATION_GROUP, (spec["plugin"],),
+                         missing="layer activation plugin is not registered")
+        factory = entry.load()
     policy = factory(**options)
     if not callable(getattr(policy, "active", None)):
         raise TypeError("a layer activation policy provides active(view)")

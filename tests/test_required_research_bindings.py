@@ -16,7 +16,7 @@ def test_missing_declared_service_fails_before_backend_construction(tmp_path,mon
     class Entry:
         name='custom-lab'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     def unexpected(*args,**kwargs):raise AssertionError('missing bindings must precede backend construction')
     monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',unexpected)
     with pytest.raises(ValueError,match='requires configured '+name):run_from_config(RunConfig.load(path))

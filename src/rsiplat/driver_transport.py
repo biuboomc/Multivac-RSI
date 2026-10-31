@@ -1,7 +1,6 @@
 """Configured Host-owned driver transport and transient worker credentials."""
 from contextlib import contextmanager,nullcontext
 from dataclasses import dataclass,replace
-from importlib import metadata
 from collections.abc import Mapping
 import ipaddress
 import os
@@ -41,11 +40,9 @@ def validate_transport(value):
 
 
 def selected_bound_entry(name):
-    entries=metadata.entry_points()
-    found=list(entries.select(group=GROUP)) if hasattr(entries,'select') else list(entries.get(GROUP,[]))
-    chosen=[entry for entry in found if entry.name==name]
-    if len(chosen)!=1:raise ValueError('driver bound selection must identify exactly one installed plugin')
-    return chosen[0]
+    from rsiplat.plugin_reference import resolve
+    entry,=resolve(GROUP,(name,),missing='driver bound selection must identify exactly one plugin')
+    return entry
 
 
 @dataclass(frozen=True)

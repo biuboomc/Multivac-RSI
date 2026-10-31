@@ -118,7 +118,7 @@ def test_configured_continuation_restores_budget_feedback_and_selects_without_re
     class Entry:
         name='restorable'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     config=replace(config,task_setup='restorable')
     def launch(host,spec,worker,*,stage_dir,on_ready,continuation=None):
         state['launches']+=1

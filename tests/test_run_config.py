@@ -56,7 +56,7 @@ def test_invalid_task_options_fail_before_backend_construction(tmp_path, monkeyp
     class Entry:
         name = 'user-task'
         def load(self): return factory
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
                         lambda: {'rsiplat.task_setups': [Entry()]})
     def create(*args, **kwargs):
         raise AssertionError('invalid config must not construct compute backends')
@@ -82,7 +82,7 @@ def test_opt_in_plugin_check_imports_but_never_constructs(tmp_path, monkeypatch,
         def load(self):
             imports.append(self.name)
             return factory
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
                         lambda: {'rsiplat.task_setups': [Entry()]})
     assert main([str(path), '--check']) == 0
     assert not imports
@@ -106,7 +106,7 @@ def test_task_backend_contract_rejects_before_host_or_worker(tmp_path,monkeypatc
             assert host is None
             calls.append('close')
     entry=SimpleNamespace(name='backend-contract',load=lambda:Setup)
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[entry]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[entry]})
     monkeypatch.setattr('rsiplat.host.Host.from_task_package',lambda *a,**k:pytest.fail('cannot create Host'))
     monkeypatch.setattr('rsiplat.run_config.run_agent_process',lambda *a,**k:pytest.fail('cannot launch worker'))
     with pytest.raises(ValueError,match='original execution attachment'):run_from_config(RunConfig.load(path))
@@ -143,7 +143,7 @@ def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_clos
     class Entry:
         name='owned-resources'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
         lambda:{'rsiplat.task_setups':[Entry()]})
     class Evaluator:
         def score(self,candidate,target,*,run_dir):
@@ -371,7 +371,7 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
         def load(self):
             events.append('load')
             return lambda asset: Setup()
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     config=RunConfig.load(path)
     config.check()
     assert events == []
@@ -420,7 +420,7 @@ def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatc
     class Entry:
         name='broken'
         def load(self): return Broken
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
     with pytest.raises(RuntimeError,match='asset failure'):
         run_from_config(RunConfig.load(path))
     assert len(closed)==1
@@ -456,7 +456,7 @@ def test_only_explicit_plugin_selection_is_imported(tmp_path,monkeypatch):
         def load(self):
             called.append(self.name)
             return lambda **kwargs: None
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.adapters':[Entry('evaluation/selected'),Entry('evaluation/unselected')]})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.adapters':[Entry('evaluation/selected'),Entry('evaluation/unselected')]})
     raw['plugins'] = {'adapters':['evaluation/selected']}
     path.write_text(json.dumps(raw))
     config = RunConfig.load(path)
@@ -472,7 +472,7 @@ def test_missing_or_ambiguous_plugin_fails_before_import(tmp_path,monkeypatch):
     raw['plugins']={'compute':['my-cluster']}
     raw['compute']['backend']='my-cluster'
     path.write_text(json.dumps(raw))
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{})
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{})
     with pytest.raises(ValueError,match='exactly one'):
         RunConfig.load(path).check()
     assert not (tmp_path / 'run').exists()

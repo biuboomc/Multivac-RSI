@@ -84,7 +84,8 @@ def execution_config(value):
             raise ValueError('execution assets require names, source paths and sha256 identities')
     plugins=value.get('plugins',[])
     if (not isinstance(plugins,(list,tuple))
-            or any(not isinstance(name,str) or not name.startswith('evaluation/') or not name[11:] for name in plugins)
+            or any(not isinstance(name,str) or not name.startswith('evaluation/') or not name[11:] or '=' in name
+                   for name in plugins)
             or len(set(plugins))!=len(plugins)):
         raise ValueError('execution plugins must be distinct evaluation/name entry points')
     digest=value.get('runtime_source_sha256')

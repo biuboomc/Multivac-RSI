@@ -48,7 +48,7 @@ def test_task_evaluator_receives_same_explicit_compute_factory_selection(tmp_pat
     class Entry:
         def __init__(self,name,value):self.name,self.value=name,value
         def load(self):loads.append(self.name);return self.value
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{
         'rsiplat.backends':[Entry('user-cluster',factory),Entry('unused',lambda: pytest.fail('unselected factory loaded'))],
         'rsiplat.task_setups':[Entry('user-task',Setup)]})
     config=RunConfig.load(path)

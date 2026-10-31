@@ -1,6 +1,10 @@
 """Trusted startup plugins. Research turns are outside this lifecycle.
 
-Plugins are installed Host code selected explicitly by entry-point name.
+Plugins are trusted Host code the run configuration selects explicitly: an
+installed entry point, an importable attribute, or a file the task package
+carries (:mod:`rsiplat.plugin_reference`). A setup that resolves a further
+selection of its own against the package declares ``bind_package_root(root)``,
+which the run calls once, before any other hook.
 They may transform a package before authority freeze, stage public assets,
 and bind a fixed evaluator after worker allocation. They must not launch
 research turns, score eagerly, or choose the Agent's next experiment.
@@ -60,7 +64,7 @@ def validate_setup(setup):
         raise TypeError("task setup finalize must be callable")
     if hasattr(setup, "configure_compute") and not callable(setup.configure_compute):
         raise TypeError("task setup configure_compute must be callable")
-    for method in ("restore_package", "restore_agent", "restore_worker"):
+    for method in ("restore_package", "restore_agent", "restore_worker", "bind_package_root"):
         if hasattr(setup, method) and not callable(getattr(setup, method)):
             raise TypeError("task setup " + method + " must be callable")
     required=getattr(setup,'required_research_services',())

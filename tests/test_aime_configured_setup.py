@@ -208,7 +208,7 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
     class BackendEntry:
         name='eval-fixture'
         def load(self):return lambda **options:private
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{'rsiplat.task_setups':[SetupEntry()],
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[SetupEntry()],
         'rsiplat.backends':[BackendEntry()]})
     path,raw=setup_config(tmp_path)
     raw['package']=str(package_copy);raw['plugins']={'compute':['eval-fixture']}

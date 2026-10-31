@@ -71,7 +71,7 @@ def test_service_failure_drains_host_and_closes_plugin(tmp_path,monkeypatch):
     class Entry:
         def __init__(self,name,factory):self.name=name;self.factory=factory
         def load(self):return self.factory
-    monkeypatch.setattr('rsiplat.run_config.metadata.entry_points',lambda:{
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{
         'rsiplat.driver_services':[Entry('managed',Service)],'rsiplat.driver_bounds':[Entry('proof',object)]})
     from rsiplat.host import Host
     original=Host.close

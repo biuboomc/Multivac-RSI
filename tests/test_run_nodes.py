@@ -242,7 +242,7 @@ def whole_runs(tmp_path, monkeypatch, adopting):
         name = "configured"
         def load(self):
             return ConfiguredTaskSetup
-    monkeypatch.setattr("rsiplat.run_config.metadata.entry_points", lambda: {"rsiplat.task_setups": [Entry()]})
+    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {"rsiplat.task_setups": [Entry()]})
     monkeypatch.setattr("rsiplat.compute.resolver.ComputeBackendResolver.create",
                         lambda _, raw: Backend(raw["options"]["root"]))
     seen = []

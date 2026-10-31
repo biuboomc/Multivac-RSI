@@ -3,6 +3,7 @@
 平台**不安装任何库**。一次运行在配置里选一个训练/推理/评测适配器，Host 侧的镜像准备步骤
 把那个适配器的依赖装进它自己的钉死镜像（见 [框架镜像准备](FRAMEWORK_IMAGE_PREPARATION.md)）。
 所以这张表不是一份已安装清单，而是**配置可以指名什么**，每一项带一个诚实的状态。
+一条选择项怎么写、以及任务包怎么自带适配器代码，见 [插件引用](PLUGIN_REFERENCES.md)。
 
 这张表由 `src/rsiplat/library_catalog.py` 持有，`tests/test_library_catalog.py` 强制：
 凡状态声称有代码的，它的 entrypoint 必须真的能解析；这份文档和那份代码必须列同样的条目。

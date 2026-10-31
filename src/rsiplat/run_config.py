@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
-from importlib import metadata
 import inspect
 import json
 import os
@@ -21,6 +20,7 @@ from typing import Mapping
 from rsiplat.agent_process import AgentProcessSpec, run_agent_process
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.controller_stop import request_stop
+from rsiplat.plugin_reference import resolve as resolve_plugins
 
 
 SCHEMA = "rsiplat.run_config.v1"
@@ -46,19 +46,13 @@ def _names(value, label):
     return tuple(value)
 
 
-def _selected_entries(group, names):
-    """Missing/ambiguous selections fail before any installed plugin is loaded."""
-    if not names:
-        return ()
-    discovered = metadata.entry_points()
-    entries = list(discovered.select(group=group)) if hasattr(discovered, "select") else list(discovered.get(group, ()))
-    selected = []
-    for name in names:
-        matches = [entry for entry in entries if entry.name == name]
-        if len(matches) != 1:
-            raise ValueError(f"plugin selection requires exactly one {group}:{name}; found {len(matches)}")
-        selected.append(matches[0])
-    return tuple(selected)
+def _selected_entries(group, names, package_root=None):
+    """Missing/ambiguous selections fail before any installed plugin is loaded.
+
+    A selection may name an installed entry point, an importable attribute or a
+    file the task package carries; :mod:`rsiplat.plugin_reference` says which.
+    """
+    return resolve_plugins(group, names, package_root=package_root)
 
 
 def _load_configured_factory(entry, options, label):
@@ -352,17 +346,19 @@ class RunConfig:
             from rsiplat.compute.backend import NetworkMode
             if package.task_spec.roles[Role(self.worker.get("role", "agent"))].network is not NetworkMode.OPEN:
                 raise ValueError("configured driver and TCP Gate require a connected runtime role")
-        _selected_entries("rsiplat.backends", self.compute_plugins)
-        _selected_entries("rsiplat.adapters", self.adapter_plugins)
+        backends = _selected_entries("rsiplat.backends", self.compute_plugins, self.package)
+        _selected_entries("rsiplat.adapters", self.adapter_plugins, self.package)
         if self.task_setup:
-            _selected_entries("rsiplat.task_setups", (self.task_setup,))
+            _selected_entries("rsiplat.task_setups", (self.task_setup,), self.package)
         if self.driver_service:
-            _selected_entries("rsiplat.driver_services", (self.driver_service['plugin'],))
+            _selected_entries("rsiplat.driver_services", (self.driver_service['plugin'],), self.package)
             if spec.driver.kind != 'local_serve' or not spec.driver_transport:
                 raise ValueError('managed Driver requires local_serve and explicit budgeted transport')
-        if set(self.compute_plugins) & set(available()):
+        # A selection may carry where its code is, so compare resolved names.
+        selected = {entry.name for entry in backends}
+        if selected & set(available()):
             raise ValueError("compute plugins cannot shadow built-in backend names")
-        if self.backend not in set(available()) | set(self.compute_plugins):
+        if self.backend not in set(available()) | selected:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
         return package
 
@@ -373,7 +369,7 @@ class RunConfig:
             ("driver_service", "rsiplat.driver_services", self.driver_service.get("plugin"), self.driver_service.get("options", {})),
         ):
             if name:
-                entry, = _selected_entries(group, (name,))
+                entry, = _selected_entries(group, (name,), self.package)
                 factories[label] = _load_configured_factory(entry, options, label)
         return factories
 
@@ -524,12 +520,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     launch_factories = config._launch_factories()
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
-    registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins))
+    registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins, config.package))
     if resume is not None:
         from rsiplat.research_recovery import preflight_research
         preflight_research(config,registry,recover_running=resume.research_recovery=='tracked')
     factories = {}
-    for entry in _selected_entries("rsiplat.backends", config.compute_plugins):
+    for entry in _selected_entries("rsiplat.backends", config.compute_plugins, config.package):
         factory = entry.load()
         if not callable(factory):
             raise TypeError("compute plugin must provide a backend factory")
@@ -565,6 +561,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 or any(not callable(getattr(backend,name,None)) for name in
                     ('begin_execution','lookup_execution','observe_execution','cancel_execution','attach_resource'))):
                 raise ValueError('tracked research recovery requires original executions and retained resources')
+        bind_package_root = getattr(setup, "bind_package_root", None)
+        if bind_package_root is not None:
+            bind_package_root(config.package)
         configure_compute = getattr(setup, "configure_compute", None)
         if configure_compute is not None:
             configure_compute(resolver)

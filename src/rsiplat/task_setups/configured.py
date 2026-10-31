@@ -37,6 +37,7 @@ import shutil
 import subprocess
 
 from rsiplat.config_snapshot import thaw_json
+from rsiplat.plugin_reference import needs_package_root
 from rsiplat.task_evaluation import TaskContext, load_task_evaluation
 
 _ROOTS = ("package", "source", "workspace", "private")
@@ -185,12 +186,41 @@ class ConfiguredTaskSetup:
             candidates = self.final_config.get("candidates", ["selected"])
             if not candidates or any(label != "selected" and label not in self.references_config for label in candidates):
                 raise ValueError("final.candidates must name selected or declared references")
-        self.plugin = load_task_evaluation(evaluation["plugin"], evaluation.get("options", {}))
+        self.evaluation_config = dict(evaluation)
+        self._plugin = None
+        if not needs_package_root(evaluation["plugin"]):
+            # An installed or importable plugin still fails here, at launch.
+            self._plugin = load_task_evaluation(evaluation["plugin"], evaluation.get("options", {}))
         self.context = None
         self.registry = self.broker = self.workspace = None
         self.reference_paths = {}
         self.training = None
         self._resolver = None
+
+    @property
+    def plugin(self):
+        """The evaluation plugin, once there is somewhere to have loaded it from."""
+        if self._plugin is None:
+            raise ValueError("the evaluation plugin is in the task package; the run must"
+                             " bind the package root before using it")
+        return self._plugin
+
+    @plugin.setter
+    def plugin(self, value):
+        self._plugin = value
+
+    def bind_package_root(self, root):
+        """Load an evaluation plugin whose code the task package itself carries.
+
+        A ``package:`` reference cannot be resolved when this setup is built,
+        because the setup is built from its own options and the package root is
+        the run's. The run calls this before any plugin hook.
+        """
+        if self._plugin is None:
+            self._plugin = load_task_evaluation(
+                self.evaluation_config["plugin"], self.evaluation_config.get("options", {}),
+                package_root=root)
+        return self._plugin
 
     def configure_compute(self, resolver):
         self._resolver = resolver
