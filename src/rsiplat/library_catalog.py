@@ -66,7 +66,15 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
                  "SFT, LoRA and preference training from config files"),
     LibraryEntry("train", "unsloth", "unslothai/unsloth",
-                 "memory- and speed-oriented fine-tuning and post-training"),
+                 "memory- and speed-oriented fine-tuning and post-training",
+                 status="library_locked",
+                 notes="2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU "
+                       "base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 "
+                       "checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to "
+                       "6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the "
+                       "triton_kernels and xformers it expects do not match this base and it "
+                       "declined to patch the MLP autograd, so no speed or memory claim "
+                       "follows from this run (docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "trl", "huggingface/trl",
                  "post-training components: SFT, DPO, GRPO",
                  status="image_prepared",
@@ -81,12 +89,28 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("train", "verl", "volcengine/verl",
-                 "distributed RL post-training: rollout, reward, policy update"),
+                 "distributed RL post-training: rollout, reward, policy update",
+                 status="library_locked",
+                 notes="0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; "
+                       "on one H200 its own PPO clip objective drove 10 steps on the real 14B "
+                       "Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from "
+                       "1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really "
+                       "moved. Only the algorithm core ran: ray, the FSDP and Megatron "
+                       "workers and the rollout engine need more than one GPU "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "dare", "dare", "diffusion language model training and alignment",
                  notes="SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; "
                        "trains on verl and evaluates on OpenCompass, so both must be adapted first"),
     LibraryEntry("train", "openrlhf", "OpenRLHF/OpenRLHF",
-                 "RLHF and agent RL organized over Ray"),
+                 "RLHF and agent RL organized over Ray",
+                 status="library_locked",
+                 notes="0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; "
+                       "on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a "
+                       "rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 "
+                       "at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes "
+                       "a different signature in this version and the ray actor/critic/reward "
+                       "topology it exists to orchestrate needs more than one GPU "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "roll", "alibaba/ROLL",
                  "reinforcement learning for large models across post-training flows",
                  notes="its image is the pinned base the prepared training and evaluation images derive from"),
@@ -95,7 +119,15 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("train", "nemo_rl", "NVIDIA/NeMo-RL",
                  "distributed RL post-training in the NVIDIA stack"),
     LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",
-                 "large-scale pretraining with model and pipeline parallelism"),
+                 "large-scale pretraining with model and pipeline parallelism",
+                 status="library_locked",
+                 notes="megatron-core 0.20.0 locked to a single hashed wheel against the "
+                       "digest-pinned GPU base, which needs nothing added; on one H200 a "
+                       "GPTModel built from its transformer-engine-free local layer spec took "
+                       "24 optimizer steps at tensor and pipeline parallel degree 1, loss 7.1 "
+                       "to 0.033 at 19,073.8 train tokens/s. None of the parallelism it is "
+                       "chosen for, and no transformer_engine path, was exercised "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "litgpt", "Lightning-AI/litgpt",
                  "pretraining, fine-tuning and deployment recipes",
                  status="library_locked",

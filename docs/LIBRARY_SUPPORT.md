@@ -37,28 +37,45 @@
 
 `browsergym`、`deepspeed`、`ollama`
 
-### 已在 GPU 上跑出真结果，还差镜像推送和适配器（4 项）
+### 已在 GPU 上跑出真结果，还差镜像推送和适配器（8 项）
 
 这一组已经不缺 GPU 了。每一项都有一份哈希完整的离线锁，在钉死的 GPU 基座上**完全离线**装上，并且在一块 H200 上跑出了一个真数字：推理框架是真的载入了那份 14B 的 Qwen3 权重、量过吞吐，并且把贪心解码和 transformers 自己的 generate() 逐字节对过；训练框架是真的走完了若干步优化器，loss 真的在降。
 
 还差两件事：**一次镜像推送**（于是没有按 digest 钉死的回执），和**一个平台适配器**（于是运行配置还点不到它）。
 
-锁与锁之间还有一个真实的冲突，记在证据里而不是留给以后踩：sglang 把基座的 torch 2.10.0+cu130 换成它自己钉的 2.9.1+cu128；lmdeploy 不动 torch，但把 transformers 从 5.2.0 升到 5.22.1；litgpt 什么都不动。所以这些锁**不能共用一个镜像**，前两个各自要自己的那一层。
+锁与锁之间的冲突记在证据里，而不是留给以后踩。改动基座的只有三项：sglang 把 torch 2.10.0+cu130 换成它自己钉的 2.9.1+cu128；lmdeploy 不动 torch，但把 transformers 从 5.2.0 升到 5.22.1；unsloth 不动 torch 和 transformers，但把 peft 从 0.12.0 升到 0.21.2。其余几项（litgpt、ray_serve、megatron-core、openrlhf）装完之后基座里的版本一个都没变。所以**前三项不能共用一个镜像**，各自要自己的那一层；剩下的可以叠在同一个基座上。
 
-`litgpt`、`lmdeploy`、`ray_serve`、`sglang`
+还有一条是关于「装上了」和「跑起来了」不是一回事：unsloth 装得上、也真的训了，但它赖以存在的融合算子和改写过的 autograd 在这个基座上**没有生效**（triton_kernels 和 xformers 版本不对），所以那一次训练实际上等于 peft LoRA，不能拿来给 unsloth 记一个速度。每一项还差什么，逐条写在证据记录的 `not_yet` 里。
 
-### 要一块 GPU 才能跑出真结果（14 项）
+`litgpt`、`lmdeploy`、`megatron_lm`、`openrlhf`、`ray_serve`、`sglang`、`unsloth`、`verl`
+
+### 要一块 GPU 才能跑出真结果（4 项）
 
 装得上不等于跑得起来。训练框架要跑完一步、推理框架要真的载入权重，才算 `smoke_verified`；在 CPU 上只能证明可安装。这一组的下一步是 GPU lease，不是打包。
 
-`axolotl`、`dare`、`lmms_eval`、`megatron_lm`、`ms_swift`、`nemo_rl`、`openrlhf`、`roll`、`slime`、`tensorrt_llm`、`triton_server`、`unsloth`、`verl`、`vlmevalkit`
+`axolotl`、`ms_swift`、`tensorrt_llm`、`triton_server`
 
-### 不在索引里，或在这里跑不了（6 项）
+### 不在索引里，或在这里跑不了（12 项）
 
 不是待办。`resolve` 只从 index 取包，所以前三项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），PyPI 上的 `agentbench` 0.0.1 和 `promptfoo` 0.2.0 都不是这两个项目——promptfoo 本身是个 Node 工具，要 npm 而不是 pip。
 后三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
 
-`agentbench`、`fsdp`、`mlx_lm`、`promptfoo`、`tau_bench`、`tgi`
+2026-11-01 又有六项挪了进来。前四项的共同点是：**PyPI 上那个名字不是这个项目**，所以 `resolve` 锁的
+会是另一份代码，给它一块 GPU 也没用。
+
+- `roll` 在 PyPI 上是 pyrates/roll，一个 web 微框架，不是 alibaba/ROLL；ROLL 只能从源码装。
+- `slime` 在 PyPI 上是 zhengp0/SLIME，一个带先验的线性混合效应模型，不是 THUDM/slime。
+- `dare` 在 PyPI 上是 saga-project/DARE，"Dynamic Application Runtime Environment"，
+  不是那个扩散语言模型的 dare；它本来也要等 verl 和 OpenCompass 先适配。
+- `nemo_rl` 这个名字确实是 NVIDIA/NeMo-RL 的，但 PyPI 上只有一个 0.0.0 的占位版本、文件是空的，
+  真正的装法是 git 加 uv。
+- `vlmevalkit` 根本不在 PyPI 上：`vlmeval`、`vlmevalkit`、`VLMEvalKit` 三个名字都是 404。
+
+最后一项是另一种原因：`lmms_eval` 锁得很干净（48 个 wheel，离线装得上），但它是多模态评测框架，
+而这台集群上离线只有一个纯文本的 Qwen3 权重和一个 gpt2，没有任何视觉语言模型，也没有缓存的多模态
+数据集，而 job 是没有网的。所以它缺的不是 GPU，是一份权重和一份数据。
+
+`agentbench`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`promptfoo`、`roll`、`slime`、`tau_bench`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -77,15 +94,15 @@
 | `llamafactory` | hiyouga/LLaMA-Factory | configured SFT, LoRA and preference alignment | `implemented` | 0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; one SFT step on a tiny offline model verified |
 | `ms_swift` | modelscope/ms-swift | fine-tuning and post-training over a wide model range | `descriptor_only` |  |
 | `axolotl` | axolotl-ai-cloud/axolotl | SFT, LoRA and preference training from config files | `descriptor_only` |  |
-| `unsloth` | unslothai/unsloth | memory- and speed-oriented fine-tuning and post-training | `descriptor_only` |  |
+| `unsloth` | unslothai/unsloth | memory- and speed-oriented fine-tuning and post-training | `library_locked` | 2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to 6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the triton_kernels and xformers it expects do not match this base and it declined to patch the MLP autograd, so no speed or memory claim follows from this run (docs/evidence/2026-10-31-library-locks.json) |
 | `trl` | huggingface/trl | post-training components: SFT, DPO, GRPO | `image_prepared` | 1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu; an SFTTrainer run with no network at all took a 134,515,008-parameter model through twelve supervised steps, loss 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
-| `verl` | volcengine/verl | distributed RL post-training: rollout, reward, policy update | `descriptor_only` |  |
+| `verl` | volcengine/verl | distributed RL post-training: rollout, reward, policy update | `library_locked` | 0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; on one H200 its own PPO clip objective drove 10 steps on the real 14B Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from 1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really moved. Only the algorithm core ran: ray, the FSDP and Megatron workers and the rollout engine need more than one GPU (docs/evidence/2026-10-31-library-locks.json) |
 | `dare` | dare | diffusion language model training and alignment | `descriptor_only` | SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; trains on verl and evaluates on OpenCompass, so both must be adapted first |
-| `openrlhf` | OpenRLHF/OpenRLHF | RLHF and agent RL organized over Ray | `descriptor_only` |  |
+| `openrlhf` | OpenRLHF/OpenRLHF | RLHF and agent RL organized over Ray | `library_locked` | 0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes a different signature in this version and the ray actor/critic/reward topology it exists to orchestrate needs more than one GPU (docs/evidence/2026-10-31-library-locks.json) |
 | `roll` | alibaba/ROLL | reinforcement learning for large models across post-training flows | `descriptor_only` | its image is the pinned base the prepared training and evaluation images derive from |
 | `slime` | THUDM/slime | RL training with tight training/rollout coupling | `descriptor_only` |  |
 | `nemo_rl` | NVIDIA/NeMo-RL | distributed RL post-training in the NVIDIA stack | `descriptor_only` |  |
-| `megatron_lm` | NVIDIA/Megatron-LM | large-scale pretraining with model and pipeline parallelism | `descriptor_only` |  |
+| `megatron_lm` | NVIDIA/Megatron-LM | large-scale pretraining with model and pipeline parallelism | `library_locked` | megatron-core 0.20.0 locked to a single hashed wheel against the digest-pinned GPU base, which needs nothing added; on one H200 a GPTModel built from its transformer-engine-free local layer spec took 24 optimizer steps at tensor and pipeline parallel degree 1, loss 7.1 to 0.033 at 19,073.8 train tokens/s. None of the parallelism it is chosen for, and no transformer_engine path, was exercised (docs/evidence/2026-10-31-library-locks.json) |
 | `litgpt` | Lightning-AI/litgpt | pretraining, fine-tuning and deployment recipes | `library_locked` | 0.5.13 locked to 9 hashed wheels against the digest-pinned GPU base, and the only GPU lock so far that changes nothing the base already carries; on one H200 its own 162,322,944-parameter GPT took 24 optimizer steps, loss 10.9252 to 0.006 and next-token accuracy to 1.0 at 31,769.9 train tokens/s. No checkpoint was converted (docs/evidence/2026-10-31-library-locks.json) |
 
 ## 推理（10 项，其中 1 项有代码）

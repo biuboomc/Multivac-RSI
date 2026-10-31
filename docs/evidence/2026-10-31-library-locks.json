@@ -766,6 +766,262 @@
         "torch": "unchanged at 2.10.0+cu130",
         "reading": "the lock is one wheel, because the extras that ray[serve] would pull are already in the base: starlette 0.52.1, fastapi 0.133.1, uvicorn 0.41.0, aiohttp 3.13.3 were all present and `from ray import serve` imported against them. This is why resolving against the digest-pinned base matters -- the lock is the delta to that exact image, not a standalone dependency set."
       }
+    },
+    {
+      "id": "megatron_lm",
+      "version": "0.20.0",
+      "distribution": "megatron-core",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 1,
+      "requirements_sha256": "82fff8e4def476953fb03433455c683a42e98501dd611e58f9eaaa354d0ce04f",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 2s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-megatron-lm-20261101-014722-43392560 on one NVIDIA H200",
+        "workload": "a GPTModel built from megatron-core's own layer spec and trained for 24 optimizer steps on a learnable synthetic sequence -- not a pretraining run and not a benchmark",
+        "parallel_state": {
+          "tensor_model_parallel_world_size": 1,
+          "pipeline_model_parallel_world_size": 1,
+          "data_parallel_world_size": 1,
+          "note": "initialize_model_parallel and model_parallel_cuda_manual_seed both ran, so megatron-core's parallel machinery is exercised at degree 1"
+        },
+        "model": {
+          "parameters": 13724672,
+          "num_layers": 4,
+          "hidden_size": 512,
+          "layer_spec": "get_gpt_layer_local_spec",
+          "dtype": "float32",
+          "vocab_size": 1024,
+          "sequence_length": 128
+        },
+        "training": {
+          "steps": 24,
+          "first_loss": 7.1,
+          "final_loss": 0.033,
+          "loss_curve_every_4": [
+            7.1,
+            4.047,
+            2.2099,
+            0.3461,
+            0.1201,
+            0.0663,
+            0.033
+          ],
+          "seconds": 1.29,
+          "tokens": 24576,
+          "train_tokens_per_second": 19073.8,
+          "peak_gpu_gib": 1.17
+        },
+        "reading": "megatron-core's model, loss and optimizer path run on this GPU and learn. The local layer spec was used on purpose: the default spec wants transformer_engine, which this base does not carry, so what is proven is the transformer-engine-free path.",
+        "first_attempt_failed": "an earlier job with bf16=True raised 'expected scalar type BFloat16 but found Float' -- megatron-core's bf16 flag means the module is already half precision and does not cast for you (job libgpu-megatron-lm-20261101-014246-66861449)"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "degree-1 parallelism only: tensor, pipeline, sequence and context parallelism are the reason to choose Megatron and none of them was exercised, which needs more than one GPU",
+        "the transformer_engine path, its fused kernels and FP8 are untested because the base does not carry transformer_engine",
+        "no real checkpoint was trained or converted: the measured run is a 13.7M-parameter model on synthetic tokens"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "the lock is one wheel: megatron-core's manylinux wheel against this base needs nothing added. It can share an image with any adapter built on the base."
+      }
+    },
+    {
+      "id": "unsloth",
+      "version": "2026.10.11",
+      "distribution": "unsloth",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 17,
+      "requirements_sha256": "7aa8610f3b0cb468b99e65c23c222b57400e19094c71fdfc46bbc2167c335832",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 16s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-unsloth-20261101-015136-97250930 on one NVIDIA H200",
+        "workload": "FastLanguageModel loaded the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16, attached a rank-8 LoRA to the attention projections, and took 10 AdamW steps over eight short fixed strings -- not a dataset and not a benchmark",
+        "model": {
+          "load_seconds": 16.0,
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760,
+          "trainable_fraction": 0.00071
+        },
+        "training": {
+          "steps": 10,
+          "first_loss": 6.897,
+          "final_loss": 6.4071,
+          "loss_curve": [
+            6.897,
+            6.8905,
+            6.8745,
+            6.85,
+            6.8081,
+            6.7552,
+            6.6858,
+            6.6044,
+            6.5142,
+            6.4071
+          ],
+          "seconds": 4.55,
+          "tokens_per_step": 168,
+          "peak_gpu_gib": 27.91
+        },
+        "its_own_fast_path_did_not_engage": {
+          "mlp_autograd_patching": "unsloth reported it could not patch MLP layers with its manual autograd engine",
+          "triton_kernels": "import failed: cannot import name 'SparseMatrix' from 'triton_kernels.tensor' -- the base's triton_kernels is a different version from the one unsloth expects",
+          "xformers": "unsloth reported the installed xformers does not match and told us to reinstall it",
+          "reading": "this is the honest limit of the result. unsloth loaded a real 14B checkpoint and a LoRA trained on it with a falling loss, but the fused kernels and patched autograd that are the whole reason to choose unsloth did not engage on this base. What ran was, in effect, peft LoRA under unsloth's loader -- so no speed or memory claim for unsloth can be made from this run."
+        }
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "unsloth's own fast path is unverified and currently broken on this base: its triton_kernels and xformers expectations are not met and its MLP autograd patching declined to engage, so the library's reason for existing is untested here",
+        "4-bit loading, its gradient-checkpointing variant and its export paths were not exercised",
+        "no real dataset: ten steps over eight fixed strings show the loss falling, not that a fine-tune converges"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "transformers": "unchanged at 5.2.0",
+        "peft": "the base carries 0.12.0; unsloth's pin installs 0.21.2",
+        "reading": "unsloth takes the base's torch as it finds it, which is why it installs at all here, but it moves peft forward by nine minor versions"
+      }
+    },
+    {
+      "id": "openrlhf",
+      "version": "0.11.2",
+      "distribution": "openrlhf",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 16,
+      "requirements_sha256": "6717b92f1042ef9af14167822133563c7405309b0822e856637b9aeff19fe171",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 16s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-openrlhf-20261101-020042-42826175 on one NVIDIA H200",
+        "workload": "openrlhf's own Actor loaded the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 with a rank-8 LoRA, and its own GPTLMLoss drove 12 AdamW steps over a learnable synthetic sequence -- no rollout, no reward model, no ray, no deepspeed",
+        "model": {
+          "load_seconds": 39.4,
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760,
+          "actor_class": "Actor",
+          "wrapped": "PeftModelForCausalLM"
+        },
+        "training": {
+          "loss_class": "openrlhf.models.loss.GPTLMLoss",
+          "steps": 12,
+          "first_loss": 6.3438,
+          "final_loss": 3.9375,
+          "loss_curve": [
+            6.3438,
+            6.3125,
+            6.5312,
+            6.25,
+            6.2188,
+            5.6875,
+            5.5,
+            5.3125,
+            4.875,
+            4.5938,
+            4.3438,
+            3.9375
+          ],
+          "seconds": 1.86,
+          "tokens": 1536,
+          "train_tokens_per_second": 826.9,
+          "peak_gpu_gib": 29.2
+        },
+        "reading": "openrlhf's Actor wrapper and its supervised loss run on this GPU against a real 14B checkpoint and learn. That is the supervised half of the library.",
+        "rl_losses_not_exercised": "a follow-on probe of PolicyLoss and ValueLoss failed with TypeError: PolicyLoss.__init__() got an unexpected keyword argument 'clip_eps' -- 0.11.2 takes a different signature from the one the probe assumed, so the PPO losses are untested rather than broken"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "the RLHF half is untested: PolicyLoss and ValueLoss were never successfully called, and the ray-based actor/critic/reward/reference topology that openrlhf exists to orchestrate was not run at all -- that needs more than one GPU",
+        "no deepspeed ZeRO stage was exercised, and openrlhf's launchers assume it",
+        "no real dataset: twelve steps on a synthetic sequence show the loss falling, not a converging fine-tune"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "openrlhf's 16 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
+      }
+    },
+    {
+      "id": "verl",
+      "version": "0.9.1",
+      "distribution": "verl",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 9,
+      "requirements_sha256": "3862aca268d6b7c22f7e00501e51763a907cae66758d78002d55316887a1feb6",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 10s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-verl-20261101-020248-68931635 on one NVIDIA H200",
+        "workload": "verl's own PPO clip objective driving 10 AdamW steps on the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 with a rank-8 LoRA, on a synthetic reward that prefers higher token ids -- no rollout engine, no ray, no FSDP sharding, no hydra config",
+        "advantage_estimators_available": 14,
+        "advantage_estimator_names": [
+          "compute_gae_advantage_return",
+          "compute_grpo_outcome_advantage",
+          "compute_rloo_outcome_advantage",
+          "compute_remax_outcome_advantage",
+          "compute_reinforce_plus_plus_outcome_advantage",
+          "compute_opo_outcome_advantage",
+          "compute_gpg_outcome_advantage",
+          "compute_gdpo_outcome_advantage"
+        ],
+        "model": {
+          "load_seconds": 13.6,
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760
+        },
+        "training": {
+          "loss_function": "verl.trainer.ppo.core_algos.compute_policy_loss, PPO clip, token-mean aggregation",
+          "steps": 10,
+          "first_loss": -2.3e-05,
+          "final_loss": -0.190512,
+          "loss_curve": [
+            -2.3e-05,
+            -0.007996,
+            -0.025382,
+            -0.063994,
+            -0.102623,
+            -0.142436,
+            -0.167176,
+            -0.178601,
+            -0.187858,
+            -0.190512
+          ],
+          "importance_ratio_first_last": [
+            1.0,
+            1.06005
+          ],
+          "mean_kl_penalty_after": 0.10393014,
+          "seconds": 1.38,
+          "peak_gpu_gib": 28.53
+        },
+        "reading": "the surrogate is negative by construction, so the number to read is the importance ratio: it moved from 1.0 to 1.06005 and the KL penalty from zero to 0.1039, which means verl's own policy-gradient math really did move the policy. What is verified is the algorithm core on a real 14B checkpoint, not the distributed system around it."
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "the distributed trainer is untested: ray, the FSDP and Megatron workers, the rollout engine and the hydra entry points are the reason to choose verl and none of them ran -- they need more than one GPU",
+        "no reward model and no real rollout: the advantages came from a synthetic reward, so nothing here says an RL run converges",
+        "thirteen of the fourteen advantage estimators were only enumerated, not executed; only the PPO clip policy loss and the kl penalty were called"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "verl's 9 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
+      }
     }
   ]
 }

@@ -1,0 +1,9 @@
+{
+  "base_image": "{site:gpu_base}",
+  "python": "/usr/bin/python3",
+  "packages": {
+    "megatron-core": "0.20.0"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "output_dir": "resolved/megatron_lm"
+}
