@@ -1286,6 +1286,36 @@
         "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all.",
         "No image is pushed and no rsiplat evaluator adapter exists, so this is a locked and GPU-measured library, not an integrated one."
       ]
+    },
+    {
+      "id": "vlmevalkit",
+      "version": "0.1.0",
+      "distribution": "vlmeval",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 73,
+      "requirements_sha256": "5b2eca93e45d805b8ed1bec9b31cb954d86c6ecb4941557218b1d12752a27429",
+      "offline_install": "73 locked wheels in 17s, plus the 1-wheel rouge-score correction; both exit 0",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-vlmevalkit-20261101-172322-3215483. VLMEvalKit ran real inference over 300 real MMBench dev EN rows with Qwen2.5-VL-3B-Instruct, through its own Qwen2VLChat class and its own dataset loader, in 91 seconds at about 3.3 rows/s, and wrote its predictions to its own xlsx. The rows are the first 300 of the genuine MMBench_dev_en TSV (4317 rows, answer spread A 80 / B 116 / C 54 / D 50 in the subset), carried under the name MMBench_dev_en_first300 so a number on it cannot be read as a number on the split.",
+      "status": "library_locked",
+      "not_yet": [
+        "NO VLMEvalKit accuracy number was obtained, and none is claimed. Forced to its own rule-based judge (--judge exact_matching) it completes and then writes an EMPTY accuracy table -- the acc.csv is 18 bytes, the header '\"split\",\"Overall\"' and no rows -- because only 3 of the 300 predictions are a bare letter; the rest are of the form 'B. The group of people is physically eng...', and the extractor drops them rather than scoring them.",
+        "Left to itself VLMEvalKit's MMBench path builds an LLM judge instead: it logs 'Using API Base: https://api.openai.com/v1/chat/completions; API Key:' with an empty key and, with no egress, sat there 43 minutes and wrote no score. So on this benchmark VLMEvalKit effectively requires a judge model, which is a dependency on another LLM that the platform has not decided to take.",
+        "As a cross-check only, and NOT as VLMEvalKit's metric: counting its saved predictions whose text begins with the gold letter gives 240 of 300, 0.80. That is arithmetic done here on its output file, it is not a VLMEvalKit score, and it is not comparable to a published MMBench number.",
+        "The checkpoint came over the mihomo relay because the platform's egress proxy does not reach huggingface.co; the MMBench TSV came from a Hugging Face mirror because VLMEvalKit's own host, opencompass.openxlab.space, is unreachable from here on both proxies.",
+        "No image is pushed and no rsiplat evaluator adapter exists."
+      ],
+      "source": {
+        "repo": "https://github.com/open-compass/VLMEvalKit.git",
+        "commit": "e6fcedaf159a88bc504c7a6d2da947282ba0896f",
+        "built_in": "the digest-pinned GPU base",
+        "source_wheel": "vlmeval-0.1.0-py3-none-any.whl",
+        "source_wheel_sha256": "93d0ea7502b85af327b46dbd7c7e5a626c9ee8bc0a1e0a4cbcf833f64146046d",
+        "why_from_source": "its setup.py declares version 0.1.0 for every commit, so the commit is the real identity."
+      },
+      "locked_what": "73 wheels from its own declared dependencies, plus one correction: VLMEvalKit's requirements.txt asks for 'rouge' (distribution rouge 1.0.1, module 'rouge') while its own code does 'from rouge_score import rouge_scorer' in vlmeval/dataset/utils/mmlongbench_metrics.py:15, which is the different distribution rouge-score. A faithful resolution of its declared dependencies therefore cannot satisfy its imports, and the first job died on ModuleNotFoundError: No module named 'rouge_score'. rouge-score 0.1.2 is locked separately as resolved/vlmevalkit-extra so the record shows it is a correction to upstream's dependency NAME, not a version chosen here."
     }
   ]
 }

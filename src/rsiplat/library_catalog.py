@@ -383,7 +383,22 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "an Agent-owned two-round policy loop verified; official benchmarks and "
                        "Compute-backed isolation remain unverified"),
     LibraryEntry("eval", "vlmevalkit", "open-compass/VLMEvalKit",
-                 "multimodal benchmark evaluation"),
+                 "multimodal benchmark evaluation",
+                 status="library_locked",
+                 notes="Built from open-compass/VLMEvalKit at commit e6fcedaf inside the "
+                       "digest-pinned base; its setup.py says 0.1.0 for every commit, so the "
+                       "commit is the identity. 73 hashed wheels install offline in 17s, plus "
+                       "one correction: its requirements.txt asks for 'rouge' while its code "
+                       "imports 'rouge_score', a different distribution, so a faithful "
+                       "resolution of its declared deps cannot satisfy its imports. On one "
+                       "H200 it inferred 300 real MMBench dev EN rows with "
+                       "Qwen2.5-VL-3B-Instruct in 91s through its own Qwen2VLChat class. No "
+                       "accuracy number came out of it and none is claimed: its rule-based "
+                       "exact_matching extractor wrote an empty table because only 3 of 300 "
+                       "predictions are a bare letter, and left alone it goes to "
+                       "api.openai.com for an LLM judge and stalls. Scoring MMBench with it "
+                       "therefore needs a judge model, which is a decision not yet taken "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
                  "text, image, video and audio task evaluation",
                  status="library_locked",

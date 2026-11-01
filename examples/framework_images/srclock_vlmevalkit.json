@@ -1,0 +1,9 @@
+{
+  "id": "vlmevalkit",
+  "repo": "https://github.com/open-compass/VLMEvalKit.git",
+  "commit": "e6fcedaf159a88bc504c7a6d2da947282ba0896f",
+  "python": "/usr/bin/python3",
+  "index_url": "https://pypi.org/simple/",
+  "build_isolation": true,
+  "output_dir": "resolved/vlmevalkit"
+}
