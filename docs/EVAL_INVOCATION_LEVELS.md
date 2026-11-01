@@ -59,12 +59,24 @@ here is a field saying what each profile is **for**:
 { "benchmark_key": "gpqa", "purpose": "train", ... }
 ```
 
-`EvalProfile.purpose` defaults to `""`, and `profile_purpose()` then keeps the
-meaning a position has always had: `[0]` is the gate, anything after it is
-sealed. Nothing becomes a training profile by accident — a package has to say
-so. That is also why the probe refuses rather than falls back: today *no*
-package declares a training profile, and the honest statement is "declare one",
-not a silent default.
+`EvalProfile.purpose` defaults to `""`, and `profile_purpose()` then falls back
+to what a position means in the one package that relies on it: `[0]` is the
+gate, anything after it is sealed. Nothing becomes a training profile by
+accident — a package has to say so. That is also why the probe refuses rather
+than falls back: today *no* package declares a training profile, and the honest
+statement is "declare one", not a silent default.
+
+### The positional fallback is wrong for one existing package
+
+`examples/task_packages/godel_gpqa_drop` declares
+`["eval/gpqa.json", "eval/drop.json"]`: two benchmarks, no seal. The positional
+fallback calls `drop` sealed, which it is not. No package declares `purpose`
+yet and nothing reads `profile_purpose()` in the run loop, so the mislabel is
+latent rather than live — but it means the fallback is a convenience for the
+ai4ai shape (`eval/proxy.json` then `eval/formal.json`) and not a general rule.
+`sealed_by_position()` returns the profiles that are sealed only because of
+their index, which is the list that has to declare `purpose` before any level
+is bound to them.
 
 ## Already present, not rebuilt
 

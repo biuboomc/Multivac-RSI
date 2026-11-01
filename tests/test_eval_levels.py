@@ -32,6 +32,7 @@ from rsiplat.eval_levels import (
     profile_purpose,
     purposes,
     resolve_probe_profile,
+    sealed_by_position,
     targets_needing_per_task,
 )
 from rsiplat.iteration_stop import IterationStop
@@ -63,6 +64,23 @@ def test_an_undeclared_profile_keeps_the_meaning_its_position_already_had():
     rows = (profile("gate"), profile("sealed"))
     assert purposes(rows) == (ProfilePurpose.GATE, ProfilePurpose.SEALED), (
         "eval_profiles[1] is already used in production as the sealed one")
+
+
+def test_the_positional_fallback_mislabels_a_second_benchmark_as_sealed():
+    """A real package relies on position and means something else by it.
+
+    examples/task_packages/godel_gpqa_drop declares two profiles -- gpqa and
+    drop -- which are two tasks and no seal, and the positional fallback calls
+    the second sealed. Nothing reads purpose yet so the mislabel is latent;
+    sealed_by_position() is how such a package is found before a level is bound
+    to it.
+    """
+    two_benchmarks = (profile("gpqa"), profile("drop"))
+    assert purposes(two_benchmarks)[1] is ProfilePurpose.SEALED
+    assert sealed_by_position(two_benchmarks) == ("drop",)
+    declared = (profile("gpqa", purpose="gate"), profile("drop", purpose="gate"))
+    assert sealed_by_position(declared) == ()
+    assert purposes(declared) == (ProfilePurpose.GATE, ProfilePurpose.GATE)
 
 
 def test_an_unknown_purpose_is_refused():

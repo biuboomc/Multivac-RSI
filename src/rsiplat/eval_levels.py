@@ -98,10 +98,21 @@ class ScoreGranularity(str, enum.Enum):
 def profile_purpose(profile: Any, index: int | None = None) -> ProfilePurpose:
     """The purpose a profile declares, or the one its position implies.
 
-    A profile that says nothing keeps the meaning its position has had all
-    along: ``[0]`` is the gate, and any profile after it is sealed -- which is
-    what ``eval_profiles[1]`` is already used as in production. Nothing becomes
-    a training profile by accident; a package has to say so.
+    A profile that says nothing falls back to what its position means in the
+    one package that relies on it: ``[0]`` is the gate, and any profile after
+    it is sealed -- which is what ``eval_profiles[1]`` is already used as in
+    production (``task_evaluations/ai4ai.py``, whose profiles are
+    ``eval/proxy.json`` then ``eval/formal.json``). Nothing becomes a training
+    profile by accident; a package has to say so.
+
+    **The fallback is wrong for a package whose later profiles are further
+    benchmarks rather than a seal.** ``examples/task_packages/godel_gpqa_drop``
+    declares ``["eval/gpqa.json", "eval/drop.json"]``: two tasks, no seal, and
+    this function calls the second one sealed. No package declares ``purpose``
+    yet, so nothing reads the mislabel today -- but such a package has to
+    declare its purposes before any level is bound to it, and
+    :func:`sealed_by_position` is how that list is found rather than
+    discovered later.
     """
     declared = str(getattr(profile, "purpose", "") or "").strip().lower()
     if declared:
@@ -118,6 +129,24 @@ def profile_purpose(profile: Any, index: int | None = None) -> ProfilePurpose:
 
 def purposes(profiles: Sequence[Any]) -> tuple[ProfilePurpose, ...]:
     return tuple(profile_purpose(p, i) for i, p in enumerate(profiles))
+
+
+def sealed_by_position(profiles: Sequence[Any]) -> tuple[str, ...]:
+    """Profile ids this package would call sealed only because of their index.
+
+    A package with an entry here is relying on the positional fallback. That is
+    right when the later profile really is the seal and wrong when it is a
+    second benchmark, and only the package can say which -- so this is the list
+    of profiles that must declare ``purpose`` before a level is bound to them.
+    """
+    out: list[str] = []
+    for index, profile in enumerate(profiles):
+        if index <= 0:
+            continue
+        if str(getattr(profile, "purpose", "") or "").strip():
+            continue
+        out.append(str(getattr(profile, "profile_id", "") or f"[{index}]"))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -577,5 +606,6 @@ __all__ = [
     "profile_purpose",
     "purposes",
     "resolve_probe_profile",
+    "sealed_by_position",
     "targets_needing_per_task",
 ]
