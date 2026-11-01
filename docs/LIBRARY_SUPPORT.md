@@ -42,7 +42,7 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 `promptfoo`、`triton_server`
 
-### 已在 GPU 上跑出真结果，还差镜像推送和适配器（11 项）
+### 已在 GPU 上跑出真结果，还差镜像推送和适配器（12 项）
 
 这一组已经不缺 GPU 了。每一项都有一份哈希完整的离线锁，在钉死的 GPU 基座上**完全离线**装上，并且在一块 H200 上跑出了一个真数字：推理框架是真的载入了那份 14B 的 Qwen3 权重、量过吞吐，并且把贪心解码和 transformers 自己的 generate() 逐字节对过；训练框架是真的走完了若干步优化器，loss 真的在降。
 
@@ -52,9 +52,9 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 还有一条是关于「装上了」和「跑起来了」不是一回事：unsloth 装得上、也真的训了，但它赖以存在的融合算子和改写过的 autograd 在这个基座上**没有生效**（triton_kernels 和 xformers 版本不对），所以那一次训练实际上等于 peft LoRA，不能拿来给 unsloth 记一个速度。每一项还差什么，逐条写在证据记录的 `not_yet` 里。
 
-`dare`、`litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`unsloth`、`verl`
+`dare`、`litgpt`、`lmdeploy`、`lmms_eval`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`unsloth`、`verl`
 
-### 不在索引里，或在这里跑不了（10 项）
+### 不在索引里，或在这里跑不了（9 项）
 
 不是待办。`resolve` 只从 index 取包，所以其中两项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），而 PyPI 上的 `agentbench` 0.0.1 不是那个项目。
 （promptfoo 原来也在这一组，理由是它是个 Node 工具、要 npm 而不是 pip，PyPI 上那个 0.2.0 不是它。这条仍然对，但 2026-11-01 它用 npm 自己的锁锁上了、离线装上了、也跑出了真结果，所以它挪到了上面那一组。）
@@ -116,7 +116,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 所以它缺的不是一块卡——卡已经给过了。它要的是一个让它能绑 CPU 0 的容器，
 以及一个不和基座抢 torch 的镜像层。
 
-`agentbench`、`axolotl`、`fsdp`、`lmms_eval`、`nemo_rl`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
+`agentbench`、`axolotl`、`fsdp`、`nemo_rl`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -204,7 +204,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `lighteval` | huggingface/lighteval | LLM evaluation across several backends | `image_prepared` | 0.13.0 locked to 151 hashed wheels against python@sha256:78387bc3, and it took six constraints to get there -- the last one, xxhash==3.5.0, is what makes it able to finish at all: its detail logger hashes a str with xxhash.xxh64 on the main path, and python-xxhash 4.0 stopped accepting str. With that pinned, gsm8k over the configured endpoint through litellm scored extractive_match 1.0 on four samples in 54.7s, exit 0. The image also needs a git binary (or GIT_PYTHON_REFRESH=quiet) and, to build its task registry at all, network: one of the 646 default tasks downloads tinyBenchmarks.pkl from GitHub at import time (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `inspect_ai` | UKGovernmentBEIS/inspect_ai | custom LLM and agent evaluation with tool use and multi-turn tasks | `smoke_verified` | trusted native task accepts a frozen policy file; real tool and image smokes and an Agent-owned two-round policy loop verified; official benchmarks and Compute-backed isolation remain unverified |
 | `vlmevalkit` | open-compass/VLMEvalKit | multimodal benchmark evaluation | `descriptor_only` |  |
-| `lmms_eval` | EvolvingLMMs-Lab/lmms-eval | text, image, video and audio task evaluation | `descriptor_only` |  |
+| `lmms_eval` | EvolvingLMMs-Lab/lmms-eval | text, image, video and audio task evaluation | `library_locked` | 0.7.4 locked to 48 hashed wheels that install offline in 12s. On one H200 it scored Qwen2.5-VL-3B-Instruct on AI2D at exact_match 0.825 (stderr 0.0608) over 40 of that split's 3088 questions, through its own qwen2_5_vl class and its own rule-based flexible-extract -- no judge model. That is one of the 58 task groups it ships and 40 of 3088 questions, so it says nothing about the rest of its benchmark set. The task config had to be copied and repointed at the parquet shards on disk, because this base's datasets raises OfflineModeIsEnabled instead of using its cache, so an unmodified task will not run offline here (docs/evidence/2026-10-31-library-locks.json) |
 | `harbor` | harbor | agent environment evaluation: task execution, trajectories, acceptance | `implemented` | runs the AIME26 weights task; the agent loop and its proxy run on the control host |
 | `ragas` | explodinggradients/ragas | retrieval, answer and pipeline quality for RAG applications | `image_prepared` | 0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with langchain-community held below 0.4 because 0.4.2 removed what ragas/llms/base.py imports; Faithfulness over the configured endpoint scored 1.0 against 0.0 in 12.7s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `deepeval` | confident-ai/deepeval | metrics, test cases and regression tests for LLM applications and agents | `image_prepared` | 4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |

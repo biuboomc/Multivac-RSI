@@ -372,7 +372,19 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "vlmevalkit", "open-compass/VLMEvalKit",
                  "multimodal benchmark evaluation"),
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
-                 "text, image, video and audio task evaluation"),
+                 "text, image, video and audio task evaluation",
+                 status="library_locked",
+                 notes="0.7.4 locked to 48 hashed wheels that install offline in 12s. On one "
+                       "H200 it scored Qwen2.5-VL-3B-Instruct on AI2D at exact_match 0.825 "
+                       "(stderr 0.0608) over 40 of that split's 3088 questions, through its "
+                       "own qwen2_5_vl class and its own rule-based flexible-extract -- no "
+                       "judge model. That is one of the 58 task groups it ships and 40 of "
+                       "3088 questions, so it says nothing about the rest of its benchmark "
+                       "set. The task config had to be copied and repointed at the parquet "
+                       "shards on disk, because this base's datasets raises "
+                       "OfflineModeIsEnabled instead of using its cache, so an unmodified "
+                       "task will not run offline here "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "harbor", "harbor",
                  "agent environment evaluation: task execution, trajectories, acceptance",
                  status="implemented", entrypoint="rsiplat.task_evaluations.harbor:HarborWeightsEvaluation",
