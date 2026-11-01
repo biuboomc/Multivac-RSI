@@ -133,7 +133,19 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "The ray-orchestrated pipeline did not run "
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "slime", "THUDM/slime",
-                 "RL training with tight training/rollout coupling"),
+                 "RL training with tight training/rollout coupling",
+                 status="library_locked",
+                 notes="0.4.0 built from THUDM/slime at commit 540ea919 inside the digest- "
+                       "pinned GPU base and locked to 33 hashed wheels; slime ships no PyPI "
+                       "wheel, so the commit is the version. On one H200 its own "
+                       "compute_policy_loss drove 10 optimizer steps on the real 14B Qwen3 "
+                       "checkpoint with a LoRA, loss -0.000023 to -0.191174, while its own "
+                       "importance_weights saw the ratio move 1.0 to 1.0755 and its own "
+                       "compute_approx_kl saw 0.0 to 0.300, and its deepscaler rule-based "
+                       "reward scored a correct boxed answer 1 against a wrong one 0. The "
+                       "checkpoint was loaded by transformers and peft, not by slime's own "
+                       "Megatron backend, and no SGLang rollout ran "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "nemo_rl", "NVIDIA/NeMo-RL",
                  "distributed RL post-training in the NVIDIA stack"),
     LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",

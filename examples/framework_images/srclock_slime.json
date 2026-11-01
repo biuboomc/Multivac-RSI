@@ -1,0 +1,9 @@
+{
+  "id": "slime",
+  "repo": "https://github.com/THUDM/slime.git",
+  "commit": "540ea919e45b8b929198abce008a103be9cfc779",
+  "python": "/usr/bin/python3",
+  "index_url": "https://pypi.org/simple/",
+  "build_isolation": true,
+  "output_dir": "resolved/slime"
+}

@@ -1210,6 +1210,34 @@
         "wheel_verified_from": "its own METADATA: Name roll, Version 0.3.0",
         "commit_is_the_version": "0.3.0 is what the project calls itself; the commit is what identifies what ran"
       }
+    },
+    {
+      "id": "slime",
+      "version": "0.4.0",
+      "distribution": "slime",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 33,
+      "requirements_sha256": "c2d6461bb01ab707aa98e37cf5c3779ac651184093f1d75f03d283de500ff37c",
+      "offline_install": "33 locked wheels installed with --no-index --require-hashes in 6s",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-slime-20261101-151349-30483909. slime's own PPO objective, slime.utils.ppo_utils.compute_policy_loss(ppo_kl, advantages, eps_clip, eps_clip_high, eps_clip_c), drove 10 real optimizer steps on the local qwen3-14b-answerfact-step2000 checkpoint (14,778,792,960 parameters) with a 10,485,760-parameter LoRA: loss -0.000023 -> -0.191174 over the 10 steps in 5.04s, peak 28.49 GiB. The importance ratio slime's own importance_weights(mode='tis') saw moved 1.0 -> 1.0755 and the KL from its own compute_approx_kl(kl_loss_type='k3') moved 0.0 -> 0.30039525, so the objective was tracking a policy that actually changed. slime.rollout.rm_hub.deepscaler.get_deepscaler_rule_based_reward scored a correct boxed answer 1 and a wrong one 0 on real strings, so the rule-based reward separates.",
+      "status": "library_locked",
+      "not_yet": [
+        "The checkpoint was loaded by transformers + peft, NOT by slime's own Megatron backend, which needs a multi-process parallel launch; so slime's optimizer objective and reward rule are exercised, its training backend is not.",
+        "No SGLang rollout and no ray: generation and the actor/rollout topology did not run.",
+        "compute_gspo_kl and compute_cispo_loss were only introspected (their signatures are recorded), not driven.",
+        "No image has been pushed and no rsiplat adapter exists, so this is a locked and GPU-measured library, not an integrated one."
+      ],
+      "source": {
+        "repo": "https://github.com/THUDM/slime.git",
+        "commit": "540ea919e45b8b929198abce008a103be9cfc779",
+        "built_in": "the digest-pinned GPU base, so the wheel is built by the same interpreter that runs it",
+        "source_wheel": "slime-0.4.0-cp312-cp312-manylinux1_x86_64.whl",
+        "source_wheel_sha256": "09777b31c6ba5c86f10d55ea78d42bbc3a684f96d140a2e45402aaa7301b9636",
+        "why_from_source": "slime publishes no wheel on PyPI; the commit is the version."
+      }
     }
   ]
 }
