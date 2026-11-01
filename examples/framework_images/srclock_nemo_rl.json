@@ -1,0 +1,9 @@
+{
+  "id": "nemo_rl",
+  "repo": "https://github.com/NVIDIA-NeMo/RL.git",
+  "commit": "6c7089300fded94abfa49bb9cbf9eb357d862461",
+  "python": "/usr/bin/python3",
+  "index_url": "https://pypi.org/simple/",
+  "build_isolation": true,
+  "output_dir": "resolved/nemo_rl"
+}

@@ -176,7 +176,20 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "Megatron backend, and no SGLang rollout ran "
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "nemo_rl", "NVIDIA/NeMo-RL",
-                 "distributed RL post-training in the NVIDIA stack"),
+                 "distributed RL post-training in the NVIDIA stack",
+                 notes="The Python floor is NOT the blocker, which an earlier reading of "
+                       "this row got wrong. HEAD and v0.6.0+ ask for Python >=3.13.13 and "
+                       "this base has 3.12.3, but v0.5.0 asks only for >=3.12, so it "
+                       "resolves here: 51 hashed wheels against the digest-pinned base from "
+                       "commit 6c708930. The real blocker is upstream packaging. v0.5.0's "
+                       "pyproject.toml says [tool.setuptools] packages = [\"nemo_rl\"], "
+                       "which is an explicit list and not recursive, so the built wheel "
+                       "nemo_rl-0.5.0rc0 contains exactly two modules, __init__.py and "
+                       "package_info.py, and none of the subpackages the library actually "
+                       "lives in. Installing it gives a stub. NVIDIA drive it with uv over "
+                       "the source tree, so they never hit this. Getting a real result needs "
+                       "either upstream's packages list fixed or the checkout run on "
+                       "PYTHONPATH the way the dare row does it"),
     LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",
                  "large-scale pretraining with model and pipeline parallelism",
                  status="library_locked",
