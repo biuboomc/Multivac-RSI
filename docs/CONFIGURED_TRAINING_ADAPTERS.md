@@ -94,6 +94,51 @@ Agent入口；模型来源和数据读取目录也由启动配置限定。完整
 当作完整模型。输出至少须有config.json和非空model*.safetensors或
 pytorch_model*.bin；这只是结构检查，不替代推理加载验证。
 
+## ms-swift配置与调用
+
+`ms_swift` 和 `llamafactory` 是同一个契约下的两个 trainer，因为 ms-swift 收同一种输入：
+`swift sft <config.json>` 是它自己的入口——`swift.cli.main` 读第一个以 `.json` 结尾的位置参数，
+把每个 key 展开成 `--key value` 再分发——所以 recipe 是适配器写出并绑定的一份 JSON 文档，
+不是每次请求拼出来的参数向量。
+
+```python
+adapter = training_adapter_from_config({
+    "adapter": "ms_swift", "version": "<实际固定版本>",
+    "lease": {"image": "<固定训练镜像>", "timeout_s": 7200,
+              "gpu": 1, "cpu": 4, "mem_gb": 100, "disk_gb": 200},
+    "python": "python3",
+    "required_algorithms": ["sft"]
+})
+plan = adapter.prepare(model=model_ref, data=dataset_ref, recipe={
+    "model_type": "qwen3", "template": "qwen3",
+    "tuner_type": "lora", "tuner_backend": "peft", "lora_rank": 8,
+    "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+    "max_steps": 6, "torch_dtype": "bfloat16", "report_to": "none"
+}, artifacts=host.artifacts)
+```
+
+适配器绑定 `model`、`dataset`、`output_dir`、`add_version` 四个字段；recipe 自己设其中任何一个
+都会被拒。另外三件事是 ms-swift 自己的，写在这里而不是留到 GPU 上去发现：
+
+- **数据是一个文件，不是目录。** ms-swift 也收目录，但走那条路它把目录交给
+  `datasets.load_dataset`，并且会把目录里的 `dataset_infos.json` 改名——那是在改一份已经验过
+  摘要的输入，执行器跑完之后的再次校验就会失败。单个 JSON Lines 文件也是库锁量过的那条路。
+  它被绑定到 `/job/training/inputs/dataset.jsonl`，后缀是有用的：ms-swift 按后缀决定怎么读
+  一个本地数据集。
+- **哪种行能用是 ms-swift 自己的判定，不是猜的。** `AutoPreprocessor` 见到
+  `conversation`/`conversations`/`messages` 用 MessagesPreprocessor，见到 `instruction` 和
+  `input` 都有用 AlpacaPreprocessor，否则用 ResponsePreprocessor（要一个 query 列加一个
+  response 列）。三种都不满足的第一条记录在申请资源之前就被拒，错误信息把这三种形状列出来。
+- **`add_version` 被钉成 false。** 保持默认时 ms-swift 会在 `output_dir` 后面追加一个
+  `v<n>-<时间戳>` 目录，于是 checkpoint 落在一个由时钟决定的路径上；钉死之后它是
+  `<output>/checkpoint-<step>`。`validate_result` 读回那里，要求什么跟着 `tuner_type`：
+  `full` 要一个模型，其余 tuner 要一个 PEFT adapter。
+
+`swift rlhf` 是另一条路线，这个适配器不走，所以 algorithms 只声明 `sft`。4.6.0 的两处 API 变化
+记在库锁证据里：没有 `swift.llm`（`sft_main`/`SftArguments` 从顶层 `swift` 导出），以及没有
+`train_type`（选 tuner 的字段是 `tuner_type`）。它跑到哪一步、还差什么，见
+[库支持矩阵](LIBRARY_SUPPORT.md)里它自己那一行。
+
 ## 与其余模块的关系
 
 训练执行通过Agent身份的ComputeClient发起，因此沿用资源/预算/角色边界；

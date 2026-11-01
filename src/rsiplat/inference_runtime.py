@@ -18,6 +18,26 @@ def default_inference_registry():
         kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
         return VllmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
     registry.register('inference','vllm_batch',factory)
+    def sglang_factory(configuration):
+        from rsiplat.inferencers.sglang import SglangBatchAdapter
+        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown SGLang inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
+        return SglangBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    registry.register('inference','sglang',sglang_factory)
+    def lmdeploy_factory(configuration):
+        from rsiplat.inferencers.lmdeploy import LmdeployBatchAdapter
+        allowed={'adapter','lease','version','backend','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown LMDeploy inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('backend','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
+        return LmdeployBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    registry.register('inference','lmdeploy',lmdeploy_factory)
     return registry
 
 

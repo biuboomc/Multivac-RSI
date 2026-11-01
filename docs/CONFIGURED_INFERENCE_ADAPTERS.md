@@ -56,6 +56,48 @@ lease只接受image、timeout_s、gpu/gpu_mem_gb、cpu、mem_gb和disk_gb，role
 为INFER；服务沿用候选标签，并在执行timeout外保留120秒资源收集余量。配置
 解释器负责runner和库，配置版本/依赖在同一环境中核验，不取Host解释器路径。
 
+## SGLang 与 LMDeploy 配置
+
+`sglang`、`lmdeploy` 和 `vllm_batch` 是同一个契约下的三个 inferencer：配置字段、items 格式、
+predictions.json 的身份校验和 protocol_sha256 的构成都一样，只有三处不同，而这三处都是库自己
+决定的，不是选择。
+
+```python
+adapter = inference_adapter_from_config({
+    "adapter": "sglang", "version": "<实际固定版本>",
+    "lease": {"image": "<固定推理镜像>", "timeout_s": 3600,
+              "gpu": 1, "cpu": 4, "mem_gb": 100, "disk_gb": 50},
+    "python": "python3",
+    "engine_args": {"dtype": "bfloat16", "tp_size": 1, "mem_fraction_static": 0.7},
+    "sampling": {"temperature": 0, "max_new_tokens": 48, "n": 1},
+    "chat": {"template_kwargs": {"enable_thinking": False}},
+    "required_input_types": ["text"]
+})
+```
+
+`lmdeploy` 多一个 `backend`（默认 `turbomind`，另一个是 `pytorch`）；它的 `engine_args` 是对应
+EngineConfig 的字段（`tp`、`cache_max_entry_count`、`dtype`…），`sampling` 是 `GenerationConfig`
+的字段（`do_sample`、`max_new_tokens`、`temperature`…）。
+
+三处不同：
+
+- **引擎是进程内的 Engine/pipeline，不是它们各自的 HTTP server。** 一次 batch 请求没有 serving
+  部署可寻址，而 SGLang 的 `Engine` 和 LMDeploy 的 `pipeline` 就是 server 包着的那一层。
+- **prompt 对齐靠 token 数，不靠回显。** vLLM 的 worker 比对引擎回显的 prompt 原文；这两个库都不
+  回显 prompt，所以 worker 用 checkpoint 自带的 tokenizer 自己编码，并要求引擎报回的 prompt token
+  数等于它编出来的长度，不等就让这条请求失败。SGLang 直接收 `input_ids`；LMDeploy 不收 token，
+  收的是渲染好的文本加 `do_preprocess=False`，于是这个长度检查同时也是
+  “`do_preprocess=False` 真的没有再套一层模板”的证据。
+- **`sampling.n` 由适配器实现，不交给库。** LMDeploy 的 `GenerationConfig.n` 自己写明只支持 1。
+  worker 把每条 item 的输入在同一个 batch 里重复 n 次，再按位置分组还原，所以 n 在三个 inferencer
+  里是同一个意思，也不依赖某个版本怎么拼 `n`。
+
+`chat` 在三个 inferencer 里也是同一个意思：一条 user 消息，由 **checkpoint 自带的** chat template
+渲染。LMDeploy 另有一套自己的模板机制（按模型路径匹配模板类，匹配不上要手工指定），适配器刻意
+不用它——被评测的 checkpoint 才是“它该怎么被提示”的权威，按文件名猜出来的模板不是。
+
+这两项各自跑到哪一步、以及还差什么，见[库支持矩阵](LIBRARY_SUPPORT.md)里它们自己那一行。
+
 ## 身份、结果和证据范围
 
 worker评分前后校验模型与items的ArtifactStore摘要、依赖版本；runner摘要及
