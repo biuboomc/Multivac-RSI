@@ -193,6 +193,7 @@ PLATFORM_SUBJECTS: tuple[Subject, ...] = (
     # --- the monitor
     Subject("monitor.forbid_patterns", Merge.TIGHTEN_ONLY,
             note="red lines union. An algorithm may add one and remove none."),
+    Subject("monitor.distill_patterns", Merge.TIGHTEN_ONLY),
     Subject("monitor.required_submission_fields", Merge.TIGHTEN_ONLY),
     Subject("monitor.reviews", Merge.TIGHTEN_ONLY,
             note="behavioural review rules compose; a deny from any of them "
