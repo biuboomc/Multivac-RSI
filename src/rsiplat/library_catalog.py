@@ -106,9 +106,25 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "moved. Only the algorithm core ran: ray, the FSDP and Megatron "
                        "workers and the rollout engine need more than one GPU "
                        "(docs/evidence/2026-10-31-library-locks.json)"),
-    LibraryEntry("train", "dare", "dare", "diffusion language model training and alignment",
-                 notes="SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; "
-                       "trains on verl and evaluates on OpenCompass, so both must be adapted first"),
+    LibraryEntry("train", "dare", "yjyddq/DARE",
+                 "diffusion language model training and alignment",
+                 status="library_locked",
+                 notes="SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR. The "
+                       "project field used to be the bare string 'dare'; the upstream is "
+                       "yjyddq/DARE, pinned at commit a464293a, confirmed both by the arXiv "
+                       "HTML of its paper and by GitHub's repository search, and its README "
+                       "matches every term of this row. It vendors its own forks of verl and "
+                       "OpenCompass, so this row no longer waits on those being adapted "
+                       "separately. DARE has no pyproject.toml and no setup.py, so there is "
+                       "no wheel to lock and the commit is the version; what is hash-locked "
+                       "is transformers 4.57.1 from its own requirements.txt, a 2-wheel delta "
+                       "against the base's 5.2.0. On one H200 its own dllm_core_algos exposed "
+                       "the paper's seven objectives, its own _forward_process_d1 masked real "
+                       "tokens, and two objectives drove four optimizer steps each on the real "
+                       "14B with a LoRA. It was NOT run against a diffusion LM: SDAR's "
+                       "trust_remote_code needs an older transformers than DARE's own pin, and "
+                       "that single gate is what remains "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "openrlhf", "OpenRLHF/OpenRLHF",
                  "RLHF and agent RL organized over Ray",
                  status="library_locked",

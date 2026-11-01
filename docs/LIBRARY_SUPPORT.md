@@ -42,7 +42,7 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 `promptfoo`、`triton_server`
 
-### 已在 GPU 上跑出真结果，还差镜像推送和适配器（10 项）
+### 已在 GPU 上跑出真结果，还差镜像推送和适配器（11 项）
 
 这一组已经不缺 GPU 了。每一项都有一份哈希完整的离线锁，在钉死的 GPU 基座上**完全离线**装上，并且在一块 H200 上跑出了一个真数字：推理框架是真的载入了那份 14B 的 Qwen3 权重、量过吞吐，并且把贪心解码和 transformers 自己的 generate() 逐字节对过；训练框架是真的走完了若干步优化器，loss 真的在降。
 
@@ -52,9 +52,9 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 还有一条是关于「装上了」和「跑起来了」不是一回事：unsloth 装得上、也真的训了，但它赖以存在的融合算子和改写过的 autograd 在这个基座上**没有生效**（triton_kernels 和 xformers 版本不对），所以那一次训练实际上等于 peft LoRA，不能拿来给 unsloth 记一个速度。每一项还差什么，逐条写在证据记录的 `not_yet` 里。
 
-`litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`unsloth`、`verl`
+`dare`、`litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`unsloth`、`verl`
 
-### 不在索引里，或在这里跑不了（12 项）
+### 不在索引里，或在这里跑不了（11 项）
 
 不是待办。`resolve` 只从 index 取包，所以其中两项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），而 PyPI 上的 `agentbench` 0.0.1 不是那个项目。
 （promptfoo 原来也在这一组，理由是它是个 Node 工具、要 npm 而不是 pip，PyPI 上那个 0.2.0 不是它。这条仍然对，但 2026-11-01 它用 npm 自己的锁锁上了、离线装上了、也跑出了真结果，所以它挪到了上面那一组。）
@@ -105,7 +105,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 所以它缺的不是一块卡——卡已经给过了。它要的是一个让它能绑 CPU 0 的容器，
 以及一个不和基座抢 torch 的镜像层。
 
-`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
+`agentbench`、`axolotl`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -160,7 +160,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `unsloth` | unslothai/unsloth | memory- and speed-oriented fine-tuning and post-training | `library_locked` | 2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to 6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the triton_kernels and xformers it expects do not match this base and it declined to patch the MLP autograd, so no speed or memory claim follows from this run (docs/evidence/2026-10-31-library-locks.json) |
 | `trl` | huggingface/trl | post-training components: SFT, DPO, GRPO | `image_prepared` | 1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu; an SFTTrainer run with no network at all took a 134,515,008-parameter model through twelve supervised steps, loss 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `verl` | volcengine/verl | distributed RL post-training: rollout, reward, policy update | `library_locked` | 0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; on one H200 its own PPO clip objective drove 10 steps on the real 14B Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from 1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really moved. Only the algorithm core ran: ray, the FSDP and Megatron workers and the rollout engine need more than one GPU (docs/evidence/2026-10-31-library-locks.json) |
-| `dare` | dare | diffusion language model training and alignment | `descriptor_only` | SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; trains on verl and evaluates on OpenCompass, so both must be adapted first |
+| `dare` | yjyddq/DARE | diffusion language model training and alignment | `library_locked` | SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR. The project field used to be the bare string 'dare'; the upstream is yjyddq/DARE, pinned at commit a464293a, confirmed both by the arXiv HTML of its paper and by GitHub's repository search, and its README matches every term of this row. It vendors its own forks of verl and OpenCompass, so this row no longer waits on those being adapted separately. DARE has no pyproject.toml and no setup.py, so there is no wheel to lock and the commit is the version; what is hash-locked is transformers 4.57.1 from its own requirements.txt, a 2-wheel delta against the base's 5.2.0. On one H200 its own dllm_core_algos exposed the paper's seven objectives, its own _forward_process_d1 masked real tokens, and two objectives drove four optimizer steps each on the real 14B with a LoRA. It was NOT run against a diffusion LM: SDAR's trust_remote_code needs an older transformers than DARE's own pin, and that single gate is what remains (docs/evidence/2026-10-31-library-locks.json) |
 | `openrlhf` | OpenRLHF/OpenRLHF | RLHF and agent RL organized over Ray | `library_locked` | 0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes a different signature in this version and the ray actor/critic/reward topology it exists to orchestrate needs more than one GPU (docs/evidence/2026-10-31-library-locks.json) |
 | `roll` | alibaba/ROLL | reinforcement learning for large models across post-training flows | `library_locked` | 0.3.0 built from alibaba/ROLL at commit d3506ea9, inside the digest- pinned GPU base, and locked to a single hashed wheel because that base already carries every ROLL dependency -- pip resolved 0 to fetch, which is the measured form of this row's old note that ROLL's image is the base the prepared images derive from. On one H200 its own default_actor_model_provider loaded the real 14B Qwen3 checkpoint, 12 steps took the loss 6.3336 to 3.9259, and its own AdaptiveKLController moved on a measured adapter-vs-base KL of 0.561. The ray-orchestrated pipeline did not run (docs/evidence/2026-10-31-library-locks.json) |
 | `slime` | THUDM/slime | RL training with tight training/rollout coupling | `library_locked` | 0.4.0 built from THUDM/slime at commit 540ea919 inside the digest- pinned GPU base and locked to 33 hashed wheels; slime ships no PyPI wheel, so the commit is the version. On one H200 its own compute_policy_loss drove 10 optimizer steps on the real 14B Qwen3 checkpoint with a LoRA, loss -0.000023 to -0.191174, while its own importance_weights saw the ratio move 1.0 to 1.0755 and its own compute_approx_kl saw 0.0 to 0.300, and its deepscaler rule-based reward scored a correct boxed answer 1 against a wrong one 0. The checkpoint was loaded by transformers and peft, not by slime's own Megatron backend, and no SGLang rollout ran (docs/evidence/2026-10-31-library-locks.json) |

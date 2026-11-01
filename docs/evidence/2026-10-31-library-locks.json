@@ -1238,6 +1238,34 @@
         "source_wheel_sha256": "09777b31c6ba5c86f10d55ea78d42bbc3a684f96d140a2e45402aaa7301b9636",
         "why_from_source": "slime publishes no wheel on PyPI; the commit is the version."
       }
+    },
+    {
+      "id": "dare",
+      "version": "a464293a",
+      "distribution": "none -- DARE has no pyproject.toml and no setup.py, so the commit is the version",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 2,
+      "requirements_sha256": "4dd340da3d4ae796171f3a67a7148f4535450a76da750fbefe6247a040c375b8",
+      "offline_install": "2 locked wheels (transformers 4.57.1 + huggingface-hub 0.36.2) installed with --no-index --require-hashes; exit 0",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-dare-20261101-160318-99872872. DARE's own dLLM RL core, verl/trainer/ppo/dllm_core_algos.py, imported inside the digest-pinned base and exposes the paper's seven objectives (compute_policy_loss, _bgpo, _ebpo, _espo, _spg, compute_mdpo_policy_loss, compute_dpo_loss) and seven masking forward processes (d1, coupled_grpo, bgpo, ebpo, espo, spg, vrpo). Its own _forward_process_d1 ran on real token tensors and returned its three documented outputs, masking 71 tokens. Two of its objectives then drove four real optimizer steps each on the local 14B Qwen3 checkpoint with a 10,485,760-parameter LoRA, producing finite losses that moved as the policy moved: compute_policy_loss 0.0 -> 0.001602 and the paper's BGPO -0.000088 -> 0.000300, peak 29.94 GiB.",
+      "status": "library_locked",
+      "not_yet": [
+        "DARE was NOT driven against a diffusion LM. JetLM/SDAR-1.7B-Chat is on disk and was tried first; its trust_remote_code modelling imports LossKwargs from transformers.utils, which transformers 4.57.1 -- DARE's OWN pin -- no longer provides. Finding some third transformers version that satisfies both would be a hand-resolved environment, not DARE's, so it was not done. This is the single gate on DARE: a dLLM backbone the project's own pin can load.",
+        "The backbone actually used, qwen3-14b-answerfact-step2000, is autoregressive, so DARE's masking and objectives were exercised as real tensor math and real gradients, not against a diffusion model's likelihood.",
+        "EBPO and SPG were not driven: EBPO wants one composite ELBO per sample with shape [B] and SPG takes a log_prob this probe did not build. Their signatures are recorded; they are untested here, not broken.",
+        "None of DARE's FSDP SFT/DPO trainers ran, there was no ray and no rollout, and the vendored OpenCompass evaluation side was not run at all.",
+        "No image is pushed and no rsiplat adapter exists."
+      ],
+      "source": {
+        "repo": "https://github.com/yjyddq/DARE.git",
+        "commit": "a464293a206bdd8d234a7222151f9e7e66ed49e3",
+        "identified_by": "The catalog carried the bare string 'dare' with no org/repo. The upstream is yjyddq/DARE, confirmed two ways that agree: the arXiv HTML of 'DARE: Diffusion Large Language Models Alignment and Reinforcement Executor' (arXiv:2604.04215) links it, and GitHub's own repository search returns it under the topics verl, diffusion-language-models and alignment. Its README then matches every term of this row's description -- LLaDA 48 mentions, Dream 21, SDAR 24, verl 4, OpenCompass 13, preference 5, PEFT 7, SFT 19. An earlier candidate (Gen-Verse/dLLM-RL) was rejected because it mentions verl and OpenCompass zero times.",
+        "how_it_is_run": "upstream's own instruction is a checkout on PYTHONPATH; DARE vendors its own forks of verl (311 py files, 56 of them dLLM-specific) and opencompass inside the repo, and only the vendored opencompass has a setup.py."
+      },
+      "locked_what": "Not DARE -- there is no DARE distribution to lock. What is locked is transformers==4.57.1 from DARE's own requirements.txt, because the base ships transformers 5.2.0. That resolved to a 2-wheel hash-pinned delta against the digest-pinned base."
     }
   ]
 }
