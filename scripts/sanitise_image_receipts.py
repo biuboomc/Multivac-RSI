@@ -68,6 +68,7 @@ COVERAGE: tuple[tuple[str, str, str, str], ...] = (
     ("accelerate", "training_base_20261031", "accelerate", ""),
     ("trl", "trl_1171", "trl", ""),
     ("mlx_lm", "mlx_lm_0322", "mlx-lm", "mlx_lm"),
+    ("tau_bench", "tau_bench_010", "tau-bench", "tau_bench"),
 )
 
 #: What is still missing for every one of these, whatever the library.

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "heval",
+      "adapter": "tau_bench",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-tau-bench-010-20261101",
+      "requirements": "resolved/tau_bench/requirements.lock",
+      "wheelhouse": "resolved/tau_bench/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "tau-bench",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "from tau_bench.envs.retail.tasks_test import TASKS_TEST; from tau_bench.envs.retail.data import load_data; data = load_data(); print(len(TASKS_TEST), len(data['users']), len(data['products']))"
+      ],
+      "packages": {
+        "tau-bench": "0.1.0",
+        "litellm": "1.106.6",
+        "mcp": "2.3.0"
+      }
+    }
+  ]
+}

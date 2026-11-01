@@ -54,9 +54,16 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 `dare`、`litgpt`、`lmdeploy`、`lmms_eval`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`unsloth`、`verl`、`vlmevalkit`
 
-### 不在索引里，或在这里跑不了（8 项）
+### 不在索引里，或在这里跑不了（7 项）
 
-不是待办。`resolve` 只从 index 取包，所以其中两项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），而 PyPI 上的 `agentbench` 0.0.1 不是那个项目。
+不是待办。`resolve` 只从 index 取包，所以 PyPI 上的 `agentbench` 0.0.1 不是那个项目这件事，
+它自己解决不了。
+
+但「不在 index 上」本身已经不再是一条够用的理由了。tau-bench 同样不在 PyPI 上（在的是继承者
+`tau2`），而它现在是 `image_prepared`：从 GitHub 上钉死的那个 commit 克隆、在钉死的基座里用
+pip 自己的 build isolation 建出 wheel、和依赖一起哈希进同一个 wheelhouse，然后照常离线装、
+推镜像、探版本。做法见下面[从 GitHub 取一个库](#从-github-取一个库)。所以这一组里凡是
+「PyPI 上没有」的项，缺的都不是办法，而是有人去走一遍。
 （promptfoo 原来也在这一组，理由是它是个 Node 工具、要 npm 而不是 pip，PyPI 上那个 0.2.0 不是它。这条仍然对，但 2026-11-01 它用 npm 自己的锁锁上了、离线装上了、也跑出了真结果，所以它挪到了上面那一组。）
 另外两项是别的原因，而且其中一条原来的理由是错的：`tgi` 的上游仓库确实归档了，但 Hugging Face
 还在发布它的容器，而且这台机器拉得到（3.3.4 的 amd64 manifest 能解出 digest），所以**归档本身
@@ -116,7 +123,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 所以它缺的不是一块卡——卡已经给过了。它要的是一个让它能绑 CPU 0 的容器，
 以及一个不和基座抢 torch 的镜像层。
 
-`agentbench`、`axolotl`、`fsdp`、`nemo_rl`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`
+`agentbench`、`axolotl`、`fsdp`、`nemo_rl`、`slime`、`tensorrt_llm`、`tgi`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -160,6 +167,26 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 逐条记在
 [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)；
 描述符在 `examples/framework_images/pjlab_{deepspeed,browsergym,ollama}_existing.json`。
+
+## 从 GitHub 取一个库
+
+`resolve` 只从 Python index 取包，所以一个只在 GitHub 上的库看起来锁不了。它锁得了，只是不能用
+`git+https://...` 那种 pip 规格——那种规格没有哈希，而「哈希完整的离线锁」是这套东西的全部卖点。
+换成这样：
+
+1. 克隆到一个**钉死的 commit**，不是分支。版本号不足以标识它——tau-bench 的 `setup.py` 写的是
+   0.1.0，而 0.1.0 这个字符串在它的历史里对应过很多棵树，所以证据里记的是 commit。
+2. 在**钉死的基座镜像里**用 `pip wheel . --no-deps` 建 wheel，让 pip 自己拉 build 依赖
+   （build isolation）。不要在控制机上建：那里的 setuptools 是 59.6.0，它不报错，但会安静地吐出一个
+   叫 `UNKNOWN-0.0.0` 的 wheel。建完**把 wheel 的 METADATA 读回来核对名字和版本**，不要只看文件名。
+3. 把这个 wheel 和从 index 解出来的依赖放进同一个 wheelhouse，用 `framework_images lock` 全部哈希。
+   于是镜像里仍然是 `pip install --no-index --require-hashes`，一个哈希不缺。
+4. 剩下的和任何 pip 库一样：`prepare` 建+推+探，然后在那个 digest 里跑出一个真结果。
+
+`tau_bench` 是按这条路走完的第一个（commit 59a200c6，98 个哈希 wheel）。路上有一件事值得记：
+它的依赖里**少一个它自己没声明的包**——litellm 的 completion 路径无条件 import
+`litellm.responses.mcp`，所以不额外装 `mcp` 的话，每一次调用都会 `ModuleNotFoundError`。
+这和 lighteval 少 `xxhash` 是同一类坑：上游把一个可选依赖用在了主路径上。
 
 ## 训练（13 项，其中 1 项有代码）
 
@@ -219,7 +246,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` |  |
 | `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `image_prepared` | 0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0. A real episode ran with no network at all: reset gave all fifteen observation keys including a screenshot, its own AXTree said `Not clicked`, click on the bid the environment itself assigned returned no action error, and the AXTree then said `Clicked once`. The wheels alone are not enough to do that -- the image needs a browser binary and chromium's runtime libraries (docs/evidence/2026-10-31-library-locks.json). Such an image now exists and is pushed digest-pinned: the distribution's own chromium package supplies those libraries and is kept, because purging it takes libgobject-2.0.so.0 with it and playwright's chrome then exits 127, and `playwright install chromium` places the pinned 1117 build -- `install --with-deps` cannot, it names Debian 12 packages and this base is Debian 13. The episode above was repeated inside that exact digest with no network at all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter |
 | `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `image_prepared` | 5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57 log parsers registered. Its grading path needs no container and was run for real: pytest logs this machine actually produced graded to resolved=true and resolved=false as the guard test passed or failed, with PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The container-based evaluation it exists for still needs docker in the unit (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
-| `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `descriptor_only` |  |
+| `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `image_prepared` | not on PyPI, which this row used to treat as the end of it -- the successor tau2 is there, tau-bench is not. The project itself is on GitHub, so it was taken from there: cloned at commit 59a200c6, built into tau_bench-0.1.0-py3-none-any.whl inside the pinned base with pip's own build isolation (the control host's setuptools 59.6.0 would have emitted an UNKNOWN-0.0.0 wheel instead, so the wheel's METADATA was read back to confirm the name and version), and hashed into the same wheelhouse as its dependencies. 98 hashed wheels in all, installed offline with --no-index --require-hashes, pushed digest-pinned and probed. It needs one wheel its dependencies do not declare: litellm's completion path imports litellm.responses.mcp unconditionally, so without mcp every call dies with ModuleNotFoundError -- the same shape of trap as lighteval's xxhash. Inside the pinned digest one real retail task ran end to end against the configured endpoint, as both the agent and the simulated user: a 24-turn trajectory, the environment scored reward 1.0 with r_actions 1.0, and the five actions it took matched the ground truth exactly. The version string alone does not identify this one, so the commit is part of the record. Still no platform adapter (docs/evidence/2026-10-31-framework-images-pushed.json) |
 
 ## 性能测试（2 项，其中 0 项有代码）
 
