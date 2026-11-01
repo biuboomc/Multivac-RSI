@@ -299,7 +299,17 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " whole run above was repeated inside that exact digest with no network at"
                        " all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
-                 "general serving layer hosting several execution backends"),
+                 "general serving layer hosting several execution backends",
+                 notes="Availability is NOT the blocker, which was checked here rather than "
+                       "assumed: nvcr.io/nvidia/tritonserver:25.09-py3 is anonymously "
+                       "pullable from this network. The registry answers 401 on /v2/ as "
+                       "usual, grants an anonymous token for "
+                       "repository:nvidia/tritonserver:pull, and then serves the manifest "
+                       "list at digest "
+                       "sha256:05b001c591ca8c48630e17d90e2248fa7fa503428e245cfa1ba00be76bef0403 "
+                       "for amd64 and arm64 -- no NGC credentials involved. What is missing "
+                       "is that nobody has derived and pushed a digest-pinned image from it, "
+                       "which is the image-push lane, the same one tensorrt_llm waits on"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
                  "distributed serving: composition, scaling, inference pipelines",
                  status="library_locked",
@@ -487,7 +497,15 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "evaluate the layer below as this layer's candidate",
                  status="implemented", entrypoint="rsiplat.task_evaluations.layer:LayerEvaluation",
                  notes="a multi-layer run is a run config whose evaluation is this plugin"),
-    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
+    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites",
+                 notes="There is nothing for pip to consume by any route, GitHub included. At "
+                       "HEAD d1e4a10d the repo serves requirements.txt but returns 404 for "
+                       "setup.py, pyproject.toml and setup.cfg alike, so no wheel can be "
+                       "built from it and no index entry can exist; it is driven from its "
+                       "source tree. The honest next step is therefore not a packaging fix "
+                       "but the pattern the dare row uses: pin the commit, lock whatever of "
+                       "its requirements the base contradicts, and run the checkout on "
+                       "PYTHONPATH"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring",
                  status="image_prepared",
