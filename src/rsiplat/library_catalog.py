@@ -121,7 +121,17 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "roll", "alibaba/ROLL",
                  "reinforcement learning for large models across post-training flows",
-                 notes="its image is the pinned base the prepared training and evaluation images derive from"),
+                 status="library_locked",
+                 notes="0.3.0 built from alibaba/ROLL at commit d3506ea9, inside the digest- "
+                       "pinned GPU base, and locked to a single hashed wheel because that "
+                       "base already carries every ROLL dependency -- pip resolved 0 to "
+                       "fetch, which is the measured form of this row's old note that ROLL's "
+                       "image is the base the prepared images derive from. On one H200 its "
+                       "own default_actor_model_provider loaded the real 14B Qwen3 "
+                       "checkpoint, 12 steps took the loss 6.3336 to 3.9259, and its own "
+                       "AdaptiveKLController moved on a measured adapter-vs-base KL of 0.561. "
+                       "The ray-orchestrated pipeline did not run "
+                       "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "slime", "THUDM/slime",
                  "RL training with tight training/rollout coupling"),
     LibraryEntry("train", "nemo_rl", "NVIDIA/NeMo-RL",

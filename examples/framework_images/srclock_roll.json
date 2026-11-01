@@ -1,0 +1,9 @@
+{
+  "id": "roll",
+  "repo": "https://github.com/alibaba/ROLL.git",
+  "commit": "d3506ea9e280ae720fb74df9f82db6efac1c72d5",
+  "python": "/usr/bin/python3",
+  "index_url": "https://pypi.org/simple/",
+  "build_isolation": true,
+  "output_dir": "resolved/roll"
+}

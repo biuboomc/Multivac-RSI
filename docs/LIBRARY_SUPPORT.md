@@ -42,7 +42,7 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 `promptfoo`、`triton_server`
 
-### 已在 GPU 上跑出真结果，还差镜像推送和适配器（9 项）
+### 已在 GPU 上跑出真结果，还差镜像推送和适配器（10 项）
 
 这一组已经不缺 GPU 了。每一项都有一份哈希完整的离线锁，在钉死的 GPU 基座上**完全离线**装上，并且在一块 H200 上跑出了一个真数字：推理框架是真的载入了那份 14B 的 Qwen3 权重、量过吞吐，并且把贪心解码和 transformers 自己的 generate() 逐字节对过；训练框架是真的走完了若干步优化器，loss 真的在降。
 
@@ -52,28 +52,28 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 还有一条是关于「装上了」和「跑起来了」不是一回事：unsloth 装得上、也真的训了，但它赖以存在的融合算子和改写过的 autograd 在这个基座上**没有生效**（triton_kernels 和 xformers 版本不对），所以那一次训练实际上等于 peft LoRA，不能拿来给 unsloth 记一个速度。每一项还差什么，逐条写在证据记录的 `not_yet` 里。
 
-`litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`sglang`、`unsloth`、`verl`
+`litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`roll`、`sglang`、`unsloth`、`verl`
 
-### 不在索引里，或在这里跑不了（13 项）
+### 不在索引里，或在这里跑不了（12 项）
 
 不是待办。`resolve` 只从 index 取包，所以其中两项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），而 PyPI 上的 `agentbench` 0.0.1 不是那个项目。
 （promptfoo 原来也在这一组，理由是它是个 Node 工具、要 npm 而不是 pip，PyPI 上那个 0.2.0 不是它。这条仍然对，但 2026-11-01 它用 npm 自己的锁锁上了、离线装上了、也跑出了真结果，所以它挪到了上面那一组。）
 另外三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
 
-2026-11-01 又有六项挪了进来。前四项的共同点是：**PyPI 上那个名字不是这个项目**，所以 `resolve` 锁的
-会是另一份代码，给它一块 GPU 也没用。
+**2026-11-01 更正：这一组在 2026-11-01 早些时候多出来的六项，是按错的问题判的。**
+当时问的是「能不能从 index 装」，该问的是「能不能完全离线装上、而且每个产物都带哈希」。
+GitHub 就是一条路，控制机上有 mihomo 中继，所以「PyPI 上那个名字是别人的项目」和「job 没有网」
+两条都不是阻塞原因——**前者只说明不该走 index，后者只说明该在控制机上取、让 job 离线读**。
 
-- `roll` 在 PyPI 上是 pyrates/roll，一个 web 微框架，不是 alibaba/ROLL；ROLL 只能从源码装。
-- `slime` 在 PyPI 上是 zhengp0/SLIME，一个带先验的线性混合效应模型，不是 THUDM/slime。
-- `dare` 在 PyPI 上是 saga-project/DARE，"Dynamic Application Runtime Environment"，
-  不是那个扩散语言模型的 dare；它本来也要等 verl 和 OpenCompass 先适配。
-- `nemo_rl` 这个名字确实是 NVIDIA/NeMo-RL 的，但 PyPI 上只有一个 0.0.0 的占位版本、文件是空的，
-  真正的装法是 git 加 uv。
-- `vlmevalkit` 根本不在 PyPI 上：`vlmeval`、`vlmevalkit`、`VLMEvalKit` 三个名字都是 404。
+真正不能让的是哈希钉死：`git+https://...` 这种 pip 规格没有哈希，所以不用它。改成
+**在钉死的那个 commit 上建 wheel**：克隆到确定的 commit，在钉死的基座镜像里（它自带
+pip 26.0.1、setuptools 80.10.2，所以不会出现控制机 setuptools 59.6.0 那个 `UNKNOWN-0.0.0`
+假 wheel）用同一个解释器建出 wheel，核对它 METADATA 里真实的名字和版本，再把它和从 index 解出来的
+依赖一起哈希进同一个 wheelhouse。于是 job 里仍然是
+`pip install --no-index --find-links wheels -r requirements.lock`，一个哈希不缺。
+**这时 commit 才是版本号**，发行版版本字符串已经不足以说明跑的是什么，所以证据里记的是 commit。
 
-最后一项是另一种原因：`lmms_eval` 锁得很干净（48 个 wheel，离线装得上），但它是多模态评测框架，
-而这台集群上离线只有一份纯文本的 14B Qwen3 权重——`hf_cache` 里那个 gpt2 只有 config.json 和 tokenizer，**一个权重文件都没有**，两个 job 是撞上去才发现的——没有任何视觉语言模型，也没有缓存的多模态
-数据集，而 job 是没有网的。所以它缺的不是 GPU，是一份权重和一份数据。
+还留在这一组的，是这条路也没能救的：
 
 `axolotl` 是第七项，原因又不一样：它**装得上，但上游钉死的那套依赖自己跑不起来**。0.21.1 的
 metadata 同时硬钉 `peft==0.21.2` 和 `transformers==5.20.1`，而 peft 0.21.2 的
@@ -105,7 +105,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 所以它缺的不是一块卡——卡已经给过了。它要的是一个让它能绑 CPU 0 的容器，
 以及一个不和基座抢 torch 的镜像层。
 
-`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`roll`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
+`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -162,7 +162,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `verl` | volcengine/verl | distributed RL post-training: rollout, reward, policy update | `library_locked` | 0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; on one H200 its own PPO clip objective drove 10 steps on the real 14B Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from 1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really moved. Only the algorithm core ran: ray, the FSDP and Megatron workers and the rollout engine need more than one GPU (docs/evidence/2026-10-31-library-locks.json) |
 | `dare` | dare | diffusion language model training and alignment | `descriptor_only` | SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR; trains on verl and evaluates on OpenCompass, so both must be adapted first |
 | `openrlhf` | OpenRLHF/OpenRLHF | RLHF and agent RL organized over Ray | `library_locked` | 0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes a different signature in this version and the ray actor/critic/reward topology it exists to orchestrate needs more than one GPU (docs/evidence/2026-10-31-library-locks.json) |
-| `roll` | alibaba/ROLL | reinforcement learning for large models across post-training flows | `descriptor_only` | its image is the pinned base the prepared training and evaluation images derive from |
+| `roll` | alibaba/ROLL | reinforcement learning for large models across post-training flows | `library_locked` | 0.3.0 built from alibaba/ROLL at commit d3506ea9, inside the digest- pinned GPU base, and locked to a single hashed wheel because that base already carries every ROLL dependency -- pip resolved 0 to fetch, which is the measured form of this row's old note that ROLL's image is the base the prepared images derive from. On one H200 its own default_actor_model_provider loaded the real 14B Qwen3 checkpoint, 12 steps took the loss 6.3336 to 3.9259, and its own AdaptiveKLController moved on a measured adapter-vs-base KL of 0.561. The ray-orchestrated pipeline did not run (docs/evidence/2026-10-31-library-locks.json) |
 | `slime` | THUDM/slime | RL training with tight training/rollout coupling | `descriptor_only` |  |
 | `nemo_rl` | NVIDIA/NeMo-RL | distributed RL post-training in the NVIDIA stack | `descriptor_only` |  |
 | `megatron_lm` | NVIDIA/Megatron-LM | large-scale pretraining with model and pipeline parallelism | `library_locked` | megatron-core 0.20.0 locked to a single hashed wheel against the digest-pinned GPU base, which needs nothing added; on one H200 a GPTModel built from its transformer-engine-free local layer spec took 24 optimizer steps at tensor and pipeline parallel degree 1, loss 7.1 to 0.033 at 19,073.8 train tokens/s. None of the parallelism it is chosen for, and no transformer_engine path, was exercised (docs/evidence/2026-10-31-library-locks.json) |
