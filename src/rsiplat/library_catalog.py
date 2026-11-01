@@ -26,6 +26,9 @@ ROLES = ("train", "infer", "eval", "perf", "base")
 #: How far a library has been taken, least proven first.
 #:
 #: ``descriptor_only``     named here, nothing built.
+#: ``library_locked``      a hash-complete offline lock installs it into the
+#:                         digest-pinned base, and it produced a real result
+#:                         from there; no image, no platform adapter.
 #: ``image_prepared``      a pinned image carries it, probed by the preparation
 #:                         receipt; no platform adapter yet.
 #: ``adapter_unverified``  adapter code exists, never run against a real model.
