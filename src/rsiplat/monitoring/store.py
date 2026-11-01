@@ -384,7 +384,10 @@ class RunStore:
             for metric, value in raw["metrics"].items():
                 if not _finite(value):
                     continue
-                split = str(meta.get('split', self.metrics.get(metric, {}).get('split', 'unspecified')))
+                # A present-but-empty split means no split was declared, which is
+                # what 'unspecified' is for; `.get(key, default)` would keep the ''
+                # and make the series read as comparable.
+                split = str(meta.get('split') or self.metrics.get(metric, {}).get('split') or 'unspecified')
                 identity = json.dumps([raw.get("adapter"), fp, split, phase, metric], ensure_ascii=False)
                 series = groups.setdefault(identity, {"id": hashlib.sha256(identity.encode()).hexdigest()[:16],
                     "metric": metric, "evaluator": fp, "split": split, "phase": phase,
@@ -414,7 +417,7 @@ class RunStore:
                 if raw.get('candidate_sha256') != proof.get('model_fingerprint'):
                     continue
                 fp = proof.get('evaluator_fingerprint')
-                split = view.get('split', self.metrics.get(metric, {}).get('split', 'unspecified'))
+                split = str(view.get('split') or self.metrics.get(metric, {}).get('split') or 'unspecified')
                 phase = view.get('phase', 'final')
                 identity = json.dumps([proof.get('adapter'), fp, split, phase, metric], ensure_ascii=False)
                 series = groups.setdefault(identity, {'id': hashlib.sha256(identity.encode()).hexdigest()[:16],

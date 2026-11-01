@@ -242,3 +242,24 @@ def test_child_runs_of_a_multilayer_run_are_listed_under_their_parent(tmp_path):
     deepest = rows["multilayer-l2/children/s001-abcdef/run/children/s001-123456/run"]
     assert deepest["parent_run_id"] == "multilayer-l2/children/s001-abcdef/run" and deepest["layer"] == 2
     assert deepest["task"] == "rsibench-gpqa-diamond"
+
+
+def test_a_blank_split_is_not_one_the_series_can_be_compared_on(observed):
+    """An evaluation that declares no split must not read as comparable.
+
+    eval_config emits an empty split for a target that declares none and for
+    every multi-target group, which has no single split to name. The store
+    decides comparability from the split and already has a value for "I do not
+    know"; it just did not recognise the empty string as that one.
+    """
+    store, run, key = observed
+    put(run / "heval/evaluation_runs/blank/receipt.json", {"adapter": "custom",
+        "evaluator_fingerprint": "fixed-protocol", "model_fingerprint": "model-blank",
+        "metrics": {"error_rate": .4}, "metadata": {"split": "", "samples": 20}})
+    sets = store.summary(key)["score_series"]
+    assert not [s for s in sets if s["split"] == ""]
+    blank = [s for s in sets if s["metric"] == "error_rate" and s["split"] == "unspecified"]
+    assert len(blank) == 1
+    assert blank[0]["comparable"] is False
+    named = [s for s in sets if s["metric"] == "error_rate" and s["split"] == "dev"]
+    assert named and named[0]["comparable"] is True
