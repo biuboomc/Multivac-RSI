@@ -159,6 +159,11 @@ class EvalProfile:
     datasets: tuple[EvalDataset, ...] = ()
     source_path: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict)
+    #: What this profile is for: ``train``, ``gate`` or ``sealed`` (see
+    #: ``rsiplat.eval_levels``). Empty keeps the meaning a profile's
+    #: position has always had: ``[0]`` is the gate and the rest are
+    #: sealed, which is how ``eval_profiles[1]`` is already used.
+    purpose: str = ""
 
     @property
     def n_tasks(self) -> int:
@@ -295,6 +300,7 @@ def load_eval_profile(path: str | Path) -> EvalProfile:
         datasets=datasets,
         source_path=str(p.resolve()),
         raw=raw,
+        purpose=_string(raw.get("purpose")).strip().lower(),
     )
 
 
