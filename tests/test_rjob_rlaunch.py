@@ -624,3 +624,44 @@ def test_an_artifact_stream_refused_by_the_boundary_keeps_its_own_type():
                          duration_s=0.1)
     with pytest.raises(FileNotFoundError):
         RjobRlaunchBackend._stream_result(missing)
+
+
+def test_the_submit_asks_for_the_groups_private_machines_by_default(backend):
+    """The default is a real scheduling constraint, not a formality.
+
+    When the charged group's private pool is empty the scheduler answers
+    "0/1936 nodes are unavailable ... node selector does not match node labels"
+    and the pod queues indefinitely. That makes this flag's presence worth
+    asserting: it is the whole reason such a pod never starts.
+    """
+    b, tr = backend
+    h = b.provision(_req(gpu=1))
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert "--private-machine=group" in submit
+    b.destroy(h)
+
+
+def test_an_empty_private_machine_sends_no_node_constraint_at_all(
+        identity, tmp_path, monkeypatch):
+    """Empty is the escape: no flag, so the pod queues against every node.
+
+    A gpu=0 solver job does not need a dedicated node, so this is how such a
+    run keeps going while the private pool is unavailable.
+    """
+    tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
+    b = RjobRlaunchBackend(**rjob_site(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+        private_machine="",
+    ))
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0, "", "", 0), close=lambda: None))
+    h = b.provision(_req(gpu=1))
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert not [part for part in submit if part.startswith("--private-machine")]
+    b.destroy(h)
