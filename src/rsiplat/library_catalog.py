@@ -312,7 +312,24 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
-                 "configured comparison, regression and red-teaming of prompts, RAG and agents"),
+                 "configured comparison, regression and red-teaming of prompts, RAG and agents",
+                 status="library_locked",
+                 notes="0.125.1 locked to a 683-entry npm package-lock.json, 682 of whose entries"
+                       " carry an integrity hash -- it is a Node tool, so the lock is npm's and"
+                       " not pip's, and the one entry without a hash is the root project itself."
+                       " From a populated cache it installed with no network at all,"
+                       " `npm ci --offline` placing 620 packages in 10s, and then graded a real"
+                       " eval over the configured endpoint: two cases, promptfoo's own `contains`"
+                       " assertions, 2 passed, 0 failed, 0 errors, 75 tokens, 1.8s. Two of its"
+                       " needs pip cannot meet: Node >= 22.22.0, which this base's distribution"
+                       " does not package -- Debian 13 ships 20.19.2, and promptfoo 0.120.0 is"
+                       " the newest release that still accepts it -- and a C++ toolchain for"
+                       " better-sqlite3, whose prebuilt binary the proxy would not deliver."
+                       " What keeps it short of image_prepared is not the image but the receipt:"
+                       " FrameworkImageSpec and ExistingFrameworkImageSpec both identify a"
+                       " library by pip distribution version, which `prepare` reads back with"
+                       " importlib.metadata, and an npm tool has no such version to read"
+                       " (docs/evidence/2026-10-31-library-locks.json)"),
     # -- evaluation, task-specific and in-tree today ----------------------
     LibraryEntry("eval", "solver_checker", "rsiplat",
                  "run a submitted solver program and check its certificate",

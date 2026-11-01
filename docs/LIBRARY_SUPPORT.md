@@ -20,7 +20,7 @@
 是 `image_prepared`，不再在等什么——每个 digest 和它探到的版本见
 [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
 
-### 还差一个自带非 pip 组件的基座（1 项）
+### 还差一个自带非 pip 组件的基座（2 项）
 
 这一组原来有四项，2026-10-31 走掉了三项——怎么走的见下面[自带非 pip 组件的镜像怎么做](#自带非-pip-组件的镜像怎么做)。
 剩下的 `triton_server` 缺的东西最明确：PyPI 上的 `tritonserver` 2.73.0 只是那个
@@ -30,7 +30,17 @@
 Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑出过真结果，它连 import 都过不去，
 所以它要的不只是一个基座，是先有基座、再拿它去跑出第一个真结果。
 
-`triton_server`
+2026-11-01 `promptfoo` 挪了进来，它卡的地方和 `triton_server` 正好相反，也是这一组里唯一一项
+**基座已经不缺了**的：它是个 Node 工具，要 Node >= 22.22.0（这个基座的发行版只打到 20.19.2，
+而 0.120.0 是最后一个还收 Node 20 的版本），还要个 C++ 工具链给 better-sqlite3——这些加进去之后，
+它用 npm 自己的锁完全离线装上（`npm ci --offline`，620 个包，10 秒），并对配置的端点跑出了真结果：
+两个用例、promptfoo 自己的 `contains` 断言、2 通过 0 失败 0 错误。
+它到不了 `image_prepared` 不是因为镜像，而是因为**回执认不出它**：`FrameworkImageSpec` 和
+`ExistingFrameworkImageSpec` 都按 pip 发行包的版本来标识一个库，`prepare` 用
+`importlib.metadata` 把那个版本从镜像里读回来核对，而一个 npm 工具没有这样的版本可读。
+所以这一项剩下的是平台的活，不是打包的活：要让框架镜像能描述一个非 pip 的库。
+
+`promptfoo`、`triton_server`
 
 ### 已在 GPU 上跑出真结果，还差镜像推送和适配器（9 项）
 
@@ -44,9 +54,10 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 
 `litgpt`、`lmdeploy`、`megatron_lm`、`ms_swift`、`openrlhf`、`ray_serve`、`sglang`、`unsloth`、`verl`
 
-### 不在索引里，或在这里跑不了（14 项）
+### 不在索引里，或在这里跑不了（13 项）
 
-不是待办。`resolve` 只从 index 取包，所以其中三项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），PyPI 上的 `agentbench` 0.0.1 和 `promptfoo` 0.2.0 都不是这两个项目——promptfoo 本身是个 Node 工具，要 npm 而不是 pip。
+不是待办。`resolve` 只从 index 取包，所以其中两项它根本锁不了：`tau-bench` 不在 PyPI 上（只有继承者 `tau2`），而 PyPI 上的 `agentbench` 0.0.1 不是那个项目。
+（promptfoo 原来也在这一组，理由是它是个 Node 工具、要 npm 而不是 pip，PyPI 上那个 0.2.0 不是它。这条仍然对，但 2026-11-01 它用 npm 自己的锁锁上了、离线装上了、也跑出了真结果，所以它挪到了上面那一组。）
 另外三项是别的原因：`mlx_lm` 只在 Apple Silicon 上跑，控制机是 Linux；`tgi` 上游仓库已归档；`fsdp` 根本不是一个发行包，它是 `torch.distributed.fsdp`，由训练器选用而不是安装。
 
 2026-11-01 又有六项挪了进来。前四项的共同点是：**PyPI 上那个名字不是这个项目**，所以 `resolve` 锁的
@@ -94,7 +105,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 所以它缺的不是一块卡——卡已经给过了。它要的是一个让它能绑 CPU 0 的容器，
 以及一个不和基座抢 torch 的镜像层。
 
-`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`promptfoo`、`roll`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
+`agentbench`、`axolotl`、`dare`、`fsdp`、`lmms_eval`、`mlx_lm`、`nemo_rl`、`roll`、`slime`、`tau_bench`、`tensorrt_llm`、`tgi`、`vlmevalkit`
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -186,7 +197,7 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `harbor` | harbor | agent environment evaluation: task execution, trajectories, acceptance | `implemented` | runs the AIME26 weights task; the agent loop and its proxy run on the control host |
 | `ragas` | explodinggradients/ragas | retrieval, answer and pipeline quality for RAG applications | `image_prepared` | 0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with langchain-community held below 0.4 because 0.4.2 removed what ragas/llms/base.py imports; Faithfulness over the configured endpoint scored 1.0 against 0.0 in 12.7s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `deepeval` | confident-ai/deepeval | metrics, test cases and regression tests for LLM applications and agents | `image_prepared` | 4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
-| `promptfoo` | promptfoo/promptfoo | configured comparison, regression and red-teaming of prompts, RAG and agents | `descriptor_only` |  |
+| `promptfoo` | promptfoo/promptfoo | configured comparison, regression and red-teaming of prompts, RAG and agents | `library_locked` | 0.125.1 locked to a 683-entry npm package-lock.json, 682 of whose entries carry an integrity hash -- it is a Node tool, so the lock is npm's and not pip's, and the one entry without a hash is the root project itself. From a populated cache it installed with no network at all, `npm ci --offline` placing 620 packages in 10s, and then graded a real eval over the configured endpoint: two cases, promptfoo's own `contains` assertions, 2 passed, 0 failed, 0 errors, 75 tokens, 1.8s. Two of its needs pip cannot meet: Node >= 22.22.0, which this base's distribution does not package -- Debian 13 ships 20.19.2, and promptfoo 0.120.0 is the newest release that still accepts it -- and a C++ toolchain for better-sqlite3, whose prebuilt binary the proxy would not deliver. What keeps it short of image_prepared is not the image but the receipt: FrameworkImageSpec and ExistingFrameworkImageSpec both identify a library by pip distribution version, which `prepare` reads back with importlib.metadata, and an npm tool has no such version to read (docs/evidence/2026-10-31-library-locks.json) |
 | `solver_checker` | rsiplat | run a submitted solver program and check its certificate | `implemented` | fifteen packages share it: the ten Few Shots probes and the five challenge tasks |
 | `rsibench_gpqa_heval` | rsiplat | score a weights candidate on a fixed GPQA Diamond split | `implemented` | the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist |
 | `posttrain_aime2025` | rsiplat | hand a final model to the upstream AIME2025 official runner | `implemented` | the catalog pointed at score_backends.posttrain_aime, which does not exist. 675 lines over seven in-tree files; belongs in the task package |

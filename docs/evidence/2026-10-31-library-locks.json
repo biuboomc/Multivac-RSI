@@ -1099,6 +1099,36 @@
         "trl": "the lock adds trl 0.29.1, datasets 4.8.4 and the aliyun/oss client ms-swift needs for its own hub",
         "reading": "ms-swift's 16 wheels take the base's torch as they find it"
       }
+    },
+    {
+      "id": "promptfoo",
+      "version": "0.125.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "not applicable: promptfoo is a Node tool, run from node_modules/.bin/promptfoo",
+      "node": "v22.23.4, unpacked from the official tarball into /opt/node, because Debian 13 packages 20.19.2 and promptfoo 0.125.1 requires >= 22.22.0",
+      "proxied_egress": true,
+      "lock_kind": "npm package-lock.json, not a pip requirements lock. locked_wheels below is its entry count and requirements_sha256 its sha256, so that one shape of record covers both kinds; 682 of the 683 entries carry an integrity hash and the one that does not is the root project.",
+      "locked_wheels": 683,
+      "requirements_sha256": "d12e586e047874d3251ed6a6f4d2517f579dcfac5ced351dd8aced506a311eae",
+      "offline_install": "npm ci --offline --cache <dir> with --network none: 620 packages in 10s, ok",
+      "endpoint_result": {
+        "command": "promptfoo eval --no-cache",
+        "cases": 2,
+        "assertion": "promptfoo's own `contains` assertion on each case",
+        "successes": 2,
+        "failures": 0,
+        "errors": 0,
+        "total_tokens": 75,
+        "duration_ms": 1797,
+        "output": "runtime/framework_images/20261031/promptfoo_smoke.json"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image receipt, and not for want of an image: FrameworkImageSpec and ExistingFrameworkImageSpec both name a library by pip distribution version and prepare probes it with importlib.metadata, so neither can express an npm tool. Expressing one is platform work, not packaging work.",
+        "the node 22 base it ran in was built but not pushed, so nothing about it is digest-pinned yet",
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "only the openai-compatible provider over the configured endpoint was exercised; none of promptfoo's red-teaming or RAG features was"
+      ]
     }
   ]
 }
