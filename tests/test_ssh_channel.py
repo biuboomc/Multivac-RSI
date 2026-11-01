@@ -87,3 +87,89 @@ def test_ssh_channel_sends_secret_script_on_stdin_not_argv():
     assert result.exit_code == 0
     assert "sensitive-test-key" not in " ".join(run.call_args.args[0])
     assert run.call_args.kwargs["input"] == script
+
+
+def test_the_channel_argv_carries_a_connect_and_a_dead_peer_deadline():
+    """A tunnel carries no command whose wall could expire, so ssh's own
+    deadlines are the only thing that can end it. Before 2026-11-01 the argv
+    had neither, and a pod agent session sat idle for 6h08m holding an H200."""
+    argv = SshSessionChannel(SshTarget(host="pod", user="root"))._ssh_base()
+    assert "ConnectTimeout=45" in argv
+    assert "ServerAliveInterval=30" in argv
+    assert "ServerAliveCountMax=6" in argv
+
+    tuned = SshSessionChannel(
+        SshTarget(host="pod", user="root", connect_timeout_s=10,
+                  keepalive_interval_s=5, keepalive_max_misses=2)
+    )._ssh_base()
+    assert "ConnectTimeout=10" in tuned
+    assert "ServerAliveInterval=5" in tuned
+    assert "ServerAliveCountMax=2" in tuned
+
+
+def test_a_connect_failure_is_retried_because_nothing_ran_remotely():
+    from rsiplat.compute.ssh_channel import ExecResult
+
+    refused = ExecResult(exit_code=255, stdout="",
+                         stderr="ssh: connect to host pod port 22: Connection refused",
+                         duration_s=0.2)
+    ran = ExecResult(exit_code=0, stdout="ok", stderr="", duration_s=0.3)
+    outcomes = [refused, refused, ran]
+    seen = []
+
+    def attempt(self, argv, timeout_s, stdin_text):
+        seen.append(timeout_s)
+        return outcomes[len(seen) - 1]
+
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    with patch.object(SshSessionChannel, "_attempt", attempt), \
+         patch("rsiplat.compute.ssh_channel.time.sleep"):
+        result = ch.run(["true"], 600)
+    assert result is ran
+    assert len(seen) == 3
+
+
+def test_a_failure_from_the_remote_command_is_never_retried():
+    """Retrying what already ran could repeat a side effect, so the condition is
+    proof that ssh never established the session -- not merely that it failed."""
+    from rsiplat.compute.ssh_channel import ExecResult
+
+    for outcome in (
+        ExecResult(exit_code=1, stdout="", stderr="train.py: no such file", duration_s=0.2),
+        ExecResult(exit_code=255, stdout="", stderr="the unit exited 255 on its own", duration_s=0.2),
+        ExecResult(exit_code=255, stdout="partial output", stderr="connection refused", duration_s=0.2),
+        ExecResult(exit_code=255, stdout="", stderr="Permission denied (publickey).", duration_s=0.2),
+    ):
+        seen = []
+
+        def attempt(self, argv, timeout_s, stdin_text, _outcome=outcome):
+            seen.append(timeout_s)
+            return _outcome
+
+        ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+        with patch.object(SshSessionChannel, "_attempt", attempt), \
+             patch("rsiplat.compute.ssh_channel.time.sleep"):
+            assert ch.run(["true"], 600) is outcome
+        assert seen == [600], "retried %r" % (outcome.stderr,)
+
+
+def test_a_retry_never_outlives_the_wall_the_caller_asked_for():
+    """A caller that asked for N seconds must not wait 2N because ssh retried."""
+    from rsiplat.compute.ssh_channel import ExecResult
+
+    refused = ExecResult(exit_code=255, stdout="",
+                         stderr="ssh: connect to host pod port 22: Connection timed out",
+                         duration_s=45.0)
+    seen = []
+    clock = iter([0.0, 0.0, 600.0, 600.0, 600.0])
+
+    def attempt(self, argv, timeout_s, stdin_text):
+        seen.append(timeout_s)
+        return refused
+
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    with patch.object(SshSessionChannel, "_attempt", attempt), \
+         patch("rsiplat.compute.ssh_channel.time.monotonic", lambda: next(clock)), \
+         patch("rsiplat.compute.ssh_channel.time.sleep"):
+        assert ch.run(["true"], 60) is refused
+    assert seen == [60], "a retry started after the caller's wall was spent"

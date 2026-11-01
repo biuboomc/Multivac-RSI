@@ -43,6 +43,30 @@ def _transport_environment():
     return {name: os.environ[name] for name in names if name in os.environ}
 
 
+# ssh reports its own connection failures as 255 and reports them before the
+# remote command can start, so repeating one of these cannot repeat a side
+# effect. The failures that need a person -- a refused key, an unknown host
+# key -- are left out on purpose: retrying those only wastes the wall.
+_CONNECT_PHASE_FAILURES = (
+    "ssh: connect to host",
+    "connection refused",
+    "connection timed out",
+    "no route to host",
+    "network is unreachable",
+    "kex_exchange_identification",
+    "banner exchange",
+    "temporary failure in name resolution",
+)
+
+
+def _never_reached_the_remote_command(result: ExecResult) -> bool:
+    """True when ssh never established the session, so nothing ran remotely."""
+    if result.exit_code != 255 or result.stdout:
+        return False
+    lowered = result.stderr.lower()
+    return any(signature in lowered for signature in _CONNECT_PHASE_FAILURES)
+
+
 @dataclass
 class SshTarget:
     """Public addressing + Host-held auth material for one lease channel."""
@@ -56,6 +80,17 @@ class SshTarget:
     identity_pem: str | None = None
     extra_ssh_args: tuple[str, ...] = ()
     strict_host_key_checking: bool = False
+    # Seconds OpenSSH may spend establishing the session. The cluster's own
+    # documented value; without it a connect that never completes spends the
+    # caller's entire wall before anything reports a failure.
+    connect_timeout_s: int = 45
+    # Unanswered keepalives before OpenSSH declares the peer dead. This is the
+    # only liveness signal a tunnel has, since it carries no command whose
+    # deadline could expire.
+    keepalive_interval_s: int = 30
+    keepalive_max_misses: int = 6
+    # Retries for failures that prove the remote command never started.
+    connect_retries: int = 2
 
 
 @dataclass
@@ -105,6 +140,12 @@ class SshSessionChannel:
             "UserKnownHostsFile=/dev/null",
             "-o",
             "LogLevel=ERROR",
+            "-o",
+            f"ConnectTimeout={max(1, int(self.target.connect_timeout_s))}",
+            "-o",
+            f"ServerAliveInterval={max(1, int(self.target.keepalive_interval_s))}",
+            "-o",
+            f"ServerAliveCountMax={max(1, int(self.target.keepalive_max_misses))}",
         ]
         ident = self._ensure_identity()
         if ident is not None:
@@ -114,10 +155,32 @@ class SshSessionChannel:
         return argv
 
     def run(self, argv: list[str], timeout_s: int, *, stdin_text: str | None = None) -> ExecResult:
+        """Run one command, retrying only failures that prove nothing ran remotely.
+
+        The retries stay inside ``timeout_s``: a caller that asked for a wall of
+        N seconds still gets an answer within N seconds, because a retry spends
+        what the previous attempt left rather than starting a fresh budget.
+        """
         if self._closed:
             raise RuntimeError("SshSessionChannel is closed")
         if not argv:
             raise ValueError("SshSessionChannel.run requires non-empty argv")
+        wall = max(1, int(timeout_s))
+        deadline = time.monotonic() + wall
+        result = self._attempt(argv, wall, stdin_text)
+        for attempt in range(1, max(0, int(self.target.connect_retries)) + 1):
+            if not _never_reached_the_remote_command(result):
+                return result
+            pause = min(2.0 * attempt, max(0.0, deadline - time.monotonic()))
+            if pause:
+                time.sleep(pause)
+            left = int(deadline - time.monotonic())
+            if left < 1:
+                return result  # the caller's wall is spent; report the last failure
+            result = self._attempt(argv, left, stdin_text)
+        return result
+
+    def _attempt(self, argv: list[str], timeout_s: int, stdin_text: str | None) -> ExecResult:
         # OpenSSH runs the remote command via the login shell (``shell -c``).
         # Pass a *single* remotely-safe command string so nested quotes survive.
         remote = " ".join(shlex.quote(a) for a in argv)
