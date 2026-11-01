@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "infer",
+      "adapter": "mlx_lm",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "tag": "{site:user_images}:rsiplat-mlx-lm-0322-20261101",
+      "requirements": "resolved/mlx_lm/requirements.lock",
+      "wheelhouse": "resolved/mlx_lm/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "mlx-lm",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import mlx.core as mx, mlx_lm; print(mx.default_device())"
+      ],
+      "packages": {
+        "mlx-lm": "0.32.2",
+        "mlx": "0.32.4",
+        "mlx-cpu": "0.32.4"
+      }
+    }
+  ]
+}

@@ -252,8 +252,22 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("infer", "mlx_lm", "ml-explore/mlx-lm",
-                 "local inference and fine-tuning on Apple Silicon",
-                 notes="no Linux GPU unit runs it; only reachable as an endpoint from a developer machine"),
+                 "local inference and fine-tuning, on Apple Silicon and now on Linux too",
+                 status="image_prepared",
+                 notes="this row used to say no unit here could run it, because mlx was Apple"
+                       " silicon only. That stopped being true: mlx 0.32.4 publishes"
+                       " manylinux_2_35_x86_64 wheels and there is a Linux-only mlx-cpu build of"
+                       " the same version, which mlx-lm reaches through its mlx[cpu] extra -- the"
+                       " plain dependency is still Darwin-gated, so installing mlx-lm alone on"
+                       " Linux silently leaves mlx out. 0.32.2 is locked to 34 hashed wheels"
+                       " against python@sha256:78387bc3 and the image is built, pushed"
+                       " digest-pinned and probed. Inside that digest, with no network at all, it"
+                       " loaded a real 134,515,008-parameter checkpoint in 0.44s on"
+                       " Device(cpu, 0) and generated 48 tokens over two prompts in 11.4s; the"
+                       " first completion was correct and the second was arithmetically wrong,"
+                       " which is a 135M model being weak rather than mlx failing. Still no"
+                       " platform adapter"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"),
     LibraryEntry("infer", "ollama", "ollama/ollama",
                  "local model management and an API server",
                  status="image_prepared",
@@ -286,7 +300,17 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "tgi", "huggingface/text-generation-inference",
                  "model serving",
-                 notes="upstream repository is archived; adapt only for an existing deployment"),
+                 notes="the archived upstream is not the obstacle this row used to claim it was."
+                       " Hugging Face still publishes the container and it is reachable from here:"
+                       " the amd64 manifest of 3.3.4 resolves to"
+                       " ghcr.io/huggingface/text-generation-inference@sha256:"
+                       "6d9a534ccce274fdbcc3b8a78ca9e98d2b29d72ce14db6b96ad69863703a3804,"
+                       " so the prebuilt route that carried deepspeed, browsergym and ollama"
+                       " applies unchanged -- ExistingFrameworkImageSpec takes a digest-pinned"
+                       " image someone else built. What is missing is a real serving result. TGI"
+                       " exists to serve on a GPU, no GPU unit was in this session's scope, and"
+                       " its CPU path is unverified here, so the next step is one lease and one"
+                       " request answered rather than any packaging decision"),
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",
@@ -538,7 +562,15 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
     LibraryEntry("base", "fsdp", "pytorch/pytorch",
                  "PyTorch sharding of parameters, gradients and optimizer state",
-                 notes="a mechanism inside PyTorch, selected by a trainer rather than installed"),
+                 notes="not a distribution, and not one waiting to be packaged: it is"
+                       " torch.distributed.fsdp, shipped inside torch. Checked rather than"
+                       " assumed, in the prepared training image: torch 2.9.1+cpu exposes"
+                       " FullyShardedDataParallel and importlib.metadata.version('fsdp') raises"
+                       " PackageNotFoundError. A trainer selects it and nobody installs it, so"
+                       " there is no lock, no image and no adapter to be had, and descriptor_only"
+                       " is its finished state rather than a backlog entry. Whether a mechanism"
+                       " belongs in a catalog of libraries at all is a taxonomy question this row"
+                       " cannot settle by itself"),
 )
 
 

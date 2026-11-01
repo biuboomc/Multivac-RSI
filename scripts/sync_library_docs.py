@@ -126,6 +126,28 @@ def rewrite_waiting_groups(text: str) -> str:
         body = body.replace(listing, "、".join("`%s`" % name for name in sorted(ids)))
         rebuilt += "### %s（%d 项）\n%s" % (title, len(ids), body)
 
+    # The id list is not the only place a group names a library: the prose above
+    # it does too, and tests/test_library_catalog.py counts every backticked id
+    # in the whole group body. So a library whose id was moved between groups
+    # while its explanatory sentence stayed behind leaves the body disagreeing
+    # with its own heading, which once took a while to find. Check it here, with
+    # a message that says which group and which library rather than a count.
+    rebuilt_groups = list(re.finditer(r"^### (.+?)（(\d+) 项）\n(.*?)(?=^### |\Z)",
+                                      rebuilt, flags=re.MULTILINE | re.DOTALL))
+    for group in rebuilt_groups:
+        title, body = group.group(1), group.group(3)
+        in_body = set(re.findall(r"`([a-z0-9_]+)`", body)) & known
+        listing = [line for line in body.splitlines()
+                   if re.fullmatch(r"(?:`[a-z0-9_]+`、)*`[a-z0-9_]+`", line.strip())]
+        in_list = set(re.findall(r"`([a-z0-9_]+)`", listing[-1])) if listing else set()
+        stray = sorted(in_body - in_list)
+        if stray:
+            raise SystemExit(
+                "group %r names %s in its prose but not in its own list, so its heading"
+                " count cannot be right. Either move the sentence to the group that now"
+                " lists it, or drop the backticks: %s"
+                % (title, ", ".join(stray), ", ".join(stray)))
+
     missing = waiting - covered
     if missing:
         raise SystemExit(

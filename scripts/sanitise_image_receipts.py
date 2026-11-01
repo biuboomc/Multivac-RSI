@@ -51,19 +51,23 @@ PLACEHOLDER = "registry.example/project-gpu/account_images"
 #: carries its locked wheel and the probe confirmed 0.19.9, but that image has
 #: no ``g++`` and no ``libgomp1``, so it cannot bring up a process group. It is
 #: covered by ``PREBUILT`` instead, from an image that can.
-COVERAGE: tuple[tuple[str, str, str], ...] = (
-    ("deepeval", "deepeval_432", "deepeval"),
-    ("evalscope", "evalscope_1141", "evalscope"),
-    ("genai_perf", "genai_perf_0016", "genai-perf"),
-    ("guidellm", "guidellm_081", "guidellm"),
-    ("lighteval", "lighteval_0130", "lighteval"),
-    ("llama_cpp", "llama_cpp_0336", "llama-cpp-python"),
-    ("opencompass", "opencompass_054", "opencompass"),
-    ("ragas", "ragas_043", "ragas"),
-    ("swebench", "swebench_502", "swebench"),
-    ("peft", "training_base_20261031", "peft"),
-    ("accelerate", "training_base_20261031", "accelerate"),
-    ("trl", "trl_1171", "trl"),
+#: The fourth field names a sibling ``<stem>_smoke.json`` holding the output of
+#: a real run inside the pinned digest, or is empty when the image was only
+#: probed. An entry that has one says less in ``not_yet``, because more is known.
+COVERAGE: tuple[tuple[str, str, str, str], ...] = (
+    ("deepeval", "deepeval_432", "deepeval", ""),
+    ("evalscope", "evalscope_1141", "evalscope", ""),
+    ("genai_perf", "genai_perf_0016", "genai-perf", ""),
+    ("guidellm", "guidellm_081", "guidellm", ""),
+    ("lighteval", "lighteval_0130", "lighteval", ""),
+    ("llama_cpp", "llama_cpp_0336", "llama-cpp-python", ""),
+    ("opencompass", "opencompass_054", "opencompass", ""),
+    ("ragas", "ragas_043", "ragas", ""),
+    ("swebench", "swebench_502", "swebench", ""),
+    ("peft", "training_base_20261031", "peft", ""),
+    ("accelerate", "training_base_20261031", "accelerate", ""),
+    ("trl", "trl_1171", "trl", ""),
+    ("mlx_lm", "mlx_lm_0322", "mlx-lm", "mlx_lm"),
 )
 
 #: What is still missing for every one of these, whatever the library.
@@ -204,13 +208,20 @@ def main(argv: list[str]) -> int:
     )["libraries"]}
 
     records = []
-    for identifier, stem, distribution in COVERAGE:
+    for identifier, stem, distribution, smoke_stem in COVERAGE:
         item = library_catalog.entry(identifier)
         receipt, image = one_image(source, stem, distribution, values)
+        extra: dict[str, object] = {}
+        if smoke_stem:
+            extra["smoke_output"] = "runtime/framework_images/%s/%s_smoke.json" % (
+                source.name, smoke_stem)
+            extra["measured_in_this_digest"] = json.loads(
+                (source / (smoke_stem + "_smoke.json")).read_text(encoding="utf-8"))
         records.append({
             "id": identifier,
             "status": item.status,
             "verified": "prepared",
+            **extra,
             "version": image["packages"][distribution],
             "distribution": distribution,
             "role": image["role"],
@@ -225,7 +236,7 @@ def main(argv: list[str]) -> int:
             "configuration_sha256": receipt["configuration_sha256"],
             "probed_packages": image["packages"],
             "smoke_command": image.get("smoke_command", []),
-            "not_yet": list(COMMON_NOT_YET),
+            "not_yet": list(PREBUILT_NOT_YET if smoke_stem else COMMON_NOT_YET),
         })
     records += prebuilt_records(source, values, locks)
 
@@ -275,7 +286,7 @@ def main(argv: list[str]) -> int:
         raise SystemExit("refusing to write: the record still carries %d site value(s)"
                          % len(leaked))
     target.write_text(text, encoding="utf-8")
-    stems = {stem for _i, stem, _d in COVERAGE} | {stem for _i, stem, _d, _s, _n in PREBUILT}
+    stems = {stem for _i, stem, _d, _s in COVERAGE} | {stem for _i, stem, _d, _s, _n in PREBUILT}
     print("wrote %s: %d libraries over %d receipts (%d prepared, %d prebuilt)"
           % (target, len(records), len(stems), len(COVERAGE), len(PREBUILT)))
     return 0

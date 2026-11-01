@@ -1,0 +1,11 @@
+{
+  "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+  "python": "/usr/local/bin/python",
+  "packages": {
+    "mlx-lm": "0.32.2",
+    "mlx": "0.32.4",
+    "mlx-cpu": "0.32.4"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "output_dir": "resolved/mlx_lm"
+}
