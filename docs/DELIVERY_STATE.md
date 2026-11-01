@@ -13,24 +13,28 @@
 
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
-| 训练 | **1** | 13 |
-| 推理 | **1** | 10 |
+| 训练 | **2** | 13 |
+| 推理 | **3** | 10 |
 | 评测 | **10** | 22 |
-| 合计 | **12** | 45 |
+| 合计 | **15** | 45 |
 
-训练是 `llamafactory`，推理是 `vllm_batch`，评测是 8 个 `implemented`
+训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
 加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）。
+其中 `ms_swift`、`sglang`、`lmdeploy` 是 2026-11-02 新写的三个适配器，状态是
+`adapter_unverified`——有代码、运行配置能按名字选它、契约校验走通了，但一次都没有对真模型
+跑过：为此准备的 GPU job 没能被调度，当天这个计费组提交的任何 pod 都没有被调度
+（调度器两种拒绝的原话见[库支持矩阵](LIBRARY_SUPPORT.md)）。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。
 `tests/test_packaged_adapters.py` 用三个契约各自的真实校验证明了这一点：
 任务包自带的 trainer 和 inferencer 能被按名字选中并通过契约校验，
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
-所以**三个契约接受的适配器数量没有上限**，上面的 12 是"已经写好并验证过的数量"。
+所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
 
-## 二、另外 15 个库：有锁、有真结果、还没有适配器
+## 二、另外 12 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -38,10 +42,10 @@
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 9（`dare`、`litgpt`、`megatron_lm`、`ms_swift`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
-| 推理 | 3（`lmdeploy`、`ray_serve`、`sglang`） |
+| 训练 | 8（`dare`、`litgpt`、`megatron_lm`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
+| 推理 | 1（`ray_serve`） |
 | 评测 | 3（`lmms_eval`、`promptfoo`、`vlmevalkit`） |
-| 合计 | **15** |
+| 合计 | **12** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
@@ -88,7 +92,7 @@
 
 **要一块 GPU**：
 
-- 18 个库从 `library_locked` / `descriptor_only` 走到 `smoke_verified`——
+- 18 个库从 `library_locked` / `descriptor_only` / `adapter_unverified` 走到 `smoke_verified`（其中 3 个已经有适配器，差的只是一次真跑）——
   装得上不等于跑得起来，训练框架要跑完一步、推理框架要真的载入权重。
 - 上面那 5255 行的搬动：每一个都要那个 benchmark 自己的运行来证明没搬坏
   （各有 worker 侧部件和一份自指纹，读 diff 不够），而这六个 benchmark 全要 GPU。

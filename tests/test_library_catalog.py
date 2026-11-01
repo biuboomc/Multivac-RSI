@@ -35,6 +35,32 @@ def test_a_status_that_claims_code_names_code_that_resolves(item):
         assert hasattr(loaded, attribute), item.entrypoint + " has no " + attribute
 
 
+#: Built-in adapter names the platform owns rather than names of upstream
+#: libraries, so there is nothing for them to be a row about.
+PLATFORM_OWN_ADAPTERS = ("python_method", "pinned_program")
+
+
+def test_every_built_in_adapter_has_a_catalog_row():
+    """The test above runs one way only, from a row to the code it claims, and
+    the other way is where this has already gone wrong: `rsibench-gpqa-harness`
+    is a registered entry point with no row at all, so nothing in this catalog
+    says it exists. Hold the other direction for the two registries a run
+    configuration selects a library by name out of."""
+    from rsiplat.inference_runtime import default_inference_registry
+    from rsiplat.training_runtime import default_training_registry
+
+    rows = {item.id: item for item in library_catalog.CATALOG}
+    for role, kind, registry in (("train", "training", default_training_registry()),
+                                 ("infer", "inference", default_inference_registry())):
+        for name in registry.names(kind):
+            if name in PLATFORM_OWN_ADAPTERS:
+                continue
+            assert name in rows, name + " is a registered " + kind + " adapter with no catalog row"
+            assert rows[name].role == role, name + " is registered as " + kind
+            assert rows[name].status in library_catalog.CLAIMS_CODE, \
+                name + " is registered and selectable but the catalog says only " + rows[name].status
+
+
 def test_nothing_unproven_pretends_to_have_an_entry_point():
     for item in library_catalog.CATALOG:
         if item.status not in library_catalog.CLAIMS_CODE:
@@ -94,7 +120,7 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 53
-    assert len(library_catalog.proven()) == 12
+    assert len(library_catalog.proven()) == 15
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"

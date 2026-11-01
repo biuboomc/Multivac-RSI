@@ -66,14 +66,41 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "one SFT step on a tiny offline model verified"),
     LibraryEntry("train", "ms_swift", "modelscope/ms-swift",
                  "fine-tuning and post-training over a wide model range",
-                 status="library_locked",
-                 notes="4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; "
-                       "on one H200 its own swift sft CLI took the real 14B Qwen3 checkpoint "
-                       "through 6 steps fully offline, exit 0 in 103s, and the checkpoint "
-                       "read back as a rank-8 LoRA of 10,485,760 saved parameters. The loss "
-                       "over those six steps is noise, not learning. 4.6.0 has no swift.llm "
-                       "and no train_type: the tuner selector is tuner_type "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                 status="adapter_unverified", entrypoint="rsiplat.trainers.ms_swift:MsSwiftAdapter",
+                 notes="4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its "
+                       "own swift sft CLI took the real 14B Qwen3 checkpoint through 6 steps fully offline, "
+                       "exit 0 in 103s, and the checkpoint read back as a rank-8 LoRA of 10,485,760 saved "
+                       "parameters. The loss over those six steps is noise, not learning. 4.6.0 has no "
+                       "swift.llm and no train_type: the tuner selector is tuner_type "
+                       "(docs/evidence/2026-10-31-library-locks.json). A platform training adapter now exists, "
+                       "registered in default_training_registry beside llamafactory and built to the same "
+                       "contract, because ms-swift takes the same kind of input: swift sft <config.json> is a "
+                       "real entry point -- swift.cli.main reads a first positional argument ending in .json "
+                       "and expands every key into --key value before dispatching -- so the recipe is one JSON "
+                       "document the adapter writes and binds rather than an argument vector assembled per "
+                       "request. It binds model, dataset, output_dir and add_version. Three things it refuses "
+                       "before a unit is leased are ms-swift's own: the dataset is one JSON Lines file and not "
+                       "a directory, because by the directory path ms-swift hands it to datasets.load_dataset "
+                       "and renames any dataset_infos.json inside it, which mutates an input the executor "
+                       "hashes again after the run; the first record has to satisfy one of the three shapes "
+                       "AutoPreprocessor dispatches on; and add_version is pinned to false, because left at "
+                       "its default ms-swift appends a v<n>-<timestamp> directory and the checkpoint lands at "
+                       "a path chosen by a clock. validate_result reads <output>/checkpoint-<step> back and "
+                       "requires a model for tuner_type full and a PEFT adapter for every other tuner. One "
+                       "thing to know before a run selects it: a LoRA output is a checkpoint directory holding "
+                       "a PEFT adapter, and no inference adapter here consumes one of those yet. The adapter "
+                       "has NOT been run against a real model. What is exercised is its contract: "
+                       "configuration validation, input validation, the worker source it emits and result "
+                       "validation, on a real CPU lease through the real training service with the library "
+                       "itself stubbed (tests/test_ms_swift_training.py, 18 tests). The GPU job that would "
+                       "have driven it end to end on that same 14B checkpoint never started, because on "
+                       "2026-11-02 nothing this charged group submitted was placed at all: on the group's "
+                       "private machines the scheduler answered 0/1936 nodes are unavailable: task node "
+                       "selector does not match node labels, and it answered that to the live platform runs' "
+                       "own agent pods too, which had been stuck on it for half an hour already; submitted "
+                       "without that selector it answered 0/0 tasks in gang unschedulable: pod group is not "
+                       "ready, down to a one-CPU probe sent to tell the two apart. So the number above is "
+                       "still the library's and not the adapter's"),
     LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
                  "SFT, LoRA and preference training from config files",
                  notes="Blocked upstream, and building from its own repo does not help. "
@@ -220,13 +247,34 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "produced. The Driver side is a separate service (managed-vllm)"),
     LibraryEntry("infer", "sglang", "sgl-project/sglang",
                  "inference and serving with structured generation",
-                 status="library_locked",
-                 notes="0.5.6 locked to 46 hashed wheels against the digest-pinned GPU base; "
-                       "on one H200 it served the real 14B Qwen3 checkpoint at 453.9 output "
-                       "tokens/s over 8 concurrent requests, and its greedy decode came out "
-                       "byte-identical to transformers' own on all three probes. It installs "
-                       "torch 2.9.1+cu128 over the base's 2.10.0+cu130 "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                 status="adapter_unverified", entrypoint="rsiplat.inferencers.sglang:SglangBatchAdapter",
+                 notes="0.5.6 locked to 46 hashed wheels against the digest-pinned GPU base; on one H200 it "
+                       "served the real 14B Qwen3 checkpoint at 453.9 output tokens/s over 8 concurrent "
+                       "requests, and its greedy decode came out byte-identical to transformers' own on all "
+                       "three probes. It installs torch 2.9.1+cu128 over the base's 2.10.0+cu130 "
+                       "(docs/evidence/2026-10-31-library-locks.json). A platform inference adapter now "
+                       "exists, registered in default_inference_registry beside vllm_batch and built to the "
+                       "same contract: one INFER lease, a worker that checks the candidate and items "
+                       "identities and the dependency pins both before and after generating, and a "
+                       "predictions.json whose protocol_sha256 covers the worker source. Two things in it are "
+                       "SGLang's rather than a preference. Engine.generate returns no prompt text, so there is "
+                       "no echoed prompt to compare the way the vLLM worker does: the worker tokenizes with "
+                       "the checkpoint's own tokenizer, sends input_ids, and requires SGLang's own meta_info "
+                       "prompt_tokens to equal the length it sent. And sampling.n is the adapter's, repeating "
+                       "each item's ids n times in one batch and grouping the completions back by position, so "
+                       "n means here what it means in the vLLM adapter without depending on how a release "
+                       "spells it. The adapter has NOT been run against a real model. What is exercised is its "
+                       "contract: configuration validation, input validation, the worker source it emits and "
+                       "result validation, on a real CPU lease through the real inference service with the "
+                       "library itself stubbed (tests/test_sglang_batch_adapter.py, 15 tests). The GPU job "
+                       "that would have driven it end to end on that same 14B checkpoint never started, "
+                       "because on 2026-11-02 nothing this charged group submitted was placed at all: on the "
+                       "group's private machines the scheduler answered 0/1936 nodes are unavailable: task "
+                       "node selector does not match node labels, and it answered that to the live platform "
+                       "runs' own agent pods too, which had been stuck on it for half an hour already; "
+                       "submitted without that selector it answered 0/0 tasks in gang unschedulable: pod group "
+                       "is not ready, down to a one-CPU probe sent to tell the two apart. So the number above "
+                       "is still the library's and not the adapter's"),
     LibraryEntry("infer", "tensorrt_llm", "NVIDIA/TensorRT-LLM",
                  "compiled inference for NVIDIA GPUs",
                  notes="Wants its own base image rather than this one, and the reason is "
@@ -246,13 +294,34 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "includes CPU 0 or an executor setting that does not pin"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving",
-                 status="library_locked",
-                 notes="0.18.0 locked to 33 hashed wheels against the digest-pinned GPU base; "
-                       "TurboMind loaded the real 14B Qwen3 checkpoint in 26.9s and generated "
-                       "at 248.9 output tokens/s over 8 batched requests, greedy decode byte- "
-                       "identical to transformers' own on all three probes. It keeps the "
-                       "base's torch 2.10.0+cu130 and upgrades transformers to 5.22.1 "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                 status="adapter_unverified", entrypoint="rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter",
+                 notes="0.18.0 locked to 33 hashed wheels against the digest-pinned GPU base; TurboMind loaded "
+                       "the real 14B Qwen3 checkpoint in 26.9s and generated at 248.9 output tokens/s over 8 "
+                       "batched requests, greedy decode byte- identical to transformers' own on all three "
+                       "probes. It keeps the base's torch 2.10.0+cu130 and upgrades transformers to 5.22.1 "
+                       "(docs/evidence/2026-10-31-library-locks.json). A platform inference adapter now "
+                       "exists, registered in default_inference_registry beside vllm_batch, with the same "
+                       "contract and the same two departures as the sglang one, plus a third that is "
+                       "LMDeploy's own: it has chat-template machinery that picks a template class by matching "
+                       "the model path and has to be told which one when matching fails, and the adapter "
+                       "deliberately does not use it -- it renders the checkpoint's own template and hands "
+                       "LMDeploy the rendered text with do_preprocess=False, then requires "
+                       "Response.input_token_len to equal its own tokenization of that same string, which is "
+                       "also what proves do_preprocess=False did not wrap the text in a template again. n is "
+                       "the adapter's here by necessity: GenerationConfig.n documents that only 1 is "
+                       "supported. backend selects turbomind or pytorch, and only turbomind has ever run on "
+                       "this cluster. The adapter has NOT been run against a real model. What is exercised is "
+                       "its contract: configuration validation, input validation, the worker source it emits "
+                       "and result validation, on a real CPU lease through the real inference service with the "
+                       "library itself stubbed (tests/test_lmdeploy_batch_adapter.py, 15 tests). The GPU job "
+                       "that would have driven it end to end on that same 14B checkpoint never started, "
+                       "because on 2026-11-02 nothing this charged group submitted was placed at all: on the "
+                       "group's private machines the scheduler answered 0/1936 nodes are unavailable: task "
+                       "node selector does not match node labels, and it answered that to the live platform "
+                       "runs' own agent pods too, which had been stuck on it for half an hour already; "
+                       "submitted without that selector it answered 0/0 tasks in gang unschedulable: pod group "
+                       "is not ready, down to a one-CPU probe sent to tell the two apart. So the number above "
+                       "is still the library's and not the adapter's"),
     LibraryEntry("infer", "llama_cpp", "ggml-org/llama.cpp",
                  "lightweight GGUF and quantized inference",
                  status="image_prepared",

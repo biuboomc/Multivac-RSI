@@ -618,10 +618,10 @@
           "reading": "this is what is verified: sglang reproduces the reference implementation's greedy decode exactly. It is NOT verified that the answers are correct -- they are not. The checkpoint ignores its input and emits memorised answer-fact text (two unrelated prompts both returned the same sentence about eigenvectors of A+B), so an arithmetic check against it fails under transformers too. The degenerate content belongs to this overfit step-2000 SFT checkpoint, not to sglang."
         }
       },
-      "status": "library_locked",
+      "status": "adapter_unverified",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
-        "no platform inference adapter, so nothing a run config can select",
+        "a platform adapter now exists (rsiplat.inferencers.sglang:SglangBatchAdapter) and a run configuration can select it by name, but it has never been run against a real model, so the status is adapter_unverified and not smoke_verified",
         "no instruction-following checkpoint on this cluster, so serving quality is unmeasured: only engine faithfulness and throughput are",
         "the torch downgrade to 2.9.1+cu128 is unreconciled with the base's 2.10.0+cu130, so sglang cannot yet share an image with an adapter built on the base's torch"
       ],
@@ -661,10 +661,10 @@
           "reading": "TurboMind's greedy decode reproduces the reference implementation exactly on this checkpoint. As with sglang, the answers are not correct and that is the checkpoint's doing: it ignores its input and returns memorised answer-fact text, identically under transformers."
         }
       },
-      "status": "library_locked",
+      "status": "adapter_unverified",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
-        "no platform inference adapter, so nothing a run config can select",
+        "a platform adapter now exists (rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter) and a run configuration can select it by name, but it has never been run against a real model, so the status is adapter_unverified and not smoke_verified",
         "no instruction-following checkpoint on this cluster, so serving quality is unmeasured: only engine faithfulness and throughput are",
         "only the TurboMind backend was exercised; the PyTorch backend and the quantisation paths lmdeploy is chosen for (AWQ, KV-cache INT) are untested",
         "the transformers upgrade to 5.22.1 is unreconciled with the 4.57.1 that the sglang lock installs, so the two inference locks cannot share one image either"
@@ -1087,10 +1087,10 @@
           "reading": "it trained a rank-8 LoRA, not the full model: the only tensor file saved is adapter_model.safetensors and it holds 10,485,760 parameters, the same count the unsloth and openrlhf runs report for the same rank on the same checkpoint. The two runs produced an identical loss curve, so the first one -- which left tuner_type at its default -- was LoRA as well, and `swift sft` does not default to a full fine-tune the way the megatron-side default suggested it might"
         }
       },
-      "status": "library_locked",
+      "status": "adapter_unverified",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
-        "no platform training adapter, so nothing a run config can select",
+        "a platform adapter now exists (rsiplat.trainers.ms_swift:MsSwiftAdapter) and a run configuration can select it by name, but it has never been run against a real model, so the status is adapter_unverified and not smoke_verified",
         "nothing converged: six steps over twenty-four rows with a non-monotonic loss shows the trainer runs, not that a fine-tune works",
         "none of the reasons to choose ms-swift was exercised: no RLHF trainer, no megatron backend, no sequence parallelism, no export or quantisation path, and none of its own dataset hub"
       ],
