@@ -44,6 +44,15 @@ from rsiplat.eval_config import (
     validate_evaluation_config,
 )
 from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
+from rsiplat.improvement_object import (
+    ObjectDeclaration,
+    ObjectKind,
+    ObjectPart,
+    ObjectVersion,
+    PartRole,
+    VersionLedger,
+    VersionManifest,
+)
 from rsiplat.adapters import (
     ADAPTER_METHODS,
     AdapterRegistry,
@@ -130,6 +139,13 @@ __all__ = [
     "adapter_catalog",
     "load_evaluation_config",
     "validate_evaluation_config",
+    "ObjectDeclaration",
+    "ObjectKind",
+    "ObjectPart",
+    "ObjectVersion",
+    "PartRole",
+    "VersionLedger",
+    "VersionManifest",
     "RunIntent",
     "RunIntentError",
     "load_run_intent",
