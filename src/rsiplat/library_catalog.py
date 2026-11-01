@@ -212,7 +212,22 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "torch 2.9.1+cu128 over the base's 2.10.0+cu130 "
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("infer", "tensorrt_llm", "NVIDIA/TensorRT-LLM",
-                 "compiled inference for NVIDIA GPUs"),
+                 "compiled inference for NVIDIA GPUs",
+                 notes="Wants its own base image rather than this one, and the reason is "
+                       "measured, not guessed. Resolving it needs two indexes, because "
+                       "'colored' is not on pypi.nvidia.com, and the resulting torch "
+                       "2.9.1+cu128 replaces the base's torch, after which the base's own "
+                       "vllm/_C.abi3.so and transformer_engine fail with 'undefined symbol: "
+                       "c10_cuda_check_implementation'. Two further layers were found and "
+                       "worked around: OpenMPI here defaults to UCX, which cannot create an "
+                       "endpoint ('ucp_ep_create failed: Address not valid'), fixed with "
+                       "OMPI_MCA_pml=ob1 and OMPI_MCA_btl=self,vader,tcp; and mpi4py.futures "
+                       "re-imports __main__ by path, so a stdin heredoc dies on "
+                       "'<stdin>' and the runner has to be a real file. What is still open "
+                       "is that its executor pins CPU 0 while the job's cpuset grants only "
+                       "[14, 15]. So two gates remain: a base image built around its own "
+                       "torch, which is the image-push lane, and either a cpuset that "
+                       "includes CPU 0 or an executor setting that does not pin"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving",
                  status="library_locked",
