@@ -72,7 +72,20 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "and no train_type: the tuner selector is tuner_type "
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
-                 "SFT, LoRA and preference training from config files"),
+                 "SFT, LoRA and preference training from config files",
+                 notes="Blocked upstream, and building from its own repo does not help. "
+                       "The wheel built from axolotl-ai-cloud/axolotl at commit ae96f5ce "
+                       "(0.21.2.dev0) declares, in its own metadata, both "
+                       "'peft==0.21.2' and 'transformers==5.22.0'; peft 0.21.2's "
+                       "peft/utils/constants.py does 'from transformers import "
+                       "BloomPreTrainedModel', which transformers 5.x removed. So the 125 "
+                       "locked wheels install offline cleanly and then 'import axolotl' "
+                       "dies in peft. Both hard pins come from axolotl itself, so this is "
+                       "its own pin pair rather than a resolution this platform chose, and "
+                       "the PyPI release 0.21.1 fails identically. Pinning some third "
+                       "transformers that satisfies peft would be a hand-resolved "
+                       "environment, not axolotl's, so the status stays where it is until "
+                       "upstream's pins agree with each other"),
     LibraryEntry("train", "unsloth", "unslothai/unsloth",
                  "memory- and speed-oriented fine-tuning and post-training",
                  status="library_locked",

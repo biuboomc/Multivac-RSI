@@ -1,0 +1,9 @@
+{
+  "id": "axolotl",
+  "repo": "https://github.com/axolotl-ai-cloud/axolotl.git",
+  "commit": "ae96f5cef6789597b0382d27519f4f196a11b3cd",
+  "python": "/usr/bin/python3",
+  "index_url": "https://pypi.org/simple/",
+  "build_isolation": true,
+  "output_dir": "resolved/axolotl-src"
+}
