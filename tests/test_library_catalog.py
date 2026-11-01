@@ -204,15 +204,21 @@ def test_an_image_prepared_library_has_the_receipt_it_claims():
     proves that by reading every configured distribution version back out of
     the pushed image and refusing the image if one differs. So the record has
     to name the digest it read them from -- and what is still missing, because
-    carrying a library is not running it."""
+    carrying a library is not running it.
+
+    A receipt outlives the rung it was written at. An entry that goes further
+    was still prepared, so the receipt stays and keeps saying `image_prepared`;
+    what it may never do is claim a rung the entry has not reached, which is
+    how a stale or invented receipt shows up."""
     record = json.loads(IMAGES.read_text(encoding="utf-8"))
     evidence = {item["id"]: item for item in record["images"]}
     prepared = {item.id for item in library_catalog.CATALOG
                 if item.status == "image_prepared"} - set(FROM_THE_ROLL_BASE)
-    assert set(evidence) == prepared, sorted(set(evidence) ^ prepared)
+    assert prepared <= set(evidence), sorted(prepared - set(evidence))
     for identifier, item in evidence.items():
         entry = library_catalog.entry(identifier)
-        assert item["status"] == entry.status, identifier
+        assert library_catalog.STATUSES.index(item["status"]) \
+            <= library_catalog.STATUSES.index(entry.status), identifier
         assert item["version"] and item["version"] in entry.notes, identifier
         assert item["distribution"] in item["probed_packages"], identifier
         assert item["probed_packages"][item["distribution"]] == item["version"], identifier
