@@ -136,7 +136,7 @@ def test_a_version_of_a_large_object_is_a_reference_not_a_copy(tmp_path, harness
     ledger = VersionLedger(tmp_path / "objects")
     declaration = harness_declaration()
     version = ledger.add(declaration, declaration.scan(harness_root),
-                         produced_by="round/1/experiment-to-observe/0")
+                         produced_by="round/1/experiment->observe/0")
     located = version.locate()
     assert located["agents"] == str(harness_root / "AGENTS.md")
     stored = (tmp_path / "objects" / "versions.jsonl").read_text(encoding="utf-8")

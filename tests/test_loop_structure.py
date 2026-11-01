@@ -277,6 +277,35 @@ def test_a_view_with_no_scores_yet_widens_without_failing():
     assert wide["best_score"] is None and wide["cost"] == {}
 
 
+def test_a_step_id_is_what_a_version_records_as_produced_by(tmp_path):
+    """The join between the two features, in both directions.
+
+    Feature one refuses a version that cannot name the step that produced it,
+    and until the loop is divided the round boundary is the only step there is
+    to name. This asserts the two halves actually fit: a Step renders an id the
+    ledger accepts, and trace() hands that id back unchanged.
+    """
+    from rsiplat.improvement_object import (
+        ObjectDeclaration, ObjectKind, ObjectPart, PartRole, VersionLedger)
+
+    (tmp_path / "AGENTS.md").write_text("observe, change, experiment\n", encoding="utf-8")
+    declaration = ObjectDeclaration(
+        object_id="l0.harness", kind=ObjectKind.HARNESS,
+        parts=(ObjectPart(name="agents", role=PartRole.PROMPT, location="AGENTS.md",
+                          mutable=True),))
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate"),)})
+    step, = structure.steps(2)
+    ledger = VersionLedger(tmp_path / "objects")
+    version = ledger.commit_boundary(declaration, tmp_path, produced_by=step.id)
+    assert ledger.trace(version.version_id)["produced_by"] == "round/2/change/0"
+
+    boundary = Step(round=2, position=Position.EXPERIMENT_TO_OBSERVE, path="L1")
+    nested = ledger.add(declaration, declaration.scan(tmp_path),
+                        produced_by=boundary.id)
+    assert ledger.trace(nested.version_id)["produced_by"] == \
+        "L1/round/2/experiment->observe/0"
+
+
 def test_a_non_numeric_score_is_skipped_rather_than_crashing():
     wide = widen_boundary_view({"round": 3, "rounds": [
         {"round": 1, "score": None}, {"round": 2, "score": True}, {"round": 3, "score": 0.5}]})
