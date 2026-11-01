@@ -548,10 +548,21 @@ class LayerCoordinator:
                 self.own_updates.append({"source": f"L{self.index + 1} (the layer above you)", **harness})
             if released.get("notice"):
                 self.own_updates.append({"source": f"L{self.index + 1} notice", "note": released["notice"]})
-        view = {"layer": self.index, "round": round_, "rounds": list(self.rounds),
-                "activations": [a["round"] for a in self.activations if a["kind"] == "round"],
-                "last_activation_round": next((a["round"] for a in reversed(self.activations)
-                                               if a["kind"] == "round"), None)}
+        from rsiplat.loop_structure import Position, Step, widen_boundary_view
+        # The round boundary *is* the experiment-to-observe connection, so the
+        # view handed over here carries the step that names it. Widening is
+        # additive: schedule and stalled read round / rounds /
+        # last_activation_round and are untouched.
+        view = widen_boundary_view(
+            {"layer": self.index, "round": round_, "rounds": list(self.rounds),
+             "activations": [a["round"] for a in self.activations if a["kind"] == "round"],
+             "last_activation_round": next((a["round"] for a in reversed(self.activations)
+                                            if a["kind"] == "round"), None)},
+            cost=self._cost(),
+            last_verdict=next((a.get("decision") for a in reversed(self.activations)
+                               if a.get("decision") is not None), None),
+            step=Step(round=round_, position=Position.EXPERIMENT_TO_OBSERVE,
+                      path=f"L{self.index}").id)
         try:
             active = bool(self.policy.active(view))
         except Exception as error:  # noqa: BLE001 - a broken policy must not stall the stack
@@ -565,6 +576,20 @@ class LayerCoordinator:
         self.service.control(self.lower_id).call("layer_release", round=round_, notice=None)
         self.handled_round = round_
         self._write_history()
+
+    def _cost(self) -> dict:
+        """What the run has left. Absent rather than fatal when unreadable: a
+        boundary must not stall because accounting hiccuped."""
+        try:
+            left = self.host.budget.remaining()
+        except Exception:  # noqa: BLE001 - the boundary outranks the cost reading
+            return {}
+        out = {}
+        for name in ("wall_s", "gpu_s", "llm_tokens", "leases"):
+            value = getattr(left, name, None)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                out[name] = value
+        return out
 
     def _activate(self, round_: int, kind: str) -> dict:
         number = len(self.activations) + 1
