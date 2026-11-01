@@ -159,7 +159,7 @@ def test_merge_overlay_merges_objects_and_null_removes():
 def test_run_config_overlay_harness_profile_and_child_control(tmp_path):
     path = _child_source(tmp_path)
     harness = _harness(tmp_path / "h")
-    folder = Path(tempfile.mkdtemp(prefix="rsic-", dir="/tmp"))
+    folder = child_runs._socket_folder()
     try:
         control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(folder / "c.sock"),
                    "parent_pid": os.getpid()}
@@ -277,8 +277,7 @@ def test_observe_unit_file_reads_byte_ranges_without_the_lease_lock(parent):
 # ------------------------------------------------------------ control socket
 @pytest.fixture
 def socket_folder():
-    folder = Path(tempfile.mkdtemp(prefix="rsic-", dir="/tmp"))
-    folder.chmod(0o700)
+    folder = child_runs._socket_folder()
     yield folder
     for item in folder.iterdir():
         item.unlink()
