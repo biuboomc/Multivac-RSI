@@ -590,3 +590,37 @@ def test_worker_still_creates_new_child(backend):
     assert kids1[0] in kids2
     b.destroy(h1)
     b.destroy(h2)
+
+
+def test_a_failed_artifact_stream_names_the_exit_code_and_the_reason():
+    """The exit code separates an ssh failure (255) from a failure in the unit.
+
+    Three runs died together on 2026-11-01 reporting only "control-plane
+    diagnostics required", and the 255 that identified the transport as the
+    cause had to be recovered from compute_device.jsonl afterwards.
+    """
+    from rsiplat.compute.backend import BackendError
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+
+    result = ExecResult(exit_code=255, stdout="", stderr="ssh: connect to host ... broken pipe",
+                        duration_s=0.4)
+    with pytest.raises(BackendError) as caught:
+        RjobRlaunchBackend._stream_result(result)
+    message = str(caught.value)
+    assert "255" in message
+    assert "broken pipe" in message
+
+
+def test_an_artifact_stream_refused_by_the_boundary_keeps_its_own_type():
+    """The reason tail must not swallow the cases that have a specific type."""
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from rsiplat.compute.lease import LeaseRejected
+
+    refused = ExecResult(exit_code=1, stdout="", stderr="permission denied", duration_s=0.1)
+    with pytest.raises(LeaseRejected):
+        RjobRlaunchBackend._stream_result(refused)
+
+    missing = ExecResult(exit_code=1, stdout="", stderr="no such file or directory",
+                         duration_s=0.1)
+    with pytest.raises(FileNotFoundError):
+        RjobRlaunchBackend._stream_result(missing)

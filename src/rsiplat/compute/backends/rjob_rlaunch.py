@@ -1157,7 +1157,12 @@ class RjobRlaunchBackend:
                 raise LeaseRejected('artifact transfer refused by filesystem boundary','authz')
             if 'no such file' in result.stderr.lower():
                 raise FileNotFoundError('artifact source is missing')
-            raise BackendError('artifact stream failed; control-plane diagnostics required')
+            # ssh reports its own failures as 255 rather than passing through a
+            # remote status, so the code says whether the transport or the unit
+            # failed and the tail says why. Without them this is undiagnosable.
+            raise BackendError('artifact stream failed with exit '
+                               + str(result.exit_code) + ': '
+                               + (result.stderr or result.stdout or '')[-800:])
 
     def _confined_copy_in(self, job: _Job, source: Path, destination: str, control=None) -> None:
         self._stream_path(destination)
