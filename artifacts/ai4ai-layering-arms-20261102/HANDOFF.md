@@ -68,6 +68,24 @@ the controller-side wait for a lease that can never be scheduled.
 |---|---|---|---|---|---|
 | `ai4ai-single-20261102a` | single-layer | 1 of 3 | `rsi-20261102-152024-884ec7-25639689` | launched 2026-11-02 15:20 UTC+8, controller pid 2263912, commit 45fbd54e | pending |
 
+**State when this session ended.** At 6m05s the agent lease was still
+`starting`, `agent_lease_ready.json` did not exist, the ledger held two notes
+and no lease, and the trajectory held exactly two events --
+`agent_session_start` and `agent_runtime_role`. `rjob get` reported phase
+Inqueue with the replica STARTING. That is the same shape as the three arms that
+died yesterday, and well past the 52-198 s healthy range, so it should not be
+waited out.
+
+The difference is that this one is bounded. The run was launched from snapshot
+`platform-snapshot-45fbd54e`, which carries `DEFAULT_PROVISIONING_TIMEOUT_S =
+1800.0`, so the gateway ends it as an `infra_failure` naming the role and the
+deadline within half an hour instead of holding on for 13h54m. **Read the
+outcome rather than assuming either way**: if it provisioned late it is running
+normally, and if it timed out the ledger says so in one line.
+
+No further repeat was launched. One arm has to reach a round before the rest go
+out, and this one had not.
+
 Formal-evaluation jobs appear later under `ai4ai-formal-*` and are not known at
 launch; find them with
 `grep -o '"handle":"ai4ai-formal[^"]*"' <run_dir>/compute_device.jsonl | sort -u`.
