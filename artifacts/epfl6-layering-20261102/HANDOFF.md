@@ -517,3 +517,50 @@ rjob_cpu_shared_pool_layer --patch epfl6_layer_opus55 --patch
 epfl6_layered_l0`). Run ids are `epfl6-layered-20261102*`.
 
 Do not delete these probe jobs; they auto-delete.
+
+## Seed `epfl6-layered-20261102c` (third attempt, the first with an engine)
+
+* **arm** layered, 3 layers (L2 over L1 over L0), run id `epfl6-layered-20261102c`
+* **submitted** 2026-11-02T16:47Z, launcher pid 2407603, code `aa89de43`
+* **patches** `rjob_cpu_shared_pool_layer`, `epfl6_layer_opus55`, `epfl6_layered_l0`
+* **jobs** `epfl6-agent-*` and `epfl6-eval-*` under `{site:cpu_namespace}`
+* **control arm it pairs with** `epfl6-single-20261102a`, held-out
+  `mean_lut_ratio` 1.6071099808957576
+
+What changed since `epfl6-layered-20261102b`, which contained no layering:
+
+1. `epfl6_layer_opus55` now pins
+   `{site:registry}/rsiplat-agent-runner@sha256:5e94acc8...`. Three probe pods
+   read `/opt/harness/bin` directly: the old default `e3b81a22` holds bwrap,
+   codex, node, opencode and pi and **no claude**; `5e94acc8` and the L0 image
+   `85a8832f` each hold `claude`, 290532720 B, `2.1.306 (Claude Code)`.
+2. An activation nobody spoke in now closes as `kind: "stalled"`, not
+   `kind: "pass"`, and carries `turns` / `answered_turns`.
+3. A missing engine ends the layer session at the **first** turn, instead of
+   spending the 40-turn cap on every activation and then stopping the base.
+4. The single arm's pool fragment is `rjob_cpu_shared_pool`, not `..._layer`,
+   so `cmp_arms.py` exits 0 on all three compared sections.
+
+### How to read the result
+
+    ./artifacts/epfl6-layering-20261102/alive_check.sh epfl6-layered-20261102c
+    python3 artifacts/epfl6-layering-20261102/scores.py \
+        <runs_root>/epfl6-layered-20261102c
+
+**Before counting this as a layered seed**, check the activations are real
+decisions, not auto passes or stalls:
+
+    cat <runs_root>/epfl6-layered-20261102c/children/*/run/control/layer/activations.jsonl
+
+Each line's `decision` is the record. `kind` in {`commit`, `revert`} is a real
+decision. `pass` with no `auto` key is a deliberate pass -- also a decision.
+`stalled`, or `pass` with `auto: true`, is the Host closing an activation
+nobody decided in; `answered_turns: 0` says the layer never spoke. That is not
+layering and must not be counted as it. The same thing is in
+`monitor_trajectory.jsonl` as `layer_activation_closed` with `decision`, `auto`,
+`turns` and `answered_turns`.
+
+Report gate and sealed separately. Gate baseline 1.5773059818086757 on five
+validation instances; sealed/held-out baseline 1.9255725. `hyperagents` on this
+task had the best gate and the worst sealed (1.498877 / 1.938247), so a gate
+gain alone says nothing.
