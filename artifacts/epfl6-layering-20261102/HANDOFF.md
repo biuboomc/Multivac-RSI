@@ -666,3 +666,39 @@ Lower is better. A gate number is comparable only to the gate baseline and a
 sealed number only to the sealed one: `hyperagents` had the best gate on this
 task and the worst sealed (1.498877 against 1.938247), so a gate gain alone
 says nothing.
+
+### Which seed carries which record -- read this before looking for a file
+
+A run executes the **code snapshot taken at its launch**, not whatever HEAD
+became afterwards, so the two live seeds record their activations differently.
+
+| seed | snapshot | activation record |
+|---|---|---|
+| `epfl6-layered-20261102c` | `aa89de43` | `control/layer/activations.jsonl`, with `decision.kind` `pass` or `stalled` and `decision.answered_turns` |
+| `epfl6-single-20261102d` | `8d1ffd57` | has the ledger, but it is the single arm: no layers, so no activations |
+| any layered seed launched at `cd9c94a5` or later | | `control/layer/objects/decisions.jsonl`, with `outcome` |
+
+So **do not look for `objects/decisions.jsonl` in seed `c`** -- it will not be
+there, and its absence says nothing. `aa89de43` includes `08d0046e`, which is
+the narrow form of the same distinction, so seed `c` is still verifiable:
+
+    R=<runs_root>/epfl6-layered-20261102c
+    cat $R/control/layer/activations.jsonl \
+        $R/children/*/run/control/layer/activations.jsonl 2>/dev/null \
+      | python3 -c 'import json,sys
+for line in sys.stdin:
+    a = json.loads(line); d = a.get("decision") or {}
+    print(a["id"], a["round"], d.get("kind"), "auto=" + str(d.get("auto")),
+          "turns=%s answered=%s" % (d.get("turns"), d.get("answered_turns")),
+          "|", str(d.get("note"))[:80])'
+
+For seed `c`, `kind` `commit` or `revert` is a real decision, `pass` with no
+`auto` key is a deliberate pass, and `stalled` (or any record with
+`answered_turns: 0`) is an activation nobody decided in. The same reading of
+`epfl6-layered-20261102b` is only possible after the fact and only from its
+agent stdout, because at its snapshot every one of those came out as
+
+    CLOSED a001 decision=pass outcome=None answered=None
+    CLOSED a002 decision=pass outcome=None answered=None
+
+-- which is the whole reason that run was reported as the mechanism working.
