@@ -124,9 +124,18 @@ class EvalBroker:
     improvement_objects: tuple[Any, ...] = ()
     object_ledger: Any = None
     _object_scans: dict[str, Any] = field(default_factory=dict, repr=False)
+    #: Invocation levels this session performs *besides* the billed ``gate``
+    #: level (``rsiplat.eval_levels``). Empty is every run before this one:
+    #: ``gate`` and nothing else, so naming any other level stays a refusal.
+    levels: tuple[Any, ...] = ()
+    #: One entry per evaluator call this session made, billed or not. The
+    #: billed ones are also in :attr:`_history`; this is what lets
+    #: ``billed_attempts`` state that the unbilled ones are not.
+    _calls: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
+        self.levels = self._validated_levels(self.levels)
         if self.evaluation_adapter is None and self.evaluation_backend is None:
             raise ValueError("evaluation requires a configured EvaluationBackend or EvaluationAdapter")
         self.evaluation_target = freeze_json(self.evaluation_target)
@@ -175,6 +184,7 @@ class EvalBroker:
         monitor_rules: object | None = None,
         objects: tuple[Any, ...] = (),
         object_ledger: Any = None,
+        levels: tuple[Any, ...] = (),
         resume: bool = False,
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
@@ -202,6 +212,7 @@ class EvalBroker:
             iteration_stop=iteration_stop or IterationStop(),
             improvement_objects=tuple(objects),
             object_ledger=object_ledger,
+            levels=tuple(levels),
             _state_path=Path(run_dir) / "broker_state.json",
             _resume=resume,
         )
@@ -222,6 +233,7 @@ class EvalBroker:
         runtime_context: Any = None,
         object_roots: Mapping[str, Any] | None = None,
         object_ledger: Any = None,
+        levels: tuple[Any, ...] = (),
     ) -> "EvalBroker":
         """Open a broker from the explicit configured evaluation lifecycle."""
         from rsiplat.task_package import TaskPackage
@@ -229,6 +241,7 @@ class EvalBroker:
         if not isinstance(package, TaskPackage):
             raise TypeError("open_from_package expects TaskPackage")
         objects = cls._bind_objects(package, object_roots, object_ledger)
+        levels = cls._bind_levels(package, levels)
         target = package.host.run_intent.to_dict()["evaluation"] if package.host.run_intent is not None else {}
         if evaluation_adapter is None and evaluation_backend is None:
             from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config, evaluation_adapter_from_config
@@ -263,8 +276,39 @@ class EvalBroker:
             monitor_rules=package.host.monitor_rules,
             objects=objects,
             object_ledger=object_ledger,
+            levels=levels,
             resume=resume,
         )
+
+    @classmethod
+    def _bind_levels(cls, package: Any, levels: Any) -> tuple[Any, ...]:
+        """The extra levels, checked against what the package's profiles allow.
+
+        A package that declares ``eval_profiles`` has said *which set* each
+        profile is, and an unbilled level may only open the training one. This
+        session evaluates one target, so it cannot route a call at a second
+        profile: that binding is refused here rather than silently probing the
+        gate set, which is the openness change ``resolve_probe_profile``
+        exists to make someone ask for.
+        """
+        from rsiplat.eval_levels import resolve_probe_profile, sealed_by_position
+        checked = cls._validated_levels(levels)
+        profiles = tuple(getattr(package.host, "eval_profiles", ()) or ())
+        if not checked or not profiles:
+            return checked
+        positional = sealed_by_position(profiles)
+        if positional:
+            raise ValueError(
+                "an unbilled level may not be bound to a package whose later eval profiles "
+                "are sealed only by their position; declare purpose on "
+                + ", ".join(positional))
+        resolution = resolve_probe_profile(profiles)
+        if resolution.index != 0:
+            raise ValueError(
+                "the training profile %r is not the one this session evaluates, and routing a "
+                "call at a second profile is not built; an unbilled level cannot be bound here"
+                % resolution.to_dict()["profile_id"])
+        return checked
 
     @staticmethod
     def _bind_objects(package: Any, object_roots: Mapping[str, Any] | None,
@@ -852,6 +896,42 @@ class EvalBroker:
             raise EvalBrokerError('trusted candidate source differs from its artifact identity','policy')
         return self._submit_attempt(req,requester=requester,binding=binding)
 
+    @staticmethod
+    def _validated_levels(levels: Any) -> tuple[Any, ...]:
+        """The extra levels this session performs, checked before anything reads them.
+
+        Only an unbilled level can be added, and the reason is narrow: being
+        billed in this broker *is* being in :attr:`_history`, there is no
+        second ledger, and only the gate path appends there. A second billed
+        level would therefore be billed by nothing, which is the silent version
+        of the bug this whole feature exists to prevent.
+        """
+        from rsiplat.eval_levels import GATE_LEVEL, InvocationLevel
+        out: list[Any] = []
+        for level in tuple(levels or ()):
+            if not isinstance(level, InvocationLevel):
+                raise ValueError("an invocation level must be an "
+                                 "rsiplat.eval_levels.InvocationLevel")
+            if level.name == GATE_LEVEL.name:
+                raise ValueError(
+                    "%r is the level this broker already performs; a second level under "
+                    "that name would replace it rather than add one" % GATE_LEVEL.name)
+            if level.billed:
+                raise ValueError(
+                    "level %r is billed, and being billed in this broker is being in its "
+                    "history, which only the gate path writes; an added level must be "
+                    "unbilled" % level.name)
+            out.append(level)
+        names = [level.name for level in out]
+        if len(set(names)) != len(names):
+            raise ValueError("two invocation levels share a name")
+        return tuple(out)
+
+    def _performed_levels(self) -> dict[str, Any]:
+        from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
+        return {GATE_LEVEL.name: BUILTIN_LEVELS[GATE_LEVEL.name],
+                **{level.name: level for level in self.levels}}
+
     def _resolve_invocation_level(self, req: Mapping[str, Any] | None) -> Any:
         """The level a request asks the evaluator to be called at.
 
@@ -861,40 +941,217 @@ class EvalBroker:
         way, because a key set to null is a key that was not set. An empty
         string is not: it is a name, and it is not one of the levels.
 
-        A name that is present and is not the performed one is refused rather
-        than ignored. An unbilled probe needs its own receipt tree, because
-        :meth:`_restore_state` requires every directory under
-        ``evaluation_runs`` to have a saved attempt identity and a probe has
-        none -- being billed here *is* being in :attr:`_history`. Ignoring the
-        name would bill a probe the caller asked to be free.
+        A name that is present and is not one this session performs is refused
+        rather than ignored. An unbilled level needs its own receipt tree,
+        because :meth:`_restore_state` requires every directory under
+        ``evaluation_runs`` to have a saved attempt identity and an unbilled
+        call has none -- being billed here *is* being in :attr:`_history`.
+        Ignoring the name would bill a probe the caller asked to be free.
         """
         from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
-        performed = BUILTIN_LEVELS[GATE_LEVEL.name]
+        performed = self._performed_levels()
         if req is None or req.get("level") is None:
-            return performed
+            return performed[GATE_LEVEL.name]
         raw = req["level"]
         if not isinstance(raw, str):
             raise EvalBrokerError("an invocation level is named by a string", "policy")
-        if raw not in BUILTIN_LEVELS:
-            raise EvalBrokerError(
-                "unknown invocation level %r; the levels are %s"
-                % (raw, ", ".join(sorted(BUILTIN_LEVELS))), "policy")
-        if raw != performed.name:
+        if raw in performed:
+            return performed[raw]
+        if raw in BUILTIN_LEVELS:
             asked = BUILTIN_LEVELS[raw]
             raise EvalBrokerError(
-                "this session performs the %r level, whose receipts go to %r; %r is %s "
+                "this session performs the %s level(s), whose receipts go to %s; %r is %s "
                 "and writes to %r, which this broker does not do"
-                % (performed.name, performed.receipt_root, raw,
-                   "billed" if asked.billed else "unbilled", asked.receipt_root), "policy")
-        return performed
+                % (", ".join(repr(name) for name in performed),
+                   ", ".join(repr(level.receipt_root) for level in performed.values()),
+                   raw, "billed" if asked.billed else "unbilled", asked.receipt_root),
+                "policy")
+        raise EvalBrokerError(
+            "unknown invocation level %r; the levels are %s"
+            % (raw, ", ".join(sorted(set(BUILTIN_LEVELS) | set(performed)))), "policy")
+
+    def _offered_candidates(self, req: Mapping[str, Any] | None, level: Any) -> tuple[Any, ...]:
+        """The candidates this call offers, with the level's batch cap in force.
+
+        A call names one candidate unless it offers a ``candidates`` list, and
+        only a level that evaluates more than one per call reads such a list --
+        at the gate it is refused rather than quietly scored one-at-a-time,
+        because a key nobody reads is a rule nobody enforces. ``(None,)``
+        means "the one candidate ``path`` already names".
+        """
+        from rsiplat.eval_levels import candidate_batch_refusal
+        raw = (req or {}).get("candidates")
+        if raw is None:
+            offered: tuple[Any, ...] = (None,)
+        elif level.billed:
+            raise EvalBrokerError(
+                "level %r evaluates the one candidate the submission names; a 'candidates' "
+                "list is only read by a level that evaluates several per call" % level.name,
+                "policy")
+        else:
+            if (req or {}).get("path") is not None:
+                raise EvalBrokerError(
+                    "a call offers either one 'path' or a 'candidates' list, not both",
+                    "policy")
+            if (not isinstance(raw, (list, tuple)) or not raw
+                    or any(not isinstance(item, str) or not item.strip() for item in raw)):
+                raise EvalBrokerError(
+                    "'candidates' is a non-empty list of workspace-relative paths", "policy")
+            offered = tuple(item.strip() for item in raw)
+        reason = candidate_batch_refusal(level, len(offered))
+        if reason:
+            raise EvalBrokerError(reason, "policy")
+        return offered
+
+    def _probe_log(self, level: Any) -> Path:
+        return level.receipt_dir(self._run_root()) / "calls.jsonl"
+
+    def _calls_made(self, level: Any) -> int:
+        """How many calls this level has already had, this session or a previous one.
+
+        Read from the level's own log rather than from restored state: a
+        resumed session deliberately does not reattach an unbilled evaluation,
+        and if the count came from memory a resume would hand back a fresh
+        budget.
+        """
+        log = self._probe_log(level)
+        if not log.is_file():
+            return 0
+        return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.strip())
+
+    def _probe_attempt(self, req, *, level, offered, requester, binding=None):
+        """Evaluate candidates at an unbilled level, billing none of them.
+
+        Being billed in this broker *is* being in :attr:`_history`: its length
+        is what ``completed_attempts``, ``_stop_holds_research_open`` and the
+        stop policy read, and there is no second ledger. So this appends
+        nothing there, persists no state, and writes nothing under
+        ``<broker root>/evaluation_runs`` -- :meth:`_restore_state` requires
+        every directory there to carry a saved attempt identity and an unbilled
+        call has none. It writes under the level's own receipt root instead,
+        which :class:`~rsiplat.eval_levels.InvocationLevel` already forces
+        outside the official roots, so none of the three restore invariants is
+        weakened to make room for it.
+
+        The anti-cheat digest audit is deliberately not run: re-measuring the
+        same candidate is what a cheap probe is *for*, and the audit exists to
+        catch a billed resubmission. Every other red line still applies.
+        """
+        import types
+        from rsiplat.eval_levels import call_budget_refusal, granularity_refusal
+        if binding is not None:
+            raise EvalBrokerError(
+                "the trusted artifact handoff produces a billed candidate; an unbilled "
+                "level scores the workspace path it is given", "policy")
+        if req.get("attempt_id") is not None:
+            raise EvalBrokerError(
+                "an unbilled call is not an attempt and does not take an attempt_id; it is "
+                "recorded under %r instead" % level.receipt_root, "policy")
+        if req.get("async"):
+            raise EvalBrokerError(
+                "an unbilled level is synchronous: an asynchronous one would have to be "
+                "restored, and its tree is deliberately not restored", "policy")
+        target_view = types.SimpleNamespace(
+            id=str(self.evaluation_target.get("id") or self.evaluation_target.get("config_id") or ""),
+            feedback=str(self.evaluation_target.get("feedback") or ""))
+        for reason in (granularity_refusal(level, target_view),
+                       call_budget_refusal(level, self._calls_made(level))):
+            if reason:
+                raise EvalBrokerError(reason, "policy")
+        reason = self.iteration_stop.reject_submit(
+            # Not an attempt, so the attempts cap does not refuse it. The wall
+            # clock still does, because an unbilled call still spends.
+            completed_attempts=0, target_reached=False,
+            elapsed_s=max(0.0, time.time() - self._started_at_wall) if self._resume
+            else time.monotonic() - self._started_at)
+        if reason:
+            raise EvalBrokerError(reason, "budget")
+        metadata_check = self.monitor.check_submission_metadata(req)
+        if not metadata_check.allow:
+            raise EvalBrokerError('submission metadata rejected: '
+                                  + '; '.join(metadata_check.reasons), 'policy')
+        call_id = "probe-" + uuid.uuid4().hex[:10]
+        kind = str(req.get("kind") or "answers").strip().lower()
+        goals = [goal for goal in (self.evaluation_target.get("metrics") or ())
+                 if isinstance(goal, Mapping) and goal.get("id")]
+        visible = set(level.openness.visible_metrics(
+            types.SimpleNamespace(id=str(goal["id"]), public=bool(goal.get("public", True)))
+            for goal in goals))
+        results = []
+        for index, rel in enumerate(offered):
+            candidate_rel = str(rel) if rel is not None else (
+                str(req["path"]) if req.get("path") else None)
+            path = resolve_workroot_path(self.workroot, candidate_rel)
+            if path is None or not path.exists():
+                raise EvalBrokerError(
+                    "candidate path does not exist: %r; paths are relative to the workspace "
+                    "root (the directory holding .rsi/)" % candidate_rel, "policy")
+            approval = self.monitor.approve_method(MethodSubmission(
+                attempt_id=f"{call_id}/{index}", kind=kind, workroot=self.workroot,
+                payload_path=path, declared_text=str(req.get("rationale") or ""), body=req))
+            if not approval.allow:
+                raise EvalBrokerError(
+                    "monitor denied method: " + "; ".join(approval.reasons), "policy")
+            digest = payload_digest(kind=kind, answers={}, path=path)
+            metrics = self._probe_score(level, f"{call_id}/{index}", path, digest, requester)
+            results.append({"path": candidate_rel, "candidate_sha256": digest,
+                            "metrics": {name: value for name, value in metrics.items()
+                                        if not visible or name in visible}})
+        self._calls.append({"level": level, "call_id": call_id, "candidates": len(results)})
+        log = self._probe_log(level)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"call_id": call_id, "level": level.name, "billed": False,
+                                     "candidates": [row["candidate_sha256"] for row in results],
+                                     "at": time.time()}, ensure_ascii=False) + "\n")
+        self.monitor.note_gate("unbilled_evaluation", ok=True, call_id=call_id, level=level.name,
+                               receipt_root=level.receipt_root, candidates=len(results),
+                               completed_attempts=len(self._history),
+                               calls_made=self._calls_made(level))
+        return {"call_id": call_id, "accepted": True, "level": level.name, "billed": False,
+                "completed_attempts": len(self._history), "candidates": results}
+
+    def _probe_score(self, level, label: str, path: Path, digest: str, requester) -> dict:
+        """Score one candidate into the level's own receipt tree."""
+        run_dir = level.receipt_dir(self._run_root()) / "evaluation_runs" / label
+        run_dir.mkdir(parents=True, exist_ok=True)
+        target = thaw_json(self.evaluation_target)
+        target["execution_context"] = {"attempt_id": label, "candidate_sha256": digest,
+                                       "purpose": "unbilled", "requester": requester.value}
+        from rsiplat.evaluation_backend import (EvaluationExecutionError,
+                                                validate_evaluation_handle)
+        try:
+            if self.evaluation_adapter is not None:
+                self.evaluation_adapter.prepare(target, run_dir=run_dir)
+                receipt = self.evaluation_adapter.score(path, target, run_dir=run_dir)
+            else:
+                handle = self.evaluation_backend.evaluate(path, target, run_dir=run_dir)
+                validate_evaluation_handle(
+                    handle, backend_name=self._evaluation_capabilities.name, run_dir=run_dir)
+                state = self.evaluation_backend.wait(handle)
+                if state.state != "completed":
+                    raise EvalBrokerError(
+                        "unbilled evaluation did not complete; diagnostics retained by Host",
+                        "runtime")
+                receipt = self.evaluation_backend.receipt(handle)
+                if receipt is None:
+                    raise EvalBrokerError("completed evaluation has no receipt", "runtime")
+        except EvaluationExecutionError as error:
+            raise EvalBrokerError(
+                "evaluation execution or receipt validation failed; diagnostics retained by "
+                "Host", "runtime") from error
+        return dict(self._adapter_metrics(receipt, candidate_sha256=digest)["_adapter"])
 
     def _submit_attempt(self, req, *, requester, binding=None):
         if requester is Requester.AGENT:
             self._after_selection("submitting another attempt")
         self._reject_profile_path(req)
-        # The refusal is what is in force here; the routing that would let a
-        # different level through is not built, so nothing reads the result yet.
-        self._resolve_invocation_level(req)
+        level = self._resolve_invocation_level(req)
+        offered = self._offered_candidates(req, level)
+        if not level.billed:
+            # Routed away from every billed tree before any of them is touched.
+            return self._probe_attempt(req, level=level, offered=offered,
+                                       requester=requester, binding=binding)
         metadata_check=self.monitor.check_submission_metadata(req)
         if not metadata_check.allow:
             raise EvalBrokerError('submission metadata rejected: '+'; '.join(metadata_check.reasons),'policy')
@@ -965,6 +1222,7 @@ class EvalBroker:
                 except FileExistsError as exc:
                     raise EvalBrokerError("duplicate attempt_id; every submission needs a new attempt_id", "policy") from exc
             self._claimed_attempt_ids.add(aid)
+        self._calls.append({"level": level, "attempt_id": aid, "candidates": 1})
 
         approval = self.monitor.approve_method(
             MethodSubmission(
@@ -1279,8 +1537,19 @@ class EvalBroker:
 
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""
+        from rsiplat.eval_levels import billed_attempts
         self._refresh_evaluations()
+        billed = billed_attempts(self._calls)
         return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
+                # Calls, not attempts. ``completed_attempts`` is still the
+                # length of the history and nothing else, which is what every
+                # stop policy reads. ``billed_calls`` is the calls this session
+                # made at a billed level, which can exceed the completed
+                # attempts when an evaluation failed after the id was claimed;
+                # ``unbilled_calls`` is read from each unbilled level's own log,
+                # so it survives a resume the way that tree does.
+                "billed_calls": billed,
+                "unbilled_calls": sum(self._calls_made(level) for level in self.levels),
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": self._target_attempt_id,

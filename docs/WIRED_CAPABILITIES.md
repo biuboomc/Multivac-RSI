@@ -88,7 +88,79 @@
 存档的 attempt 身份。未计费的调用没有存档身份，所以它必须写在自己的 receipt 树下
 ——**另开一棵树意味着三条不变量一条都不用放松**。
 
-（本节状态见文末「本轮落地与未竟」。）
+### 现在被真实运行路径调用的
+
+- `EvalBroker.levels`：这个 session 除了计费的 `gate` 之外还执行哪些级别。空元组
+  就是接线前的每一个 run（只有 `gate`），所以默认行为一个字节都没变。
+  `_validated_levels()` 只接受**不计费**的级别：计费在这个 broker 里就是进
+  `_history`，而只有 gate 那条路径会 append，所以第二个计费级别会是「被任何东西
+  计费」——正是这个特性要防的那个 bug 的静默版本。
+- `ConfiguredTaskSetup(invocation_levels=[...])` → `load_invocation_level` →
+  `EvalBroker.open_from_package(levels=...)`。epfl6 的 run config 现在声明了一个
+  `probe` 级别：`purpose: gate`（它测的就是轮次评分用的那个 validation 集，只是
+  不计费——这是 `eval_levels` docstring 里说的「要有人明确提出」的那个 openness
+  变化，run config 就是提出它的地方）、`granularity: aggregate`、
+  `max_candidates: 4`、`max_calls: 120`、`receipt_root: probe_evaluation`。
+- `_resolve_invocation_level()` 在 `_submit_attempt` 里的返回值**现在被读了**。
+  缺省 / 显式 `null` 仍然是 `gate`；空字符串仍然是一个「给了的名字」而被拒绝；
+  这个 session 不执行的名字仍然被拒绝而不是被忽略。
+- `_probe_attempt()`：不进 `_history`、不 `_persist_state`、不往
+  `<broker root>/evaluation_runs` 写任何东西。收据写
+  `<broker root>/probe_evaluation/evaluation_runs/<call>/<i>`。
+  `test_a_resume_after_an_unbilled_call_still_restores` 就是「三条不变量一条都没被
+  放松」的那个检查。
+- `_offered_candidates()` → **`candidate_batch_refusal()`**：一次调用给出的候选数
+  超过该级别允许的就被拒绝；在计费级别上给 `candidates` 列表直接被拒绝，而不是被
+  悄悄忽略（一个没人读的键就是一条没人执行的规则）。
+- **`granularity_refusal()`**：承诺逐题分数的级别遇到 `feedback: aggregate` 的
+  target 被拒绝，并且在拒绝里说清这是 task package 的迁移而不是平台开关。
+- **`call_budget_refusal()`**：不计费不等于免费。次数从该级别自己的
+  `calls.jsonl` 读——resume 故意不恢复那棵树，如果次数存在内存里，resume 就等于
+  重置预算。
+- **`billed_attempts()`**：`iteration_status()` 的 `billed_calls`。
+  `completed_attempts` 一个字没动，仍然是 `len(self._history)`。
+- `Openness.visible_metrics()` 过滤返回给调用方的指标。
+- `resolve_probe_profile()` / `sealed_by_position()` / `purposes()` /
+  `profile_purpose()`：在 `_bind_levels()` 里被调用。**只有声明了
+  `eval_profiles` 的 package 才会走到**：这种 package 已经说了每个 profile 是哪个
+  集合，不计费的级别只能开 training 那个；而这个 session 只评一个 target，没法把
+  调用路由到第二个 profile，所以这里**拒绝绑定**，而不是悄悄去测 gate 集。
+  epfl6 没有 `eval_profiles`（它用 `evaluation_config` + targets），所以这条检查
+  在 epfl6 上不触发——这一点必须照实说。
+
+### 仍是定义而无人调用
+
+- **`certify()`** 与 `CertifiedVerdict`：`GATE_LEVEL.products.certify_threshold`
+  是 True，`iteration_stop` 的 score 模式也确实在拿分数和阈值比
+  （`_complete_record` 里的 `iteration_stop.reached(...)`），但那次比较没有走
+  `certify()`，所以没有 `CertifiedVerdict` 被产生或记录。这是一个小而明确的缺口：
+  把 `_complete_record` 里那次比较换成 `certify(level, metric=..., value=...,
+  threshold=self.iteration_stop.threshold, direction=...)` 并把它 journal 出来，
+  就接上了。本轮没做，因为它要先决定「verdict 记在哪」（journal、receipt、
+  还是 `last_result`），而那是一个会被 Agent 看到的面的变化。
+- **`overlap_screen()`** 与 `OverlapReport`：只有 `SEALED_LEVEL` 开启它，而它需要
+  「声明过的训练数据 id」与「评测集 id」两份清单。训练数据要成为一个 declared
+  improvement object（第一节）才有前者，epfl6 的 data 对象声明的是文件而不是 id
+  清单。所以它现在没有调用方，而且不是加一行就能接的。
+- **`cross_mode_refusal()`**：`GATE_LEVEL.products.refuse_cross_mode` 是 True，
+  而 broker 确实在做跨结果比较（候选 vs `baseline.comparison:
+  matched_reference_solver`，在 `_project_result` 里）。接它的位置就是那次比较，
+  但要先让两边的结果都带上 `profile_id` / `level` / `isolation` 三个字段，
+  现在的 reference 记录没有。没做。
+- **`targets_needing_per_task()`**：这是「哪些 target 还在报一个标量」的清单生成
+  器，给迁移用的。没有运行路径调用它。
+
+### 一个必须说清楚的设计细节
+
+`probe_evaluation` 这棵树在 **broker 自己的 run_dir 之下**，也就是
+`<host run_dir>/heval/probe_evaluation/`，因为 broker 只知道 `_state_path.parent`。
+`_reject_official_root` 拒绝的是 `receipt_root` 这个**名字**的第一段落在
+`("heval", "formal_evaluation", "final_evaluation")` 里，`probe_evaluation` 不在，
+所以这是允许的；三条 restore 不变量扫的是 `<broker root>/evaluation_runs/`，
+`<broker root>/probe_evaluation/evaluation_runs/` 不在它下面，所以一条都不用放松。
+但如果你认为「不计费的收据不应该出现在 heval/ 里面」，那要改的是 broker 拿到的
+`run_dir`（让它知道 host 的 run_dir），不是去放松那三条不变量。**如果你发现自己
+在放松其中任何一条，设计在某处就错了。**
 
 ---
 
