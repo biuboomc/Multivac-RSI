@@ -605,3 +605,64 @@ compute block, so the single arm's evaluator pod stayed in the GPU pool's
 charged group while the layered arm's moved with its base. The single arm
 takes `rjob_cpu_shared_pool` now, which is what the valid control seed
 `epfl6-single-20261102a` already ran with.
+
+## How to tell a layered seed from a seed that only looks layered
+
+This replaces the recipe in the `epfl6-layered-20261102c` section above, which
+pointed at `control/layer/activations.jsonl` and a `kind: "stalled"` field. A
+decision is a first-class improvement object now
+(`ObjectKind.DECISION`), so the authoritative record is the version ledger and
+there is one mechanism rather than two.
+
+    R=<runs_root>/epfl6-layered-20261102c
+    cat $R/control/layer/objects/decisions.jsonl \
+        $R/children/*/run/control/layer/objects/decisions.jsonl 2>/dev/null \
+      | python3 -c 'import json,sys
+for line in sys.stdin:
+    d = json.loads(line)
+    print(d["decision_id"], d["outcome"],
+          "selected=" + str(d["selected"]),
+          "turns=%s answered=%s" % (d["detail"].get("turns"), d["detail"].get("answered_turns")),
+          "|", (d["grounds"] or d["reason"])[:90])'
+
+Read `outcome`:
+
+* `selected` -- the layer committed or reverted a harness version. A real
+  decision. `selected` names the version and `considered` the set it came from.
+* `declined` -- the layer read the round and passed, with grounds. Also a real
+  decision; `pass` now requires its `-m`.
+* `no_decision` -- the Host closed an activation nobody decided in. `grounds`
+  is empty by construction and `reason` says why. **This is not layering and
+  must not be counted as it.** `detail.answered_turns` 0 means the layer never
+  spoke at all, which is what the missing engine produced.
+
+A seed counts as a layered seed when at least one activation per layer has
+`outcome` `selected` or `declined`. Count them with the ledger's own filter:
+
+    python3 -c 'import sys
+from rsiplat.improvement_object import VersionLedger
+root = sys.argv[1]
+print(len(VersionLedger(root).decisions(made_only=True)), "real decisions of",
+      len(VersionLedger(root).decisions()), "activations")' \
+      $R/control/layer/objects
+
+For the record, `epfl6-layered-20261102b` under this reading would show three
+`no_decision` records with `answered_turns: 0` and no decision at all -- which
+is what it actually was, and what nothing could see at the time.
+
+## Scores, and the two baselines
+
+`scores.py` verified against the completed control seed
+`epfl6-single-20261102a`, which is also where the baseline numbers come from:
+
+| what | split | n | `mean_lut_ratio` |
+|---|---|---|---|
+| `baseline-solver` | test (sealed) | 7 | 1.9255725086499347 |
+| `ref-7b3c9573...` | validation (gate) | 5 | 1.5773059818086757 |
+| `epfl6-single-20261102a` best gate (`att-2a34897a5e`) | validation | 5 | 1.1847648785224394 |
+| `epfl6-single-20261102a` selected, sealed | test | 7 | 1.6071099808957576 |
+
+Lower is better. A gate number is comparable only to the gate baseline and a
+sealed number only to the sealed one: `hyperagents` had the best gate on this
+task and the worst sealed (1.498877 against 1.938247), so a gate gain alone
+says nothing.
