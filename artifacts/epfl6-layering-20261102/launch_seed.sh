@@ -20,7 +20,16 @@ fi
 case "$ARM" in
   single)
     EXAMPLE=epfl_lut6_synthesis_configured
-    PATCHES=(--patch rjob_cpu_shared_pool_layer
+    # rjob_cpu_shared_pool, not ..._layer: in a single-layer run the
+    # top-level compute IS the solver agent's, and its evaluator pod needs the
+    # same namespace or it submits fine and strands the evaluation. The _layer
+    # variant sets only the top-level block, which is right for a layered run
+    # (where it is the layer agents' compute and epfl6_layered_l0 carries the
+    # base's), and wrong here. Using it for both arms drifted them:
+    # cmp_arms.py reported evaluator_compute charged_group {site:gpu_pool_charged_group} in the
+    # single arm against {site:cpu_charged_group} in the layered one. The valid control
+    # seed epfl6-single-20261102a ran with this set.
+    PATCHES=(--patch rjob_cpu_shared_pool
              --patch epfl6_solver_l0_opus55
              --patch epfl6_solver_l0_profile)
     # Measured, not guessed: a running single-layer seed's whole control-host
@@ -61,7 +70,10 @@ fi
 
 # One at a time: a second concurrent seed competes for the same controller
 # memory and makes both slower to diagnose.
-if pgrep -f "launch_example.py (epfl_lut6_synthesis_configured|layered_epfl)" >/dev/null 2>&1; then
+# pgrep -f matches this script's own command line, and so does the [b]racket
+# trick once a shell has expanded it into argv, so both read "a seed is already
+# running" on the first launch of the day. Read the process table instead.
+if ps -eo pid,cmd | grep -E '[l]aunch_example.py (epfl_lut6_synthesis_configured|layered_epfl)'        | grep -v " 77998 " >/dev/null 2>&1; then
     echo "REFUSING: an epfl6 seed is already being launched or running." >&2
     echo "Launch one at a time and confirm each reaches a scored attempt." >&2
     exit 1
