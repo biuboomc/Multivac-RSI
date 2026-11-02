@@ -103,3 +103,70 @@ and may never have been submitted.
 `submit_rjob.py` reads the charged group, the namespace, the GPFS mount and the
 image out of the site profile and the task run config, so no deployment value is
 written into a committed file. It caps the job at 4 CPUs.
+
+## Results, as measured 2026-11-03
+
+All three jobs reported `Succeeded`. One round each, held-out split off, so
+these are not algorithm measurements: the baseline is the comparison point that
+says the objective is unchanged, and everything else is about what the runner
+did.
+
+| job | baseline gate | best gate | evaluator calls | billed | versions |
+| --- | --- | --- | --- | --- | --- |
+| hillclimb | 1.577306 | 1.577306 (the baseline won) | 3 | 2 | 2 |
+| opro-covers | 1.577306 | **1.563799** | 122 | 2 | 121 |
+| layered | 1.577306 | 1.577306 (the baseline won) | 3 | 2 | 2 |
+
+`baseline.gate.mean_lut_ratio` came out at 1.5773059818086757 in all three,
+which is the 1.577306 already on record for this task. OPRO's best gate score
+is 1.5637985612024479, the same value its 2026-11-02 run reached under the
+package's own harness -- same seed, same probe budget, now through the
+platform's runner.
+
+Both hill-climb arms spent their one round on a mutation that scored 3.0, the
+objective's infeasible score, and discarded it. That is one round of random
+hill climbing, not a runner fault; the 2026-11-02 twelve-round arm reached
+1.534454.
+
+### What the runs show about the runner
+
+**The declared inputs arrive.** From `looprunner-hillclimb-20261103a`'s
+`summary.json`, per step: `analyze` was handed `['rollout']`, `mutate`
+`['parents', 'observation']`, `record` `['gate']`, and `select` nothing. Under
+the old harness every one of those received the whole accumulated bag instead.
+
+**A coarse-grained operation runs once and is credited three times.**
+`looprunner-opro-covers-20261103a` has exactly one `change` step,
+`round/1/change/0`, one operator call, 120 unbilled probe evaluations inside
+it -- and three credits:
+
+| position | step id | names |
+| --- | --- | --- |
+| observe | `round/1/observe/0` | `selection` |
+| change | `round/1/change/0` | `candidate` |
+| experiment | `round/1/experiment/0` | `probe_scores` |
+
+The lap's free positions are `observe->change` and `change->experiment` and
+nothing else, which are the two positions no stage name fills in either
+framework. Before `covers`, that same configuration reported observe and
+experiment as free, which read as "nobody does this".
+
+**A layer is an operation.** `looprunner-layered-20261103a` ran the whole
+`hill_climb` cycle as a nested lap: `depth` 2, six steps named
+`round/1/change/0/round/1/<position>/K` under one upper step `round/1/change/0`,
+and that one operation credited with the upper `change` and `experiment` fills.
+`src/rsiplat/layers.py` was not involved and was not changed.
+
+### Two things these runs make visible
+
+* **The framework-owned evaluation is credited with nothing.** It appears in
+  `steps.jsonl` as `round/1/experiment/0` with `performer: framework`, and the
+  lap reports `experiment` as free in the hill-climb and layered runs even
+  though the platform evaluated a candidate there. No operation sits at
+  `EXPERIMENT` and `Performer` has no value for the platform itself, so there
+  is nothing to credit. That is `FRAMEWORK_OWNED_POSITION`, seen in a run.
+* **And its step id collides with a covered position's.** In the OPRO run,
+  `round/1/experiment/0` is both the credit for the position OPRO covers with
+  `probe_scores` and the host's own billed gate evaluation. Two different
+  pieces of work under one id. Nothing reads it yet, which is why it is written
+  down here instead of worked around.
