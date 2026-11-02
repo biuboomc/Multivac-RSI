@@ -60,11 +60,22 @@ no memory and runs no kernel passes a 40 W test by a factor of three. So
 `power.draw` cannot answer "is this job doing anything": it answers "is a card
 attached and powered", and on this hardware the answer is always yes.
 
-What discriminates is `utilization.gpu`, and `memory.used` tells you
-separately whether a model was ever loaded. The widest spread measured here is
-117.7 W idle-with-weights against 130.2 W stepping -- 12.5 W, well inside what
-anyone would read as noise, while utilisation went 0 % to 21 % and is
-unambiguous.
+What discriminates is `utilization.gpu`, together with whether the run is
+writing anything. The widest spread measured here is 117.7 W
+idle-with-weights against 130.2 W stepping -- 12.5 W, well inside what anyone
+would read as noise, while utilisation went 0 % to 21 % and is unambiguous.
+
+**`memory.used` must not be part of that decision**, and the row above is the
+reason. A resident model doing nothing reads 0 % utilisation and 8315 MiB: a
+rule that took held memory as a sign of work would excuse precisely the lease
+that needs catching, because loading weights and then wedging is what an idle
+hold looks like. Memory is worth recording -- it says whether a model was ever
+loaded, which is useful when reading a journal afterwards -- but it is
+evidence about the past, not about whether anything is happening now. The
+decision is utilisation plus a heartbeat: utilisation says the device is
+quiet, and a run tree whose files have stopped being touched says the process
+is quiet too, and only the two together distinguish a wedged lease from a long
+model load or a slow checkpoint write.
 
 This is what `scripts/gpu_lease_watchdog.py` already assumes, and the
 measurements above confirm its reasoning on a second set of nodes: it records
