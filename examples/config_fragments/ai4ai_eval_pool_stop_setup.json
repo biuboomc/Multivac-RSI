@@ -1,0 +1,27 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "formal_compute": {
+            "options": {
+              "charged_group": "{site:gpu_pool_charged_group}",
+              "ready_timeout_s": 7200
+            }
+          },
+          "replay_execution": {
+            "mode": "sync",
+            "ready_timeout_s": 7200
+          }
+        }
+      },
+      "overrides": {
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 3,
+          "max_attempts": 3
+        }
+      }
+    }
+  }
+}

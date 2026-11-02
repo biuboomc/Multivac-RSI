@@ -1,0 +1,30 @@
+{
+  "agent": {
+    "harness": "claude-code",
+    "session_id": "claude-code-agent",
+    "evidence": {
+      "native_checkpoint": "disabled"
+    },
+    "driver": {
+      "base_url": "https://api.example.com/v1",
+      "model": "claude-opus-5",
+      "api_key_env": "RSI_TENSORIS_DRIVER_KEY",
+      "api_protocol": "messages",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+      "DSH_PERMISSION_MODE": null,
+      "RSI_DSH_FILE_TOOLS": null,
+      "RSI_DSH_ESCALATION_FIELDS": null,
+      "RSI_DSH_CONTEXT_WINDOW": null,
+      "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+    },
+    "worker": {
+      "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "base_patch": [
+            "{config_dir}/../config_fragments/agent_ai4ai_l0_opus5.json",
+            "{config_dir}/../config_fragments/compute_ready_timeout_1800.json",
+            "{config_dir}/../config_fragments/ai4ai_eval_pool_stop_setup.json"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -27,35 +27,5 @@
     "worker": {
       "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
     }
-  },
-  "compute": {
-    "options": {
-      "ready_timeout_s": 1800
-    }
-  },
-  "task_setup": {
-    "options": {
-      "evaluation": {
-        "options": {
-          "formal_compute": {
-            "options": {
-              "charged_group": "{site:gpu_pool_charged_group}",
-              "ready_timeout_s": 7200
-            }
-          },
-          "replay_execution": {
-            "mode": "sync",
-            "ready_timeout_s": 7200
-          }
-        }
-      },
-      "overrides": {
-        "stop": {
-          "mode": "attempts",
-          "min_attempts": 3,
-          "max_attempts": 3
-        }
-      }
-    }
   }
 }
