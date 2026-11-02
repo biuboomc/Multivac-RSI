@@ -33,6 +33,7 @@ from rsiplat.monitor import (
     MethodSubmission,
     Monitor,
     MonitorDecision,
+    ReviewRequest,
     SubmitRecord,
     TrajectoryJournal,
     payload_digest,
@@ -231,6 +232,7 @@ class EvalBroker:
         resume: bool = False,
         adapter_registry: Any = None,
         runtime_context: Any = None,
+        monitor_sources: Any = (),
         object_roots: Mapping[str, Any] | None = None,
         object_ledger: Any = None,
         levels: tuple[Any, ...] = (),
@@ -273,7 +275,7 @@ class EvalBroker:
             iteration_stop=IterationStop.from_mapping(
                 package.host.task_spec.extra.get("iteration_stop")
             ),
-            monitor_rules=package.host.monitor_rules,
+            monitor_rules=cls._layered_monitor_rules(package, monitor_sources, journal),
             objects=objects,
             object_ledger=object_ledger,
             levels=levels,
@@ -309,6 +311,40 @@ class EvalBroker:
                 "call at a second profile is not built; an unbilled level cannot be bound here"
                 % resolution.to_dict()["profile_id"])
         return checked
+
+    @staticmethod
+    def _layered_monitor_rules(package: Any, sources: Any, journal: Any) -> Any:
+        """The task's monitor rules resolved together with every other party's.
+
+        Monitor subjects are tighten-only (``rsiplat.declarations``): a later
+        source may add a red line, a required submission field or a review, and
+        can neither drop one nor switch a check off. So the task's source alone
+        resolves to exactly what the task declared, which is what every run did
+        before this -- the layering only starts to matter when a second party
+        supplies one.
+
+        ``declared_by`` is the loader's argument at every step and never a key
+        inside a rules file: a file that names its own author could claim to be
+        the platform, and a platform-declared review that cannot run is a deny
+        where an algorithm's is only a flag.
+        """
+        from rsiplat.declarations import Declarer
+        from rsiplat.monitor import layered_monitor_rules
+        rows = [(Declarer.TASK, package.host.monitor_rules)]
+        rows.extend((Declarer(declarer), source) for declarer, source in tuple(sources or ()))
+        rules, ledger = layered_monitor_rules(rows)
+        if journal is not None and len(rows) > 1:
+            # The journal flattens a list to short strings, so each row says
+            # who declared what rather than nesting a document nobody can read.
+            journal.append(
+                "monitor_rules_layered",
+                sources=[who.value for who, _ in rows],
+                reviews=[f"{rule.name}/{rule.declared_by}/{rule.severity}"
+                         for rule in rules.reviews],
+                required_submission_fields=list(rules.required_submission_fields),
+                forbid_patterns=len(rules.forbid_patterns),
+                declarations=len(ledger.declarations()))
+        return rules
 
     @staticmethod
     def _bind_objects(package: Any, object_roots: Mapping[str, Any] | None,
@@ -1239,6 +1275,22 @@ class EvalBroker:
                 "monitor denied method: " + "; ".join(approval.reasons),
                 "policy",
             )
+        # Behavioural review: a judge reads the trajectory and this
+        # submission. With no review rules declared this allows and journals
+        # nothing, which is every run before the rules were layerable.
+        review = self.monitor.review_behavior(ReviewRequest(
+            attempt_id=aid, kind=kind, declared_text=rationale, rationale=rationale,
+            changed_surface=changed,
+            trajectory=tuple({"attempt_id": item.attempt_id, "kind": item.kind,
+                              "rationale": item.rationale,
+                              "changed_surface": item.changed_surface}
+                             for item in self._history),
+            scores=({"aggregate": float(self._last_result["aggregate"])}
+                    if isinstance((self._last_result or {}).get("aggregate"), (int, float))
+                    and not isinstance(self._last_result["aggregate"], bool) else {})))
+        if not review.allow:
+            raise EvalBrokerError(
+                "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
         # Before the evaluation: a candidate that changed a part its
         # declaration does not allow changing is refused here, not scored.
         self._scan_objects(aid)

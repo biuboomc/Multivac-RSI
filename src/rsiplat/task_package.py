@@ -408,9 +408,10 @@ def load_task_package(path: str | Path) -> TaskPackage:
     rules = MonitorRuleSet.defaults()
     rules_rel = manifest.get("monitor_rules")
     if isinstance(rules_rel, str) and rules_rel.strip():
-        rules = load_monitor_rules(_resolve_rel(root, rules_rel, label="monitor_rules"))
+        rules = load_monitor_rules(_resolve_rel(root, rules_rel, label="monitor_rules"),
+                                   declared_by="task")
     elif isinstance(manifest.get("monitor_rules"), dict):
-        rules = load_monitor_rules(manifest["monitor_rules"])
+        rules = load_monitor_rules(manifest["monitor_rules"], declared_by="task")
 
     if "recursive_rsi" in manifest:
         raise TaskPackageError("manifest recursive_rsi was retired; a multi-layer run is a run config "

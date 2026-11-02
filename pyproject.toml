@@ -38,6 +38,9 @@ layer = "rsiplat.task_evaluations.layer:LayerEvaluation"
 harbor-weights = "rsiplat.task_evaluations.harbor:HarborWeightsEvaluation"
 solver-checker = "rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation"
 
+[project.entry-points."rsiplat.monitor_reviews"]
+declared-change-substance = "rsiplat.monitor_judges:declared_change_substance"
+
 [project.entry-points."rsiplat.driver_bounds"]
 declared-api-limits = "rsiplat.declared_driver_bounds:create"
 vllm-reviewed-context = "rsiplat.driver_services.vllm_bounds:create"

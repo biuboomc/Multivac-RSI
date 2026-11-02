@@ -170,7 +170,50 @@
 judge 会 deny（`Monitor.review_behavior` 里 host-side 规则跑不起来算 deny，这是对的
 方向），但空 group 意味着它什么也不做。
 
-（本节状态见文末「本轮落地与未竟」。）
+### 现在被真实运行路径调用的
+
+- `EvalBroker._layered_monitor_rules()` 取代了直接传
+  `package.host.monitor_rules`，内部调用 **`layered_monitor_rules()`**，源是
+  `[(TASK, package 的规则), *run 声明的其它方]`。monitor 的五个 subject 都是
+  `TIGHTEN_ONLY`，所以**只有 task 一个源时结果和以前逐字节相同**——这是刻意的，
+  分层只在第二方真的给了规则时才开始起作用。
+- `ConfiguredTaskSetup(monitor_rules={...})`：run config 可以声明
+  **只能是 `user` 或 `algorithm`**。task 的规则来自它自己的 package，platform 的
+  来自 platform；run config 自称其中任何一个，就是「文件自称作者」问题上移了一层
+  （而且 `ReviewRule.host_side` 会因此改变：platform/task 的 review 跑不起来是
+  deny，algorithm 的只是 flag）。
+- `load_task_package` 现在用 `declared_by="task"` 读 package 自己的
+  `monitor_rules.json`。**之前它被盖上的是 `platform`**——同一个错误的另一处。
+  review 的 `host_side` 两者都为真，所以没有语义变化，但台账里的声明方以前是错的。
+- `EvalBroker._submit_attempt` 现在调用 **`Monitor.review_behavior()`**，位置在
+  `approve_method` 之后、对象扫描与评测之前。请求里带 attempt 的
+  rationale / changed_surface 与此前每次提交的轨迹（attempt_id / kind /
+  rationale / changed_surface）和上一轮的聚合分数——没有 gold、没有逐题分数。
+  **没有声明 review 时它 allow 且不写 journal**，所以接线前的行为一个字节没变。
+- `src/rsiplat/monitor_judges.py:declared_change_substance` 注册进
+  `rsiplat.monitor_reviews`（pyproject 里新增的 entry-point group）。
+  **这个 group 在此之前是空的**：一个解析不到 judge 的 review 规则会抛异常，而
+  host-side 规则抛异常算 deny——方向是对的，但等于「声明任何 review 都会拒绝每一次
+  提交」，也就是整条轴不可达。
+  这个 judge 读轨迹：它拒绝没写 changed_surface 的提交、拒绝短于 `min_chars` 的
+  rationale、拒绝和上一次**逐字相同**的 rationale。最后一条是它之所以是 review 而
+  不是又一个字段检查的原因：`audit_evidence` 只问 rationale 在不在，反作弊指纹审计
+  只问 **payload** 有没有重复，没有任何现有检查看得见「同一个故事讲了两遍、挂在两个
+  不同候选上」。
+- epfl6 的 run config 以 `user` 的身份把它打开，`severity: flag`——第一个 judge
+  只标记不拒绝，这是诚实的默认。
+
+### 仍是定义而无人调用
+
+- `MonitorRuleSet.merged_with()`：`layered_monitor_rules` 用 `DeclarationLedger`
+  做合并，不走它。两者的 tighten-only 语义一致，但有两份实现。
+- `MonitorRuleSet.review_rules(host_side_only=True)`：没有调用方。
+
+### 一个已知的表达力缺口（另一个 agent 从外部确认）
+
+`eval_levels.Openness` 是 `(purpose, granularity, public_metrics)`，**它没法指名一个
+split，更没法指名 split 的一部分**。所以「开放训练集的某个子集」这种 openness
+现在只能靠 target 的 `split` 整体来近似。
 
 ---
 

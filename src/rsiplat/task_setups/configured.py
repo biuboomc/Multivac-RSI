@@ -135,7 +135,7 @@ class ConfiguredTaskSetup:
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
                  final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None,
                  baseline_before_agent=False, improvement_objects=None,
-                 invocation_levels=None):
+                 invocation_levels=None, monitor_rules=None):
         _keys(evaluation, ("plugin", "options"), "evaluation")
         if type(baseline_before_agent) is not bool:
             raise ValueError("baseline_before_agent must be a boolean")
@@ -170,6 +170,21 @@ class ConfiguredTaskSetup:
         self.object_roots = {str(name): ref for name, ref in dict(improvement_objects or {}).items()}
         for name, ref in self.object_roots.items():
             _split_ref(ref, "improvement_objects." + name)
+        # Monitor rules this run contributes beside the task package's own.
+        # Only the user and an algorithm may declare one from here: the task's
+        # rules come from its package and the platform's from the platform, so
+        # a run config claiming either would be a file naming its own author.
+        self.monitor_sources = tuple(
+            (name, spec) for name, spec in dict(monitor_rules or {}).items())
+        for name, spec in self.monitor_sources:
+            if name not in {"user", "algorithm"}:
+                raise ValueError("monitor_rules may be declared here by 'user' or 'algorithm'; "
+                                 f"{name!r} cannot -- the task's rules come from its package "
+                                 "and the platform's from the platform")
+            if isinstance(spec, str):
+                _split_ref(spec, "monitor_rules." + name)
+            elif not isinstance(spec, dict):
+                raise ValueError(f"monitor_rules.{name} is a path reference or a rules object")
         # Invocation levels this run performs besides the billed gate score
         # (``rsiplat.eval_levels``). Declaring none is every run before this.
         from rsiplat.eval_levels import load_invocation_level
@@ -544,6 +559,10 @@ class ConfiguredTaskSetup:
                                                    adapter_registry=self.registry, journal=host.trajectory_journal(),
                                                    resume=resume, object_ledger=ledger,
                                                    levels=self.invocation_levels,
+                                                   monitor_sources=tuple(
+                                                       (name, self._resolve(spec)
+                                                        if isinstance(spec, str) else spec)
+                                                       for name, spec in self.monitor_sources),
                                                    object_roots={name: self._resolve(ref)
                                                                  for name, ref in self.object_roots.items()})
         for reference_id, spec in self.references_config.items():
