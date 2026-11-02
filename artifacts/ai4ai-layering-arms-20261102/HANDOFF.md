@@ -66,32 +66,38 @@ the controller-side wait for a lease that can never be scheduled.
 
 | run id | arm | repeat | agent job | state | raw metric |
 |---|---|---|---|---|---|
-| `ai4ai-single-20261102a` | single-layer | 1 of 3 | `rsi-20261102-152024-884ec7-25639689` | launched 2026-11-02 15:20 UTC+8, controller pid 2263912, commit 45fbd54e | pending |
+| `ai4ai-single-20261102a` | single-layer | 1 of 3 | `rsi-20261102-152024-884ec7-25639689` | **FAILED 15:50 UTC+8, never scheduled.** `provisioning_s` 1801.4, `infra_failure` "role=agent never became ready within 1800s of provisioning". Pod Stopped, lease released, controller exited. Launched from commit 45fbd54e | none |
+| `ai4ai-single-20261102b` | single-layer | 1 of 3, relaunch | `rsi-20261102-155611-99f917-72997423` | launched 2026-11-02 15:56 UTC+8, controller pid 2309298, commit ed349c39 (carries the node-selector fix) | pending |
 
-**State when this session ended.** At 6m05s the agent lease was still
-`starting`, `agent_lease_ready.json` did not exist, the ledger held two notes
-and no lease, and the trajectory held exactly two events --
-`agent_session_start` and `agent_runtime_role`. `rjob get` reported phase
-Inqueue with the replica STARTING. That is the same shape as the three arms that
-died yesterday, and well past the 52-198 s healthy range, so it should not be
-waited out.
+**Why `-20261102a` never scheduled, and the deadline working.** For thirty
+minutes `rjob events` read
 
-The difference is that this one is bounded. The run was launched from snapshot
-`platform-snapshot-45fbd54e`, which carries `DEFAULT_PROVISIONING_TIMEOUT_S =
-1800.0`, so the gateway ends it as an `infra_failure` naming the role and the
-deadline within half an hour instead of holding on for 13h54m. **Read the
-outcome rather than assuming either way**: if it provisioned late it is running
-normally, and if it timed out the ledger says so in one line.
+```
+0/1936 nodes are unavailable: 1936 task node selector does not match node labels
+```
 
-No further repeat was launched. One arm has to reach a round before the rest go
-out, and this one had not.
+`rjob_rlaunch` defaults `private_machine` to `"group"` and nothing under
+`examples/` had ever overridden it, so every lease asked for its charged group's
+private machines. `project` has none labelled today, although it did yesterday:
+the earlier ai4ai runs held agent leases for hours. So this is cluster state,
+not a standing defect, and the empty string is the documented escape -- which
+also matches how GPU work here is meant to be submitted, without
+`--private-machine` at all. `compute_shared_nodes_ready_1800` sets it, in both
+arms, so the placement change cannot separate them.
 
-**The 52-198 s healthy range may not apply to this lease.** Those numbers come
-from CPU jobs in the shared pool; this is a 0-GPU agent worker in the
-`project` group, and it stayed Inqueue/STARTING for over nine minutes, roughly
-three times the slowest healthy observation, while the control plane reported
-the provisioning path as healthy. Treat the healthy range as per-pool until
-someone measures this one.
+The provisioning deadline did exactly what it was added for: `provisioning_s`
+**1801.4** against the 1800 s bound, ledger note *role=agent never became ready
+within 1800s of provisioning*, recorded as `infra_failure` rather than TIMEOUT
+so the unusable lease is not billed as held time, pod Stopped and lease
+released, controller exited. Compare the three arms yesterday at 50072 s: the
+same condition, ended **27.8x sooner** and with a one-line diagnosis instead of
+silence.
+
+**The 52-198 s healthy range did not apply to this lease, and the reason is now
+known.** It was not slow provisioning; it was a selector that could never
+match, which no waiting would have resolved. A lease that is still Inqueue after
+a few minutes should be read as unschedulable and its `rjob events` checked,
+rather than waited out.
 
 **Why the configured `ready_timeout_s` never bounded the dead arms.** Traced,
 and it matters for reading any future hang. There are two different readiness
