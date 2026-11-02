@@ -156,13 +156,20 @@ class SshTunnel:
 
 
 #: Seconds a lease may stay PROVISIONING before it is failed as never-ready.
-#: The three control arms lost 13h54m each at this stage with queued_s ~0, so
-#: admission was instant and provisioning never completed. A healthy pod on this
-#: cluster reaches RUNNING in well under a minute, and the agent leases already
-#: bound their backend-side readiness wait at 1800s, so an hour is generous for
-#: the transition and still 14x shorter than the observed loss. This is a policy
-#: number, not a measured constant: raise it if a legitimate queue can exceed it.
-DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
+#:
+#: Measured on this cluster 2026-11-02. Healthy provisioning took 52.3, 67.2 and
+#: 67.6 s (epfl6-single-20261102a) and 198.1 s (adapter-smoke-20261102); the
+#: three dead control arms took 50072 s. Healthy and wedged are separated by
+#: more than two orders of magnitude, so the exact threshold matters far less
+#: than having one: 1800 s sits ~9x above the slowest healthy observation and
+#: ~28x below the hang. It is also the value the run configurations already use
+#: for the backend-side readiness wait, so the stack states one number for how
+#: long a lease may take to become usable.
+#:
+#: This is still a policy number. Raise it if a legitimate queue here can
+#: exceed half an hour -- the runs measured above queued for ~0 s, so queueing
+#: is accounted separately and did not contribute.
+DEFAULT_PROVISIONING_TIMEOUT_S = 1800.0
 
 
 # Env keys an agent may never set on exec(); policy always wins.

@@ -78,7 +78,7 @@ repeats is the Agent's own nondeterminism.
 * formal evaluation (1 GPU, shared pool): `ai4ai-formal-<date>-<time>-<hash>-<n>`
 
 `rjob list/get/events/logs/delete` take **no** namespace flag — use
-`KUBEBRAIN_NAMESPACE=example-namespace rjob ...`, and `rjob logs job <name>`.
+`KUBEBRAIN_NAMESPACE={site:cpu_namespace} rjob ...`, and `rjob logs job <name>`.
 
 ## How to read a result
 
@@ -124,8 +124,17 @@ Budgeted cost of one repeat, from the package: 3 proxy attempts plus a final
   `ctrl-epfl6/tasr26/iea37-20261101b` each sat 13h54m
   (`provisioning_s` 50072, `queued_s` ~0, no `agent_lease_ready.json`, zero
   `lease.exec`) and ended only when the backend lost the lease. There is now a
-  provisioning deadline, default 3600 s, settable per task package as
-  `extra.provisioning_timeout_s`; 0 disables it.
+  provisioning deadline, settable per task package as
+  `extra.provisioning_timeout_s`; 0 disables it. The default is **1800 s**,
+  against measured healthy provisioning of 52-198 s on this cluster
+  (`epfl6-single-20261102a`, `adapter-smoke-20261102`) and 50072 s for the
+  hang -- about 9x above healthy and 28x below the failure.
+
+  **So read your own arm's provisioning against that.** About a minute is
+  normal; past a few minutes something is wrong and it should not be waited
+  out. The provisioning path was healthy when these arms were prepared, so the
+  14-hour hang was a transient cluster condition rather than a standing
+  breakage.
 * **A lease that connects and then does nothing.** `8bc385ec` added an
   inactivity deadline to `SshSessionChannel` plus
   `scripts/gpu_lease_watchdog.py` (`--window-s`, default 1200), which requires
