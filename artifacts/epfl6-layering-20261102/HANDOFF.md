@@ -57,6 +57,16 @@ run id.
 Evaluator pods for that run are named `epfl6-eval-20261102-*`; they are
 short-lived shard workers (four shards), so seeing one STOPPED is normal.
 
+State of that seed when it was handed over, about 25 minutes in: agent pod
+RUNNING, bound to a node 40 s after submit, `baseline-solver` evaluated
+(`reference_completed`, which is where the 1.9256 reference comes from), zero
+`infra_failure` entries in `ledger.jsonl`, and verified by its process list to
+be running `solve.py` on `mult64.aig` with two `yosys-abc` workers. No scored
+attempt yet -- the first round in the comparable run landed about 1 h 15 m in,
+and this target needs at least five before its held-out evaluation runs. So
+this seed has **no `mean_lut_ratio` of its own yet**; whoever picks it up reads
+one off the files listed below.
+
 Add a row here for every further seed **before** submitting it.
 
 ## The remaining seeds, and the exact command for each
