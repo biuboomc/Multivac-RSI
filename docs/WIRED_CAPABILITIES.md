@@ -264,7 +264,21 @@ split，更没法指名 split 的一部分**。所以「开放训练集的某个
 
 ---
 
-## 四、让 runner 走 `steps()` —— **本轮没做**
+## 四、让 runner 走 `steps()` —— **本轮没做；2026-11-03 已做**
+
+> 后注（2026-11-03）：这一条已经做了，做在 `src/rsiplat/loop_runner.py`，
+> 不在这一轮里。它解析 `OPERATION_GROUP`（`rsiplat.loop_operations`）里的每个
+> operation、按 `CYCLE_ORDER` 排步、**只**把声明过的 `inputs` 按名字交给对应
+> 的那一步、拒绝没有返回声明过 `outputs` 的步、给每个被 `Operation.covers`
+> 覆盖的位置记一条 `PositionCredit`，并把 `newloop` 当作另一圈来执行。
+> `run_config` 现在带 `loop` 字段。三个 CPU job（2026-11-03，见
+> `artifacts/loop-runner/HANDOFF.md`）在 epfl6 上跑过 fine-grained、
+> coarse-grained 和分层三条路径。下面这段是当时的记录，保留原样。
+>
+> 下面提到的三处再锚定仍然没做：`schedule` / `stalled` 仍只读
+> `int(view["round"])`，`control/layer/history.json` 仍是 `rounds[].score`，
+> 轮边界仍是一对 held/released。`fanout` 的步坐标也仍然没有——runner 现在
+> 直接**拒绝** `fanout > 1`，而不是悄悄跑一次。
 
 这一条明确没有做，而不是做了一半。`LoopStructure.steps()`
 （`src/rsiplat/loop_structure.py:354`）在本轮结束时**仍然只被它自己的模块调用**：
