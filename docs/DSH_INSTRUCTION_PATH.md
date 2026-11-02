@@ -79,7 +79,41 @@ result = execute_human_step(operation, step, desk=desk)
 request and said no, versus nobody answered. A loop that cannot tell those
 apart cannot decide whether asking again is worth anything. `unreturned` is an
 **outcome and not an error** — an external experiment that never comes back is
-the ordinary case, and the lap has to end anyway.
+the ordinary case.
+
+### What the run does about the silence
+
+The deadline makes an unanswered request survivable; it does not say what
+happens next, and for a while nothing did. The lap ended `unreturned`,
+`record()` refused to write a number nobody reported, and the run went on —
+defensible, but never a decision, because there was nothing to decide it with.
+All three answers are now sayable, and the run says which:
+
+| `unreturned` | what happens |
+| --- | --- |
+| `re_ask` | the request is reopened for another `deadline_s`, up to `re_asks` more times; the outcome's note records how many times it asked. Worth something when nobody saw the request, worth nothing when somebody saw it and will not answer — which is what `declined` already distinguishes |
+| `carry_forward` | the lap ends with the candidate unmeasured and the run goes on. **The default**, because it is exactly what used to happen, so naming the policy changes no existing run |
+| `stop` | the run ends. The outcome is written to the desk *first* and `OutsideStepStopped` is raised after, so a run that stops here can still say what it asked for and how long it waited. Not a `HumanStepError`: nothing was asked wrongly |
+
+A run states these, together with the deadline, under its configured task
+setup — `task_setup.options.overrides.outside_step` with `deadline_s`,
+`unreturned` and `re_asks`. They land in `TaskSpec.extra["outside_step"]`, part
+of the frozen run authority like every other override, and come back out
+through `OutsidePolicy.from_task()`:
+
+```python
+from rsiplat.human_step import OutsidePolicy, execute_human_step
+
+result = execute_human_step(operation, step, desk=desk,
+                            policy=OutsidePolicy.from_task(host.task))
+```
+
+Before this the three were reachable from an operation's `options` and from a
+caller's arguments and from a task package, and from nowhere a run
+configuration could state — so the one place a deployer writes could not say
+how long to wait or what silence means. The order of precedence is narrowest
+first: the operation, then an explicit argument, then the run, then the module
+default.
 
 ### How a person answers
 

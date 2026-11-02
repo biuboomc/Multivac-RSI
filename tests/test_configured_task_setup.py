@@ -379,11 +379,58 @@ def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin
             assert target.get("stop", stop) == stop
 
 
+def test_the_two_waiting_limits_are_settable_per_run(tmp_path, plugin):
+    """Both used to be package-only. The gateway already read
+    `provisioning_timeout_s` off `TaskSpec.extra`, but `overrides` did not
+    accept it, so the only way to set it was to edit the task package every
+    run on that package shares; the outside-step deadline was not reachable
+    from a run configuration at all."""
+    from rsiplat.human_step import OutsidePolicy, Unreturned
+    config, package = _package(tmp_path)
+    overrides = {"provisioning_timeout_s": 240,
+                 "outside_step": {"deadline_s": 3600, "unreturned": "stop"}}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    package = setup.prepare_package(package)
+    spec = package.task_spec
+    assert spec.extra["provisioning_timeout_s"] == 240
+    assert spec.extra["outside_step"] == {"deadline_s": 3600, "unreturned": "stop"}
+    policy = OutsidePolicy.from_task(spec)
+    assert policy.deadline_s == 3600.0 and policy.unreturned is Unreturned.STOP
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
+                                  config.run_dir, defer_evaluation=True)
+    try:
+        assert host.gateway._provisioning_timeout_s == 240.0
+    finally:
+        host.close()
+
+
+def test_a_run_can_switch_the_provisioning_deadline_off(tmp_path, plugin):
+    """0 disables it, the same convention the inactivity deadline uses, and a
+    run has to be able to say so without the package saying it."""
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"provisioning_timeout_s": 0}})
+    package = setup.prepare_package(package)
+    assert package.task_spec.extra["provisioning_timeout_s"] == 0
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
+                                  config.run_dir, defer_evaluation=True)
+    try:
+        assert host.gateway._provisioning_timeout_s == 0.0
+    finally:
+        host.close()
+
+
 @pytest.mark.parametrize("overrides, message", [
     ({"budget": {"gpus": 1}}, "unknown fields"),
     ({"budget": {"gpu_s": -1}}, "non-negative"),
     ({"stop": {"mode": "attempts", "min_attempts": 3, "max_attempts": 1}}, "max_attempts"),
     ({"limits": {}}, "unknown fields"),
+    ({"provisioning_timeout_s": -1}, "non-negative"),
+    ({"provisioning_timeout_s": "soon"}, "non-negative"),
+    ({"provisioning_timeout_s": True}, "non-negative"),
+    ({"outside_step": 5}, "must be an object"),
+    ({"outside_step": {"deadline": 60}}, r"overrides\.outside_step has unknown fields"),
+    ({"outside_step": {"unreturned": "ignore"}}, "unreturned must be one of"),
+    ({"outside_step": {"unreturned": "re_ask", "re_asks": 0}}, "carry_forward spelled misleadingly"),
 ])
 def test_invalid_overrides_are_rejected(tmp_path, plugin, overrides, message):
     with pytest.raises(ValueError, match=message):

@@ -21,6 +21,29 @@ sees (``evaluation``). The effective values are part of the frozen run
 authority and pass the same checks as package values; a plugin that requires
 a package setting (for example service-only training) still rejects the run.
 
+Two waiting limits are overridable here as well, and neither was reachable from
+a run configuration before -- only by editing the task package, which is the
+wrong place for a number that belongs to one run:
+
+``provisioning_timeout_s``
+    How long a lease may stay PROVISIONING before it is called unusable
+    (``rsiplat.compute.gateway``). ``0`` disables the deadline. It matters
+    because this is the deadline that ends a lease that never becomes usable:
+    healthy provisioning here takes 52 to 198 seconds, and the arms that
+    produced this setting sat on that condition for 50072.
+
+``outside_step``
+    The policy for a position the platform does not perform
+    (``rsiplat.human_step``): ``deadline_s`` is how long the lap waits for an
+    answer, and ``unreturned`` is what happens when none arrives --
+    ``re_ask`` (``re_asks`` more times), ``carry_forward`` unmeasured, or
+    ``stop``. ``carry_forward`` is the default because it is what the platform
+    already did.
+
+Both land in ``TaskSpec.extra`` under their own key, which is where the gateway
+and ``human_step.OutsidePolicy.from_task`` read them, so they are part of the
+frozen run authority like every other override here.
+
 ``improvement_objects`` binds each object the task package declares
 (``rsiplat.improvement_object``) to the root its parts live at, by the same
 path references; the Broker then records a version of each at every round and
@@ -47,6 +70,11 @@ from rsiplat.task_evaluation import TaskContext, load_task_evaluation
 
 _ROOTS = ("package", "source", "workspace", "private")
 _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation")
+#: Per-run waiting limits. Each is a cap on how long the run waits for
+#: something it does not control, so neither is budget (which is what the run
+#: may spend) nor access policy (which is what it may ask for), and each lands
+#: in ``TaskSpec.extra`` under its own name rather than in a group of its own.
+_LIMITS = ("provisioning_timeout_s", "outside_step")
 _FRAMEWORK = "framework:"
 BASELINE_RETRIES = 2
 
@@ -84,6 +112,28 @@ def _check_access(overrides):
         goals = evaluation.get("metrics", [])
         if not isinstance(goals, (list, tuple)) or any(not isinstance(goal, dict) or not goal.get("id") for goal in goals):
             raise ValueError("overrides.evaluation.metrics must list metric goals with an id")
+
+
+def _check_limits(overrides):
+    """Refuse a waiting limit the run cannot mean, before the run starts.
+
+    Both of these are read far from here -- one by the gateway when a lease is
+    provisioned, one by the outside desk when a lap waits -- and a run that
+    only finds out there is no such key as ``deadline`` when a person has
+    already been asked to deploy something has found out too late.
+    """
+    if "provisioning_timeout_s" in overrides:
+        value = overrides["provisioning_timeout_s"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise ValueError("overrides.provisioning_timeout_s must be a non-negative number"
+                             " of seconds, or 0 to disable the deadline")
+    if "outside_step" in overrides:
+        from rsiplat.human_step import POLICY_KEYS, OutsidePolicy
+        try:
+            raw = dict(overrides["outside_step"])
+        except (TypeError, ValueError) as error:
+            raise ValueError("overrides.outside_step must be an object") from error
+        OutsidePolicy.from_mapping(_keys(raw, POLICY_KEYS, "overrides.outside_step"))
 
 
 def _keys(raw, allowed, label):
@@ -140,8 +190,10 @@ class ConfiguredTaskSetup:
         if type(baseline_before_agent) is not bool:
             raise ValueError("baseline_before_agent must be a boolean")
         self.baseline_before_agent = baseline_before_agent
-        self.overrides = _keys(dict(overrides or {}), ("budget", "stop", *_ACCESS), "overrides")
+        self.overrides = _keys(dict(overrides or {}), ("budget", "stop", *_ACCESS, *_LIMITS),
+                               "overrides")
         _check_access(self.overrides)
+        _check_limits(self.overrides)
         self.framework_images = None
         if "budget" in self.overrides:
             from dataclasses import fields
@@ -359,6 +411,9 @@ class ConfiguredTaskSetup:
             spec = replace(spec, budget=replace(spec.budget, **thaw_json(self.overrides["budget"])))
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
+        for key in _LIMITS:
+            if key in self.overrides:
+                spec = replace(spec, extra={**spec.extra, key: thaw_json(self.overrides[key])})
         if ("stop" in self.overrides or "evaluation" in self.overrides) and spec.extra.get("evaluation_goals"):
             spec = replace(spec, extra={**spec.extra, "evaluation_goals": self._goals(spec.extra["evaluation_goals"])})
         if any(key in self.overrides for key in _ACCESS[:4]):

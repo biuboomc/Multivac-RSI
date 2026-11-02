@@ -6,15 +6,22 @@ import json
 import pytest
 
 from rsiplat.evidence_kind import EvidenceKind, EvidenceKindError, kind_of, one_kind
+from types import SimpleNamespace
+
 from rsiplat.human_step import (
     DEFAULT_DEADLINE_S,
+    DEFAULT_RE_ASKS,
+    DEFAULT_UNRETURNED,
     OPTION_KEYS,
     OUTCOME_FILE,
     HumanStepError,
     Outcome,
     OutsideDesk,
+    OutsidePolicy,
     OutsideRequest,
     OutsideResult,
+    OutsideStepStopped,
+    Unreturned,
     execute_human_step,
     execute_outside_step,
     main,
@@ -370,6 +377,140 @@ def test_reopening_the_same_step_is_not_a_collision(tmp_path):
     desk.open(request, now=clock)
     desk.open(request, now=clock)
     assert desk.opened(request.step) == request
+
+
+# ------------------------------------- and what the run does about the silence
+def test_an_unanswered_lap_carries_forward_by_default_because_that_is_what_it_did(tmp_path):
+    """The default is the behaviour this module already had, now named.
+
+    Nothing changes for a run that says nothing: the lap ends `unreturned`, the
+    outcome is recorded, and `record` still refuses to turn silence into a
+    measurement. That is the whole reason `carry_forward` and not `re_ask` is
+    the default -- a default that changed behaviour would be a decision taken on
+    behalf of every run already written."""
+    clock = Clock()
+    desk = OutsideDesk(tmp_path / "desk")
+    result = execute_outside_step(deploy_op(deadline_s=60), deploy_step(), desk=desk,
+                                  now=clock, sleep=clock.sleep, poll_s=10)
+    assert result.outcome is Outcome.UNRETURNED
+    assert result.request.unreturned is Unreturned.CARRY_FORWARD is DEFAULT_UNRETURNED
+    recorded = json.loads((desk.folder(result.request) / OUTCOME_FILE).read_text())
+    assert recorded["outcome"] == "unreturned"
+    assert recorded["request"]["unreturned"] == "carry_forward"
+    assert "asked" not in result.note, "one ask is not worth a note"
+    assert sum(clock.slept) == pytest.approx(60.0), "one deadline of waiting"
+
+
+def test_re_ask_opens_the_request_again_for_another_deadline(tmp_path):
+    """`re_asks` extra windows, and the outcome says how many times it asked --
+    two identical request files would otherwise leave that to be inferred."""
+    clock = Clock()
+    desk = OutsideDesk(tmp_path / "desk")
+    operation = deploy_op(deadline_s=60, unreturned="re_ask", re_asks=2)
+    result = execute_outside_step(operation, deploy_step(), desk=desk,
+                                  now=clock, sleep=clock.sleep, poll_s=10)
+    assert result.outcome is Outcome.UNRETURNED
+    assert "asked 3 times under the re_ask policy" in result.note
+    assert sum(clock.slept) == pytest.approx(180.0), "three deadlines, not one"
+
+
+def test_re_ask_stops_asking_the_moment_somebody_answers(tmp_path):
+    clock = Clock()
+    desk = OutsideDesk(tmp_path / "desk")
+    step = deploy_step()
+    answered = {"done": False}
+
+    def tick(seconds):
+        clock.sleep(seconds)
+        if clock.now >= 1090.0 and not answered["done"]:
+            report(desk.root, step.id, value=1.401, reported_by="operator", now=clock)
+            answered["done"] = True
+
+    operation = deploy_op(deadline_s=60, unreturned="re_ask", re_asks=5)
+    result = execute_outside_step(operation, step, desk=desk, now=clock, sleep=tick,
+                                  poll_s=10)
+    assert result.outcome is Outcome.RETURNED and result.value == pytest.approx(1.401)
+    assert "asked 2 times" in result.note
+    assert result.waited_s == pytest.approx(30.0), "the window that was answered"
+
+
+def test_stop_ends_the_run_but_only_after_the_outcome_is_on_the_desk(tmp_path):
+    """Recorded first, then raised. A run that stops here still has to be able
+    to say what it asked for and how long it waited, and `OutsideStepStopped` is
+    deliberately not a `HumanStepError`: nothing was asked wrongly."""
+    clock = Clock()
+    desk = OutsideDesk(tmp_path / "desk")
+    operation = deploy_op(deadline_s=60, unreturned="stop")
+    with pytest.raises(OutsideStepStopped) as caught:
+        execute_outside_step(operation, deploy_step(), desk=desk, now=clock,
+                             sleep=clock.sleep, poll_s=10)
+    assert not isinstance(caught.value, HumanStepError)
+    assert caught.value.result.outcome is Outcome.UNRETURNED
+    recorded = json.loads((desk.folder(caught.value.result.request) / OUTCOME_FILE).read_text())
+    assert recorded["outcome"] == "unreturned" and recorded["request"]["unreturned"] == "stop"
+
+
+def test_stop_is_about_silence_and_not_about_the_answer(tmp_path):
+    """A declined request is an answer: somebody read it and said no. Only
+    `unreturned` reaches the policy, which is the distinction `Outcome` was
+    built to keep."""
+    clock = Clock()
+    desk = OutsideDesk(tmp_path / "desk")
+    step = deploy_step()
+
+    def tick(seconds):
+        clock.sleep(seconds)
+        report(desk.root, step.id, declined=True, reported_by="operator", now=clock)
+
+    result = execute_outside_step(deploy_op(deadline_s=60, unreturned="stop"), step,
+                                  desk=desk, now=clock, sleep=tick, poll_s=10)
+    assert result.outcome is Outcome.DECLINED
+
+
+def test_the_policy_is_read_off_the_frozen_task_spec(tmp_path):
+    """Where the three settings are *set*: a run configuration's
+    `task_setup.options.overrides.outside_step`, which lands in
+    `TaskSpec.extra["outside_step"]` and is read back here. Before this they
+    were reachable from an operation and from a caller and from nowhere a run
+    configuration could state, so the one place a deployer writes could not say
+    how long to wait or what silence means."""
+    assert OutsidePolicy.from_task({}) == OutsidePolicy(
+        deadline_s=DEFAULT_DEADLINE_S, unreturned=DEFAULT_UNRETURNED, re_asks=DEFAULT_RE_ASKS)
+    spec = SimpleNamespace(extra={"outside_step": {"deadline_s": 3600,
+                                                    "unreturned": "re_ask", "re_asks": 2}})
+    policy = OutsidePolicy.from_task(spec)
+    assert (policy.deadline_s, policy.unreturned, policy.re_asks) == (3600.0, Unreturned.RE_ASK, 2)
+    assert policy.to_dict() == {"deadline_s": 3600.0, "unreturned": "re_ask", "re_asks": 2}
+
+    request = request_from_operation(deploy_op(), deploy_step(), policy=policy, opened_at=0.0)
+    assert request.deadline_s == 3600.0 and request.unreturned is Unreturned.RE_ASK
+    assert request.re_asks == 2
+    # Narrowest wins: one operation still overrides the run it is in.
+    narrowed = request_from_operation(deploy_op(deadline_s=30, unreturned="stop"),
+                                      deploy_step(), policy=policy, opened_at=0.0)
+    assert narrowed.deadline_s == 30.0 and narrowed.unreturned is Unreturned.STOP
+
+
+@pytest.mark.parametrize("raw, message", [
+    ({"deadline": 60}, "states what nothing reads"),
+    ({"unreturned": "ignore"}, "unreturned must be one of"),
+    ({"unreturned": "re_ask", "re_asks": 0}, "carry_forward spelled misleadingly"),
+    ({"re_asks": -1}, "must not be negative"),
+    ({"re_asks": 1.5}, "whole number"),
+    ({"deadline_s": 0}, "holds every lap"),
+    ("carry_forward", "is an object"),
+])
+def test_a_policy_that_cannot_be_meant_is_refused(raw, message):
+    with pytest.raises(HumanStepError, match=message):
+        OutsidePolicy.from_mapping(raw)
+
+
+def test_a_misspelled_policy_option_on_an_operation_is_refused():
+    """Same reason the deadline's misspelling is refused: `unreturnd` would
+    silently mean carry forward, which is the one outcome nobody would notice."""
+    with pytest.raises(HumanStepError, match="states options nothing reads"):
+        request_from_operation(deploy_op(unreturnd="stop"), deploy_step())
+    assert {"unreturned", "re_asks"} <= set(OPTION_KEYS)
 
 
 def test_a_poll_interval_of_zero_is_refused_rather_than_spinning(tmp_path):

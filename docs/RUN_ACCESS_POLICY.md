@@ -14,6 +14,8 @@
 | Agent 看到的评测指标 | `overrides.evaluation.metrics` | 按 `id` 合并到评测目标：已有指标更新字段，新指标追加；`public: true` 的指标进入 `last-result` 与 `task-view`。指标必须是评测器回执里有的 |
 | 反馈粒度 | `overrides.evaluation.feedback` | `aggregate` 或 `none` |
 | 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有 |
+| 租约停在 PROVISIONING 的上限 | `task_setup.options.overrides.provisioning_timeout_s` | 秒，`0` 关掉这个判定。它结束的是一个**永远不会变得可用**的租约：这里健康的 provisioning 是 52–198 秒，而出问题的那几个臂在这个条件上停了 50072 秒。网关原本只从任务包的 `extra` 读它，所以在此之前只能改任务包——那是把一个属于单次运行的数字写在所有运行共用的地方 |
+| 平台自己不执行的那个位置 | `task_setup.options.overrides.outside_step.deadline_s`、`.unreturned`、`.re_asks` | `deadline_s` 是这一圈等多久（默认一天）。`unreturned` 是**没人回答时怎么办**，这件事在此之前没有任何策略可言：`re_ask`（重新张贴，再等 `re_asks` 个截止期）、`carry_forward`（这一圈不带测量结果地结束，继续往下走）、`stop`（结束整个运行；在把结果写到桌面上之后抛 `OutsideStepStopped`）。默认 `carry_forward`，因为这正是平台原来的行为，换一个默认等于替所有已写好的运行做决定。单个 operation 自己的 `options` 仍然比本次运行优先。见 [DSH_INSTRUCTION_PATH.md](DSH_INSTRUCTION_PATH.md) |
 | 分层的介入节奏、最少轮数 | `layer` 插件的 `layers[].activation`、`base_patch` 中的 `overrides.stop` | 见 [MULTILAYER_RSI.md](MULTILAYER_RSI.md) |
 
 ## 规则

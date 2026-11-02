@@ -44,7 +44,36 @@ experiment, so :data:`DEFAULT_DEADLINE_S` is a default and not a decision. One
 day: long enough for a person in another timezone to see the request and answer
 the next working morning, short enough that a request nobody noticed does not
 hold a lap -- and the lease under it -- open for a week. An operation overrides
-it in ``options["deadline_s"]`` and a caller overrides it per call.
+it in ``options["deadline_s"]``, a caller overrides it per call, and -- as of
+this change -- a run overrides it in configuration, at
+``task_setup.options.overrides.outside_step.deadline_s``, which
+:meth:`OutsidePolicy.from_task` reads back off the frozen ``TaskSpec``. Until
+that last one existed the deadline was settable from code and from a task
+package and from nowhere a run configuration could reach, so the one place a
+deployer actually writes could not state it.
+
+And so is what to do about silence
+----------------------------------
+
+A deadline makes an unanswered request survivable. What happens *next* was not
+a policy anywhere: the lap ended ``unreturned``, :meth:`OutsideResult.record`
+refused to write a number nobody reported, and the run went on. That is a
+defensible thing to do, but it was never a decision -- there was nothing to
+decide it with. :class:`Unreturned` is the decision, with all three answers
+sayable:
+
+* ``re_ask`` -- open the request again, for another deadline's worth of
+  waiting, up to ``re_asks`` times. Worth something when nobody saw the
+  request; worth nothing when somebody saw it and will not answer, which is
+  what ``declined`` already distinguishes.
+* ``carry_forward`` -- end the lap with the candidate unmeasured and go on.
+* ``stop`` -- end the run, by raising :class:`OutsideStepStopped` after the
+  outcome has been recorded. A loop whose only measure comes from outside
+  cannot choose a next candidate without it, and continuing anyway would be
+  pretending to improve.
+
+``carry_forward`` is the default because it is exactly what already happened,
+so naming the policy changes no existing run's behaviour.
 """
 
 from __future__ import annotations
@@ -54,7 +83,7 @@ import json
 import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -69,14 +98,38 @@ DEFAULT_DEADLINE_S = 86400.0
 #: How often the desk looks for a deposited result while waiting.
 DEFAULT_POLL_S = 5.0
 
+
+class Unreturned(str, enum.Enum):
+    """What a loop does with a lap whose outside step nobody answered."""
+
+    RE_ASK = "re_ask"
+    CARRY_FORWARD = "carry_forward"
+    STOP = "stop"
+
+
+#: What silence means when nothing says. Carrying forward is what the platform
+#: already did, so this default changes nothing and the other two become
+#: sayable; see the module docstring for why each is worth having.
+DEFAULT_UNRETURNED = Unreturned.CARRY_FORWARD
+
+#: How many *extra* deadlines ``RE_ASK`` is worth. One: the second ask is the
+#: cheap test of "nobody saw it", and the third waits twice as long for the
+#: same silence.
+DEFAULT_RE_ASKS = 1
+
 REQUEST_FILE = "request.json"
 RESULT_FILE = "result.json"
 OUTCOME_FILE = "outcome.json"
 
 #: The option keys an outside operation may carry. An option nothing reads is
-#: refused, because a misspelled ``deadline_s`` silently means "wait a day".
+#: refused, because a misspelled ``deadline_s`` silently means "wait a day" --
+#: and a misspelled ``unreturned`` silently means "carry on unmeasured".
 OPTION_KEYS: tuple[str, ...] = ("asks", "metric", "objective", "evidence_kind",
-                                "deadline_s", "note")
+                                "deadline_s", "unreturned", "re_asks", "note")
+
+#: The keys a run's outside-step policy may state. Same reason as above, and
+#: the same three values a single operation can override.
+POLICY_KEYS: tuple[str, ...] = ("deadline_s", "unreturned", "re_asks")
 
 #: What a performer's result is marked when the operation does not say.
 DEFAULT_EVIDENCE: Mapping[Performer, EvidenceKind] = {
@@ -89,6 +142,23 @@ OBJECTIVES: tuple[str, ...] = ("", "minimize", "maximize")
 
 class HumanStepError(ValueError):
     """A request that cannot be asked, or a result that cannot be an answer."""
+
+
+class OutsideStepStopped(Exception):
+    """The run stops here: nobody answered, and this run's policy is ``stop``.
+
+    Not a :class:`HumanStepError` -- nothing was asked wrongly and nothing
+    invalid came back. The outcome is recorded on the desk before this is
+    raised, so a caller that catches it can still say what was asked and for
+    how long; ``result`` carries it.
+    """
+
+    def __init__(self, result: "OutsideResult") -> None:
+        self.result = result
+        super().__init__(
+            "step " + repr(result.request.step) + " went unreturned after "
+            + ("%g" % result.waited_s) + "s and this run's unreturned policy is "
+            + Unreturned.STOP.value)
 
 
 class Outcome(str, enum.Enum):
@@ -115,6 +185,24 @@ def _slug(step_id: str) -> str:
     return cleaned or "step"
 
 
+def _unreturned(value: Any) -> Unreturned:
+    try:
+        return Unreturned(value)
+    except ValueError as exc:
+        raise HumanStepError(
+            "unreturned must be one of "
+            + ", ".join(member.value for member in Unreturned)
+            + f", not {value!r}") from exc
+
+
+def _re_asks(value: Any, label: str = "re_asks") -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HumanStepError(f"{label} must be a whole number of extra asks, not {value!r}")
+    if value < 0:
+        raise HumanStepError(f"{label} must not be negative, and {value} is")
+    return value
+
+
 def _finite(value: Any, label: str) -> float:
     try:
         number = float(value)
@@ -138,6 +226,12 @@ class OutsideRequest:
     evidence: EvidenceKind = EvidenceKind.REAL_DEPLOYMENT
     inputs: tuple[str, ...] = ()
     deadline_s: float = DEFAULT_DEADLINE_S
+    #: What the run does if this one goes unanswered. On the request rather
+    #: than only in the run's configuration, because it is the one thing the
+    #: person reading the desk cannot work out for themselves and most needs
+    #: to know: whether nobody answering stops the run or merely costs a lap.
+    unreturned: Unreturned = DEFAULT_UNRETURNED
+    re_asks: int = DEFAULT_RE_ASKS
     opened_at: float = 0.0
     note: str = ""
 
@@ -146,6 +240,8 @@ class OutsideRequest:
         object.__setattr__(self, "evidence", coerce_evidence(self.evidence))
         object.__setattr__(self, "inputs", tuple(str(x) for x in self.inputs))
         object.__setattr__(self, "deadline_s", _finite(self.deadline_s, "deadline_s"))
+        object.__setattr__(self, "unreturned", _unreturned(self.unreturned))
+        object.__setattr__(self, "re_asks", _re_asks(self.re_asks))
         object.__setattr__(self, "opened_at", _finite(self.opened_at or 0.0, "opened_at"))
         if not str(self.step).strip():
             raise HumanStepError("a request names the step it is")
@@ -179,14 +275,15 @@ class OutsideRequest:
                 "operation": self.operation, "performer": self.performer.value,
                 "asks": self.asks, "metric": self.metric, "objective": self.objective,
                 "evidence_kind": self.evidence.value, "inputs": list(self.inputs),
-                "deadline_s": float(self.deadline_s), "opened_at": float(self.opened_at),
+                "deadline_s": float(self.deadline_s), "unreturned": self.unreturned.value,
+                "re_asks": int(self.re_asks), "opened_at": float(self.opened_at),
                 "expires_at": float(self.expires_at), "note": self.note}
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "OutsideRequest":
         known = {"schema_version", "step", "operation", "performer", "asks", "metric",
-                 "objective", "evidence_kind", "inputs", "deadline_s", "opened_at",
-                 "expires_at", "note"}
+                 "objective", "evidence_kind", "inputs", "deadline_s", "unreturned",
+                 "re_asks", "opened_at", "expires_at", "note"}
         unknown = set(raw) - known
         if unknown:
             raise HumanStepError("request states what nothing reads: "
@@ -202,6 +299,9 @@ class OutsideRequest:
                    inputs=tuple(raw.get("inputs") or ()),
                    deadline_s=(raw["deadline_s"] if "deadline_s" in raw
                                else DEFAULT_DEADLINE_S),
+                   unreturned=(raw["unreturned"] if "unreturned" in raw
+                               else DEFAULT_UNRETURNED),
+                   re_asks=(raw["re_asks"] if "re_asks" in raw else DEFAULT_RE_ASKS),
                    opened_at=float(raw.get("opened_at") or 0.0),
                    note=str(raw.get("note") or ""))
 
@@ -436,12 +536,78 @@ def _fields(request: OutsideRequest) -> dict[str, Any]:
             "performer": request.performer, "asks": request.asks,
             "metric": request.metric, "objective": request.objective,
             "evidence": request.evidence, "inputs": request.inputs,
-            "deadline_s": request.deadline_s, "opened_at": request.opened_at,
+            "deadline_s": request.deadline_s, "unreturned": request.unreturned,
+            "re_asks": request.re_asks, "opened_at": request.opened_at,
             "note": request.note}
 
 
+@dataclass(frozen=True)
+class OutsidePolicy:
+    """One run's defaults for the positions it does not perform itself.
+
+    Three settings that used to be reachable only from code: how long to wait,
+    what to do if nobody answers, and -- for ``re_ask`` -- how many more times
+    to ask. A run configuration states them under its configured task setup, at
+    ``overrides.outside_step``, and :meth:`from_task` reads them back out of the
+    frozen ``TaskSpec`` so that what is honoured is what the run authority holds
+    rather than what a caller happened to pass.
+    """
+
+    deadline_s: float = DEFAULT_DEADLINE_S
+    unreturned: Unreturned = DEFAULT_UNRETURNED
+    re_asks: int = DEFAULT_RE_ASKS
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "deadline_s", _finite(self.deadline_s, "deadline_s"))
+        object.__setattr__(self, "unreturned", _unreturned(self.unreturned))
+        object.__setattr__(self, "re_asks", _re_asks(self.re_asks))
+        if self.deadline_s <= 0:
+            raise HumanStepError(
+                f"a deadline of {self.deadline_s}s holds every lap, and the lease "
+                "under it, forever")
+        if self.unreturned is Unreturned.RE_ASK and self.re_asks < 1:
+            raise HumanStepError(
+                "re_ask with re_asks=0 asks exactly once and then carries forward, "
+                "which is carry_forward spelled misleadingly; say which is meant")
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> "OutsidePolicy":
+        if not isinstance(raw, Mapping):
+            raise HumanStepError("an outside-step policy is an object")
+        unknown = set(raw) - set(POLICY_KEYS)
+        if unknown:
+            raise HumanStepError("outside_step states what nothing reads: "
+                                 + ", ".join(sorted(unknown)) + "; the ones read here "
+                                 "are " + ", ".join(POLICY_KEYS))
+        return cls(
+            deadline_s=(raw["deadline_s"] if "deadline_s" in raw else DEFAULT_DEADLINE_S),
+            unreturned=(raw["unreturned"] if "unreturned" in raw else DEFAULT_UNRETURNED),
+            re_asks=(raw["re_asks"] if "re_asks" in raw else DEFAULT_RE_ASKS))
+
+    @classmethod
+    def from_task(cls, task: Any) -> "OutsidePolicy":
+        """The policy this run's frozen authority states, or the defaults.
+
+        *task* is a ``TaskSpec`` or its ``extra`` mapping -- both, because the
+        gateway-side convention for a per-run setting of this kind is already
+        ``task.extra``, and a caller holding only the mapping should not have to
+        build a spec to ask.
+        """
+        extra = getattr(task, "extra", task)
+        if not isinstance(extra, Mapping):
+            raise HumanStepError(
+                "an outside-step policy is read off a task spec or its extra mapping")
+        raw = extra.get("outside_step")
+        return cls() if raw is None else cls.from_mapping(raw)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"deadline_s": float(self.deadline_s),
+                "unreturned": self.unreturned.value, "re_asks": int(self.re_asks)}
+
+
 def request_from_operation(operation: Operation, step: Step, *,
-                           default_deadline_s: float = DEFAULT_DEADLINE_S,
+                           policy: "OutsidePolicy | None" = None,
+                           default_deadline_s: float | None = None,
                            opened_at: float = 0.0) -> OutsideRequest:
     """Read a request off a configured operation.
 
@@ -449,6 +615,10 @@ def request_from_operation(operation: Operation, step: Step, *,
     is asked and against what metric are ``options``, and what is handed over
     are the declared ``inputs``. So an outside step is configuration, not a
     second kind of thing to declare.
+
+    Three settings resolve in the same order, narrowest first: the operation's
+    own ``options``, then an explicit argument, then *policy* -- which is the
+    run's -- then the module default.
     """
     options = dict(operation.options or {})
     unknown = set(options) - set(OPTION_KEYS)
@@ -457,6 +627,7 @@ def request_from_operation(operation: Operation, step: Step, *,
             f"operation {operation.name!r} states options nothing reads: "
             + ", ".join(sorted(unknown)) + "; the ones read here are "
             + ", ".join(OPTION_KEYS))
+    resolved = policy or OutsidePolicy()
     default_kind = DEFAULT_EVIDENCE.get(operation.performer, EvidenceKind.REAL_DEPLOYMENT)
     return OutsideRequest(
         step=step.id, operation=operation.name, performer=operation.performer,
@@ -467,26 +638,52 @@ def request_from_operation(operation: Operation, step: Step, *,
         # Not ``or default``: a configured zero is a mistake to report, not a
         # falsy value to replace with a day of waiting.
         deadline_s=(options["deadline_s"] if "deadline_s" in options
-                    else default_deadline_s),
+                    else (resolved.deadline_s if default_deadline_s is None
+                          else default_deadline_s)),
+        unreturned=(options["unreturned"] if "unreturned" in options
+                    else resolved.unreturned),
+        re_asks=(options["re_asks"] if "re_asks" in options else resolved.re_asks),
         opened_at=opened_at, note=str(options.get("note") or ""))
 
 
 def execute_outside_step(operation: Operation, step: Step, *, desk: OutsideDesk,
-                         default_deadline_s: float = DEFAULT_DEADLINE_S,
+                         policy: "OutsidePolicy | None" = None,
+                         default_deadline_s: float | None = None,
                          now: Callable[[], float] = time.time,
                          sleep: Callable[[float], None] = time.sleep,
                          poll_s: float = DEFAULT_POLL_S) -> OutsideResult:
-    """Open an outside operation, wait for it, and record how it ended.
+    """Open an outside operation, wait for it, and act on how it ended.
 
-    The whole execution path, in the only three moves available to it. A
+    Open, wait, record -- and then the fourth move, which is what this run's
+    :class:`Unreturned` policy says to do about silence. ``re_ask`` reopens the
+    request for another deadline; ``stop`` raises
+    :class:`OutsideStepStopped` *after* the outcome is on the desk;
+    ``carry_forward`` returns it, which is what this function always did. A
     ``PLUGIN`` operation is refused by the request it would build.
     """
-    request = request_from_operation(operation, step,
+    request = request_from_operation(operation, step, policy=policy,
                                      default_deadline_s=default_deadline_s,
                                      opened_at=_finite(now(), "clock"))
-    desk.open(request, now=now)
-    result = desk.wait(request, now=now, sleep=sleep, poll_s=poll_s)
+    asked = 0
+    while True:
+        desk.open(request, now=now)
+        result = desk.wait(request, now=now, sleep=sleep, poll_s=poll_s)
+        if (result.outcome is not Outcome.UNRETURNED
+                or request.unreturned is not Unreturned.RE_ASK
+                or asked >= request.re_asks):
+            break
+        asked += 1
+        # A fresh window on the same request: the desk folder is the step's, so
+        # reopening it replaces the deadline rather than asking a second
+        # question, and the asking is counted in the note below rather than
+        # left for a reader to infer from two identical files.
+        request = OutsideRequest(**{**_fields(request), "opened_at": _finite(now(), "clock")})
+    if asked:
+        asks = f"asked {asked + 1} times under the {request.unreturned.value} policy"
+        result = replace(result, note=f"{result.note}; {asks}" if result.note else asks)
     desk.close(result)
+    if result.outcome is Outcome.UNRETURNED and request.unreturned is Unreturned.STOP:
+        raise OutsideStepStopped(result)
     return result
 
 
@@ -564,15 +761,21 @@ __all__ = [
     "DEFAULT_DEADLINE_S",
     "DEFAULT_EVIDENCE",
     "DEFAULT_POLL_S",
+    "DEFAULT_RE_ASKS",
+    "DEFAULT_UNRETURNED",
     "OPTION_KEYS",
     "OUTCOME_FILE",
+    "POLICY_KEYS",
     "Outcome",
     "OutsideDesk",
+    "OutsidePolicy",
     "OutsideRequest",
     "OutsideResult",
+    "OutsideStepStopped",
     "REQUEST_FILE",
     "RESULT_FILE",
     "SCHEMA_VERSION",
+    "Unreturned",
     "HumanStepError",
     "execute_human_step",
     "execute_outside_step",
