@@ -1,7 +1,10 @@
 # The improvement loop, divided into positions
 
-`src/rsiplat/loop_structure.py`, plus a widened boundary view in `layers.py`.
-Tests: `tests/test_loop_structure.py`.
+`src/rsiplat/loop_structure.py` declares the positions,
+`src/rsiplat/loop_runner.py` executes them, `run_config.py` lets an ordinary
+configured run carry one, plus a widened boundary view in `layers.py`.
+Tests: `tests/test_loop_structure.py`, `tests/test_loop_runner.py`,
+`tests/test_run_config.py`.
 
 ## The structure
 
@@ -36,7 +39,19 @@ scheduled and the agent still decides when to call `eval.submit_attempt`.
 That is why the platform needs no "the agent decides the order" operation, and
 why "agent-driven stays first-class" is something the tests *verify* rather
 than something the code special-cases. Removing an operation returns the
-freedom; it is not a mode you switch.
+freedom; it is not a mode you switch. `LoopRunner.lap()` on an empty structure
+executes nothing at all, which is the same statement from the runner's side.
+
+**Absent is not the same as covered.** The positions exist for an algorithm
+that wants to control each phase separately, and that is one legitimate shape
+rather than the only one. FlashRSI's OPRO does its baseline evaluation, its
+re-ranking selection and its probe evaluations inside one `evolve()`, so it
+genuinely observes and genuinely experiments — as one unit of work. Before
+`Operation.covers`, "empty" therefore meant two opposite things in one
+representation: *nobody is here, so the agent acts freely*, and *an algorithm
+is already doing this work from somewhere else, so nobody else should*. See
+"A coarse-grained algorithm is a designed case" below; the fix is not a third
+name for empty.
 
 ### The structure is recursive
 
@@ -46,6 +61,25 @@ special mechanism — it is this same structure applied to another kind of
 object, and three layers is two nestings (`LoopStructure.depth`). This is why
 `loop` has to be a kind of improvement object
 (`improvement_object.ObjectKind.LOOP`).
+
+`LoopRunner` executes a `newloop` by running its structure as another lap whose
+`path` is the outer step's id, so a nested step reads
+`round/1/change/0/round/1/observe/0` and the recursion in the runner is the
+recursion in the declaration. `layer_operation()` is the common shape: a
+`newloop` that *covers* whole positions of the cycle it sits in, which is what
+an agent layer above a running loop does.
+`examples/algorithm_packages/rsihub_hill_climb_layered.json` is the whole
+`hill_climb` cycle as the `newloop` of one upper-cycle operation, and it ran as
+`looprunner-layered-20261103a`: `depth` 2, six nested steps under
+`round/1/change/0`, the upper `change` and `experiment` fills credited to that
+one operation.
+
+**`src/rsiplat/layers.py` is still a second mechanism, and is untouched.** It
+does not import `loop_structure` at all: it is child runs,
+`layer_boundary_held` / `layer_boundary_released` and `activations.jsonl`. The
+designed path above exists beside it rather than under it, because the epfl6
+layered arms depend on `layers.py` while they are running. What converging
+would take is in the table at the end of this document.
 
 It also makes the single-layer / multi-layer comparison structural: the two
 arms differ by one nested operation and nothing else, same runner, same splits,
@@ -110,6 +144,17 @@ from outside the loop, or left by the previous lap, since this is a cycle — is
 declared in `LoopStructure.available`. That field is the whole difference
 between "this comes from before" and "nobody noticed".
 
+**And the hand-over is now the declared one.** The static check was only half
+of it: the harness that executed the loop handed every operator the whole
+accumulated bag of everything any earlier step had returned, so an operation
+that declared `inputs: ["rollout"]` got its evidence *by coincidence*, under a
+name nothing checked. `LoopRunner.hand_over()` passes exactly the declared
+inputs, by name, and raises when one is absent; only an operation's **declared**
+outputs enter the lap's pool, so the two halves agree about what a step
+produces. `lap(carried=…)` and `laps()` are how one lap begins with what the
+last one ended holding, which is `experiment→observe` doing its job rather than
+an epilogue in the runner.
+
 The acceptance criterion from the design — writing RSIHub's `hill_climb` and
 FlashRSI's OPRO as two sets of values for one configuration, with no branch in
 the code named after either — is a test:
@@ -122,10 +167,111 @@ the code named after either — is a test:
 | --- | --- |
 | `performer` | `agent`, `plugin` or **`human`** — one step done by a person is only sayable because positions exist |
 | `plugin` / `newloop` | exactly one; a newloop operation *is* a nested cycle |
-| `inputs` / `outputs` | declared, so one step can be re-run without a whole lap |
+| `inputs` / `outputs` | declared, so one step can be re-run without a whole lap — and now handed over and checked at run time |
+| `covers` | which positions this one operation is answerable for, and through which outputs — the coarse-grained case |
 | `fanout` | "do this step once for each of N candidates" — concurrent siblings |
 | `placement` | `inline` or `process`; where a step runs is a property of the step |
 | `declared_by` | which party supplied it, for `rsiplat.declarations` |
+
+## A coarse-grained algorithm is a designed case
+
+`Operation.covers` maps each position an operation covers to **the outputs that
+account for it**. The operation is executed **once** — covering is not "the
+same operator at three positions", which would be three calls — and
+`LoopStructure.coverage()` derives the rest: a position is accounted for by
+some operation, possibly one anchored elsewhere, or it is free.
+`free_positions()` and `agent_drives(position)` are then the per-position
+answer `is_agent_driven` cannot give, and no third state had to be invented,
+because the ambiguity was a missing declaration rather than a missing name.
+
+What `covers` must not become is one `run()` per algorithm, which would be
+indistinguishable from not adapting the algorithm at all. So:
+
+* every name in `covers` has to be one of the operation's own `outputs`;
+* a covered position that accounts for nothing is refused;
+* so is a position two operations claim, a position claimed and filled at once,
+  and an operation that covers anything without covering the position it sits
+  at.
+
+`loop_runner.PositionCredit` then records, per covered position, that
+position's **own** step id — which is what a version records as `produced_by` —
+and the names the operation declared itself answerable for there. The standard
+this is held to: after a coarse-grained operation runs, the ledger can still
+say which position was satisfied and on what evidence, even though the platform
+cannot see inside the call.
+
+OPRO is the live case and its own configuration note used to say it could not
+be expressed: "the observe fill and the experiment fill are empty although OPRO
+does observe and does experiment". `examples/algorithm_packages/flashrsi_opro.json`
+now declares `covers = {observe: [selection], change: [candidate], experiment:
+[probe_scores]}`, and `library/opro.py` returns the re-ranked history it chose
+from and the probe measurement it took beside the candidate it promoted —
+without those two outputs it would not be allowed to claim the two positions.
+
+## Something executes it
+
+`rsiplat.loop_runner` is what nothing was: it resolves every operation the
+structure names in `OPERATION_GROUP` (`rsiplat.loop_operations`) through
+`plugin_reference`, nested cycles included, before the first lap; orders the
+steps by `CYCLE_ORDER`; hands each one its declared inputs; refuses a step whose
+declared outputs did not come back; credits each covered position; and executes
+a `newloop` as another lap.
+
+The call contract — one mapping in, one mapping out — is adopted key for key
+from `examples/algorithm_packages/PROTOCOL.md`, the contract an acceptance
+harness had to invent in order to run anything at all. That was deliberate: by
+the time the platform had a runner, those keys were already executing real
+operators against a real objective, so renaming them would have been a second
+invention rather than the adoption of the first. The platform owns six of them
+(`RESERVED_CALL_KEYS`: `step`, `position`, `round`, `options`, `inputs`,
+`run_dir`) and passes a run's own handles through untouched.
+
+Three things the runner refuses rather than silently accepts:
+
+| declared | what the runner does |
+| --- | --- |
+| `fanout` above 1 | refused — `Step.id` has no coordinate for the *n*-th sibling, so every sibling would record the same `produced_by` |
+| the non-inline placement | refused — implemented nowhere, and accepting it would claim a capability that does not exist |
+| a `HUMAN` or `AGENT` position | executed through `rsiplat.human_step` when a desk is given; recorded as **not performed** when it is not, and credited with nothing |
+
+And `StopLap` is how a host ends a lap that is already settled — a guardrail
+that refuses a candidate before it is evaluated — with the steps that did run
+still recorded and `LapOutcome.stopped` naming the reason.
+
+`run_config` carries `loop`, parsed at load through
+`loop_structure.parse_declared_loop` (positions, or RSIHub stage names, not
+both), and `check()` resolves its operations with the other plugin selections.
+Until that field existed only an algorithm package could declare positions, so
+the mechanism was unreachable from an ordinary configured run.
+
+### It has run
+
+Three CPU jobs on 2026-11-03, one round each, on the epfl6 objective
+(`artifacts/loop-runner/HANDOFF.md`). The baseline came out at 1.577306 on the
+gate split in each, which is the number already on record for this task, so the
+objective is the task's own and not a re-implementation.
+
+| job | what it executed |
+| --- | --- |
+| `looprunner-hillclimb-20261103a` | six operators over three positions; `analyze` handed `['rollout']`, `mutate` handed `['parents', 'observation']`, `record` handed `['gate']` |
+| `looprunner-opro-covers-20261103a` | one `change` operation covering observe, change and experiment — run once, credited three times |
+| `looprunner-layered-20261103a` | `depth` 2: the whole `hill_climb` cycle as a nested lap under `round/1/change/0` |
+
+`examples/algorithm_packages/run_algorithm.py` no longer walks the loop; it
+calls `LoopRunner` and keeps only a host's half (the objective, staging a
+candidate, the framework-owned evaluation, the archive) through `before_step`,
+`after_step` and `StopLap`.
+
+**One thing those runs show that is still open.** The framework-owned
+evaluation at `EXPERIMENT` appears in `steps.jsonl` as `round/1/experiment/0`
+with `performer: framework`, and it is credited with **nothing**: no operation
+sits there, `Performer` has no value for the platform itself, and so the lap
+reports `experiment` as free even in a run where the platform evaluated a
+candidate there. The same hole shows from the other side in a loop whose
+`record` step consumes the verdict — nothing declares that verdict as an
+output, so it has to be named in `available`. That is `FRAMEWORK_OWNED_POSITION`
+and the matching hole in `Performer`, now visible in a run rather than only in
+a docstring.
 
 ## The boundary view was too narrow
 
@@ -159,9 +305,24 @@ hang off the round, and only one of them is done:
 | `control/layer/history.json` is shaped `rounds[].score` | **not done**. Re-shaping it to steps is a migration of a file live runs are writing |
 | the layer boundary is `layer_boundary_held` / `layer_boundary_released` | **not done**. Still one boundary per round, not one per position |
 
-And no runner walks a `LoopStructure`: nothing iterates `steps()`, dispatches
-each operation and hands the declared inputs over. Dividing the round into
-executed steps is still the next change and the expensive one.
+A runner now walks a `LoopStructure` (above), but the three anchors below it
+are untouched: the boundary is still one per round, not one per position, so a
+step-aware activation policy is writable and nothing writes one.
+
+What converging `layers.py` onto the `newloop` operation would take, written
+down here rather than attempted, because the epfl6 layered arms depend on that
+module while they are running:
+
+| in `layers.py` today | what the operation path would need |
+| --- | --- |
+| a layer is a child run (`child_runs`, `base_config` / `base_patch`) | a `newloop` operation whose structure is the lower cycle, and a run service that launches a child run as the way that operation executes — the runner already treats a nested lap as one step |
+| `BUILTIN_ACTIVATIONS` decide at `layer_boundary_held` on a view keyed by `round` | the boundary is the `experiment->observe` step; the widened view already carries `step`, so an activation could read it |
+| `control/layer/history.json` is `rounds[].score` | per-step records; this is a migration of a file live runs are writing |
+| `activations.jsonl` is the layer's own journal | `LapOutcome.to_dict()` already carries the steps, what each was handed, and which positions it satisfied |
+
+None of that is started. What is done is that the designed path exists, is
+executed, and has run: a layer is an operation, declared and credited like any
+other, and no part of the runner knows the word.
 
 **One of the three performers is now executed.** `rsiplat/human_step.py` runs a
 position whose performer is `HUMAN` — it opens the request where a person or an
@@ -188,12 +349,18 @@ plugin, nor a person. That is the same hole `FRAMEWORK_OWNED_POSITION` marks,
 seen from the performer side, and it is open. It is recorded separately from
 the `HUMAN` path because closing it is not a prerequisite for that path.
 
-Two other things in this module are declarable and do nothing.
+One thing in this module is still declarable and does nothing.
 `Placement.PROCESS` is implemented nowhere — `Placement` appears in no module
 under `src/rsiplat/` except `loop_structure.py`, so a configuration asking for
-it runs inline like everything else. It is kept so existing configurations
-still deserialise, and a test fails if another module starts reading
-`Placement`, so the docstring cannot quietly become false. And
-`is_agent_driven` is one boolean for the whole loop, true only when nothing at
-all is scheduled; `free_positions()` is what a partly scheduled loop needs, and
-says which positions the agent still has.
+it is parsed and then refused by the runner rather than quietly run inline. It
+is kept so existing configurations still deserialise, and a test fails if
+another module starts reading `Placement`, so the docstring cannot quietly
+become false.
+
+`is_agent_driven` is still one boolean for the whole loop, true only when
+nothing at all is scheduled, and that is deliberate: freedom is the absence of
+operations. What a partly scheduled loop needs is `free_positions()` and
+`agent_drives(position)`, which are coverage-aware — a position a
+coarse-grained operation covers is not free, even though no operation sits in
+it, because the work there is already being done and running the agent as well
+would do it twice.
