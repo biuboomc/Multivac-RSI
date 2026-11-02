@@ -59,6 +59,66 @@ short-lived shard workers (four shards), so seeing one STOPPED is normal.
 
 Add a row here for every further seed **before** submitting it.
 
+## The remaining seeds, and the exact command for each
+
+Three seeds per arm is the floor; below that there is no distribution. Launch
+**one at a time**, alternating arms, and confirm each one binds to a node and
+reaches a scored attempt before starting the next. A seed that hangs in
+provisioning looks alive for hours and teaches nothing.
+
+Run from the worktree, on branch `feature/rjob-namespace`:
+
+    cd <worktree>
+    SITE=examples/sites/<deployment>.json
+
+Single-layer seeds (b, c — `a` is already launched):
+
+    PYTHONPATH=src python3 scripts/launch_example.py \
+        epfl_lut6_synthesis_configured epfl6-single-20261102b --site $SITE \
+        --patch rjob_cpu_shared_pool \
+        --patch epfl6_solver_l0_opus55 \
+        --patch epfl6_solver_l0_profile
+
+Layered seeds (a, b, c):
+
+    PYTHONPATH=src python3 scripts/launch_example.py \
+        layered_epfl_lut6_synthesis epfl6-layered-20261102a --site $SITE \
+        --patch rjob_cpu_shared_pool \
+        --patch epfl6_layered_l0
+
+Check `free -m` before each launch. The control host has about 16 GiB and runs
+one controller per layer, so a layered seed costs roughly three times the
+controller memory of a single-layer one, and a harbor child was OOM-killed at
+10.6 GB. If memory rather than budget caps the seed count, say so in the
+report — that is a result about this deployment, not a failure of the
+experiment.
+
+## How long a seed takes
+
+`stop` for this target is `{"mode": "attempts", "min_attempts": 5,
+"max_attempts": 15}`, so a seed needs at least five scored attempts before its
+held-out evaluation runs. In the comparable layered run of 2026-10-27 the five
+rounds landed about 1-3 h apart and the whole seed took roughly eight hours.
+Budget on the order of 8-10 h per seed, which is why six seeds is days of wall
+clock and not one sitting.
+
+## Whether the 2026-10-27 layered result counts as a seed
+
+It does **not**, and it is not counted in any distribution here. That run
+(`layered-epfl6-opus55-20261027b`) reached `mean_lut_ratio` 1.4008 on the
+held-out split against the same 1.9256 reference, and it was 3-layer Claude
+Code on `claude-opus-5-5`, which is the configuration these arms use. But:
+
+* it has no `launch_inputs.json`, so its configuration cannot be replayed or
+  checked against what is launched now;
+* its driver `base_url` was a different gateway from the one `{site:llm_gateway}`
+  resolves to today;
+* it ran on the GPU-pool namespace rather than the shared CPU pool, from an
+  earlier commit.
+
+So it is the prior reference point that motivated choosing this task, not a
+member of the layered arm's distribution.
+
 ## How to read a result
 
 1. Held-out number, the one to report:
