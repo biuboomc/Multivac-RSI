@@ -20,6 +20,7 @@ fi
 case "$ARM" in
   single)
     EXAMPLE=epfl_lut6_synthesis_configured
+    RUN_PREFIX=epfl6-single-
     # rjob_cpu_shared_pool, not ..._layer: in a single-layer run the
     # top-level compute IS the solver agent's, and its evaluator pod needs the
     # same namespace or it submits fine and strands the evaluation. The _layer
@@ -40,6 +41,7 @@ case "$ARM" in
     ;;
   layered)
     EXAMPLE=layered_epfl_lut6_synthesis
+    RUN_PREFIX=epfl6-layered-
     PATCHES=(--patch rjob_cpu_shared_pool_layer
              --patch epfl6_layer_opus55
              --patch epfl6_layered_l0)
@@ -70,14 +72,44 @@ fi
 
 # One at a time: a second concurrent seed competes for the same controller
 # memory and makes both slower to diagnose.
-# pgrep -f matches this script's own command line, and so does the [b]racket
-# trick once a shell has expanded it into argv, so both read "a seed is already
-# running" on the first launch of the day. Read the process table instead.
-if ps -eo pid,cmd | grep -E '[l]aunch_example.py (epfl_lut6_synthesis_configured|layered_epfl)'        | grep -v " 77998 " >/dev/null 2>&1; then
-    echo "REFUSING: an epfl6 seed is already being launched or running." >&2
-    echo "Launch one at a time and confirm each reaches a scored attempt." >&2
-    exit 1
-fi
+# One seed per ARM at a time, not one seed in total.
+#
+# Serial seeds cannot deliver the experiment: a seed is about six hours and the
+# question needs three per arm, so one at a time is 36 hours of wall clock.
+# Memory is not what stops a pair -- a single-layer seed's whole control-host
+# footprint measured 106 MB and a 3-layer arm's three controllers 132 MB,
+# against about 16 GiB on the host -- and the solver work happens in cluster
+# pods, not here.
+#
+# Pairing one of each arm is also better for the comparison than strict
+# serialization. Both arms then meet the same cluster contention; run
+# serially, a later seed can meet a quieter pool and finish more attempts
+# inside the same wall budget, which is a confound in exactly the dimension
+# being measured. Two seeds of the SAME arm still refuse, because that is
+# contention with no matching control.
+#
+# The guard reads each run's own control record, not the process table. A
+# launcher matched by name is useless here: ps shows the live controllers as
+# "python -m rsiplat.run_config launch.json", with no run id on the top one,
+# and pgrep -f plus the [b]racket trick both match this script's own argv.
+# <run>/control/monitor_runtime.json carries the controller pid and the phase,
+# so "is a seed of this arm alive" is answerable exactly.
+RUNS_ROOT=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['runs_root'])" "$SITE")
+for runtime in "$RUNS_ROOT"/${RUN_PREFIX}*/control/monitor_runtime.json; do
+    [ -f "$runtime" ] || continue
+    other=$(basename "$(dirname "$(dirname "$runtime")")")
+    [ "$other" = "$RUN_ID" ] && continue
+    read -r pid phase <<EOF
+$(python3 -c "import json,sys
+d=json.load(open(sys.argv[1]))
+print(d.get('pid') or 0, d.get('phase') or '')" "$runtime")
+EOF
+    if [ "${phase}" != "finished" ] && [ "${pid:-0}" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then
+        echo "REFUSING: ${ARM} seed ${other} is still running (pid ${pid}, phase ${phase})." >&2
+        echo "One seed per arm at a time; launch the other arm, or wait for it." >&2
+        exit 1
+    fi
+done
 
 echo "launching ${ARM} seed ${RUN_ID} from $(git rev-parse --short HEAD)"
 PYTHONPATH=src python3 scripts/launch_example.py \
