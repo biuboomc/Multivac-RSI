@@ -96,3 +96,59 @@ def test_a_submit_naming_an_unperformable_level_changes_nothing(monkeypatch):
     with pytest.raises(EvalBrokerError, match='this broker does not do'):
         item.submit_attempt({'kind': 'answers', 'answers': {}, 'level': 'probe'})
     assert item._history == [] and item._pending_evaluations == {}
+
+
+def _scored(item, direction='minimize'):
+    """Three completed, scored attempts on a broker, newest last."""
+    from rsiplat.monitor import SubmitRecord
+    item.evaluation_target = {'metrics': [{'id': 'mean_lut_ratio', 'direction': direction, 'public': True}]}
+    for aid, score in (('att-29bbee1373', 1.19062692868011), ('att-381f6d551a', 1.1975767875321064),
+                       ('att-bae8f35fe1', 1.202214507655779)):
+        item._history.append(SubmitRecord(attempt_id=aid, kind='candidate', payload_sha256='0' * 64,
+                                          saw_last_result=True, rationale='', changed_surface='solver'))
+        item._scores[aid] = score
+    return item
+
+
+def test_best_scored_attempt_reads_what_a_stopped_run_already_measured():
+    """A run stopped before the Agent selected must still report its measurements.
+
+    The base of epfl6-layered-20261102b had scored three rounds -- 1.19062692868011,
+    1.1975767875321064, 1.202214507655779 -- when the layer above it signalled it
+    mid-evaluation. Nothing could read those back: attempt_status forgets a score
+    once the evaluation leaves _pending_evaluations, _last_result keeps only the
+    newest, and finalize is skipped entirely on a stop. Three scored rounds and a
+    selectable best attempt were discarded.
+    """
+    best = _scored(broker()).best_scored_attempt()
+    assert best == {'attempt_id': 'att-29bbee1373', 'score': 1.19062692868011, 'scored_attempts': 3,
+                    'completed_attempts': 3, 'direction': 'minimize', 'metric': 'mean_lut_ratio'}
+
+
+def test_best_scored_attempt_follows_the_configured_direction():
+    """On a maximised metric the best of the same three scores is the largest."""
+    best = _scored(broker(), direction='maximize').best_scored_attempt()
+    assert best['attempt_id'] == 'att-bae8f35fe1' and best['direction'] == 'maximize'
+
+
+def test_best_scored_attempt_is_none_before_anything_is_scored():
+    """It reports what exists and never invents a selection."""
+    assert broker().best_scored_attempt() is None
+
+
+def test_scores_survive_a_persist_and_restore_round_trip(tmp_path, monkeypatch):
+    """A resumed run must not lose the scores it had, and an old snapshot is valid."""
+    import json
+    item = _scored(broker())
+    item._state_path = tmp_path / 'broker_state.json'
+    item._persist_state()
+    saved = json.loads(item._state_path.read_text())
+    assert saved['scores']['att-29bbee1373'] == 1.19062692868011
+    # A snapshot written before this field existed restores to no scores, not a crash.
+    del saved['scores']
+    item._state_path.write_text(json.dumps(saved) + '\n')
+    fresh = broker()
+    fresh._state_path = item._state_path
+    monkeypatch.setattr(type(fresh), '_persist_state', lambda self: None)
+    fresh._restore_state()
+    assert fresh._scores == {} and len(fresh._history) == 3

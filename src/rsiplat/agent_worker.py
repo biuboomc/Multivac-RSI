@@ -88,8 +88,16 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
         retained = evidence / "native_trace/retention_receipt.json"
         native = json.loads(retained.read_text()) if retained.is_file() else {"ok": False, "retained": False}
         if spec.evidence.native_trace == "required" and native.get("retained") is not True:
+            # Keep the session's own stop next to the evidence failure.
+            # epfl6-layered-20261102b read agent_session_end stop_reason
+            # "evidence_capture_error" at every level, and the real cause --
+            # a layer whose image had no claude, so "driver_unavailable" --
+            # was only in the agent process stdout, four files away. An
+            # evidence failure is a second fact about the session, not a
+            # replacement for the first.
             original = report.get("agent_report", report)
-            report = {**report, "ok": False, "stop": "evidence_capture_error", "agent_report": original}
+            report = {**report, "ok": False, "stop": "evidence_capture_error", "agent_report": original,
+                      "agent_stop": report.get("stop")}
         report["native_evidence"] = native
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
             ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),

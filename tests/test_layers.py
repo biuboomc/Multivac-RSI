@@ -708,3 +708,37 @@ def test_an_activation_nobody_spoke_in_is_not_recorded_as_a_pass(tmp_path):
     coordinator.turn_end(answered=False)
     decision = coordinator.activations[-1]["decision"]
     assert decision["kind"] == "pass" and decision["answered_turns"] == 1, decision
+
+
+def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
+    """The bare reason string discarded everything the run had measured.
+
+    epfl6-layered-20261102b propagated task_finalization_failed with
+    {"ok": false, "reason": "Agent did not finish and select a completed
+    candidate"} and nothing else, although its broker held three scored
+    attempts. Selecting stays the Agent's decision -- this reports, it does
+    not select.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    best = {"attempt_id": "att-29bbee1373", "score": 1.19062692868011, "scored_attempts": 3,
+            "completed_attempts": 3, "direction": "minimize", "metric": "mean_lut_ratio"}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = None
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best)
+    report = setup.finalize(None, None, {"ok": False})
+    assert report["ok"] is False and report["best_scored_attempt"] == best
+    assert "did not finish and select" in report["reason"]
+    # Nothing was selected on the Agent*s behalf.
+    assert "selected_attempt_id" not in report
+    # And it is the same summary a controller stop records.
+    assert setup.scored_so_far() == {"best_scored_attempt": best}
+
+
+def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = setup.broker = None
+    assert setup.scored_so_far() == {}
+    assert setup.finalize(None, None, {"ok": False})["ok"] is False
