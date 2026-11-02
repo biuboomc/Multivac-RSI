@@ -34,6 +34,8 @@ DIMENSIONS = ("agent", "task_setup", "inference", "training", "framework_images"
 COUPLED = {
     "research_service_routes": "a service scope is what makes a role service-only",
     "startup_node": "a startup node is recorded from the baseline that runs before the Agent",
+    "rjob_cpu_shared_pool": "an agent pod in one namespace whose evaluator pod stays in another "
+                             "submits fine and strands the evaluation hours later",
 }
 
 

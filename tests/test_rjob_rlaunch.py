@@ -115,10 +115,13 @@ class FakeTransport:
     def __init__(self, get_body: str | None = None):
         self.calls: list[list[str]] = []
         self.wire_calls: list[list[str]] = []
+        # One entry per entry of ``calls``, same index.
+        self.envs: list[dict[str, str] | None] = []
         self._get_body = get_body
 
     def run(self, argv, timeout_s=120, env=None, cwd=None):
         self.wire_calls.append(list(argv))
+        self.envs.append(dict(env) if env else None)
         if len(argv) > 3 and argv[1] == "-c" and "automountServiceAccountToken" in argv[2]:
             argv = ["rjob", *argv[3:]]  # Simulate the SDK wrapper's CLI parser.
         self.calls.append(list(argv))
@@ -639,6 +642,90 @@ def test_the_submit_asks_for_the_groups_private_machines_by_default(backend):
     submit = next(c for c in tr.calls if c[1] == "submit")
     assert "--private-machine=group" in submit
     b.destroy(h)
+
+
+def test_a_configured_namespace_reaches_the_submit_and_every_observation(
+        identity, tmp_path, monkeypatch):
+    """Both halves, because either one alone is a silent hang.
+
+    Only ``submit`` takes ``--namespace``; ``get``/``logs``/``stop`` resolve the
+    namespace from ``KUBEBRAIN_NAMESPACE``. Submitting into a namespace while
+    observing in the default one creates a job the adapter cannot see, which
+    looks exactly like a pod that never starts.
+    """
+    tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
+    b = RjobRlaunchBackend(**rjob_site(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+        namespace="fixture-other-namespace",
+    ))
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0, "", "", 0), close=lambda: None))
+    h = b.provision(_req(gpu=1))
+    b.destroy(h)
+
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert "--namespace=fixture-other-namespace" in submit
+
+    seen = set()
+    for call, env in zip(tr.calls, tr.envs):
+        if len(call) < 2 or call[0] != "rjob":
+            continue
+        seen.add(call[1])
+        assert env is not None and env.get("KUBEBRAIN_NAMESPACE") == \
+            "fixture-other-namespace", f"rjob {call[1]} observed without a namespace"
+    # The lease really did read and release the job, not only create it.
+    assert {"submit", "get"} <= seen
+    assert seen & {"stop", "delete"}
+
+
+def test_an_empty_namespace_emits_no_flag_and_sets_no_variable(
+        identity, tmp_path, monkeypatch):
+    """The default has to leave existing deployments byte-identical.
+
+    Empty is the same escape ``private_machine`` uses: no flag on submit, and
+    no ``KUBEBRAIN_NAMESPACE`` in the environment either, so the CLI keeps
+    resolving the workspace's own namespace.
+    """
+    tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
+    b = RjobRlaunchBackend(**rjob_site(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+    ))
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0, "", "", 0), close=lambda: None))
+    h = b.provision(_req(gpu=1))
+    b.destroy(h)
+
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert not [part for part in submit if part.startswith("--namespace")]
+    for env in tr.envs:
+        assert env is None or "KUBEBRAIN_NAMESPACE" not in env
+
+
+def test_a_namespace_that_would_be_mangled_on_the_wire_is_refused(
+        identity, tmp_path):
+    """A padded or split namespace reaches the CLI as something else."""
+    root = tmp_path / "rsi"
+    root.mkdir()
+    for bad in (" fixture-ns", "fixture ns"):
+        with pytest.raises(ValueError, match="whitespace"):
+            RjobRlaunchBackend(**rjob_site(
+                transport=FakeTransport(),
+                identity_file=identity,
+                rsi_host_root=root,
+                namespace=bad,
+            ))
 
 
 def test_an_empty_private_machine_sends_no_node_constraint_at_all(
