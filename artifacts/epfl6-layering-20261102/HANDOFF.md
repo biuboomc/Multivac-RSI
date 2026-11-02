@@ -98,7 +98,24 @@ nothing.
 Evaluator pods for that run are named `epfl6-eval-20261102-*`; they are
 short-lived shard workers (four shards), so seeing one STOPPED is normal.
 
-State of that seed when it was handed over, about 25 minutes in: agent pod
+### Results so far — gate only, no sealed score for either arm
+
+| seed | arm | attempt | gate (validation, n=5) | sealed (test) |
+|---|---|---|---|---|
+| baseline reference | — | `ref-7b3c9573…` | 1.5773059818086757 | 1.925573 |
+| `epfl6-single-20261102a` | single-layer | `att-c6de62c2fe` | **1.2393680095349777** | not yet run |
+| `epfl6-layered-20261102b` | layered (3) | — | none yet | not yet run |
+
+`feasible_rate` is 1.0 for every row above.
+
+**That single gate number is not an answer to anything.** It is one attempt of
+one seed of one arm, the other arm has no attempt yet, and no sealed
+evaluation has run for either. A gate improvement on five instances is exactly
+the shape of result that went the other way on the sealed split for
+`hyperagents`. Read it as "the arm is producing real candidates", not as
+evidence about layering.
+
+State of the single-layer seed when it was handed over, about 25 minutes in: agent pod
 RUNNING, bound to a node 40 s after submit, `baseline-solver` evaluated
 (`reference_completed`, which is where the 1.9256 reference comes from), zero
 `infra_failure` entries in `ledger.jsonl`, and verified by its process list to
@@ -417,14 +434,14 @@ Every probe job created while establishing the submit form was deleted; a
 
 ## Two things left running, on purpose
 
-**A full pytest pass**, started from the worktree and writing to
-`/data/account/ns-logs/fullsuite3.log`, with
-`--basetemp=/var/tmp/ns-basetemp`, `--maxfail=4 --tb=line -rf`. It was at
-roughly the halfway mark with two failures when this was handed over, and it
-names them in its summary when it ends. Read that summary before trusting or
-blaming the two failures -- and compare the F offsets against another pass, as
-above, because two passes have already failed in different places under the
-same ordering.
+**The suite is green.** A full pass under `tmux`, with `TMPDIR` a sibling of
+the basetemp, reached 100% with **F=0 and E=0** across 3344 progress
+characters and 20-odd skips. Its trailing summary line was lost when the tmux
+session closed on exit, which does not change the result: a failure shows as
+an `F` in the progress stream. Log at `/data/account/ns-logs/fullsuite4.log`.
+
+That settles the two earlier failures: they were entirely the `setsid`
+mistake, not this change and not contention.
 
 When it finishes, **remove `/var/tmp/ns-basetemp`**: it is the one pytest
 basetemp this work left under `/var/tmp`, and `/` on this host runs out of
