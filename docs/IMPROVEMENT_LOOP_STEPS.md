@@ -56,21 +56,59 @@ the other, because there is only one thing different to configure.
 
 ## "stage" is not a primitive
 
-It is one naming convention for positions. RSIHub's nine stages land in the six
-positions without remainder:
+It is one naming convention for positions. RSIHub's nine stages land in **four
+of the six**:
 
 | stage | position |
 | --- | --- |
-| `select` / `analyze` / `reflect` | observe fill |
+| `select` / `rollout` / `analyze` | observe fill |
 | `mutate` | change fill |
-| `novelty` | change→experiment |
-| `rollout` / `validate` | experiment fill |
-| `gate` / `record` | experiment→observe |
+| `novelty` / `validate` | change→experiment |
+| `reflect` / `gate` / `record` | experiment→observe |
+
+**Three of those were wrong until a run disproved them**, and the corrections
+are from the run, not from a second reading of the names. `rollout` was at
+`experiment`: it runs the parent and produces the evidence `analyze` and
+`mutate` consume, and `CYCLE_ORDER` puts `experiment` after `change`, so there
+it ran *after* the mutation it was supposed to inform. `validate` was at
+`experiment`: it is one phase with `novelty`, on the uncommitted diff, before
+any evaluation. `reflect` was at `observe`: it comes after the certified score,
+so there it was scheduled into the next lap and attributed to the wrong round.
+A config built from the wrong table exited 0 and reported `Succeeded` with
+empty `feedback` and `evidence: none` in every round. Do not re-derive this
+table by reading the stage names.
+
+Two positions no stage fills, for two different reasons:
+
+* `experiment` — `FRAMEWORK_OWNED_POSITION`. What happens there is "evaluate
+  the candidate", which is framework-owned in both RSIHub and FlashRSI and a
+  stage name in neither; the harness runs it. The middle block is not an
+  operator position, and `Performer` has the matching hole.
+* `observe→change` — simply unnamed. No stage is the hand-off from having
+  observed to deciding what to change, and an unfilled position is not a hole:
+  freedom is the absence of operations. This one was already unfilled, so the
+  old claim that the nine landed "without remainder" was wrong about it from
+  the start.
 
 `from_stages()` is a *translation*, not a second mechanism, and
 `stage_position()` refuses a tenth name by telling you to name the position.
 There is therefore no choice to make about whose granularity to build on, and
 no stage names to adopt.
+
+## What a step consumes is now checked
+
+`Operation.inputs` used to be stored, serialised, parsed and never looked at.
+Nothing compared a declared input against what an earlier step produces, which
+is exactly why the wrong stage table ran clean: `analyze` consuming `rollout`
+two steps *before* `rollout` produced it was accepted without a word.
+
+`LoopStructure.unproduced_inputs()` walks `CYCLE_ORDER` — the order a lap runs
+in — and names every input no earlier step produces, separating a name nothing
+produces from a name produced too late to be read. `__post_init__` refuses such
+a structure. A name that really is in hand when the lap begins — handed over
+from outside the loop, or left by the previous lap, since this is a cycle — is
+declared in `LoopStructure.available`. That field is the whole difference
+between "this comes from before" and "nobody noticed".
 
 The acceptance criterion from the design — writing RSIHub's `hill_climb` and
 FlashRSI's OPRO as two sets of values for one configuration, with no branch in
@@ -135,10 +173,27 @@ last; what is still missing is the runner that would reach it on its own,
 rather than a caller passing it one operation and one `Step`. See
 `docs/DSH_INSTRUCTION_PATH.md`.
 
-That execution path is also why `Performer` staying closed costs nothing. Work
-done outside the platform does not need a fourth value: an experiment deployed
-for real *is* `HUMAN`, since the platform decides neither when it returns nor
-whether what it reports is true, and it is paid for in the world rather than in
-GPU-seconds. `Operation.by_a_person` names such a position and
-`LoopStructure.waits_on_a_person` finds one at any depth, so a runner can know
-before it commits a lease that this loop holds a step it does not drive.
+That execution path is also why `Performer` staying closed costs the `HUMAN`
+case nothing. Work done outside the platform does not need a fourth value: an
+experiment deployed for real *is* `HUMAN`, since the platform decides neither
+when it returns nor whether what it reports is true, and it is paid for in the
+world rather than in GPU-seconds. `Operation.by_a_person` names such a position
+and `LoopStructure.waits_on_a_person` finds one at any depth, so a runner can
+know before it commits a lease that this loop holds a step it does not drive.
+
+That is **not** a claim that the three values are sufficient. They are not: the
+platform itself, evaluating a candidate, has no name among them — a harness
+running the evaluation from the driver is neither the agent, nor a registered
+plugin, nor a person. That is the same hole `FRAMEWORK_OWNED_POSITION` marks,
+seen from the performer side, and it is open. It is recorded separately from
+the `HUMAN` path because closing it is not a prerequisite for that path.
+
+Two other things in this module are declarable and do nothing.
+`Placement.PROCESS` is implemented nowhere — `Placement` appears in no module
+under `src/rsiplat/` except `loop_structure.py`, so a configuration asking for
+it runs inline like everything else. It is kept so existing configurations
+still deserialise, and a test fails if another module starts reading
+`Placement`, so the docstring cannot quietly become false. And
+`is_agent_driven` is one boolean for the whole loop, true only when nothing at
+all is scheduled; `free_positions()` is what a partly scheduled loop needs, and
+says which positions the agent still has.

@@ -47,6 +47,13 @@ what it reports is true, and it is paid for in the world rather than in
 GPU-seconds — which is what `HUMAN` already means. A measure the agent sets for
 itself is `AGENT`. Neither needs a new performer kind.
 
+That is not a claim that the three values cover everyone who acts. They do not:
+the platform itself, evaluating a candidate, has no name among them, which is
+the same hole `FRAMEWORK_OWNED_POSITION` marks in the stage table — nothing an
+operator declares fills the `experiment` block. That gap is open and is
+recorded in `docs/IMPROVEMENT_LOOP_STEPS.md`; it is not a prerequisite for the
+`HUMAN` path, which is why the two are kept apart.
+
 What was missing was the execution. `human_operation()` was defined and
 exported and had no caller outside `loop_structure.py`, so `HUMAN` was
 declarable and nothing ran it. `rsiplat/human_step.py` is that path, and
@@ -116,6 +123,13 @@ An option key nothing reads is refused rather than ignored, because a
 misspelled `deadline_s` would otherwise silently mean "wait a day".
 `LoopStructure.waits_on_a_person` is recursive, so a runner can learn before it
 commits a lease that this loop contains a step it does not drive.
+
+The `candidate` an outside step is handed is not produced by any operation in
+that structure, so it has to be declared in `LoopStructure.available` —
+otherwise the structure is refused for consuming what no earlier step produces.
+`Breakdown.loop_structure()` sets it from the step's own `inputs`. That check
+exists because a loop which consumes evidence it has not gathered yet used to
+be accepted in silence; see `docs/IMPROVEMENT_LOOP_STEPS.md`.
 
 ## The kind of evidence is on the result, not in anyone's memory
 
