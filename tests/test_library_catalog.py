@@ -199,6 +199,23 @@ def test_a_locked_library_has_the_lock_it_claims():
         assert entry["not_yet"], item.id + " claims a lock without saying what is still missing"
 
 
+def test_a_pushed_image_is_not_still_listed_as_missing():
+    """A `not_yet` line is a claim about what is missing, and it expires.
+
+    Fifteen records still said "no image pushed, so no digest-pinned receipt and
+    no image_prepared" after every one of those images had been built, pushed
+    and probed, and after the catalog had moved the rows to image_prepared on
+    the strength of it. Nothing read the two documents against each other, so
+    the backlog looked one step further from done than it was."""
+    record = json.loads(LOCKS.read_text(encoding="utf-8"))
+    pushed = {item["id"] for item in json.loads(IMAGES.read_text(encoding="utf-8"))["images"]
+              if item.get("image")}
+    stale = sorted(entry["id"] for entry in record["libraries"]
+                   if entry["id"] in pushed
+                   and any("no image pushed" in line for line in entry["not_yet"]))
+    assert not stale, "these have a pushed image and still say they have none: " + ", ".join(stale)
+
+
 def test_the_lock_record_only_describes_catalogued_libraries():
     record = json.loads(LOCKS.read_text(encoding="utf-8"))
     for item in record["libraries"]:

@@ -32,7 +32,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select"
       ]
     },
@@ -65,7 +64,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
         "only the custom-dataset path is exercised; the 219 built-in benchmarks download from ModelScope and none was tried"
       ]
@@ -102,7 +100,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
         "only an LLM-judged metric is exercised; the metrics that need embeddings were not, because the configured endpoint was not asked for an embedding model"
       ]
@@ -151,7 +148,6 @@
       ],
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
         "token counts come from a stand-in tokenizer, so they measure the harness and the endpoint's timing rather than the served model's tokenisation"
       ]
@@ -183,7 +179,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform training adapter, so nothing a run config can select",
         "only SFT: DPO and GRPO were imported but never run",
         "CPU only; no GPU, no multi-device, no real post-training dataset"
@@ -219,7 +214,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
         "none of the built-in benchmarks was run: they fetch from ModelScope or HuggingFace",
         "a five-item arithmetic set proves the pipeline, not the library's real coverage"
@@ -266,7 +260,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform perf adapter, so nothing a run config can select",
         "streaming metrics (TTFT, inter-token latency) unmeasured against this endpoint",
         "never pointed at a model we serve ourselves, which is what it is for"
@@ -294,7 +287,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "only LoRA: no QLoRA, no adapter merge, no save-and-reload round trip",
         "CPU only, single process"
       ]
@@ -318,7 +310,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "the thing it exists for is untested: no multi-device, no distributed launch, no mixed precision, no `accelerate launch`"
       ]
     },
@@ -353,7 +344,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no base image with the toolchain is pinned by digest, so the prepare descriptor cannot be written yet",
         "stage 3, offload and multi-rank untested; one rank on gloo is not what ZeRO is for"
       ]
@@ -396,7 +386,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
         "four samples of one task out of 646; nothing says anything about the rest",
         "--save-details still cannot be used, and the image has no git"
@@ -429,7 +418,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform inference adapter, so nothing a run config can select",
         "one 0.5B Q4_K_M model on CPU; no larger model, no GPU offload, no server mode",
         "its OpenAI-compatible server (llama_cpp.server) was never started"
@@ -469,7 +457,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no platform evaluation adapter, so nothing a run config can select",
         "the evaluation it exists for is untested: run_evaluation builds a container per instance, which needs docker inside the unit, and the test ids graded here are ours rather than a real instance's"
       ]
@@ -517,7 +504,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no base with a browser is pinned by digest, so no prepare descriptor can be written",
         "no platform evaluation adapter, so nothing a run config can select",
         "none of the real task suites was run: miniwob needs its HTML served, webarena and visualwebarena need hosted sites, workarena needs a ServiceNow instance",
@@ -580,7 +566,6 @@
       },
       "status": "image_prepared",
       "not_yet": [
-        "no image pushed, so no digest-pinned receipt and no image_prepared",
         "no base carrying the server is pinned by digest, so no prepare descriptor can be written",
         "no platform inference adapter, so nothing a run config can select",
         "the model management it exists for is untested: nothing was pulled from ollama's registry, no tags, no concurrent requests, no GPU",
