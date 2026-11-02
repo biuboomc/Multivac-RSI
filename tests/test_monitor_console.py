@@ -263,3 +263,24 @@ def test_a_blank_split_is_not_one_the_series_can_be_compared_on(observed):
     assert blank[0]["comparable"] is False
     named = [s for s in sets if s["metric"] == "error_rate" and s["split"] == "dev"]
     assert named and named[0]["comparable"] is True
+
+
+def test_every_split_the_example_monitor_config_names_is_one_a_target_declares():
+    """A split is a named subset of a suite, not an evaluation profile's id.
+
+    The config had `formal413` -- the ai4ai formal target's **id** -- where its
+    split `hidden413` belongs, while the row above it used the sibling target's
+    split correctly. Since the store falls back to this table when a receipt
+    carries no split, the two paths labelled one measurement two ways.
+    """
+    examples = Path(__file__).parents[1] / "examples"
+    declared = {target["split"]
+                for path in sorted((examples / "task_packages").glob("*/evaluation.json"))
+                for target in json.loads(path.read_text(encoding="utf-8")).get("targets", [])
+                if target.get("split")}
+    config = json.loads((examples / "monitor_config.json").read_text(encoding="utf-8"))
+    named = {view["split"] for view in config.get("score_views", []) if view.get("split")}
+    named |= {metric["split"] for metric in (config.get("metrics") or {}).values()
+              if isinstance(metric, dict) and metric.get("split")}
+    assert named, "the example config names no split, so this guards nothing"
+    assert named <= declared, sorted(named - declared)
