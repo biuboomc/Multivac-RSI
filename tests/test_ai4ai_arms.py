@@ -16,10 +16,10 @@ FRAGMENTS = Path(__file__).parents[1] / "examples/config_fragments"
 CONFIGS = Path(__file__).parents[1] / "examples/run_configs"
 
 #: The single arm, as replacements.json names it.
-SINGLE = ["agent_ai4ai_l0_opus5.json", "compute_ready_timeout_1800.json",
+SINGLE = ["agent_ai4ai_l0_opus5.json", "compute_shared_nodes_ready_1800.json",
           "ai4ai_eval_pool_stop_setup.json"]
-#: The layered arm. compute_ready_timeout_1800 is deliberately in both.
-LAYERED = ["agent_ai4ai_layer_opus5.json", "compute_ready_timeout_1800.json",
+#: The layered arm. The compute fragment is deliberately in both.
+LAYERED = ["agent_ai4ai_layer_opus5.json", "compute_shared_nodes_ready_1800.json",
            "ai4ai_layer_base_setup.json"]
 
 

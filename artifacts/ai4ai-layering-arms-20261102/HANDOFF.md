@@ -32,7 +32,7 @@ dimension each (`tests/test_config_fragments.py` enforces that), and
 python3 scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
   ai4ai_dpo_configured <RUN_ID> \
   --patch agent_ai4ai_l0_opus5 \
-  --patch compute_ready_timeout_1800 \
+  --patch compute_shared_nodes_ready_1800 \
   --patch ai4ai_eval_pool_stop_setup
 ```
 
@@ -42,7 +42,7 @@ python3 scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
 python3 scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
   layered2_ai4ai_dpo <RUN_ID> \
   --patch agent_ai4ai_layer_opus5 \
-  --patch compute_ready_timeout_1800 \
+  --patch compute_shared_nodes_ready_1800 \
   --patch ai4ai_layer_base_setup
 ```
 
@@ -59,7 +59,7 @@ The only difference is that the layered arm adds one upper layer, whose own
 agent is `agent_ai4ai_layer_opus5` on `multilayer/layer/harness` — the shipped
 layer harness, as `ff3ee5c0` configured it.
 
-`compute_ready_timeout_1800` is deliberately passed to **both** arms: it bounds
+`compute_shared_nodes_ready_1800` is deliberately passed to **both** arms: it bounds
 the controller-side wait for a lease that can never be scheduled.
 
 ## Runs

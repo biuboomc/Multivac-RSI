@@ -1,0 +1,8 @@
+{
+  "compute": {
+    "options": {
+      "ready_timeout_s": 1800,
+      "private_machine": ""
+    }
+  }
+}

@@ -1,7 +1,0 @@
-{
-  "compute": {
-    "options": {
-      "ready_timeout_s": 1800
-    }
-  }
-}

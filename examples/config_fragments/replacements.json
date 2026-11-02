@@ -4,12 +4,12 @@
   "replacements": {
     "ai4ai_arm_layered": [
       "agent_ai4ai_layer_opus5.json",
-      "compute_ready_timeout_1800.json",
+      "compute_shared_nodes_ready_1800.json",
       "ai4ai_layer_base_setup.json"
     ],
     "ai4ai_arm_single": [
       "agent_ai4ai_l0_opus5.json",
-      "compute_ready_timeout_1800.json",
+      "compute_shared_nodes_ready_1800.json",
       "ai4ai_eval_pool_stop_setup.json"
     ],
     "aime26_gpt6_score": [
