@@ -438,7 +438,11 @@ def main(argv=None):
                        "lineage": [v.version_id for v in
                                    run.ledger.lineage(best["version_id"])],
                        "trace": run.ledger.trace(best["version_id"])}
-    final_split = args.final_split or config.get("final_split")
+    # "or" would fall through on an empty string, so --final-split '' could
+    # not switch the held-out measurement off: it quietly reverted to the
+    # config's split and spent the sealed budget anyway.
+    final_split = (config.get("final_split") if args.final_split is None
+                   else args.final_split)
     if final_split:
         sealed = run.levels[config.get("sealed_level", "sealed")]
         run.current_step = "round/%d/experiment->observe/0" % run.round

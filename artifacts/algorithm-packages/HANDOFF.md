@@ -72,6 +72,49 @@ as a candidate scored by a platform run. `run_in_worker.sh` refuses to start
 when `yosys-abc` is missing, because without it every candidate scores
 `infeasible_score = 3.0` and a broken image looks exactly like a bad algorithm.
 
+## Results, as measured 2026-11-02
+
+All five jobs ran to completion. `mean_lut_ratio` is minimised. The sealed
+split is `test`, which no operator may read; the gate split is `validation`.
+
+| algorithm | gate: baseline -> best | sealed: baseline -> best | evaluator calls | billed |
+| --- | --- | --- | --- | --- |
+| RSIHub `hill_climb` | 1.577306 -> 1.534454 | 1.925573 -> **1.886443** | 27 | 15 |
+| FlashRSI OPRO | 1.577306 -> 1.563799 | 1.925573 -> **1.902867** | 124 | 4 |
+| RSIHub `hyperagents` | 1.577306 -> 1.498877 | 1.925573 -> **1.938247** | 26 | 14 |
+
+**Every row is n=1.** No seed is repeated, so no difference between two rows is
+evidence of an effect, and none of these is comparable with the 1.9256 -> 1.4008
+of the earlier four-layer run, which had a different budget and an agent in the
+loop.
+
+Two things in the table are worth more than the numbers:
+
+* The sealed baseline came out at **1.925573** in all five runs, which is the
+  1.9256 already on record for this task. The objective here shells out to the
+  package's own `checker/score.py`, so that agreement says the harness measures
+  the task's own metric and not a re-implementation of it.
+* `hyperagents` has the **best** gate score and the **worst** sealed score --
+  the only arm that ended up worse than the baseline on held-out data. It is
+  also the only arm whose gate operator carries a tolerance (0.02 against
+  `hill_climb`'s 0.0), so it accepted candidates slightly worse than their
+  parent. One run proves nothing; it is the right thing to look at first if
+  anyone repeats this with seeds.
+
+OPRO's row is the one that exercised the level machinery: 124 evaluator calls
+of which **4 were billed**, against a task declaring `max_attempts: 15`. The
+other 120 were probe-level evaluations on the train split.
+
+### The mapping-table control
+
+`algopkg-table-positions-20261102a-6340388` ran the same recipe with every
+stage placed by `loop_structure.RSIHUB_STAGE_POSITIONS` instead of by hand. It
+succeeded, exit 0, no warning -- and in all three rounds `analyze` produced an
+empty `feedback` and `mutate` recorded `evidence: none`, because the table
+schedules `analyze` (which declares `inputs=['rollout']`) two steps before
+`rollout` produces it. Compare the hand-placed arm, where the same mutate step
+recorded `evidence: cavlc: 112 LUTs vs best-known 46, ratio 2.4348 ...`.
+
 ## Submitting another one
 
     PYTHONPATH=src python3 examples/algorithm_packages/submit_rjob.py \
