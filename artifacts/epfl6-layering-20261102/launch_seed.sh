@@ -23,16 +23,27 @@ case "$ARM" in
     PATCHES=(--patch rjob_cpu_shared_pool
              --patch epfl6_solver_l0_opus55
              --patch epfl6_solver_l0_profile)
-    # One controller.
-    NEED_MB=3000
+    # Measured, not guessed: a running single-layer seed's whole control-host
+    # footprint was 106 MB across two processes (a 69 MB run_config controller
+    # and a 37 MB evaluator-host one). 1500 leaves an order of magnitude of
+    # headroom for transient spikes.
+    NEED_MB=1500
     ;;
   layered)
     EXAMPLE=layered_epfl_lut6_synthesis
     PATCHES=(--patch rjob_cpu_shared_pool
              --patch epfl6_layer_opus55
              --patch epfl6_layered_l0)
-    # One controller per layer, and this arm is three deep.
-    NEED_MB=7000
+    # One controller per layer, three deep, so roughly 3x the 106 MB measured
+    # for a single-layer seed plus its per-layer evaluator and proxy
+    # processes. 2500 is about eight times the measured need.
+    #
+    # This was 7000 for one reason: the note that a harbor child was
+    # OOM-killed at 10.6 GB. That was a different workload -- model and proxy
+    # work -- and generalising it to a CPU solver's layer controllers was
+    # wrong by two orders of magnitude, and it blocked this arm from
+    # launching at all. Measure the thing in front of you.
+    NEED_MB=2500
     ;;
   *) echo "arm must be 'single' or 'layered', not '$ARM'" >&2; exit 2 ;;
 esac
