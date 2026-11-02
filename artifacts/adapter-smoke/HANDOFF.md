@@ -116,3 +116,39 @@ Inside one of these leases, over the replica's ssh:
 
 See `docs/GPU_POWER_MEASUREMENT.md` for the measured readings and why
 `/usr/local/nvidia/bin/nvidia-smi` is not the path to use.
+
+## What happened (filled in afterwards, 2026-11-02)
+
+All three ran and all three rows are now `smoke_verified`. Five GPU leases were
+taken in all, one at a time, and every job this note's prefixes name was
+deleted by name; `rjob list | grep adpsmoke` should show nothing of mine. The
+one `adpsmoke-lmdeploy-20261102-134849-...` still listed as `Stopped` is the
+orphan from the attempt that died on 2026-11-02 before this note existed. It
+was not created by this work and holds no device, so it was left alone.
+
+| adapter | leases | result |
+| --- | --- | --- |
+| `lmdeploy` | 1 | first try; 8 items, 146 prompt and 144 completion tokens |
+| `sglang` | 2 | first hung on its own spawned children; guarded, then 155 completion tokens |
+| `ms_swift` | 3 | first lost its output to a symlink, second hit a bug in this script, third collected `checkpoint-6` |
+
+Three defects, each of which needed a real model to find, because every
+contract test stubs the library:
+
+* `sglang`'s worker had no `__main__` guard, so `Engine`'s spawned children
+  re-imported it and died, and the parent held an H200 at 125 W and 0%
+  utilization in `pipe_read` until it was killed. Fixed in the adapter.
+* `ms_swift` could not hand its output back: ms-swift links
+  `<output_dir>/last-checkpoint` on every save and the confined download
+  refuses any member that is not a regular file or directory. Fixed in the
+  adapter, which now removes links from the output inside the unit.
+* This script read `TrainResult.logs`, which does not exist, and threw after a
+  run that had trained and passed `validate_result`. Fixed here.
+
+The run trees' 8 GB checkpoint copies were deleted afterwards; the receipts,
+logs, device journals and the collected LoRA checkpoint are what remain, and
+the receipts are committed under `artifacts/adapter-smoke/`.
+
+One thing to know before reusing this: a `--run-root` that already holds a
+`run/` from a previous attempt was always cleared first, so resuming into one
+is untested.
