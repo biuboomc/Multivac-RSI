@@ -39,12 +39,6 @@ def _relative(value,*,glob=False):
 
 @dataclass(frozen=True)
 class PythonMethodAdapter:
-    #: Configuration fields beyond the fixed ones (rsiplat.adapter_plugins).
-    CONFIGURATION_FIELDS = ('algorithm', 'entrypoint', 'output_subdir', 'required_output_files', 'nonempty_output_globs', 'python', 'dependencies', 'env', 'arguments', 'input_paths', 'output_path', 'output_type')
-    #: No pinned library version: the program or entrypoint is the pin,
-    #: so a `version` field stays refused for this adapter.
-    CONFIGURATION_VERSIONED = False
-
     lease: LeaseSpec
     algorithm: str
     entrypoint: str

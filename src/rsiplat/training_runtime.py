@@ -1,39 +1,59 @@
 """Host assembly of explicitly configured training plugins."""
 from collections.abc import Mapping
-from rsiplat.adapter_plugins import apply_plugin, register_class
 from rsiplat.adapters import AdapterRegistry
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.training import TrainingCapabilities
 
 
 def default_training_registry():
-    """The training adapters the platform ships with.
-
-    As with inference, these were four hand-written closures repeating one set of
-    checks; they now share the single factory in :mod:`rsiplat.adapter_plugins`
-    with any adapter a configuration registers from outside. ``python_method``
-    and ``pinned_program`` declare ``CONFIGURATION_VERSIONED = False``, so a
-    ``version`` field is still refused for them and still required for the rest.
-    """
     from rsiplat.trainers.llamafactory import LlamaFactoryAdapter
-    from rsiplat.trainers.ms_swift import MsSwiftAdapter
-    from rsiplat.trainers.pinned_program import PinnedProgramAdapter
-    from rsiplat.trainers.python_method import PythonMethodAdapter
+    from rsiplat.compute.lease import LeaseSpec, Role
     registry=AdapterRegistry()
-    register_class(registry,'training','llamafactory',LlamaFactoryAdapter)
-    register_class(registry,'training','ms_swift',MsSwiftAdapter)
-    register_class(registry,'training','python_method',PythonMethodAdapter)
-    register_class(registry,'training','pinned_program',PinnedProgramAdapter)
+    def factory(configuration):
+        allowed={'adapter','lease','version','dependencies','python','command','env','required_algorithms'}
+        if set(configuration)-allowed:raise ValueError('unknown LlamaFactory configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('training lease contains resource fields; role is fixed')
+        kwargs={name:configuration[name] for name in ('dependencies','python','command','env') if name in configuration}
+        return LlamaFactoryAdapter(LeaseSpec(role=Role.TRAIN,**lease),configuration['version'],**kwargs)
+    registry.register('training','llamafactory',factory)
+    def swift_factory(configuration):
+        from rsiplat.trainers.ms_swift import MsSwiftAdapter
+        allowed={'adapter','lease','version','dependencies','python','command','env','required_algorithms'}
+        if set(configuration)-allowed:raise ValueError('unknown ms-swift configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('training lease contains resource fields; role is fixed')
+        kwargs={name:configuration[name] for name in ('dependencies','python','command','env') if name in configuration}
+        return MsSwiftAdapter(LeaseSpec(role=Role.TRAIN,**lease),configuration['version'],**kwargs)
+    registry.register('training','ms_swift',swift_factory)
+    def method_factory(configuration):
+        from rsiplat.trainers.python_method import PythonMethodAdapter
+        allowed={'adapter','lease','algorithm','entrypoint','output_subdir','required_output_files',
+            'nonempty_output_globs','python','dependencies','env','arguments','input_paths','output_path','output_type','required_algorithms'}
+        if set(configuration)-allowed:raise ValueError('unknown Python method configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('method training lease role is fixed')
+        kwargs={name:configuration[name] for name in allowed-{'adapter','lease','required_algorithms'} if name in configuration}
+        return PythonMethodAdapter(lease=LeaseSpec(role=Role.TRAIN,**lease),**kwargs)
+    registry.register('training','python_method',method_factory)
+    def pinned_factory(configuration):
+        from rsiplat.trainers.pinned_program import PinnedProgramAdapter
+        allowed={'adapter','lease','algorithm','program','program_sha256','arguments','python','dependencies','env',
+            'data_required_files','required_output_files','nonempty_output_globs','documentation','required_algorithms',
+            'triton_cache_manager'}
+        if set(configuration)-allowed:raise ValueError('unknown pinned program configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('pinned program training lease role is fixed')
+        kwargs={name:configuration[name] for name in allowed-{'adapter','lease','required_algorithms'} if name in configuration}
+        return PinnedProgramAdapter(lease=LeaseSpec(role=Role.TRAIN,**lease),**kwargs)
+    registry.register('training','pinned_program',pinned_factory)
     return registry
 
 
-def training_adapter_from_config(configuration,*,registry=None,package_root=None):
+def training_adapter_from_config(configuration,*,registry=None):
     if not isinstance(configuration,Mapping):raise ValueError('training configuration must be an object')
     registry=registry if registry is not None else default_training_registry()
     configured=thaw_json(freeze_json(configuration))
-    # Where this adapter's code comes from, if the configuration says. Resolved
-    # before create() so an outside adapter reaches every check below.
-    apply_plugin(registry,'training',configured,package_root=package_root)
     adapter=registry.validate('training',registry.create('training',configured.get('adapter',''),configuration=configured))
     capabilities=adapter.capabilities()
     if not isinstance(capabilities,TrainingCapabilities) or capabilities.name!=configured.get('adapter'):

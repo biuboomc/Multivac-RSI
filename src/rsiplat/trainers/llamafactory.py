@@ -57,9 +57,6 @@ def _check_local_dataset(root:Path,name:str,entry)->None:
 
 @dataclass(frozen=True)
 class LlamaFactoryAdapter:
-    #: Configuration fields beyond the fixed ones (rsiplat.adapter_plugins).
-    CONFIGURATION_FIELDS = ('dependencies', 'python', 'command', 'env')
-
     lease: LeaseSpec
     version: str
     dependencies: Mapping[str,str] = field(default_factory=dict)
