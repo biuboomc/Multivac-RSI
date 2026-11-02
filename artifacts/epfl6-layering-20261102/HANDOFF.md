@@ -169,6 +169,16 @@ and the obvious proxies all lie:
 * **`monitor_trajectory.jsonl` goes quiet between attempts.** Nothing is
   written between `eval.wait` and the next `eval.submit_attempt`, which in the
   comparable run was one to three hours apart.
+* **There are two trajectory journals, and the second one also goes stale.**
+  The agent's is at the run root; the evaluator host keeps its own at
+  `<run>/evaluator_host/monitor_trajectory.jsonl`, and that is the only place
+  `solver_checker_solve_started` appears -- it is emitted by
+  `src/rsiplat/score_backends/solver_checker.py`, not by the agent. Do not
+  read it as liveness. In `epfl6-single-20261102a` it holds exactly four
+  events, one per shard, all `split: validation`, all written at 07:02:41-43Z:
+  that is the *baseline reference* being scored at startup, not progress on a
+  candidate. Thirty minutes later the file was unchanged while the run was
+  demonstrably busy. It fires only while an evaluation is in flight.
 * **`/proc/loadavg` inside the pod reads 0.00** even while the pod is busy, so
   it is useless here.
 
@@ -187,9 +197,18 @@ harness are there but nothing is doing synthesis for many minutes, that is
 worth looking at. If the runner is gone, the run is over whatever the
 trajectory says.
 
-Checked this way at 07:24Z, twenty-four minutes in, `epfl6-single-20261102a`
-had two `yosys-abc` processes and `solve.py` running on `mult64.aig` while its
-token count had been flat for six minutes. It was working, not stuck.
+The strongest form of this check is to run it **twice, a few minutes apart,
+and watch the circuit change.** A single snapshot showing `yosys-abc` cannot
+distinguish progress from one wedged process; two snapshots naming different
+circuits can.
+
+Checked this way on `epfl6-single-20261102a`: at 07:24Z, twenty-four minutes
+in, two `yosys-abc` processes and `solve.py` on `mult64.aig` under
+`/tmp/lutmap_rnm23ek5`, while its token count had been flat for six minutes.
+At 07:33Z, `solve.py` on `m128.aig` under `/tmp/lutmap_kclhz3ef`. Different
+circuit, different scratch directory: working through the suite, not stuck.
+
+A ready-made version of the check is `alive_check.sh` beside this note.
 
 ## The failure this is guarded against
 
