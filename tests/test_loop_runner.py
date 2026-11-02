@@ -1,0 +1,413 @@
+"""Something executes a LoopStructure, and a declared input actually arrives."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.loop_runner import (
+    OPERATION_GROUP,
+    RESERVED_CALL_KEYS,
+    LapOutcome,
+    LoopRunError,
+    LoopRunner,
+    OperationCall,
+    declared_selections,
+    resolve_operations,
+    selection_name,
+)
+from rsiplat.loop_structure import (
+    CYCLE_ORDER,
+    LoopStructure,
+    LoopStructureError,
+    Operation,
+    Performer,
+    Position,
+    Step,
+    agent_operation,
+    from_stages,
+    human_operation,
+    newloop_operation,
+    parse_declared_loop,
+)
+
+PACKAGE = Path(__file__).parents[1] / "examples" / "algorithm_packages"
+
+
+def record(**outputs):
+    """An operator that records what it was called with and returns ``outputs``."""
+    seen = []
+
+    def operator(ctx):
+        seen.append(ctx)
+        return dict(outputs)
+
+    operator.seen = seen
+    return operator
+
+
+def op(name, **kwargs):
+    kwargs.setdefault("plugin", name + " = tests:" + name)
+    return Operation(name=name, **kwargs)
+
+
+def runner(structure, operators, **kwargs):
+    return LoopRunner(structure, operations=operators, **kwargs)
+
+
+# ------------------------------------------------- the agent-driven case first
+def test_an_empty_structure_executes_nothing_at_all():
+    """Freedom is the absence of operations, so the runner must not supply one."""
+    lap = runner(LoopStructure.empty(), {}).lap(1)
+    assert lap.steps == ()
+    assert lap.carried == {}
+    assert LoopStructure.empty().is_agent_driven
+
+
+def test_the_runner_walks_cycle_order_and_names_every_step():
+    operators = {name: record(**{name: name + "-out"})
+                 for name in ("observe", "between", "change", "check", "absorb")}
+    structure = LoopStructure(operations={
+        Position.OBSERVE: (op("observe", outputs=["observe"]),),
+        Position.OBSERVE_TO_CHANGE: (op("between", outputs=["between"]),),
+        Position.CHANGE: (op("change", outputs=["change"]),),
+        Position.CHANGE_TO_EXPERIMENT: (op("check", outputs=["check"]),),
+        Position.EXPERIMENT_TO_OBSERVE: (op("absorb", outputs=["absorb"]),)})
+    lap = runner(structure, operators).lap(3)
+    assert [row.step.id for row in lap.steps] == [
+        "round/3/observe/0", "round/3/observe->change/0", "round/3/change/0",
+        "round/3/change->experiment/0", "round/3/experiment->observe/0"]
+    assert [row.position for row in lap.steps] == [
+        p for p in CYCLE_ORDER if p is not Position.EXPERIMENT]
+    assert sorted(lap.carried) == ["absorb", "between", "change", "check", "observe"]
+
+
+# ------------------------------------------------------------- the call contract
+def test_an_operation_is_called_with_the_platforms_keys_and_the_runs_services(tmp_path):
+    operator = record(candidate={"pipeline": ["balance"]})
+    structure = LoopStructure(operations={Position.CHANGE: (
+        op("mutate", outputs=["candidate"], options={"seed": 7}),)})
+    runner(structure, {"mutate": operator}, run_dir=tmp_path,
+           services={"bench": "objective", "levels": {"probe": 1}}).lap(2)
+    ctx, = operator.seen
+    assert ctx["step"] == "round/2/change/0"
+    assert ctx["position"] == "change"
+    assert ctx["round"] == 2
+    assert ctx["options"] == {"seed": 7}
+    assert ctx["inputs"] == {}
+    assert ctx["run_dir"] == tmp_path
+    # The run's own handles sit beside the platform's and are passed through.
+    assert ctx["bench"] == "objective" and ctx["levels"] == {"probe": 1}
+    assert set(RESERVED_CALL_KEYS) <= set(ctx)
+
+
+def test_a_run_service_may_not_take_one_of_the_platforms_own_call_keys():
+    call = OperationCall(step=Step(round=1, position=Position.CHANGE),
+                         operation=op("mutate"), services={"inputs": "shadowed"})
+    with pytest.raises(LoopRunError, match="may not take the platform's own call keys"):
+        call.to_mapping()
+
+
+def test_an_operation_that_returns_the_wrong_shape_is_refused():
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate"),)})
+    with pytest.raises(LoopRunError, match="returns one mapping"):
+        runner(structure, {"mutate": lambda ctx: ["candidate"]}).lap(1)
+
+
+def test_a_declared_output_that_did_not_come_back_stops_the_step():
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate", outputs=["candidate"]),)})
+    with pytest.raises(LoopRunError, match="declares output\\(s\\) 'candidate'"):
+        runner(structure, {"mutate": lambda ctx: {"other": 1}}).lap(1)
+
+
+# ------------------------------------------ gap three: the data actually flows
+def test_a_declared_input_arrives_from_the_step_that_produced_it():
+    """inputs and outputs were stored, serialised and never passed."""
+    rollout = record(rollout={"cases": [{"instance": "cavlc", "ratio": 2.43}]})
+    analyze = record(observation={"feedback": "cavlc: ratio 2.4348"})
+    structure = LoopStructure(operations={Position.OBSERVE: (
+        op("rollout", outputs=["rollout"]),
+        op("analyze", inputs=["rollout"], outputs=["observation"]))})
+    lap = runner(structure, {"rollout": rollout, "analyze": analyze}).lap(1)
+    seen, = analyze.seen
+    assert seen["inputs"] == {"rollout": {"cases": [{"instance": "cavlc", "ratio": 2.43}]}}
+    assert lap.steps[1].inputs == ("rollout",)
+    assert lap.carried["observation"] == {"feedback": "cavlc: ratio 2.4348"}
+
+
+def test_only_declared_names_are_handed_over_and_only_declared_ones_flow():
+    """The whole accumulated bag was what made a declared input a coincidence."""
+    first = record(rollout="declared", scratch="undeclared")
+    second = record(observation="seen")
+    structure = LoopStructure(operations={Position.OBSERVE: (
+        op("rollout", outputs=["rollout"]),
+        op("analyze", inputs=["rollout"], outputs=["observation"]))})
+    lap = runner(structure, {"rollout": first, "analyze": second}).lap(1)
+    assert second.seen[0]["inputs"] == {"rollout": "declared"}
+    assert "scratch" not in lap.carried
+    assert lap.steps[0].produced == {"rollout": "declared", "scratch": "undeclared"}
+    assert lap.steps[0].outputs == {"rollout": "declared"}
+
+
+def test_a_step_consuming_what_it_was_not_given_stops_instead_of_observing_nothing():
+    """The failure this replaces exited 0 with an empty observation every round."""
+    structure = LoopStructure(operations={Position.OBSERVE: (
+        op("analyze", inputs=["rollout"], outputs=["observation"]),)},
+        available=["rollout"])
+    with pytest.raises(LoopRunError, match="declares input\\(s\\) 'rollout'"):
+        runner(structure, {"analyze": record(observation={})}).lap(1)
+
+
+def test_a_name_left_by_the_previous_lap_is_handed_to_the_lap_that_reads_it():
+    analyze = record(observation="from the previous lap")
+    structure = LoopStructure(operations={Position.OBSERVE: (
+        op("analyze", inputs=["rollout"], outputs=["observation"]),)},
+        available=["rollout"])
+    lap = runner(structure, {"analyze": analyze}).lap(1, carried={"rollout": "carried"})
+    assert analyze.seen[0]["inputs"] == {"rollout": "carried"}
+    assert lap.carried["rollout"] == "carried"
+
+
+# ------------------------------- the regression test: the table-positions shape
+def _stage_operations():
+    return {
+        "select": (op("select", outputs=["parents"]),),
+        "rollout": (op("rollout", inputs=["parents"], outputs=["rollout"]),),
+        "analyze": (op("analyze", inputs=["rollout"], outputs=["observation"]),),
+        "mutate": (op("mutate", inputs=["parents", "observation"],
+                      outputs=["candidate"]),),
+    }
+
+
+def test_an_analysis_scheduled_before_its_rollout_is_refused_at_construction():
+    """The run this is about succeeded, exit 0, no warning, and recorded
+    `evidence: none` in all three rounds."""
+    stages = _stage_operations()
+    wrong = {"select": stages["select"], "analyze": stages["analyze"],
+             "rollout": stages["rollout"], "mutate": stages["mutate"]}
+    with pytest.raises(LoopStructureError, match="later in the same lap"):
+        from_stages(wrong)
+
+
+def test_the_corrected_table_order_actually_delivers_the_evidence():
+    """Same stage names, same operators, in the order RSIHUB_STAGE_POSITIONS
+    and the hand-placed arm agree on -- and the mutation receives the
+    observation instead of a default."""
+    operators = {
+        "select": record(parents=["0"]),
+        "rollout": record(rollout={"cases": [{"instance": "cavlc", "ratio": 2.4348}]}),
+        "analyze": record(observation={"feedback": "cavlc: 112 LUTs vs 46"}),
+        "mutate": record(candidate={"pipeline": ["balance"], "evidence": "cavlc"}),
+    }
+    structure = from_stages(_stage_operations())
+    lap = runner(structure, operators).lap(1)
+    assert [row.step.id for row in lap.steps] == [
+        "round/1/observe/0", "round/1/observe/1", "round/1/observe/2",
+        "round/1/change/0"]
+    mutation, = operators["mutate"].seen
+    assert mutation["inputs"]["observation"] == {"feedback": "cavlc: 112 LUTs vs 46"}
+    assert mutation["inputs"]["parents"] == ["0"]
+    assert lap.carried["candidate"]["evidence"] == "cavlc"
+
+
+def test_the_committed_table_positions_config_is_now_rejected_or_ordered_right():
+    """Whatever the committed config says, the platform must not run a loop whose
+    analysis precedes its rollout."""
+    raw = json.loads((PACKAGE / "rsihub_hill_climb_table_positions.json")
+                     .read_text(encoding="utf-8"))
+    structure = parse_declared_loop(raw["loop"])
+    names = [operation.name for operation in structure.at(Position.OBSERVE)]
+    assert names.index("rollout") < names.index("analyze")
+    assert structure.unproduced_inputs() == ()
+
+
+# ------------------------------------------------- what the runner will not do
+def test_fanout_above_one_is_refused_rather_than_quietly_run_once():
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate", fanout=8),)})
+    with pytest.raises(LoopRunError, match="no coordinate for the n-th sibling"):
+        runner(structure, {"mutate": record()}).lap(1)
+
+
+def test_the_other_run_location_is_refused_rather_than_run_inline():
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate", placement="process"),)})
+    with pytest.raises(LoopRunError, match="only inline is implemented"):
+        runner(structure, {"mutate": record()}).lap(1)
+
+
+def test_an_unresolved_selection_names_the_group_it_was_looked_for_in():
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate"),)})
+    with pytest.raises(LoopRunError, match="was not resolved in " + OPERATION_GROUP):
+        runner(structure, {}).lap(1)
+
+
+# --------------------------------------------------- the performers that are not us
+def test_a_position_a_person_performs_is_recorded_as_not_performed_without_a_desk():
+    structure = LoopStructure(operations={
+        Position.EXPERIMENT_TO_OBSERVE: (human_operation("deploy"),)})
+    lap = runner(structure, {}).lap(1)
+    row, = lap.steps
+    assert row.performed is False
+    assert row.performer is Performer.HUMAN
+    assert "no desk" in row.note
+    assert lap.carried == {}
+
+
+def test_a_position_the_agent_performs_is_also_not_the_runners_to_run():
+    structure = LoopStructure(operations={Position.CHANGE: (agent_operation(),)})
+    row, = runner(structure, {}).lap(1).steps
+    assert row.performed is False and row.performer is Performer.AGENT
+
+
+def test_an_outside_position_is_executed_through_the_desk_when_one_is_given(tmp_path):
+    from rsiplat.human_step import OutsideDesk, report
+
+    desk = OutsideDesk(tmp_path / "desk")
+    operation = human_operation("deploy", outputs=["measured"],
+                                options={"asks": "deploy the candidate and report p99 latency",
+                                         "metric": "latency_ms", "deadline_s": 60})
+    structure = LoopStructure(operations={Position.EXPERIMENT_TO_OBSERVE: (operation,)})
+    step = Step(round=1, position=Position.EXPERIMENT_TO_OBSERVE, operation="deploy",
+                performer=Performer.HUMAN)
+    opened = []
+
+    def sleep(_seconds):
+        if not opened:
+            opened.append(True)
+            report(tmp_path / "desk", step.id, value=12.5,
+                   reported_by="an operator")
+
+    lap = runner(structure, {}, outside_desk=desk,
+                 outside_options={"sleep": sleep, "poll_s": 0.01}).lap(1)
+    row, = lap.steps
+    assert row.performed is True
+    assert row.note == "returned"
+    assert lap.carried == {"measured": 12.5}
+    assert row.outside.value == 12.5
+
+
+# -------------------------------------------------------------- the recursion
+def test_a_newloop_operation_is_executed_as_another_whole_lap():
+    inner = LoopStructure(operations={
+        Position.OBSERVE: (op("read_trajectory", outputs=["trajectory"]),),
+        Position.CHANGE: (op("retune", inputs=["trajectory"], outputs=["policy"]),)})
+    structure = LoopStructure(operations={Position.OBSERVE_TO_CHANGE: (
+        newloop_operation("layer", inner, outputs=["policy"]),)})
+    operators = {"read_trajectory": record(trajectory=["round 1", "round 2"]),
+                 "retune": record(policy={"select": "ahe_latest"})}
+    lap = runner(structure, operators).lap(4)
+    row, = lap.steps
+    assert row.step.id == "round/4/observe->change/0"
+    assert [nested.step.id for nested in row.nested] == [
+        "round/4/observe->change/0/round/4/observe/0",
+        "round/4/observe->change/0/round/4/change/0"]
+    assert lap.carried["policy"] == {"select": "ahe_latest"}
+    assert operators["retune"].seen[0]["inputs"] == {"trajectory": ["round 1", "round 2"]}
+
+
+def test_a_newloop_declaring_an_output_its_cycle_never_produces_is_refused():
+    inner = LoopStructure(operations={Position.CHANGE: (op("retune", outputs=["policy"]),)})
+    structure = LoopStructure(operations={Position.CHANGE: (
+        newloop_operation("layer", inner, outputs=["verdict"]),)})
+    with pytest.raises(LoopRunError, match="declares output\\(s\\) 'verdict'"):
+        runner(structure, {"retune": record(policy={})}).lap(1)
+
+
+def test_a_newloops_operators_resolve_before_the_outer_lap_starts():
+    inner = LoopStructure(operations={Position.CHANGE: (op("retune", outputs=["policy"]),)})
+    structure = LoopStructure(operations={
+        Position.OBSERVE: (op("select", outputs=["parents"]),),
+        Position.CHANGE: (newloop_operation("layer", inner, outputs=["policy"]),)})
+    assert declared_selections(structure) == ("select = tests:select",
+                                              "retune = tests:retune")
+
+
+# ------------------------------------------------------------- the cycle closes
+def test_each_lap_begins_with_what_the_last_one_ended_holding():
+    """experiment->observe closes the cycle, so the runner needs no epilogue."""
+    seen = []
+
+    def absorb(ctx):
+        seen.append(dict(ctx["inputs"]))
+        return {"history": list(ctx["inputs"].get("history") or ()) + [ctx["round"]]}
+
+    structure = LoopStructure(operations={Position.EXPERIMENT_TO_OBSERVE: (
+        op("absorb", inputs=["history"], outputs=["history"]),)},
+        available=["history"])
+    laps = runner(structure, {"absorb": absorb}).laps(3, carried={"history": []})
+    assert [row.round for row in laps] == [1, 2, 3]
+    assert seen == [{"history": []}, {"history": [1]}, {"history": [1, 2]}]
+    assert laps[-1].carried["history"] == [1, 2, 3]
+
+
+def test_the_framework_owned_position_is_the_hosts_to_fill():
+    """Evaluating the candidate is a stage name in neither framework and has no
+    Performer value, so the runner does not invent an operation for it."""
+    evaluated = []
+
+    def after_step(outcome):
+        if outcome.position is Position.CHANGE_TO_EXPERIMENT:
+            evaluated.append(outcome.step.id)
+            return {"gate": {"verdict": "keep"}}
+        return None
+
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate", outputs=["candidate"]),),
+        Position.CHANGE_TO_EXPERIMENT: (op("validate", inputs=["candidate"],
+                                           outputs=["validation"]),),
+        Position.EXPERIMENT_TO_OBSERVE: (op("record", inputs=["gate"],
+                                            outputs=["record"]),)},
+        # Nothing an operator declares produces `gate`: the evaluation is
+        # framework-owned at EXPERIMENT, which has no operation to declare an
+        # output, so what it produces has to be declared in hand.
+        available=["gate"])
+    operators = {"mutate": record(candidate={}), "validate": record(validation={}),
+                 "record": record(record={})}
+    lap = runner(structure, operators, after_step=after_step).lap(1)
+    assert evaluated == ["round/1/change->experiment/0"]
+    assert operators["record"].seen[0]["inputs"] == {"gate": {"verdict": "keep"}}
+    assert Position.EXPERIMENT not in {row.position for row in lap.steps}
+
+
+# --------------------------------------------------- resolution through the group
+def test_an_operator_resolves_through_plugin_reference_in_the_platforms_group():
+    """The group had no name the platform owned, so every selection had to use
+    the package: form because an entry point in it could not be found."""
+    structure = parse_declared_loop(
+        json.loads((PACKAGE / "rsihub_hill_climb.json").read_text(encoding="utf-8"))["loop"])
+    loaded = resolve_operations(structure, package_root=PACKAGE)
+    assert sorted(loaded) == ["analyze_failure_patterns", "gate_hillclimb",
+                              "mutate_abc", "record_jsonl", "rollout_parent",
+                              "select_greedy"]
+    assert all(callable(value) for value in loaded.values())
+
+
+def test_a_selection_that_loads_something_uncallable_is_refused(tmp_path):
+    (tmp_path / "ops.py").write_text("value = 3\n", encoding="utf-8")
+    structure = LoopStructure(operations={Position.CHANGE: (
+        Operation(name="mutate", plugin="mutate = package:ops.py:value"),)})
+    with pytest.raises(LoopRunError, match="one callable taking one mapping"):
+        resolve_operations(structure, package_root=tmp_path)
+
+
+@pytest.mark.parametrize("selection,expected", [
+    ("gate = package:library:absorb.hillclimb", "gate"),
+    ("installed_name", "installed_name"),
+    ("  spaced  =  package:a.py:b  ", "spaced"),
+])
+def test_one_function_splits_a_selection_for_the_runner_and_the_resolver(selection, expected):
+    assert selection_name(selection) == expected
+
+
+def test_a_lap_serialises_to_what_a_record_of_it_needs():
+    structure = LoopStructure(operations={Position.CHANGE: (
+        op("mutate", inputs=[], outputs=["candidate"]),)})
+    lap = runner(structure, {"mutate": record(candidate={"pipeline": []})}).lap(5)
+    assert isinstance(lap, LapOutcome)
+    rendered = lap.to_dict()
+    assert rendered["round"] == 5 and rendered["carried"] == ["candidate"]
+    row, = rendered["steps"]
+    assert row["step"] == "round/5/change/0" and row["outputs"] == ["candidate"]
+    assert row["performer"] == "plugin" and row["performed"] is True

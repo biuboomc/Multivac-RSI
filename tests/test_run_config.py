@@ -555,3 +555,24 @@ def test_a_loop_a_run_cannot_execute_fails_the_configuration(tmp_path, loop, mes
     path.write_text(json.dumps(raw), encoding='utf-8')
     with pytest.raises(ValueError, match=message):
         RunConfig.load(path)
+
+
+def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path, monkeypatch):
+    """An operation whose code nobody can find must fail before a run starts."""
+    from rsiplat.loop_runner import OPERATION_GROUP
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'positions': {'change': [{'name': 'mutate',
+                                             'plugin': 'mutate = package:ops.py:run',
+                                             'outputs': ['candidate']}]}}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    with pytest.raises(ValueError, match='mutate'):
+        config.check()
+    (config.package / 'ops.py').write_text('def run(ctx):\n    return {}\n', encoding='utf-8')
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    assert config.check() is not None
+    from rsiplat.loop_runner import resolve_operations
+    assert sorted(resolve_operations(config.loop_structure(),
+                                     package_root=config.package)) == ['mutate']
+    assert OPERATION_GROUP == 'rsiplat.loop_operations'

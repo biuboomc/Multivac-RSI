@@ -358,6 +358,13 @@ class RunConfig:
             from rsiplat.compute.backend import NetworkMode
             if package.task_spec.roles[Role(self.worker.get("role", "agent"))].network is not NetworkMode.OPEN:
                 raise ValueError("configured driver and TCP Gate require a connected runtime role")
+        structure = self.loop_structure()
+        if not structure.is_agent_driven:
+            # Resolved here with the other selections: an operation whose
+            # code nobody can find must fail before a run spends anything,
+            # and a nested cycle resolves with the outer one.
+            from rsiplat.loop_runner import resolve_operations
+            resolve_operations(structure, package_root=self.package)
         backends = _selected_entries("rsiplat.backends", self.compute_plugins, self.package)
         _selected_entries("rsiplat.adapters", self.adapter_plugins, self.package)
         if self.task_setup:
