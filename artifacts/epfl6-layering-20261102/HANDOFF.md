@@ -268,9 +268,32 @@ anything either a flake or a regression:
       | grep -obE 'F' | cut -d: -f1
 
 Do not read a single failing pass as a regression without re-running the named
-tests alone, and do not read one clean pass as proof either. In this case the
-contention reading was wrong anyway: the failures were the `TMPDIR` mistake
-above, in my own command line.
+tests alone, and do not read one clean pass as proof either.
+
+**Do not run the suite under `setsid`.** This is what actually failed my two
+tests, after I had guessed contention twice and `TMPDIR` once:
+
+    FAILED tests/test_child_runs.py::test_child_control_serves_status_and_live_trace
+    FAILED tests/test_child_runs.py::test_layer_control_grants_and_tunnels_to_its_units
+    ValueError: child_control.parent_pid must be a process id
+
+`tests/test_child_runs.py` lines 294 and 331 pass `os.getppid()` as
+`parent_pid`, and `src/rsiplat/child_runs.py:108` rejects anything below 2.
+`setsid` makes the runner a session leader whose parent exits, so it is
+reparented to PID 1, `os.getppid()` returns 1, and the guard refuses it. Both
+tests pass when run with a real parent. Everything else in that pass was
+green, at 100%, with only those two failures.
+
+Run it under `tmux` instead, which gives pytest a parent that outlives the
+ssh connection without detaching it:
+
+    tmux new-session -d -s <name> "cd <worktree> && TMPDIR=/var/tmp/<n>-tmp \
+      PYTHONPATH=src python3 -m pytest -q -p no:randomly --tb=line -rf \
+      --basetemp=/var/tmp/<n>-basetemp > <log> 2>&1"
+
+Those two tests are fragile in any reparented context -- a detached CI runner
+would hit this too. `child_runs.py` and `tests/test_child_runs.py` are not
+mine to change, so this is reported rather than fixed.
 
 **`pgrep -f '<pattern>'` matches the watcher's own command line**, so a loop
 that waits with it never exits and goes on reporting a finished suite as
@@ -298,9 +321,10 @@ Put `TMPDIR` in a **sibling** directory:
 
     --basetemp=/var/tmp/<name>-basetemp   TMPDIR=/var/tmp/<name>-tmp
 
-I had `TMPDIR=/var/tmp/ns-basetemp/tmp`, inside the basetemp, and it cost two
-test failures that I twice mis-read as load contention before finding the
-cause. The same targeted set passes cleanly once `TMPDIR` is a sibling.
+I had `TMPDIR=/var/tmp/ns-basetemp/tmp`, inside the basetemp, so it did not
+exist once pytest started. Fix it regardless -- but note it was **not** what
+failed my two tests; see the next section, which is the third explanation I
+tried and the first one I actually tested.
 
 **A detached launch loses its redirect often enough to matter.** Starting a
 long run as `setsid ... > log &` over ssh sometimes leaves a running process
