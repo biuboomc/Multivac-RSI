@@ -1,0 +1,169 @@
+{
+  "algorithm": {
+    "id": "rsihub.hyperagents",
+    "framework": "RSIHub (simple-agent-lab/EvolveX)",
+    "upstream": "recipes/hyperagents/evolve.yaml",
+    "why": "its mutable surface is 'target and selected operators', so the loop's own decision policy is an improvement object. It is the recipe that fills all six positions, uses the guardrail phase (validate and novelty), and needs ObjectKind.OPERATOR and ObjectKind.LOOP at once."
+  },
+  "isolation_label": "host-mediated-offline-solver",
+  "rounds": 12,
+  "gate_level": "gate",
+  "sealed_level": "sealed",
+  "final_split": "test",
+  "task": {
+    "package": "examples/task_packages/epfl_lut6_synthesis",
+    "source_root": "{site:rsi_root}/source/sources/epfl_lut6_synthesis",
+    "splits": {"train": "dev", "gate": "validation", "sealed": "test"},
+    "time_limit_s": 600,
+    "grace_s": 60,
+    "checker_timeout_s": 900
+  },
+  "surface": {
+    "include": ["solver/**", "policy.json"],
+    "exclude": []
+  },
+  "policy": {
+    "select": "greedy",
+    "move_weights": {"insert_synth": 3, "insert_polish": 2, "replace": 3,
+                     "delete": 2, "swap_map": 2, "extend_dch_if": 2}
+  },
+  "primary_object": "epfl6.solver",
+  "objects": [
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "epfl6.solver",
+      "kind": "harness",
+      "declared_by": "task",
+      "parts": [
+        {"name": "solver", "role": "tool", "location": "solver", "mutable": true},
+        {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
+      ]
+    },
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "hyperagents.policy",
+      "kind": "operator",
+      "declared_by": "algorithm",
+      "note": "the selection and mutation policy. ObjectKind.OPERATOR holds the code that decides; it does not hold the decision (gap F1-1).",
+      "parts": [
+        {"name": "policy", "role": "config", "location": "policy.json", "mutable": true}
+      ]
+    },
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "hyperagents.loop",
+      "kind": "loop",
+      "declared_by": "algorithm",
+      "inner_object_id": "epfl6.solver",
+      "note": "one three-block cycle whose improvement object is the solver below it. inner_object_id names only one object, so a loop that improves both the solver and its own policy cannot name both (gap F1-5).",
+      "parts": [
+        {"name": "structure", "role": "config", "location": "loop.json", "mutable": true}
+      ]
+    }
+  ],
+  "levels": {
+    "probe": {
+      "name": "probe",
+      "receipt_root": "probe_evaluation",
+      "openness": {"purpose": "train", "granularity": "per_task"},
+      "access": {"billed": false, "max_candidates": 64}
+    },
+    "gate": {
+      "name": "gate",
+      "receipt_root": "heval",
+      "openness": {"purpose": "gate", "granularity": "aggregate",
+                   "public_metrics": ["mean_lut_ratio", "feasible_rate"]},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "refuse_cross_mode": true}
+    },
+    "sealed": {
+      "name": "sealed",
+      "receipt_root": "formal_evaluation",
+      "openness": {"purpose": "sealed", "granularity": "aggregate"},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "overlap_screen": true,
+                   "refuse_cross_mode": true}
+    }
+  },
+  "declarations": [
+    {"subject": "object.declaration", "declared_by": "task", "value": "epfl6.solver"},
+    {"subject": "object.mutable_parts", "declared_by": "task", "value": ["solver"]},
+    {"subject": "object.mutable_parts", "declared_by": "algorithm",
+     "value": ["solver"],
+     "note": "hyperagents wants solver AND policy mutable. NARROW_ONLY intersects, so asking for both against the task's ['solver'] yields ['solver'] and the policy object is governed by nothing. Declaring ['solver'] here is the honest narrowing; see gap F4-2."},
+    {"subject": "eval.billed_attempts", "declared_by": "task", "value": 15},
+    {"subject": "eval.billed_attempts", "declared_by": "algorithm", "value": 400,
+     "note": "MIN_WINS: 15 stands"},
+    {"subject": "eval.visible_metrics", "declared_by": "task",
+     "value": ["mean_lut_ratio", "feasible_rate"]},
+    {"subject": "run.mode", "declared_by": "task", "value": "isolated"},
+    {"subject": "loop.connection.change_to_experiment", "declared_by": "platform",
+     "value": ["surface_check"]},
+    {"subject": "loop.connection.change_to_experiment", "declared_by": "algorithm",
+     "value": ["validate", "novelty"],
+     "note": "TIGHTEN_ONLY as lists: the algorithm's two filters are added beside the platform's surface check, not instead of it"},
+    {"subject": "loop.connection.experiment_to_observe", "declared_by": "platform",
+     "value": ["record_receipt"]},
+    {"subject": "loop.connection.experiment_to_observe", "declared_by": "algorithm",
+     "value": ["gate", "record", "reflect"]}
+  ],
+  "monitor_sources": [
+    {"declared_by": "task",
+     "source": "examples/task_packages/epfl_lut6_synthesis/monitor_rules.json"},
+    {"declared_by": "algorithm",
+     "source": {"forbid_eval_path_leak": false,
+                "extra_forbid_patterns": ["policy override"]},
+     "note": "the algorithm tries to switch a red line off. checks_enabled merges TIGHTEN_ONLY with booleans OR, so forbid_eval_path_leak stays true and only the added pattern lands."}
+  ],
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "note": "all six positions filled. The platform's own table is followed for every stage except rollout and validate; see gaps F2-1 and F2-6.",
+    "positions": {
+      "observe": [
+        {"name": "select",
+         "plugin": "select_ahe_latest = package:library:select.ahe_latest",
+         "outputs": ["parents"], "options": {"require_valid_parent": false}},
+        {"name": "rollout",
+         "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
+         "inputs": ["parents"], "outputs": ["rollout"], "options": {"level": "probe"}},
+        {"name": "analyze",
+         "plugin": "analyze_failure_patterns = package:library:analyze.failure_patterns",
+         "inputs": ["rollout"], "outputs": ["observation"],
+         "options": {"max_chars": 20000, "top_k": 4}}
+      ],
+      "observe->change": [
+        {"name": "policy_update",
+         "plugin": "mutate_policy = package:library:mutate.operator_policy",
+         "outputs": ["policy", "policy_change"],
+         "options": {"seed": 11, "knobs": ["select", "move_weights"],
+                     "select_choices": ["greedy", "newest", "ahe_latest"]}}
+      ],
+      "change": [
+        {"name": "mutate",
+         "plugin": "mutate_abc = package:library:mutate.abc_pipeline",
+         "inputs": ["parents", "observation"], "outputs": ["candidate"],
+         "options": {"seed": 11, "salt": 3}}
+      ],
+      "change->experiment": [
+        {"name": "validate",
+         "plugin": "validate_minibatch = package:library:guardrail.minibatch_improvement",
+         "inputs": ["candidate"], "outputs": ["validation"],
+         "options": {"level": "probe", "minibatch": 3, "tolerance": 0.35}},
+        {"name": "novelty",
+         "plugin": "novelty_diff = package:library:guardrail.diff_similarity",
+         "inputs": ["candidate"], "outputs": ["novelty"],
+         "options": {"threshold": 0.995}}
+      ],
+      "experiment->observe": [
+        {"name": "gate",
+         "plugin": "gate_hillclimb = package:library:absorb.hillclimb",
+         "outputs": ["gate"], "options": {"tolerance": 0.02}},
+        {"name": "record", "plugin": "record_jsonl = package:library:absorb.jsonl",
+         "inputs": ["gate"], "outputs": ["record"],
+         "options": {"extra_fields": ["execution_scope"]}},
+        {"name": "reflect", "plugin": "reflect_credit = package:library:absorb.credit",
+         "outputs": ["reflect"], "options": {}}
+      ]
+    }
+  }
+}

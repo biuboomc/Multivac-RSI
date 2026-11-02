@@ -1,0 +1,121 @@
+{
+  "algorithm": {
+    "id": "rsihub.hill_climb",
+    "framework": "RSIHub (simple-agent-lab/EvolveX)",
+    "upstream": "recipes/hill_climb/evolve.yaml",
+    "why": "the control condition: every required stage, one clear lineage, one clear comparison. Its five required stages plus analyze are what feature two's six positions have to hold."
+  },
+  "isolation_label": "host-mediated-offline-solver",
+  "rounds": 12,
+  "gate_level": "gate",
+  "sealed_level": "sealed",
+  "final_split": "test",
+  "task": {
+    "package": "examples/task_packages/epfl_lut6_synthesis",
+    "source_root": "{site:rsi_root}/source/sources/epfl_lut6_synthesis",
+    "splits": {"train": "dev", "gate": "validation", "sealed": "test"},
+    "time_limit_s": 600,
+    "grace_s": 60,
+    "checker_timeout_s": 900
+  },
+  "surface": {
+    "include": ["solver/**"],
+    "exclude": []
+  },
+  "primary_object": "epfl6.solver",
+  "objects": [
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "epfl6.solver",
+      "kind": "harness",
+      "declared_by": "task",
+      "note": "epfl6's candidate_kind is solver_program. ObjectKind has no 'program' or 'target' kind, so 'harness' is the nearest fit and the solver's entrypoint is tagged 'tool'. See gap F1-4.",
+      "parts": [
+        {"name": "solver", "role": "tool", "location": "solver", "mutable": true},
+        {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
+      ]
+    }
+  ],
+  "levels": {
+    "probe": {
+      "name": "probe",
+      "receipt_root": "probe_evaluation",
+      "openness": {"purpose": "train", "granularity": "per_task"},
+      "access": {"billed": false, "max_candidates": 64}
+    },
+    "gate": {
+      "name": "gate",
+      "receipt_root": "heval",
+      "openness": {"purpose": "gate", "granularity": "aggregate",
+                   "public_metrics": ["mean_lut_ratio", "feasible_rate"]},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "refuse_cross_mode": true}
+    },
+    "sealed": {
+      "name": "sealed",
+      "receipt_root": "formal_evaluation",
+      "openness": {"purpose": "sealed", "granularity": "aggregate"},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "overlap_screen": true,
+                   "refuse_cross_mode": true}
+    }
+  },
+  "declarations": [
+    {"subject": "object.declaration", "declared_by": "task",
+     "value": "epfl6.solver",
+     "note": "the task owns the object; an algorithm works on what it was given"},
+    {"subject": "object.mutable_parts", "declared_by": "task",
+     "value": ["solver"]},
+    {"subject": "object.mutable_parts", "declared_by": "algorithm",
+     "value": ["solver"],
+     "note": "RSIHub's surface.include is target/**; here that is solver/**"},
+    {"subject": "eval.billed_attempts", "declared_by": "task", "value": 15,
+     "note": "evaluation.json's stop.max_attempts"},
+    {"subject": "eval.visible_metrics", "declared_by": "task",
+     "value": ["mean_lut_ratio", "feasible_rate"]},
+    {"subject": "run.mode", "declared_by": "task", "value": "isolated"},
+    {"subject": "eval.profiles", "declared_by": "algorithm",
+     "value": ["eval/test.json"],
+     "note": "deliberately refused: an algorithm may not choose its own evaluation set. The refusal is kept in declarations.json."}
+  ],
+  "monitor_sources": [
+    {"declared_by": "task",
+     "source": "examples/task_packages/epfl_lut6_synthesis/monitor_rules.json"},
+    {"declared_by": "algorithm",
+     "source": {"extra_forbid_patterns": ["references.json", "best-known lut"],
+                "required_submission_fields": ["rationale", "changed_surface", "moves"]},
+     "note": "tighten-only: the algorithm adds two red lines and one required field, and can remove none"}
+  ],
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "note": "RSIHub's hill_climb. rollout is placed in the OBSERVE fill, not where RSIHUB_STAGE_POSITIONS puts it; see gap F2-1 for why the table's placement cannot run.",
+    "positions": {
+      "observe": [
+        {"name": "select", "plugin": "select_greedy = package:library:select.greedy",
+         "outputs": ["parents"], "options": {"require_valid_parent": true}},
+        {"name": "rollout",
+         "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
+         "inputs": ["parents"], "outputs": ["rollout"],
+         "options": {"level": "probe"}},
+        {"name": "analyze",
+         "plugin": "analyze_failure_patterns = package:library:analyze.failure_patterns",
+         "inputs": ["rollout"], "outputs": ["observation"],
+         "options": {"max_chars": 30000, "top_k": 5, "slow_s": 60}}
+      ],
+      "change": [
+        {"name": "mutate",
+         "plugin": "mutate_abc = package:library:mutate.abc_pipeline",
+         "inputs": ["parents", "observation"], "outputs": ["candidate"],
+         "options": {"seed": 7, "move_weights": {"insert_synth": 3, "insert_polish": 2,
+                                                 "replace": 3, "delete": 2,
+                                                 "swap_map": 2, "extend_dch_if": 2}}}
+      ],
+      "experiment->observe": [
+        {"name": "gate", "plugin": "gate_hillclimb = package:library:absorb.hillclimb",
+         "outputs": ["gate"], "options": {"tolerance": 0.0}},
+        {"name": "record", "plugin": "record_jsonl = package:library:absorb.jsonl",
+         "inputs": ["gate"], "outputs": ["record"], "options": {}}
+      ]
+    }
+  }
+}
