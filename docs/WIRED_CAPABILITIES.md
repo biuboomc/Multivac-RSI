@@ -76,6 +76,50 @@
 没有这些，台账只能回答「这个分数来自哪个版本」，不能回答「于是选了什么、为什么」，
 也就给不出完整的可追溯性。
 
+另一个 agent 从外部（在 epfl6 上注册三个外来算法）独立确认了同一条：
+`VersionResult` 是 `(version_id, metric, value: float, …)`，所以一个 verdict
+除了「编一个 metric 名塞进 `detail`」之外无处可去。两边读源码得到同一个结论。
+
+### 已修：`undeclared_changes` 看不见「没被声明过的路径」
+
+这是同一个 agent 发现的、比上面更要紧的一个缺陷，**已在本轮修掉**。
+
+`undeclared_changes` 遍历 `changed_parts`，而 `changed_parts` 遍历的是两个 manifest
+里的 part——也就是**被声明过的** part。一个写在「没有任何 part 声明过的路径」上的
+文件，在两个 manifest 里都不出现，于是对这个函数完全不可见——而那正是这个函数存在
+的理由所要抓的那一种情况。那个 agent 因此把基于路径的整树 diff 做在了自己的 harness
+里，因为平台做不了。
+
+修法与这个模块自己的理由保持一致（`scan` 的 docstring 明确说「未声明的文件永远不被
+读取，这正是 identity 不是整树哈希的原因」）：**不读未声明文件的内容，但让它们的存在
+可见**。
+- `ObjectDeclaration.closed_root: bool = False`——「这个对象根目录下的每一条路径都
+  属于某个声明过的 part」。
+- `closed_root` 为真时，`scan()` 额外记一条保留 part
+  `UNDECLARED_PART = "(undeclared)"`，它的 digest 是「没被任何 part 覆盖的**路径名**
+  排序后的列表」。**只有名字，没有字节**，所以 identity 依然是「声明过的 part」而不是
+  整树哈希。它永远 `mutable=False`，所以 `undeclared_changes` 一定会报它，没有哪个
+  声明能把它放过。
+- `ObjectDeclaration.undeclared_paths(root)` 是那份清单本身，用来把拒绝信息写成
+  「paths no part declares: hint.json」而不是「(undeclared) changed」。
+- 一个声明过的 part 不许叫 `(undeclared)`，否则它能把那条唯一不可变的记录顶掉。
+- epfl6 的 **data 对象 `closed_root: true`**（钉住的 benchmark 源目录下多出一个文件，
+  就会改变分数的含义）。**harness 对象不能 closed**：它的根是研究工作区，里面合法地
+  有 `scratch/` 和 `.rsi/`。这不是漏修——它是那个声明对自己表面的陈述。
+  默认 `False`，所以本轮之前写的每一个声明行为不变。
+
+### 仍是缺口：三个表达力缺口（外部确认，本轮未动）
+
+- **`ObjectPart` 只有 `mutable: bool`，没有观察范围。** FlashRSI 的
+  `evolve_scope` / `observation_scope` 区分表达不出来。它的五个 `PartRole` 已经被
+  采用了，所以这是唯一缺的那一个轴。
+- **`ObjectKind` 没有 program/solver 一项**，所以 epfl6 的 `solver_program` 只能被
+  声明成 `harness`。第一节里被版本化的「harness」就是这么来的。
+- **`fanout` 没有步坐标**，所以 `fanout: 8` 会让八个版本共用同一个 `produced_by`。
+  这也是为什么一个每轮需要多个候选的算法把批量这件事做在自己内部而不是走 loop
+  structure——和第二节里 `candidate_batch_refusal` 的接线直接相关：平台这一侧现在
+  能拒绝超额的批量，但 loop structure 这一侧还没法给批里的每个候选一个自己的步。
+
 ---
 
 ## 二、未计费的 probe level
@@ -240,7 +284,15 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
   2026-09-18 的 `rsiplat` 会盖掉 checkout。
 - **pytest 的 `--basetemp` 在启动时会被清空。** 不要把日志写进 basetemp 里
   （第一次整套跑完只剩 `EXIT=1`，日志被 pytest 自己删了，白跑三十分钟）。
-  日志写 basetemp 之外，例如 `/var/tmp/wire4-suite.log`。
+  日志写 basetemp 之外，例如 `/var/tmp/wire4-suite.log`。**`TMPDIR` 同理**——
+  别指到 basetemp 里面，指到它的**兄弟目录**；这件事让另一个 agent 白跑了两次整套。
+- `pgrep -f '<pattern>'` 会匹配到自己那条命令，所以用它做等待循环永远不会结束，
+  而且在套件已经退出之后仍然报告「还在跑」。
+- **现在拿不到一次全绿的整套。**
+  `tests/test_configured_compute_evaluation.py::test_changed_fixed_asset_refused_before_lease`
+  会失败，因为 `runtime_source_identity()` 哈希 `src/rsiplat/` 下的每一个文件，而
+  同时有好几个 agent 在那里有未提交的改动。能提交就尽快提交——那段窗口里别人的套件
+  是因为你而红的。
 - 控制机 `/` 已经 100% 满（约 800M 可用、约 1.5M inode 可用）。**只开一个 basetemp，
   用完删掉**，前后都 `df -i /`。
 - 改过 `src/` 就要重建 wheel：

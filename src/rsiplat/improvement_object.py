@@ -132,6 +132,12 @@ def role_of(surface: str) -> PartRole | None:
     return CHANGED_SURFACE_ROLES.get(str(surface or "").strip().lower())
 
 
+#: The reserved part name a closed root's scan carries, holding the *paths* --
+#: never the bytes -- that no declared part covers. A declaration may not use
+#: it, or it could shadow the one entry that cannot be declared mutable.
+UNDECLARED_PART = "(undeclared)"
+
+
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
@@ -189,6 +195,11 @@ class ObjectPart:
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
             raise ImprovementObjectError("a part needs a name")
+        if self.name.strip() == UNDECLARED_PART:
+            raise ImprovementObjectError(
+                f"{UNDECLARED_PART!r} is the reserved name for what no part declares; a "
+                "declared part under that name would shadow it, and it is the one entry "
+                "that may never be mutable")
         if not isinstance(self.location, str) or not self.location.strip():
             raise ImprovementObjectError(f"part {self.name!r} needs a location")
         if os.path.isabs(self.location) or ".." in Path(self.location).parts:
@@ -291,6 +302,13 @@ class ObjectDeclaration:
     declared_by: str = "platform"
     inner_object_id: str | None = None
     note: str = ""
+    #: Whether every path under this object's root belongs to a declared part.
+    #: ``True`` makes a file written where nothing was declared a change (see
+    #: :meth:`undeclared_paths`); ``False`` -- the default, and the only thing
+    #: possible for an object rooted at a working directory that legitimately
+    #: holds scratch files -- leaves such a file invisible, which is exactly the
+    #: blind spot a closed root exists to close.
+    closed_root: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.object_id, str) or not self.object_id.strip():
@@ -345,18 +363,48 @@ class ObjectDeclaration:
         return ObjectDeclaration(
             object_id=self.object_id, kind=self.kind, declared_by=self.declared_by,
             inner_object_id=self.inner_object_id, note=self.note,
+            closed_root=self.closed_root,
             parts=tuple(ObjectPart(name=p.name, role=p.role, location=p.location,
                                    mutable=bool(p.mutable and p.name in keep),
                                    digest_mode=p.digest_mode)
                         for p in self.parts))
 
     # ---- scanning
+    def undeclared_paths(self, root: str | Path, *,
+                         limit: int | None = None) -> tuple[str, ...]:
+        """Relative paths under *root* that no declared part covers.
+
+        Path names only. Nothing here is opened, so identity stays "the declared
+        parts" rather than a whole-tree hash, which is the reason :meth:`scan`
+        does not read them. What this adds is that their *existence* stops being
+        invisible: :func:`undeclared_changes` compares two manifests, a manifest
+        holds exactly the declared parts, and so a file written where nothing was
+        declared could not be seen by the one check whose whole job is to see it.
+        The path-level tree diff was therefore being done outside the platform,
+        by whoever needed it.
+        """
+        base = Path(root)
+        covered = [base / part.location for part in self.parts]
+        out: list[str] = []
+        for path in sorted(p for p in base.rglob("*") if p.is_file()):
+            if any(path == target or target in path.parents for target in covered):
+                continue
+            out.append(path.relative_to(base).as_posix())
+            if limit is not None and len(out) >= int(limit):
+                break
+        return tuple(out)
+
     def scan(self, root: str | Path, *, missing_ok: bool = False) -> VersionManifest:
         """Digest the declared parts under *root*.
 
         Only declared locations are opened. An undeclared file beside a declared
         part -- a corrupt shard, a stray checkpoint -- is never read, which is
         the whole reason identity is not a whole-tree hash.
+
+        A ``closed_root`` declaration additionally carries one
+        :data:`UNDECLARED_PART` entry whose digest is over the *path names* that
+        no part covers. Still nothing undeclared is opened; what changes is that
+        adding or removing such a path is now a change rather than nothing.
         """
         base = Path(root)
         scanned: list[PartDigest] = []
@@ -391,6 +439,13 @@ class ObjectDeclaration:
             scanned.append(PartDigest(
                 name=part.name, role=part.role, location=part.location, digest=digest,
                 digest_mode=mode, size_bytes=size, mutable=part.mutable))
+        if self.closed_root:
+            # Names, not bytes. It is never mutable, so undeclared_changes
+            # always reports it rather than letting a declaration allow it.
+            scanned.append(PartDigest(
+                name=UNDECLARED_PART, role=PartRole.CONFIG, location=".",
+                digest=_digest_json(list(self.undeclared_paths(base))),
+                digest_mode=DigestMode.STAT, size_bytes=0, mutable=False))
         return VersionManifest(object_id=self.object_id, kind=self.kind,
                                root=str(base), parts=tuple(scanned))
 
@@ -398,6 +453,8 @@ class ObjectDeclaration:
         out: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "object_id": self.object_id,
                                "kind": self.kind.value, "declared_by": self.declared_by,
                                "parts": [p.to_dict() for p in self.parts]}
+        if self.closed_root:
+            out["closed_root"] = True
         if self.inner_object_id:
             out["inner_object_id"] = self.inner_object_id
         if self.note:
@@ -407,7 +464,7 @@ class ObjectDeclaration:
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "ObjectDeclaration":
         known = {"schema_version", "object_id", "kind", "declared_by", "parts",
-                 "inner_object_id", "note"}
+                 "inner_object_id", "note", "closed_root"}
         unknown = set(raw) - known
         if unknown:
             raise ImprovementObjectError(
@@ -421,7 +478,8 @@ class ObjectDeclaration:
                    declared_by=str(raw.get("declared_by") or "platform"),
                    inner_object_id=(str(raw["inner_object_id"])
                                     if raw.get("inner_object_id") else None),
-                   note=str(raw.get("note") or ""))
+                   note=str(raw.get("note") or ""),
+                   closed_root=bool(raw.get("closed_root", False)))
 
     @classmethod
     def load(cls, path: str | Path) -> "ObjectDeclaration":
@@ -447,6 +505,14 @@ def undeclared_changes(declaration: ObjectDeclaration, before: VersionManifest,
     This is the pre-evaluation check the declaration exists for: a candidate
     that moved a part outside its declared mutable surface is not the candidate
     it claims to be.
+
+    It iterates :func:`changed_parts`, which iterates the parts the two
+    manifests hold -- the *declared* ones. On its own that misses the case it
+    exists for: a file written at a path no part declares appears in neither
+    manifest and is invisible. :data:`UNDECLARED_PART` is how that path becomes
+    visible, and a ``closed_root`` declaration is what asks for it; an object
+    rooted at a working directory cannot close its root, so for that one the
+    blind spot remains and is the declaration's own statement about its surface.
     """
     allowed = set(declaration.mutable_parts())
     return tuple(name for name in changed_parts(before, after) if name not in allowed)
@@ -739,6 +805,7 @@ class VersionLedger:
 
 __all__ = [
     "CHANGED_SURFACE_ROLES",
+    "UNDECLARED_PART",
     "DigestMode",
     "ImprovementObjectError",
     "LARGE_PART_BYTES",

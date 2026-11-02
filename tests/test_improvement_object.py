@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from rsiplat.improvement_object import (
+    UNDECLARED_PART,
     LARGE_PART_BYTES,
     DigestMode,
     ImprovementObjectError,
@@ -295,19 +296,20 @@ def test_declared_by_is_stamped_by_the_loader_and_never_read_from_the_file():
         load_declarations([row, row], declared_by="task")
 
 
-def solver_objects(workroot, data_root):
+def solver_objects(workroot, data_root, *, closed_data=False):
     """The epfl6 shape: a mutable harness in the workspace, fixed data beside it."""
     harness = ObjectDeclaration(
         object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS, declared_by="task",
         parts=(ObjectPart(name="solver", role=PartRole.RUNTIME, location="solver", mutable=True),))
     data = ObjectDeclaration(
         object_id="epfl6-benchmark-data", kind=ObjectKind.DATA, declared_by="task",
+        closed_root=closed_data,
         parts=(ObjectPart(name="instances", role=PartRole.CONFIG, location="instances"),
                ObjectPart(name="splits", role=PartRole.CONFIG, location="splits.json")))
     return ((harness, workroot), (data, data_root))
 
 
-def solver_broker(tmp_path, metric="mean_lut_ratio"):
+def solver_broker(tmp_path, metric="mean_lut_ratio", *, closed_data=False):
     from rsiplat.adapters import EvaluationReceipt
     from rsiplat.eval_broker import EvalBroker
 
@@ -346,7 +348,8 @@ def solver_broker(tmp_path, metric="mean_lut_ratio"):
         evaluation_target={"config_id": "epfl6", "suite": "epfl", "candidate_kind": "solver_program",
                            "feedback": "aggregate",
                            "metrics": [{"id": metric, "direction": "minimize"}]},
-        objects=solver_objects(workroot, data), object_ledger=ledger)
+        objects=solver_objects(workroot, data, closed_data=closed_data),
+        object_ledger=ledger)
     return broker, ledger, workroot, data, scored
 
 
@@ -408,6 +411,106 @@ def test_a_candidate_that_changed_fixed_data_is_refused_before_it_is_scored(tmp_
     # Refused before the evaluator ran, and the attempt was never completed.
     assert len(scored) == 1 and broker.iteration_status()["completed_attempts"] == 1
     assert len(ledger.versions("epfl6-benchmark-data")) == 2
+
+
+# ------------------------------------------- a path no part declares at all
+#
+# undeclared_changes iterates changed_parts, which iterates the parts the two
+# manifests hold -- the declared ones. So a file written at a path no part
+# declares appears in neither manifest, and the one check whose job is to catch
+# it could not see it. The path-level tree diff was being done outside the
+# platform because the platform could not do it.
+
+def fixed_data_declaration(*, closed_root):
+    return ObjectDeclaration(
+        object_id="epfl6-benchmark-data", kind=ObjectKind.DATA, declared_by="task",
+        closed_root=closed_root,
+        parts=(ObjectPart(name="instances", role=PartRole.CONFIG, location="instances"),
+               ObjectPart(name="splits", role=PartRole.CONFIG, location="splits.json")))
+
+
+def data_root(tmp_path):
+    root = tmp_path / "data"
+    (root / "instances/ctrl").mkdir(parents=True)
+    (root / "instances/ctrl/circuit.aig").write_bytes(b"aig")
+    (root / "splits.json").write_text('{"dev": ["ctrl"]}\n', encoding="utf-8")
+    return root
+
+
+def test_a_file_where_no_part_is_declared_is_invisible_until_the_root_is_closed(tmp_path):
+    root = data_root(tmp_path)
+    open_declaration = fixed_data_declaration(closed_root=False)
+    closed = fixed_data_declaration(closed_root=True)
+    before_open, before_closed = open_declaration.scan(root), closed.scan(root)
+
+    # The case: not inside any declared location, so no declared digest moves.
+    (root / "hint.json").write_text('{"ctrl": 42}\n', encoding="utf-8")
+
+    # This is the blind spot, asserted rather than described.
+    assert changed_parts(before_open, open_declaration.scan(root)) == ()
+    assert undeclared_changes(open_declaration, before_open,
+                              open_declaration.scan(root)) == ()
+
+    # And this is it closed. The reserved entry is never mutable, so it is
+    # always reported rather than allowed by a declaration.
+    after = closed.scan(root)
+    assert changed_parts(before_closed, after) == (UNDECLARED_PART,)
+    assert undeclared_changes(closed, before_closed, after) == (UNDECLARED_PART,)
+    assert closed.undeclared_paths(root) == ("hint.json",)
+    assert open_declaration.undeclared_paths(root) == ("hint.json",)
+    # Names only: nothing undeclared is opened, so identity is still the
+    # declared parts and not a whole-tree hash.
+    assert after.part(UNDECLARED_PART).size_bytes == 0
+
+
+def test_a_file_inside_a_declared_directory_was_already_visible(tmp_path):
+    """The directory part digests its own subtree, so this half worked."""
+    root = data_root(tmp_path)
+    declaration = fixed_data_declaration(closed_root=False)
+    before = declaration.scan(root)
+    (root / "instances/ctrl/extra.aig").write_bytes(b"more")
+    assert changed_parts(before, declaration.scan(root)) == ("instances",)
+
+
+def test_a_declared_part_may_not_take_the_reserved_name():
+    with pytest.raises(ImprovementObjectError, match="reserved name"):
+        ObjectPart(name=UNDECLARED_PART, role=PartRole.CONFIG, location="x", mutable=True)
+
+
+def test_a_closed_root_survives_the_document_round_trip_and_narrowing():
+    closed = fixed_data_declaration(closed_root=True)
+    assert closed.to_dict()["closed_root"] is True
+    assert ObjectDeclaration.from_dict(closed.to_dict()).closed_root is True
+    assert closed.narrowed_to(mutable_parts=()).closed_root is True
+    # Absent means open, which is every declaration written before this.
+    assert "closed_root" not in fixed_data_declaration(closed_root=False).to_dict()
+
+
+def test_the_epfl6_data_object_closes_its_root_and_the_harness_cannot():
+    """The harness is rooted at the research workspace, which legitimately holds
+    scratch files, so its root cannot be closed; the pinned benchmark source
+    can be, and that is where a stray file would change what the score means."""
+    declared = {item.object_id: item for item in epfl6_package().host.improvement_objects}
+    assert declared["epfl6-benchmark-data"].closed_root is True
+    assert declared["epfl6-solver-harness"].closed_root is False
+
+
+def test_a_candidate_that_wrote_where_nothing_is_declared_is_refused_by_the_run(tmp_path):
+    """End to end through the Broker, with the path named in the refusal."""
+    from rsiplat.eval_broker import EvalBrokerError
+
+    broker, ledger, workroot, data, scored = solver_broker(tmp_path, closed_data=True)
+    (workroot / "solver/run.sh").write_text("echo first\n", encoding="utf-8")
+    broker.submit_attempt({"kind": "solver_program", "path": "solver", "rationale": "first",
+                           "changed_surface": "solver"})
+    assert len(scored) == 1
+
+    (data / "hint.json").write_text('{"ctrl": 42}\n', encoding="utf-8")
+    (workroot / "solver/run.sh").write_text("echo second\n", encoding="utf-8")
+    with pytest.raises(EvalBrokerError, match="paths no part declares: hint.json"):
+        broker.submit_attempt({"kind": "solver_program", "path": "solver",
+                               "rationale": "second", "changed_surface": "solver"})
+    assert len(scored) == 1 and broker.iteration_status()["completed_attempts"] == 1
 
 
 def test_a_declared_object_with_no_bound_root_is_refused_rather_than_left_unversioned(tmp_path):

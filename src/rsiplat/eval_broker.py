@@ -410,7 +410,8 @@ class EvalBroker:
         the round closes, so the version that is recorded is the state that was
         evaluated and not whatever the workspace holds later.
         """
-        from rsiplat.improvement_object import ImprovementObjectError, undeclared_changes
+        from rsiplat.improvement_object import (ImprovementObjectError, UNDECLARED_PART,
+                                                undeclared_changes)
         if not self.improvement_objects or self.object_ledger is None:
             return {}
         scans: dict[str, Any] = {}
@@ -425,13 +426,20 @@ class EvalBroker:
             if previous is not None:
                 changed = undeclared_changes(declaration, previous.manifest, manifest)
                 if changed:
+                    # A closed root reports the reserved entry rather than a
+                    # part name, so name the paths: "(undeclared) changed" is
+                    # not something anyone can act on.
+                    paths = (declaration.undeclared_paths(root, limit=8)
+                             if UNDECLARED_PART in changed else ())
                     self.monitor.note_gate(
                         "object_undeclared_change", ok=False, attempt_id=attempt_id,
                         object_id=declaration.object_id, parts=list(changed),
-                        against=previous.version_id)
+                        undeclared_paths=list(paths), against=previous.version_id)
                     raise EvalBrokerError(
                         f"{declaration.object_id!r} changed parts its declaration does not allow "
-                        f"changing: {', '.join(changed)} (against {previous.version_id})", "policy")
+                        f"changing: {', '.join(changed)} (against {previous.version_id})"
+                        + (f"; paths no part declares: {', '.join(paths)}" if paths else ""),
+                        "policy")
             scans[declaration.object_id] = (declaration, manifest)
         self._object_scans[attempt_id] = scans
         return scans
