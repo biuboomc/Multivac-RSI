@@ -133,6 +133,40 @@ member of the layered arm's distribution.
    **A present `agent_session_end` means "it stopped", not "it worked"** —
    check `ok` and `stop_reason`.
 
+## How to tell a working CPU run from a hung one
+
+This task has no GPU power signal, so the power-based watchdog cannot see it,
+and the obvious proxies all lie:
+
+* **Tokens stop climbing for minutes at a time, normally.** The agent spends
+  long stretches inside one local tool call -- an ABC mapping run on a large
+  circuit takes minutes, and `solver.time_limit_s` is 600 -- and no driver
+  tokens are charged while it does. A flat ledger is not a hang.
+* **`monitor_trajectory.jsonl` goes quiet between attempts.** Nothing is
+  written between `eval.wait` and the next `eval.submit_attempt`, which in the
+  comparable run was one to three hours apart.
+* **`/proc/loadavg` inside the pod reads 0.00** even while the pod is busy, so
+  it is useless here.
+
+What does answer the question is the pod's own process list. The image has no
+`ps`, so read `/proc` directly over the pod ssh principal:
+
+    ssh ... "<replica>.<cluster_user>+root.<cpu_namespace>.pod@<gateway>" \
+      'for d in /proc/[0-9]*; do tr "\0" " " < $d/cmdline 2>/dev/null \
+         | cut -c1-90; echo; done | sort | uniq -c | sort -rn | head'
+
+A healthy epfl6 agent shows, at the same time: `rsiplat.runner.main --harness
+claude-code`, the harness itself (`/opt/harness/bin/claude -p ...`), the
+candidate solver (`python3 .../solver/solve.py <circuit>.aig`), and one or
+more `yosys-abc` processes doing the actual mapping. If the runner and the
+harness are there but nothing is doing synthesis for many minutes, that is
+worth looking at. If the runner is gone, the run is over whatever the
+trajectory says.
+
+Checked this way at 07:24Z, twenty-four minutes in, `epfl6-single-20261102a`
+had two `yosys-abc` processes and `solve.py` running on `mult64.aig` while its
+token count had been flat for six minutes. It was working, not stuck.
+
 ## The failure this is guarded against
 
 `ctrl-epfl6-20261101b` spent **13 h 54 m** in provisioning and produced
