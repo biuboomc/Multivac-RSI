@@ -173,3 +173,75 @@ def test_a_retry_never_outlives_the_wall_the_caller_asked_for():
          patch("rsiplat.compute.ssh_channel.time.sleep"):
         assert ch.run(["true"], 60) is refused
     assert seen == [60], "a retry started after the caller's wall was spent"
+
+
+# ── inactivity deadline ───────────────────────────────────────────────────────
+# A wedged remote application answers keepalives like a healthy one, so these
+# cover the only signals that tell them apart: bytes arriving from the command,
+# and an out-of-band probe of the device the lease holds.
+
+
+def _local_channel(**target) -> SshSessionChannel:
+    """A channel whose transport is the local shell, so the remote command runs here."""
+    channel = SshSessionChannel(SshTarget(host="cluster.example", user="root", **target))
+    channel._ssh_base = lambda: ["/bin/sh", "-c"]  # type: ignore[method-assign]
+    return channel
+
+
+def test_inactivity_deadline_ends_a_command_that_stopped_producing_output():
+    channel = _local_channel(inactivity_timeout_s=1)
+    result = channel.run(["sh", "-c", "printf progress; sleep 30"], timeout_s=30)
+    assert result.timed_out and result.exit_code == 124
+    assert "progress" in result.stdout  # what it did manage to say is kept
+    assert "no progress" in result.stderr and "wedged" in result.stderr
+    assert result.duration_s < 20  # the wall was 30s; the deadline is what fired
+
+
+def test_inactivity_deadline_leaves_a_command_that_keeps_producing_output():
+    channel = _local_channel(inactivity_timeout_s=2)
+    result = channel.run(["sh", "-c", "for i in 1 2 3 4 5 6; do printf .; sleep 0.4; done"],
+                         timeout_s=30)
+    assert result.exit_code == 0 and not result.timed_out
+    assert result.stdout == "......"
+
+
+def test_liveness_probe_extends_a_quiet_command_that_is_still_working():
+    calls = []
+    channel = _local_channel(inactivity_timeout_s=1)
+    channel.liveness = lambda: calls.append(1) or True
+    result = channel.run(["sh", "-c", "sleep 4; printf done"], timeout_s=30)
+    assert result.exit_code == 0 and not result.timed_out and result.stdout == "done"
+    assert calls, "a command silent for longer than the deadline must consult the probe"
+
+
+def test_liveness_probe_reporting_an_idle_device_ends_the_command():
+    channel = _local_channel(inactivity_timeout_s=1)
+    channel.liveness = lambda: False
+    result = channel.run(["sh", "-c", "sleep 30"], timeout_s=30)
+    assert result.timed_out and result.exit_code == 124
+    assert "idle device" in result.stderr
+    assert result.duration_s < 20
+
+
+def test_a_probe_that_cannot_answer_does_not_disable_the_deadline_forever():
+    attempts = []
+
+    def unavailable():
+        attempts.append(1)
+        raise RuntimeError("nvidia-smi unavailable")
+
+    channel = _local_channel(inactivity_timeout_s=1, inactivity_unknown_limit=2)
+    channel.liveness = unavailable
+    result = channel.run(["sh", "-c", "sleep 30"], timeout_s=30)
+    assert result.timed_out and result.exit_code == 124
+    assert "did not answer" in result.stderr
+    # The deadline applied, but only after the probe had been given its chances.
+    assert len(attempts) >= 2 and result.duration_s < 20
+
+
+def test_without_an_inactivity_timeout_the_wall_stays_the_only_deadline():
+    channel = _local_channel()
+    assert channel.target.inactivity_timeout_s == 0
+    result = channel.run(["sh", "-c", "sleep 30"], timeout_s=2)
+    assert result.timed_out and result.exit_code == 124
+    assert "timed out after 2s" in result.stderr

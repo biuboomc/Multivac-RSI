@@ -91,6 +91,19 @@ class SshTarget:
     keepalive_max_misses: int = 6
     # Retries for failures that prove the remote command never started.
     connect_retries: int = 2
+    # Seconds the remote command may produce nothing before the channel asks
+    # whether it is still working. 0 keeps the historical behaviour: the wall is
+    # the only deadline. Keepalives cannot stand in for this -- the pod whose
+    # login shell wedged in run opus5-20261101c answered every keepalive for
+    # 4h24m while its application made no progress and it held an H200 -- so
+    # progress has to be observed above the transport, as bytes arriving from
+    # the command itself.
+    inactivity_timeout_s: int = 0
+    # Consecutive inactivity windows a ``liveness`` probe may fail to answer
+    # before the deadline is applied without it. A probe that cannot report
+    # must not disable the deadline forever, and must not condemn a working
+    # command on its first stumble either.
+    inactivity_unknown_limit: int = 3
 
 
 @dataclass
@@ -102,6 +115,12 @@ class SshSessionChannel:
     """
 
     target: SshTarget
+    # Out-of-band observation of the lease behind this channel, consulted only
+    # when the command has gone quiet for ``inactivity_timeout_s``. True: work
+    # is in flight, so the quiet is legitimate and the clock restarts. False:
+    # the device is idle, so the command is wedged and ssh is killed. None or a
+    # raised exception: no observation, which is not a verdict.
+    liveness: object | None = None
     _temp_identity: Path | None = field(default=None, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
 
@@ -185,6 +204,8 @@ class SshSessionChannel:
         # Pass a *single* remotely-safe command string so nested quotes survive.
         remote = " ".join(shlex.quote(a) for a in argv)
         cmd = self._ssh_base() + [remote]
+        if int(self.target.inactivity_timeout_s or 0) > 0:
+            return self._attempt_watched(cmd, timeout_s, stdin_text)
         t0 = time.monotonic()
         try:
             proc = subprocess.run(
@@ -220,6 +241,122 @@ class SshSessionChannel:
                 duration_s=time.monotonic() - t0,
                 timed_out=True,
             )
+
+    def _attempt_watched(self, cmd: list[str], timeout_s: int, stdin_text: str | None) -> ExecResult:
+        """One command under an inactivity deadline as well as a wall.
+
+        ``subprocess.run`` reports only that the whole wall expired, and with
+        ``capture_output`` it reports nothing at all until the command ends, so a
+        command that stopped making progress is indistinguishable from one that
+        is merely slow. Reading the pipes as they fill makes the difference
+        observable: the arrival time of the last byte is a progress clock, and
+        ``liveness`` decides what a stopped clock means.
+        """
+        import signal
+        import threading
+
+        wall = max(1, int(timeout_s))
+        quiet = max(1, int(self.target.inactivity_timeout_s))
+        unknown_limit = max(1, int(self.target.inactivity_unknown_limit))
+        started = time.monotonic()
+        out = bytearray()
+        err = bytearray()
+        activity = [started]
+        lock = threading.Lock()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=_transport_environment(),
+            start_new_session=True,
+        )
+
+        def drain(stream, sink: bytearray) -> None:
+            try:
+                while chunk := stream.read1(65536):
+                    with lock:
+                        sink.extend(chunk)
+                        activity[0] = time.monotonic()
+            except (OSError, ValueError):
+                pass
+
+        def feed() -> None:
+            # A large script must not block the deadline: a remote command that
+            # never reads its stdin would otherwise hold the caller here.
+            try:
+                proc.stdin.write(stdin_text.encode("utf-8"))
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+
+        threads = [threading.Thread(target=drain, args=(proc.stdout, out), daemon=True),
+                   threading.Thread(target=drain, args=(proc.stderr, err), daemon=True)]
+        if stdin_text is not None:
+            threads.append(threading.Thread(target=feed, daemon=True))
+        for thread in threads:
+            thread.start()
+
+        verdict = None
+        unanswered = 0
+        while True:
+            try:
+                proc.wait(timeout=min(5.0, float(quiet)))
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if now - started >= wall:
+                verdict = f"ssh timed out after {wall}s"
+                break
+            with lock:
+                silent = now - activity[0]
+            if silent < quiet:
+                continue
+            observed = None
+            if self.liveness is not None:
+                try:
+                    observed = self.liveness()
+                except Exception:
+                    observed = None  # a probe that fails has not said anything
+            if observed is None and self.liveness is not None:
+                unanswered += 1
+                if unanswered < unknown_limit:
+                    with lock:  # no observation is not a verdict; wait again
+                        activity[0] = time.monotonic()
+                    continue
+                verdict = (f"ssh made no progress for {int(silent)}s and the lease probe did not "
+                           f"answer {unanswered} times; treated as wedged")
+                break
+            if observed:
+                unanswered = 0
+                with lock:  # work is in flight, so the quiet is legitimate
+                    activity[0] = time.monotonic()
+                continue
+            verdict = f"ssh made no progress for {int(silent)}s"
+            if self.liveness is not None:
+                verdict += " and the lease probe reported an idle device"
+            verdict += "; treated as wedged"
+            break
+
+        if verdict is not None:
+            # start_new_session made ssh its own group leader, so this reaches
+            # any helper it spawned rather than leaking one behind the kill.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                proc.kill()
+            proc.wait()
+        for thread in threads:
+            thread.join(5)
+        with lock:
+            stdout = bytes(out).decode("utf-8", "replace")
+            stderr = bytes(err).decode("utf-8", "replace")
+        if verdict is None:
+            return ExecResult(exit_code=proc.returncode, stdout=stdout, stderr=stderr,
+                              duration_s=time.monotonic() - started, timed_out=False)
+        return ExecResult(exit_code=124, stdout=stdout, stderr=stderr or verdict,
+                          duration_s=time.monotonic() - started, timed_out=True)
 
     def close(self) -> None:
         self._closed = True
