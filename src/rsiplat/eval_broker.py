@@ -685,10 +685,49 @@ class EvalBroker:
             raise EvalBrokerError('trusted candidate source differs from its artifact identity','policy')
         return self._submit_attempt(req,requester=requester,binding=binding)
 
+    def _resolve_invocation_level(self, req: Mapping[str, Any] | None) -> Any:
+        """The level a request asks the evaluator to be called at.
+
+        Naming none is the billed round score this broker has always performed,
+        so it resolves to ``gate``; that names existing behaviour rather than
+        deciding on the caller's behalf. An explicit ``null`` is read the same
+        way, because a key set to null is a key that was not set. An empty
+        string is not: it is a name, and it is not one of the levels.
+
+        A name that is present and is not the performed one is refused rather
+        than ignored. An unbilled probe needs its own receipt tree, because
+        :meth:`_restore_state` requires every directory under
+        ``evaluation_runs`` to have a saved attempt identity and a probe has
+        none -- being billed here *is* being in :attr:`_history`. Ignoring the
+        name would bill a probe the caller asked to be free.
+        """
+        from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
+        performed = BUILTIN_LEVELS[GATE_LEVEL.name]
+        if req is None or req.get("level") is None:
+            return performed
+        raw = req["level"]
+        if not isinstance(raw, str):
+            raise EvalBrokerError("an invocation level is named by a string", "policy")
+        if raw not in BUILTIN_LEVELS:
+            raise EvalBrokerError(
+                "unknown invocation level %r; the levels are %s"
+                % (raw, ", ".join(sorted(BUILTIN_LEVELS))), "policy")
+        if raw != performed.name:
+            asked = BUILTIN_LEVELS[raw]
+            raise EvalBrokerError(
+                "this session performs the %r level, whose receipts go to %r; %r is %s "
+                "and writes to %r, which this broker does not do"
+                % (performed.name, performed.receipt_root, raw,
+                   "billed" if asked.billed else "unbilled", asked.receipt_root), "policy")
+        return performed
+
     def _submit_attempt(self, req, *, requester, binding=None):
         if requester is Requester.AGENT:
             self._after_selection("submitting another attempt")
         self._reject_profile_path(req)
+        # The refusal is what is in force here; the routing that would let a
+        # different level through is not built, so nothing reads the result yet.
+        self._resolve_invocation_level(req)
         metadata_check=self.monitor.check_submission_metadata(req)
         if not metadata_check.allow:
             raise EvalBrokerError('submission metadata rejected: '+'; '.join(metadata_check.reasons),'policy')

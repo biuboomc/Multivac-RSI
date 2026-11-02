@@ -48,3 +48,51 @@ def test_status_reports_live_reference_without_private_backend_diagnostics(monke
     assert 59 <= observed['elapsed_s'] < 90 and observed['configured_timeout_s']==7200
     assert status['completed_attempts']==0 and status['feedback_read'] is False
     assert 'PRIVATE_DIAGNOSTIC' not in str(status) and 'SECRET_PATH' not in str(status)
+
+
+# ------------------------------------------------- the invocation level asked for
+
+def test_naming_no_level_is_the_billed_round_score_this_broker_performs():
+    from rsiplat.eval_levels import GATE_LEVEL
+    item = broker()
+    for req in (None, {}, {'level': None}, {'kind': 'answers'}):
+        assert item._resolve_invocation_level(req).name == GATE_LEVEL.name
+
+
+@pytest.mark.parametrize('name', ['probe', 'sealed'])
+def test_a_level_this_session_cannot_perform_is_refused_not_ignored(name):
+    """Ignoring the name billed a probe the caller asked to be free."""
+    item = broker()
+    with pytest.raises(EvalBrokerError, match='this broker does not do') as caught:
+        item._resolve_invocation_level({'level': name})
+    assert "'gate'" in str(caught.value) and repr(name) in str(caught.value)
+
+
+def test_an_unknown_level_name_is_refused_and_the_known_ones_are_named():
+    item = broker()
+    with pytest.raises(EvalBrokerError, match='unknown invocation level') as caught:
+        item._resolve_invocation_level({'level': 'nonsense'})
+    for known in ('gate', 'probe', 'sealed'):
+        assert known in str(caught.value)
+
+
+def test_an_empty_level_is_a_name_that_was_given_not_a_name_that_was_omitted():
+    """A present-but-empty value must not read as absent."""
+    item = broker()
+    with pytest.raises(EvalBrokerError, match='unknown invocation level'):
+        item._resolve_invocation_level({'level': ''})
+
+
+def test_a_level_that_is_not_a_string_is_refused():
+    item = broker()
+    with pytest.raises(EvalBrokerError, match='named by a string'):
+        item._resolve_invocation_level({'level': 7})
+
+
+def test_a_submit_naming_an_unperformable_level_changes_nothing(monkeypatch):
+    """Refused before any state moves, so a retry starts from where it was."""
+    item = broker()
+    monkeypatch.setattr(EvalBroker, '_refresh_evaluations', lambda self: None)
+    with pytest.raises(EvalBrokerError, match='this broker does not do'):
+        item.submit_attempt({'kind': 'answers', 'answers': {}, 'level': 'probe'})
+    assert item._history == [] and item._pending_evaluations == {}
