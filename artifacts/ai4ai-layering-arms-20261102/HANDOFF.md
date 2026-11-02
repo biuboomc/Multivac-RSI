@@ -1,0 +1,144 @@
+# ai4ai: does layering help? — launch handoff
+
+Written 2026-11-02 before any job was submitted, so that a job found running can
+be identified without the session that started it. Update the table below as
+runs are launched; an orphan is a job whose name is not in it.
+
+## The objective's direction: MAXIMIZE
+
+`examples/task_packages/ai4ai_dpo_preference_alignment/evaluation.json`:
+
+| target | phase | metric | direction |
+|---|---|---|---|
+| `proxy128` | iteration | `ifeval_strict_accuracy_public128` | **maximize** |
+| `formal413` | final | `ifeval_strict_accuracy_hidden413` | **maximize** |
+
+**Higher is better on both.** A drop is a regression here — unlike iea37, where
+the objective minimizes and a drop is an improvement. Read this table before
+reading any sign.
+
+Report the raw accuracy. Do not normalize it against the baseline: a relative
+number implies a ceiling the task does not define.
+
+## The two arms
+
+Both arms are run configs plus repeated `--patch`. The fragments are one
+dimension each (`tests/test_config_fragments.py` enforces that), and
+`examples/config_fragments/replacements.json` records the split.
+
+**single-layer**
+
+```
+python3 scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
+  ai4ai_dpo_configured <RUN_ID> \
+  --patch agent_ai4ai_l0_opus5 \
+  --patch compute_ready_timeout_1800 \
+  --patch ai4ai_eval_pool_stop_setup
+```
+
+**layered (one layer above L0)**
+
+```
+python3 scripts/launch_example.py --site examples/sites/pjlab_h_cluster.json \
+  layered2_ai4ai_dpo <RUN_ID> \
+  --patch agent_ai4ai_layer_opus5 \
+  --patch compute_ready_timeout_1800 \
+  --patch ai4ai_layer_base_setup
+```
+
+### The single difference
+
+`ai4ai_layer_base_setup.json` sets the layered run's `base_patch` to **exactly
+the single arm's three fragments**, so the layered arm's L0 is the single arm by
+construction, not by inspection. Verified mechanically: both arms resolve L0 to
+byte-identical configurations (same package, same `claude-opus-5` on the same
+tensoris base_url, same `multilayer/ai4ai_l0/harness`, same
+`attempts min 3 / max 3` stop, same GPU pool for the evaluator).
+
+The only difference is that the layered arm adds one upper layer, whose own
+agent is `agent_ai4ai_layer_opus5` on `multilayer/layer/harness` — the shipped
+layer harness, as `ff3ee5c0` configured it.
+
+`compute_ready_timeout_1800` is deliberately passed to **both** arms: it bounds
+the controller-side wait for a lease that can never be scheduled.
+
+## Runs
+
+| run id | arm | repeat | job names | state | raw metric |
+|---|---|---|---|---|---|
+| _(none launched yet in this session)_ | | | | | |
+
+The task package pins `hidden.seeds: [0]`, so a "repeat" is an independent run
+of the same configuration, not a different RNG seed; the variation between
+repeats is the Agent's own nondeterminism.
+
+### Job names to expect
+
+* agent worker (0 GPU, default charged group): `rsi-<date>-<time>-<hash>-<n>`
+* formal evaluation (1 GPU, shared pool): `ai4ai-formal-<date>-<time>-<hash>-<n>`
+
+`rjob list/get/events/logs/delete` take **no** namespace flag — use
+`KUBEBRAIN_NAMESPACE=example-namespace rjob ...`, and `rjob logs job <name>`.
+
+## How to read a result
+
+1. **Raw final metric** — `<run_dir>/monitor_result.json`, `task_finalization`
+   metrics, key `ifeval_strict_accuracy_hidden413` (the hidden 413-row score
+   from a fresh retrain). This is the number to report.
+2. **Per-attempt proxy scores** — `monitor_trajectory.jsonl`, `submit` events
+   carry `aggregate` (that candidate's `ifeval_strict_accuracy_public128`).
+3. **Is it alive?** — read `monitor_trajectory.jsonl` and look for
+   `agent_session_end`. Do **not** use the absence of `monitor_result.json`:
+   that heuristic read a dead run as RUNNING on 2026-11-01.
+
+```
+grep -c agent_session_end <run_dir>/monitor_trajectory.jsonl   # 1 = the session ended
+tail -3 <run_dir>/monitor_trajectory.jsonl                     # why it ended
+```
+
+## What this task costs, measured
+
+`opus5-single-20261101f` ran **8h15m** and produced **zero** scored proxy
+results: 28 `eval.submit_attempt`, 4 `last_result` all "no eval result in this
+session", and 5 gateway refusals reading
+`max_concurrent_gpus=1 exceeded (held=1 + asked=1); refuse — no silent clamp`.
+The agent had taken **20 `train` GPU leases** for its own experimentation, so
+the evaluator could not get the one GPU the task budget allows.
+
+**That refusal is the ceiling working correctly, not a defect.** It is also why
+a repeat may spend hours and return nothing: within one run the Agent's training
+and the evaluator's scoring compete for a single GPU
+(`task_spec.json budget.max_concurrent_gpus: 1`). Raising it would change the
+task's resource contract and must be done deliberately, in configuration, and
+said out loud — this handoff does not raise it.
+
+Budgeted cost of one repeat, from the package: 3 proxy attempts plus a final
+`formal413` retrain (`train_timeout_s` 43200) and score (`score_timeout_s`
+14400). Plan on 12–25 h of wall clock per repeat, one GPU at a time.
+
+## Known failure modes
+
+* **A lease that never becomes ready.** Fixed this session: the compute gateway
+  armed `ready_deadline` only on the PROVISIONING→READY transition, so a lease
+  that never became ready had no deadline at all —
+  `ctrl-epfl6/tasr26/iea37-20261101b` each sat 13h54m
+  (`provisioning_s` 50072, `queued_s` ~0, no `agent_lease_ready.json`, zero
+  `lease.exec`) and ended only when the backend lost the lease. There is now a
+  provisioning deadline, default 3600 s, settable per task package as
+  `extra.provisioning_timeout_s`; 0 disables it.
+* **A lease that connects and then does nothing.** `8bc385ec` added an
+  inactivity deadline to `SshSessionChannel` plus
+  `scripts/gpu_lease_watchdog.py` (`--window-s`, default 1200), which requires
+  zero GPU utilisation *and* no heartbeat before acting. Power alone does not
+  discriminate: an idle H200 here draws 123 W against a 700 W limit, so the
+  operator's 40 W rule passes an idle card.
+* **ssh failing fast and saying nothing.** `1eb032a9` makes the artifact-stream
+  error carry the exit code and a stderr tail; `exit_code 255` is ssh's own
+  failure, not the unit's.
+* **Controller memory.** One controller per layer on a ~16 GiB host; check
+  `free -m` before launching. A layered repeat costs two controllers.
+
+## Do not
+
+Delete or kill any run, pod or process, including a hung one. Record the job
+name here and leave it; the user deletes.
