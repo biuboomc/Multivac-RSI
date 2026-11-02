@@ -1,0 +1,70 @@
+{
+  "usage": "dsh-instruction",
+  "what_this_is": "one optional way of using the platform, walked end to end; not a second product, not a mode, and not an arm of any experiment",
+  "launched_any_run": false,
+  "asked_for_compute": false,
+  "steps": [
+    {
+      "step": 1,
+      "name": "a person instructs the harness",
+      "state": "ran",
+      "prompt": "artifacts/dsh-instruction-path/front_door_prompt.txt",
+      "note": "the prompt is the instruction verbatim plus the answer format"
+    },
+    {
+      "step": 2,
+      "name": "the agent breaks the instruction into configuration",
+      "state": "stood_in_for",
+      "read_from": "artifacts/dsh-instruction-path/agent-workspace/.rsi/breakdown.json",
+      "agent": "none: no harness turn was run, the document was written here",
+      "faithfulness": "unchecked",
+      "unchecked": "Nothing compares this breakdown against the instruction it came from. The task, the metric and its direction, the budget and what counts as an improvement are the agent's reading of a sentence, and a wrong reading produces a run that is internally consistent and answers a different question."
+    },
+    {
+      "step": 3,
+      "name": "the platform runs its iteration",
+      "state": "ran",
+      "config": "artifacts/dsh-instruction-path/dsh-instruction-run-config.json",
+      "check": "rsiplat.run_config --check returned 0",
+      "launched": "no: this script asks for no compute and starts no run",
+      "note": "step 3 is the platform's existing machinery; what is new here is only that a breakdown renders a configuration it accepts"
+    },
+    {
+      "step": 4,
+      "name": "evaluation comes from outside the platform",
+      "state": "ran",
+      "position": "change->experiment",
+      "laps": "[{\"round\": 1, \"step\": \"round/1/change->experiment/0\", \"version\": \"dsh-instruction-harness@v0000\", \"outcome\": \"returned\", \"value\": 1.401, \"waited_s\": 0.22, \"evidence_kind\": \"real_deployment\", \"recorded\": {\"metric\": \"mean_lut_ratio\", \"billed\": false, \"evidence_kind\": \"real_deployment\"}}, {\"round\": 2, \"step\": \"round/2/change->experiment/0\", \"version\": \"dsh-instruction-harness@v0001\", \"outcome\": \"unreturned\", \"value\": null, \"waited_s\": 3.01, \"evidence_kind\": \"real_deployment\", \"recorded\": null}]",
+      "reporter": "stood in for by this script, through human_step.report",
+      "deadline": "3s here, 86400s by default",
+      "note": "lap 2 got no answer and ended unreturned; nothing was recorded for it, because silence is not a measurement"
+    },
+    {
+      "step": 5,
+      "name": "the product is written back to the real thing",
+      "state": "ran",
+      "improved": "1.401 vs reference 1.926 (minimize, margin 0) -> True",
+      "copied": "artifacts/dsh-instruction-path/harness-we-ship verified=True",
+      "referenced": "artifacts/dsh-instruction-path/served-elsewhere verified=False",
+      "stale_version": "WriteBackError: the bytes read for this version are no longer the bytes it records, for: skills; a version is a reference plus a digest manifest, so a location that has been overwritten since cannot be written back. The destination was not touched",
+      "note": "the copy was re-digested at the destination; the reference was not and says so"
+    }
+  ],
+  "notes": [
+    "step 2 has no check at all. What one would have to compare: the objective: does the metric and its direction measure the thing the instruction asked to improve, or a proxy for it | the scope: is the task package, and the split the result is taken on, the material the instruction was about | the budget: is what this run is allowed to spend what the instruction allowed it to spend | the bar: is 'better' here what the instruction would call better -- against which reference, by how much, measured on which split",
+    "the evidence guard refused the mixed pair: these results are 2 different kinds of claim (real_deployment, sealed) and must not be combined; a sealed measure, a measure the agent set itself and an observation from a real deployment are evidence for different things",
+    "write-backs nobody can confirm: dsh-instruction-weights"
+  ],
+  "stood_in_for": {
+    "the agent": "no harness turn was run; the breakdown and the skill edits were written by this script",
+    "the external reporter": "the deployed result was deposited by this script through human_step.report, the same entry point a person or a webhook uses"
+  },
+  "paths_rewritten": {
+    "files": [
+      "artifacts/dsh-instruction-path/run/objects/versions.jsonl",
+      "artifacts/dsh-instruction-path/run/write_back.jsonl",
+      "artifacts/dsh-instruction-path/served-elsewhere/rsiplat-write-back.json"
+    ],
+    "why": "a version manifest and a write-back record name absolute locations, which are facts about one deployment; the checkout root was replaced with {repo} so nothing about this machine is committed"
+  }
+}

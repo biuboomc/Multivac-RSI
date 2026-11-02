@@ -1,0 +1,18 @@
+{
+  "schema_version": "rsiplat.write_back.v1",
+  "object_id": "dsh-instruction-weights",
+  "version_id": "dsh-instruction-weights@v0000",
+  "kind": "weights",
+  "manifest_digest": "3958435a7e0ec5e5c3be68fb67a6c805bbb7a887b3c5abddd2ce39fe3f5bea21",
+  "produced_by": "round/1/change->experiment/0",
+  "sequence": 0,
+  "root": "{repo}/artifacts/dsh-instruction-path/run/weights",
+  "parts": {
+    "shards": {
+      "location": "{repo}/artifacts/dsh-instruction-path/run/weights/shards",
+      "digest": "2e499a63ba15d8b0a21a0e5f11f9f35e90962efd662d697354d181d0c24b141b"
+    }
+  },
+  "note": "dsh-instruction: an object the platform cannot confirm arrived",
+  "verification": "nothing was copied, so there are no bytes at the destination to compare; whether the system that serves this object reads the pointer is not observable from the platform"
+}

@@ -29,6 +29,15 @@ what it must not do is report them as confirmed. So every record carries
 :attr:`WriteBackRecord.verification`, a sentence saying what was or was not
 compared, and a reference write-back always says it was not.
 
+A copy is staged beside the destination, verified there, and only then moved
+into place. The obvious order -- copy, then check -- leaves the destination
+holding unverified bytes when the check fails, and the destination is the
+harness somebody ships. A refused write-back has to leave the real thing
+exactly as it was, so a failure that happens before the move changes nothing,
+and a part that is replaced is replaced whole rather than merged: a stale file
+from an older write-back surviving beside a new skill is a harness nobody
+declared.
+
 Identity rules come from ``rsiplat.improvement_object`` unchanged: a version is
 a reference plus a per-part digest manifest, declared parts are the only things
 opened, and a file sitting beside a declared part is never touched. Write-back
@@ -57,6 +66,11 @@ SCHEMA_VERSION = "rsiplat.write_back.v1"
 
 #: The file a reference write-back leaves at the destination.
 POINTER_FILE = "rsiplat-write-back.json"
+
+#: Where a copy is verified before it is moved into the destination. A sibling
+#: of the destination, so it is on the same filesystem and outside anything the
+#: declaration might scan.
+STAGING_SUFFIX = ".rsiplat-write-back"
 
 #: A part this large or larger is not copied. The digest rules already refuse
 #: to read such a part whole, so copying one would be the only place in the
@@ -296,17 +310,42 @@ def write_back(version: ObjectVersion, target: WriteBackTarget, *,
             + f"; write them back with mode {WriteBackMode.REFERENCE.value!r}, which "
             "points at where they already live")
 
+    staging = destination.parent / (destination.name + STAGING_SUFFIX)
+    shutil.rmtree(staging, ignore_errors=True)
     written = 0
-    for name in names:
-        part = version.declaration.part(name)
-        source = Path(located[name])
-        at_destination = destination / part.location
-        at_destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, at_destination, dirs_exist_ok=True)
-        else:
-            shutil.copy2(source, at_destination)
-        written += sizes.get(name, 0)
+    try:
+        for name in names:
+            part = version.declaration.part(name)
+            source = Path(located[name])
+            staged = staging / part.location
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, staged)
+            else:
+                shutil.copy2(source, staged)
+            written += sizes.get(name, 0)
+
+        staged_scan = version.declaration.scan(staging, missing_ok=True)
+        differing = tuple(name for name in changed_parts(version.manifest, staged_scan)
+                          if name in set(names))
+        if differing:
+            raise WriteBackError(
+                "the bytes read for this version are no longer the bytes it records, "
+                "for: " + ", ".join(sorted(differing)) + "; a version is a reference "
+                "plus a digest manifest, so a location that has been overwritten "
+                "since cannot be written back. The destination was not touched")
+
+        for name in names:
+            part = version.declaration.part(name)
+            landing = destination / part.location
+            landing.parent.mkdir(parents=True, exist_ok=True)
+            if landing.is_dir() and not landing.is_symlink():
+                shutil.rmtree(landing)
+            elif landing.exists() or landing.is_symlink():
+                landing.unlink()
+            shutil.move(str(staging / part.location), str(landing))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
     rescanned = version.declaration.scan(destination, missing_ok=True)
     differing = tuple(name for name in changed_parts(version.manifest, rescanned)
@@ -314,7 +353,9 @@ def write_back(version: ObjectVersion, target: WriteBackTarget, *,
     if differing:
         raise WriteBackError(
             "the bytes at the destination are not the bytes of the version for: "
-            + ", ".join(sorted(differing)) + "; the write-back is not reported as done")
+            + ", ".join(sorted(differing)) + "; they were verified in staging before "
+            "the move, so the destination is now in a state this call cannot "
+            "describe and has to be looked at")
     return WriteBackRecord(
         object_id=version.object_id, version_id=version.version_id, kind=kind,
         mode=mode, destination=str(destination), parts=names, verified=True,
@@ -394,6 +435,7 @@ __all__ = [
     "DEFAULT_MODES",
     "MAX_COPY_BYTES",
     "POINTER_FILE",
+    "STAGING_SUFFIX",
     "REFERENCE_UNVERIFIED",
     "SCHEMA_VERSION",
     "WriteBackError",

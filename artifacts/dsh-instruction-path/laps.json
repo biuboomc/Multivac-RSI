@@ -1,0 +1,26 @@
+[
+  {
+    "round": 1,
+    "step": "round/1/change->experiment/0",
+    "version": "dsh-instruction-harness@v0000",
+    "outcome": "returned",
+    "value": 1.401,
+    "waited_s": 0.22,
+    "evidence_kind": "real_deployment",
+    "recorded": {
+      "metric": "mean_lut_ratio",
+      "billed": false,
+      "evidence_kind": "real_deployment"
+    }
+  },
+  {
+    "round": 2,
+    "step": "round/2/change->experiment/0",
+    "version": "dsh-instruction-harness@v0001",
+    "outcome": "unreturned",
+    "value": null,
+    "waited_s": 3.01,
+    "evidence_kind": "real_deployment",
+    "recorded": null
+  }
+]

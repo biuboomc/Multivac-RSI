@@ -1,0 +1,31 @@
+{
+  "instruction": "Our LUT-6 mapper is leaving too many LUTs on the EPFL circuits. Get it under the baseline on instances we have not tuned on, four CPUs at a time, and when something works put the mapping skill into the harness we actually ship. The numbers have to come off the real fleet, not a simulator.",
+  "task_package": "../../examples/task_packages/epfl_lut6_synthesis",
+  "metric": "mean_lut_ratio",
+  "objective": "minimize",
+  "counts_as_improvement": {
+    "compared_to": "baseline-solver",
+    "margin": 0.0,
+    "split": "test"
+  },
+  "budget": {
+    "max_cpu_per_lease": 4
+  },
+  "evidence_kind": "real_deployment",
+  "outside_step": {
+    "asks": "Map the production netlists with the solver at the path handed over, and report the mean LUT-6 ratio against baseline-solver. Decline if there is no maintenance window.",
+    "position": "change->experiment",
+    "name": "deploy_on_the_real_fleet",
+    "deadline_s": 3.0
+  },
+  "write_back": {
+    "dsh-instruction-harness": {
+      "destination": "harness-we-ship",
+      "parts": [
+        "skills"
+      ],
+      "mode": "copy"
+    }
+  },
+  "note": "The instruction says 'under the baseline' without a margin, so the margin is 0.0 rather than a number nobody asked for."
+}

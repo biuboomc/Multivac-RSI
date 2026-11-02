@@ -17,6 +17,7 @@ from rsiplat.write_back import (
     MAX_COPY_BYTES,
     POINTER_FILE,
     REFERENCE_UNVERIFIED,
+    STAGING_SUFFIX,
     WriteBackError,
     WriteBackLog,
     WriteBackMode,
@@ -81,16 +82,62 @@ def test_a_destination_that_already_holds_a_different_version_is_overwritten(tmp
     assert record.confirmed
 
 
-def test_a_destination_holding_an_extra_file_fails_verification_rather_than_passing(tmp_path):
-    """A directory part is digested whole, so a stray file is a byte difference."""
+def test_a_part_is_replaced_whole_so_an_older_write_backs_file_does_not_survive(tmp_path):
+    """A stale skill left beside a new one is a harness nobody declared."""
     _, version = harness_version(tmp_path / "run")
     real = tmp_path / "real"
     (real / "skills").mkdir(parents=True)
     (real / "skills" / "left-over.md").write_text("from an older write-back\n",
                                                   encoding="utf-8")
-    with pytest.raises(WriteBackError, match="not the bytes of the version"):
+    record = write_back(version, WriteBackTarget(
+        object_id="epfl6-solver-harness", destination=str(real), parts=("skills",)))
+    assert record.confirmed
+    assert not (real / "skills" / "left-over.md").exists()
+    assert (real / "skills" / "lut6.md").is_file()
+
+
+def test_a_version_whose_location_was_overwritten_cannot_be_written_back(tmp_path):
+    """A version is a reference plus a digest, so overwriting it destroys it."""
+    run = tmp_path / "run"
+    _, version = harness_version(run, text="the bytes this version records\n")
+    (run / "skills" / "lut6.md").write_text("something else entirely\n", encoding="utf-8")
+    real = tmp_path / "real"
+    with pytest.raises(WriteBackError) as error:
         write_back(version, WriteBackTarget(object_id="epfl6-solver-harness",
                                             destination=str(real), parts=("skills",)))
+    assert "no longer the bytes it records" in str(error.value)
+    assert "destination was not touched" in str(error.value)
+
+
+def test_a_refused_write_back_leaves_the_destination_exactly_as_it_was(tmp_path):
+    run = tmp_path / "run"
+    _, version = harness_version(run, text="first\n")
+    real = tmp_path / "real"
+    (real / "skills").mkdir(parents=True)
+    (real / "skills" / "shipping.md").write_text("what the harness ships today\n",
+                                                 encoding="utf-8")
+    (run / "skills" / "lut6.md").write_text("changed after the version\n",
+                                            encoding="utf-8")
+    with pytest.raises(WriteBackError):
+        write_back(version, WriteBackTarget(object_id="epfl6-solver-harness",
+                                            destination=str(real), parts=("skills",)))
+    assert (real / "skills" / "shipping.md").read_text(encoding="utf-8") == \
+        "what the harness ships today\n"
+    assert sorted(p.name for p in (real / "skills").iterdir()) == ["shipping.md"]
+
+
+def test_no_staging_directory_survives_a_write_back_or_a_refusal(tmp_path):
+    run = tmp_path / "run"
+    _, version = harness_version(run)
+    real = tmp_path / "real"
+    write_back(version, WriteBackTarget(object_id="epfl6-solver-harness",
+                                        destination=str(real), parts=("skills",)))
+    (run / "skills" / "lut6.md").write_text("changed\n", encoding="utf-8")
+    with pytest.raises(WriteBackError):
+        write_back(version, WriteBackTarget(object_id="epfl6-solver-harness",
+                                            destination=str(real), parts=("skills",)))
+    leftovers = [p.name for p in tmp_path.iterdir() if STAGING_SUFFIX in p.name]
+    assert leftovers == []
 
 
 # ------------------------------------------------- the half that cannot be

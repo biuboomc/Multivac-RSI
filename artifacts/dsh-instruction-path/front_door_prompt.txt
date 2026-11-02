@@ -1,0 +1,28 @@
+Our LUT-6 mapper is leaving too many LUTs on the EPFL circuits. Get it under the baseline on instances we have not tuned on, four CPUs at a time, and when something works put the mapping skill into the harness we actually ship. The numbers have to come off the real fleet, not a simulator.
+
+When you have understood the instruction, write your breakdown of it to
+.rsi/breakdown.json in the workspace, as a JSON object with these keys:
+
+  instruction            the instruction you were given, verbatim
+  task_package           path to the task package the run is on
+  metric                 the metric id the objective is measured in
+  objective              "minimize" or "maximize"
+  counts_as_improvement  {"compared_to": <reference id>, "margin": <number>,
+                         "split": <split name>}
+  budget                 what the run may spend, e.g. {"max_cpu_per_lease": 4}
+  evidence_kind          "sealed" when the platform measures the result,
+                         "agent_set" when you define the measure, or
+                         "real_deployment" when it is deployed outside the
+                         platform and the result is reported back
+  outside_step           required unless evidence_kind is "sealed":
+                         {"asks": <what the reporter must do>, "position":
+                         <loop position>, "deadline_s": <how long to wait>}
+  write_back             optional: where the product goes, keyed by object id,
+                         e.g. {"<object>": {"destination": <path>,
+                         "parts": [<part>]}}
+
+Nothing checks this breakdown against the instruction. If the instruction does
+not settle one of these, say so in "note" rather than choosing for the person.
+
+Task packages available on this deployment:
+  examples/task_packages/epfl_lut6_synthesis

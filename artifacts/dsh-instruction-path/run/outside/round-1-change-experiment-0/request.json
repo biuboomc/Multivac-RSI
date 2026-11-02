@@ -1,0 +1,17 @@
+{
+  "schema_version": "rsiplat.human_step.v1",
+  "step": "round/1/change->experiment/0",
+  "operation": "deploy_on_the_real_fleet",
+  "performer": "human",
+  "asks": "Map the production netlists with the solver at the path handed over, and report the mean LUT-6 ratio against baseline-solver. Decline if there is no maintenance window.",
+  "metric": "mean_lut_ratio",
+  "objective": "minimize",
+  "evidence_kind": "real_deployment",
+  "inputs": [
+    "candidate"
+  ],
+  "deadline_s": 3.0,
+  "opened_at": 1793603402.2348764,
+  "expires_at": 1793603405.2348764,
+  "note": ""
+}
