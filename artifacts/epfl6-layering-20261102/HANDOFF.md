@@ -804,3 +804,69 @@ layer below it, which L0 runs from its next round. That is the full
 observe/decide/intervene cycle on a live run, and it is what
 `epfl6-layered-20261102b` was reported as having done while in fact doing
 nothing.
+
+## Where the question stands at this handoff (2026-11-02 18:37Z)
+
+**Seed count: 1 valid completed control seed, 0 valid completed layered
+seeds, 2 seeds in flight. No conclusion about layering on `epfl6` is
+available, and none should be written from what is here.**
+
+| seed | arm | state | gate | sealed |
+|---|---|---|---|---|
+| `epfl6-single-20261102a` | single | completed, `ok: true`, `selected` | 1.1847648785224394 (`att-2a34897a5e`) | **1.6071099808957576** |
+| `epfl6-layered-20261102b` | layered | **invalid, contained no layering** | -- | -- |
+| `epfl6-layered-20261102c` | layered | running since 16:39Z | 1.2733520433085075 (2 attempts) | not yet |
+| `epfl6-single-20261102d` | single | running since 17:00Z | 1.1656253509236925 (2 attempts) | not yet |
+
+Baselines: gate 1.5773059818086757 (validation, n=5), sealed 1.9255725086499347
+(test, n=7). Lower is better. A gate gain alone means nothing on this task --
+`hyperagents` had the best gate and the worst sealed.
+
+The two live seeds are a matched pair at the same commit, verified by
+`cmp_arms.py` exit 0 on `agent`, `compute` and the solver `evaluation`. Each
+needs roughly six hours; expect them around 22:40Z and 23:15Z. **Do not read
+their round-by-round gate numbers as the answer** -- the comparison is the
+selected candidate's sealed score.
+
+### What is settled
+
+The layer mechanism runs. Three real decisions across two layers in the first
+100 minutes of seed `c`, including L1 committing `v001` to L0's harness. See
+the evidence section above. That was the blocker, and it is cleared.
+
+### What is not settled, and what it needs
+
+Whether layering **helps**. That needs at least three completed seeds per arm
+with sealed scores, which is about 36 hours of seed time. Seeds now run one
+per arm concurrently (see the pairing section), so a pair is about six hours
+and three pairs about eighteen.
+
+Next steps, in order:
+
+1. Let `c` and `d` finish. Read each with `scores.py` and check `c`'s
+   activations with the `auto`-first rule.
+2. Launch the next pair: `./launch_seed.sh layered epfl6-layered-20261102e
+   <site>` and `./launch_seed.sh single epfl6-single-20261102f <site>`. The
+   guard allows one of each and refuses a second of the same arm.
+3. Repeat for a third pair. Then compare sealed scores, reporting gate and
+   sealed separately per seed.
+4. Only then write a conclusion, and only one the seed count supports. Two
+   seeds per arm cannot separate a layering effect from seed variance on a
+   task whose single-arm gate scores already sit within 0.001 of each other
+   across attempts.
+
+### Jobs and processes left running, to be deleted by the user
+
+* `epfl6-layered-20261102c` -- controller pid 2407603, pods `epfl6-agent-*`
+  and `epfl6-eval-*` in `{site:cpu_namespace}`
+* `epfl6-single-20261102d` -- controller pid 2416394, same pod families
+* three image probe jobs, all SUCCEED and self-deleting:
+  `epfl6-imgprobe-user85a8-71718868`,
+  `epfl6-imgprobe-runner5e94-79403501`,
+  `epfl6-imgprobe-runnere3b8-83380721`
+* a stale waiter `bash -c ... until grep -qE "passed|failed|error"
+  /data/account/ns-logs/full-suite-v2.log` (pid 2423684). That suite ran to
+  100% with no failures but was killed before it wrote its summary line, so
+  the waiter will never fire. Harmless; left in place rather than killed.
+
+The full suite is green at `c2f0defb` (exit 0, 100%, skips only).
