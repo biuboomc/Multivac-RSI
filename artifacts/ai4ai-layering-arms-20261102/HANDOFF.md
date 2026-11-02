@@ -67,7 +67,7 @@ the controller-side wait for a lease that can never be scheduled.
 | run id | arm | repeat | agent job | state | raw metric |
 |---|---|---|---|---|---|
 | `ai4ai-single-20261102a` | single-layer | 1 of 3 | `rsi-20261102-152024-884ec7-25639689` | **FAILED 15:50 UTC+8, never scheduled.** `provisioning_s` 1801.4, `infra_failure` "role=agent never became ready within 1800s of provisioning". Pod Stopped, lease released, controller exited. Launched from commit 45fbd54e | none |
-| `ai4ai-single-20261102b` | single-layer | 1 of 3, relaunch | `rsi-20261102-155611-99f917-72997423` | launched 2026-11-02 15:56 UTC+8, controller pid 2309298, commit ed349c39 (carries the node-selector fix) | pending |
+| `ai4ai-single-20261102b` | single-layer | 1 of 3, relaunch | `rsi-20261102-155611-99f917-72997423` | **FAILED 16:26 UTC+8, never scheduled.** `provisioning_s` 1801.7, same deadline, but a **different cause**: the quota webhook denied the pod. Controller exited. Launched from commit ed349c39 | none |
 
 **Why `-20261102a` never scheduled, and the deadline working.** For thirty
 minutes `rjob events` read
@@ -98,6 +98,53 @@ known.** It was not slow provisioning; it was a selector that could never
 match, which no waiting would have resolved. A lease that is still Inqueue after
 a few minutes should be read as unschedulable and its `rjob events` checked,
 rather than waited out.
+
+## The blocker: the agent worker has nowhere to run in this tenancy
+
+Dropping `--private-machine` got the pod past the selector and straight into the
+next wall. `rjob events` for `-20261102b`:
+
+```
+admission webhook "quota-manager-webserver..." denied the request:
+pod[... namespace:<the GPU group>] does not pass quotaCheck with err:
+insufficient group quota: memory : 8.0Gi/0.0Gi  cpu : 2/0
+```
+
+`8.0Gi/0.0Gi` and `2/0` are requested over available: **`project` has zero CPU
+and zero memory quota right now.** So the two failures are different conditions
+with the same shape:
+
+| run | cause | `provisioning_s` |
+|---|---|---|
+| `-20261102a` | `--private-machine=group` selector matched 0/1936 nodes | 1801.4 |
+| `-20261102b` | quota webhook denied: 0 CPU / 0 memory in the group | 1801.7 |
+
+The agent worker is a **0-GPU** pod, and it is boxed in: the shared GPU pool
+refuses 0-GPU submissions outright (公共资源池配额组不允许提交 0 卡任务), and its
+own group has no CPU or memory quota left. `ff3ee5c0` had already recorded
+`project` being out of *GPU* quota; this is the same group out of CPU and
+memory too.
+
+**No third attempt was launched.** Two attempts cost 30 minutes each and ended
+in the webhook, and a third would do the same: the deadline is working, the
+configuration binds, and what is missing is quota.
+
+**This needs a decision rather than another launch.** The options, and why
+neither was taken here:
+
+* **Restore quota to `project`.** Outside this session; it is the clean fix,
+  because every other piece is now in place.
+* **Place the agent worker in the CPU pool** (`{site:cpu_charged_group}` /
+  `{site:cpu_namespace}`, which does schedule CPU work, and the worker asks
+  cpu=2 / 8Gi, inside the 4-CPU cap). Not done, because the evaluator needs a
+  GPU and must stay in the GPU tenancy, and splitting them is the exact hazard
+  `tests/test_config_fragments.py` records against `rjob_cpu_shared_pool`: *an
+  agent pod in one namespace whose evaluator pod stays in another submits fine
+  and strands the evaluation hours later*. That fragment is another session's
+  in-flight work; adopting half of it at the end of this one would trade a
+  30-minute failure for a multi-hour one.
+
+Both runs are left in place, not deleted.
 
 **Why the configured `ready_timeout_s` never bounded the dead arms.** Traced,
 and it matters for reading any future hang. There are two different readiness
