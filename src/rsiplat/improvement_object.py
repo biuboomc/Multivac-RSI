@@ -81,6 +81,17 @@ class ObjectKind(str, enum.Enum):
     ``LOOP`` is not a convenience: a layer is a whole three-block cycle whose
     improvement object is the cycle below it, so without this kind layering
     cannot be declared and has to become a special mechanism instead.
+
+    ``DECISION`` is the case where that rule was not applied, and it became
+    exactly such a special mechanism: ``layers.py`` wrote ``act["decision"]``
+    into ``control/layer/activations.jsonl`` and candidate selection wrote
+    ``heval/candidate_selection.json``, which holds the chosen attempt and no
+    grounds. :class:`VersionResult` cannot stand in -- it says "v3 scored
+    1.19" and cannot say "v3 was chosen over v2 and v4, on these grounds".
+    A decision is per-event data, not a content-addressed artifact: the
+    selection rule can be unchanged across rounds while every round's
+    decision differs, so it is not an ``OPERATOR`` version either. It has its
+    own typed record, :class:`Decision`, with grounds that cannot be omitted.
     """
 
     HARNESS = "harness"
@@ -88,6 +99,7 @@ class ObjectKind(str, enum.Enum):
     WEIGHTS = "weights"
     OPERATOR = "operator"
     LOOP = "loop"
+    DECISION = "decision"
 
 
 class PartRole(str, enum.Enum):
@@ -525,6 +537,113 @@ class ObjectVersion:
                    reverts=(str(raw["reverts"]) if raw.get("reverts") else None))
 
 
+class DecisionOutcome(str, enum.Enum):
+    """What came of a choice.
+
+    ``SELECTED`` and ``DECLINED`` are both decisions and both carry grounds:
+    choosing to change nothing, having looked, is a decision. ``NO_DECISION``
+    is the absence of one -- the step never answered -- and carries a reason
+    instead of grounds, because there were none.
+    """
+
+    SELECTED = "selected"
+    DECLINED = "declined"
+    NO_DECISION = "no_decision"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A choice a step made, and what it made it on.
+
+    ``epfl6-layered-20261102b`` is why grounds are required rather than
+    encouraged. Its layer worker image had no ``claude`` binary, so all three
+    activations closed as ``{"kind": "pass", "note": "no decision within 40
+    turns", "auto": true}`` -- byte for byte what a layer that had read the
+    round and deliberately declined would write. The run looked like three
+    rounds of layering, contained none, and was reported as the mechanism
+    working. "No grounds, because the engine never ran" cannot be written as
+    a decision here: a :class:`DecisionOutcome.SELECTED` or ``DECLINED``
+    record without grounds is refused at construction, and the absence of a
+    decision is its own outcome with its own reason.
+
+    *considered* is the candidate set, *selected* the member chosen,
+    *grounds* why, and *from_versions* the versions the decision was made
+    from. ``detail`` is for extras only; it is never where grounds live,
+    because untyped free-form is why nothing can require them today.
+    """
+
+    decision_id: str
+    object_id: str
+    step: str
+    outcome: DecisionOutcome
+    considered: tuple[str, ...] = ()
+    selected: str | None = None
+    grounds: str = ""
+    reason: str = ""
+    from_versions: tuple[str, ...] = ()
+    author: str = ""
+    at: float = 0.0
+    detail: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not str(self.decision_id).strip() or not str(self.object_id).strip():
+            raise ImprovementObjectError("a decision names itself and the object it is about")
+        if not str(self.step).strip():
+            raise ImprovementObjectError(
+                "a decision names the step that made it; one nobody can attribute "
+                "is worth less than none")
+        outcome = DecisionOutcome(self.outcome)
+        object.__setattr__(self, "outcome", outcome)
+        object.__setattr__(self, "considered", tuple(str(item) for item in self.considered))
+        object.__setattr__(self, "from_versions", tuple(str(item) for item in self.from_versions))
+        if outcome is DecisionOutcome.NO_DECISION:
+            if self.selected is not None:
+                raise ImprovementObjectError("a no-decision selected nothing")
+            if str(self.grounds).strip():
+                raise ImprovementObjectError(
+                    "a no-decision has no grounds -- that is what makes it one; "
+                    "say why there was no decision in reason")
+            if not str(self.reason).strip():
+                raise ImprovementObjectError("a no-decision records why no decision was made")
+            return
+        if not str(self.grounds).strip():
+            raise ImprovementObjectError(
+                "a decision records the grounds it was made on; without them it "
+                "cannot be told apart from no decision at all")
+        if outcome is DecisionOutcome.DECLINED:
+            if self.selected is not None:
+                raise ImprovementObjectError("a declined decision selected no member of the set")
+            return
+        if not str(self.selected or "").strip():
+            raise ImprovementObjectError("a selected decision names the member it selected")
+        if self.selected not in self.considered:
+            raise ImprovementObjectError(
+                f"the selected member {self.selected!r} is not in the candidate set it was chosen from")
+
+    def is_decision(self) -> bool:
+        """Whether a choice was actually made. ``False`` for a stall."""
+        return self.outcome is not DecisionOutcome.NO_DECISION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"decision_id": self.decision_id, "object_id": self.object_id,
+                "kind": ObjectKind.DECISION.value, "step": self.step,
+                "outcome": self.outcome.value, "considered": list(self.considered),
+                "selected": self.selected, "grounds": self.grounds, "reason": self.reason,
+                "from_versions": list(self.from_versions), "author": self.author,
+                "at": float(self.at), "detail": dict(self.detail)}
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "Decision":
+        return cls(decision_id=str(raw["decision_id"]), object_id=str(raw["object_id"]),
+                   step=str(raw.get("step") or ""), outcome=DecisionOutcome(raw["outcome"]),
+                   considered=tuple(str(item) for item in (raw.get("considered") or ())),
+                   selected=(str(raw["selected"]) if raw.get("selected") else None),
+                   grounds=str(raw.get("grounds") or ""), reason=str(raw.get("reason") or ""),
+                   from_versions=tuple(str(item) for item in (raw.get("from_versions") or ())),
+                   author=str(raw.get("author") or ""), at=float(raw.get("at") or 0.0),
+                   detail=dict(raw.get("detail") or {}))
+
+
 @dataclass(frozen=True)
 class VersionResult:
     """A result a version later obtained. Written after the version, by its step."""
@@ -553,15 +672,23 @@ def _now() -> float:
 class VersionLedger:
     """Append-only versions and results for the objects of one run.
 
-    Two logs under *root*: ``versions.jsonl`` (order and derivation) and
-    ``results.jsonl`` (what each version later obtained). Append-only because a
-    ledger a later round can rewrite answers no question about an earlier one.
+    Three logs under *root*: ``versions.jsonl`` (order and derivation),
+    ``results.jsonl`` (what each version later obtained) and
+    ``decisions.jsonl`` (which choices were made, on what grounds, and which
+    activations produced no choice at all). Append-only because a ledger a
+    later round can rewrite answers no question about an earlier one.
+
+    Decisions live here rather than in a side file so that one read answers
+    "was a decision actually made?". ``control/layer/activations.jsonl``
+    recorded a stall and a deliberate pass identically, and nothing that read
+    it could tell them apart.
     """
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
         self.versions_log = self.root / "versions.jsonl"
         self.results_log = self.root / "results.jsonl"
+        self.decisions_log = self.root / "decisions.jsonl"
         self._lock = threading.Lock()
 
     # ---- reading
@@ -632,6 +759,21 @@ class VersionLedger:
                 detail=dict(row.get("detail") or {})))
         return out
 
+    def decisions(self, object_id: str | None = None, *, made_only: bool = False) -> list[Decision]:
+        """Every decision record, oldest first; ``made_only`` drops the stalls."""
+        out: list[Decision] = []
+        for row in self._rows(self.decisions_log):
+            try:
+                decision = Decision.from_dict(row)
+            except (ImprovementObjectError, KeyError, ValueError):
+                continue
+            if object_id is not None and decision.object_id != object_id:
+                continue
+            if made_only and not decision.is_decision():
+                continue
+            out.append(decision)
+        return out
+
     def trace(self, version_id: str) -> dict[str, Any]:
         """The traceability answer: which step made it, and what it then obtained."""
         version = self.get(version_id)
@@ -640,7 +782,9 @@ class VersionLedger:
                 "parent": version.parent, "sequence": version.sequence,
                 "manifest_digest": version.manifest_digest,
                 "lineage": [v.version_id for v in self.lineage(version_id)],
-                "results": [r.to_dict() for r in self.results(version_id)]}
+                "results": [r.to_dict() for r in self.results(version_id)],
+                "decisions": [d.to_dict() for d in self.decisions()
+                              if version_id in d.from_versions or d.selected == version_id]}
 
     # ---- writing
     def add(self, declaration: ObjectDeclaration, manifest: VersionManifest, *,
@@ -695,6 +839,21 @@ class VersionLedger:
                 stream.write(json.dumps(result.to_dict(), ensure_ascii=False) + "\n")
         return result
 
+    def record_decision(self, decision: Decision) -> Decision:
+        """Append one decision, made or not made.
+
+        It takes a built :class:`Decision` so that the record is validated
+        before anything is written: a choice with no grounds never reaches the
+        log at all.
+        """
+        if not isinstance(decision, Decision):
+            raise ImprovementObjectError("record_decision takes a Decision")
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            with self.decisions_log.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(decision.to_dict(), ensure_ascii=False) + "\n")
+        return decision
+
     def commit_boundary(self, declaration: ObjectDeclaration, root: str | Path, *,
                         produced_by: str, author: str = "", note: str = "",
                         missing_ok: bool = False) -> ObjectVersion:
@@ -705,6 +864,8 @@ class VersionLedger:
 
 __all__ = [
     "CHANGED_SURFACE_ROLES",
+    "Decision",
+    "DecisionOutcome",
     "DigestMode",
     "ImprovementObjectError",
     "LARGE_PART_BYTES",

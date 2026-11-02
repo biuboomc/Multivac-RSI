@@ -672,42 +672,81 @@ def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path
     assert calls[-1] == {"op": "layer.turn_end", "answered": False}
 
 
-def test_an_activation_nobody_spoke_in_is_not_recorded_as_a_pass(tmp_path):
-    """stalled and pass must not read the same in the activation record.
-
-    Three activations of epfl6-layered-20261102b closed as
-    {"kind": "pass", "note": "no decision within 40 turns", "auto": true}
-    with no model turn behind any of them, which is what a layer that read the
-    round and deliberately declined also writes. That is what made a run with
-    zero layering in it look complete.
-    """
+def _bare_coordinator(tmp_path, max_turns=3):
+    """A coordinator with its record directories, and no stack under it."""
     base = _Host(tmp_path / "L0", broker=_Broker())
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     host = _Host(tmp_path / "L1")
     coordinator = LayerCoordinator(
         host, index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
         lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=ScheduleActivation(), max_turns=3, activation_timeout_s=30, poll_s=0.02, final_review=False)
+        policy=ScheduleActivation(), max_turns=max_turns, activation_timeout_s=30, poll_s=0.02,
+        final_review=False)
     coordinator.root.mkdir(parents=True, exist_ok=True)
-    act = {"id": "a001", "round": 1, "kind": "round", "state": "open", "opened_at": "now",
-           "turns": 0, "answered_turns": 0, "decision": None, "lower_version": "v001",
-           "workdir": "layer/a001/lower_harness", "brief": "b"}
-    coordinator.current = act
-    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1}
-    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 2}
-    assert coordinator.turn_end(answered=False) == {"activation_open": False}
-    decision = coordinator.activations[-1]["decision"]
-    assert decision["kind"] == "stalled", decision
-    assert decision["auto"] is True and decision["turns"] == 3 and decision["answered_turns"] == 0
+    return coordinator
 
-    # A layer that did speak and still did not decide is a pass, as before.
-    act2 = dict(act, id="a002", round=2, turns=0, answered_turns=0, decision=None, state="open")
-    coordinator.current = act2
+
+def _open_activation(activation_id, *, round_, kind="round"):
+    return {"id": activation_id, "round": round_, "kind": kind, "state": "open", "opened_at": "now",
+            "turns": 0, "answered_turns": 0, "decision": None, "lower_version": "v000",
+            "workdir": f"layer/{activation_id}/lower_harness", "brief": "b"}
+
+
+def test_a_stalled_activation_cannot_be_recorded_as_a_decision(tmp_path):
+    """The acceptance test for DECISION as a first-class improvement object.
+
+    Seed epfl6-layered-20261102b recorded
+    ``{"kind": "pass", "note": "no decision within 40 turns", "auto": true}``
+    for three activations whose engine was never installed -- byte for byte
+    what a layer that read the round and deliberately declined writes. So the
+    run looked like three rounds of layering, contained none, and was reported
+    as the mechanism working.
+
+    With a typed decision carrying required grounds, "no grounds because the
+    driver was unavailable" cannot be written as a pass, and the two are told
+    apart by reading the ledger alone: no activations.jsonl, no agent stdout,
+    no trajectory.
+    """
+    from rsiplat.improvement_object import DecisionOutcome, VersionLedger
+    coordinator = _bare_coordinator(tmp_path, max_turns=3)
+
+    # One activation in which the layer never speaks: the Host closes it.
+    coordinator.current = _open_activation("a001", round_=1)
+    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1}
+    coordinator.turn_end(answered=False)
+    assert coordinator.turn_end(answered=False) == {"activation_open": False}
+
+    # One in which it speaks and then declines, with grounds.
+    coordinator.current = _open_activation("a002", round_=2)
     coordinator.turn_end(answered=True)
-    coordinator.turn_end(answered=False)
-    coordinator.turn_end(answered=False)
-    decision = coordinator.activations[-1]["decision"]
-    assert decision["kind"] == "pass" and decision["answered_turns"] == 1, decision
+    coordinator.pass_("round 1 is still the best harness; nothing worth changing yet")
+
+    # Everything below reads only the ledger.
+    decisions = VersionLedger(coordinator.root / "objects").decisions()
+    assert [d.decision_id for d in decisions] == ["L1:a001", "L1:a002"]
+    stall, declination = decisions
+    assert stall.outcome is DecisionOutcome.NO_DECISION and stall.is_decision() is False
+    assert stall.grounds == "" and "no decision within 3 turns" in stall.reason
+    assert stall.detail["answered_turns"] == 0 and stall.detail["turns"] == 3
+    assert declination.outcome is DecisionOutcome.DECLINED and declination.is_decision() is True
+    assert "nothing worth changing" in declination.grounds
+    assert [d.decision_id for d in
+            VersionLedger(coordinator.root / "objects").decisions(made_only=True)] == ["L1:a002"]
+    # And the activation record points at the ledger rather than holding the grounds.
+    assert coordinator.activations[0]["decision"]["decision_id"] == "L1:a001"
+    assert coordinator.activations[0]["decision"]["outcome"] == "no_decision"
+
+
+def test_a_commit_selects_a_version_out_of_the_set_that_existed(tmp_path):
+    """A commit is a selection, and its record says over which candidate set."""
+    from rsiplat.improvement_object import DecisionOutcome
+    coordinator = _bare_coordinator(tmp_path)
+    act = _open_activation("a001", round_=1)
+    decision = coordinator._decision_record(
+        act, {"kind": "commit", "version": "v001", "note": "tightened the ABC flow caps"})
+    assert decision.outcome is DecisionOutcome.SELECTED and decision.selected == "v001"
+    assert "v001" in decision.considered and decision.from_versions == ("v000",)
+    assert "ABC flow caps" in decision.grounds
 
 
 def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
