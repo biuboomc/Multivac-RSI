@@ -781,3 +781,21 @@ def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
     setup.context = setup.broker = None
     assert setup.scored_so_far() == {}
     assert setup.finalize(None, None, {"ok": False})["ok"] is False
+
+
+def test_a_pass_needs_its_grounds_just_as_a_commit_needs_its_note(tmp_path):
+    """Declining is a decision, so it may not be recorded without grounds.
+
+    ``commit`` has always required -m. ``pass`` did not, which left the
+    decision a layer makes most often as the only one with no required
+    grounds -- and a pass with nothing to say is shaped exactly like an
+    activation nobody answered in, which is the confusion
+    epfl6-layered-20261102b was misread through.
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    with pytest.raises(LayerError, match="pass needs -m"):
+        coordinator.pass_("   ")
+    assert coordinator.current is not None, "a refused pass leaves the activation open"
+    coordinator.pass_("the base solver is still improving on its own")
+    assert coordinator.activations[-1]["decision"]["outcome"] == "declined"

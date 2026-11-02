@@ -837,8 +837,20 @@ class LayerCoordinator:
         return self.commit(note, source=self.versions.path(version), kind="revert", reverts=version)
 
     def pass_(self, note: str) -> dict:
+        """Decline this activation, having looked. The grounds are not optional.
+
+        Declining is a decision, so it carries grounds like any other --
+        :class:`~rsiplat.improvement_object.Decision` refuses one without
+        them. ``commit`` has always required its note; ``pass`` did not, which
+        left the one decision a layer can make most often as the one with no
+        required grounds, and made a pass with nothing to say shaped exactly
+        like an activation nobody answered in.
+        """
         act = self._open()
-        self._close(act, {"kind": "pass", "note": scrub(str(note or ""))[:4000]})
+        grounds = scrub(str(note or ""))[:4000]
+        if not grounds.strip():
+            raise LayerError("pass needs -m with why you are not changing anything", "invalid")
+        self._close(act, {"kind": "pass", "note": grounds})
         return {"passed": act["id"]}
 
     # ---- runner
