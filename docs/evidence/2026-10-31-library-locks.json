@@ -618,10 +618,10 @@
           "reading": "this is what is verified: sglang reproduces the reference implementation's greedy decode exactly. It is NOT verified that the answers are correct -- they are not. The checkpoint ignores its input and emits memorised answer-fact text (two unrelated prompts both returned the same sentence about eigenvectors of A+B), so an arithmetic check against it fails under transformers too. The degenerate content belongs to this overfit step-2000 SFT checkpoint, not to sglang."
         }
       },
-      "status": "adapter_unverified",
+      "status": "smoke_verified",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
-        "a platform adapter now exists (rsiplat.inferencers.sglang:SglangBatchAdapter) and a run configuration can select it by name, but it has never been run against a real model, so the status is adapter_unverified and not smoke_verified",
+        "the platform adapter (rsiplat.inferencers.sglang:SglangBatchAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer and exec path on 2026-11-02, 8 items, 155 measured completion tokens, all eight answers right (artifacts/adapter-smoke/sglang.json) -- so the status is smoke_verified. The first attempt hung instead, and fixing it is why the worker now carries an __main__ guard: Engine's spawned children re-imported the worker and died. It is not implemented: no run has selected it, and only in-process Engine, n=1, tp_size=1 and the qwen3 family have been exercised",
         "no instruction-following checkpoint on this cluster, so serving quality is unmeasured: only engine faithfulness and throughput are",
         "the torch downgrade to 2.9.1+cu128 is unreconciled with the base's 2.10.0+cu130, so sglang cannot yet share an image with an adapter built on the base's torch"
       ],
