@@ -603,7 +603,7 @@ class LayerCoordinator:
             for path in [target, *target.rglob("*")]:
                 path.chmod(0o777 if path.is_dir() else 0o666)
         act = {"id": f"a{number:03d}", "round": round_, "kind": kind, "state": "open", "opened_at": _now(),
-               "turns": 0, "decision": None, "lower_version": current["version"],
+               "turns": 0, "answered_turns": 0, "decision": None, "lower_version": current["version"],
                "workdir": str(work) if kind == "round" else None}
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
@@ -622,8 +622,26 @@ class LayerCoordinator:
                     break
                 self._cond.wait(min(left, 30.0))
         if act["state"] == "open":
-            self._close(act, {"kind": "pass", "note": "activation timed out without a decision", "auto": True})
+            self._close(act, self._no_decision(act, "activation timed out without a decision"))
         return act
+
+    @staticmethod
+    def _no_decision(act: Mapping[str, Any], note: str) -> dict:
+        """The record for an activation the Host closed because nothing was decided.
+
+        stalled and pass are not the same event and must not read the
+        same. In epfl6-layered-20261102b the layer worker image had no
+        claude binary, so every one of its 40 turns per activation returned
+        "claude-code engine is not installed"; all three activations closed as
+        {"kind": "pass", "auto": true}, which is exactly what a layer that
+        had looked at the round and deliberately declined would write. The run
+        therefore looked like three rounds of layering, contained none, and was
+        reported as the mechanism working. An activation in which the layer
+        never once spoke is stalled, and carries the turn counts that say so.
+        """
+        kind = "pass" if act.get("answered_turns") else "stalled"
+        return {"kind": kind, "note": note, "auto": True,
+                "turns": act.get("turns", 0), "answered_turns": act.get("answered_turns", 0)}
 
     def _close(self, act: dict, decision: dict) -> None:
         with self._cond:
@@ -639,7 +657,8 @@ class LayerCoordinator:
             stream.write(json.dumps(self.activations[-1], ensure_ascii=False) + "\n")
         self.host.trajectory_journal().append("layer_activation_closed", index=self.index, activation=act["id"],
                                               round=act["round"], decision=decision["kind"],
-                                              version=decision.get("version"), auto=decision.get("auto", False))
+                                              version=decision.get("version"), auto=decision.get("auto", False),
+                                              turns=act["turns"], answered_turns=act["answered_turns"])
         self._write_history()
 
     def _lower_finished(self, record: Mapping) -> None:
@@ -788,14 +807,22 @@ class LayerCoordinator:
                     return {"state": "waiting"}
                 self._cond.wait(left)
 
-    def turn_end(self) -> dict:
+    def turn_end(self, answered: bool = True) -> dict:
+        """End one turn of the open activation; answered is whether it produced a reply.
+
+        A turn that errored before the model ever spoke is counted but not
+        credited, so an activation that ran out of turns can say whether the
+        layer thought and did not decide or never got a turn at all.
+        """
         with self._cond:
             act = self.current
         if act is None or act["state"] != "open":
             return {"activation_open": False}
         act["turns"] += 1
+        if answered:
+            act["answered_turns"] += 1
         if act["turns"] >= self.max_turns:
-            self._close(act, {"kind": "pass", "note": f"no decision within {self.max_turns} turns", "auto": True})
+            self._close(act, self._no_decision(act, f"no decision within {self.max_turns} turns"))
             return {"activation_open": False}
         return {"activation_open": True, "turns": act["turns"]}
 
@@ -829,7 +856,7 @@ class LayerAction:
         if op == "await":
             return c.await_activation(float(payload.get("timeout") or 30))
         if op == "turn_end":
-            return c.turn_end()
+            return c.turn_end(answered=bool(payload.get("answered", True)))
         if op == "history":
             return c.history()
         if op == "status":

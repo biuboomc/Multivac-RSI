@@ -639,3 +639,72 @@ def test_base_run_does_not_hold_the_round_that_reached_the_score_target(tmp_path
     assert action.call("turn_end", {}) == {"hold": False}
     broker.target = None
     assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+
+
+def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path):
+    """A worker image without the selected engine ends the session, not 120 turns.
+
+    epfl6-layered-20261102b ran a layer whose image had no claude
+    binary. Every turn returned "claude-code engine is not installed", which
+    is not a transient upstream failure and cannot become one, yet the session
+    spent the full 40-turn cap on each of three activations before
+    driver_stall_activations ended it -- 120 model-less turns, and three
+    activations recorded as decisions. The condition is known at turn one.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+
+    class NoEngine:
+        def run_turn(self, prompt, session_id=None):
+            return SimpleNamespace(status="error", error_kind="harness_not_installed",
+                                   error="claude-code engine is not installed")
+
+    replies = iter([{"ok": True, "result": {"state": "activation", "prompt": "brief", "round": 1}},
+                    {"ok": True, "result": {"activation_open": True}}])
+    calls: list = []
+    report = run_layer_session(NoEngine(), prompt="opening", workdir=tmp_path,
+                               call=lambda request: calls.append(request) or next(replies),
+                               sleep=lambda s: None, driver_retries=60, driver_stall_activations=3)
+    assert report["stop"] == "driver_unavailable" and report["harness_installed"] is False
+    assert report["turns"] == 1 and report["activations"] == 1
+    assert report["error"] == "claude-code engine is not installed"
+    # The one turn it did take is reported as unanswered, so the Host closes
+    # that activation as stalled rather than as a pass.
+    assert calls[-1] == {"op": "layer.turn_end", "answered": False}
+
+
+def test_an_activation_nobody_spoke_in_is_not_recorded_as_a_pass(tmp_path):
+    """stalled and pass must not read the same in the activation record.
+
+    Three activations of epfl6-layered-20261102b closed as
+    {"kind": "pass", "note": "no decision within 40 turns", "auto": true}
+    with no model turn behind any of them, which is what a layer that read the
+    round and deliberately declined also writes. That is what made a run with
+    zero layering in it look complete.
+    """
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        policy=ScheduleActivation(), max_turns=3, activation_timeout_s=30, poll_s=0.02, final_review=False)
+    coordinator.root.mkdir(parents=True, exist_ok=True)
+    act = {"id": "a001", "round": 1, "kind": "round", "state": "open", "opened_at": "now",
+           "turns": 0, "answered_turns": 0, "decision": None, "lower_version": "v001",
+           "workdir": "layer/a001/lower_harness", "brief": "b"}
+    coordinator.current = act
+    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1}
+    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 2}
+    assert coordinator.turn_end(answered=False) == {"activation_open": False}
+    decision = coordinator.activations[-1]["decision"]
+    assert decision["kind"] == "stalled", decision
+    assert decision["auto"] is True and decision["turns"] == 3 and decision["answered_turns"] == 0
+
+    # A layer that did speak and still did not decide is a pass, as before.
+    act2 = dict(act, id="a002", round=2, turns=0, answered_turns=0, decision=None, state="open")
+    coordinator.current = act2
+    coordinator.turn_end(answered=True)
+    coordinator.turn_end(answered=False)
+    coordinator.turn_end(answered=False)
+    decision = coordinator.activations[-1]["decision"]
+    assert decision["kind"] == "pass" and decision["answered_turns"] == 1, decision
