@@ -118,6 +118,12 @@ class EvalBroker:
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
     _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
     _retired_reference_attempts: set[str] = field(default_factory=set, repr=False)
+    #: Declared improvement objects as ``(ObjectDeclaration, root)`` pairs, and
+    #: the ledger their versions are recorded in. Empty leaves every object
+    #: unversioned, which is what every run did before.
+    improvement_objects: tuple[Any, ...] = ()
+    object_ledger: Any = None
+    _object_scans: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
@@ -145,6 +151,7 @@ class EvalBroker:
             if self._state_path is not None and self._state_path.exists():
                 raise EvalBrokerError('existing broker state requires explicit resume','runtime')
             self._persist_state()
+            self._commit_object_baseline()
 
     @property
     def _external_evaluation(self) -> bool:
@@ -166,6 +173,8 @@ class EvalBroker:
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
         monitor_rules: object | None = None,
+        objects: tuple[Any, ...] = (),
+        object_ledger: Any = None,
         resume: bool = False,
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
@@ -191,6 +200,8 @@ class EvalBroker:
             evaluation_target=dict(evaluation_target or {}),
             artifact_adapter=artifact_adapter,
             iteration_stop=iteration_stop or IterationStop(),
+            improvement_objects=tuple(objects),
+            object_ledger=object_ledger,
             _state_path=Path(run_dir) / "broker_state.json",
             _resume=resume,
         )
@@ -209,12 +220,15 @@ class EvalBroker:
         resume: bool = False,
         adapter_registry: Any = None,
         runtime_context: Any = None,
+        object_roots: Mapping[str, Any] | None = None,
+        object_ledger: Any = None,
     ) -> "EvalBroker":
         """Open a broker from the explicit configured evaluation lifecycle."""
         from rsiplat.task_package import TaskPackage
 
         if not isinstance(package, TaskPackage):
             raise TypeError("open_from_package expects TaskPackage")
+        objects = cls._bind_objects(package, object_roots, object_ledger)
         target = package.host.run_intent.to_dict()["evaluation"] if package.host.run_intent is not None else {}
         if evaluation_adapter is None and evaluation_backend is None:
             from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config, evaluation_adapter_from_config
@@ -247,8 +261,142 @@ class EvalBroker:
                 package.host.task_spec.extra.get("iteration_stop")
             ),
             monitor_rules=package.host.monitor_rules,
+            objects=objects,
+            object_ledger=object_ledger,
             resume=resume,
         )
+
+    @staticmethod
+    def _bind_objects(package: Any, object_roots: Mapping[str, Any] | None,
+                      object_ledger: Any) -> tuple[tuple[Any, Path], ...]:
+        """Pair each declared improvement object with the root its parts live at.
+
+        A package that declares an object and a run that binds no root for it
+        disagree, and so does the reverse. Both are refused here rather than
+        leaving a declaration that nothing versions -- which is the whole
+        failure this wiring exists to end.
+        """
+        declared = tuple(getattr(package.host, "improvement_objects", ()) or ())
+        roots = {str(name): Path(path) for name, path in dict(object_roots or {}).items()}
+        if not declared and not roots:
+            return ()
+        if object_ledger is None:
+            raise ValueError("versioning a declared improvement object requires a ledger")
+        names = {item.object_id for item in declared}
+        missing = sorted(names - set(roots))
+        unknown = sorted(set(roots) - names)
+        if missing or unknown:
+            raise ValueError("improvement objects and their roots disagree: " + "; ".join(
+                part for part in (
+                    "no root is bound for " + ", ".join(missing) if missing else "",
+                    "no object is declared for " + ", ".join(unknown) if unknown else "") if part))
+        return tuple((item, roots[item.object_id]) for item in declared)
+
+    # ------------------------------------------------- the improvement object
+    def _object_step(self, round_: int) -> str:
+        """The loop step a version is attributed to.
+
+        An accepted evaluation closes the round, so the step that produced the
+        version is the experiment-to-observe connection of that round.
+        """
+        from rsiplat.loop_structure import Position, Step
+        return Step(round=int(round_), position=Position.EXPERIMENT_TO_OBSERVE).id
+
+    def _commit_object_baseline(self) -> None:
+        """Version every declared object before a round has changed it.
+
+        Without a round-zero version the first submission has nothing to be
+        compared against, so a part that was already changed before it would
+        never be seen as changed.
+        """
+        if not self.improvement_objects or self.object_ledger is None:
+            return
+        for declaration, root in self.improvement_objects:
+            version = self.object_ledger.commit_boundary(
+                declaration, root, produced_by=self._object_step(0), author="host",
+                note="declared state before the first round")
+            self.monitor.note_gate(
+                "object_version", ok=True, round=0, object_id=declaration.object_id,
+                version_id=version.version_id, kind=version.manifest.kind.value,
+                manifest_digest=version.manifest_digest[:16])
+
+    def _scan_objects(self, attempt_id: str) -> dict[str, Any]:
+        """Scan the declared objects and refuse a change the declaration forbids.
+
+        This is the check before an evaluation is accepted: a candidate that
+        moved a part outside its declared mutable surface -- the benchmark
+        instances, say -- is not the candidate it claims to be, and scoring it
+        would produce a number about a different task. The scan is kept until
+        the round closes, so the version that is recorded is the state that was
+        evaluated and not whatever the workspace holds later.
+        """
+        from rsiplat.improvement_object import ImprovementObjectError, undeclared_changes
+        if not self.improvement_objects or self.object_ledger is None:
+            return {}
+        scans: dict[str, Any] = {}
+        for declaration, root in self.improvement_objects:
+            try:
+                manifest = declaration.scan(root)
+            except ImprovementObjectError as exc:
+                raise EvalBrokerError(
+                    f"declared improvement object {declaration.object_id!r} cannot be read: {exc}",
+                    "runtime") from exc
+            previous = self.object_ledger.latest(declaration.object_id)
+            if previous is not None:
+                changed = undeclared_changes(declaration, previous.manifest, manifest)
+                if changed:
+                    self.monitor.note_gate(
+                        "object_undeclared_change", ok=False, attempt_id=attempt_id,
+                        object_id=declaration.object_id, parts=list(changed),
+                        against=previous.version_id)
+                    raise EvalBrokerError(
+                        f"{declaration.object_id!r} changed parts its declaration does not allow "
+                        f"changing: {', '.join(changed)} (against {previous.version_id})", "policy")
+            scans[declaration.object_id] = (declaration, manifest)
+        self._object_scans[attempt_id] = scans
+        return scans
+
+    def _commit_objects(self, record: SubmitRecord, projected: Mapping[str, Any]) -> None:
+        """Record one version per declared object and bind this score to it.
+
+        A ledger write that fails is noted and does not fail the attempt: the
+        evaluation is already measured and billed, and losing the score to keep
+        the record would cost more than the record is worth. The journal says
+        the version is missing, so the gap is visible rather than silent.
+        """
+        from rsiplat.improvement_object import ImprovementObjectError
+        scans = self._object_scans.pop(record.attempt_id, None)
+        if not self.improvement_objects or self.object_ledger is None:
+            return
+        if not scans:
+            # A session that resumed did not scan this candidate, and scanning
+            # now would record a manifest that is not the one evaluated.
+            self.monitor.note_gate("object_version", ok=False, attempt_id=record.attempt_id,
+                                   error="no declared-object scan was retained for this candidate")
+            return
+        step = self._object_step(len(self._history))
+        metric = str(projected.get("primary_metric") or "")
+        value = projected.get("aggregate")
+        scored = not isinstance(value, bool) and isinstance(value, (int, float))
+        try:
+            versions = {
+                object_id: self.object_ledger.add(
+                    declaration, manifest, produced_by=step, author="agent",
+                    note=record.changed_surface or "").version_id
+                for object_id, (declaration, manifest) in scans.items()}
+            if metric and scored:
+                for version_id in versions.values():
+                    self.object_ledger.record_result(
+                        version_id, metric=metric, value=float(value),
+                        profile_id=str(projected.get("profile_id") or ""), step=step, billed=True,
+                        detail={"attempt_id": record.attempt_id, "versions": dict(versions)})
+        except (ImprovementObjectError, OSError) as exc:
+            self.monitor.note_gate("object_version", ok=False, attempt_id=record.attempt_id,
+                                   step=step, error=str(exc))
+            return
+        self.monitor.note_gate("object_version", ok=True, attempt_id=record.attempt_id, step=step,
+                               versions=dict(versions), metric=metric or None,
+                               value=float(value) if metric and scored else None)
 
     def _persist_state(self) -> None:
         if self._state_path is None:
@@ -814,6 +962,9 @@ class EvalBroker:
                 "monitor denied method: " + "; ".join(approval.reasons),
                 "policy",
             )
+        # Before the evaluation: a candidate that changed a part its
+        # declaration does not allow changing is refused here, not scored.
+        self._scan_objects(aid)
 
         try:
             candidate_ref = None
@@ -897,6 +1048,7 @@ class EvalBroker:
         evidence = self.monitor.audit_evidence((*self._history, record))
         projected = self._project_result(record.attempt_id, dataset_scores, evidence)
         self._history.append(record)
+        self._commit_objects(record, projected)
         goals = self._public_goals()
         minimize = bool(goals) and goals[0].get("direction") == "minimize"
         if self._target_attempt_id is None and self.iteration_stop.reached(projected.get("aggregate"), minimize=minimize):

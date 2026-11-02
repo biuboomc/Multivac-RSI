@@ -8,6 +8,7 @@
   "score_backend": "solver_checker",
   "evaluation_config": "evaluation.json",
   "monitor_rules": "monitor_rules.json",
+  "improvement_objects": "improvement_objects.json",
   "readable_files": [
     ".rsi/inventory.json"
   ],

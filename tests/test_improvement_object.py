@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -248,3 +249,183 @@ def test_a_candidate_always_executes_whole(harness_root):
     assert execution_scope(declaration) == execution_scope(declaration, changed=["limits"])
     with pytest.raises(ImprovementObjectError, match="declares no part"):
         execution_scope(declaration, changed=["gold"])
+
+
+# --------------------------------------------------------------- the run path
+#
+# Everything above exercises the module on its own. These exercise the wiring:
+# a run declares its objects, the Broker versions them at the round it accepts
+# an evaluation at, and refuses a candidate that moved a part the declaration
+# holds fixed. Without a caller the whole feature is an empty ledger.
+
+def epfl6_package():
+    from rsiplat.task_package import load_task_package
+    return load_task_package(Path(__file__).parents[1] / "examples/task_packages/epfl_lut6_synthesis")
+
+
+def test_the_epfl6_package_declares_the_harness_and_the_data_it_is_scored_on():
+    """The task says what a round changes; the run says where those parts are."""
+    declared = {item.object_id: item for item in epfl6_package().host.improvement_objects}
+    assert set(declared) == {"epfl6-solver-harness", "epfl6-benchmark-data"}
+    harness = declared["epfl6-solver-harness"]
+    data = declared["epfl6-benchmark-data"]
+    assert harness.kind is ObjectKind.HARNESS and harness.mutable_parts() == ("solver",)
+    # The circuits, their splits and the published references are what the
+    # score means. A run that changed one would be measuring another task.
+    assert data.kind is ObjectKind.DATA and data.mutable_parts() == ()
+    assert [part.name for part in data.parts] == ["instances", "splits", "references", "checksums"]
+    # The declarer is stamped by the loader, not read from the file.
+    assert {item.declared_by for item in (harness, data)} == {"task"}
+    config = json.loads((Path(__file__).parents[1]
+                         / "examples/run_configs/epfl_lut6_synthesis_configured.json")
+                        .read_text(encoding="utf-8"))
+    roots = config["task_setup"]["options"]["improvement_objects"]
+    assert roots == {"epfl6-solver-harness": "workspace:", "epfl6-benchmark-data": "source:data"}
+
+
+def test_declared_by_is_stamped_by_the_loader_and_never_read_from_the_file():
+    from rsiplat.improvement_object import load_declarations
+    row = {"object_id": "o", "kind": "harness",
+           "parts": [{"name": "p", "role": "runtime", "location": "p", "mutable": True}]}
+    assert load_declarations([row], declared_by="algorithm")[0].declared_by == "algorithm"
+    assert load_declarations({"objects": [row]}, declared_by="task")[0].declared_by == "task"
+    with pytest.raises(ImprovementObjectError, match="names its own declarer"):
+        load_declarations([{**row, "declared_by": "platform"}], declared_by="task")
+    with pytest.raises(ImprovementObjectError, match="share an object_id"):
+        load_declarations([row, row], declared_by="task")
+
+
+def solver_objects(workroot, data_root):
+    """The epfl6 shape: a mutable harness in the workspace, fixed data beside it."""
+    harness = ObjectDeclaration(
+        object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS, declared_by="task",
+        parts=(ObjectPart(name="solver", role=PartRole.RUNTIME, location="solver", mutable=True),))
+    data = ObjectDeclaration(
+        object_id="epfl6-benchmark-data", kind=ObjectKind.DATA, declared_by="task",
+        parts=(ObjectPart(name="instances", role=PartRole.CONFIG, location="instances"),
+               ObjectPart(name="splits", role=PartRole.CONFIG, location="splits.json")))
+    return ((harness, workroot), (data, data_root))
+
+
+def solver_broker(tmp_path, metric="mean_lut_ratio"):
+    from rsiplat.adapters import EvaluationReceipt
+    from rsiplat.eval_broker import EvalBroker
+
+    workroot = tmp_path / "work"
+    (workroot / "solver").mkdir(parents=True)
+    (workroot / "solver/run.sh").write_text("echo baseline\n", encoding="utf-8")
+    data = tmp_path / "data"
+    (data / "instances/ctrl").mkdir(parents=True)
+    (data / "instances/ctrl/circuit.aig").write_bytes(b"aig")
+    (data / "splits.json").write_text('{"dev": ["ctrl"]}\n', encoding="utf-8")
+    scored = []
+
+    class Adapter:
+        name = "solver-checker"
+
+        def prepare(self, target, *, run_dir):
+            return run_dir / "prepared.json"
+
+        def score(self, value, target, *, run_dir):
+            scored.append(Path(value))
+            return EvaluationReceipt(
+                adapter=self.name, evaluator_fingerprint="eval@sha256:test",
+                model_fingerprint=target["execution_context"]["candidate_sha256"],
+                metrics={metric: 1.0 - 0.1 * len(scored)})
+
+        def receipt(self):
+            return None
+
+        def project_feedback(self, receipt, *, policy):
+            return {"metrics": dict(receipt.metrics)}
+
+    ledger = VersionLedger(tmp_path / "run/control/objects")
+    broker = EvalBroker.open(
+        None, workroot=workroot, run_dir=tmp_path / "run/heval",
+        evaluation_adapter=Adapter(),
+        evaluation_target={"config_id": "epfl6", "suite": "epfl", "candidate_kind": "solver_program",
+                           "feedback": "aggregate",
+                           "metrics": [{"id": metric, "direction": "minimize"}]},
+        objects=solver_objects(workroot, data), object_ledger=ledger)
+    return broker, ledger, workroot, data, scored
+
+
+def test_the_round_that_accepts_an_evaluation_records_a_version_of_every_object(tmp_path):
+    """The acceptance question: which harness and which data produced this score."""
+    broker, ledger, workroot, _data, scored = solver_broker(tmp_path)
+    # Opening the session versions the state the run was given, so the first
+    # submission has something to be compared against.
+    assert [v.version_id for v in ledger.versions("epfl6-solver-harness")] == [
+        "epfl6-solver-harness@v0000"]
+    assert ledger.latest("epfl6-benchmark-data").produced_by == "round/0/experiment->observe/0"
+
+    (workroot / "solver/run.sh").write_text("echo improved\n", encoding="utf-8")
+    ack = broker.submit_attempt({"kind": "solver_program", "path": "solver",
+                                 "rationale": "map through a smaller cut",
+                                 "changed_surface": "solver"})
+    assert ack["accepted"] is True and len(scored) == 1
+
+    harness = ledger.latest("epfl6-solver-harness")
+    data = ledger.latest("epfl6-benchmark-data")
+    assert harness.version_id == "epfl6-solver-harness@v0001"
+    assert harness.produced_by == "round/1/experiment->observe/0"
+    assert harness.parent == "epfl6-solver-harness@v0000"
+    assert harness.manifest.digests()["solver"] != ledger.get(
+        "epfl6-solver-harness@v0000").manifest.digests()["solver"]
+    # The data did not change, and is still versioned at this round: the score
+    # is only comparable because that is on the record rather than assumed.
+    assert data.version_id == "epfl6-benchmark-data@v0001"
+    assert data.manifest.digests() == ledger.get("epfl6-benchmark-data@v0000").manifest.digests()
+
+    trace = ledger.trace(harness.version_id)
+    assert trace["produced_by"] == "round/1/experiment->observe/0"
+    assert trace["lineage"] == ["epfl6-solver-harness@v0000", harness.version_id]
+    result, = trace["results"]
+    assert result["metric"] == "mean_lut_ratio" and result["value"] == pytest.approx(0.9)
+    assert result["step"] == "round/1/experiment->observe/0" and result["billed"] is True
+    assert result["detail"]["versions"] == {"epfl6-solver-harness": harness.version_id,
+                                            "epfl6-benchmark-data": data.version_id}
+    assert result["detail"]["attempt_id"] == ack["attempt_id"]
+    # The same question answered from the data side.
+    assert ledger.trace(data.version_id)["results"][0]["detail"]["versions"] == \
+        result["detail"]["versions"]
+
+
+def test_a_candidate_that_changed_fixed_data_is_refused_before_it_is_scored(tmp_path):
+    from rsiplat.eval_broker import EvalBrokerError
+
+    broker, ledger, workroot, data, scored = solver_broker(tmp_path)
+    (workroot / "solver/run.sh").write_text("echo first\n", encoding="utf-8")
+    broker.submit_attempt({"kind": "solver_program", "path": "solver", "rationale": "first",
+                           "changed_surface": "solver"})
+    assert len(scored) == 1 and broker.iteration_status()["completed_attempts"] == 1
+
+    (data / "instances/ctrl/circuit.aig").write_bytes(b"easier")
+    (workroot / "solver/run.sh").write_text("echo second\n", encoding="utf-8")
+    with pytest.raises(EvalBrokerError, match="epfl6-benchmark-data.*instances"):
+        broker.submit_attempt({"kind": "solver_program", "path": "solver", "rationale": "second",
+                               "changed_surface": "solver"})
+    # Refused before the evaluator ran, and the attempt was never completed.
+    assert len(scored) == 1 and broker.iteration_status()["completed_attempts"] == 1
+    assert len(ledger.versions("epfl6-benchmark-data")) == 2
+
+
+def test_a_declared_object_with_no_bound_root_is_refused_rather_than_left_unversioned(tmp_path):
+    from rsiplat.eval_broker import EvalBroker
+
+    package = epfl6_package()
+    with pytest.raises(ValueError, match="no root is bound for epfl6-benchmark-data"):
+        EvalBroker.open_from_package(
+            package, workroot=tmp_path, run_dir=tmp_path / "heval",
+            object_roots={"epfl6-solver-harness": tmp_path},
+            object_ledger=VersionLedger(tmp_path / "objects"))
+    with pytest.raises(ValueError, match="no object is declared for nothing-like-this"):
+        EvalBroker.open_from_package(
+            package, workroot=tmp_path, run_dir=tmp_path / "heval",
+            object_roots={item.object_id: tmp_path for item in package.host.improvement_objects}
+            | {"nothing-like-this": tmp_path},
+            object_ledger=VersionLedger(tmp_path / "objects"))
+    with pytest.raises(ValueError, match="requires a ledger"):
+        EvalBroker.open_from_package(
+            package, workroot=tmp_path, run_dir=tmp_path / "heval",
+            object_roots={item.object_id: tmp_path for item in package.host.improvement_objects})

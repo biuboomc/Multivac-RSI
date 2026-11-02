@@ -33,6 +33,7 @@
 根目录还允许：
 
 - `prepare_source.py`——solver/checker 家族共用的源码构建脚本；
+- `improvement_objects.json`——这个任务一轮改的是什么（`rsiplat.improvement_object` 的 declaration 列表），由 `manifest.json` 的 `improvement_objects` 指过来，run config 的 `task_setup.options.improvement_objects` 再把每个对象绑到它的根目录上；
 - `agent_*.md`——协议变体（`agent_infer.md`、`agent_protocol_harness.md`、
   `agent_protocol_weights_chain.md`、`agent_protocol_access_smoke.md`、`agent_access.md`），
   由 run config 的 `agent.brief` 具名选择；

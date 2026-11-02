@@ -58,7 +58,7 @@ import hashlib
 import json
 import os
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -452,6 +452,40 @@ def undeclared_changes(declaration: ObjectDeclaration, before: VersionManifest,
     return tuple(name for name in changed_parts(before, after) if name not in allowed)
 
 
+def load_declarations(raw: Any, *, declared_by: str) -> tuple[ObjectDeclaration, ...]:
+    """Parse a list of object declarations, stamping the declarer from the caller.
+
+    *declared_by* is an argument and never a key in the document being loaded,
+    for the reason :func:`rsiplat.monitor.load_review_rules` gives: a file that
+    names its own author can claim to be the platform. So a ``declared_by``
+    inside a row is refused rather than quietly overwritten.
+    :meth:`ObjectDeclaration.from_dict` still reads the key, because a version
+    record in the ledger carries the declarer that was stamped when it was
+    written.
+    """
+    if raw is None:
+        return ()
+    rows = raw.get("objects") if isinstance(raw, Mapping) else raw
+    if not isinstance(rows, (list, tuple)):
+        raise ImprovementObjectError(
+            "improvement objects are a list of declarations, or an object with an "
+            "'objects' list")
+    out: list[ObjectDeclaration] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            raise ImprovementObjectError(
+                f"improvement object [{index}] must be an object")
+        if "declared_by" in row:
+            raise ImprovementObjectError(
+                f"improvement object [{index}] names its own declarer; the declarer is "
+                "stamped by whoever loaded the file")
+        out.append(replace(ObjectDeclaration.from_dict(row), declared_by=str(declared_by)))
+    ids = [item.object_id for item in out]
+    if len(set(ids)) != len(ids):
+        raise ImprovementObjectError("two improvement objects share an object_id")
+    return tuple(out)
+
+
 def execution_scope(declaration: ObjectDeclaration,
                     changed: Sequence[str] = ()) -> tuple[str, ...]:
     """Every part of the object, whatever changed.
@@ -721,6 +755,7 @@ __all__ = [
     "VersionResult",
     "changed_parts",
     "execution_scope",
+    "load_declarations",
     "role_of",
     "undeclared_changes",
 ]

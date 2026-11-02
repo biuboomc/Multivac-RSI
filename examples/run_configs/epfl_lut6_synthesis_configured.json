@@ -177,6 +177,10 @@
           "as": "solver"
         }
       },
+      "improvement_objects": {
+        "epfl6-solver-harness": "workspace:",
+        "epfl6-benchmark-data": "source:data"
+      },
       "final": {
         "candidates": [
           "baseline-solver",

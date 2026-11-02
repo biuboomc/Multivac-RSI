@@ -21,6 +21,11 @@ sees (``evaluation``). The effective values are part of the frozen run
 authority and pass the same checks as package values; a plugin that requires
 a package setting (for example service-only training) still rejects the run.
 
+``improvement_objects`` binds each object the task package declares
+(``rsiplat.improvement_object``) to the root its parts live at, by the same
+path references; the Broker then records a version of each at every round and
+refuses a candidate that changed a part the declaration holds fixed.
+
 Path references inside options use explicit roots:
   package:<rel>    file inside the selected task package
   source:<name>[/<rel>]  a pinned source declared under ``sources``
@@ -129,7 +134,7 @@ class ConfiguredTaskSetup:
 
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
                  final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None,
-                 baseline_before_agent=False):
+                 baseline_before_agent=False, improvement_objects=None):
         _keys(evaluation, ("plugin", "options"), "evaluation")
         if type(baseline_before_agent) is not bool:
             raise ValueError("baseline_before_agent must be a boolean")
@@ -159,6 +164,11 @@ class ConfiguredTaskSetup:
         self.workspace_config = _keys(dict(workspace or {}), ("seed", "writable"), "workspace")
         self.references_config = {name: _keys(spec, ("from", "as"), "references." + name)
                                   for name, spec in dict(references or {}).items()}
+        # Where each improvement object the package declares has its parts. The
+        # package says what the object is; only the run knows where it landed.
+        self.object_roots = {str(name): ref for name, ref in dict(improvement_objects or {}).items()}
+        for name, ref in self.object_roots.items():
+            _split_ref(ref, "improvement_objects." + name)
         self.final_config = _keys(dict(final), ("candidates", "target", "report"), "final") if final is not None else None
         self.required_research_services = tuple(research_services)
         self.staging_prefix = staging_prefix
@@ -520,9 +530,15 @@ class ConfiguredTaskSetup:
         from rsiplat.evaluation_runtime import default_evaluation_registry
         self.registry = default_evaluation_registry()
         self.plugin.bind(self.context, self.registry, mount)
+        ledger = None
+        if self.object_roots or package.host.improvement_objects:
+            from rsiplat.improvement_object import VersionLedger
+            ledger = VersionLedger(host.run_dir / "control/objects")
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
                                                    adapter_registry=self.registry, journal=host.trajectory_journal(),
-                                                   resume=resume)
+                                                   resume=resume, object_ledger=ledger,
+                                                   object_roots={name: self._resolve(ref)
+                                                                 for name, ref in self.object_roots.items()})
         for reference_id, spec in self.references_config.items():
             source = self._resolve(spec["from"])
             if "as" in spec:

@@ -1,0 +1,49 @@
+{
+  "schema_version": "rsiplat.improvement_object.v1",
+  "objects": [
+    {
+      "object_id": "epfl6-solver-harness",
+      "kind": "harness",
+      "note": "The solver program the Agent improves. Its root is the research workspace, so the part is the submitted candidate surface itself.",
+      "parts": [
+        {
+          "name": "solver",
+          "role": "runtime",
+          "location": "solver",
+          "mutable": true
+        }
+      ]
+    },
+    {
+      "object_id": "epfl6-benchmark-data",
+      "kind": "data",
+      "note": "The EPFL circuits the solver is scored on, their split assignment and the published LUT-6 references. Nothing here may change inside a run: a changed instance or reference makes every score in the run a measurement of a different task.",
+      "parts": [
+        {
+          "name": "instances",
+          "role": "config",
+          "location": "instances",
+          "mutable": false
+        },
+        {
+          "name": "splits",
+          "role": "config",
+          "location": "splits.json",
+          "mutable": false
+        },
+        {
+          "name": "references",
+          "role": "config",
+          "location": "references.json",
+          "mutable": false
+        },
+        {
+          "name": "checksums",
+          "role": "config",
+          "location": "SHA256SUMS",
+          "mutable": false
+        }
+      ]
+    }
+  ]
+}
