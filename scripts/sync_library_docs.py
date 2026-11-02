@@ -36,7 +36,8 @@ DELIVERY = ROOT / "docs/DELIVERY_STATE.md"
 
 #: The heading each role's table lives under, in the order the document uses.
 ROLE_TITLES = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
-               ("perf", "性能测试"), ("base", "基础组件"))
+               ("perf", "性能测试"), ("base", "基础组件"),
+               ("algorithm", "改进算法"))
 #: The three contracts ``DELIVERY_STATE.md`` counts; ``perf`` and ``base`` are
 #: not contracts.
 CONTRACTS = (("train", "训练"), ("infer", "推理"), ("eval", "评测"))

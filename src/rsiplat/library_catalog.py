@@ -21,7 +21,15 @@ from dataclasses import dataclass
 #: Which contract an entry serves. ``perf`` measures a serving deployment
 #: rather than scoring a candidate; ``base`` is a dependency that lives inside
 #: a prepared image, named here because a run config pins its version.
-ROLES = ("train", "infer", "eval", "perf", "base")
+#:
+#: ``algorithm`` is the contract the first five could not express. A framework
+#: that supplies *improvement algorithms* -- what to try next, how to judge it,
+#: what to keep -- trains nothing and serves nothing, so an entry for one had to
+#: be filed as a trainer or left out, and the two frameworks this effort
+#: actually adapted were left out. An algorithm entry's code is a set of loop
+#: operators a run configuration names at a position
+#: (``rsiplat.loop_structure``), not an adapter the platform selects by role.
+ROLES = ("train", "infer", "eval", "perf", "base", "algorithm")
 
 #: How far a library has been taken, least proven first.
 #:
@@ -739,6 +747,64 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " because FrameworkImageSpec installs pip distributions only. The ZeRO run"
                        " above was then repeated inside that exact digest with no network at all"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
+    # -- improvement algorithms -------------------------------------------
+    LibraryEntry("algorithm", "rsihub", "simple-agent-lab/EvolveX",
+                 "staged improvement recipes: pick, rollout, analyze, mutate, assess, reflect, decide",
+                 status="smoke_verified", entrypoint="task-package:package:library:absorb.hillclimb",
+                 notes="RSIHub supplies the staged shape the loop positions have to hold: one ABC per "
+                       "stage (pick, rollout, analyze, mutate, assess, reflect, decide, annotate), a "
+                       "result dataclass each, and files rather than classes as the normative contract. "
+                       "Two of its recipes ran on epfl6 on 2026-11-02 as registered plugins of "
+                       "examples/algorithm_packages/, among five CPU rjobs every one of which reported "
+                       "Succeeded: hill_climb over 12 rounds moved the gate split 1.577306 to "
+                       "1.534454 and the sealed test split 1.925573 to 1.886443 at 27 evaluator calls of "
+                       "which 15 were billed, and hyperagents -- whose mutable surface makes the loop's "
+                       "own operator policy a second improvement object -- had the best gate score of the "
+                       "three measured arms (1.577306 to 1.498877) and the worst sealed one (1.925573 to "
+                       "1.938247), the only arm that ended worse than the baseline on held-out data. "
+                       "mean_lut_ratio is minimised. Every row is n=1 with no seed repeated, so no "
+                       "difference between two arms is evidence of an effect and none of this is a "
+                       "measured comparison between the algorithms; it is smoke-level evidence that the "
+                       "platform carries an algorithm written against somebody else's shape. What does "
+                       "hold without a repeat is that the sealed baseline came out at 1.925573 in all "
+                       "five runs, the number already on record for this task, so the harness measures "
+                       "the task's own metric rather than a re-implementation of it "
+                       "(artifacts/algorithm-packages/HANDOFF.md). Twelve operator callables over seven "
+                       "modules under examples/algorithm_packages/library/ are reached through "
+                       "plugin_reference's package: directory form rather than living in src/, which is "
+                       "what the task-package entry point means here. Three things the package had to "
+                       "invent or work around are the platform's gaps rather than RSIHub's: the operator "
+                       "call contract itself, because loop_structure.Operation says what a plugin is "
+                       "named and not what it is called with (examples/algorithm_packages/PROTOCOL.md); "
+                       "placement, honoured as inline only, because Placement.PROCESS has no "
+                       "implementation anywhere while RSIHub runs every operator as a subprocess so that "
+                       "workspace code is never imported into the framework; and fanout, honoured as 1, "
+                       "because Step.id has no coordinate for the n-th sibling of a fanned-out operation. "
+                       "One of the five arms placed the same recipe by "
+                       "loop_structure.RSIHUB_STAGE_POSITIONS instead of by hand: it succeeded, exit 0, "
+                       "no warning, and analyze produced an empty feedback in all three rounds, because "
+                       "that table schedules analyze -- which declares inputs=['rollout'] -- two steps "
+                       "before rollout produces it, so the mapping table is wrong in a way nothing fails "
+                       "on"),
+    LibraryEntry("algorithm", "flashrsi", "RUC-NLPIR/FlashRSI",
+                 "improvement algorithms as one operator: selection, proposal and memory inside one evolve()",
+                 status="smoke_verified", entrypoint="task-package:package:library:opro.evolve",
+                 notes="FlashRSI's OPRO is the monolithic shape, against the upstream defaults it "
+                       "declares -- max_steps 200, num_candidates 8, history_size 20, few_shot_size 3, "
+                       "seed 42 -- and an evolve_scope of {prompt}, which is the one instruction file the "
+                       "target declares. It ran on epfl6 on 2026-11-02 as a registered plugin of "
+                       "examples/algorithm_packages/, one CPU rjob that reported Succeeded: the gate "
+                       "split went 1.577306 to 1.563799 and the sealed test split 1.925573 to 1.902867. "
+                       "mean_lut_ratio is minimised and this is n=1 with no seed repeated, so it is a "
+                       "smoke result rather than a comparison with the other two algorithms. Its one "
+                       "distinct finding is about the invocation levels rather than the algorithm: 124 "
+                       "evaluator calls of which only 4 were billed, against a task declaring "
+                       "max_attempts 15, because the other 120 were probe-level evaluations on the train "
+                       "split -- the volume a monolithic evolve() generates is exactly what an unbilled "
+                       "level is for (artifacts/algorithm-packages/HANDOFF.md). Like rsihub it is not an "
+                       "installed distribution and never will be on this path: there is no flashrsi on "
+                       "any index and no image carries it, and its operator is reached through "
+                       "plugin_reference's package: directory form"),
     LibraryEntry("base", "fsdp", "pytorch/pytorch",
                  "PyTorch sharding of parameters, gradients and optimizer state",
                  notes="not a distribution, and not one waiting to be packaged: it is"

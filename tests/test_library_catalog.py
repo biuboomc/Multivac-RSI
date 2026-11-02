@@ -35,6 +35,55 @@ def test_a_status_that_claims_code_names_code_that_resolves(item):
         assert hasattr(loaded, attribute), item.entrypoint + " has no " + attribute
 
 
+ALGORITHM_PACKAGE = Path(__file__).parents[1] / "examples/algorithm_packages"
+
+
+def _plugins(node):
+    """Every ``plugin`` selection anywhere in a loop configuration."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "plugin" and isinstance(value, str):
+                yield value
+            else:
+                yield from _plugins(value)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _plugins(item)
+
+
+def test_an_algorithm_entry_point_the_task_package_carries_really_resolves():
+    """`task-package:` short-circuits the test above, so without this an
+    algorithm row would be the one kind of claim that costs nothing.
+
+    Neither framework is an installed distribution and neither will be on this
+    path: their operators are files under `examples/algorithm_packages/`, named
+    by the committed configurations and loaded through `plugin_reference`'s
+    `package:` directory form. So resolve them the way a run does -- out of the
+    configurations rather than out of a list written here, which is what makes
+    this fail if a configuration is renamed out from under the catalog -- and
+    then require that each algorithm row's own entry point is one of them."""
+    from rsiplat import plugin_reference
+
+    selections = {}
+    for config in sorted(ALGORITHM_PACKAGE.glob("*.json")):
+        for selection in _plugins(json.loads(config.read_text(encoding="utf-8"))):
+            selections.setdefault(selection.partition("=")[2].strip(), selection)
+    assert len(selections) >= 12, sorted(selections)
+    for value, selection in sorted(selections.items()):
+        # One call each: resolve() refuses a group that selects one name twice,
+        # and two recipes legitimately name the same operator.
+        entry, = plugin_reference.resolve("rsiplat.loop_operations", [selection],
+                                          package_root=ALGORITHM_PACKAGE)
+        assert callable(entry.load()), value
+
+    for item in library_catalog.catalog("algorithm"):
+        assert item.entrypoint.startswith(library_catalog.TASK_PACKAGE_PREFIX), item.id
+        named = item.entrypoint[len(library_catalog.TASK_PACKAGE_PREFIX):]
+        assert named in selections, \
+            item.id + " names " + named + " and no configuration under " \
+            + ALGORITHM_PACKAGE.name + " selects it"
+
+
 #: Built-in adapter names the platform owns rather than names of upstream
 #: libraries, so there is nothing for them to be a row about.
 PLATFORM_OWN_ADAPTERS = ("python_method", "pinned_program")
@@ -76,6 +125,12 @@ def test_the_user_selected_libraries_are_all_present():
                   "ollama", "triton_server", "ray_serve", "tgi"},
         "perf": {"guidellm", "genai_perf"},
         "base": {"pytorch", "transformers", "peft", "accelerate", "deepspeed", "fsdp"},
+        # The two frameworks the improvement algorithms were taken from. Before
+        # `algorithm` existed they fitted no role, so neither could be entered
+        # at all: they train nothing and serve nothing, and filing a source of
+        # hill_climb and OPRO under `train` would have been a false claim about
+        # what it is. The set stays closed -- this is still a chosen table.
+        "algorithm": {"rsihub", "flashrsi"},
     }
     upstream_eval = {"lm_eval_harness", "opencompass", "evalscope", "lighteval", "inspect_ai",
                      "vlmevalkit", "lmms_eval", "harbor", "ragas", "deepeval", "promptfoo"}
@@ -119,8 +174,8 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 
 def test_counts_a_reader_will_quote():
-    assert len(library_catalog.CATALOG) == 53
-    assert len(library_catalog.proven()) == 15
+    assert len(library_catalog.CATALOG) == 55
+    assert len(library_catalog.proven()) == 17
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
