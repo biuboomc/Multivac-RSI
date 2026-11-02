@@ -30,6 +30,19 @@ cohort, 1.498877, and the *worst* sealed score, 1.938247 -- worse than the
 (0.02 against 0.0). A gate that improves while sealed degrades is the thing to
 watch for, and averaging or picking between them hides it.
 
+**The reference solver has two baselines, and they are far apart.** Compare a
+gate score only against the gate baseline and a sealed score only against the
+sealed one; crossing them inverts the result.
+
+| split | baseline `mean_lut_ratio` | where it comes from |
+|---|---|---|
+| validation (what the gate scores), 5 instances | **1.5773059818086757** | measured in `epfl6-single-20261102a` at 07:05:22Z |
+| test (sealed) | **1.925573** | five separate CPU runs on 2026-11-02 |
+
+Five instances is a small gate. That is a plausible mechanism for a run that
+scores best on gate and worst sealed, so treat a gate improvement on this
+task as weak until the sealed number agrees.
+
 The sealed baseline is independently confirmed: five separate CPU runs on
 2026-11-02 all produced **1.925573**, matching the 1.9256 already on record.
 The objective shells out to the package's own `checker/score.py`, so that
@@ -272,16 +285,27 @@ where the failures happened to land. The lesson is the method, not the fact:
 **get the named tests out of the summary and re-run those tests alone** before
 offering any theory at all. Everything else is pattern-matching on dots.
 
-Two mechanics that make the names hard to get, and cost me the first two
-guesses: count `F` characters across the *whole* progress output, because a
-log tail hides earlier failures, and remember `grep '^FAILED'` finds nothing
-until the run ends, so a failing run reads as clean while it is in flight.
+Two mechanics make the names hard to get, and cost me the first two guesses:
+a log tail hides earlier failures, and `grep '^FAILED'` finds nothing until
+the run ends, so a failing run reads as clean while it is in flight.
 
-    tr -d '\n' < suite.log | sed 's/\[ *[0-9]*%\]//g' | tr -d ' ' \
-      | grep -obE 'F' | cut -d: -f1
+Counting progress characters fills that gap, but **only over lines that are
+actually progress output**. Tests print tracebacks into the same log -- a
+`driver_proxy` socketserver thread does it routinely -- and every
+`File "..."` line in a traceback contains a capital `F`. A naive count across
+the whole log reported nine failures in a pass that had none:
+
+    # WRONG: counts the F in every traceback's File "..." line
+    tr -d '\n' < suite.log | sed 's/\[ *[0-9]*%\]//g' | tr -d ' ' | tr -cd F | wc -c
+
+    # RIGHT: only lines made of progress characters, with an optional percentage
+    grep -E '^[.sFExX]+( +\[ *[0-9]+%\])?$' suite.log \
+      | sed 's/\[ *[0-9]*%\]//g' | tr -d ' \n' > /tmp/prog.txt
+    tr -cd F < /tmp/prog.txt | wc -c    # failures
+    tr -cd E < /tmp/prog.txt | wc -c    # errors
 
 Use that to know *whether* a pass is failing. Do not use it to conclude
-*why*.
+*why* -- get the names from the end-of-run summary and re-run them alone.
 
 **Do not run the suite under `setsid`.** This is what actually failed my two
 tests, after I had guessed contention twice and `TMPDIR` once:
