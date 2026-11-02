@@ -35,6 +35,12 @@ def _names(values, what):
 
 @dataclass(frozen=True)
 class PinnedProgramAdapter:
+    #: Configuration fields beyond the fixed ones (rsiplat.adapter_plugins).
+    CONFIGURATION_FIELDS = ('algorithm', 'program', 'program_sha256', 'arguments', 'python', 'dependencies', 'env', 'data_required_files', 'required_output_files', 'nonempty_output_globs', 'documentation', 'triton_cache_manager')
+    #: No pinned library version: the program or entrypoint is the pin,
+    #: so a `version` field stays refused for this adapter.
+    CONFIGURATION_VERSIONED = False
+
     lease: LeaseSpec
     algorithm: str
     program: str

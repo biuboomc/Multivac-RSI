@@ -133,6 +133,9 @@ if __name__=='__main__':
 
 @dataclass(frozen=True)
 class SglangBatchAdapter:
+    #: Configuration fields beyond the fixed ones (rsiplat.adapter_plugins).
+    CONFIGURATION_FIELDS = ('engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager')
+
     lease: LeaseSpec
     version: str
     engine_args: Mapping[str,object] = field(default_factory=dict)

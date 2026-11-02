@@ -77,6 +77,12 @@ out.mkdir(parents=True,exist_ok=True)
 
 @dataclass(frozen=True)
 class VllmBatchAdapter:
+    #: Configuration fields beyond the fixed ones this adapter accepts.
+    #: rsiplat.adapter_plugins builds the factory from this, for a built-in
+    #: and for an adapter a configuration registers from outside alike, so
+    #: an undeclared field is refused either way.
+    CONFIGURATION_FIELDS = ('engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager')
+
     lease: LeaseSpec
     version: str
     engine_args: Mapping[str,object] = field(default_factory=dict)

@@ -121,6 +121,9 @@ out.mkdir(parents=True,exist_ok=True)
 
 @dataclass(frozen=True)
 class LmdeployBatchAdapter:
+    #: Configuration fields beyond the fixed ones (rsiplat.adapter_plugins).
+    CONFIGURATION_FIELDS = ('backend', 'engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager')
+
     lease: LeaseSpec
     version: str
     backend: str = 'turbomind'
