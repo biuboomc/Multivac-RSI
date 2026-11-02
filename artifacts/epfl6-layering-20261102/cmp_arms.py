@@ -57,11 +57,27 @@ VOLATILE = {"run_dir", "rsi_host_root", "transfer_temp_root", "job_prefix",
             "session_id", "advertise_host", "artifact_object_store"}
 
 
-def norm(obj):
+def snapshot_root(cfg):
+    """The code snapshot a config was resolved against, if it names one.
+
+    Seeds get launched over days, so two arms are normally resolved at
+    different commits and every path into the snapshot differs by that commit
+    alone. Replacing the root with a token compares the configuration rather
+    than which commit it happened to be bound at. Whether the *code* in the
+    two snapshots agrees is a separate question, and a git diff answers it --
+    this script says nothing about it.
+    """
+    root = ((cfg.get("agent") or {}).get("worker") or {}).get("runtime_source_root")
+    return root if isinstance(root, str) and root else None
+
+
+def norm(obj, root=None):
     if isinstance(obj, dict):
-        return {k: norm(v) for k, v in sorted(obj.items()) if k not in VOLATILE}
+        return {k: norm(v, root) for k, v in sorted(obj.items()) if k not in VOLATILE}
     if isinstance(obj, list):
-        return [norm(v) for v in obj]
+        return [norm(v, root) for v in obj]
+    if isinstance(obj, str) and root:
+        return obj.replace(root, "<snapshot>")
     return obj
 
 
@@ -81,16 +97,23 @@ def diff(a, b, path=""):
     return out
 
 
+s_root, b_root = snapshot_root(single), snapshot_root(base)
+if s_root != b_root:
+    print(f"\nresolved at different snapshots, normalising both to <snapshot>:"
+          f"\n  single : {s_root}\n  layered: {b_root}"
+          "\n  (git diff the two commits over src/, examples/multilayer and"
+          "\n   examples/task_packages to see whether the code itself agrees)")
+
 status = 0
 for section in ("agent", "compute"):
     print(f"\n=== {section}: single-arm L0 vs layered-arm L0 ===")
-    found = diff(norm(single.get(section)), norm(base.get(section)))
+    found = diff(norm(single.get(section), s_root), norm(base.get(section), b_root))
     print("\n".join(found) if found else "  identical")
     status |= bool(found)
 
 print("\n=== task_setup.options.evaluation (the solver evaluation) ===")
-found = diff(norm(single["task_setup"]["options"]["evaluation"]),
-             norm(base["task_setup"]["options"]["evaluation"]))
+found = diff(norm(single["task_setup"]["options"]["evaluation"], s_root),
+             norm(base["task_setup"]["options"]["evaluation"], b_root))
 print("\n".join(found) if found else "  identical")
 status |= bool(found)
 sys.exit(status)
