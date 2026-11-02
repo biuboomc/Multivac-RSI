@@ -171,3 +171,25 @@ def test_the_installer_only_sets_one_thing(tmp_path):
     subprocess.run(["git", "-C", str(repo), "config", "--unset", "core.hooksPath"], check=True)
     assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"],
                           capture_output=True).returncode != 0
+
+
+def test_the_hook_refuses_rather_than_passing_a_profile_it_cannot_read(guarded):
+    """An unreadable profile used to produce the same verdict as a clean tree.
+
+    `leaks` skipped a profile it could not parse, so a single broken one left it
+    with no values to look for and the script printed "no tracked file carries a
+    site value" -- a positive answer reached by reading nothing.
+    """
+    repo, remote = guarded(profile=None,
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    sites = repo / "examples/sites"
+    sites.mkdir(parents=True, exist_ok=True)
+    (sites / "local.json").write_text("{not json", encoding="utf-8")
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "could not be read" in output, output
+    assert "local.json" in output, output
+    assert "carries a site value" not in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"

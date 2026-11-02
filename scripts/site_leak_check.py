@@ -92,6 +92,21 @@ def tracked_text_files(root: Path) -> list[Path]:
     return files
 
 
+def unreadable_profiles(root: Path) -> list[tuple[Path, str]]:
+    """The profiles that exist but cannot be parsed, with why.
+
+    Without this a single unparseable profile left ``values`` empty and the
+    check reported no leak -- the same answer a real pass gives.
+    """
+    broken = []
+    for profile in site_profiles(root):
+        try:
+            json.loads(profile.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as reason:
+            broken.append((profile, str(reason)))
+    return broken
+
+
 def leaks(root: Path) -> list[str]:
     """``"<path> carries '<value>'"`` for every tracked file that names the site."""
     values: set[str] = set()
@@ -99,6 +114,8 @@ def leaks(root: Path) -> list[str]:
         try:
             values |= identifying(json.loads(profile.read_text(encoding="utf-8")))
         except (OSError, ValueError):
+            # Skipped here and refused in main() via unreadable_profiles, so
+            # this never becomes a silent clean verdict.
             continue
     if not values:
         return []
@@ -126,6 +143,14 @@ def main(argv: list[str]) -> int:
                   " none of its own can name one: git config %s /path/to/site.json"
                   % (root, PROFILE_CONFIG))
         return 0
+    broken = unreadable_profiles(root)
+    if broken:
+        print("%d site profile(s) could not be read, so nothing was compared:" % len(broken))
+        for profile, reason in broken:
+            print("  %s: %s" % (profile, reason))
+        print("fix or remove the profile; a checkout that should name another can use"
+              " git config %s /path/to/site.json" % PROFILE_CONFIG)
+        return 1
     found = leaks(root)
     if not found:
         if not quiet:
