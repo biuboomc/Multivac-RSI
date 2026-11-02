@@ -86,6 +86,23 @@ normally, and if it timed out the ledger says so in one line.
 No further repeat was launched. One arm has to reach a round before the rest go
 out, and this one had not.
 
+**The 52-198 s healthy range may not apply to this lease.** Those numbers come
+from CPU jobs in the shared pool; this is a 0-GPU agent worker in the
+`project` group, and it stayed Inqueue/STARTING for over nine minutes, roughly
+three times the slowest healthy observation, while the control plane reported
+the provisioning path as healthy. Treat the healthy range as per-pool until
+someone measures this one.
+
+**An open question the deadline does not close.** The controller polls through
+the backend's own readiness wait, which `compute_ready_timeout_1800` bounds at
+1800 s, and the gateway deadline bounds the same stretch independently. Yet the
+three arms that died yesterday had `ready_timeout_s` set to 7200 s and still
+sat for 50072 s, so whatever held them was bounded by neither value. The
+gateway deadline is checked on every gateway poll and should catch the cases
+reachable that way, but the mechanism that let 7200 s pass unenforced has not
+been found. If an arm ever exceeds its configured readiness bound again, that
+is the thing to chase.
+
 Formal-evaluation jobs appear later under `ai4ai-formal-*` and are not known at
 launch; find them with
 `grep -o '"handle":"ai4ai-formal[^"]*"' <run_dir>/compute_device.jsonl | sort -u`.
