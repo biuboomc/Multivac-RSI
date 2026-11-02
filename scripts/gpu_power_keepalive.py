@@ -48,6 +48,32 @@ measured the same way, and the ladder stops as soon as the target is met.
 
 ``/usr/local/nvidia/bin`` does not exist in these images; bare ``nvidia-smi``
 resolves on the lease's non-login PATH.
+
+One measurement, two ways of taking it
+--------------------------------------
+
+The sampling command this was written against is the skill's::
+
+    nvidia-smi --query-gpu=power.draw,utilization.gpu,memory.used \
+        --format=csv,noheader,nounits -lms 1000 -c 30
+
+On one H200 of this cluster's own GPU base, measured 2026-11-03, that command
+is **refused**::
+
+    ERROR: Option --query-gpu=index,power.draw,utilization.gpu,memory.used
+    is not recognized.
+
+while the same ``--query-gpu`` without the loop flags answers immediately. The
+reason is ``-c``: to this ``nvidia-smi`` build ``-c`` is ``--compute-mode``, so
+``-c 30`` puts it in device-modification mode, where ``--query-gpu`` really is
+not a valid option. So the looped form is tried first -- it is the skill's
+command, it is one process holding one driver handle, and where it works it is
+the better measurement -- and when it is refused the same query is simply
+invoked ``--samples`` times at ``--interval-ms``. Thirty separately invoked
+reads, averaged, are the same statistic: what made the earlier numbers
+misleading was taking one reading, not taking them from one process. Every
+report says which of the two it used, so no number here is ambiguous about how
+it was taken.
 """
 from __future__ import annotations
 
@@ -104,12 +130,17 @@ class KeepaliveError(RuntimeError):
 # --------------------------------------------------------------- measuring
 def smi_argv(samples: int = DEFAULT_SAMPLES, interval_ms: int = DEFAULT_INTERVAL_MS,
              smi: str = "nvidia-smi") -> list[str]:
-    """The one sampling command, so nothing measures it a second way."""
+    """The skill's own sampling command: one process, N samples, one interval."""
     if int(samples) < 1:
         raise KeepaliveError("a measurement is at least one sample")
     if int(interval_ms) < 1:
         raise KeepaliveError("a sampling interval is at least one millisecond")
     return [smi, QUERY, FORMAT, "-lms", str(int(interval_ms)), "-c", str(int(samples))]
+
+
+def smi_argv_once(smi: str = "nvidia-smi") -> list[str]:
+    """The same query with no loop flags, which is what the fallback repeats."""
+    return [smi, QUERY, FORMAT]
 
 
 def parse_samples(text: str) -> dict[int, list[tuple[float, float, float]]]:
@@ -167,13 +198,22 @@ def averages(samples: dict[int, list[tuple[float, float, float]]]) -> list[Avera
     return out
 
 
-def measure(samples: int = DEFAULT_SAMPLES, interval_ms: int = DEFAULT_INTERVAL_MS,
-            smi: str = "nvidia-smi", allow_short: bool = False,
-            runner=subprocess.run) -> list[Average]:
-    argv = smi_argv(samples, interval_ms, smi)
-    timeout = (samples * interval_ms / 1000.0) + 60.0
+@dataclass(frozen=True)
+class Window:
+    """One measurement window: the per-GPU averages and how they were taken."""
+
+    gpus: list[Average]
+    method: str
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return {"method": self.method, "note": self.note,
+                "gpus": [item.to_dict() for item in self.gpus]}
+
+
+def _run(argv, runner, timeout, smi):
     try:
-        done = runner(argv, capture_output=True, text=True, timeout=timeout,
+        return runner(argv, capture_output=True, text=True, timeout=timeout,
                       stdin=subprocess.DEVNULL)
     except FileNotFoundError as error:
         raise KeepaliveError(
@@ -182,12 +222,44 @@ def measure(samples: int = DEFAULT_SAMPLES, interval_ms: int = DEFAULT_INTERVAL_
             "resolves on the lease's own non-login PATH") from error
     except (OSError, subprocess.TimeoutExpired) as error:
         raise KeepaliveError(f"{smi} did not answer within {timeout:g}s: {error}") from error
-    if done.returncode != 0:
-        raise KeepaliveError(f"{smi} exited {done.returncode}: "
-                             + ((done.stderr or done.stdout or "").strip() or "no output"))
-    found = averages(parse_samples(done.stdout or ""))
+
+
+def sample_text(samples: int = DEFAULT_SAMPLES, interval_ms: int = DEFAULT_INTERVAL_MS,
+                smi: str = "nvidia-smi", runner=subprocess.run,
+                sleeper=time.sleep) -> tuple[str, str, str]:
+    """``(csv, method, note)``: the skill's looped command, or the fallback.
+
+    ``method`` is ``loop`` when one process produced the whole window and
+    ``repeat`` when the query had to be invoked once per sample, and ``note``
+    carries what the looped form said when it refused.
+    """
+    budget = (samples * interval_ms / 1000.0) + 60.0
+    done = _run(smi_argv(samples, interval_ms, smi), runner, budget, smi)
+    if done.returncode == 0 and (done.stdout or "").strip():
+        return done.stdout or "", "loop", ""
+    refusal = ((done.stderr or "") + (done.stdout or "")).strip().splitlines()
+    note = (refusal[0] if refusal else f"exit {done.returncode}")[:200]
+    chunks = []
+    for index in range(int(samples)):
+        if index:
+            sleeper(interval_ms / 1000.0)
+        single = _run(smi_argv_once(smi), runner, 30.0, smi)
+        if single.returncode != 0:
+            raise KeepaliveError(
+                f"{smi} refused the looped query ({note}) and then exited "
+                f"{single.returncode} on the plain one: "
+                + ((single.stderr or single.stdout or "").strip() or "no output"))
+        chunks.append(single.stdout or "")
+    return "".join(chunks), "repeat", note
+
+
+def measure(samples: int = DEFAULT_SAMPLES, interval_ms: int = DEFAULT_INTERVAL_MS,
+            smi: str = "nvidia-smi", allow_short: bool = False,
+            runner=subprocess.run, sleeper=time.sleep) -> Window:
+    text, method, note = sample_text(samples, interval_ms, smi, runner, sleeper)
+    found = averages(parse_samples(text))
     if not found:
-        raise KeepaliveError(f"{smi} answered with no usable row: " + repr((done.stdout or "")[:200]))
+        raise KeepaliveError(f"{smi} answered with no usable row: " + repr(text[:200]))
     short = [item for item in found if item.samples < samples]
     if short and not allow_short:
         raise KeepaliveError(
@@ -195,7 +267,7 @@ def measure(samples: int = DEFAULT_SAMPLES, interval_ms: int = DEFAULT_INTERVAL_
             + ", ".join(f"gpu={item.index} n={item.samples}" for item in short)
             + f" of {samples}); a short window is what made the earlier readings "
             "misleading, so pass --allow-short to accept one deliberately")
-    return found
+    return Window(gpus=found, method=method, note=note)
 
 
 # --------------------------------------------------------------- deciding
@@ -380,12 +452,12 @@ def main(argv=None) -> int:
             raise KeepaliveError(f"no keepalive load at {keepalive}")
 
         before = measure(args.samples, args.interval_ms, args.smi, args.allow_short)
-        report["before"] = [item.to_dict() for item in before]
-        for item in before:
-            print("before: " + str(item), flush=True)
-        low = below(before, args.floor_w)
-        say(event="measured", phase="before", low=[item.index for item in low],
-            reached=reached(before, args.target_w))
+        report["before"] = before.to_dict()
+        for item in before.gpus:
+            print(f"before [{before.method}]: " + str(item), flush=True)
+        low = below(before.gpus, args.floor_w)
+        say(event="measured", phase="before", method=before.method, note=before.note,
+            low=[item.index for item in low], reached=reached(before.gpus, args.target_w))
 
         if args.status:
             say(event="status", **report)
@@ -418,26 +490,25 @@ def main(argv=None) -> int:
             pid = start(state_dir, keepalive, env)
             say(event="started", pid=pid, sleep_s=rung, env=env)
             after = measure(args.samples, args.interval_ms, args.smi, args.allow_short)
-            for item in after:
-                print(f"after sleep={rung:g}: " + str(item), flush=True)
+            for item in after.gpus:
+                print(f"after sleep={rung:g} [{after.method}]: " + str(item), flush=True)
             moved = advanced(Path(args.guard_file) if args.guard_file else None, guard_at)
-            say(event="measured", phase="after", sleep_s=rung,
-                after=[item.to_dict() for item in after],
-                reached=reached(after, args.target_w), work_advanced=moved)
+            say(event="measured", phase="after", sleep_s=rung, after=after.to_dict(),
+                reached=reached(after.gpus, args.target_w), work_advanced=moved)
             if moved is False:
                 stop(state_dir, keepalive)
                 say(event="stopped", reason="the real work's own file stopped advancing, so "
                                             "this keepalive is not worth its throughput")
-                report["after"] = [item.to_dict() for item in after]
+                report["after"] = after.to_dict()
                 say(event="report", **report)
                 return 1
-            if reached(after, args.target_w) or rung == rungs[-1]:
+            if reached(after.gpus, args.target_w) or rung == rungs[-1]:
                 break
             stop(state_dir, keepalive)
             say(event="stopped", reason=f"still under {args.target_w:g}W, trying the next rung")
 
-        report["after"] = [item.to_dict() for item in after]
-        report["reached"] = reached(after, args.target_w)
+        report["after"] = after.to_dict()
+        report["reached"] = reached(after.gpus, args.target_w)
         report["throughput_checked"] = bool(args.guard_file)
         if not args.guard_file:
             say(event="unchecked", note="no --guard-file, so nothing about the real work's "

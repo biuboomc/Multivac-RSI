@@ -23,6 +23,14 @@ STREAMING_IN_8GB = (125.0, 0.0, 4.0)
 MODEL_RESIDENT_IDLE = (117.7, 0.0, 8315.0)
 SWIFT_SFT_STEPPING = (130.2, 21.0, 8625.0)
 
+# What this cluster's GPU base answered when given the skill's looped command,
+# on one H200, 2026-11-03 (job gpu-keepalive-probe-20261103a-33831278). The
+# same --query-gpu with no loop flags answered immediately: to this nvidia-smi
+# build -c is --compute-mode, so -c 30 puts it in device-modification mode where
+# --query-gpu is genuinely not a valid option.
+LOOP_REFUSED = ("ERROR: Option --query-gpu=index,power.draw,utilization.gpu,memory.used "
+                "is not recognized. Please run 'nvidia-smi -h' for help.")
+
 #: The setting that worked on 4-GPU Qwen3-14B SFT workers, from the operator's
 #: own keepalive skill. The first rung of the ladder has to stay this.
 KNOWN_GOOD = {"KEEPALIVE_TARGET_GIB": "8", "KEEPALIVE_MATMUL_N": "8192",
@@ -98,9 +106,71 @@ def test_the_sampling_command_is_the_one_in_the_skill(trigger):
     # index is prefixed only so several cards in one loop can be grouped; the
     # three fields and the 30x1s window are the skill's.
     assert "power.draw,utilization.gpu,memory.used" in argv[1]
+    # The fallback is the same query with the loop flags removed, nothing else.
+    assert trigger.smi_argv_once() == argv[:3]
     for bad in ((0, 1000), (30, 0)):
         with pytest.raises(trigger.KeepaliveError):
             trigger.smi_argv(*bad)
+
+
+def _runner(answers):
+    """A subprocess.run that replies per invocation, recording each argv."""
+    from types import SimpleNamespace
+    seen = []
+
+    def runner(argv, **kwargs):
+        seen.append(argv)
+        reply = answers(argv, len(seen))
+        return SimpleNamespace(returncode=reply[0], stdout=reply[1], stderr=reply[2])
+
+    runner.seen = seen
+    return runner
+
+
+def test_a_build_that_refuses_the_looped_flags_is_measured_one_read_at_a_time(trigger):
+    """Measured on a real H200: this cluster's GPU base refuses the skill's
+    looped command outright, and answers the same query without the loop flags.
+    Thirty separately invoked reads averaged are the same statistic -- what made
+    the earlier numbers misleading was taking *one* reading, not taking them
+    from one process -- so the window is taken that way and says that it was."""
+    def answers(argv, call):
+        if "-lms" in argv:
+            return (255, "", LOOP_REFUSED)
+        return (0, csv_rows([MODEL_RESIDENT_IDLE]), "")
+
+    runner = _runner(answers)
+    slept = []
+    window = trigger.measure(samples=5, interval_ms=250, runner=runner,
+                             sleeper=slept.append)
+    assert window.method == "repeat"
+    assert "is not recognized" in window.note
+    assert window.gpus[0].samples == 5
+    assert window.gpus[0].power_w == pytest.approx(117.7)
+    # One looped attempt, then one plain read per sample, with the interval
+    # between them and not before the first.
+    assert len(runner.seen) == 6
+    assert slept == [0.25] * 4
+    assert window.to_dict()["method"] == "repeat"
+
+
+def test_the_looped_command_is_preferred_where_it_works(trigger):
+    def answers(argv, call):
+        assert "-lms" in argv, "the fallback was used although the loop worked"
+        return (0, csv_rows([MODEL_RESIDENT_IDLE], repeat=30), "")
+
+    runner = _runner(answers)
+    window = trigger.measure(runner=runner, sleeper=lambda s: pytest.fail("slept"))
+    assert window.method == "loop" and window.note == ""
+    assert len(runner.seen) == 1 and window.gpus[0].samples == 30
+
+
+def test_a_build_that_refuses_both_forms_is_refused_back(trigger):
+    def answers(argv, call):
+        return (255, "", LOOP_REFUSED if "-lms" in argv else "no devices were found")
+
+    with pytest.raises(trigger.KeepaliveError, match="then exited 255 on the plain one"):
+        trigger.measure(samples=2, interval_ms=1, runner=_runner(answers),
+                        sleeper=lambda s: None)
 
 
 def test_thirty_samples_are_averaged_per_gpu(trigger):
@@ -131,7 +201,7 @@ def test_a_window_shorter_than_asked_for_is_refused_rather_than_averaged(trigger
     with pytest.raises(trigger.KeepaliveError, match="fewer samples than asked for"):
         trigger.measure(runner=runner)
     short = trigger.measure(allow_short=True, runner=runner)
-    assert short[0].samples == 1
+    assert short.gpus[0].samples == 1 and short.method == "loop"
 
 
 def test_a_missing_nvidia_smi_says_to_run_this_on_the_worker(trigger):
@@ -264,19 +334,24 @@ def test_throughput_is_the_constraint_and_an_unchecked_one_is_reported_as_such(t
 
 
 # ----------------------------------------------------------------- the command
+def _window(trigger, rows, repeat=30, method="loop"):
+    return trigger.Window(gpus=trigger.averages(trigger.parse_samples(
+        csv_rows(rows, repeat=repeat))), method=method)
+
+
 def test_status_measures_and_changes_nothing(trigger, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(trigger, "measure", lambda *a, **k: trigger.averages(
-        trigger.parse_samples(csv_rows([MODEL_RESIDENT_IDLE], repeat=30))))
+    monkeypatch.setattr(trigger, "measure",
+                        lambda *a, **k: _window(trigger, [MODEL_RESIDENT_IDLE]))
     monkeypatch.setattr(trigger, "start", lambda *a, **k: pytest.fail("status started a load"))
     assert trigger.main(["--status", "--state-dir", str(tmp_path / "state")]) == 0
     out = capsys.readouterr().out
-    assert "before: gpu=0 power_avg=117.7W" in out
+    assert "before [loop]: gpu=0 power_avg=117.7W" in out
     assert not (tmp_path / "state").exists()
 
 
 def test_a_card_already_above_the_floor_starts_nothing(trigger, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(trigger, "measure", lambda *a, **k: trigger.averages(
-        trigger.parse_samples(csv_rows([(305.0, 99.0, 9000.0)], repeat=30))))
+    monkeypatch.setattr(trigger, "measure",
+                        lambda *a, **k: _window(trigger, [(305.0, 99.0, 9000.0)]))
     monkeypatch.setattr(trigger, "start", lambda *a, **k: pytest.fail("started a load anyway"))
     assert trigger.main(["--state-dir", str(tmp_path / "state")]) == 0
     assert "no-action" in capsys.readouterr().out
@@ -284,8 +359,8 @@ def test_a_card_already_above_the_floor_starts_nothing(trigger, tmp_path, monkey
 
 def test_dry_run_prints_the_rung_it_would_start_and_starts_nothing(trigger, tmp_path,
                                                                     monkeypatch, capsys):
-    monkeypatch.setattr(trigger, "measure", lambda *a, **k: trigger.averages(
-        trigger.parse_samples(csv_rows([MODEL_RESIDENT_IDLE], repeat=30))))
+    monkeypatch.setattr(trigger, "measure",
+                        lambda *a, **k: _window(trigger, [MODEL_RESIDENT_IDLE]))
     monkeypatch.setattr(trigger, "start", lambda *a, **k: pytest.fail("dry run started a load"))
     assert trigger.main(["--dry-run", "--state-dir", str(tmp_path / "state")]) == 0
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()
@@ -298,12 +373,10 @@ def test_dry_run_prints_the_rung_it_would_start_and_starts_nothing(trigger, tmp_
 def test_the_ladder_climbs_until_the_target_is_met(trigger, tmp_path, monkeypatch, capsys):
     """A power target is not one of the load's knobs, so it is reached by
     rungs: each one is measured the same way and the ladder stops on arrival."""
-    phases = [csv_rows([MODEL_RESIDENT_IDLE], repeat=30),
-              csv_rows([(210.0, 60.0, 9000.0)], repeat=30),
-              csv_rows([(301.0, 95.0, 9000.0)], repeat=30),
-              csv_rows([(400.0, 99.0, 9000.0)], repeat=30)]
+    phases = [[MODEL_RESIDENT_IDLE], [(210.0, 60.0, 9000.0)],
+              [(301.0, 95.0, 9000.0)], [(400.0, 99.0, 9000.0)]]
     monkeypatch.setattr(trigger, "measure",
-                        lambda *a, **k: trigger.averages(trigger.parse_samples(phases.pop(0))))
+                        lambda *a, **k: _window(trigger, phases.pop(0)))
     started, stopped = [], []
     monkeypatch.setattr(trigger, "start",
                         lambda state, load, env, **k: started.append(env["KEEPALIVE_SLEEP"]) or 1)
@@ -323,10 +396,9 @@ def test_a_keepalive_that_costs_the_real_work_its_progress_is_stopped(trigger, t
                                                                       monkeypatch, capsys):
     work = tmp_path / "metrics.csv"
     work.write_text("step,loss\n")
-    phases = [csv_rows([MODEL_RESIDENT_IDLE], repeat=30),
-              csv_rows([(320.0, 99.0, 9000.0)], repeat=30)]
+    phases = [[MODEL_RESIDENT_IDLE], [(320.0, 99.0, 9000.0)]]
     monkeypatch.setattr(trigger, "measure",
-                        lambda *a, **k: trigger.averages(trigger.parse_samples(phases.pop(0))))
+                        lambda *a, **k: _window(trigger, phases.pop(0)))
     monkeypatch.setattr(trigger, "start", lambda *a, **k: 1)
     monkeypatch.setattr(trigger, "running", lambda *a, **k: None)
     stopped = []
@@ -340,8 +412,8 @@ def test_a_keepalive_that_costs_the_real_work_its_progress_is_stopped(trigger, t
 
 
 def test_an_existing_keepalive_of_ours_is_not_doubled(trigger, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(trigger, "measure", lambda *a, **k: trigger.averages(
-        trigger.parse_samples(csv_rows([MODEL_RESIDENT_IDLE], repeat=30))))
+    monkeypatch.setattr(trigger, "measure",
+                        lambda *a, **k: _window(trigger, [MODEL_RESIDENT_IDLE]))
     monkeypatch.setattr(trigger, "running", lambda *a, **k: 4242)
     monkeypatch.setattr(trigger, "start", lambda *a, **k: pytest.fail("started a second load"))
     assert trigger.main(["--state-dir", str(tmp_path / "state"), "--keepalive", str(LOAD)]) == 0

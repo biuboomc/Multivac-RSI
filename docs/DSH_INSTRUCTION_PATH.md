@@ -108,12 +108,11 @@ result = execute_human_step(operation, step, desk=desk,
                             policy=OutsidePolicy.from_task(host.task))
 ```
 
-Before this the three were reachable from an operation's `options` and from a
-caller's arguments and from a task package, and from nowhere a run
-configuration could state — so the one place a deployer writes could not say
-how long to wait or what silence means. The order of precedence is narrowest
-first: the operation, then an explicit argument, then the run, then the module
-default.
+Before this the deadline was reachable from an operation's `options` and from a
+caller's argument and from nowhere else — so the one place a deployer writes
+could not say how long to wait — and the other two did not exist at all. The
+order of precedence is narrowest first: the operation, then an explicit
+argument, then the run, then the module default.
 
 ### How a person answers
 
