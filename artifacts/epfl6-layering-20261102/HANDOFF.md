@@ -22,6 +22,20 @@ Report each run's own value. Never a relative gap or a normalised score
 against the baseline: the baseline is a fixed reference solver, not a ceiling,
 and a prior defect in this platform was exactly that kind of relative score.
 
+**Report the gate score and the sealed score separately for every seed, never
+whichever of the two is better.** They can move in opposite directions. On
+2026-11-02 a `hyperagents` run on this task had the *best* gate score of its
+cohort, 1.498877, and the *worst* sealed score, 1.938247 -- worse than the
+1.925573 baseline. It was also the only one whose gate carried a tolerance
+(0.02 against 0.0). A gate that improves while sealed degrades is the thing to
+watch for, and averaging or picking between them hides it.
+
+The sealed baseline is independently confirmed: five separate CPU runs on
+2026-11-02 all produced **1.925573**, matching the 1.9256 already on record.
+The objective shells out to the package's own `checker/score.py`, so that
+agreement means the measurement is the task's real metric and not a
+re-implementation of it.
+
 ## The two arms
 
 | arm | example config | patches |
@@ -235,11 +249,39 @@ anything either a flake or a regression:
       | grep -obE 'F' | cut -d: -f1
 
 Do not read a single failing pass as a regression without re-running the named
-tests alone, and do not read one clean pass as proof either.
+tests alone, and do not read one clean pass as proof either. In this case the
+contention reading was wrong anyway: the failures were the `TMPDIR` mistake
+above, in my own command line.
 
-**pytest wipes `--basetemp` when it starts.** A log written inside the
-basetemp disappears the moment the run begins, and the run then looks like it
-never started. Keep the log somewhere else.
+**`pgrep -f '<pattern>'` matches the watcher's own command line**, so a loop
+that waits with it never exits and goes on reporting a finished suite as
+running. The bracket trick does not save you either, because
+`pgrep -f '[m]axfail'` still leaves the literal `maxfail` in the shell's
+argv. Match the process instead:
+
+    ps -eo pid,cmd | grep '[p]ytest' | grep <your-basetemp>
+
+**A full green suite may not be obtainable while other agents are mid-edit.**
+`tests/test_configured_compute_evaluation.py::test_changed_fixed_asset_refused_before_lease`
+hashes every file under `src/rsiplat/` through `runtime_source_identity()`, so
+uncommitted edits anywhere in `src/` change the hash and fail it. It is not a
+property of your change. It **passes** in a worktree whose `src/` is
+committed, which is one more reason to commit as you go rather than at the
+end. Run a targeted set over what you touched and say so.
+
+**pytest wipes `--basetemp` when it starts, so nothing you need may live
+inside it.** Two things get destroyed this way. A log written there disappears
+the moment the run begins and the run looks like it never started. And
+`TMPDIR` set to a directory *inside* basetemp is deleted too, after which
+every test that calls `tempfile.mkdtemp` fails with `FileNotFoundError`.
+
+Put `TMPDIR` in a **sibling** directory:
+
+    --basetemp=/var/tmp/<name>-basetemp   TMPDIR=/var/tmp/<name>-tmp
+
+I had `TMPDIR=/var/tmp/ns-basetemp/tmp`, inside the basetemp, and it cost two
+test failures that I twice mis-read as load contention before finding the
+cause. The same targeted set passes cleanly once `TMPDIR` is a sibling.
 
 **A detached launch loses its redirect often enough to matter.** Starting a
 long run as `setsid ... > log &` over ssh sometimes leaves a running process
@@ -296,6 +338,16 @@ inodes before it runs out of bytes.
 
 **The single-layer seed `epfl6-single-20261102a`**, which has hours to go. It
 is not finished and has no `mean_lut_ratio` yet; see the table above.
+
+## The control host cannot score this task
+
+There is no ABC on the control host, so the epfl6 objective cannot be
+evaluated there at all: every candidate is an ABC script and the checker runs
+`cec`. Jobs have to use the image the run config already pins, which carries
+`yosys-abc` at `/usr/bin/yosys-abc`, so a candidate is scored by the same ABC
+build a platform run uses. Both arms here inherit that pin and neither
+overrides it -- `epfl6_solver_l0_opus55` changes only `agent.worker.image`,
+not the evaluator's.
 
 ## Stopping a run
 
