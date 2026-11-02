@@ -93,15 +93,29 @@ three times the slowest healthy observation, while the control plane reported
 the provisioning path as healthy. Treat the healthy range as per-pool until
 someone measures this one.
 
-**An open question the deadline does not close.** The controller polls through
-the backend's own readiness wait, which `compute_ready_timeout_1800` bounds at
-1800 s, and the gateway deadline bounds the same stretch independently. Yet the
-three arms that died yesterday had `ready_timeout_s` set to 7200 s and still
-sat for 50072 s, so whatever held them was bounded by neither value. The
-gateway deadline is checked on every gateway poll and should catch the cases
-reachable that way, but the mechanism that let 7200 s pass unenforced has not
-been found. If an arm ever exceeds its configured readiness bound again, that
-is the thing to chase.
+**Why the configured `ready_timeout_s` never bounded the dead arms.** Traced,
+and it matters for reading any future hang. There are two different readiness
+waits and they are bounded by different values:
+
+* `compute.options.ready_timeout_s` feeds the rjob backend's own
+  `_wait_running`, which only applies where the backend blocks internally.
+* The **agent worker's** readiness is awaited at `workcontainer.py:77` by
+  `self._compute.wait(lease, "READY", self.spec.timeout_s)`, and
+  `spec.timeout_s` is `agent.timeout_s` from the run config -- **1983600 s, or
+  23 days**, for this package. `provision()` for rjob submits and returns a
+  handle rather than blocking, so this polling wait is what actually holds the
+  agent lease.
+
+That poll calls `_enforce_timeout` on every iteration, and before the
+provisioning deadline existed `ready_deadline` was `None` for the whole of
+PROVISIONING -- so nothing bounded it and the arms sat until the backend lost
+the lease at 13h54m. Their configured 7200 s was live and simply governed a
+different path. So the provisioning deadline is not a backstop here; it is the
+only thing bounding this wait.
+
+Confirming which path a run is in: `ps --ppid <controller pid>` showing repeated
+`rjob get` children is the gateway's polling wait (`_advance_from_backend` ->
+`status()` -> `_refresh`), which the provisioning deadline governs.
 
 Formal-evaluation jobs appear later under `ai4ai-formal-*` and are not known at
 launch; find them with
