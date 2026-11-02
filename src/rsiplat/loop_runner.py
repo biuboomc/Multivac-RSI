@@ -128,6 +128,22 @@ class LoopRunError(RuntimeError):
     """A step the loop cannot execute as declared."""
 
 
+class StopLap(Exception):
+    """Raised by a host, or by an operation, to end this lap now.
+
+    Not an error: a guardrail that refuses a candidate before it is evaluated
+    has settled the lap, and running the remaining positions would spend a
+    budget on something already discarded. The lap is returned with the steps
+    that did run and :attr:`LapOutcome.stopped` naming the reason, so a stopped
+    lap is recorded rather than lost -- which is what distinguishes it from a
+    raised :class:`LoopRunError`.
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(str(reason) or "the lap was stopped")
+        self.reason = str(reason) or "the lap was stopped"
+
+
 def selection_name(selection: str) -> str:
     """The name half of a plugin selection.
 
@@ -299,6 +315,8 @@ class LapOutcome:
     path: str
     steps: tuple[OperationOutcome, ...]
     carried: Mapping[str, Any] = field(default_factory=dict)
+    #: Why the lap ended before its last position, or empty when it did not.
+    stopped: str = ""
 
     @property
     def performed(self) -> tuple[OperationOutcome, ...]:
@@ -321,6 +339,7 @@ class LapOutcome:
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "round": int(self.round),
                 "path": self.path, "carried": sorted(self.carried),
+                "stopped": self.stopped,
                 "satisfied": [row.to_dict() for row in self.satisfied()],
                 "free_positions": [p.value for p in self.free_positions()],
                 "steps": [row.to_dict() for row in self.steps]}
@@ -331,6 +350,11 @@ class LoopRunner:
 
     One instance per structure. ``services`` and ``run_dir`` are the run's, not
     the step's, so they are given once here rather than per call.
+
+    ``before_step`` is called with the step and operation about to run, which is
+    how a host knows the step id a version produced inside that call should
+    record -- an operation that stages a candidate of its own cannot be asked
+    to pass the step back out.
 
     ``after_step`` is called with every :class:`OperationOutcome` as it is
     produced and may return a mapping of further names to add to the lap's pool.
@@ -345,6 +369,7 @@ class LoopRunner:
                  services: Mapping[str, Any] | None = None,
                  operations: Mapping[str, Any] | None = None,
                  group: str = OPERATION_GROUP,
+                 before_step: Callable[[Step, Operation], None] | None = None,
                  after_step: Callable[[OperationOutcome], Mapping[str, Any] | None] | None = None,
                  outside_desk: Any = None,
                  outside_options: Mapping[str, Any] | None = None) -> None:
@@ -353,6 +378,7 @@ class LoopRunner:
         self.run_dir = None if run_dir is None else Path(run_dir)
         self.services = dict(services or {})
         self.group = group
+        self.before_step = before_step
         self.after_step = after_step
         self.outside_desk = outside_desk
         self.outside_options = dict(outside_options or {})
@@ -371,17 +397,29 @@ class LoopRunner:
         """
         pool: MutableMapping[str, Any] = dict(carried or {})
         rows: list[OperationOutcome] = []
+        stopped = ""
         for step in self.structure.steps(int(round_), path=path):
             operation = self.structure.operation_at(step.position, step.index)
-            outcome = self.perform(step, operation, pool)
+            try:
+                if self.before_step is not None:
+                    self.before_step(step, operation)
+                outcome = self.perform(step, operation, pool)
+            except StopLap as stop:
+                stopped = stop.reason
+                break
             rows.append(outcome)
             pool.update(outcome.outputs)
-            if self.after_step is not None:
+            if self.after_step is None:
+                continue
+            try:
                 added = self.after_step(outcome)
-                if added:
-                    pool.update(dict(added))
+            except StopLap as stop:
+                stopped = stop.reason
+                break
+            if added:
+                pool.update(dict(added))
         return LapOutcome(round=int(round_), path=path, steps=tuple(rows),
-                          carried=dict(pool))
+                          carried=dict(pool), stopped=stopped)
 
     def laps(self, rounds: int, *, path: str = "",
              carried: Mapping[str, Any] | None = None) -> tuple[LapOutcome, ...]:
@@ -393,6 +431,10 @@ class LoopRunner:
             pool = dict(lap.carried)
             out.append(lap)
         return tuple(out)
+
+    def stop(self, reason: str) -> None:
+        """Shorthand for ``raise StopLap(reason)`` from inside ``after_step``."""
+        raise StopLap(reason)
 
     # --------------------------------------------------------------- one step
     def perform(self, step: Step, operation: Operation,
@@ -508,10 +550,15 @@ class LoopRunner:
         nested = LoopRunner(operation.newloop, package_root=self.package_root,
                             run_dir=self.run_dir, services=self.services,
                             operations=self.operations, group=self.group,
-                            after_step=self.after_step,
+                            before_step=self.before_step, after_step=self.after_step,
                             outside_desk=self.outside_desk,
                             outside_options=self.outside_options)
         lap = nested.lap(step.round, path=step.id, carried=inputs)
+        if lap.stopped:
+            # A nested cycle that stopped has not produced what the outer
+            # operation declared, and the outer lap has no business continuing
+            # as if it had.
+            raise StopLap(f"{step.id} ({operation.name!r}): {lap.stopped}")
         return self.finish(step, operation, inputs, dict(lap.carried), started,
                            nested=lap.steps)
 
@@ -560,6 +607,7 @@ __all__ = [
     "PositionCredit",
     "RESERVED_CALL_KEYS",
     "SCHEMA_VERSION",
+    "StopLap",
     "declared_selections",
     "resolve_operations",
     "selection_name",

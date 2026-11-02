@@ -13,9 +13,13 @@ Two properties make this the right second algorithm to register.
 * It is **monolithic**: selection (``_best``), proposal (``_propose``) and
   memory (``_history``) are all inside one method. In the platform's six
   positions that is one operation that occupies the observe fill, the change
-  fill and the experiment fill at once -- and because an operation sits at
-  exactly one position, the configuration has to pick one and lie about the
-  other two (gap F2-4).
+  fill and the experiment fill at once. ``Operation.covers`` is how it says so
+  and still runs once, and it is only allowed to say so because it is
+  answerable for each of the three through a declared output: ``selection`` is
+  the re-ranked history it chose from, ``probe_scores`` is the unbilled
+  measurement it took, and ``candidate`` is what it promoted. Returning only
+  ``candidate`` -- which is what this operator used to do -- would have made
+  covering three positions indistinguishable from one opaque call.
 * Its evaluation volume is ``max_steps * num_candidates`` on the train split.
   At the published defaults that is 1600 unbilled evaluations against a task
   that declares ``max_attempts: 15``. That is exactly what
@@ -95,13 +99,31 @@ def evolve(ctx):
         for row in _ranked(history)
     ]
     state["opro_probes"] = probes
-    return {"candidate": {"pipeline": list(best["pipeline"]),
-                          "parent": baseline["genid"],
-                          "moves": ["opro_promote"],
-                          "rationale": "promoted after %d unbilled probes on the %r "
-                                       "split; best probe score %.6f, baseline %.6f"
-                                       % (probes, train, best["score"],
-                                          first.mean_lut_ratio)}}
+    ranked = _ranked(history)
+    return {
+        # The observe fill: what it looked at and what it chose from. OPRO's
+        # observing is the re-ranking of its own scored history.
+        "selection": {"ranked": len(ranked),
+                      "parent": baseline["genid"],
+                      "shown": [{"pipeline": list(row["pipeline"]),
+                                 "score": row["score"],
+                                 "version_id": row["version_id"]}
+                                for row in ranked[:max(1, few_shot)]],
+                      "incumbent_moved": False},
+        # The experiment fill: the measurement it took, at which level, on
+        # which split, and what it cost. Nothing is promoted without it.
+        "probe_scores": {"probes": probes, "split": train, "level": level.name,
+                         "billed": bool(level.billed),
+                         "best": best["score"], "baseline": first.mean_lut_ratio,
+                         "scores": [row["score"] for row in ranked]},
+        # The change fill: what it promoted, once, at the end.
+        "candidate": {"pipeline": list(best["pipeline"]),
+                      "parent": baseline["genid"],
+                      "moves": ["opro_promote"],
+                      "rationale": "promoted after %d unbilled probes on the %r "
+                                   "split; best probe score %.6f, baseline %.6f"
+                                   % (probes, train, best["score"],
+                                      first.mean_lut_ratio)}}
 
 
 def _ranked(history):

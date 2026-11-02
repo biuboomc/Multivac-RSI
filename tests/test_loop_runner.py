@@ -9,6 +9,7 @@ import pytest
 from rsiplat.loop_runner import (
     OPERATION_GROUP,
     PositionCredit,
+    StopLap,
     RESERVED_CALL_KEYS,
     LapOutcome,
     LoopRunError,
@@ -505,3 +506,145 @@ def test_a_layer_operation_is_executed_once_and_covers_the_cycle_below_it():
     assert all(isinstance(credit, PositionCredit) for credit in row.satisfied)
     assert [credit.position.value for nested in row.nested
             for credit in nested.satisfied] == ["observe", "change"]
+
+
+# ---------------------------------------------- a host can end a lap early
+def test_a_host_can_stop_a_lap_and_the_steps_that_ran_are_still_recorded():
+    """A guardrail that refuses a candidate has settled the lap; the remaining
+    positions would spend a budget on something already discarded."""
+    def after_step(outcome):
+        if outcome.operation == "novelty":
+            raise StopLap("novelty rejected: identical to generation 3")
+        return None
+
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate", outputs=["candidate"]),),
+        Position.CHANGE_TO_EXPERIMENT: (op("novelty", inputs=["candidate"],
+                                           outputs=["novelty"]),),
+        Position.EXPERIMENT_TO_OBSERVE: (op("gate", outputs=["gate"]),)})
+    operators = {"mutate": record(candidate={}), "novelty": record(novelty={}),
+                 "gate": record(gate={})}
+    lap = runner(structure, operators, after_step=after_step).lap(1)
+    assert lap.stopped == "novelty rejected: identical to generation 3"
+    assert [row.operation for row in lap.steps] == ["mutate", "novelty"]
+    assert operators["gate"].seen == []
+    assert lap.to_dict()["stopped"] == lap.stopped
+
+
+def test_an_operation_can_stop_its_own_lap():
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate", outputs=["candidate"]),),
+        Position.EXPERIMENT_TO_OBSERVE: (op("gate", outputs=["gate"]),)})
+
+    def refuse(ctx):
+        raise StopLap("the surface forbids solver/../evaluator.json")
+
+    lap = runner(structure, {"mutate": refuse, "gate": record(gate={})}).lap(1)
+    assert lap.steps == () and "surface forbids" in lap.stopped
+
+
+def test_a_stopped_nested_cycle_stops_the_lap_above_it():
+    inner = LoopStructure(operations={Position.CHANGE: (op("retune", outputs=["policy"]),)})
+    structure = LoopStructure(operations={
+        Position.CHANGE: (newloop_operation("layer", inner, outputs=["policy"]),),
+        Position.EXPERIMENT_TO_OBSERVE: (op("gate", outputs=["gate"]),)})
+
+    def refuse(ctx):
+        raise StopLap("the lower loop had nothing to retune")
+
+    operators = {"retune": refuse, "gate": record(gate={})}
+    lap = runner(structure, operators).lap(1)
+    assert lap.steps == ()
+    assert "nothing to retune" in lap.stopped
+    assert operators["gate"].seen == []
+
+
+def test_a_lap_that_was_not_stopped_says_so_plainly():
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate", outputs=["c"]),)})
+    assert runner(structure, {"mutate": record(c=1)}).lap(1).stopped == ""
+
+
+def test_the_host_is_told_which_step_is_about_to_run():
+    """An operation that stages a version of its own inside its own call cannot
+    be asked to hand the step id back out, so the host is told beforehand."""
+    announced = []
+    inner = LoopStructure(operations={Position.CHANGE: (op("retune", outputs=["policy"]),)})
+    structure = LoopStructure(operations={
+        Position.OBSERVE: (op("select", outputs=["parents"]),),
+        Position.CHANGE: (newloop_operation("layer", inner, outputs=["policy"]),)})
+    operators = {"select": record(parents=[]), "retune": record(policy={})}
+    runner(structure, operators,
+           before_step=lambda step, operation: announced.append(
+               (step.id, operation.name))).lap(1)
+    assert announced == [("round/1/observe/0", "select"),
+                         ("round/1/change/0", "layer"),
+                         ("round/1/change/0/round/1/change/0", "retune")]
+
+
+# ------------------------------- the algorithm package no longer walks the loop
+HARNESS = PACKAGE / "run_algorithm.py"
+
+
+def test_the_algorithm_package_reaches_the_loop_through_the_platform():
+    """The file that had to invent a runner is now a caller of one. If it goes
+    back to walking the positions itself, the contract has stopped carrying
+    something it needs and this test is where that shows."""
+    source = HARNESS.read_text(encoding="utf-8")
+    assert "from rsiplat import loop_runner as lr" in source
+    assert "lr.LoopRunner(" in source
+    assert "lr.StopLap(" in source
+    # No walk of its own, and no second resolver.
+    assert "for step in structure.steps(" not in source
+    assert "pr.resolve(" not in source
+    assert "OPERATOR_GROUP = lr.OPERATION_GROUP" in source
+
+
+@pytest.mark.parametrize("name", sorted(path.name for path in PACKAGE.glob("*.json")))
+def test_every_committed_algorithm_config_parses_and_resolves(name):
+    """Four recipes written against three other projects' shapes, read by the
+    platform's own parser and resolved in the platform's own group."""
+    raw = json.loads((PACKAGE / name).read_text(encoding="utf-8"))
+    structure = parse_declared_loop(raw["loop"])
+    assert structure.unproduced_inputs() == ()
+    loaded = resolve_operations(structure, package_root=PACKAGE)
+    assert loaded and all(callable(value) for value in loaded.values())
+    for position in structure.filled():
+        for operation in structure.at(position):
+            assert selection_name(operation.plugin) in loaded or operation.is_newloop
+
+
+def test_opro_now_says_it_covers_the_positions_it_was_already_working_in():
+    """Its own configuration note used to say it could not: 'the observe fill
+    and the experiment fill are empty although OPRO does observe and does
+    experiment'."""
+    raw = json.loads((PACKAGE / "flashrsi_opro.json").read_text(encoding="utf-8"))
+    structure = parse_declared_loop(raw["loop"])
+    opro, = structure.at(Position.CHANGE)
+    assert opro.covers == {Position.OBSERVE: ("selection",),
+                           Position.CHANGE: ("candidate",),
+                           Position.EXPERIMENT: ("probe_scores",)}
+    assert structure.covered_positions() == (Position.OBSERVE, Position.EXPERIMENT)
+    assert structure.free_positions() == (Position.OBSERVE_TO_CHANGE,
+                                           Position.CHANGE_TO_EXPERIMENT)
+    assert len(structure.steps(1)) == 3  # opro once, then gate and record
+
+
+def test_the_layered_config_is_one_more_agent_layer_and_nothing_else():
+    """layers.py is a mechanism beside the loop -- child runs, boundary held and
+    released, activations. This is the designed path: one operation."""
+    raw = json.loads((PACKAGE / "rsihub_hill_climb_layered.json")
+                     .read_text(encoding="utf-8"))
+    structure = parse_declared_loop(raw["loop"])
+    assert structure.depth == 2
+    (position, layer), = structure.coarse_operations()
+    assert position is Position.CHANGE and layer.is_newloop
+    assert layer.covers == {Position.CHANGE: ("candidate",),
+                            Position.EXPERIMENT: ("gate",)}
+    # The lower cycle is the hill-climb recipe, unchanged.
+    lower = layer.newloop
+    assert [op.name for op in lower.at(Position.OBSERVE)] == [
+        "select", "rollout", "analyze"]
+    assert [step.id for step in structure.steps(2)] == [
+        "round/2/observe/0", "round/2/change/0"]
+    assert [step.id for step in lower.steps(2, path="round/2/change/0")][:2] == [
+        "round/2/change/0/round/2/observe/0", "round/2/change/0/round/2/observe/1"]

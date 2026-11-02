@@ -1,18 +1,26 @@
-"""Walk a ``LoopStructure`` and run the operation at each step.
+"""Run one registered algorithm on epfl6, through the platform's loop runner.
 
-This file is the acceptance harness, and the fact that it had to be written is
-the first result. ``docs/IMPROVEMENT_LOOP_STEPS.md`` says it plainly: "nothing
-executes a ``LoopStructure``: there is no runner that walks ``steps()``, calls
-each operation's plugin and hands the declared inputs over." So it lives here,
-outside ``src/``, where it is a *consumer* of the four feature modules and not
-an extension of them -- registering an external algorithm must not require a
-platform change, and this file is the measure of how much is missing when it
-does not get one.
+This file used to walk the loop itself, because nothing else did: there was no
+runner that iterated ``steps()``, called each operation's plugin and handed the
+declared inputs over, and no statement anywhere of what a loop operation is
+called with. So it invented a contract and wrote the invention down in
+``PROTOCOL.md``.
 
-What it does use from the platform, unchanged:
+``rsiplat.loop_runner`` is now that contract and that runner, so the walk is
+gone from here: ``LoopRunner`` resolves the operators, orders the steps, hands
+each one exactly its declared inputs, checks its declared outputs, credits each
+covered position, and executes a ``newloop`` as another lap. What is left in
+this file is what genuinely belongs to a host -- the epfl6 objective, staging a
+candidate, the framework-owned evaluation at ``EXPERIMENT``, and the archive --
+and it reaches the loop through ``before_step``, ``after_step`` and
+``StopLap``. That the file got shorter in the places the platform took over is
+the result.
 
+What it uses from the platform:
+
+* ``rsiplat.loop_runner`` -- the call contract, ``LoopRunner``, ``StopLap``.
 * ``rsiplat.loop_structure``  -- the structure, its six positions, ``steps()``,
-  ``from_stages()``, ``Position``, ``Operation``.
+  ``parse_declared_loop()``, ``Position``, ``Operation``, ``coverage()``.
 * ``rsiplat.plugin_reference`` -- every operator is resolved through
   ``resolve()``'s ``package:`` form, so the configuration says where the code is.
 * ``rsiplat.improvement_object`` -- the declaration, the scan, the version
@@ -35,7 +43,6 @@ import json
 import os
 import shutil
 import sys
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -46,15 +53,14 @@ from epfl6_objective import Epfl6Bench, METRIC_ID  # noqa: E402
 from rsiplat import declarations as dec  # noqa: E402
 from rsiplat import eval_levels as el  # noqa: E402
 from rsiplat import improvement_object as io  # noqa: E402
+from rsiplat import loop_runner as lr  # noqa: E402
 from rsiplat import loop_structure as ls  # noqa: E402
-from rsiplat import plugin_reference as pr  # noqa: E402
 from rsiplat import monitor as mon  # noqa: E402
 
-#: The group name this harness resolves operators under. The platform declares
-#: no entry-point group for a loop operation (gap F2-5), so this name exists
-#: only here; every selection consequently has to use the ``package:`` form,
-#: because an installed entry point in a group nobody declares cannot be found.
-OPERATOR_GROUP = "rsiplat.loop_operations"
+#: The group an operation is resolved in. It is the platform's name now
+#: (``rsiplat.loop_runner.OPERATION_GROUP``) rather than one invented here, so a
+#: selection in it is resolved the same way a backend or a task setup is.
+OPERATOR_GROUP = lr.OPERATION_GROUP
 
 
 # --------------------------------------------------------------- the run state
@@ -230,13 +236,19 @@ class Run:
     round = 0
     current_step = ""
 
-    def context(self, step, operation, inputs):
-        return {"step": step.id, "position": step.position.value,
-                "round": self.round, "options": dict(operation.options),
-                "inputs": inputs, "state": self.state, "ledger": self.ledger,
+    def services(self):
+        """This run's handles, which the platform passes through untouched.
+
+        Everything the platform itself puts in the call -- the step, the
+        position, the round, the options, the declared inputs, the run
+        directory -- is ``rsiplat.loop_runner.RESERVED_CALL_KEYS`` and is not
+        repeated here. What is left is the part only this run can supply, which
+        is why the contract has a pass-through at all.
+        """
+        return {"state": self.state, "ledger": self.ledger,
                 "declaration": self.declaration, "objects": self.objects,
                 "bench": self.bench, "levels": self.levels,
-                "splits": self.splits, "run_dir": self.run_dir,
+                "splits": self.splits,
                 "record_result": self.record_result,
                 "stage_candidate": lambda **kw: self.stage_candidate(**kw),
                 "config": self.config}
@@ -248,26 +260,38 @@ class Run:
 
 # ------------------------------------------------------------------ the driver
 def build_structure(config):
-    """The configured structure, either by position or by RSIHub stage name."""
-    raw = config["loop"]
-    if "stages" in raw:
-        stages = {name: tuple(ls.Operation.from_dict(op) for op in ops)
-                  for name, ops in raw["stages"].items()}
-        return ls.from_stages(stages)
-    return ls.LoopStructure.from_dict(raw)
+    """The configured structure, by position or by RSIHub stage name.
+
+    One platform call: ``parse_declared_loop`` is what an ordinary run
+    configuration's ``loop`` field goes through, so this package reads its own
+    loop exactly the way a configured run reads one.
+    """
+    return ls.parse_declared_loop(config["loop"])
 
 
-def resolve_operators(structure, package_root):
-    """One ``plugin_reference`` entry per operation that names a plugin."""
-    selections, owners = [], {}
-    for position in ls.CYCLE_ORDER:
-        for operation in structure.at(position):
-            if operation.performer is not ls.Performer.PLUGIN or operation.is_newloop:
-                continue
-            selections.append(operation.plugin)
-            owners[operation.plugin.split("=")[0].strip()] = operation.name
-    entries = pr.resolve(OPERATOR_GROUP, selections, package_root=package_root)
-    return {entry.name: entry for entry in entries}
+def evaluation_triggers(structure):
+    """After which steps the framework-owned evaluation has to happen.
+
+    ``EXPERIMENT`` is ``FRAMEWORK_OWNED_POSITION``: evaluating the candidate is
+    a stage name in neither RSIHub nor FlashRSI and has no ``Performer`` value,
+    so no operation sits there and the host runs it between two positions. The
+    last ``change->experiment`` step is where it goes when the recipe has one;
+    a recipe without that connection has it straight after whatever produced
+    the candidate. Nested cycles are included, because a candidate produced
+    inside a lower lap has to be scored before the lap above reads a verdict.
+    """
+    out = set()
+    guards = structure.at(ls.Position.CHANGE_TO_EXPERIMENT)
+    if guards:
+        out.add((ls.Position.CHANGE_TO_EXPERIMENT, guards[-1].name))
+    else:
+        for position in ls.CYCLE_ORDER:
+            for operation in structure.at(position):
+                if "candidate" in operation.outputs:
+                    out.add((position, operation.name))
+    for _, operation in structure.newloops():
+        out |= evaluation_triggers(operation.newloop)
+    return out
 
 
 def main(argv=None):
@@ -299,8 +323,6 @@ def main(argv=None):
     run.declare_objects(declarations["resolved"])
 
     structure = build_structure(config)
-    operators = resolve_operators(structure, config_path.parent)
-    loaded = {name: entry.load() for name, entry in operators.items()}
 
     summary = {"algorithm": config["algorithm"],
                "config": str(config_path),
@@ -308,6 +330,17 @@ def main(argv=None):
                "depth": structure.depth,
                "is_agent_driven": structure.is_agent_driven,
                "filled_positions": [p.value for p in structure.filled()],
+               "coverage": {position.value: {"operations": list(row["operations"]),
+                                             "anchor": row["anchor"].value,
+                                             "outputs": list(row["outputs"]),
+                                             "coarse": row["coarse"]}
+                            for position, row in structure.coverage().items()},
+               "covered_positions": [p.value for p in structure.covered_positions()],
+               "free_positions": [p.value for p in structure.free_positions()],
+               "coarse_operations": [{"position": position.value, "operation": op.name,
+                                      "covers": {p.value: list(names)
+                                                 for p, names in op.covers.items()}}
+                                     for position, op in structure.coarse_operations()],
                "declarations": declarations,
                "monitor": monitor,
                "metric": METRIC_ID, "direction": "minimize",
@@ -330,89 +363,96 @@ def main(argv=None):
                            "gate": base_gate.to_dict()}
     run.log(event="baseline", **summary["baseline"])
 
+    # Everything below the loop is the host's half of the contract. The walk
+    # itself -- order, inputs, outputs, coverage, nesting -- is the platform's.
+    triggers = evaluation_triggers(structure)
+    current = {"record": None}
+
+    def before_step(step, operation):
+        # An operator that stages a candidate inside its own call (OPRO does)
+        # cannot pass the step id back out, so the host is told beforehand and
+        # the version records the step rather than only the round.
+        run.current_step = step.id
+
+    def after_step(outcome):
+        record = current["record"]
+        produced = outcome.produced
+        entry = {"step": outcome.step.id, "operation": outcome.operation,
+                 "position": outcome.position.value,
+                 "performer": outcome.performer.value,
+                 "performed": outcome.performed,
+                 "seconds": round(outcome.seconds, 2),
+                 "inputs": list(outcome.inputs),
+                 "satisfied": [credit.to_dict() for credit in outcome.satisfied],
+                 "produced": {k: _brief(v) for k, v in produced.items()}}
+        if outcome.note:
+            entry["note"] = outcome.note
+        if outcome.nested:
+            entry["nested"] = [row.step.id for row in outcome.nested]
+        record["steps"].append(entry)
+        run.log(event="step", round=run.round, **entry)
+        if "parents" in produced:
+            run.state["parents"] = list(produced["parents"])
+        if "policy" in produced:
+            run.state["policy"] = produced["policy"]
+        # A nested cycle's own steps already staged whatever they produced, so
+        # the operation that holds the cycle must not stage it a second time.
+        candidate = None if outcome.nested else produced.get("candidate")
+        if candidate is not None:
+            staged = run.stage_candidate(
+                pipeline=candidate["pipeline"], parent=candidate["parent"],
+                moves=candidate["moves"], rationale=candidate["rationale"])
+            entry["staged"] = {"genid": staged["genid"],
+                               "version_id": staged["version_id"],
+                               "surface_violations": staged["surface_violations"],
+                               "undeclared_parts": staged["undeclared_parts"]}
+            if staged["surface_violations"]:
+                raise lr.StopLap("surface violation: %s" % staged["surface_violations"])
+        if "novelty" in produced and not produced["novelty"]["accept"]:
+            run.state["staged"]["novelty"] = produced["novelty"]
+            raise lr.StopLap("novelty rejected: " + produced["novelty"]["reason"])
+        if "validation" in produced:
+            run.state["staged"]["validation"] = produced["validation"]
+            if not produced["validation"]["accept"]:
+                raise lr.StopLap("validate rejected: "
+                                 + produced["validation"]["reason"])
+        if (outcome.position, outcome.operation) in triggers:
+            staged = run.state["staged"]
+            if staged.get("gate_score") is None:
+                run.current_step = "round/%d/experiment/0" % run.round
+                result = run.bench.evaluate(
+                    staged["solver_dir"], run.splits["gate"],
+                    level=gate_level.name, billed=gate_level.billed)
+                run.record_result(staged["version_id"], result)
+                record["steps"].append(
+                    {"step": run.current_step, "operation": "evaluate",
+                     "performer": "framework", "position": "experiment",
+                     "produced": {"gate": result.to_dict()},
+                     "note": "framework-owned; no stage name and no "
+                             "Performer value for it"})
+        return None
+
+    runner = lr.LoopRunner(structure, package_root=config_path.parent,
+                           run_dir=run.run_dir, services=run.services(),
+                           before_step=before_step, after_step=after_step)
+    summary["resolved_operations"] = sorted(runner.operations)
+
     rounds = args.rounds if args.rounds is not None else int(config["rounds"])
+    carried: dict = {}
     for index in range(1, rounds + 1):
         run.round = index
         record = {"round": index, "steps": []}
-        inputs: dict = {}
-        aborted = None
-        for step in structure.steps(index):
-            operation = structure.operation_at(step.position, step.index)
-            run.current_step = step.id
-            if operation.performer is not ls.Performer.PLUGIN:
-                record["steps"].append(
-                    {"step": step.id, "operation": operation.name,
-                     "performer": operation.performer.value, "skipped": True,
-                     "note": "no runner for a %s performer in this harness"
-                             % operation.performer.value})
-                continue
-            name = operation.plugin.split("=")[0].strip()
-            started = time.monotonic()
-            produced = loaded[name](run.context(step, operation, inputs))
-            for key in operation.outputs:
-                if key not in produced:
-                    raise SystemExit(
-                        "operation %r at %s declares output %r and produced %s"
-                        % (operation.name, step.position.value, key,
-                           sorted(produced)))
-            inputs.update(produced)
-            if "parents" in produced:
-                run.state["parents"] = list(produced["parents"])
-            entry = {"step": step.id, "operation": operation.name,
-                     "plugin": operation.plugin, "position": step.position.value,
-                     "seconds": round(time.monotonic() - started, 2),
-                     "produced": {k: _brief(v) for k, v in produced.items()}}
-            record["steps"].append(entry)
-            run.log(event="step", round=index, **entry)
-
-            if operation.name == "mutate" or "candidate" in produced:
-                candidate = produced.get("candidate")
-                if candidate is not None:
-                    staged = run.stage_candidate(
-                        pipeline=candidate["pipeline"], parent=candidate["parent"],
-                        moves=candidate["moves"], rationale=candidate["rationale"])
-                    entry["staged"] = {"genid": staged["genid"],
-                                       "version_id": staged["version_id"],
-                                       "surface_violations": staged["surface_violations"],
-                                       "undeclared_parts": staged["undeclared_parts"]}
-                    if staged["surface_violations"]:
-                        aborted = "surface violation: %s" % staged["surface_violations"]
-                        break
-            if "policy" in produced:
-                run.state["policy"] = produced["policy"]
-            if "novelty" in produced and not produced["novelty"]["accept"]:
-                run.state["staged"]["novelty"] = produced["novelty"]
-                aborted = "novelty rejected: " + produced["novelty"]["reason"]
-                break
-            if "validation" in produced:
-                run.state["staged"]["validation"] = produced["validation"]
-                if not produced["validation"]["accept"]:
-                    aborted = "validate rejected: " + produced["validation"]["reason"]
-                    break
-            # The framework-owned evaluate phase. It is not one of the nine
-            # stages and has no position, so the harness runs it here, between
-            # the change->experiment connection and the experiment->observe one.
-            if step.position is ls.Position.CHANGE_TO_EXPERIMENT or (
-                    operation.name in ("mutate", "opro") and
-                    not _has(structure, ls.Position.CHANGE_TO_EXPERIMENT)):
-                staged = run.state["staged"]
-                if staged.get("gate_score") is None:
-                    run.current_step = "round/%d/experiment/0" % index
-                    result = run.bench.evaluate(
-                        staged["solver_dir"], run.splits["gate"],
-                        level=gate_level.name, billed=gate_level.billed)
-                    run.record_result(staged["version_id"], result)
-                    record["steps"].append(
-                        {"step": run.current_step, "operation": "evaluate",
-                         "performer": "framework", "position": "experiment",
-                         "produced": {"gate": result.to_dict()},
-                         "note": "framework-owned; no stage name and no "
-                                 "Performer value for it"})
+        current["record"] = record
+        lap = runner.lap(index, carried=carried)
+        carried = dict(lap.carried)
+        record["stopped"] = lap.stopped
+        record["satisfied"] = [credit.to_dict() for credit in lap.satisfied()]
+        record["free_positions"] = [p.value for p in lap.free_positions()]
         staged = run.state["staged"]
-        if aborted:
-            staged["verdict"], staged["reason"] = "discard", aborted
+        if lap.stopped:
+            staged["verdict"], staged["reason"] = "discard", lap.stopped
         elif staged is not baseline:
-            verdict = inputs.get("gate") or {}
+            verdict = lap.carried.get("gate") or {}
             staged["verdict"] = verdict.get("verdict") or "discard"
             staged["reason"] = verdict.get("reason") or "no gate operation ran"
         if staged is not baseline and staged["genid"] not in {
@@ -471,10 +511,6 @@ def main(argv=None):
                       "versions": len(run.ledger.versions())},
                      indent=2, sort_keys=True))
     return 0
-
-
-def _has(structure, position):
-    return bool(structure.at(position))
 
 
 def _tree_diff(before_root, after_root):

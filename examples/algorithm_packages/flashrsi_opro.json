@@ -81,12 +81,15 @@
   ],
   "loop": {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "one operation at the change fill. OPRO's own baseline evaluation, its re-ranking selection and its 1600 probe evaluations all happen inside it, which means the observe fill and the experiment fill are empty although OPRO does observe and does experiment. An empty position means the agent acts freely, so the configuration cannot distinguish 'OPRO does this' from 'nobody does this' (gap F2-4).",
+    "note": "one operation at the change fill, covering three positions. OPRO's own baseline evaluation, its re-ranking selection and its probe evaluations all happen inside it, so it does observe and does experiment -- as one unit of work, which is what covers says. It is allowed to say so only because it is answerable for each covered position through a declared output: selection is the re-ranked history it chose from, probe_scores is the unbilled measurement it took, candidate is what it promoted. So the positions it covers are not free, the agent is not also run for them, and the ledger can still say which position was satisfied by what. Before covers existed the only thing this configuration could do was leave observe and experiment empty, which read as 'nobody does this'.",
     "positions": {
       "change": [
         {"name": "opro",
          "plugin": "opro_evolve = package:library:opro.evolve",
-         "outputs": ["candidate"],
+         "outputs": ["selection", "candidate", "probe_scores"],
+         "covers": {"observe": ["selection"],
+                    "change": ["candidate"],
+                    "experiment": ["probe_scores"]},
          "options": {"level": "probe", "max_steps": 24, "num_candidates": 8,
                      "history_size": 20, "few_shot_size": 3, "seed": 42,
                      "max_edits": 2, "max_probes": 120}}
