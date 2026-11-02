@@ -743,3 +743,64 @@ image probes: a layer agent on
 `{site:registry}/rsiplat-agent-runner@sha256:5e94acc8...` took a turn, read
 the round's score, and wrote a grounded decision. On `e3b81a22` the same code
 produced "claude-code engine is not installed" 120 times.
+
+### Evidence that the layer image fix works, from the live run
+
+`epfl6-layered-20261102c`, both layers, within the first 100 minutes. Each is
+`auto` absent, so each came from the Agent through the gate, not from the Host
+closing an activation.
+
+**L1, activation `a001`, after round 1** (`turns 1`):
+
+> Round 1 improved 1.577->1.273 with sound process (notes, one change per
+> attempt, dev checks, timeout stress test). No harness problem evident; keep
+> v000.
+
+**L2, activation `a001`, after round 2** (`turns 1`):
+
+> L1 reviewed round 1 using trajectory, files and notes, and passed for good
+> reasons. The flat round 2 is a gap at L0: its dev set is unrepresentative,
+> and its `&ttopt` move only fires for PI<=16. L0 has already found this
+> itself and is pivoting. L1 has no failure to correct.
+
+L2 is reasoning about L1's reasoning about L0, naming a specific L0 defect, and
+declining on the grounds that the layer below it made no mistake. That is the
+mechanism running end to end on three levels. In `epfl6-layered-20261102b` the
+same code at the same place produced "claude-code engine is not installed" 120
+times and three activations that recorded as passes with nothing in them.
+
+Note both read `answered_turns 0` and are still real decisions -- see the
+correction above. `auto` is the field to read on this snapshot.
+
+Scores at this point (gate, validation, n=5; baseline 1.5773059818086757):
+
+| seed | arm | first attempts |
+|---|---|---|
+| `epfl6-layered-20261102c` | layered | `att-ea1b8258b5` 1.2733520433085075 |
+| `epfl6-single-20261102d` | single | `att-5b2b3eb6f6` 1.1656253509236925 |
+
+**These are round-1 gate numbers and settle nothing.** Each arm runs many more
+rounds and then selects; the comparison is the *selected* candidate's sealed
+score against 1.9255725, and the one completed control seed
+(`epfl6-single-20261102a`) sits at sealed 1.6071099808957576.
+
+**L1, activation `a002`, after round 2 -- a commit, not a pass** (`v001`):
+
+> Add one AGENTS.md bullet: verify a change takes effect on evaluation-like
+> (large) instances before submitting. Round 2 wasted an attempt on a PI<=16
+> -only move that never fired on validation (score identical).
+
+`control/layer/versions/versions.jsonl` of the L1 run records it:
+
+    v000  initial  author config  | initial harness of L0
+    v001  commit   author L1      | Add one AGENTS.md bullet: verify a change
+                                    takes effect on evaluation-like (large)
+                                    instances before submitting...
+
+So the layer did not merely observe: it diagnosed a specific waste in L0's
+round 2 -- a move gated on PI<=16 that never fired on the validation
+instances, leaving the score unchanged -- and applied a harness change to the
+layer below it, which L0 runs from its next round. That is the full
+observe/decide/intervene cycle on a live run, and it is what
+`epfl6-layered-20261102b` was reported as having done while in fact doing
+nothing.
