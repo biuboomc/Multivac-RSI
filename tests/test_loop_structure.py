@@ -310,3 +310,67 @@ def test_a_non_numeric_score_is_skipped_rather_than_crashing():
     wide = widen_boundary_view({"round": 3, "rounds": [
         {"round": 1, "score": None}, {"round": 2, "score": True}, {"round": 3, "score": 0.5}]})
     assert wide["score_history"] == [0.5], "None and True are not scores"
+
+
+# ------------------------------------------- the positions nobody here drives
+def test_an_operation_says_whether_a_person_performs_it():
+    assert human_operation("deploy_it_for_real").by_a_person
+    assert not op("mutate").by_a_person
+    assert not agent_operation().by_a_person
+
+
+def test_the_human_positions_are_found_with_the_position_they_sit_at():
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate"),),
+        Position.CHANGE_TO_EXPERIMENT: (human_operation("deploy_it_for_real"),),
+        Position.EXPERIMENT: (op("rollout"),)})
+    assert structure.human_operations() == (
+        (Position.CHANGE_TO_EXPERIMENT, structure.at(Position.CHANGE_TO_EXPERIMENT)[0]),)
+    assert structure.waits_on_a_person
+
+
+def test_waiting_on_a_person_is_recursive_where_finding_the_position_is_not():
+    """A nested cycle that waits makes every cycle above it wait too."""
+    lower = LoopStructure(operations={
+        Position.EXPERIMENT: (human_operation("observe_the_deployment"),)})
+    upper = LoopStructure(operations={
+        Position.CHANGE: (newloop_operation("L0", lower),)})
+    assert upper.human_operations() == (), "the person is one level down"
+    assert upper.waits_on_a_person, "and the upper cycle still waits for them"
+    assert lower.waits_on_a_person
+
+
+def test_an_all_plugin_loop_does_not_claim_to_wait_on_anyone():
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate"),)})
+    assert not structure.waits_on_a_person
+    assert not LoopStructure.empty().waits_on_a_person
+
+
+def test_a_human_position_round_trips_through_configuration():
+    structure = LoopStructure(operations={
+        Position.CHANGE_TO_EXPERIMENT: (human_operation(
+            "deploy_it_for_real",
+            options={"asks": "roll the candidate out and report the ratio",
+                     "metric": "mean_lut_ratio"}),)})
+    again = LoopStructure.from_dict(structure.to_dict())
+    position, operation = again.human_operations()[0]
+    assert position is Position.CHANGE_TO_EXPERIMENT
+    assert operation.performer is Performer.HUMAN
+    assert operation.options["metric"] == "mean_lut_ratio"
+
+
+def test_the_performer_set_is_closed_so_outside_execution_cannot_be_a_fourth_kind():
+    """Not extensible by configuration, which is why ``human`` has to carry it."""
+    from pathlib import Path
+
+    assert [p.value for p in Performer] == ["agent", "plugin", "human"]
+    with pytest.raises(ValueError):
+        Operation(name="x", performer="operator", plugin="p")
+    with pytest.raises(ValueError):
+        Operation.from_dict({"name": "x", "performer": "deployment", "plugin": "p"})
+    with pytest.raises(ValueError):
+        Step(round=1, position=Position.CHANGE, performer="deployment")
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert "rsiplat.performers" not in pyproject, (
+        "there is no entry-point group for performers, so a deployment cannot "
+        "register itself as one")

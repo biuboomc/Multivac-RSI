@@ -36,6 +36,19 @@ another kind of object, and three layers is two nestings
 (:attr:`LoopStructure.depth`). That is why ``loop`` has to be a kind of
 improvement object (``rsiplat.improvement_object.ObjectKind.LOOP``).
 
+Who performs a position, and why three performers are enough
+------------------------------------------------------------
+
+:class:`Performer` is closed -- ``AGENT``, ``PLUGIN``, ``HUMAN`` -- and work
+done outside the platform needs no fourth value, it needs ``HUMAN``: the
+platform controls neither when such a step returns nor whether what it reports
+is true, and its cost is real-world rather than GPU-seconds, which is what
+``HUMAN`` already means. A measure the agent sets for itself is ``AGENT``.
+``rsiplat.human_step`` executes the ``HUMAN`` case -- it opens the request,
+waits to a configurable deadline, and records ``returned``, ``declined`` or
+``unreturned`` -- and ``rsiplat.evidence_kind`` marks whatever comes back, so
+an observation from outside can never be pooled with a sealed measure.
+
 "stage" is not a primitive
 --------------------------
 
@@ -133,10 +146,21 @@ RSIHUB_STAGE_POSITIONS: Mapping[str, Position] = {
 
 
 class Performer(str, enum.Enum):
-    """Who carries an operation out.
+    """Who carries an operation out. Three values, and the set is closed.
 
     ``HUMAN`` is a position whose fill is a person -- one of the capabilities
-    the division is for, and expressible only because positions exist.
+    the division is for, and expressible only because positions exist. It is
+    executed by :func:`rsiplat.human_step.execute_human_step`.
+
+    The set being closed is deliberate, and it is why an operation performed
+    outside the platform needs no fourth value. An experiment deployed for real
+    is ``HUMAN``: the platform decides neither when it returns nor whether what
+    comes back is true, and it is paid for in the world rather than in
+    GPU-seconds. A measure the agent sets for itself is ``AGENT``. Neither is a
+    new kind of performer, and neither can be added as one: the coercions in
+    :meth:`Operation.__post_init__` and :meth:`Step.__post_init__` refuse an
+    unknown string, :meth:`Operation.from_dict` refuses a configured one, and
+    there is no ``rsiplat.performers`` entry-point group.
     """
 
     AGENT = "agent"
@@ -195,6 +219,17 @@ class Operation:
     @property
     def is_newloop(self) -> bool:
         return self.newloop is not None
+
+    @property
+    def by_a_person(self) -> bool:
+        """True when a person performs it.
+
+        A runner needs to know this before it starts the lap rather than when
+        it arrives at the step: a position performed by a person does not
+        return on the platform's clock, so the lap holding it waits until a
+        result is deposited or a deadline passes.
+        """
+        return self.performer is Performer.HUMAN
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "performer": self.performer.value}
@@ -349,6 +384,30 @@ class LoopStructure:
         """How many cycles are stacked here. Three layers is two nestings."""
         nested = [op.newloop.depth for _, op in self.newloops() if op.newloop is not None]
         return 1 + (max(nested) if nested else 0)
+
+    # ---- the positions the platform does not drive
+    def human_operations(self) -> tuple[tuple[Position, Operation], ...]:
+        """The positions a person performs, at this level only.
+
+        Same shape as :meth:`newloops`, and for the same reason: the caller
+        needs the position as well as the operation, because what a step is
+        waiting for depends on where in the cycle it sits.
+        """
+        return tuple((position, op) for position, ops in self.operations.items()
+                     for op in ops if op.by_a_person)
+
+    @property
+    def waits_on_a_person(self) -> bool:
+        """True when some position, at any depth, is performed by a person.
+
+        Recursive where :meth:`human_operations` is not, because a nested cycle
+        that waits on a person makes every cycle above it wait as well -- which
+        is the one fact a runner has to have before it commits a lease.
+        """
+        if self.human_operations():
+            return True
+        return any(op.newloop.waits_on_a_person
+                   for _, op in self.newloops() if op.newloop is not None)
 
     # ---- steps
     def steps(self, round_: int, *, path: str = "") -> tuple[Step, ...]:
