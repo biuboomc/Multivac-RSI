@@ -8,6 +8,7 @@ import pytest
 
 from rsiplat.loop_runner import (
     OPERATION_GROUP,
+    PositionCredit,
     RESERVED_CALL_KEYS,
     LapOutcome,
     LoopRunError,
@@ -28,6 +29,7 @@ from rsiplat.loop_structure import (
     agent_operation,
     from_stages,
     human_operation,
+    layer_operation,
     newloop_operation,
     parse_declared_loop,
 )
@@ -411,3 +413,95 @@ def test_a_lap_serialises_to_what_a_record_of_it_needs():
     row, = rendered["steps"]
     assert row["step"] == "round/5/change/0" and row["outputs"] == ["candidate"]
     assert row["performer"] == "plugin" and row["performed"] is True
+
+
+# -------------------------------- a coarse-grained operation runs once, credited
+def test_a_coarse_grained_operation_runs_once_and_is_credited_per_position():
+    """Listing one operator at three positions would be three executions; this
+    is one execution answerable for three."""
+    opro = Operation(name="opro", plugin="opro = tests:opro",
+                     outputs=["selection", "candidate", "probe_scores"],
+                     covers={Position.OBSERVE: ["selection"],
+                             Position.CHANGE: ["candidate"],
+                             Position.EXPERIMENT: ["probe_scores"]})
+    operator = record(selection=["0"], candidate={"pipeline": []},
+                      probe_scores=[1.57, 1.53])
+    structure = LoopStructure(operations={Position.CHANGE: (opro,)})
+    lap = runner(structure, {"opro": operator}).lap(2)
+    assert len(operator.seen) == 1
+    row, = lap.steps
+    assert row.step.id == "round/2/change/0"
+    assert [(credit.position.value, credit.step.id, credit.outputs)
+            for credit in row.satisfied] == [
+        ("observe", "round/2/observe/0", ("selection",)),
+        ("change", "round/2/change/0", ("candidate",)),
+        ("experiment", "round/2/experiment/0", ("probe_scores",))]
+    assert [credit.coarse for credit in row.satisfied] == [True, False, True]
+
+
+def test_the_ledger_can_say_which_position_was_satisfied_by_what_evidence():
+    """The standard for coverage: a position the platform cannot see inside is
+    still addressable, with a step id and the names that account for it."""
+    opro = Operation(name="opro", plugin="opro = tests:opro",
+                     outputs=["selection", "candidate"],
+                     covers={Position.OBSERVE: ["selection"],
+                             Position.CHANGE: ["candidate"]})
+    structure = LoopStructure(operations={Position.CHANGE: (opro,)})
+    lap = runner(structure, {"opro": record(selection=["0"], candidate={})}).lap(1)
+    rendered = lap.to_dict()
+    assert rendered["satisfied"] == [
+        {"step": "round/1/observe/0", "position": "observe", "operation": "opro",
+         "outputs": ["selection"], "anchored_at": "change", "coarse": True},
+        {"step": "round/1/change/0", "position": "change", "operation": "opro",
+         "outputs": ["candidate"], "anchored_at": "change", "coarse": False}]
+    assert rendered["free_positions"] == ["observe->change", "change->experiment",
+                                          "experiment", "experiment->observe"]
+
+
+def test_a_fine_grained_lap_credits_each_step_to_its_own_position():
+    structure = LoopStructure(operations={
+        Position.OBSERVE: (op("rollout", outputs=["rollout"]),),
+        Position.CHANGE: (op("mutate", inputs=["rollout"], outputs=["candidate"]),)})
+    lap = runner(structure, {"rollout": record(rollout={}),
+                             "mutate": record(candidate={})}).lap(1)
+    assert [(credit.position.value, credit.coarse) for credit in lap.satisfied()] == [
+        ("observe", False), ("change", False)]
+    assert lap.free_positions() == (Position.OBSERVE_TO_CHANGE,
+                                     Position.CHANGE_TO_EXPERIMENT,
+                                     Position.EXPERIMENT,
+                                     Position.EXPERIMENT_TO_OBSERVE)
+
+
+def test_a_position_nobody_performed_settles_nothing():
+    """A person's position with no desk is reached and not done, so it stays
+    unsettled rather than being credited to a step that did not run."""
+    structure = LoopStructure(operations={
+        Position.EXPERIMENT_TO_OBSERVE: (human_operation("deploy"),)})
+    lap = runner(structure, {}).lap(1)
+    assert lap.satisfied() == ()
+    assert Position.EXPERIMENT_TO_OBSERVE in lap.free_positions()
+
+
+# ------------------------------------- a layer is an operation, executed as one
+def test_a_layer_operation_is_executed_once_and_covers_the_cycle_below_it():
+    inner = LoopStructure(operations={
+        Position.OBSERVE: (op("read_trajectory", outputs=["trajectory"]),),
+        Position.CHANGE: (op("retune", inputs=["trajectory"], outputs=["policy"]),)})
+    layer = layer_operation("upper", inner, outputs=["policy"])
+    structure = LoopStructure(operations={Position.CHANGE: (layer,)})
+    operators = {"read_trajectory": record(trajectory=["round 1"]),
+                 "retune": record(policy={"select": "ahe_latest"})}
+    lap = runner(structure, operators).lap(3)
+    row, = lap.steps
+    assert [credit.position.value for credit in row.satisfied] == [
+        "observe", "change", "experiment"]
+    assert [nested.step.id for nested in row.nested] == [
+        "round/3/change/0/round/3/observe/0", "round/3/change/0/round/3/change/0"]
+    assert lap.carried["policy"] == {"select": "ahe_latest"}
+    # One agent layer over the cycle below, through the same contract: the
+    # outcome is shaped like any plugin's, and the inner lap's own steps are
+    # credited to their own positions, so a layer is accountable at both levels.
+    assert row.performer is Performer.PLUGIN and row.operation == "upper"
+    assert all(isinstance(credit, PositionCredit) for credit in row.satisfied)
+    assert [credit.position.value for nested in row.nested
+            for credit in nested.satisfied] == ["observe", "change"]

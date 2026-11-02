@@ -73,6 +73,45 @@ left behind by the previous lap, since this is a cycle -- is declared in
 :attr:`LoopStructure.available`, which is the difference between "this comes
 from before" and "nobody noticed".
 
+Fine-grained and coarse-grained are both designed for
+----------------------------------------------------
+
+The six positions exist for an algorithm that wants to control each phase
+separately. That is one legitimate shape and not the only one: FlashRSI's OPRO
+does its baseline evaluation, its re-ranking selection and its 1600 probe
+evaluations **inside one** ``evolve()``, so it genuinely does observe and does
+experiment, as one unit of work, anchored at the change fill.
+
+Before :attr:`Operation.covers` existed, a loop could not say that. Listing the
+same operator at three positions would have meant three executions, not one
+execution covering three, so the only thing OPRO's configuration could do was
+leave observe and experiment empty -- and then "empty" meant two opposite
+things in one representation: *nobody is here, so the agent acts freely*, and
+*an algorithm is already doing this work from somewhere else, so nobody else
+should*. Those demand opposite behaviour from a runner.
+
+``covers`` fixes the cause rather than labelling the symptom, so no third state
+is needed: a position is accounted for by some operation -- possibly one
+anchored elsewhere -- or it is free, and :meth:`LoopStructure.coverage` derives
+which from what the operations declare. :meth:`LoopStructure.free_positions`
+and :meth:`LoopStructure.agent_drives` are then the per-position answer that
+:attr:`LoopStructure.is_agent_driven`, one boolean for the whole loop, cannot
+give.
+
+What ``covers`` must **not** become is one ``run()`` per algorithm, which would
+be indistinguishable from not adapting the algorithm at all. So it is a mapping
+from each covered position to the **outputs that account for it**, every one of
+which has to be in the operation's own ``outputs``, and a covered position that
+names nothing is refused. Covering three positions in one call is allowed;
+being unaccountable for all three is not. After a coarse-grained operation
+runs, ``rsiplat.loop_runner`` can therefore say which positions it satisfied,
+by which names, and under which step id -- which is what a version ledger
+records as ``produced_by``.
+
+Layering is the same thing one level up. A layer is an operation that covers a
+whole cycle and whose inside is another cycle (``newloop``), which is why it
+needs no mechanism of its own.
+
 "stage" is not a primitive
 --------------------------
 
@@ -254,6 +293,22 @@ class Placement(str, enum.Enum):
     PROCESS = "process"
 
 
+def _covers(raw: Any, name: Any) -> dict[str, tuple[str, ...]]:
+    """Read a ``covers`` table off a configuration."""
+    if not isinstance(raw, Mapping):
+        raise LoopStructureError(
+            f"operation {name!r} states covers as something other than an object "
+            "of position -> the outputs that account for it")
+    out: dict[str, tuple[str, ...]] = {}
+    for position, names in raw.items():
+        if isinstance(names, str) or not isinstance(names, (list, tuple)):
+            raise LoopStructureError(
+                f"operation {name!r} covers {position!r} with something other "
+                "than a list of output names")
+        out[str(position)] = tuple(str(x) for x in names)
+    return out
+
+
 @dataclass(frozen=True)
 class Operation:
     """One operation at one position.
@@ -272,6 +327,16 @@ class Operation:
     newloop: "LoopStructure | None" = None
     inputs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
+    #: The positions this one operation covers, and the outputs that account
+    #: for each. Empty means it covers the position it sits at and nothing
+    #: else, which is the fine-grained case. A coarse-grained operation -- one
+    #: that does several phases inside one unit of work -- names them here and
+    #: still runs **once**: this is not "the same operator at three positions",
+    #: which would be three executions. Every name has to be one of
+    #: :attr:`outputs`, and a covered position that accounts for nothing is
+    #: refused, because an operation that covers a position without being
+    #: answerable for anything there is a ``run()`` with extra words.
+    covers: Mapping["Position", tuple[str, ...]] = field(default_factory=dict)
     fanout: int = 1
     placement: Placement = Placement.INLINE
     declared_by: str = "platform"
@@ -285,6 +350,32 @@ class Operation:
         object.__setattr__(self, "inputs", tuple(str(x) for x in self.inputs))
         object.__setattr__(self, "outputs", tuple(str(x) for x in self.outputs))
         object.__setattr__(self, "options", dict(self.options))
+        covers: dict[Position, tuple[str, ...]] = {}
+        for raw_position, names in dict(self.covers).items():
+            try:
+                position = Position(raw_position)
+            except ValueError as exc:
+                raise LoopStructureError(
+                    f"operation {self.name!r} covers unknown position "
+                    f"{raw_position!r}; the six are "
+                    + ", ".join(p.value for p in CYCLE_ORDER)) from exc
+            accounted = tuple(str(x) for x in names)
+            if not accounted:
+                raise LoopStructureError(
+                    f"operation {self.name!r} covers {position.value} and accounts "
+                    "for nothing there; name the outputs that position produces, "
+                    "or do not claim it -- an unaccountable covered position is "
+                    "indistinguishable from not dividing the loop at all")
+            unknown = [name for name in accounted if name not in self.outputs]
+            if unknown:
+                raise LoopStructureError(
+                    f"operation {self.name!r} covers {position.value} with "
+                    + ", ".join(repr(name) for name in unknown)
+                    + ", which it does not declare as an output; an operation is "
+                      "accountable for a position only through what it produces")
+            covers[position] = accounted
+        object.__setattr__(self, "covers",
+                           {p: covers[p] for p in CYCLE_ORDER if p in covers})
         if int(self.fanout) < 1:
             raise LoopStructureError(f"operation {self.name!r} fanout must be at least 1")
         if self.performer is Performer.PLUGIN:
@@ -322,6 +413,8 @@ class Operation:
             out["inputs"] = list(self.inputs)
         if self.outputs:
             out["outputs"] = list(self.outputs)
+        if self.covers:
+            out["covers"] = {p.value: list(names) for p, names in self.covers.items()}
         if self.fanout != 1:
             out["fanout"] = int(self.fanout)
         if self.placement is not Placement.INLINE:
@@ -335,7 +428,7 @@ class Operation:
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "Operation":
         known = {"name", "performer", "plugin", "newloop", "inputs", "outputs",
-                 "fanout", "placement", "declared_by", "options"}
+                 "covers", "fanout", "placement", "declared_by", "options"}
         unknown = set(raw) - known
         if unknown:
             raise LoopStructureError("operation declares what nothing reads: "
@@ -347,6 +440,7 @@ class Operation:
                    newloop=LoopStructure.from_dict(nested) if nested else None,
                    inputs=tuple(raw.get("inputs") or ()),
                    outputs=tuple(raw.get("outputs") or ()),
+                   covers=_covers(raw.get("covers") or {}, raw.get("name")),
                    fanout=int(raw.get("fanout") or 1),
                    placement=Placement(str(raw.get("placement") or "inline")),
                    declared_by=str(raw.get("declared_by") or "platform"),
@@ -365,8 +459,33 @@ def human_operation(name: str, **kwargs: Any) -> Operation:
 
 
 def newloop_operation(name: str, structure: "LoopStructure", **kwargs: Any) -> Operation:
-    """An operation that is another whole cycle. This is what layering is."""
+    """An operation that is another whole cycle. This is what layering is.
+
+    A layer is not a mechanism beside the loop: it is one coarse-grained
+    operation whose inside is another lap, so it is declared, resolved, called,
+    checked and credited through exactly the contract every other operation
+    uses. Give it ``covers`` to say which positions of *this* cycle it does the
+    work of -- a layer that observes the loop below, reconfigures it and lets it
+    run covers observe, change and experiment as one unit.
+    """
     return Operation(name=name, newloop=structure, **kwargs)
+
+
+def layer_operation(name: str, structure: "LoopStructure", *,
+                    outputs: Sequence[str], covers: Sequence[Any] = FILLS,
+                    **kwargs: Any) -> Operation:
+    """A ``newloop`` that covers whole positions of the cycle it sits in.
+
+    The common shape, named so that "a layer is an operation" is a thing the
+    code says rather than a thing a configuration has to re-derive: one nested
+    cycle, accountable for every position it covers through the same outputs it
+    declares. ``covers`` defaults to the three fills, which is the whole of what
+    an agent layer above a running loop does.
+    """
+    names = tuple(str(x) for x in outputs)
+    return Operation(name=name, newloop=structure, outputs=names,
+                     covers={Position(position): names for position in covers},
+                     **kwargs)
 
 
 @dataclass(frozen=True)
@@ -426,6 +545,35 @@ class LoopStructure:
                 cleaned[position] = rows
         object.__setattr__(self, "operations",
                            {p: cleaned[p] for p in CYCLE_ORDER if p in cleaned})
+        claimed: dict[Position, tuple[Position, Operation]] = {}
+        for position, ops in self.operations.items():
+            for op in ops:
+                if not op.covers:
+                    continue
+                if position not in op.covers:
+                    raise LoopStructureError(
+                        f"operation {op.name!r} at {position.value} covers "
+                        + ", ".join(p.value for p in op.covers)
+                        + " and not the position it sits at; an operation that "
+                          "covers anything accounts for its own position too, so "
+                          "that what it is answerable for is read in one place")
+                for covered in op.covers:
+                    if covered is position:
+                        continue
+                    if covered in self.operations:
+                        held = self.operations[covered]
+                        raise LoopStructureError(
+                            f"operation {op.name!r} at {position.value} covers "
+                            f"{covered.value}, which {held[0].name!r} already "
+                            "fills; one position is the work of one operation, "
+                            "and two claims on it cannot both be executed once")
+                    if covered in claimed:
+                        other = claimed[covered][1]
+                        raise LoopStructureError(
+                            f"operations {other.name!r} and {op.name!r} both cover "
+                            f"{covered.value}; it would be satisfied twice and "
+                            "credited to whichever was read last")
+                    claimed[covered] = (position, op)
         unproduced = self.unproduced_inputs()
         if unproduced:
             raise LoopStructureError(
@@ -456,6 +604,58 @@ class LoopStructure:
         """
         return not self.operations
 
+    def agent_drives(self, position: Position | str) -> bool:
+        """True when this one position is the agent's.
+
+        The per-position form of :attr:`is_agent_driven`, which is one boolean
+        for the whole loop and true only when nothing at all is scheduled. A
+        position is the agent's when no operation is accountable for it --
+        neither one anchored there nor a coarse-grained one anchored elsewhere.
+        """
+        return Position(position) not in self.coverage()
+
+    def coverage(self) -> dict[Position, dict[str, Any]]:
+        """Which positions are accounted for, by what, and through which names.
+
+        One row per accounted position: the operation answerable for it, the
+        position that operation sits at, and the outputs it accounts for there.
+        A position whose own operations declare no ``covers`` is accounted for
+        by them through everything they produce, so the fine-grained case needs
+        no extra declaration; a coarse-grained operation's covered positions
+        carry the names it named for each.
+
+        This is the whole answer to what "empty" means. A position absent from
+        this mapping is free and the agent acts there; a position present is
+        somebody's, and a runner must not also run the agent for it.
+        """
+        out: dict[Position, dict[str, Any]] = {}
+        for position, ops in self.operations.items():
+            own: list[str] = []
+            for op in ops:
+                own.extend(op.covers.get(position, op.outputs))
+            out[position] = {"operations": tuple(op.name for op in ops),
+                             "anchor": position, "outputs": tuple(own),
+                             "coarse": any(len(op.covers) > 1 for op in ops)}
+        for position, ops in self.operations.items():
+            for op in ops:
+                for covered, names in op.covers.items():
+                    if covered is position:
+                        continue
+                    out[covered] = {"operations": (op.name,), "anchor": position,
+                                    "outputs": tuple(names), "coarse": True}
+        return {p: out[p] for p in CYCLE_ORDER if p in out}
+
+    def covered_positions(self) -> tuple[Position, ...]:
+        """The positions an operation anchored somewhere else is answerable for."""
+        rows = self.coverage()
+        return tuple(p for p in CYCLE_ORDER
+                     if p in rows and rows[p]["anchor"] is not p)
+
+    def coarse_operations(self) -> tuple[tuple[Position, Operation], ...]:
+        """The operations that cover more than the position they sit at."""
+        return tuple((position, op) for position, ops in self.operations.items()
+                     for op in ops if len(op.covers) > 1)
+
     def at(self, position: Position | str) -> tuple[Operation, ...]:
         return self.operations.get(Position(position), ())
 
@@ -463,15 +663,21 @@ class LoopStructure:
         return tuple(self.operations)
 
     def free_positions(self) -> tuple[Position, ...]:
-        """The positions with no operation, which is where the agent still acts.
+        """The positions no operation is accountable for: where the agent acts.
 
         :attr:`is_agent_driven` is one boolean for the whole loop and is true
         only when nothing at all is scheduled, so it cannot answer the question
         a partly scheduled loop raises -- an algorithm that fills two of the six
         leaves four, and which four is the whole of what the agent is still free
         to decide.
+
+        A position a coarse-grained operation covers is **not** free, even
+        though no operation sits in it: the work there is already being done,
+        and running the agent as well would do it twice. That distinction is
+        what :meth:`coverage` exists to make, and it is why "empty" needed no
+        new name.
         """
-        return tuple(p for p in CYCLE_ORDER if p not in self.operations)
+        return tuple(p for p in CYCLE_ORDER if p not in self.coverage())
 
     # ---- what a step consumes
     def unproduced_inputs(self) -> tuple[dict[str, Any], ...]:
@@ -733,6 +939,7 @@ __all__ = [
     "agent_operation",
     "from_stages",
     "human_operation",
+    "layer_operation",
     "newloop_operation",
     "parse_declared_loop",
     "stage_position",

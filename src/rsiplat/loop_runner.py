@@ -61,6 +61,21 @@ A ``newloop`` operation is executed by running its own structure as a lap whose
 as it is recursion in the declaration, and a nested step's id reads
 ``round/1/change/0/round/1/observe/0``.
 
+A coarse-grained operation runs once and is credited per position
+-----------------------------------------------------------------
+
+An operation may cover several positions (:attr:`Operation.covers`), which is
+how an algorithm that does observing, changing and experimenting inside one
+unit of work says so. It is executed **once** -- covering is not "the same
+operator at three positions", which would be three calls -- and
+:class:`PositionCredit` records, per covered position, that position's own step
+id and the output names the operation declared itself answerable for there. So
+the thing a coarse-grained operation must not cost is not paid: a version
+ledger can still say which position produced a change and on what evidence,
+even though the platform cannot see inside the call. An operation that covers a
+position without being accountable for anything there is refused when the
+structure is built, not here.
+
 What this runner still does not do
 ----------------------------------
 
@@ -206,6 +221,36 @@ class OperationCall:
 
 
 @dataclass(frozen=True)
+class PositionCredit:
+    """One position an operation satisfied, and the names it is answerable for.
+
+    A coarse-grained operation runs once; this says what that one run settled.
+    ``step`` is the covered position's **own** step id, which is what an
+    improvement object records as ``produced_by``, so "position X was satisfied
+    by operation Y through name Z" survives into the ledger rather than being
+    an inference someone has to make from the configuration.
+    """
+
+    step: Step
+    position: Position
+    operation: str
+    outputs: tuple[str, ...]
+    anchored_at: Position | None = None
+
+    @property
+    def coarse(self) -> bool:
+        """True when the operation that satisfied this sits somewhere else."""
+        return self.anchored_at is not None and self.anchored_at is not self.position
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"step": self.step.id, "position": self.position.value,
+                "operation": self.operation, "outputs": list(self.outputs),
+                "anchored_at": (None if self.anchored_at is None
+                                else self.anchored_at.value),
+                "coarse": self.coarse}
+
+
+@dataclass(frozen=True)
 class OperationOutcome:
     """One step, and what came back from it.
 
@@ -222,6 +267,9 @@ class OperationOutcome:
     outputs: Mapping[str, Any] = field(default_factory=dict)
     produced: Mapping[str, Any] = field(default_factory=dict)
     inputs: tuple[str, ...] = ()
+    #: The positions this one execution settled. One row for the position the
+    #: operation sits at, plus one for each further position it covers.
+    satisfied: tuple["PositionCredit", ...] = ()
     seconds: float = 0.0
     performed: bool = True
     note: str = ""
@@ -233,6 +281,7 @@ class OperationOutcome:
                 "operation": self.operation, "position": self.position.value,
                 "performer": self.performer.value,
                 "outputs": sorted(self.outputs), "inputs": list(self.inputs),
+                "satisfied": [row.to_dict() for row in self.satisfied],
                 "seconds": round(float(self.seconds), 3),
                 "performed": bool(self.performed), "note": self.note,
                 "nested": [row.to_dict() for row in self.nested]}
@@ -255,9 +304,25 @@ class LapOutcome:
     def performed(self) -> tuple[OperationOutcome, ...]:
         return tuple(row for row in self.steps if row.performed)
 
+    def satisfied(self) -> tuple[PositionCredit, ...]:
+        """Every position this lap settled, in cycle order.
+
+        A coarse-grained operation contributes one row per position it covers,
+        so this is longer than :attr:`steps` exactly when the loop holds one.
+        """
+        rows = [credit for row in self.steps for credit in row.satisfied]
+        return tuple(sorted(rows, key=lambda credit: CYCLE_ORDER.index(credit.position)))
+
+    def free_positions(self) -> tuple[Position, ...]:
+        """The positions this lap settled nothing at: the agent's, if anyone's."""
+        settled = {credit.position for credit in self.satisfied()}
+        return tuple(p for p in CYCLE_ORDER if p not in settled)
+
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "round": int(self.round),
                 "path": self.path, "carried": sorted(self.carried),
+                "satisfied": [row.to_dict() for row in self.satisfied()],
+                "free_positions": [p.value for p in self.free_positions()],
                 "steps": [row.to_dict() for row in self.steps]}
 
 
@@ -405,7 +470,30 @@ class LoopRunner:
             performer=operation.performer,
             outputs={name: returned[name] for name in operation.outputs},
             produced=dict(returned), inputs=tuple(operation.inputs),
+            satisfied=self.credits(step, operation),
             seconds=time.monotonic() - started, **extra)
+
+    def credits(self, step: Step, operation: Operation) -> tuple[PositionCredit, ...]:
+        """What this one execution settled, position by position.
+
+        The position the operation sits at is always one row. A coarse-grained
+        operation adds one row per further position it covers, each carrying
+        that position's own step id -- index zero, because a covered position
+        cannot also hold operations of its own -- so the credit is addressable
+        the same way an executed step is.
+        """
+        covered = dict(operation.covers) or {step.position: tuple(operation.outputs)}
+        rows: list[PositionCredit] = []
+        for position, names in covered.items():
+            at = (step if position is step.position
+                  else Step(round=step.round, position=position, index=0,
+                            operation=operation.name, performer=operation.performer,
+                            path=step.path))
+            rows.append(PositionCredit(step=at, position=position,
+                                       operation=operation.name,
+                                       outputs=tuple(names),
+                                       anchored_at=step.position))
+        return tuple(sorted(rows, key=lambda row: CYCLE_ORDER.index(row.position)))
 
     # ------------------------------------------------------------ recursion
     def perform_newloop(self, step: Step, operation: Operation,
@@ -469,6 +557,7 @@ __all__ = [
     "OPERATION_GROUP",
     "OperationCall",
     "OperationOutcome",
+    "PositionCredit",
     "RESERVED_CALL_KEYS",
     "SCHEMA_VERSION",
     "declared_selections",

@@ -25,6 +25,7 @@ from rsiplat.loop_structure import (
     agent_operation,
     from_stages,
     human_operation,
+    layer_operation,
     newloop_operation,
     parse_declared_loop,
     stage_position,
@@ -524,3 +525,181 @@ def test_a_stage_named_loop_is_checked_for_what_it_consumes_like_any_other():
                                      "inputs": ["rollout"], "outputs": ["observation"]}],
                         "rollout": [{"name": "rollout", "plugin": "r",
                                      "outputs": ["rollout"]}]}})
+
+
+# ------------------------------- one operation covering more than one position
+def covered(name, **kwargs):
+    kwargs.setdefault("plugin", f"plugins:{name}")
+    return Operation(name=name, **kwargs)
+
+
+def test_one_operation_can_declare_the_positions_it_covers():
+    """OPRO is the live case: its baseline evaluation, its re-ranking selection
+    and its 1600 probe evaluations are all inside one change operation, so it
+    does observe and does experiment -- as one unit of work."""
+    opro = covered("opro", outputs=["probes", "candidate", "scores"],
+                   covers={Position.OBSERVE: ["probes"],
+                           Position.CHANGE: ["candidate"],
+                           Position.EXPERIMENT: ["scores"]})
+    structure = LoopStructure(operations={Position.CHANGE: (opro,)})
+    assert structure.at(Position.CHANGE) == (opro,)
+    # One operation, so one step: covering is not three executions.
+    assert [step.id for step in structure.steps(1)] == ["round/1/change/0"]
+    assert structure.covered_positions() == (Position.OBSERVE, Position.EXPERIMENT)
+    assert structure.coarse_operations() == ((Position.CHANGE, opro),)
+
+
+def test_a_covered_position_is_not_free_and_an_unfilled_one_still_is():
+    """The two meanings 'empty' used to carry, told apart by what is declared."""
+    opro = covered("opro", outputs=["probes", "candidate"],
+                   covers={Position.OBSERVE: ["probes"],
+                           Position.CHANGE: ["candidate"]})
+    structure = LoopStructure(operations={Position.CHANGE: (opro,)})
+    assert structure.free_positions() == (
+        Position.OBSERVE_TO_CHANGE, Position.CHANGE_TO_EXPERIMENT,
+        Position.EXPERIMENT, Position.EXPERIMENT_TO_OBSERVE)
+    assert not structure.agent_drives(Position.OBSERVE)
+    assert not structure.agent_drives(Position.CHANGE)
+    assert structure.agent_drives(Position.EXPERIMENT)
+    # The whole-loop boolean cannot say any of that.
+    assert not structure.is_agent_driven
+
+
+def test_the_fine_grained_case_needs_no_coverage_declaration():
+    structure = LoopStructure(operations={
+        Position.OBSERVE: (op("rollout", outputs=["rollout"]),),
+        Position.CHANGE: (op("mutate", inputs=["rollout"], outputs=["candidate"]),)})
+    rows = structure.coverage()
+    assert sorted(p.value for p in rows) == ["change", "observe"]
+    assert rows[Position.OBSERVE] == {"operations": ("rollout",),
+                                      "anchor": Position.OBSERVE,
+                                      "outputs": ("rollout",), "coarse": False}
+    assert structure.covered_positions() == ()
+    assert structure.coarse_operations() == ()
+
+
+def test_an_empty_structure_covers_nothing_so_every_position_is_the_agents():
+    structure = LoopStructure.empty()
+    assert structure.coverage() == {}
+    assert structure.free_positions() == CYCLE_ORDER
+    assert all(structure.agent_drives(p) for p in CYCLE_ORDER)
+
+
+def test_coverage_says_which_position_each_name_accounts_for():
+    opro = covered("opro", outputs=["probes", "candidate", "scores"],
+                   covers={Position.OBSERVE: ["probes"],
+                           Position.CHANGE: ["candidate"],
+                           Position.EXPERIMENT: ["scores"]})
+    rows = LoopStructure(operations={Position.CHANGE: (opro,)}).coverage()
+    assert rows[Position.OBSERVE]["outputs"] == ("probes",)
+    assert rows[Position.OBSERVE]["anchor"] is Position.CHANGE
+    assert rows[Position.EXPERIMENT]["operations"] == ("opro",)
+    assert rows[Position.CHANGE]["anchor"] is Position.CHANGE
+
+
+def test_covering_a_position_without_producing_anything_there_is_refused():
+    """Otherwise a coarse-grained operation is one run() with extra words."""
+    with pytest.raises(LoopStructureError, match="accounts for nothing there"):
+        covered("opro", outputs=["candidate"],
+                covers={Position.CHANGE: ["candidate"], Position.OBSERVE: []})
+
+
+def test_covering_a_position_with_a_name_it_does_not_produce_is_refused():
+    with pytest.raises(LoopStructureError, match="does not declare as an output"):
+        covered("opro", outputs=["candidate"],
+                covers={Position.CHANGE: ["candidate"],
+                        Position.OBSERVE: ["observation"]})
+
+
+def test_an_operation_that_covers_anything_covers_its_own_position_too():
+    with pytest.raises(LoopStructureError, match="not the position it sits at"):
+        LoopStructure(operations={Position.CHANGE: (
+            covered("opro", outputs=["probes"],
+                    covers={Position.OBSERVE: ["probes"]}),)})
+
+
+def test_a_covered_position_cannot_also_be_filled():
+    with pytest.raises(LoopStructureError, match="one position is the work of one"):
+        LoopStructure(operations={
+            Position.OBSERVE: (op("rollout", outputs=["rollout"]),),
+            Position.CHANGE: (covered("opro", outputs=["probes", "candidate"],
+                                      covers={Position.CHANGE: ["candidate"],
+                                              Position.OBSERVE: ["probes"]}),)})
+
+
+def test_two_operations_cannot_both_cover_one_position():
+    with pytest.raises(LoopStructureError, match="would be satisfied twice"):
+        LoopStructure(operations={
+            Position.CHANGE: (covered("first", outputs=["a", "b"],
+                                      covers={Position.CHANGE: ["a"],
+                                              Position.EXPERIMENT: ["b"]}),),
+            Position.EXPERIMENT_TO_OBSERVE: (
+                covered("second", outputs=["c", "d"],
+                        covers={Position.EXPERIMENT_TO_OBSERVE: ["c"],
+                                Position.EXPERIMENT: ["d"]}),)})
+
+
+def test_coverage_round_trips_through_configuration():
+    opro = covered("opro", outputs=["probes", "candidate"],
+                   covers={Position.OBSERVE: ["probes"],
+                           Position.CHANGE: ["candidate"]})
+    structure = LoopStructure(operations={Position.CHANGE: (opro,)})
+    rendered = structure.to_dict()
+    assert rendered["positions"]["change"][0]["covers"] == {
+        "observe": ["probes"], "change": ["candidate"]}
+    assert LoopStructure.from_dict(rendered).covered_positions() == (Position.OBSERVE,)
+
+
+@pytest.mark.parametrize("raw,message", [
+    ({"covers": ["observe"]}, "other than an object"),
+    ({"covers": {"observe": "probes"}}, "other than a list"),
+    ({"covers": {"nowhere": ["probes"]}}, "covers unknown position"),
+])
+def test_a_configured_coverage_table_refuses_what_it_cannot_read(raw, message):
+    with pytest.raises(LoopStructureError, match=message):
+        Operation.from_dict({"name": "opro", "plugin": "p",
+                             "outputs": ["probes"], **raw})
+
+
+def test_the_opro_recipe_can_now_say_what_its_configuration_could_not():
+    """flashrsi_opro.json's own note: 'the observe fill and the experiment fill
+    are empty although OPRO does observe and does experiment'."""
+    structure = LoopStructure(operations={Position.CHANGE: (
+        covered("opro", outputs=["candidate", "probe_scores", "selection"],
+                covers={Position.OBSERVE: ["selection"],
+                        Position.CHANGE: ["candidate"],
+                        Position.EXPERIMENT: ["probe_scores"]}),),
+        Position.EXPERIMENT_TO_OBSERVE: (op("gate", outputs=["gate"]),
+                                         op("record", inputs=["gate"],
+                                            outputs=["record"]))})
+    assert structure.free_positions() == (Position.OBSERVE_TO_CHANGE,
+                                          Position.CHANGE_TO_EXPERIMENT)
+    assert len(structure.steps(1)) == 3
+
+
+# ---------------------------------------------- a layer is one such operation
+def test_a_layer_is_an_operation_that_covers_a_cycle_and_holds_another():
+    """layering is not a special mechanism, it is this same structure applied
+    to another kind of object -- so it is an operation, declared like any."""
+    inner = LoopStructure(operations={
+        Position.OBSERVE: (op("read_trajectory", outputs=["trajectory"]),),
+        Position.CHANGE: (op("retune", inputs=["trajectory"], outputs=["policy"]),)})
+    layer = layer_operation("upper", inner, outputs=["policy"])
+    structure = LoopStructure(operations={Position.CHANGE: (layer,)})
+    assert layer.is_newloop
+    assert tuple(layer.covers) == FILLS
+    assert structure.covered_positions() == (Position.OBSERVE, Position.EXPERIMENT)
+    assert structure.depth == 2
+    assert structure.free_positions() == tuple(p for p in CONNECTIONS)
+    assert len(structure.steps(1)) == 1
+
+
+def test_a_layer_declares_what_it_is_answerable_for_like_any_operation():
+    inner = LoopStructure(operations={Position.CHANGE: (op("retune", outputs=["policy"]),)})
+    layer = layer_operation("upper", inner, outputs=["policy"],
+                            covers=[Position.CHANGE, Position.EXPERIMENT])
+    structure = LoopStructure(operations={Position.CHANGE: (layer,)})
+    rows = structure.coverage()
+    assert rows[Position.EXPERIMENT]["outputs"] == ("policy",)
+    assert structure.agent_drives(Position.OBSERVE)
+    assert LoopStructure.from_dict(structure.to_dict()).depth == 2
