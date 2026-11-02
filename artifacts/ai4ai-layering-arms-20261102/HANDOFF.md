@@ -64,9 +64,20 @@ the controller-side wait for a lease that can never be scheduled.
 
 ## Runs
 
-| run id | arm | repeat | job names | state | raw metric |
+| run id | arm | repeat | agent job | state | raw metric |
 |---|---|---|---|---|---|
-| _(none launched yet in this session)_ | | | | | |
+| `ai4ai-single-20261102a` | single-layer | 1 of 3 | `rsi-20261102-152024-884ec7-25639689` | launched 2026-11-02 15:20 UTC+8, controller pid 2263912, commit 45fbd54e | pending |
+
+Formal-evaluation jobs appear later under `ai4ai-formal-*` and are not known at
+launch; find them with
+`grep -o '"handle":"ai4ai-formal[^"]*"' <run_dir>/compute_device.jsonl | sort -u`.
+
+Check-only validations, which hold a launch record but never started a
+controller and own no job: `ai4ai-single-20261102a-check`,
+`ai4ai-layered-20261102a-check`, `ai4ai-layered-20261102a-check2`,
+`ai4ai-layered-20261102a-check3`. The first two bound an earlier snapshot whose
+`base_patch` was still a list of paths; `-check3` is the one that bound the
+fixed arm.
 
 The task package pins `hidden.seeds: [0]`, so a "repeat" is an independent run
 of the same configuration, not a different RNG seed; the variation between
