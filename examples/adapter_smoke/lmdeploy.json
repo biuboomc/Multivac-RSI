@@ -1,0 +1,45 @@
+{
+  "inference": {
+    "adapter_config": {
+      "adapter": "lmdeploy",
+      "version": "0.18.0",
+      "required_input_types": [
+        "text"
+      ],
+      "python": "/workspace/mount_space/lmdeploy/bin/python",
+      "lease": {
+        "image": "{site:gpu_base}",
+        "timeout_s": 3600,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "backend": "turbomind",
+      "engine_args": {
+        "dtype": "bfloat16",
+        "tp": 1,
+        "cache_max_entry_count": 0.6
+      },
+      "sampling": {
+        "temperature": 0.0,
+        "max_new_tokens": 48
+      },
+      "chat": {
+        "template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "dependencies": {
+        "lmdeploy": "0.18.0",
+        "transformers": "5.22.1"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}
