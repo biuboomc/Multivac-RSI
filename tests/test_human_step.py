@@ -205,7 +205,8 @@ def test_the_human_execution_path_runs_a_declared_position_end_to_end(tmp_path):
     desk = OutsideDesk(tmp_path / "desk")
     structure = LoopStructure(operations={
         Position.CHANGE: (Operation(name="mutate", plugin="plugins:mutate"),),
-        Position.CHANGE_TO_EXPERIMENT: (deploy_op(deadline_s=900),)})
+        Position.CHANGE_TO_EXPERIMENT: (deploy_op(deadline_s=900),)},
+        available=("candidate",))
     assert structure.waits_on_a_person
 
     position, operation = structure.human_operations()[0]
@@ -342,3 +343,40 @@ def test_a_result_record_refuses_to_report_a_number_without_a_metric(tmp_path):
     result = OutsideResult(outcome=Outcome.RETURNED, request=request, value=1.0)
     with pytest.raises(HumanStepError, match="without naming the metric"):
         result.record(object(), "o@v0000")
+
+
+# ------------------------------------------------ what the desk refuses to do
+def test_two_steps_that_would_share_a_desk_folder_are_refused(tmp_path):
+    """A step id is slugged, so two ids can collide; one must not replace the other."""
+    clock = Clock()
+    desk = OutsideDesk(tmp_path)
+    first = request_from_operation(deploy_op(deadline_s=60), deploy_step(),
+                                   opened_at=clock())
+    desk.open(first, now=clock)
+    collides = OutsideRequest(step="round-1-change-experiment-0", operation="other",
+                              performer=Performer.HUMAN, asks="something else",
+                              deadline_s=60, opened_at=clock())
+    assert desk.folder(collides) == desk.folder(first), "the slugs do collide"
+    with pytest.raises(HumanStepError, match="share the desk folder"):
+        desk.open(collides, now=clock)
+    assert desk.opened(first.step).operation == "deploy_it_for_real"
+
+
+def test_reopening_the_same_step_is_not_a_collision(tmp_path):
+    clock = Clock()
+    desk = OutsideDesk(tmp_path)
+    request = request_from_operation(deploy_op(deadline_s=60), deploy_step(),
+                                     opened_at=clock())
+    desk.open(request, now=clock)
+    desk.open(request, now=clock)
+    assert desk.opened(request.step) == request
+
+
+def test_a_poll_interval_of_zero_is_refused_rather_than_spinning(tmp_path):
+    clock = Clock()
+    desk = OutsideDesk(tmp_path)
+    request = request_from_operation(deploy_op(deadline_s=60), deploy_step(),
+                                     opened_at=clock())
+    desk.open(request, now=clock)
+    with pytest.raises(HumanStepError, match="spins until the deadline"):
+        desk.wait(request, now=clock, sleep=clock.sleep, poll_s=0)

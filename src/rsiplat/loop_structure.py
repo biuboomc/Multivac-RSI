@@ -36,28 +36,77 @@ another kind of object, and three layers is two nestings
 (:attr:`LoopStructure.depth`). That is why ``loop`` has to be a kind of
 improvement object (``rsiplat.improvement_object.ObjectKind.LOOP``).
 
-Who performs a position, and why three performers are enough
-------------------------------------------------------------
+Who performs a position
+-----------------------
 
-:class:`Performer` is closed -- ``AGENT``, ``PLUGIN``, ``HUMAN`` -- and work
-done outside the platform needs no fourth value, it needs ``HUMAN``: the
-platform controls neither when such a step returns nor whether what it reports
-is true, and its cost is real-world rather than GPU-seconds, which is what
-``HUMAN`` already means. A measure the agent sets for itself is ``AGENT``.
+:class:`Performer` is closed -- ``AGENT``, ``PLUGIN``, ``HUMAN``. Work done
+outside the platform needs no fourth value, it needs ``HUMAN``: the platform
+controls neither when such a step returns nor whether what it reports is true,
+and its cost is real-world rather than GPU-seconds, which is what ``HUMAN``
+already means. A measure the agent sets for itself is ``AGENT``.
 ``rsiplat.human_step`` executes the ``HUMAN`` case -- it opens the request,
 waits to a configurable deadline, and records ``returned``, ``declined`` or
 ``unreturned`` -- and ``rsiplat.evidence_kind`` marks whatever comes back, so
 an observation from outside can never be pooled with a sealed measure.
 
+That is not a claim that the three values are **sufficient**. They are not: the
+platform itself performing an evaluation has no name here, which is the same
+gap the stage table below leaves at EXPERIMENT. What stands is narrower and is
+what the ``HUMAN`` path rests on -- an operation performed outside the platform
+is ``HUMAN`` and does not need a performer of its own.
+
+What an input is checked against
+--------------------------------
+
+``inputs`` and ``outputs`` used to be stored, serialised and never looked at.
+Nothing compared a declared input against what any earlier step produces, so a
+loop whose analysis ran *before* the evidence it consumes was accepted in
+silence: it completes, exits zero, and observes nothing. That is not a
+hypothetical -- it is how three wrong entries in the stage table below went
+unnoticed through a whole run.
+
+:meth:`LoopStructure.unproduced_inputs` walks :data:`CYCLE_ORDER`, which is the
+order a lap runs in, and names every input that no earlier step produces.
+:meth:`LoopStructure.__post_init__` refuses such a structure. A name that is
+genuinely in hand when the lap begins -- handed over from outside the loop, or
+left behind by the previous lap, since this is a cycle -- is declared in
+:attr:`LoopStructure.available`, which is the difference between "this comes
+from before" and "nobody noticed".
+
 "stage" is not a primitive
 --------------------------
 
-It is one naming convention for positions. RSIHub's nine stages land in the
-six positions without remainder (:data:`RSIHUB_STAGE_POSITIONS`): select,
-analyze and reflect in the observe fill; mutate in the change fill; novelty on
-change->experiment; rollout and validate in the experiment fill; gate and
-record on experiment->observe. So there is no choice to make about whose
-granularity to build on, and no stage names to adopt.
+It is one naming convention for positions, and :data:`RSIHUB_STAGE_POSITIONS`
+is where RSIHub's nine land: select, analyze and rollout in the observe fill;
+mutate in the change fill; novelty and validate on change->experiment; reflect,
+gate and record on experiment->observe. So there is no choice to make about
+whose granularity to build on, and no stage names to adopt.
+
+Two things about that table are worth more than the table. **It was first
+written by reading the stage names, and three entries were wrong** -- rollout
+at EXPERIMENT (it runs the parent and produces the evidence ``analyze`` and
+``mutate`` consume, so at EXPERIMENT it ran after the mutation it was supposed
+to inform), validate at EXPERIMENT (it is one phase with ``novelty``, on the
+uncommitted diff before any evaluation), and reflect at OBSERVE (it comes after
+the certified score, so at OBSERVE it was attributed to the wrong round). A run
+with the wrong table exited zero with empty feedback in every round. The
+corrections are from that run, not from another reading.
+
+**And they land in four of the six.** Two positions no stage name fills, for
+two different reasons, and the difference matters:
+
+* **EXPERIMENT**, the middle block, is :data:`FRAMEWORK_OWNED_POSITION`.
+  Nothing an operator declares fills it, because what happens there is
+  "evaluate the candidate" -- framework-owned in both RSIHub and FlashRSI and
+  a stage name in neither; the harness runs it. That is the finding and not an
+  untidiness: three blocks hold the whole operator vocabulary, and the middle
+  block is not an operator position. :class:`Performer` has the matching hole.
+* **observe->change** is simply unnamed. No stage in the nine is the hand-off
+  from having observed to deciding what to change, and an unfilled position is
+  not a hole in the structure -- freedom is the absence of operations, so a
+  vocabulary that does not name that connection leaves it to the agent. This
+  one was already unfilled before the three corrections, and the claim that
+  the nine landed "without remainder" was wrong about it from the start.
 
 The cost is re-anchoring
 ------------------------
@@ -130,37 +179,59 @@ CYCLE_ORDER: tuple[Position, ...] = (Position.OBSERVE, Position.OBSERVE_TO_CHANG
                                      Position.CHANGE, Position.CHANGE_TO_EXPERIMENT,
                                      Position.EXPERIMENT, Position.EXPERIMENT_TO_OBSERVE)
 
-#: RSIHub's nine stages, as positions. Evidence that three blocks suffice, and
-#: the reason not to adopt anyone's stage names as primitives.
+#: RSIHub's nine stages, as positions. They fill four of the six: nothing an
+#: operator declares fills EXPERIMENT, because evaluating the candidate is
+#: framework-owned there and is a stage name in neither RSIHub nor FlashRSI,
+#: and nothing names observe->change at all.
+#: Three of these entries were wrong until a run showed the consequence -- see
+#: the module docstring; do not re-derive them by reading the names.
 RSIHUB_STAGE_POSITIONS: Mapping[str, Position] = {
+    # rollout runs the parent and produces the evidence analyze and mutate
+    # consume, so it sits before them and not after the mutation.
     "select": Position.OBSERVE,
+    "rollout": Position.OBSERVE,
     "analyze": Position.OBSERVE,
-    "reflect": Position.OBSERVE,
     "mutate": Position.CHANGE,
+    # validate is one phase with novelty, on the uncommitted diff, before any
+    # evaluation has happened.
     "novelty": Position.CHANGE_TO_EXPERIMENT,
-    "rollout": Position.EXPERIMENT,
-    "validate": Position.EXPERIMENT,
+    "validate": Position.CHANGE_TO_EXPERIMENT,
+    # reflect comes after the certified score, so it closes the lap it belongs
+    # to rather than opening the next one.
+    "reflect": Position.EXPERIMENT_TO_OBSERVE,
     "gate": Position.EXPERIMENT_TO_OBSERVE,
     "record": Position.EXPERIMENT_TO_OBSERVE,
 }
 
+#: The position no stage name fills. Named so that "the table covers five
+#: positions" is a fact in the code and not a thing someone has to re-notice.
+FRAMEWORK_OWNED_POSITION: Position = Position.EXPERIMENT
+
 
 class Performer(str, enum.Enum):
-    """Who carries an operation out. Three values, and the set is closed.
+    """Who carries an operation out. Three values, and not extensible.
 
     ``HUMAN`` is a position whose fill is a person -- one of the capabilities
     the division is for, and expressible only because positions exist. It is
     executed by :func:`rsiplat.human_step.execute_human_step`.
 
-    The set being closed is deliberate, and it is why an operation performed
-    outside the platform needs no fourth value. An experiment deployed for real
-    is ``HUMAN``: the platform decides neither when it returns nor whether what
-    comes back is true, and it is paid for in the world rather than in
-    GPU-seconds. A measure the agent sets for itself is ``AGENT``. Neither is a
-    new kind of performer, and neither can be added as one: the coercions in
-    :meth:`Operation.__post_init__` and :meth:`Step.__post_init__` refuse an
-    unknown string, :meth:`Operation.from_dict` refuses a configured one, and
-    there is no ``rsiplat.performers`` entry-point group.
+    An operation performed **outside** the platform needs no fourth value. An
+    experiment deployed for real is ``HUMAN``: the platform decides neither
+    when it returns nor whether what comes back is true, and it is paid for in
+    the world rather than in GPU-seconds. A measure the agent sets for itself
+    is ``AGENT``. Neither is a new kind of performer, and neither could be
+    added as one: the coercions in :meth:`Operation.__post_init__` and
+    :meth:`Step.__post_init__` refuse an unknown string,
+    :meth:`Operation.from_dict` refuses a configured one, and there is no
+    ``rsiplat.performers`` entry-point group.
+
+    **These three are not a complete account of who acts.** The platform
+    itself, evaluating a candidate, has no value here -- a harness that runs
+    the evaluation from the driver is neither the agent, nor a registered
+    plugin, nor a person. That is the same hole
+    :data:`FRAMEWORK_OWNED_POSITION` marks, seen from the performer side, and
+    it is open. Closing it is not a prerequisite for the ``HUMAN`` path, which
+    is why the two are recorded separately rather than together.
     """
 
     AGENT = "agent"
@@ -169,7 +240,15 @@ class Performer(str, enum.Enum):
 
 
 class Placement(str, enum.Enum):
-    """Where an operation runs. A property of the step, not of the run."""
+    """Where an operation runs. A property of the step, not of the run.
+
+    ``PROCESS`` is **declarable and implemented nowhere**: ``Placement``
+    appears in no module under ``src/rsiplat/`` other than this one, so a
+    configuration that asks for it is stored, serialised and parsed, and then
+    runs inline like everything else. Recorded here rather than removed,
+    because removing it would silently change what an existing configuration
+    deserialises to; what it must not do is read as a capability.
+    """
 
     INLINE = "inline"
     PROCESS = "process"
@@ -180,9 +259,11 @@ class Operation:
     """One operation at one position.
 
     ``inputs`` and ``outputs`` are declared so a single step can be re-run
-    without re-running a whole lap. ``fanout`` is "do this step once for each
-    of N candidates", which is how concurrent siblings are expressed -- again
-    only sayable because there is a step to say it about.
+    without re-running a whole lap, and -- since they were stored and never
+    looked at -- they are now checked: see
+    :meth:`LoopStructure.unproduced_inputs`. ``fanout`` is "do this step once
+    for each of N candidates", which is how concurrent siblings are expressed
+    -- again only sayable because there is a step to say it about.
     """
 
     name: str
@@ -328,9 +409,11 @@ class LoopStructure:
     """
 
     operations: Mapping[Position, tuple[Operation, ...]] = field(default_factory=dict)
+    available: tuple[str, ...] = ()
     note: str = ""
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "available", tuple(str(x) for x in self.available))
         cleaned: dict[Position, tuple[Operation, ...]] = {}
         for raw_position, ops in dict(self.operations).items():
             position = Position(raw_position)
@@ -343,6 +426,21 @@ class LoopStructure:
                 cleaned[position] = rows
         object.__setattr__(self, "operations",
                            {p: cleaned[p] for p in CYCLE_ORDER if p in cleaned})
+        unproduced = self.unproduced_inputs()
+        if unproduced:
+            raise LoopStructureError(
+                "these steps consume what no earlier step produces: "
+                + "; ".join(
+                    f"{row['operation']!r} at {row['position']} wants "
+                    f"{row['input']!r}, " + (
+                        f"produced at {row['produced_at']} -- later in the same lap, "
+                        "so the first lap has nothing for it"
+                        if row["produced_at"] else "which nothing here produces")
+                    for row in unproduced)
+                + ". A name that is in hand when a lap begins -- handed over from "
+                  "outside the loop, or left by the previous lap -- belongs in "
+                  "`available`; a loop that consumes evidence it has not gathered "
+                  "yet runs clean and observes nothing")
 
     # ---- the empty case, which is today
     @classmethod
@@ -364,6 +462,44 @@ class LoopStructure:
     def filled(self) -> tuple[Position, ...]:
         return tuple(self.operations)
 
+    def free_positions(self) -> tuple[Position, ...]:
+        """The positions with no operation, which is where the agent still acts.
+
+        :attr:`is_agent_driven` is one boolean for the whole loop and is true
+        only when nothing at all is scheduled, so it cannot answer the question
+        a partly scheduled loop raises -- an algorithm that fills two of the six
+        leaves four, and which four is the whole of what the agent is still free
+        to decide.
+        """
+        return tuple(p for p in CYCLE_ORDER if p not in self.operations)
+
+    # ---- what a step consumes
+    def unproduced_inputs(self) -> tuple[dict[str, Any], ...]:
+        """Inputs that no earlier step in the lap produces and nothing hands over.
+
+        Walked in :data:`CYCLE_ORDER`, because that is the order a lap runs in,
+        so "earlier" means an earlier position or a lower index at the same one.
+        ``produced_at`` is where the name *is* produced when it is produced
+        somewhere, which separates the two mistakes: a name nothing produces,
+        and a name produced too late to be read.
+        """
+        producer: dict[str, str] = {}
+        for position in CYCLE_ORDER:
+            for index, op in enumerate(self.at(position)):
+                for name in op.outputs:
+                    producer.setdefault(name, f"{position.value}/{index}")
+        in_hand = set(self.available)
+        out: list[dict[str, Any]] = []
+        for position in CYCLE_ORDER:
+            for index, op in enumerate(self.at(position)):
+                for name in op.inputs:
+                    if name not in in_hand:
+                        out.append({"position": position.value, "index": index,
+                                    "operation": op.name, "input": name,
+                                    "produced_at": producer.get(name)})
+                in_hand.update(op.outputs)
+        return tuple(out)
+
     def with_operations(self, position: Position | str,
                         operations: Iterable[Operation]) -> "LoopStructure":
         merged = dict(self.operations)
@@ -372,7 +508,8 @@ class LoopStructure:
             merged[Position(position)] = rows
         else:
             merged.pop(Position(position), None)
-        return LoopStructure(operations=merged, note=self.note)
+        return LoopStructure(operations=merged, available=self.available,
+                             note=self.note)
 
     # ---- recursion
     def newloops(self) -> tuple[tuple[Position, Operation], ...]:
@@ -440,6 +577,8 @@ class LoopStructure:
         out: dict[str, Any] = {"schema_version": SCHEMA_VERSION,
                                "positions": {p.value: [op.to_dict() for op in ops]
                                              for p, ops in self.operations.items()}}
+        if self.available:
+            out["available"] = list(self.available)
         if self.note:
             out["note"] = self.note
         return out
@@ -448,7 +587,7 @@ class LoopStructure:
     def from_dict(cls, raw: Mapping[str, Any]) -> "LoopStructure":
         if not isinstance(raw, Mapping):
             raise LoopStructureError("a loop structure is a JSON object")
-        unknown = set(raw) - {"schema_version", "positions", "note"}
+        unknown = set(raw) - {"schema_version", "positions", "available", "note"}
         if unknown:
             raise LoopStructureError("loop structure declares what nothing reads: "
                                      + ", ".join(sorted(unknown)))
@@ -469,7 +608,8 @@ class LoopStructure:
             if not isinstance(ops, (list, tuple)):
                 raise LoopStructureError(f"position {position.value} holds a list")
             built[position] = tuple(Operation.from_dict(op) for op in ops)
-        return cls(operations=built, note=str(raw.get("note") or ""))
+        return cls(operations=built, available=tuple(raw.get("available") or ()),
+                   note=str(raw.get("note") or ""))
 
 
 def stage_position(stage: str) -> Position:
@@ -482,18 +622,26 @@ def stage_position(stage: str) -> Position:
             "convention for a position, so name the position instead") from exc
 
 
-def from_stages(stages: Mapping[str, Operation | Sequence[Operation]]) -> LoopStructure:
+def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
+                available: Sequence[str] = ()) -> LoopStructure:
     """Build a structure from stage-named operations, e.g. an RSIHub recipe.
 
     The point is that this is a *translation* and not a second mechanism: the
-    recipe's nine slots are six positions wearing other names.
+    recipe's nine slots are four positions wearing other names, and two
+    positions no stage name fills.
+
+    Operations at one position keep the order they are given in, because a
+    recipe that names ``rollout`` and ``analyze`` in the same fill is saying
+    which comes first, and :meth:`LoopStructure.unproduced_inputs` reads that
+    order.
     """
     built: dict[Position, list[Operation]] = {}
     for stage, ops in stages.items():
         position = stage_position(stage)
         rows = [ops] if isinstance(ops, Operation) else list(ops)
         built.setdefault(position, []).extend(rows)
-    return LoopStructure(operations={p: tuple(v) for p, v in built.items()})
+    return LoopStructure(operations={p: tuple(v) for p, v in built.items()},
+                         available=tuple(available))
 
 
 # --------------------------------------------------------- the boundary view
@@ -534,6 +682,7 @@ __all__ = [
     "CONNECTIONS",
     "CYCLE_ORDER",
     "FILLS",
+    "FRAMEWORK_OWNED_POSITION",
     "LEGACY_VIEW_KEYS",
     "LoopStructure",
     "LoopStructureError",

@@ -1,6 +1,8 @@
 """The improvement loop is three blocks and six definable positions."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from rsiplat.layers import ScheduleActivation, StalledActivation
@@ -8,6 +10,7 @@ from rsiplat.loop_structure import (
     CONNECTIONS,
     CYCLE_ORDER,
     FILLS,
+    FRAMEWORK_OWNED_POSITION,
     LEGACY_VIEW_KEYS,
     RSIHUB_STAGE_POSITIONS,
     Block,
@@ -142,7 +145,8 @@ def test_the_steps_of_one_lap_come_in_cycle_order():
 
 def test_one_step_can_be_named_and_re_run_without_the_lap():
     structure = LoopStructure(operations={
-        Position.EXPERIMENT: (op("rollout", inputs=("candidate",), outputs=("scores",)),)})
+        Position.EXPERIMENT: (op("rollout", inputs=("candidate",), outputs=("scores",)),)},
+        available=("candidate",))
     again = structure.operation_at(Position.EXPERIMENT, 0)
     assert again.inputs == ("candidate",)
     with pytest.raises(LoopStructureError, match="no operation at"):
@@ -180,18 +184,112 @@ def test_a_nested_loop_round_trips_through_json():
 
 
 # -------------------------------------------- stage is not a primitive
-def test_rsihubs_nine_stages_land_in_the_six_positions():
+def test_rsihubs_nine_stages_land_in_five_positions_and_the_sixth_is_the_finding():
+    """Three of these were wrong until a run showed the consequence."""
     assert len(RSIHUB_STAGE_POSITIONS) == 9
     assert stage_position("select") is Position.OBSERVE
     assert stage_position("analyze") is Position.OBSERVE
-    assert stage_position("reflect") is Position.OBSERVE
     assert stage_position("mutate") is Position.CHANGE
     assert stage_position("novelty") is Position.CHANGE_TO_EXPERIMENT
-    assert stage_position("rollout") is Position.EXPERIMENT
-    assert stage_position("validate") is Position.EXPERIMENT
     assert stage_position("gate") is Position.EXPERIMENT_TO_OBSERVE
     assert stage_position("record") is Position.EXPERIMENT_TO_OBSERVE
+
+    # rollout produces the evidence analyze and mutate consume, so it cannot
+    # sit after the mutation it is supposed to inform.
+    assert stage_position("rollout") is Position.OBSERVE
+    # validate is one phase with novelty, on the uncommitted diff.
+    assert stage_position("validate") is Position.CHANGE_TO_EXPERIMENT
+    # reflect comes after the certified score, so it closes its own lap.
+    assert stage_position("reflect") is Position.EXPERIMENT_TO_OBSERVE
+
     assert set(RSIHUB_STAGE_POSITIONS.values()) <= set(CYCLE_ORDER)
+    uncovered = set(CYCLE_ORDER) - set(RSIHUB_STAGE_POSITIONS.values())
+    assert uncovered == {Position.EXPERIMENT, Position.OBSERVE_TO_CHANGE}, (
+        "the nine fill four of the six, and the two remainders are different "
+        "things: EXPERIMENT is framework-owned, and observe->change is simply "
+        "not named by any stage")
+    assert FRAMEWORK_OWNED_POSITION is Position.EXPERIMENT, (
+        "nothing an operator declares fills EXPERIMENT; evaluating the candidate "
+        "is framework-owned there and is a stage name in neither RSIHub nor "
+        "FlashRSI")
+
+
+def test_rollout_comes_before_the_analysis_that_reads_it():
+    """The table error, as the thing it broke rather than as a position."""
+    recipe = from_stages({"rollout": op("rollout", outputs=("rollout",)),
+                          "analyze": op("analyze", inputs=("rollout",),
+                                        outputs=("feedback",)),
+                          "mutate": op("mutate", inputs=("feedback",))})
+    assert [s.operation for s in recipe.steps(1)] == ["rollout", "analyze", "mutate"]
+    assert recipe.unproduced_inputs() == ()
+
+
+def test_the_analysis_cannot_be_scheduled_before_the_evidence_it_consumes():
+    """What ran clean for three rounds and observed nothing is now refused."""
+    with pytest.raises(LoopStructureError) as error:
+        LoopStructure(operations={
+            Position.OBSERVE: (op("analyze", inputs=("rollout",)),),
+            Position.EXPERIMENT: (op("rollout", outputs=("rollout",)),)})
+    assert "'analyze' at observe wants 'rollout'" in str(error.value)
+    assert "produced at experiment/0 -- later in the same lap" in str(error.value)
+    assert "runs clean and observes nothing" in str(error.value)
+
+
+def test_order_within_one_position_is_checked_too():
+    ok = from_stages({"rollout": op("r", outputs=("rollout",)),
+                      "analyze": op("a", inputs=("rollout",))})
+    assert ok.at(Position.OBSERVE)[0].name == "r"
+    with pytest.raises(LoopStructureError, match="later in the same lap"):
+        from_stages({"analyze": op("a", inputs=("rollout",)),
+                     "rollout": op("r", outputs=("rollout",))})
+
+
+def test_an_input_nothing_produces_is_named_differently_from_one_produced_late():
+    with pytest.raises(LoopStructureError, match="which nothing here produces"):
+        LoopStructure(operations={Position.CHANGE: (op("mutate", inputs=("feedback",)),)})
+
+
+def test_a_name_in_hand_when_the_lap_begins_is_declared_rather_than_assumed():
+    """Handed over from outside the loop, or left by the previous lap."""
+    structure = LoopStructure(
+        operations={Position.CHANGE_TO_EXPERIMENT: (
+            op("deploy", inputs=("candidate", "last_verdict")),)},
+        available=("candidate", "last_verdict"))
+    assert structure.unproduced_inputs() == ()
+    assert LoopStructure.from_dict(structure.to_dict()).available == (
+        "candidate", "last_verdict")
+    assert structure.to_dict()["available"] == ["candidate", "last_verdict"]
+
+
+def test_an_empty_structure_declares_nothing_available_and_is_still_todays_behaviour():
+    assert LoopStructure.empty().available == ()
+    assert "available" not in LoopStructure.empty().to_dict()
+
+
+def test_a_partly_scheduled_loop_says_which_positions_the_agent_still_has():
+    """``is_agent_driven`` is one boolean for the whole loop and cannot say this."""
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate"),),
+                                          Position.EXPERIMENT_TO_OBSERVE: (op("gate"),)})
+    assert not structure.is_agent_driven
+    assert structure.free_positions() == (
+        Position.OBSERVE, Position.OBSERVE_TO_CHANGE, Position.CHANGE_TO_EXPERIMENT,
+        Position.EXPERIMENT)
+    assert LoopStructure.empty().free_positions() == CYCLE_ORDER
+    assert structure.with_operations(Position.CHANGE, ()).free_positions() == \
+        tuple(p for p in CYCLE_ORDER if p is not Position.EXPERIMENT_TO_OBSERVE)
+
+
+def test_process_placement_is_declarable_and_implemented_nowhere():
+    """Kept so configurations deserialise, and documented so it is not a capability."""
+    source = (Path(__file__).parents[1] / "src" / "rsiplat" / "loop_structure.py") \
+        .read_text(encoding="utf-8")
+    assert "implemented nowhere" in source
+    users = [path.name for path in
+             (Path(__file__).parents[1] / "src" / "rsiplat").rglob("*.py")
+             if "Placement" in path.read_text(encoding="utf-8")]
+    assert users == ["loop_structure.py"], (
+        "if another module now reads Placement, PROCESS may have become real "
+        "and this docstring has to stop saying it is not")
 
 
 def test_a_stage_name_outside_the_nine_says_to_name_a_position():
@@ -207,7 +305,8 @@ def test_a_recipe_translates_rather_than_adding_a_mechanism():
     assert recipe.at(Position.CHANGE_TO_EXPERIMENT)[0].name == "drop_near_duplicates"
     assert recipe.at(Position.EXPERIMENT_TO_OBSERVE)[0].name == "accept_if_better"
     assert [s.operation for s in recipe.steps(1)] == [
-        "pick_parent", "edit_prompt", "drop_near_duplicates", "run_it", "accept_if_better"]
+        "pick_parent", "run_it", "edit_prompt", "drop_near_duplicates",
+        "accept_if_better"], "rollout is in the observe fill, before the mutation"
 
 
 def test_two_algorithms_are_two_sets_of_values_for_one_configuration():

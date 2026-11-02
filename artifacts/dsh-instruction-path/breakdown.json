@@ -36,6 +36,9 @@
         }
       ]
     },
+    "available": [
+      "candidate"
+    ],
     "note": "the result of this loop is reported by the human"
   },
   "outside_step": {

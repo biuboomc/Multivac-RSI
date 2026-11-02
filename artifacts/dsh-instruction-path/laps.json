@@ -5,7 +5,7 @@
     "version": "dsh-instruction-harness@v0000",
     "outcome": "returned",
     "value": 1.401,
-    "waited_s": 0.23,
+    "waited_s": 0.22,
     "evidence_kind": "real_deployment",
     "recorded": {
       "metric": "mean_lut_ratio",
@@ -19,7 +19,7 @@
     "version": "dsh-instruction-harness@v0001",
     "outcome": "unreturned",
     "value": null,
-    "waited_s": 3.01,
+    "waited_s": 3.0,
     "evidence_kind": "real_deployment",
     "recorded": null
   }

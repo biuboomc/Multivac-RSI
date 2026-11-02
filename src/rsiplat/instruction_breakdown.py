@@ -282,8 +282,13 @@ class Breakdown:
         operation = self.outside_step.operation(
             performer=performer, metric=self.metric, objective=self.objective,
             evidence=self.evidence)
+        # What the step is handed is in hand before the lap begins -- the
+        # candidate exists because the change block made it, and no operation
+        # here declares it as an output. Saying so is what distinguishes it
+        # from a step that consumes evidence nobody has gathered yet.
         return LoopStructure(
             operations={self.outside_step.position: (operation,)},
+            available=operation.inputs,
             note=f"the result of this loop is reported by the {performer.value}")
 
     # ---- what the configuration gets

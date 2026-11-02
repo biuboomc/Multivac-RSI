@@ -306,12 +306,30 @@ class OutsideDesk:
 
     # ---- opening
     def open(self, request: OutsideRequest, *, now: Callable[[], float] = time.time) -> Path:
-        """Write the request down. Returns the path a person is pointed at."""
+        """Write the request down. Returns the path a person is pointed at.
+
+        A step id is not path material -- it holds ``/`` and ``->`` -- so the
+        folder is a slug of it, and two different ids could in principle slug
+        the same. That is refused rather than overwritten: a request silently
+        replaced by another step's is a person answering a question nobody
+        asked, and the answer would be recorded against the wrong step.
+        """
         if not request.opened_at:
             request = OutsideRequest(**{**_fields(request), "opened_at": float(now())})
         folder = self.folder(request)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / REQUEST_FILE
+        if path.is_file():
+            try:
+                standing = OutsideRequest.from_dict(
+                    json.loads(path.read_text(encoding="utf-8"))).step
+            except (OSError, ValueError):
+                standing = request.step
+            if standing != request.step:
+                raise HumanStepError(
+                    f"step {request.step!r} and step {standing!r} would share the "
+                    f"desk folder {folder.name!r}; one request would replace the "
+                    "other and the answer would be recorded against the wrong step")
         path.write_text(json.dumps(request.to_dict(), indent=2, ensure_ascii=False) + "\n",
                         encoding="utf-8")
         return path
@@ -385,6 +403,11 @@ class OutsideDesk:
         *now* and *sleep* are injected so the deadline can be reached in a test
         without a test that takes a day.
         """
+        if float(poll_s) <= 0:
+            raise HumanStepError(
+                f"a poll interval of {poll_s} spins until the deadline instead of "
+                "waiting; a step performed outside the platform is answered in "
+                "minutes at best, so there is nothing to gain by not sleeping")
         while True:
             found = self.collect(request, now=now)
             if found is not None:

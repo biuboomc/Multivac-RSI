@@ -14,14 +14,14 @@
       "candidate"
     ],
     "deadline_s": 2.0,
-    "opened_at": 1793603875.1675463,
-    "expires_at": 1793603877.1675463,
+    "opened_at": 1793604780.7168162,
+    "expires_at": 1793604782.7168162,
     "note": ""
   },
   "value": 1.38,
-  "waited_s": 0.2113959789276123,
+  "waited_s": 0.35152745246887207,
   "reported_by": "agent",
-  "reported_at": 1793603875.3789423,
+  "reported_at": 1793604781.0683436,
   "note": "my own measure: mean ratio over the 12 instances I kept back",
   "evidence_kind": "agent_set"
 }
