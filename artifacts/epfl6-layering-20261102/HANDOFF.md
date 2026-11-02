@@ -279,6 +279,24 @@ storage, which is where the fourteen hours is actually recorded.
 Every probe job created while establishing the submit form was deleted; a
 `rjob list` in both namespaces shows no `nsprobe-*` remaining.
 
+## Two things left running, on purpose
+
+**A full pytest pass**, started from the worktree and writing to
+`/data/account/ns-logs/fullsuite3.log`, with
+`--basetemp=/var/tmp/ns-basetemp`, `--maxfail=4 --tb=line -rf`. It was at
+roughly the halfway mark with two failures when this was handed over, and it
+names them in its summary when it ends. Read that summary before trusting or
+blaming the two failures -- and compare the F offsets against another pass, as
+above, because two passes have already failed in different places under the
+same ordering.
+
+When it finishes, **remove `/var/tmp/ns-basetemp`**: it is the one pytest
+basetemp this work left under `/var/tmp`, and `/` on this host runs out of
+inodes before it runs out of bytes.
+
+**The single-layer seed `epfl6-single-20261102a`**, which has hours to go. It
+is not finished and has no `mean_lut_ratio` yet; see the table above.
+
 ## Stopping a run
 
     PYTHONPATH=src python3 -m rsiplat.runs stop <run_id>
