@@ -28,6 +28,21 @@ mixed items up.
 ``triton_cache_manager: same_directory`` installs Triton's cache manager that
 publishes files from the same directory, for units whose filesystem refuses
 cross-directory renames (EXDEV).
+
+The worker body is guarded by ``if __name__ == '__main__'``, which is not
+style: ``Engine`` starts its scheduler and detokenizer with multiprocessing's
+spawn method, and a spawned child re-imports the worker as ``__main__`` before
+it runs its target. Unguarded, each child ran this whole worker again -- it
+re-hashed the checkpoint and reached the ``Engine`` call -- where
+multiprocessing refuses a process started while ``__main__`` is still
+importing (``_check_not_importing_main``). Both children died there and the
+parent sat in ``pipe_read`` for as long as the lease lasted, reporting no
+failure at all. The vLLM adapter next door needs no guard only because every
+configuration that selects it sets ``VLLM_ENABLE_V1_MULTIPROCESSING=0`` and
+keeps that engine in process; SGLang's ``Engine`` has no such switch, so the
+guard has to be in the source. The environment the children do need is passed
+the way spawn passes it: the Triton cache manager is exported into
+``os.environ`` and ``PYTHONPATH``, not only onto ``sys.path``.
 """
 from dataclasses import dataclass, field
 import hashlib
@@ -44,10 +59,6 @@ from rsiplat.inference import InferenceCapabilities
 
 _WORKER='''import argparse,hashlib,json,pathlib
 from importlib.metadata import version
-parser=argparse.ArgumentParser()
-for name in ('candidate','items','out'):parser.add_argument('--'+name,required=True)
-args=parser.parse_args()
-model=pathlib.Path(args.candidate);items=pathlib.Path(args.items);out=pathlib.Path(args.out)
 def identity(path):
     h=hashlib.sha256()
     files=sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
@@ -63,48 +74,60 @@ def verify():
         raise RuntimeError('inference input identity differs')
     if {name:version(name) for name in CONFIG['dependencies']}!=CONFIG['dependencies']:
         raise RuntimeError('inference dependency version differs')
-verify()
-if CONFIG.get('triton_cache_source'):
-    import os,sys,tempfile
-    compat=tempfile.mkdtemp(prefix='rsi-compat-')
-    pathlib.Path(compat,'triton_same_directory.py').write_text(CONFIG['triton_cache_source'],encoding='utf-8')
-    sys.path.insert(0,compat)
-    os.environ['PYTHONPATH']=compat+os.pathsep+os.environ.get('PYTHONPATH','')
-    os.environ['TRITON_CACHE_MANAGER']='triton_same_directory:SameDirectoryFileCacheManager'
-import sglang
-from transformers import AutoTokenizer
-rows=json.loads(items.read_text(encoding='utf-8'))['items']
-sampling=dict(CONFIG['sampling']);count=sampling.pop('n',1)
-chat=CONFIG.get('chat')
-tokenizer=AutoTokenizer.from_pretrained(str(model))
-if chat is None:
-    encoded=[tokenizer(row['prompt'],add_special_tokens=False)['input_ids'] for row in rows]
-else:
-    encoded=[tokenizer.apply_chat_template([{'role':'user','content':row['prompt']}],tokenize=True,
-        add_generation_prompt=True,**(chat.get('template_kwargs') or {})) for row in rows]
-if any(not ids for ids in encoded):raise RuntimeError('inference prompt tokenized empty')
-engine=sglang.Engine(model_path=str(model),**CONFIG['engine_args'])
-try:
-    generated=engine.generate(input_ids=[list(ids) for ids in encoded for _ in range(count)],sampling_params=sampling)
-finally:
-    engine.shutdown()
-if not isinstance(generated,list) or len(generated)!=len(rows)*count:raise RuntimeError('inference output count differs')
-predictions=[]
-for index,row in enumerate(rows):
-    group=generated[index*count:(index+1)*count]
-    if any(not isinstance(item,dict) or not isinstance(item.get('text'),str) or not isinstance(item.get('meta_info'),dict) for item in group):
-        raise RuntimeError('inference output shape differs')
-    if {item['meta_info'].get('prompt_tokens') for item in group}!={len(encoded[index])}:
-        raise RuntimeError('inference prompt alignment differs')
-    completions=[{'text':item['text'],'tokens':item['meta_info'].get('completion_tokens')} for item in group]
-    if any(type(item['tokens']) is not int for item in completions):raise RuntimeError('inference token counts are not measured')
-    predictions.append({'id':row['id'],'outputs':completions,'prompt_tokens':len(encoded[index])})
-verify()
-out.mkdir(parents=True,exist_ok=True)
-(out/'predictions.json').write_text(json.dumps({'schema_version':'rsiplat.sglang_batch.v1',
-    'model_sha256':CONFIG['model_sha256'],'items_sha256':CONFIG['items_sha256'],
-    'protocol_sha256':CONFIG['protocol_sha256'],'dependency_versions':CONFIG['dependencies'],
-    'predictions':predictions},ensure_ascii=False,allow_nan=False),encoding='utf-8')
+# Engine launches its scheduler and detokenizer with multiprocessing's spawn
+# method, and a spawned child re-imports this file as __main__ before running
+# its target, so the body below has to be guarded. Unguarded it ran again in
+# each child: both re-hashed the checkpoint and reached this Engine call, where
+# multiprocessing refused a process started while __main__ was still importing
+# (_check_not_importing_main), so both children died and the parent blocked in
+# pipe_read for the whole lease without ever reporting a failure.
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    for name in ('candidate','items','out'):parser.add_argument('--'+name,required=True)
+    args=parser.parse_args()
+    model=pathlib.Path(args.candidate);items=pathlib.Path(args.items);out=pathlib.Path(args.out)
+    verify()
+    if CONFIG.get('triton_cache_source'):
+        import os,sys,tempfile
+        compat=tempfile.mkdtemp(prefix='rsi-compat-')
+        pathlib.Path(compat,'triton_same_directory.py').write_text(CONFIG['triton_cache_source'],encoding='utf-8')
+        sys.path.insert(0,compat)
+        os.environ['PYTHONPATH']=compat+os.pathsep+os.environ.get('PYTHONPATH','')
+        os.environ['TRITON_CACHE_MANAGER']='triton_same_directory:SameDirectoryFileCacheManager'
+    import sglang
+    from transformers import AutoTokenizer
+    rows=json.loads(items.read_text(encoding='utf-8'))['items']
+    sampling=dict(CONFIG['sampling']);count=sampling.pop('n',1)
+    chat=CONFIG.get('chat')
+    tokenizer=AutoTokenizer.from_pretrained(str(model))
+    if chat is None:
+        encoded=[tokenizer(row['prompt'],add_special_tokens=False)['input_ids'] for row in rows]
+    else:
+        encoded=[tokenizer.apply_chat_template([{'role':'user','content':row['prompt']}],tokenize=True,
+            add_generation_prompt=True,**(chat.get('template_kwargs') or {})) for row in rows]
+    if any(not ids for ids in encoded):raise RuntimeError('inference prompt tokenized empty')
+    engine=sglang.Engine(model_path=str(model),**CONFIG['engine_args'])
+    try:
+        generated=engine.generate(input_ids=[list(ids) for ids in encoded for _ in range(count)],sampling_params=sampling)
+    finally:
+        engine.shutdown()
+    if not isinstance(generated,list) or len(generated)!=len(rows)*count:raise RuntimeError('inference output count differs')
+    predictions=[]
+    for index,row in enumerate(rows):
+        group=generated[index*count:(index+1)*count]
+        if any(not isinstance(item,dict) or not isinstance(item.get('text'),str) or not isinstance(item.get('meta_info'),dict) for item in group):
+            raise RuntimeError('inference output shape differs')
+        if {item['meta_info'].get('prompt_tokens') for item in group}!={len(encoded[index])}:
+            raise RuntimeError('inference prompt alignment differs')
+        completions=[{'text':item['text'],'tokens':item['meta_info'].get('completion_tokens')} for item in group]
+        if any(type(item['tokens']) is not int for item in completions):raise RuntimeError('inference token counts are not measured')
+        predictions.append({'id':row['id'],'outputs':completions,'prompt_tokens':len(encoded[index])})
+    verify()
+    out.mkdir(parents=True,exist_ok=True)
+    (out/'predictions.json').write_text(json.dumps({'schema_version':'rsiplat.sglang_batch.v1',
+        'model_sha256':CONFIG['model_sha256'],'items_sha256':CONFIG['items_sha256'],
+        'protocol_sha256':CONFIG['protocol_sha256'],'dependency_versions':CONFIG['dependencies'],
+        'predictions':predictions},ensure_ascii=False,allow_nan=False),encoding='utf-8')
 '''
 
 
