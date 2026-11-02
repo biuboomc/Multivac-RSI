@@ -624,11 +624,30 @@ class EvalBroker:
                 visible["baseline"] = {key: baseline[key] for key in ("reference_id", "required", "comparison", "metric") if key in baseline}
             return visible
 
+    def _run_root(self) -> Path:
+        """The root of this broker's own trees: receipts, claims, frozen candidates.
+
+        The state file sits at that root, so its directory *is* the root; a
+        broker opened without one keeps them beside the workspace. Nine sites
+        spelled this out in two ways, which is one spelling too many to keep
+        checking, and the restore invariants deliberately keep their own
+        explicit ``self._state_path.parent``: they may only run with a state
+        file, so falling back to the workspace there would weaken them.
+        """
+        return self._state_path.parent if self._state_path is not None else self.workroot
+
+    def _evaluation_run_dir(self, attempt_id: str) -> Path:
+        """Where one *billed* attempt's evaluation receipts go.
+
+        ``_restore_state`` requires every directory here to carry a saved
+        attempt identity, so nothing without one may be written here.
+        """
+        return self._run_root() / "evaluation_runs" / attempt_id
+
     def _validate_handle(self, aid, handle):
         from rsiplat.evaluation_backend import validate_evaluation_handle
-        root = self._state_path.parent if self._state_path is not None else self.workroot
         return validate_evaluation_handle(handle, backend_name=self._evaluation_capabilities.name,
-                                          run_dir=root/'evaluation_runs'/aid)
+                                          run_dir=self._evaluation_run_dir(aid))
 
     def _resume_evaluation(self, aid, handle):
         from rsiplat.evaluation_backend import EvaluationObservationError
@@ -702,8 +721,8 @@ class EvalBroker:
             target = thaw_json(self.evaluation_target)
             target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest,
                                            "purpose": "reference", "reference_id": rid, "requester": requester.value}
-            root = self._state_path.parent if self._state_path else self.workroot
-            handle = self.evaluation_backend.evaluate(path, target, run_dir=root / "evaluation_runs" / aid)
+            handle = self.evaluation_backend.evaluate(path, target,
+                                                      run_dir=self._evaluation_run_dir(aid))
             self._validate_handle(aid, handle)
             self._pending_evaluations[aid] = {"handle": handle, "reference_id": rid,
                 "candidate_sha256": digest, "finalized": False, "error": None}
@@ -765,7 +784,7 @@ class EvalBroker:
                 validate_evaluation_receipt(EvaluationReceipt(**document["receipt"]), expected, candidate_sha256=candidate)
             except (EvaluationExecutionError, TypeError) as error:
                 raise EvalBrokerError("node reference receipt is invalid for this run", "policy") from error
-            root = self._state_path.parent / "evaluation_runs" / aid
+            root = self._evaluation_run_dir(aid)
             source = document["run_dir"]
             def rehome(value):
                 if isinstance(value, str) and (value == source or value.startswith(source + "/")):
@@ -1011,14 +1030,13 @@ class EvalBroker:
                 payload_path=(None if rel is None else str(rel)),
             )
             if self.evaluation_backend is not None:
-                root = self._state_path.parent if self._state_path is not None else self.workroot
                 target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
                 if binding is not None:
                     # Only the trusted handoff supplies producer provenance;
                     # arbitrary Agent metadata cannot become execution authority.
                     target['execution_context']['artifact_source']=thaw_json(binding.provenance)
-                handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
+                handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=self._evaluation_run_dir(aid))
                 self._validate_handle(aid, handle)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
                 self._persist_state()
@@ -1219,7 +1237,7 @@ class EvalBroker:
         artifact = candidate_ref.get("artifact")
         if not isinstance(artifact, Mapping):
             return live_path
-        root = (self._state_path.parent if self._state_path else self.workroot) / "frozen_candidates" / attempt_id
+        root = self._run_root() / "frozen_candidates" / attempt_id
         destination = root / live_path.name
         restored = self.artifact_adapter.restore(
             json.dumps(dict(artifact), sort_keys=True), destination=destination
@@ -1315,7 +1333,7 @@ class EvalBroker:
         if not any(item.attempt_id == aid for item in self._history):
             raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
         self._selected_attempt_id = aid
-        selection_path = (self._state_path.parent if self._state_path else self.workroot) / 'candidate_selection.json'
+        selection_path = self._run_root() / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':next(item.kind for item in self._history if item.attempt_id==aid),'selected':True})+'\n',encoding='utf-8')
         self._persist_state()
         self._publish_iteration_status(feedback_read=self._saw_last_result)
@@ -1376,7 +1394,7 @@ class EvalBroker:
         if len(self._history) < minimum:
             raise EvalBrokerError(f"minimum evaluation attempts required ({minimum})", "budget")
         self._selected_attempt_id = aid
-        selection_path = (self._state_path.parent if self._state_path else self.workroot) / 'candidate_selection.json'
+        selection_path = self._run_root() / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':'reference','reference_id':rid,'selected':True})+'\n',encoding='utf-8')
         self._persist_state()
         self._publish_iteration_status(feedback_read=self._saw_last_result)
@@ -1458,8 +1476,7 @@ class EvalBroker:
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
         if self.evaluation_adapter is not None:
-            root = self._state_path.parent if self._state_path is not None else self.workroot
-            run_dir = root / "evaluation_runs" / attempt_id
+            run_dir = self._evaluation_run_dir(attempt_id)
             run_dir.mkdir(parents=True, exist_ok=True)
             target = thaw_json(self.evaluation_target)
             target["execution_context"] = {"attempt_id": attempt_id, "candidate_sha256": candidate_sha256,
