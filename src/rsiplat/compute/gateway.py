@@ -155,6 +155,16 @@ class SshTunnel:
                       "bytes_out": self.bytes_out, "duration_s": round(time.monotonic() - self._opened, 3)})
 
 
+#: Seconds a lease may stay PROVISIONING before it is failed as never-ready.
+#: The three control arms lost 13h54m each at this stage with queued_s ~0, so
+#: admission was instant and provisioning never completed. A healthy pod on this
+#: cluster reaches RUNNING in well under a minute, and the agent leases already
+#: bound their backend-side readiness wait at 1800s, so an hour is generous for
+#: the transition and still 14x shorter than the observed loss. This is a policy
+#: number, not a measured constant: raise it if a legitimate queue can exceed it.
+DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
+
+
 # Env keys an agent may never set on exec(); policy always wins.
 RESERVED_ENV_PREFIXES = ("RSIPLAT_", "LD_PRELOAD", "PYTHONSTARTUP", "SSH_", "AWS_", "HF_TOKEN", "OPENAI_", "ANTHROPIC_")
 
@@ -166,6 +176,9 @@ class _Live:
     handle: Handle | None = None
     session: Session | None = None
     ready_deadline: float | None = None
+    #: Armed while the lease is PROVISIONING; ready_deadline cannot cover that
+    #: stretch because the transition that arms it is the one that never happens.
+    provisioning_deadline: float | None = None
     accounted: bool = False
     final_receipt: LeaseReceipt | None = None
     execution_tracker: object | None = None
@@ -225,6 +238,7 @@ class PolicyGateway:
         accounting_group=None,
         retention_journal=None,
         device_journal: str | Path | None = None,
+        provisioning_timeout_s: float | None = None,
     ):
         self.task = task
         from rsiplat.compute.role_images import configured_role_images
@@ -244,6 +258,16 @@ class PolicyGateway:
         self.rsi_id: str | None = None
         self._caps = backend.capabilities()
         self.retention_journal=retention_journal
+        # How long a lease may stay PROVISIONING before it is called unusable.
+        # The caller wins; otherwise the task package states it; otherwise
+        # DEFAULT_PROVISIONING_TIMEOUT_S. 0 disables the deadline, matching the
+        # inactivity deadline's convention in compute/ssh_channel.py.
+        configured = (provisioning_timeout_s if provisioning_timeout_s is not None
+                      else task.extra.get("provisioning_timeout_s", DEFAULT_PROVISIONING_TIMEOUT_S))
+        try:
+            self._provisioning_timeout_s = max(0.0, float(configured))
+        except (TypeError, ValueError) as error:
+            raise ValueError("provisioning_timeout_s must be a number of seconds") from error
         self._live: dict[LeaseId, _Live] = {}
         self._research_closed: str | None = None
         _LIVE_GATEWAYS.add(self)
@@ -562,6 +586,8 @@ class PolicyGateway:
         # 4. provision (outside the global lock)
         with live.lock:
             rec.transition(LeaseState.PROVISIONING)
+            if self._provisioning_timeout_s > 0:
+                live.provisioning_deadline = time.monotonic() + self._provisioning_timeout_s
             if self._caps.retained_resources and self.retention_journal is not None:
                 self._append_retained(live,'admission',{
                     'backend':self._caps.name,'task_id':self.task.task_id,'run_id':self.task.run_id,
@@ -597,6 +623,7 @@ class PolicyGateway:
         if rec.state == LeaseState.PROVISIONING and st == BackendState.RUNNING:
             rec.transition(LeaseState.READY)
             live.ready_deadline = rec.state_history[-1][1] + rec.spec.timeout_s
+            live.provisioning_deadline = None
             self._persist_retained(live)
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
@@ -762,6 +789,16 @@ class PolicyGateway:
 
     def _enforce_timeout(self, live: _Live) -> None:
         rec = live.rec
+        if (live.provisioning_deadline is not None and rec.state == LeaseState.PROVISIONING
+                and time.monotonic() > live.provisioning_deadline):
+            # A lease that never became usable delivered nothing, so this is an
+            # infrastructure failure and not a TIMEOUT: TIMEOUT bills held time,
+            # and nothing was ever held. Power cannot detect this either -- a CPU
+            # lease has no device to read, and a GPU was never attached.
+            live.provisioning_deadline = None
+            self._fail(live, f"role={rec.spec.role.value} never became ready within "
+                             f"{self._provisioning_timeout_s:g}s of provisioning")
+            return
         if live.ready_deadline is not None and not rec.state.terminal and time.monotonic() > live.ready_deadline:
             self._close_interactive(live)
             usage = None
