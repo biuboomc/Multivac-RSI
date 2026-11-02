@@ -105,6 +105,13 @@ class RunConfig:
     fork: Mapping = field(default_factory=dict)
     #: Disk floors and the run's own cap (``rsiplat.storage.parse_storage``).
     storage: Mapping = field(default_factory=dict)
+    #: The improvement loop's positions, as
+    #: ``rsiplat.loop_structure.LoopStructure.to_dict()`` renders them. Empty
+    #: is today's behaviour -- every position free, so the Agent drives the
+    #: run and nothing is scheduled in its place. Until this field existed
+    #: only an algorithm package could declare positions, so the mechanism
+    #: was unreachable from a configured run.
+    loop: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -119,7 +126,7 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
-        for name in ("nodes", "fork", "storage"):
+        for name in ("nodes", "fork", "storage", "loop"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -143,7 +150,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -273,11 +280,16 @@ class RunConfig:
         nodes = parse_nodes(raw["nodes"]) if "nodes" in raw else {}
         fork = parse_fork(raw["fork"], source.parent) if "fork" in raw else {}
         storage = parse_storage(raw["storage"]) if "storage" in raw else {}
+        from rsiplat.loop_structure import parse_declared_loop
+        # Parsed here rather than at check() time: a loop whose analysis
+        # consumes evidence a later step produces is refused by
+        # LoopStructure itself, and a configuration must not load at all.
+        loop = parse_declared_loop(raw["loop"]).to_dict() if "loop" in raw else {}
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
-                   harness_profile, child_control, overlay, nodes, fork, storage)
+                   harness_profile, child_control, overlay, nodes, fork, storage, loop)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -300,7 +312,7 @@ class RunConfig:
             raw["agent"]["harness_profile"] = str(self.harness_profile)
         if self.child_control:
             raw["child_control"] = thaw_json(self.child_control)
-        for name in ("nodes", "fork", "storage"):
+        for name in ("nodes", "fork", "storage", "loop"):
             if getattr(self, name):
                 raw[name] = thaw_json(getattr(self, name))
         return raw
@@ -361,6 +373,18 @@ class RunConfig:
         if self.backend not in set(available()) | selected:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
         return package
+
+    def loop_structure(self):
+        """The configured loop, or the empty one, which is agent-driven.
+
+        The empty structure is not a fallback: it is the statement that no
+        position is scheduled, so :meth:`LoopStructure.steps` yields nothing
+        and the Agent decides the order for itself.
+        """
+        from rsiplat.loop_structure import LoopStructure
+        if not self.loop:
+            return LoopStructure.empty()
+        return LoopStructure.from_dict(thaw_json(self.loop))
 
     def _launch_factories(self):
         factories = {}

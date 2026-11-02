@@ -644,6 +644,43 @@ def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
                          available=tuple(available))
 
 
+def parse_declared_loop(raw: Mapping[str, Any]) -> LoopStructure:
+    """A loop as a configuration writes it: by position, or by stage name.
+
+    ``positions`` is the structure's own serialisation. ``stages`` is the
+    translation :func:`from_stages` performs, kept here so that the only way to
+    use the stage vocabulary is still that one function. Naming both is
+    refused: they would place the same operation twice, and which placement won
+    would depend on the order this function read them in.
+    """
+    if not isinstance(raw, Mapping):
+        raise LoopStructureError("a loop structure is a JSON object")
+    if "stages" not in raw:
+        return LoopStructure.from_dict(raw)
+    if "positions" in raw:
+        raise LoopStructureError(
+            "a loop names its operations by position or by stage, not both")
+    unknown = set(raw) - {"schema_version", "stages", "available", "note"}
+    if unknown:
+        raise LoopStructureError("loop structure declares what nothing reads: "
+                                 + ", ".join(sorted(unknown)))
+    version = raw.get("schema_version")
+    if version is not None and str(version) != SCHEMA_VERSION:
+        raise LoopStructureError(f"unsupported loop schema_version: {version!r}")
+    stages = raw.get("stages") or {}
+    if not isinstance(stages, Mapping):
+        raise LoopStructureError("loop structure stages must be an object")
+    built: dict[str, tuple[Operation, ...]] = {}
+    for name, ops in stages.items():
+        if not isinstance(ops, (list, tuple)):
+            raise LoopStructureError(f"stage {name!r} holds a list")
+        built[str(name)] = tuple(Operation.from_dict(op) for op in ops)
+    translated = from_stages(built, available=tuple(raw.get("available") or ()))
+    return LoopStructure(operations=translated.operations,
+                         available=translated.available,
+                         note=str(raw.get("note") or ""))
+
+
 # --------------------------------------------------------- the boundary view
 #: The keys the boundary view has always carried. Both built-in activations
 #: read only from this set, so widening is additive by construction.
@@ -697,6 +734,7 @@ __all__ = [
     "from_stages",
     "human_operation",
     "newloop_operation",
+    "parse_declared_loop",
     "stage_position",
     "widen_boundary_view",
 ]

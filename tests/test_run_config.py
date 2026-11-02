@@ -476,3 +476,82 @@ def test_missing_or_ambiguous_plugin_fails_before_import(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match='exactly one'):
         RunConfig.load(path).check()
     assert not (tmp_path / 'run').exists()
+
+
+# ------------------------------------------------- the loop a run config carries
+def _loop(positions=None, **extra):
+    raw = {'schema_version': 'rsiplat.loop_structure.v1'}
+    if positions is not None:
+        raw['positions'] = positions
+    raw.update(extra)
+    return raw
+
+
+def _mutate(**extra):
+    return {'name': 'mutate', 'plugin': 'mutate = package:ops:mutate.run', **extra}
+
+
+def test_a_configured_run_can_declare_loop_positions(tmp_path):
+    """Until the top-level field list was opened only an algorithm package could
+    declare positions, so the mechanism was unreachable from an ordinary run."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = _loop({'change': [_mutate(outputs=['candidate'])],
+                         'experiment->observe': [
+                             {'name': 'gate', 'plugin': 'gate = package:ops:absorb.gate',
+                              'inputs': ['candidate'], 'outputs': ['gate']}]})
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    structure = config.loop_structure()
+    assert not structure.is_agent_driven
+    assert [p.value for p in structure.filled()] == ['change', 'experiment->observe']
+    assert structure.at('change')[0].name == 'mutate'
+    # The round trip keeps it, so a frozen launch.json replays the same loop.
+    path.write_text(json.dumps(config.to_dict()), encoding='utf-8')
+    assert RunConfig.load(path).loop_structure().to_dict() == structure.to_dict()
+
+
+def test_a_run_config_without_a_loop_is_still_agent_driven(tmp_path):
+    path, raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+    assert config.loop == {}
+    assert 'loop' not in config.to_dict()
+    assert config.loop_structure().is_agent_driven
+    assert config.loop_structure().steps(1) == ()
+
+
+def test_a_configured_loop_may_name_stages_instead_of_positions(tmp_path):
+    """The stage vocabulary stays one translation: the loaded config holds
+    positions, because that is what from_stages produced."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'stages': {'select': [{'name': 'select',
+                                          'plugin': 'select = package:ops:select.greedy',
+                                          'outputs': ['parents']}],
+                              'mutate': [_mutate(inputs=['parents'], outputs=['candidate'])]}}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.to_dict()['loop']['positions'].keys() == {'observe', 'change'}
+    assert 'stages' not in config.to_dict()['loop']
+
+
+@pytest.mark.parametrize('loop,message', [
+    ({'schema_version': 'rsiplat.loop_structure.v1',
+      'positions': {'change': [{'name': 'mutate', 'plugin': 'p = package:ops:m.run'}]},
+      'stages': {'mutate': []}}, 'by position or by stage'),
+    (_loop({'observe': [{'name': 'analyze', 'plugin': 'a = package:ops:a.run',
+                         'inputs': ['rollout'], 'outputs': ['observation']},
+                        {'name': 'rollout', 'plugin': 'r = package:ops:r.run',
+                         'outputs': ['rollout']}]}),
+     'later in the same lap'),
+    (_loop({'deploy': []}), 'unknown loop position'),
+    (_loop({'change': [{'name': 'mutate', 'plugin': 'p = package:ops:m.run',
+                        'retries': 3}]}), 'declares what nothing reads'),
+])
+def test_a_loop_a_run_cannot_execute_fails_the_configuration(tmp_path, loop, message):
+    """The refusal is at load, not at check: a configuration that schedules an
+    analysis before the evidence it reads must not produce a run at all."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = loop
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match=message):
+        RunConfig.load(path)

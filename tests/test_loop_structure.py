@@ -13,6 +13,7 @@ from rsiplat.loop_structure import (
     FRAMEWORK_OWNED_POSITION,
     LEGACY_VIEW_KEYS,
     RSIHUB_STAGE_POSITIONS,
+    SCHEMA_VERSION,
     Block,
     LoopStructure,
     LoopStructureError,
@@ -25,6 +26,7 @@ from rsiplat.loop_structure import (
     from_stages,
     human_operation,
     newloop_operation,
+    parse_declared_loop,
     stage_position,
     widen_boundary_view,
 )
@@ -473,3 +475,52 @@ def test_the_performer_set_is_closed_so_outside_execution_cannot_be_a_fourth_kin
     assert "rsiplat.performers" not in pyproject, (
         "there is no entry-point group for performers, so a deployment cannot "
         "register itself as one")
+
+
+# ------------------------------------------- the loop as a configuration writes it
+def test_a_configured_loop_is_named_by_position_or_by_stage():
+    positions = parse_declared_loop(
+        {"schema_version": SCHEMA_VERSION,
+         "positions": {"change": [{"name": "mutate", "plugin": "p"}]}})
+    stages = parse_declared_loop(
+        {"schema_version": SCHEMA_VERSION,
+         "stages": {"mutate": [{"name": "mutate", "plugin": "p"}]}})
+    assert positions.to_dict() == stages.to_dict()
+    assert stages.at(Position.CHANGE)[0].name == "mutate"
+
+
+def test_naming_both_vocabularies_is_refused_rather_than_one_winning():
+    with pytest.raises(LoopStructureError, match="by position or by stage"):
+        parse_declared_loop({"positions": {"change": []}, "stages": {"mutate": []}})
+
+
+def test_a_stage_named_loop_keeps_its_note_and_available_names():
+    structure = parse_declared_loop(
+        {"stages": {"analyze": [{"name": "analyze", "plugin": "p",
+                                 "inputs": ["rollout"], "outputs": ["observation"]}]},
+         "available": ["rollout"], "note": "left by the previous lap"})
+    assert structure.available == ("rollout",)
+    assert structure.note == "left by the previous lap"
+
+
+@pytest.mark.parametrize("raw,message", [
+    ({"stages": {"deploy": []}}, "name the position instead"),
+    ({"stages": {"mutate": {"name": "mutate"}}}, "holds a list"),
+    ({"stages": {}, "retries": 2}, "declares what nothing reads"),
+    ({"stages": {}, "schema_version": "v2"}, "unsupported loop schema_version"),
+    ("not an object", "a JSON object"),
+])
+def test_a_configured_loop_refuses_what_it_cannot_place(raw, message):
+    with pytest.raises(LoopStructureError, match=message):
+        parse_declared_loop(raw)
+
+
+def test_a_stage_named_loop_is_checked_for_what_it_consumes_like_any_other():
+    """The order the stages are given in is the order within the position, so a
+    recipe that analyses before it rolls out is refused here too."""
+    with pytest.raises(LoopStructureError, match="later in the same lap"):
+        parse_declared_loop(
+            {"stages": {"analyze": [{"name": "analyze", "plugin": "a",
+                                     "inputs": ["rollout"], "outputs": ["observation"]}],
+                        "rollout": [{"name": "rollout", "plugin": "r",
+                                     "outputs": ["rollout"]}]}})
