@@ -250,25 +250,38 @@ namespace the ssh answers `SSH_OK`; with the workspace namespace it answers
 
 ## Things that will mislead you if nobody wrote them down
 
-**The test suite fails nondeterministically under load, and the position is
-the evidence.** Five agents were running the full suite at once on this
-control host. Two passes with `-p no:randomly`, so the collection order is
-identical, failed at different places: one failed first at test 311 (twelve
-failures in all), the next failed at tests 688 and 689 and nowhere earlier.
-Same order, different tests, so these are contention rather than a
-regression -- the suites share `/var/tmp`, ports, and a site profile that
-other agents rewrite while tests read it.
+**A misconfigured runner looks exactly like a flaky suite. Fix the runner
+before theorising about the tests.** I spent three explanations on two
+failures and all three were wrong, in a way worth copying down because the
+wrong ones were each supported by real data.
 
-Count the `F` characters across the whole progress output, not the tail; a
-`grep` for `^FAILED` finds nothing until the run ends, which makes a failing
-run look clean. And compare the *offsets* between two passes before calling
-anything either a flake or a regression:
+Two passes with `-p no:randomly`, so the collection order was identical,
+failed in different places: one failed first at test 311, twelve failures in
+all; the next failed at tests 688 and 689 and nowhere earlier. Ten pytest
+processes were running on this host at once. That looked conclusively like
+contention, and it was not: **both of those passes shared two
+misconfigurations of mine** -- `setsid`, which reparents to PID 1 and breaks
+the two `test_child_runs.py` tests that read `os.getppid()`, and `TMPDIR`
+inside `--basetemp`, which pytest deletes at startup so that every
+`tempfile.mkdtemp` fails. Differing offsets between two differently-broken
+runs are not evidence of nondeterminism.
+
+The order of my guesses was: contention, contention again, `TMPDIR`, and then
+the real cause -- and only the last was *tested* rather than inferred from
+where the failures happened to land. The lesson is the method, not the fact:
+**get the named tests out of the summary and re-run those tests alone** before
+offering any theory at all. Everything else is pattern-matching on dots.
+
+Two mechanics that make the names hard to get, and cost me the first two
+guesses: count `F` characters across the *whole* progress output, because a
+log tail hides earlier failures, and remember `grep '^FAILED'` finds nothing
+until the run ends, so a failing run reads as clean while it is in flight.
 
     tr -d '\n' < suite.log | sed 's/\[ *[0-9]*%\]//g' | tr -d ' ' \
       | grep -obE 'F' | cut -d: -f1
 
-Do not read a single failing pass as a regression without re-running the named
-tests alone, and do not read one clean pass as proof either.
+Use that to know *whether* a pass is failing. Do not use it to conclude
+*why*.
 
 **Do not run the suite under `setsid`.** This is what actually failed my two
 tests, after I had guessed contention twice and `TMPDIR` once:
