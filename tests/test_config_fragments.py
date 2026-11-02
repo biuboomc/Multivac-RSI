@@ -113,3 +113,39 @@ def test_a_replacement_set_merges_to_one_object_per_dimension():
             continue  # a rename, not a split: one fragment under one name
         assert len(sections) == len(set(sections)), f"{old}: {new} patch one section twice"
         assert set(merged) == set(sections), old
+
+
+def _agent_blocks(obj: object, path: str = ""):
+    """Every agent block in a fragment, including the ones inside base_patch."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key == "agent" and isinstance(value, dict):
+                yield path + "agent", value
+            yield from _agent_blocks(value, f"{path}{key}.")
+    elif isinstance(obj, list):
+        for index, value in enumerate(obj):
+            yield from _agent_blocks(value, f"{path}{index}.")
+
+
+@pytest.mark.parametrize("fragment", fragments(), ids=lambda p: p.stem)
+def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
+    """A fragment that switches agent.harness must pin agent.worker.image.
+
+    epfl6_layer_opus55 set harness: claude-code and no image, so the
+    layer agents of epfl6-layered-20261102b kept the run config's default
+    rsiplat-agent-runner@sha256:e3b81a22 pin, whose /opt/harness/bin
+    holds bwrap, codex, node, opencode and pi and no claude. Every turn
+    returned "claude-code engine is not installed", so the run spent 120 empty
+    turns and three stalled activations and contained no layering at all, while
+    recording each stall as an ordinary pass. An image is part of choosing a
+    harness, not a separate decision that may be left to whatever the run
+    config happened to pin for a different engine.
+    """
+    patches = json.loads(fragment.read_text(encoding="utf-8"))
+    for patch in patches if isinstance(patches, list) else [patches]:
+        for where, agent in _agent_blocks(patch):
+            if not agent.get("harness"):
+                continue
+            image = (agent.get("worker") or {}).get("image")
+            assert image, (f"{fragment.name} selects harness "
+                           f"{agent['harness']!r} at {where} and pins no worker image")
