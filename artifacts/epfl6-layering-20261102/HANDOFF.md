@@ -564,3 +564,44 @@ Report gate and sealed separately. Gate baseline 1.5773059818086757 on five
 validation instances; sealed/held-out baseline 1.9255725. `hyperagents` on this
 task had the best gate and the worst sealed (1.498877 / 1.938247), so a gate
 gain alone says nothing.
+
+## Seed `epfl6-single-20261102d` (the pair for `epfl6-layered-20261102c`)
+
+* **arm** single-layer, run id `epfl6-single-20261102d`
+* **submitted** 2026-11-02T17:00Z, code `8d1ffd57`
+* **patches** `rjob_cpu_shared_pool`, `epfl6_solver_l0_opus55`,
+  `epfl6_solver_l0_profile`
+* **jobs** `epfl6-agent-*` and `epfl6-eval-*` under `{site:cpu_namespace}`
+* **runs alongside** `epfl6-layered-20261102c`, deliberately
+
+### Why the arms now run as a pair rather than one at a time
+
+Three seeds per arm at about six hours each is 36 hours of wall clock if the
+seeds are serialized, which no session delivers. Memory was never the limit: a
+single-layer seed's whole control-host footprint measured 106 MB and a 3-layer
+arm's three controllers 132 MB, against about 16 GiB on the host, and the
+solver work happens in cluster pods.
+
+Pairing is also better for the comparison than strict serialization. Both arms
+then meet the same cluster contention. Run serially, a later seed can meet a
+quieter pool and finish more attempts inside the same wall budget -- a
+confound in exactly the dimension being measured. Two seeds of the *same* arm
+still refuse: that is contention with no matching control.
+
+`launch_seed.sh` enforces one seed per arm by reading each run's own
+`control/monitor_runtime.json` (`pid`, `phase`). Matching the process table by
+name does not work here -- `ps` shows the live controllers as `python -m
+rsiplat.run_config launch.json`, with no run id on the top one.
+
+### Arms verified matched at this commit
+
+    python3 artifacts/epfl6-layering-20261102/cmp_arms.py \
+        examples/sites/<deployment>.json chk4-single chk3-layered
+
+exits 0: `agent`, `compute` and the solver `evaluation` are identical between
+the single arm and the layered arm's L0. It had been exiting 1 -- both arms
+were taking `rjob_cpu_shared_pool_layer`, which sets only the top-level
+compute block, so the single arm's evaluator pod stayed in the GPU pool's
+charged group while the layered arm's moved with its base. The single arm
+takes `rjob_cpu_shared_pool` now, which is what the valid control seed
+`epfl6-single-20261102a` already ran with.
