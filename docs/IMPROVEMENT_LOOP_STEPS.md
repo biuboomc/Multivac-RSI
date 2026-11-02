@@ -121,7 +121,24 @@ hang off the round, and only one of them is done:
 | `control/layer/history.json` is shaped `rounds[].score` | **not done**. Re-shaping it to steps is a migration of a file live runs are writing |
 | the layer boundary is `layer_boundary_held` / `layer_boundary_released` | **not done**. Still one boundary per round, not one per position |
 
-And nothing executes a `LoopStructure`: there is no runner that walks
-`steps()`, calls each operation's plugin and hands the declared inputs over.
-This is the structure, its steps, its recursion and the widened view. Dividing
-the round into executed steps is the next change and the expensive one.
+And no runner walks a `LoopStructure`: nothing iterates `steps()`, dispatches
+each operation and hands the declared inputs over. Dividing the round into
+executed steps is still the next change and the expensive one.
+
+**One of the three performers is now executed.** `rsiplat/human_step.py` runs a
+position whose performer is `HUMAN` — it opens the request where a person or an
+external system can reach it, waits to a configurable deadline, and records
+`returned`, `declined` or `unreturned`. It accepts an `AGENT` position too, and
+refuses a `PLUGIN` one, because a plugin runs on the platform's clock and the
+desk exists for work that does not. So `human_operation()` has a caller at
+last; what is still missing is the runner that would reach it on its own,
+rather than a caller passing it one operation and one `Step`. See
+`docs/DSH_INSTRUCTION_PATH.md`.
+
+That execution path is also why `Performer` staying closed costs nothing. Work
+done outside the platform does not need a fourth value: an experiment deployed
+for real *is* `HUMAN`, since the platform decides neither when it returns nor
+whether what it reports is true, and it is paid for in the world rather than in
+GPU-seconds. `Operation.by_a_person` names such a position and
+`LoopStructure.waits_on_a_person` finds one at any depth, so a runner can know
+before it commits a lease that this loop holds a step it does not drive.
