@@ -661,11 +661,11 @@
           "reading": "TurboMind's greedy decode reproduces the reference implementation exactly on this checkpoint. As with sglang, the answers are not correct and that is the checkpoint's doing: it ignores its input and returns memorised answer-fact text, identically under transformers."
         }
       },
-      "status": "adapter_unverified",
+      "status": "smoke_verified",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
-        "a platform adapter now exists (rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter) and a run configuration can select it by name, but it has never been run against a real model, so the status is adapter_unverified and not smoke_verified",
-        "no instruction-following checkpoint on this cluster, so serving quality is unmeasured: only engine faithfulness and throughput are",
+        "the platform adapter (rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer and exec path on 2026-11-02, 8 items, 144 measured completion tokens, all eight answers right (artifacts/adapter-smoke/lmdeploy.json) -- so the status is smoke_verified. It is not implemented: no run has selected it, and only turbomind, n=1, tp=1 and the qwen3 family have been exercised",
+        "serving quality is still unmeasured, and the throughput above is the library's own rather than the adapter's: the adapter records no generation time, so a tokens/s cannot be read out of one of its runs. The claim that this cluster holds no instruction-following checkpoint was wrong -- Qwen3-4B-Instruct-2507 is one, and the adapter smoke used it",
         "only the TurboMind backend was exercised; the PyTorch backend and the quantisation paths lmdeploy is chosen for (AWQ, KV-cache INT) are untested",
         "the transformers upgrade to 5.22.1 is unreconciled with the 4.57.1 that the sglang lock installs, so the two inference locks cannot share one image either"
       ],
