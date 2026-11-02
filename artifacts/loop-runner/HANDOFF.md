@@ -1,8 +1,9 @@
 # Handoff: the first runs executed by the platform's own loop runner
 
 Written before the first submit so that a job found running by somebody else can
-be identified without this session. All three were submitted 2026-11-03 02:19
-from HEAD 2694a4e7, one round each, with the held-out split switched off.
+be identified without this session. Three were submitted 2026-11-03 02:19 from HEAD
+2694a4e7, one round each; a fourth at 02:32, two rounds. The held-out split is
+switched off in all of them.
 
 Every job below is a **loop-runner demonstration**, not an epfl6 arm. It exists
 to find out whether `rsiplat.loop_runner` -- new, and the first thing in the
@@ -78,6 +79,7 @@ is "did the platform execute the positions", not "is the algorithm better".
 | `looprunner-hillclimb-20261103a-71380931` | `examples/algorithm_packages/rsihub_hill_climb.json`, 1 round, no held-out split | the fine-grained path end to end through the platform's runner; six operators, each handed its declared inputs |
 | `looprunner-opro-covers-20261103a-77957275` | `examples/algorithm_packages/flashrsi_opro.json`, 1 round | the coarse-grained path: one `change` operation covering observe, change and experiment, run **once**, credited three times |
 | `looprunner-layered-20261103a-80195033` | `examples/algorithm_packages/rsihub_hill_climb_layered.json`, 1 round | a layer as an operation: the whole hill-climb cycle as the `newloop` of one upper-cycle operation, `depth` 2, nested step ids |
+| `looprunner-hyperagents-20261103a-42658101` | `examples/algorithm_packages/rsihub_hyperagents.json`, 2 rounds | the recipe that fills five of the six positions, including the `observe->change` connection no stage name reaches and the two guardrails that can stop a lap |
 
 Rows are added as jobs are submitted; a row with no `rjob get` state was planned
 and may never have been submitted.
@@ -106,7 +108,8 @@ written into a committed file. It caps the job at 4 CPUs.
 
 ## Results, as measured 2026-11-03
 
-All three jobs reported `Succeeded`. One round each, held-out split off, so
+All four jobs reported `Succeeded`. One round each except hyperagents, which
+had two, and the held-out split off in all of them, so
 these are not algorithm measurements: the baseline is the comparison point that
 says the objective is unchanged, and everything else is about what the runner
 did.
@@ -116,8 +119,9 @@ did.
 | hillclimb | 1.577306 | 1.577306 (the baseline won) | 3 | 2 | 2 |
 | opro-covers | 1.577306 | **1.563799** | 122 | 2 | 121 |
 | layered | 1.577306 | 1.577306 (the baseline won) | 3 | 2 | 2 |
+| hyperagents | 1.577306 | 1.577306 (the baseline won) | 5 | 3 | 3 |
 
-`baseline.gate.mean_lut_ratio` came out at 1.5773059818086757 in all three,
+`baseline.gate.mean_lut_ratio` came out at 1.5773059818086757 in all four,
 which is the 1.577306 already on record for this task. OPRO's best gate score
 is 1.5637985612024479, the same value its 2026-11-02 run reached under the
 package's own harness -- same seed, same probe budget, now through the
@@ -150,6 +154,15 @@ The lap's free positions are `observe->change` and `change->experiment` and
 nothing else, which are the two positions no stage name fills in either
 framework. Before `covers`, that same configuration reported observe and
 experiment as free, which read as "nobody does this".
+
+**Five of the six positions execute.** `looprunner-hyperagents-20261103a`
+ran eleven steps per round: select, rollout, analyze at observe, `policy_update`
+at observe->change -- the connection no RSIHub stage name reaches -- mutate at
+change, validate and novelty at change->experiment, then gate, record and
+reflect at experiment->observe, with the framework-owned evaluation between the
+last two groups. Both rounds' candidates were worse than the parent and the
+gate discarded them, so neither guardrail had to stop a lap; `stopped` is empty
+in both.
 
 **A layer is an operation.** `looprunner-layered-20261103a` ran the whole
 `hill_climb` cycle as a nested lap: `depth` 2, six steps named
