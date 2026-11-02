@@ -692,7 +692,15 @@ class LayerCoordinator:
             if act["state"] != "open":
                 return
             if not decision.get("auto"):
-                act["turns"] += 1  # the Agent decided inside a turn that has not ended yet
+                # The Agent decided inside a turn that has not ended yet, so
+                # layer.turn_end never ran for it and never credited it. It
+                # plainly answered -- it issued this very gate call -- and
+                # leaving it uncredited made a real decision read
+                # answered_turns 0, which is the signal for an activation
+                # nobody spoke in. Seen live: epfl6-layered-20261102c L1 a001
+                # closed turns 1, answered_turns 0 on a grounded pass.
+                act["turns"] += 1
+                act["answered_turns"] += 1
             try:
                 record = self._decision_record(act, decision)
                 self.ledger.record_decision(record)

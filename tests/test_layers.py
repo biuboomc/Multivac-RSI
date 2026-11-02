@@ -799,3 +799,29 @@ def test_a_pass_needs_its_grounds_just_as_a_commit_needs_its_note(tmp_path):
     assert coordinator.current is not None, "a refused pass leaves the activation open"
     coordinator.pass_("the base solver is still improving on its own")
     assert coordinator.activations[-1]["decision"]["outcome"] == "declined"
+
+
+def test_the_turn_an_agent_decides_inside_counts_as_answered(tmp_path):
+    """A real decision must not read like an activation nobody spoke in.
+
+    ``layer.turn_end`` credits a turn that answered, but an Agent that decides
+    inside a turn never ends that turn, so the credit never happened and the
+    decision closed with ``answered_turns`` 0 -- the same number a stall
+    writes. Seen live: ``epfl6-layered-20261102c`` L1 ``a001`` closed
+    ``turns 1, answered_turns 0`` on a pass whose note read "Round 1 improved
+    1.577->1.273 ... No harness problem evident; keep v000."
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    coordinator.pass_("round 1 improved on its own; no harness problem evident")
+    record = coordinator.activations[-1]
+    assert record["turns"] == 1 and record["answered_turns"] == 1
+    assert record["decision"]["outcome"] == "declined"
+
+    # An activation the Host closed is still uncredited, which is the point.
+    coordinator.current = _open_activation("a002", round_=2)
+    for _ in range(3):
+        coordinator.turn_end(answered=False)
+    stalled = coordinator.activations[-1]
+    assert stalled["answered_turns"] == 0
+    assert stalled["decision"]["outcome"] == "no_decision"

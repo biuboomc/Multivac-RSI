@@ -702,3 +702,44 @@ agent stdout, because at its snapshot every one of those came out as
     CLOSED a002 decision=pass outcome=None answered=None
 
 -- which is the whole reason that run was reported as the mechanism working.
+
+### Correction: read `auto` first, not `answered_turns`
+
+Two sections above tell you to read `answered_turns: 0` as "the layer never
+spoke". **That is wrong on its own, and the live run proved it.**
+
+`epfl6-layered-20261102c` L1 activation `a001` closed with
+
+    turns 1  answered_turns 0  decision.kind pass  auto absent
+    note: "Round 1 improved 1.577->1.273 with sound process (notes, one change
+           per attempt, dev checks, timeout stress test). No harness problem
+           evident; keep v000."
+
+That is a real, grounded decision by a layer agent that plainly ran, and it
+read `answered_turns: 0`. The cause: `layer.turn_end` is what credits a turn
+that answered, and an Agent that decides *inside* a turn never ends that turn,
+so the credit never happened. Fixed at HEAD -- `_close` now credits the turn a
+non-auto decision was made in -- but **seed `c` runs snapshot `aa89de43` and
+will keep showing `answered_turns: 0` on every real decision.**
+
+So for seed `c`, and for any run at a snapshot before that fix:
+
+1. **`auto` absent or false --> a real decision.** The Agent issued it through
+   the gate. `kind` says which: `commit`, `revert` or `pass`.
+2. **`auto: true` --> the Host closed the activation.** Then, and only then,
+   `answered_turns: 0` means the layer never spoke, and `kind: "stalled"`
+   (snapshot `aa89de43` or later) says so directly.
+3. A non-empty `note` on an `auto`-absent record is the grounds, and is the
+   best single piece of evidence that the engine ran.
+
+At HEAD the ledger makes this unambiguous without the rule: `outcome` is
+`selected`, `declined` or `no_decision`, and only the last can have no
+grounds.
+
+### What this activation settles
+
+The layer worker image fix is confirmed from the live run, not only from the
+image probes: a layer agent on
+`{site:registry}/rsiplat-agent-runner@sha256:5e94acc8...` took a turn, read
+the round's score, and wrote a grounded decision. On `e3b81a22` the same code
+produced "claude-code engine is not installed" 120 times.
