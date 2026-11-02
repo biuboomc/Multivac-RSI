@@ -468,3 +468,52 @@ To reach the pods by hand, every `rjob` verb except `submit` needs
 `KUBEBRAIN_NAMESPACE=<cpu_namespace>` in its environment — `list`, `get`,
 `events`, `logs`, `stop` and `delete` have no namespace flag, so without the
 variable `rjob get` prints nothing and `rjob delete` answers "non-existent".
+
+## Image probe jobs, 2026-11-02 (third attempt)
+
+Purpose: `epfl6-layered-20261102b` produced **no layering at all** because the
+layer agents ran on `rsiplat-agent-runner@sha256:e3b81a22`, which has no
+`claude` binary, while `epfl6_layer_opus55.json` sets `agent.harness =
+claude-code`. Confirmed from that run's own
+`control/run_config.json`:
+
+    LAYER agent harness = claude-code
+    LAYER agent image   = .../rsiplat-agent-runner@sha256:e3b81a22...
+    base_patch[0] image = .../account_images@sha256:85a8832f...
+
+The fragment changes the harness and never changes the image, so the layer
+inherits the run config's default `rsiplat-agent-runner` pin.
+
+Before picking a replacement image I am verifying the engine is present rather
+than assuming. There is no docker access on the control host
+(`/var/run/docker.sock` permission denied) and no skopeo/crane, so the only way
+to look inside an image is to run a pod from it.
+
+### Jobs
+
+| job name | image | what it checks |
+|---|---|---|
+| `epfl6-imgprobe-user85a8` | `{site:user_images}@sha256:85a8832f...` | the image the working single-layer arm used |
+| `epfl6-imgprobe-runner5e94` | `{site:registry}/rsiplat-agent-runner@sha256:5e94acc8...` | the image the known-good ai4ai **layer** fragment pins |
+
+Both are CPU-only probes: `--gpu 0 --cpu 1 --memory 2048`,
+`--charged-group={site:cpu_charged_group} --namespace={site:cpu_namespace}
+--private-machine=group`. Each runs one shell command and exits in seconds.
+
+### How to read the result
+
+    KUBEBRAIN_NAMESPACE={site:cpu_namespace} rjob logs job <job name>
+
+A usable layer image prints a path for `claude` (expected
+`/opt/harness/bin/claude`), a `claude --version`, and an `ssh` client (the layer
+needs `lower_ssh`). Missing `claude` disqualifies the image for a layer agent.
+
+### Arm / run id these feed
+
+The chosen digest goes into `examples/config_fragments/epfl6_layer_opus55.json`
+as `agent.worker.image`, which is the layered arm of the epfl6 layering
+experiment (`layered_epfl_lut6_synthesis` + `--patch
+rjob_cpu_shared_pool_layer --patch epfl6_layer_opus55 --patch
+epfl6_layered_l0`). Run ids are `epfl6-layered-20261102*`.
+
+Do not delete these probe jobs; they auto-delete.
