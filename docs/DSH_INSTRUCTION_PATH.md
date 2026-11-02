@@ -229,12 +229,23 @@ are stood in for (the agent, and the external reporter) and the files whose
 absolute paths were rewritten so the artifact carries nothing about one
 machine.
 
-What the committed artifact shows: lap 1 returns `1.401` from outside and is
-recorded unbilled and marked `real_deployment`; lap 2 is never answered and
-ends `unreturned` with nothing recorded; the skill the loop produced is copied
-into `harness-we-ship` and verified; a weights object is written back by
-reference and recorded as unconfirmed; pooling the reported number with a
-sealed one is refused.
+What the committed artifact shows:
+
+* lap 1 returns `1.401` from outside, recorded unbilled and marked
+  `real_deployment`;
+* lap 2 is never answered and ends `unreturned` after a real three-second
+  deadline, with nothing recorded, because silence is not a measurement;
+* **both branches of step 4 on one desk** — the agent's own measure runs
+  through the same `OutsideDesk` as performer `AGENT` and lands on the same
+  version marked `agent_set` (`1.38`, beside the reported `1.401`);
+* pooling those two real rows is refused, and so is pooling all three kinds
+  once a sealed row is added — the sealed one is constructed for that purpose
+  and the artifact says so, because this script measures nothing with a sealed
+  measure;
+* the skill the loop produced is copied into `harness-we-ship` and verified;
+* a weights object is written back by reference and recorded as unconfirmed;
+* writing an older version back after its location was overwritten is refused
+  and the destination is untouched.
 
 ## Not built
 
@@ -253,9 +264,12 @@ sealed one is refused.
   installed on the control host, so nothing here is evidence that an agent
   produces a good breakdown — only that a breakdown produced in that shape is
   accepted.
-* **The `agent_set` branch has no demonstration.** It is tested
-  (`test_the_agent_branch_is_the_same_desk_with_a_different_kind_of_claim`) and
-  uses the same desk with `agent_set` evidence, but no run has exercised it.
+* **No breakdown can declare both branches at once.** A `Breakdown` names one
+  source for its measure, so a run is sealed, or agent-set, or
+  real-deployment. The demonstration exercises the agent branch outside the
+  breakdown for that reason. Whether one loop should be allowed to take a
+  measure from two sources — and what that would mean, given that the two
+  cannot be compared — is not decided.
 * **Nothing enforces the write-back at the end of a run.** `write_back()` has
   to be called; no boundary calls it, and no run configuration declares a
   target that the platform acts on.

@@ -14,14 +14,14 @@
       "candidate"
     ],
     "deadline_s": 3.0,
-    "opened_at": 1793603402.504764,
-    "expires_at": 1793603405.504764,
+    "opened_at": 1793603872.155286,
+    "expires_at": 1793603875.155286,
     "note": ""
   },
   "value": null,
-  "waited_s": 3.0023341178894043,
+  "waited_s": 3.0024852752685547,
   "reported_by": "",
-  "reported_at": 1793603405.5070982,
+  "reported_at": 1793603875.1577713,
   "note": "no result was deposited within 3s",
   "evidence_kind": "real_deployment"
 }

@@ -1,0 +1,8 @@
+{
+  "schema_version": "rsiplat.human_step.v1",
+  "step": "round/1/experiment/0",
+  "reported_by": "agent",
+  "note": "my own measure: mean ratio over the 12 instances I kept back",
+  "reported_at": 1793603875.3789423,
+  "value": 1.38
+}

@@ -34,7 +34,7 @@
       "name": "evaluation comes from outside the platform",
       "state": "ran",
       "position": "change->experiment",
-      "laps": "[{\"round\": 1, \"step\": \"round/1/change->experiment/0\", \"version\": \"dsh-instruction-harness@v0000\", \"outcome\": \"returned\", \"value\": 1.401, \"waited_s\": 0.22, \"evidence_kind\": \"real_deployment\", \"recorded\": {\"metric\": \"mean_lut_ratio\", \"billed\": false, \"evidence_kind\": \"real_deployment\"}}, {\"round\": 2, \"step\": \"round/2/change->experiment/0\", \"version\": \"dsh-instruction-harness@v0001\", \"outcome\": \"unreturned\", \"value\": null, \"waited_s\": 3.01, \"evidence_kind\": \"real_deployment\", \"recorded\": null}]",
+      "laps": "[{\"round\": 1, \"step\": \"round/1/change->experiment/0\", \"version\": \"dsh-instruction-harness@v0000\", \"outcome\": \"returned\", \"value\": 1.401, \"waited_s\": 0.23, \"evidence_kind\": \"real_deployment\", \"recorded\": {\"metric\": \"mean_lut_ratio\", \"billed\": false, \"evidence_kind\": \"real_deployment\"}}, {\"round\": 2, \"step\": \"round/2/change->experiment/0\", \"version\": \"dsh-instruction-harness@v0001\", \"outcome\": \"unreturned\", \"value\": null, \"waited_s\": 3.01, \"evidence_kind\": \"real_deployment\", \"recorded\": null}]",
       "reporter": "stood in for by this script, through human_step.report",
       "deadline": "3s here, 86400s by default",
       "note": "lap 2 got no answer and ended unreturned; nothing was recorded for it, because silence is not a measurement"
@@ -52,7 +52,9 @@
   ],
   "notes": [
     "step 2 has no check at all. What one would have to compare: the objective: does the metric and its direction measure the thing the instruction asked to improve, or a proxy for it | the scope: is the task package, and the split the result is taken on, the material the instruction was about | the budget: is what this run is allowed to spend what the instruction allowed it to spend | the bar: is 'better' here what the instruction would call better -- against which reference, by how much, measured on which split",
-    "the evidence guard refused the mixed pair: these results are 2 different kinds of claim (real_deployment, sealed) and must not be combined; a sealed measure, a measure the agent set itself and an observation from a real deployment are evidence for different things",
+    "the agent branch ran on the same desk: returned, 1.38 marked agent_set",
+    "the evidence guard, reported and agent-set together: refused: these results are 2 different kinds of claim (agent_set, real_deployment) and must not be combined; a sealed measure, a measure the agent set itself and an observation from a real deployment are evidence for different things",
+    "the evidence guard, all three kinds together: refused: these results are 3 different kinds of claim (agent_set, real_deployment, sealed) and must not be combined; a sealed measure, a measure the agent set itself and an observation from a real deployment are evidence for different things",
     "write-backs nobody can confirm: dsh-instruction-weights"
   ],
   "stood_in_for": {

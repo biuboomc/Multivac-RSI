@@ -59,7 +59,14 @@ from rsiplat.human_step import (  # noqa: E402
     Outcome,
     OutsideDesk,
     execute_human_step,
+    execute_outside_step,
     report,
+)
+from rsiplat.loop_structure import (  # noqa: E402
+    Performer,
+    Position,
+    Step,
+    agent_operation,
 )
 from rsiplat.improvement_object import (  # noqa: E402
     ObjectDeclaration,
@@ -322,25 +329,72 @@ def step_four(out: Path, breakdown: Breakdown, journal: Journal) -> tuple:
     return ledger, laps, declaration, candidates, run
 
 
-def the_guard(out: Path, ledger: VersionLedger, laps: list, journal: Journal) -> None:
+def the_other_branch(out: Path, ledger: VersionLedger, laps: list,
+                     run: Path, journal: Journal) -> list:
+    """The agent's own measure: the same desk, a different kind of claim.
+
+    Step four has two branches and they share one execution path. This is the
+    other one -- performer ``AGENT`` rather than ``HUMAN``, through the same
+    ``OutsideDesk``, marked ``agent_set`` rather than ``real_deployment``. It is
+    not part of the breakdown above, because a breakdown names one source for
+    its measure; it is run here so both branches are exercised and not only
+    described.
+    """
+    returned = next((lap for lap in laps if lap["outcome"] == "returned"), None)
+    if returned is None:  # pragma: no cover
+        return []
+    operation = agent_operation(
+        "score_with_my_own_measure",
+        inputs=("candidate",),
+        options={"asks": ("state the measure you are using and apply it to the "
+                          "candidate, then report the number"),
+                 "metric": "mean_lut_ratio", "objective": "minimize",
+                 "deadline_s": 2.0})
+    step = Step(round=1, position=Position.EXPERIMENT, index=0,
+                operation=operation.name, performer=Performer.AGENT)
+    desk = OutsideDesk(run / "outside")
+    answered = {"done": False}
+
+    def answer(seconds: float) -> None:
+        time.sleep(min(seconds, 0.2))
+        if not answered["done"]:
+            report(desk.root, step.id, value=1.38, reported_by="agent",
+                   note="my own measure: mean ratio over the 12 instances I kept back")
+            answered["done"] = True
+
+    result = execute_outside_step(operation, step, desk=desk, sleep=answer, poll_s=1.0)
+    recorded = result.record(ledger, returned["version"])
+    journal.notes.append(
+        f"the agent branch ran on the same desk: {result.outcome.value}, "
+        f"{result.value} marked {kind_of(recorded).value}")
+    return [r for r in ledger.results(returned["version"])]
+
+
+def the_guard(out: Path, ledger: VersionLedger, laps: list, rows: list,
+              journal: Journal) -> None:
     """The three kinds of evidence cannot land in one comparison."""
-    returned = [lap for lap in laps if lap["outcome"] == "returned"]
-    rows = ledger.results(returned[0]["version"]) if returned else []
     constructed = [{"metric": "mean_lut_ratio", "value": 1.926,
                     "detail": mark(EvidenceKind.SEALED)}]
-    try:
-        one_kind(list(rows) + constructed)
-        refusal = "NOT REFUSED -- this is a defect"
-    except EvidenceKindError as error:
-        refusal = str(error)
+    outcomes = {}
+    for label, group in (
+            ("reported and agent-set together", list(rows)),
+            ("all three kinds together", list(rows) + constructed)):
+        try:
+            outcomes[label] = "pooled as " + one_kind(group).value \
+                + " -- THIS IS A DEFECT"
+        except EvidenceKindError as error:
+            outcomes[label] = "refused: " + str(error)
     (out / "evidence_guard.json").write_text(json.dumps({
-        "what_this_is": ("a constructed pair, not a measurement: the sealed row is "
-                         "invented here only to show that pooling it with the "
-                         "reported one is refused"),
-        "reported": [r.to_dict() for r in rows],
+        "what_this_is": ("the two rows on the version are real -- one reported from "
+                         "outside, one the agent's own measure. The sealed row is "
+                         "constructed here, because this script measured nothing "
+                         "with a sealed measure; it exists only to show the "
+                         "three-way refusal"),
+        "recorded_on_the_version": [r.to_dict() for r in rows],
         "constructed_sealed": constructed,
-        "refusal": refusal}, indent=2) + "\n", encoding="utf-8")
-    journal.notes.append("the evidence guard refused the mixed pair: " + refusal)
+        "refusals": outcomes}, indent=2) + "\n", encoding="utf-8")
+    for label, verdict in outcomes.items():
+        journal.notes.append(f"the evidence guard, {label}: {verdict}")
 
 
 def step_five(out: Path, ledger: VersionLedger, laps: list, breakdown: Breakdown,
@@ -437,7 +491,8 @@ def main(argv=None) -> int:
     breakdown = step_one_and_two(out, journal)
     step_three(out, breakdown, journal)
     ledger, laps, declaration, candidates, run = step_four(out, breakdown, journal)
-    the_guard(out, ledger, laps, journal)
+    rows = the_other_branch(out, ledger, laps, run, journal)
+    the_guard(out, ledger, laps, rows, journal)
     step_five(out, ledger, laps, breakdown, declaration, candidates, run, journal)
 
     rewritten = sanitise(out)

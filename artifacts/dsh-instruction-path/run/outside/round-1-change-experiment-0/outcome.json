@@ -14,14 +14,14 @@
       "candidate"
     ],
     "deadline_s": 3.0,
-    "opened_at": 1793603402.2348764,
-    "expires_at": 1793603405.2348764,
+    "opened_at": 1793603871.8710196,
+    "expires_at": 1793603874.8710196,
     "note": ""
   },
   "value": 1.401,
-  "waited_s": 0.20994997024536133,
+  "waited_s": 0.21384048461914062,
   "reported_by": "fleet-operator",
-  "reported_at": 1793603402.4448264,
+  "reported_at": 1793603872.08486,
   "note": "two racks, 48 production netlists",
   "evidence_kind": "real_deployment"
 }
