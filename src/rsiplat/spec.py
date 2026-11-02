@@ -82,6 +82,16 @@ class BudgetSpec:
       RecursiveSubject / harness main loop. When a run deliberately sets
       ``max_concurrent_gpus=1``, the same-RSI deploy→deploy overlap exception
       may still raise the effective ceiling to 2 for that brief window.
+    * ``max_concurrent_eval_gpus`` — separate ceiling for host evaluation
+      (``Role.HEVAL``) leases. ``None`` (default) leaves evaluation inside
+      ``max_concurrent_gpus``, where the agent's own training can crowd out the
+      score that measures it — the one-HEVAL-past-the-ceiling exception exists
+      for exactly that case and cannot help at the platform cap. An integer
+      counts HEVAL leases against this ceiling instead and removes them from
+      the ``max_concurrent_gpus`` sum, so what the agent trains with and what
+      the platform measures with no longer draw on one allowance. The two
+      ceilings must still sum to at most ``PLATFORM_MAX_CONCURRENT_GPUS``:
+      separating them is not a way to ask for more GPUs.
     * ``max_cpu_per_lease`` — single request CPU ceiling; ``None`` (default)
       sets none
     * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
@@ -99,7 +109,28 @@ class BudgetSpec:
     # Host/Gateway resource ceilings (defaults 1 / 4).
     max_gpu_per_lease: int = 1
     max_concurrent_gpus: int = 4
+    max_concurrent_eval_gpus: int | None = None
     max_cpu_per_lease: float | None = None
+
+    def __post_init__(self) -> None:
+        cap = self.max_concurrent_eval_gpus
+        if cap is None:
+            return
+        if int(cap) < 0:
+            raise ValueError("max_concurrent_eval_gpus cannot be negative")
+        total = int(self.max_concurrent_gpus) + int(cap)
+        if total > PLATFORM_MAX_CONCURRENT_GPUS:
+            raise ValueError(
+                f"max_concurrent_gpus={self.max_concurrent_gpus} + "
+                f"max_concurrent_eval_gpus={int(cap)} = {total} exceeds the platform "
+                f"ceiling of {PLATFORM_MAX_CONCURRENT_GPUS}; separating the two "
+                "allowances does not raise the total"
+            )
+
+
+#: Absolute concurrent-GPU ceiling for one run, whatever the budget asks for.
+#: ``max_concurrent_gpus`` and ``max_concurrent_eval_gpus`` sum to at most this.
+PLATFORM_MAX_CONCURRENT_GPUS = 4
 
 
 DEFAULT_WORKER_DENYLIST: tuple[str, ...] = (

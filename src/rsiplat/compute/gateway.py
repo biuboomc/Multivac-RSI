@@ -394,12 +394,24 @@ class PolicyGateway:
         """Leases this gateway holds that have not reached a terminal state."""
         return [str(live.rec.id) for live in list(self._live.values()) if not live.rec.state.terminal]
 
-    def _active_gpu_sum(self) -> int:
+    def _active_gpu_sum(self, *, only: tuple = (), skip: tuple = ()) -> int:
+        """GPUs held by live leases, optionally restricted by lease role.
+
+        ``only`` counts just those roles; ``skip`` leaves them out. With
+        neither, every live lease counts — the behaviour every caller that
+        does not separate evaluation from work relies on.
+        """
         occupy = self._occupying_gpu_states()
         total = 0
         for live in self._live.values():
-            if live.rec.state in occupy:
-                total += max(0, int(live.rec.spec.gpu))
+            if live.rec.state not in occupy:
+                continue
+            role = live.rec.spec.role
+            if only and role not in only:
+                continue
+            if role in skip:
+                continue
+            total += max(0, int(live.rec.spec.gpu))
         return total
 
     def _is_deploy_handover_overlap(self, spec: LeaseSpec) -> bool:
@@ -512,18 +524,33 @@ class PolicyGateway:
                 "refuse — no silent clamp",
                 "resource_limit",
             )
-        held = self._active_gpu_sum()
-        ceiling = conc
-        if self._is_deploy_handover_overlap(spec):
-            ceiling = max(conc, 2)
-        elif self._is_heval_score_overlap(spec):
-            # One host HEVAL GPU past the run ceiling, never past 4.
-            ceiling = min(4, conc + 1)
+        eval_cap = getattr(budget, "max_concurrent_eval_gpus", None)
+        if eval_cap is not None and spec.role is Role.HEVAL:
+            # Evaluation has its own allowance, so training cannot crowd out
+            # the score that measures it. Still a ceiling, not a bypass.
+            held = self._active_gpu_sum(only=(Role.HEVAL,))
+            ceiling = int(eval_cap)
+            limit_name = "max_concurrent_eval_gpus"
+            limit_shown = int(eval_cap)
+        else:
+            # Work leases never count evaluation against themselves once
+            # evaluation has an allowance of its own.
+            skip = (Role.HEVAL,) if eval_cap is not None else ()
+            held = self._active_gpu_sum(skip=skip)
+            ceiling = conc
+            limit_name = "max_concurrent_gpus"
+            limit_shown = conc
+            if self._is_deploy_handover_overlap(spec):
+                ceiling = max(conc, 2)
+            elif eval_cap is None and self._is_heval_score_overlap(spec):
+                # One host HEVAL GPU past the run ceiling, never past 4. Only
+                # needed while evaluation shares the work allowance.
+                ceiling = min(4, conc + 1)
         if held + asked > ceiling:
             self._reject(
                 rec,
                 self._cap_reason(
-                    f"max_concurrent_gpus={conc} exceeded "
+                    f"{limit_name}={limit_shown} exceeded "
                     f"(held={held} + asked={asked}); refuse — no silent clamp"
                 ),
                 "resource_limit",

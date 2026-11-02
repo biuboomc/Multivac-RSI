@@ -22,10 +22,23 @@ class ComputeAccountingGroup:
         active = [live for member in self.gateways for live in member._live.values()
                   if not live.rec.state.terminal or not live.accounted]
         limits = self.budget.spec
-        held = sum(live.rec.spec.gpu for live in active)
-        if spec.gpu > limits.max_gpu_per_lease or held + spec.gpu > limits.max_concurrent_gpus:
+        from rsiplat.compute.lease import Role
+
+        # Evaluation keeps its own allowance here too, or the separation would
+        # hold for one gateway and leak the moment a run has several.
+        eval_cap = getattr(limits, 'max_concurrent_eval_gpus', None)
+        if eval_cap is None:
+            held = sum(live.rec.spec.gpu for live in active)
+            ceiling = limits.max_concurrent_gpus
+        elif spec.role is Role.HEVAL:
+            held = sum(live.rec.spec.gpu for live in active if live.rec.spec.role is Role.HEVAL)
+            ceiling = int(eval_cap)
+        else:
+            held = sum(live.rec.spec.gpu for live in active if live.rec.spec.role is not Role.HEVAL)
+            ceiling = limits.max_concurrent_gpus
+        if spec.gpu > limits.max_gpu_per_lease or held + spec.gpu > ceiling:
             gateway._reject(record, 'shared root GPU ceiling exceeded', 'resource_limit',
-                            retryable=held > 0 and spec.gpu <= min(limits.max_gpu_per_lease, limits.max_concurrent_gpus))
+                            retryable=held > 0 and spec.gpu <= min(limits.max_gpu_per_lease, ceiling))
         if len(active) >= limits.max_concurrent_leases:
             gateway._reject(record, 'shared root concurrent lease ceiling exceeded', 'quota', retryable=True)
         # Terminal lease receipts are charged once by the root Budget; pending
