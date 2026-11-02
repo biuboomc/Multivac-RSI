@@ -207,12 +207,25 @@ namespace the ssh answers `SSH_OK`; with the workspace namespace it answers
 
 ## Things that will mislead you if nobody wrote them down
 
-**The test suite flakes under load, in both directions.** Five agents were
-running the full suite at once on this control host. One pass showed two
-failures at about 9%; the next pass over the same tests in the same order
-(`-p no:randomly`) showed none. Do not read a single failing pass as a
-regression without re-running it alone, and do not read one clean pass as
-proof either.
+**The test suite fails nondeterministically under load, and the position is
+the evidence.** Five agents were running the full suite at once on this
+control host. Two passes with `-p no:randomly`, so the collection order is
+identical, failed at different places: one failed first at test 311 (twelve
+failures in all), the next failed at tests 688 and 689 and nowhere earlier.
+Same order, different tests, so these are contention rather than a
+regression -- the suites share `/var/tmp`, ports, and a site profile that
+other agents rewrite while tests read it.
+
+Count the `F` characters across the whole progress output, not the tail; a
+`grep` for `^FAILED` finds nothing until the run ends, which makes a failing
+run look clean. And compare the *offsets* between two passes before calling
+anything either a flake or a regression:
+
+    tr -d '\n' < suite.log | sed 's/\[ *[0-9]*%\]//g' | tr -d ' ' \
+      | grep -obE 'F' | cut -d: -f1
+
+Do not read a single failing pass as a regression without re-running the named
+tests alone, and do not read one clean pass as proof either.
 
 **pytest wipes `--basetemp` when it starts.** A log written inside the
 basetemp disappears the moment the run begins, and the run then looks like it
