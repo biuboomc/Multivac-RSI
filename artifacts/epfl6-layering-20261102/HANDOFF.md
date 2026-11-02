@@ -80,7 +80,15 @@ run id.
 | run id | arm | submitted (UTC) | agent pod | code |
 |---|---|---|---|---|
 | `epfl6-single-20261102a` | single-layer | 2026-11-02T07:00:04Z | `epfl6-agent-20261102-150004-bccca6-5310850` | `7c23eeb8` |
-| `epfl6-layered-20261102a` | layered (3) | 2026-11-02T~08:2?Z | `layered-epfl6-*` / `epfl6-agent-*` / `epfl6-eval-*` | `d84ba616` |
+| `epfl6-layered-20261102a` | layered (3) | 2026-11-02T08:15:49Z | **died at startup, no pods** | `2801d61a` |
+| `epfl6-layered-20261102b` | layered (3) | 2026-11-02T~08:4?Z | `epfl6-agent-*` / `epfl6-eval-*` | `bc31bb51` |
+
+Seed `a` created nothing: it failed in `LayerEvaluation.__init__` with
+`unexpected keyword argument evaluator_compute`, because
+`rjob_cpu_shared_pool` is single-layer-shaped. Its records are kept at
+`<records_root>/epfl6-layered-20261102a` as the evidence that `--check-only`
+passes on a config that cannot start. Seed `b` is the same arm with
+`rjob_cpu_shared_pool_layer`.
 
 The layered seed was launched only after the single-layer one reached a scored
 attempt (`att-c6de62c2fe`, 08:06:26Z), which was the precondition in the work
