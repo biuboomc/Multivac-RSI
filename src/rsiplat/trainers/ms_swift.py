@@ -31,6 +31,25 @@ at a path chosen by a clock; the adapter pins it to ``false`` and the
 checkpoint is ``<output>/checkpoint-<step>``. ``validate_result`` reads that
 back, and which files it requires there follows ``tuner_type``: a full
 fine-tune writes a model, and every other tuner writes a PEFT adapter.
+
+The command is not ``swift sft`` on its own, and that is the fourth thing
+ms-swift's own behaviour forces. Every time it saves, ms-swift points
+``<output_dir>/last-checkpoint`` at the checkpoint it just wrote, with no
+argument to turn it off (``swift/trainers/mixin.py`` calls
+``_update_last_checkpoint_symlink`` from ``_save_checkpoint`` unconditionally;
+``create_checkpoint_symlink`` is a different, additional feature). A unit
+cannot hand a link back: the confined download tars the output tree and
+refuses any member that is not a regular file or a directory, so an
+``ms_swift`` run that had trained for its six steps and written its adapter
+lost the whole output to ``artifact download cannot contain unsafe members``.
+So the configured command is ``python -c <prelude> {output} {config:recipe}``:
+the prelude runs ``swift.cli.main sft`` on that recipe, then removes any
+symlink under the output and says which, and exits with the training
+command's own status. The link points at a sibling inside the tree and
+carries nothing the tree does not already carry, so removing it loses no
+evidence -- ``validate_result`` finds the checkpoint by sorting the directory
+either way. A configuration that supplies its own ``command`` takes that
+responsibility back along with it.
 """
 from __future__ import annotations
 
@@ -57,6 +76,22 @@ _MESSAGE_COLUMNS = ('conversation', 'conversations', 'messages')
 _QUERY_COLUMNS = ('query', 'prompt', 'input', 'instruction', 'question', 'problem')
 _RESPONSE_COLUMNS = ('response', 'answer', 'output', 'targets', 'target', 'answer_key',
                      'answers', 'solution', 'text', 'completion', 'content')
+
+
+#: Runs the SFT command, then takes the links out of the output. ``{output}``
+#: and ``{config:recipe}`` are bound by the training bootstrap, which
+#: substitutes only whole argv elements, so both are passed as their own.
+_RUN = '''import os,pathlib,subprocess,sys
+output=pathlib.Path(sys.argv[1]);recipe=sys.argv[2]
+output.mkdir(parents=True,exist_ok=True)
+code=subprocess.run([sys.executable,'-m','swift.cli.main','sft',recipe],check=False).returncode
+for base,directories,files in os.walk(output,followlinks=False):
+    for name in directories+files:
+        path=pathlib.Path(base,name)
+        if path.is_symlink():
+            print('removed output link '+str(path.relative_to(output)),flush=True);path.unlink()
+sys.exit(code)
+'''
 
 
 def _first_record(path: Path):
@@ -104,7 +139,7 @@ class MsSwiftAdapter:
         object.__setattr__(self,'dependencies',freeze_json(pins))
         object.__setattr__(self,'env',freeze_json(self.env))
         object.__setattr__(self,'command',tuple(self.command) if self.command is not None else
-                           (self.python,'-m','swift.cli.main','sft','{config:recipe}'))
+                           (self.python,'-c',_RUN,'{output}','{config:recipe}'))
         if '{config:recipe}' not in self.command:raise ValueError('ms-swift command must bind the prepared recipe')
 
     def capabilities(self):

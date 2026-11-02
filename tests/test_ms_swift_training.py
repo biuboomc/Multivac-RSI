@@ -92,7 +92,10 @@ def plan_for(host, adapter, refs, recipe=None):
 def test_frozen_plan_runs_the_swift_cli_and_collects_a_tuner_checkpoint(prepared):
     host, adapter, refs, _ = prepared
     plan = plan_for(host, adapter, refs)
-    assert plan.command[1:] == ('-m', 'swift.cli.main', 'sft', '{config:recipe}')
+    # The prelude runs the CLI and then takes ms-swift's last-checkpoint
+    # symlink out of the output, which a unit cannot hand back.
+    assert plan.command[1] == '-c' and plan.command[3:] == ('{output}', '{config:recipe}')
+    assert "'-m','swift.cli.main','sft',recipe" in plan.command[2]
     assert plan.input_path('data').endswith('/dataset.jsonl')
     assert plan.metadata['output_format'] == 'peft-adapter'
     result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
