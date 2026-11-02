@@ -171,6 +171,57 @@ part of the pod ssh principal. Measured 2026-11-02: with the pod's own
 namespace the ssh answers `SSH_OK`; with the workspace namespace it answers
 `Permission denied (publickey)`.
 
+## Things that will mislead you if nobody wrote them down
+
+**The test suite flakes under load, in both directions.** Five agents were
+running the full suite at once on this control host. One pass showed two
+failures at about 9%; the next pass over the same tests in the same order
+(`-p no:randomly`) showed none. Do not read a single failing pass as a
+regression without re-running it alone, and do not read one clean pass as
+proof either.
+
+**pytest wipes `--basetemp` when it starts.** A log written inside the
+basetemp disappears the moment the run begins, and the run then looks like it
+never started. Keep the log somewhere else.
+
+**A detached launch loses its redirect often enough to matter.** Starting a
+long run as `setsid ... > log &` over ssh sometimes leaves a running process
+and no log file. Put the redirect inside a small wrapper script that the
+process itself `exec`s, so the redirect belongs to the script and not to the
+ssh shell. `run_suite.sh` next to the logs is the pattern.
+
+**`/` on the control host is the scarce resource, and inodes run out before
+bytes.** A dead run's abandoned pytest basetemp held 44,666 inodes; removing
+it moved free inodes from 1.22M to 1.83M and freed about 293 MB on a
+filesystem with under 600 MB left. Check `df -i /` as well as `df -h /`, and
+remove your own basetemp when you are done.
+
+## The readiness timeout does not bound provisioning
+
+Worth fixing, and not fixed here. In `ctrl-epfl6-20261101b` the lease went
+`null` -> `starting` -> `gone` and stayed `starting` for 13 h 54 m, with
+`ready_timeout_s` set to 7200. `RjobRlaunchBackend._wait_running` does honour
+that deadline, so whatever waited those fourteen hours was not inside it: the
+lease is polled for its state from above, and nothing up there bounds how long
+`starting` may last.
+
+This is distinct from an inactivity deadline and distinct from the
+power-based watchdog, which cannot see it at all -- epfl6 is CPU-only and has
+no GPU power signal. A provisioning deadline is the missing piece. The ai4ai
+agent owns it.
+
+## Cluster state left behind
+
+The three abandoned pods named in the work order
+(`epfl6-agent-20261101-224605-cadc85-66228133`,
+`tasr26-agent-20261101-225103-957b50-64966469`,
+`iea37-agent-20261101-225601-3d1d6e-62801714`) were each confirmed STOPPED
+with no node bound, then deleted. Their `ledger.jsonl` files stay on shared
+storage, which is where the fourteen hours is actually recorded.
+
+Every probe job created while establishing the submit form was deleted; a
+`rjob list` in both namespaces shows no `nsprobe-*` remaining.
+
 ## Stopping a run
 
     PYTHONPATH=src python3 -m rsiplat.runs stop <run_id>
