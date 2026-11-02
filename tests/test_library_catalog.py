@@ -175,7 +175,7 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 55
-    assert len(library_catalog.proven()) == 17
+    assert len(library_catalog.proven()) == 18
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"

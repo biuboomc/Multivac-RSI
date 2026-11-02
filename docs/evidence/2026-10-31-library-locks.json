@@ -30,9 +30,10 @@
         "separates_relevant_from_irrelevant": true,
         "wall_s": 14.3
       },
-      "status": "image_prepared",
+      "status": "adapter_unverified",
       "not_yet": [
-        "no platform evaluation adapter, so nothing a run config can select"
+        "a platform evaluation adapter now exists (rsiplat.evaluators.deepeval:DeepEvalAdapter) and a run configuration can select it by name, but it has never been run against the judge endpoint through that adapter, so the status is adapter_unverified and not smoke_verified",
+        "only AnswerRelevancyMetric is offered: the metrics that also need retrieval context are a different input contract and the bridge does not accept one"
       ]
     },
     {

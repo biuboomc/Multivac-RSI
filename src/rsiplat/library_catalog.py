@@ -558,15 +558,38 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
                  "metrics, test cases and regression tests for LLM applications and agents",
-                 status="image_prepared",
-                 notes="4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed"
-                       " offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the"
-                       " configured endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json)"
-                       ". Image built and pushed by digest to the operator's own repository on"
-                       " 2026-10-31, and prepare read every one of its package versions back out"
-                       " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                 status="adapter_unverified", entrypoint="rsiplat.evaluators.deepeval:DeepEvalAdapter",
+                 notes="4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed "
+                       "offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured "
+                       "endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json). Image built and "
+                       "pushed by digest on 2026-10-31, and prepare read every one of its package versions "
+                       "back out of the pushed image before accepting it "
+                       "(docs/evidence/2026-10-31-framework-images-pushed.json). A platform evaluation "
+                       "adapter now exists, registered in default_evaluation_registry as both an "
+                       "evaluation and an evaluation_backend beside lm_eval_harness and inspect_ai, so a "
+                       "run configuration can select it by name. What it scores is not a checkpoint: "
+                       "DeepEval's metrics judge answers, so the candidate is the frozen file of cases -- "
+                       "{'cases': [{id, input, actual_output}]} -- and the real model the result depends "
+                       "on is the judge endpoint. The library is never imported by the bridge: "
+                       "evaluator_runtime.python is the interpreter its prepared image supplies and the "
+                       "worker is handed to it with -c, which is why the worker re-checks the dependency "
+                       "versions itself instead of trusting the configuration that named them. Three "
+                       "refusals are its own. api_key in the target is refused outright, because the "
+                       "target is written into the run directory as evaluation_target.json and a key "
+                       "there would be a key on disk in the run tree; the configuration names an "
+                       "environment variable and the Host is checked for it before the library runs. "
+                       "threshold is in the protocol fingerprint, because moving it moves which answers "
+                       "count as passing. The judge's model and base_url are in it too, because a score "
+                       "from one judge is not a score from another. The adapter has NOT been run against "
+                       "a real model. What is exercised is its contract: the configuration refusals, the "
+                       "candidate identity check against the frozen submission, the worker's own "
+                       "dependency check and one score end to end through CommandEvaluationAdapter with a "
+                       "stub on the worker's PYTHONPATH -- a stub that scores from the answer rather than "
+                       "returning a constant, so a row-pairing mistake shows up as the wrong score "
+                       "(tests/test_deepeval_evaluation.py, 29 tests). The judge endpoint run that would "
+                       "make this smoke_verified is the next step: it needs a lease in the prepared image, "
+                       "because the 66 wheels are cp312 and this control host has only Python 3.10, so "
+                       "there is nowhere on it the library can be installed"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents",
                  status="library_locked",

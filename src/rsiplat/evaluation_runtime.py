@@ -59,6 +59,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     """Built-in evaluators and user plugins use the same factory contract."""
     from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
     from rsiplat.evaluators.inspect_ai import InspectAiAdapter
+    from rsiplat.evaluators.deepeval import DeepEvalAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -71,6 +72,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     registry.register("evaluation", "command", command_adapter)
     registry.register("evaluation", "lm_eval_harness", lm_eval_adapter)
     registry.register("evaluation", "inspect_ai", inspect_adapter)
+    def deepeval_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(DeepEvalAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "deepeval", deepeval_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -91,6 +95,12 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "vlm", "agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "inspect_ai", inspect_backend)
+    def deepeval_backend(target,runtime_context=None):
+        deepeval_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:deepeval_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="deepeval", modalities=frozenset({"llm", "agent"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "deepeval", deepeval_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)

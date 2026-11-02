@@ -15,17 +15,27 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **10** | 22 |
-| 合计 | **15** | 45 |
+| 评测 | **11** | 22 |
+| 合计 | **16** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）。
-其中 `ms_swift`、`sglang`、`lmdeploy` 是 2026-11-02 新写的三个适配器，状态是
-`adapter_unverified`——有代码、运行配置能按名字选它、契约校验走通了，但一次都没有对真模型
-跑过：为此准备的 GPU job 没能被调度，当天这个计费组提交的任何 pod 都没有被调度
-（调度器两种拒绝的原话见[库支持矩阵](LIBRARY_SUPPORT.md)）。
+加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`deepeval`）。
+
+`ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
+同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
+平台自己的 lease / 受限传输 / exec / 释放路径。两个推理适配器各 8 条用例、146 个 prompt token，
+completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步、收回了
+`checkpoint-6` 里一个 5,898,240 参数的 rank-8 LoRA。回执在 `artifacts/adapter-smoke/`，
+所以三项现在都是 `smoke_verified`。（这段原来写的是「一次都没有对真模型跑过，因为 GPU job
+没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
+那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
+
+`deepeval` 是同一天写的第四个，状态是 `adapter_unverified`——有代码、运行配置能按名字选它、
+契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
+那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10，
+所以判分那一跑必须在带着这个库的镜像里发生（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。
