@@ -174,14 +174,17 @@
 
 ### 仍是定义而无人调用
 
-- **`certify()`** 与 `CertifiedVerdict`：`GATE_LEVEL.products.certify_threshold`
-  是 True，`iteration_stop` 的 score 模式也确实在拿分数和阈值比
-  （`_complete_record` 里的 `iteration_stop.reached(...)`），但那次比较没有走
-  `certify()`，所以没有 `CertifiedVerdict` 被产生或记录。这是一个小而明确的缺口：
-  把 `_complete_record` 里那次比较换成 `certify(level, metric=..., value=...,
-  threshold=self.iteration_stop.threshold, direction=...)` 并把它 journal 出来，
-  就接上了。本轮没做，因为它要先决定「verdict 记在哪」（journal、receipt、
-  还是 `last_result`），而那是一个会被 Agent 看到的面的变化。
+- **`certify()`**（已接，但只有 score 停止条件的 run 会走到）：
+  `_complete_record` 里本来就在拿这一轮的聚合分数和停止阈值比
+  （`iteration_stop.reached`），而那次比较不产生任何可以读回的 verdict，只有
+  「设置 `_target_attempt_id`」这个副作用。现在 `_certify_round()` 用
+  `certify(GATE_LEVEL, ...)` 产生一个 `CertifiedVerdict` 并写进 journal
+  （`certified_verdict` 事件）。**拿 verdict 做什么没有变**——停止条件仍然在同一次
+  比较上决定，这里只是把它记下来。
+  **一个 stop 没声明 score 阈值就没有东西可认证**，所以不产生记录；今天大多数 run
+  是这样，epfl6 就是（它按 attempts 停）。AIME26 那类 score 停止的 run 会走到。
+  `certify` 自己会拒绝「不认证的级别」和「非有限分数」，这种拒绝被 journal 而不是
+  抛出：评测已经测完也已经计费了，为了留一条记录而丢掉这一轮不值得。
 - **`overlap_screen()`** 与 `OverlapReport`：只有 `SEALED_LEVEL` 开启它，而它需要
   「声明过的训练数据 id」与「评测集 id」两份清单。训练数据要成为一个 declared
   improvement object（第一节）才有前者，epfl6 的 data 对象声明的是文件而不是 id
@@ -261,9 +264,19 @@ split，更没法指名 split 的一部分**。所以「开放训练集的某个
 
 ---
 
-## 四、让 runner 走 `steps()`
+## 四、让 runner 走 `steps()` —— **本轮没做**
 
-`LoopStructure.steps()`（`src/rsiplat/loop_structure.py:354`）没有任何运行路径调用。
+这一条明确没有做，而不是做了一半。`LoopStructure.steps()`
+（`src/rsiplat/loop_structure.py:354`）在本轮结束时**仍然只被它自己的模块调用**：
+生产代码里唯一的调用方是同文件 `:566` 的 `step_ids()`，而 `step_ids()` 自己也没有
+调用方（`monitoring/server.py:111` 的 `store.steps(key)` 是另一个对象的同名方法，
+不是这个）。别的 agent 在本轮新建的 `human_step.py` 与 `instruction_breakdown.py`
+用到了 `loop_structure`，那是最接近的东西，但 `loop_structure.py` 是他们的文件。
+
+要做的话，面是：`schedule` / `stalled` 读 `int(view["round"])`，
+`control/layer/history.json` 是 `rounds[].score`，轮边界是一对 held/released。
+另外（第一节末尾那条外部确认的缺口）**`fanout` 没有步坐标**，所以在把 runner 接到
+`steps()` 之前，一个每轮多候选的算法仍然没法让批里每个候选拿到自己的步。
 今天 `schedule` / `stalled` 读 `int(view["round"])`，`control/layer/history.json`
 是 `rounds[].score`，轮边界是一对 held/released。
 

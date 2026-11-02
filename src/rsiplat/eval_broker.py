@@ -1387,6 +1387,7 @@ class EvalBroker:
         self._commit_objects(record, projected)
         goals = self._public_goals()
         minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        self._certify_round(record, projected, minimize=minimize)
         if self._target_attempt_id is None and self.iteration_stop.reached(projected.get("aggregate"), minimize=minimize):
             self._target_attempt_id = record.attempt_id
         self._last_result = projected
@@ -1402,6 +1403,43 @@ class EvalBroker:
             scores=_score_snapshot(projected), changed_surface=record.changed_surface or None, rationale=record.rationale or None,
             candidate_fingerprint=str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
         )
+
+    def _certify_round(self, record: SubmitRecord, projected: Mapping[str, Any], *,
+                       minimize: bool) -> None:
+        """Certify this round's score against the declared stop threshold.
+
+        The comparison was already being made, by ``iteration_stop.reached``
+        on the next line, and it produced no verdict anybody could read back:
+        only the side effect of setting ``_target_attempt_id``. ``certify`` is
+        the evaluator's product for exactly that, and the level that declares
+        it is the billed one -- so this records the verdict and changes nothing
+        about what is *done* with it, which belongs on the loop's
+        experiment-to-observe connection and not here.
+
+        A run whose stop declares no score threshold has nothing to certify
+        against, so nothing is produced. That is most runs today: epfl6 stops
+        on attempts. ``certify`` itself refuses a level that does not certify
+        and a score that is not finite, and such a refusal is journalled rather
+        than raised: the evaluation is already measured and billed, and losing
+        the round to keep the record would cost more than the record is worth.
+        """
+        from rsiplat.eval_levels import EvalLevelError, GATE_LEVEL, certify
+        threshold = self.iteration_stop.threshold
+        goals = self._public_goals()
+        metric = str((goals[0].get("id") if goals else "") or "")
+        if threshold is None or not metric:
+            return
+        try:
+            verdict = certify(GATE_LEVEL, metric=metric, value=projected.get("aggregate"),
+                              threshold=float(threshold),
+                              direction="minimize" if minimize else "maximize",
+                              profile_id=str(self.evaluation_target.get("config_id") or ""))
+        except EvalLevelError as error:
+            self.monitor.note_gate("certified_verdict", ok=False, attempt_id=record.attempt_id,
+                                   metric=metric, error=str(error))
+            return
+        self.monitor.note_gate("certified_verdict", ok=True, attempt_id=record.attempt_id,
+                               **verdict.to_dict())
 
     def _refresh_evaluations(self) -> None:
         for aid in tuple(self._pending_evaluations):

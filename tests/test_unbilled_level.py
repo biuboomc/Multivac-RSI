@@ -288,3 +288,64 @@ def test_an_unbilled_level_cannot_be_bound_to_a_package_that_declares_no_trainin
     # No profiles: the run has one set and the level is bound without a question.
     bare = SimpleNamespace(host=SimpleNamespace(eval_profiles=()))
     assert EvalBroker._bind_levels(bare, (probe_level(),))[0].name == "probe"
+
+# ------------------------------------------------- the certified verdict
+
+def certify_session(tmp_path, stop, *, metric_direction="minimize"):
+    from rsiplat.iteration_stop import IterationStop
+    from rsiplat.monitor import Monitor, TrajectoryJournal
+
+    workroot = tmp_path / "work"
+    (workroot / "solver").mkdir(parents=True)
+    (workroot / "solver/run.sh").write_text("echo hi\n", encoding="utf-8")
+    journal = TrajectoryJournal(tmp_path / "trajectory.jsonl")
+    adapter = Adapter()
+    broker = EvalBroker.open(
+        None, workroot=workroot, run_dir=tmp_path / "run/heval", evaluation_adapter=adapter,
+        monitor=Monitor(journal=journal), journal=journal,
+        iteration_stop=IterationStop.from_mapping(stop),
+        evaluation_target={"config_id": "epfl6", "candidate_kind": "solver_program",
+                           "feedback": "aggregate",
+                           "metrics": [{"id": METRIC, "direction": metric_direction}]})
+    return broker, journal
+
+
+def verdicts(journal):
+    return [json.loads(line) for line in
+            Path(journal.path).read_text(encoding="utf-8").splitlines()
+            if json.loads(line)["event"] == "certified_verdict"]
+
+
+def test_a_score_stop_round_records_a_certified_verdict(tmp_path):
+    """The comparison was already being made and produced no readable verdict."""
+    broker, journal = certify_session(
+        tmp_path, {"mode": "score", "threshold": 0.95, "min_attempts": 1})
+    broker.submit_attempt({"kind": "solver_program", "path": "solver",
+                           "rationale": "map through a smaller cut", "changed_surface": "solver"})
+    verdict, = verdicts(journal)
+    # The adapter returns 0.9 and the task minimizes, so 0.9 <= 0.95 is met.
+    assert verdict["metric"] == METRIC and verdict["value"] == pytest.approx(0.9)
+    assert verdict["threshold"] == pytest.approx(0.95) and verdict["direction"] == "minimize"
+    assert verdict["met"] is True and verdict["level"] == "gate"
+    assert verdict["profile_id"] == "epfl6"
+    # And the stop policy still decides, on the same comparison.
+    assert broker.iteration_status()["target_attempt_id"] is not None
+
+
+def test_a_verdict_names_the_declared_direction_rather_than_assuming_one(tmp_path):
+    broker, journal = certify_session(
+        tmp_path, {"mode": "score", "threshold": 0.95, "min_attempts": 1},
+        metric_direction="maximize")
+    broker.submit_attempt({"kind": "solver_program", "path": "solver",
+                           "rationale": "map through a smaller cut", "changed_surface": "solver"})
+    verdict, = verdicts(journal)
+    assert verdict["direction"] == "maximize" and verdict["met"] is False
+
+
+def test_a_stop_with_no_score_threshold_has_nothing_to_certify(tmp_path):
+    """Which is most runs today, epfl6 among them: it stops on attempts."""
+    broker, journal = certify_session(
+        tmp_path, {"mode": "attempts", "min_attempts": 1, "max_attempts": 3})
+    broker.submit_attempt({"kind": "solver_program", "path": "solver",
+                           "rationale": "map through a smaller cut", "changed_surface": "solver"})
+    assert verdicts(journal) == []
