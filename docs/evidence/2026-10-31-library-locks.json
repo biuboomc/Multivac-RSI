@@ -1087,10 +1087,10 @@
           "reading": "it trained a rank-8 LoRA, not the full model: the only tensor file saved is adapter_model.safetensors and it holds 10,485,760 parameters, the same count the unsloth and openrlhf runs report for the same rank on the same checkpoint. The two runs produced an identical loss curve, so the first one -- which left tuner_type at its default -- was LoRA as well, and `swift sft` does not default to a full fine-tune the way the megatron-side default suggested it might"
         }
       },
-      "status": "adapter_unverified",
+      "status": "smoke_verified",
       "not_yet": [
         "no image pushed, so no digest-pinned receipt and no image_prepared",
-        "a platform adapter now exists (rsiplat.trainers.ms_swift:MsSwiftAdapter) and a run configuration can select it by name, but it has never been run against a real model, so the status is adapter_unverified and not smoke_verified",
+        "the platform adapter (rsiplat.trainers.ms_swift:MsSwiftAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer, training bootstrap and output download on 2026-11-02, six steps, a collected checkpoint-6 holding a 5,898,240-parameter rank-8 LoRA (artifacts/adapter-smoke/ms_swift.json) -- so the status is smoke_verified. Getting there needed one adapter fix: ms-swift's unconditional last-checkpoint symlink made the output uncollectable, because a unit cannot hand a link back. It is not implemented: no run has selected it, only swift sft and a LoRA tuner have been exercised, and no inference adapter here consumes a PEFT adapter directory",
         "nothing converged: six steps over twenty-four rows with a non-monotonic loss shows the trainer runs, not that a fine-tune works",
         "none of the reasons to choose ms-swift was exercised: no RLHF trainer, no megatron backend, no sequence parallelism, no export or quantisation path, and none of its own dataset hub"
       ],

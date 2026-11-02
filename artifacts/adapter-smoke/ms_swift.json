@@ -1,0 +1,54 @@
+{
+  "adapter": "ms_swift",
+  "kind": "training",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": true,
+  "timings_s": {
+    "model_artifact": 24.0,
+    "lease_and_run": 427.9
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "capability": "ms_swift",
+  "plan_sha256": "ead1ab668f5011c7dc56505f817b7bb645e073400441ea459e96b9dfd0ccb6ee",
+  "plan_metadata": {
+    "recipe_sha256": "227c0d414574fe9cc0df70921ed7b39df1dcc37dcac019aafc0ed8756ef1edcd",
+    "output_format": "peft-adapter"
+  },
+  "exit_code": 0,
+  "stdout_tail": "max_length 512 --torch_dtype bfloat16 --split_dataset_ratio 0 --dataset_num_proc 1 --dataloader_num_workers 0 --report_to none --model /job/training/inputs/model --dataset /job/training/inputs/dataset.jsonl --output_dir /job/training/output --add_version False`\n{'loss': '5.694', 'grad_norm': '16.34', 'learning_rate': '9.33e-05', 'token_acc': '0.5', 'epoch': '0.04167', 'global_step/max_steps': '1/6', 'elapsed_time': '2s', 'remaining_time': '11s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '2.1'}\n{'loss': '2.281', 'grad_norm': '9.267', 'learning_rate': '7.5e-05', 'token_acc': '0.6667', 'epoch': '0.08333', 'global_step/max_steps': '2/6', 'elapsed_time': '2s', 'remaining_time': '5s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '1.202'}\n{'loss': '4.981', 'grad_norm': '18.21', 'learning_rate': '5e-05', 'token_acc': '0.6667', 'epoch': '0.125', 'global_step/max_steps': '3/6', 'elapsed_time': '3s', 'remaining_time': '3s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '0.8923'}\n{'loss': '4.374', 'grad_norm': '13.13', 'learning_rate': '2.5e-05', 'token_acc': '0.5', 'epoch': '0.1667', 'global_step/max_steps': '4/6', 'elapsed_time': '3s', 'remaining_time': '1s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '0.737'}\n{'loss': '3.641', 'grad_norm': '16.29', 'learning_rate': '6.7e-06', 'token_acc': '0.5', 'epoch': '0.2083', 'global_step/max_steps': '5/6', 'elapsed_time': '3s', 'remaining_time': '1s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '0.6435'}\n{'loss': '6.123', 'grad_norm': '20.11', 'learning_rate': '0', 'token_acc': '0.6667', 'epoch': '0.25', 'global_step/max_steps': '6/6', 'elapsed_time': '3s', 'remaining_time': '0s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '0.5642'}\n{'train_runtime': '3.493', 'train_samples_per_second': '1.718', 'train_steps_per_second': '1.718', 'train_loss': '4.515', 'epoch': '0.25', 'global_step/max_steps': '6/6', 'elapsed_time': '3s', 'remaining_time': '0s', 'memory(GiB)': '7.67', 'train_speed(s/it)': '0.5818'}\nremoved output link last-checkpoint\n",
+  "stderr_tail": "             )\n                (lora_embedding_A): ParameterDict()\n                (lora_embedding_B): ParameterDict()\n                (lora_magnitude_vector): ModuleDict()\n              )\n              (o_proj): lora.Linear(\n                (base_layer): Linear(in_features=4096, out_features=2560, bias=False)\n                (lora_dropout): ModuleDict(\n                  (default): Dropout(p=0.05, inplace=False)\n                )\n                (lora_A): ModuleDict(\n                  (default): Linear(in_features=4096, out_features=8, bias=False)\n                )\n                (lora_B): ModuleDict(\n                  (default): Linear(in_features=8, out_features=2560, bias=False)\n                )\n                (lora_embedding_A): ParameterDict()\n                (lora_embedding_B): ParameterDict()\n                (lora_magnitude_vector): ModuleDict()\n              )\n              (q_norm): Qwen3RMSNorm((128,), eps=1e-06)\n              (k_norm): Qwen3RMSNorm((128,), eps=1e-06)\n            )\n            (mlp): Qwen3MLP(\n              (gate_proj): Linear(in_features=2560, out_features=9728, bias=False)\n              (up_proj): Linear(in_features=2560, out_features=9728, bias=False)\n              (down_proj): Linear(in_features=9728, out_features=2560, bias=False)\n              (act_fn): SiLUActivation()\n            )\n            (input_layernorm): Qwen3RMSNorm((2560,), eps=1e-06)\n            (post_attention_layernorm): Qwen3RMSNorm((2560,), eps=1e-06)\n          )\n        )\n        (norm): Qwen3RMSNorm((2560,), eps=1e-06)\n        (rotary_emb): Qwen3RotaryEmbedding()\n      )\n      (lm_head): Linear(in_features=2560, out_features=151936, bias=False)\n    )\n  )\n)\n[INFO:swift] model_parameter_info: PeftModelForCausalLM: 4028.3663M Params (5.8982M Trainable [0.1464%]), 0.0001M Buffers.\n[INFO:swift] use_reentrant: True\n[INFO:swift] The logging file will be saved in: /job/training/output/logging.jsonl\nThe tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'bos_token_id': None}.\n\nTrain:   0%|          | 0/6 [00:00<?, ?it/s][INFO:swift] use_logits_to_keep: True\n\nTrain:  17%|█▋        | 1/6 [00:02<00:10,  2.10s/it]\n                                                    \n\nTrain:  17%|█▋        | 1/6 [00:02<00:10,  2.10s/it]\nTrain:  17%|█▋        | 1/6 [00:02<00:10,  2.10s/it]\nTrain:  33%|███▎      | 2/6 [00:02<00:04,  1.04s/it]\n                                                    \n\nTrain:  33%|███▎      | 2/6 [00:02<00:04,  1.04s/it]\nTrain:  33%|███▎      | 2/6 [00:02<00:04,  1.04s/it]\nTrain:  50%|█████     | 3/6 [00:02<00:02,  1.45it/s]\n                                                    \n\nTrain:  50%|█████     | 3/6 [00:02<00:02,  1.45it/s]\nTrain:  50%|█████     | 3/6 [00:02<00:02,  1.45it/s]\nTrain:  67%|██████▋   | 4/6 [00:02<00:01,  1.90it/s]\n                                                    \n\nTrain:  67%|██████▋   | 4/6 [00:02<00:01,  1.90it/s]\nTrain:  67%|██████▋   | 4/6 [00:02<00:01,  1.90it/s]\nTrain:  83%|████████▎ | 5/6 [00:03<00:00,  2.31it/s]\n                                                    \n\nTrain:  83%|████████▎ | 5/6 [00:03<00:00,  2.31it/s]\nTrain:  83%|████████▎ | 5/6 [00:03<00:00,  2.31it/s]\nTrain: 100%|██████████| 6/6 [00:03<00:00,  2.92it/s]\n                                                    \n\nTrain: 100%|██████████| 6/6 [00:03<00:00,  2.92it/s]\nTrain: 100%|██████████| 6/6 [00:03<00:00,  2.92it/s][INFO:swift] Saving model checkpoint to /job/training/output/checkpoint-6\n\n                                                    \n\nTrain: 100%|██████████| 6/6 [00:03<00:00,  2.92it/s]\nTrain: 100%|██████████| 6/6 [00:03<00:00,  2.92it/s]\nTrain: 100%|██████████| 6/6 [00:03<00:00,  1.72it/s]\n[INFO:swift] last_model_checkpoint: /job/training/output/checkpoint-6\n[INFO:swift] best_model_checkpoint: None\n[INFO:swift] End time of running main: 2026-11-02 08:03:27.719641\n",
+  "log_tail": "ac-16488737-lhqgd >> {\"@caller\":\"gitlab.basemind.com/basemind/brainpp/projects/kubebrain/cmd/worker-init/app/options.(*Options).PreRun\",\"@file\":\"projects/kubebrain/cmd/worker-init/app/options/options.go:202\",\"@level\":\"info\",\"@msg\":\"copy file success\",\"@timestamp\":\"2026-11-02T07:59:39.500Z\",\"cmd\":\"rsync\",\"destPath\":\"/usr/local/bin/rsync\"}\n[2026-11-02T15:59:39+08:00] adpsmoke-msswift-20261102-155654-6636ac-16488737-lhqgd >> {\"@caller\":\"gitlab.basemind.com/basemind/brainpp/projects/kubebrain/cmd/worker-init/app/options.(*Options).PreRun\",\"@file\":\"projects/kubebrain/cmd/worker-init/app/options/options.go:221\",\"@level\":\"info\",\"@msg\":\"copy sshd file success\",\"@timestamp\":\"2026-11-02T07:59:39.503Z\",\"destPath\":\"/usr/sbin/sshd\"}\n[2026-11-02T15:59:39+08:00] adpsmoke-msswift-20261102-155654-6636ac-16488737-lhqgd >> PATH set to: /usr/local/lib/python3.12/dist-packages/torch_tensorrt/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/mpi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/ucx/bin:/opt/amazon/efa/bin:/opt/tensorrt/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n[2026-11-02T15:59:39+08:00] adpsmoke-msswift-20261102-155654-6636ac-16488737-lhqgd >> LD_LIBRARY_PATH set to: /usr/local/lib/python3.12/dist-packages/torch/lib:/usr/local/lib/python3.12/dist-packages/torch_tensorrt/lib:/usr/local/cuda/compat/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64\n[2026-11-02T15:59:39+08:00] adpsmoke-msswift-20261102-155654-6636ac-16488737-lhqgd >> {\"@caller\":\"gitlab.basemind.com/basemind/brainpp/projects/kubebrain/pkg/workspace/worker/init.(*sshdService).Start\",\"@file\":\"projects/kubebrain/pkg/workspace/worker/init/server.go:390\",\"@level\":\"warning\",\"@msg\":\"dpkg-reconfigure failed\",\"@timestamp\":\"2026-11-02T07:59:39.620Z\",\"error\":\"exit status 1\"}\n[2026-11-02T15:59:39+08:00] adpsmoke-msswift-20261102-155654-6636ac-16488737-lhqgd >> RSI_RJOB_WORKER_OK",
+  "wall_s": 416.31139508693013,
+  "lease_terminal": true,
+  "output": {
+    "candidate_sha256": "3301d4dd166e703841f12e5f32226818180eec626f2b1d2a36002d5d76c954e2",
+    "checkpoints": [
+      "checkpoint-6"
+    ],
+    "files": [
+      "README.md",
+      "adapter_config.json",
+      "adapter_model.safetensors",
+      "additional_config.json",
+      "args.json",
+      "optimizer.pt",
+      "rng_state.pth",
+      "scheduler.pt",
+      "trainer_state.json",
+      "training_args.bin"
+    ],
+    "trainer_state": {
+      "global_step": 6,
+      "losses": [
+        5.693963050842285,
+        2.2805073261260986,
+        4.980603218078613,
+        4.373626232147217,
+        3.6409859657287598,
+        6.122978210449219
+      ]
+    }
+  }
+}
