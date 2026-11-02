@@ -20,7 +20,7 @@ fi
 case "$ARM" in
   single)
     EXAMPLE=epfl_lut6_synthesis_configured
-    PATCHES=(--patch rjob_cpu_shared_pool
+    PATCHES=(--patch rjob_cpu_shared_pool_layer
              --patch epfl6_solver_l0_opus55
              --patch epfl6_solver_l0_profile)
     # Measured, not guessed: a running single-layer seed's whole control-host
@@ -31,7 +31,7 @@ case "$ARM" in
     ;;
   layered)
     EXAMPLE=layered_epfl_lut6_synthesis
-    PATCHES=(--patch rjob_cpu_shared_pool
+    PATCHES=(--patch rjob_cpu_shared_pool_layer
              --patch epfl6_layer_opus55
              --patch epfl6_layered_l0)
     # One controller per layer, three deep, so roughly 3x the 106 MB measured
