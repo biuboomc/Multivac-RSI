@@ -124,16 +124,30 @@ docker push YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG
 docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG
 ```
 
-仓库里的示例运行配置与配置片段把 `agent.worker.image` 写成
-`{site:registry}/rsiplat-agent-runner@sha256:<本部署的摘要>`。`{site:registry}` 会被你的站点
-配置替换成你的仓库前缀，**摘要不会**——它是示例里的字面值，必须改掉。两种改法：
+仓库里的示例运行配置把 `agent.worker.image`（以及 `overrides.lease_images.<role>`）写成
+`{site:agent_runner_image}`：**整条**镜像引用来自站点配置的 `values.agent_runner_image`，摘要
+也在里面。外部用户只在自己的站点配置里写一次，示例配置一份都不用改：
 
-- 叠一个你自己的配置片段，覆盖 `agent.worker.image`（以及你用到的
-  `overrides.lease_images.<role>`）；
-- 或者直接改你要跑的那份运行配置。
+```json
+"values": {
+  "agent_runner_image": "YOUR_REGISTRY/rsiplat-agent-runner@sha256:<上一步取到的摘要>"
+}
+```
 
-`RSI_AGENT_RUNNER_IMAGE` **不是**这件事的开关：`resolve_agent_runner_image` 里显式传入的
-image 优先，环境变量只在配置没给 image 时兜底。示例配置都给了 image，所以设这个变量不会生效。
+`examples/sites/example.json` 带这个字段的模板值（摘要是全 0 的假值），拷成
+`examples/sites/<name>.json`（已 gitignore）改掉即可。`load_site` 拒绝不含 `@sha256:` 的值，
+所以 digest pin 仍然是唯一写法。
+
+另一条路是配置里**不写** image：`agent.worker.image` 现在可以缺省，缺省时从
+`RSI_AGENT_RUNNER_IMAGE` 取；两者都没有时的报错会把这两个位置一起说出来。显式写出的 image
+仍然优先于环境变量——示例写的 `{site:agent_runner_image}` 已经是部署自己的选择，不该被某个
+shell 里留下的旧变量悄悄换掉。
+
+选 harness 的配置片段（`agent_claude_code`、`agent_codex`、`agent_ai4ai_*`、`epfl6_layer_opus55`
+及几个 `layered_*_setup` 的 `base_patch`）仍然各自钉死镜像：选引擎就是选一个装了那个引擎的
+镜像（`tests/test_config_fragments.py`）。它们钉的是本部署的另一个构建
+（`@sha256:5e94acc8`，比运行配置的默认镜像多装了 claude），所以用这些片段的外部用户还要改那
+一行，或者把它也换成 `{site:agent_runner_image}`。
 
 ### 我们还没有提供的
 
@@ -142,8 +156,9 @@ image 优先，环境变量只在配置没给 image 时兜底。示例配置都�
 - **`vendor/` 的 lock 文件。** 上表的版本是从本部署当前镜像里实测出来的（`rsi.tip_sha`
   标签只记平台 tip，不记 harness 版本），仓库里没有一份可被校验的 vendor 清单；除 `bwrap`
   以外的 vendor 二进制也没有钉死的哈希。
-- **示例配置里的摘要的可移植写法。** 目前每份示例都写着本部署的摘要字面值，外部用户要逐份
-  覆盖；把整条镜像引用变成一个站点值会更好，但站点字段集是固定的，现在还没有这个字段。
+- **配置片段里的摘要。** 运行配置已经是 `{site:agent_runner_image}`，但选 harness 的片段还
+  各自钉死本部署的另一个构建（`@sha256:5e94acc8`）。两个摘要留哪一个是部署自己的决定，所以
+  这里没有替外部用户选；用到这些片段就还要改一行。
 - **模型凭据。** 四个 harness 都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
@@ -176,8 +191,10 @@ registry.example/project-gpu/rsiplat-agent-runner:root_v2
 `extra.agent_runner_image` 已删除：平台没有任何代码读它。）
 
 源码里**没有**镜像常量：`agent_cpu.resolve_agent_runner_image` 只从传入的 image 或
-`RSI_AGENT_RUNNER_IMAGE` 取，两者都没有就 raise（`agent runner image is required`），
-不含 `@sha256:` 也 raise。所以镜像只有两个来源：run config 和那个环境变量。
+`RSI_AGENT_RUNNER_IMAGE` 取，两者都没有就 raise（`agent runner image is required`，报错里会
+说清该设哪个站点值、哪个环境变量），不含 `@sha256:` 也 raise，未绑定的 `{site:…}` 同样 raise。
+所以镜像只有两个来源：run config（其值通常来自站点配置的 `values.agent_runner_image`）和那个
+环境变量。
 
 容器内安装的代码须满足：
 

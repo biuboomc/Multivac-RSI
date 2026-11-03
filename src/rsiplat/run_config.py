@@ -206,15 +206,21 @@ class RunConfig:
         if transport == "local_process" and worker:
             raise ValueError("local_process does not accept worker settings")
         if transport == "compute_worker":
-            from rsiplat.agent_cpu import agent_cpu_lease_spec, container_gate_endpoint
+            from rsiplat.agent_cpu import (agent_cpu_lease_spec, container_gate_endpoint,
+                                           resolve_agent_runner_image)
             from rsiplat.agent_gate import parse_gate_endpoint
             worker = _object(worker, "agent.worker")
             _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root", "tool_gate_transport", "role"), "agent.worker")
             if worker.get("role", "agent") not in {"agent", "worker"}:
                 raise ValueError("agent.worker.role must be agent or worker")
             worker["role"] = worker.get("role", "agent")
-            if not isinstance(worker.get("image"), str) or not worker["image"].strip():
-                raise ValueError("agent.worker.image is required")
+            if worker.get("image") is not None and not isinstance(worker.get("image"), str):
+                raise ValueError("agent.worker.image must be a digest-pinned image reference")
+            # A configuration may name no image and leave it to the operator
+            # environment. Resolving here, rather than refusing, is what lets one
+            # deployment-wide setting serve every configuration; the resolved
+            # reference is written back so the run records what it actually leased.
+            worker["image"] = resolve_agent_runner_image(worker.get("image"))
             resources = _object(worker.get("resources", {}), "agent.worker.resources")
             _fields(resources, ("cpu", "mem_gb", "disk_gb"), "agent.worker.resources")
             resources = {"cpu": 2.0, "mem_gb": 8, "disk_gb": 20, **resources}

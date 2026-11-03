@@ -233,7 +233,13 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, fragments, service
                for name in fragments]
     stop = {"mode": "attempts", "min_attempts": 20, "max_attempts": 20}
     rounds = {"task_setup": {"options": {"overrides": {"stop": stop}}}}
-    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[*patches, rounds])
+    # The presets are what this test is about, and it binds no site profile: the
+    # example's {site:agent_runner_image} would reach the resolver unbound, which
+    # is refused so a run cannot carry braces into a registry host. Name an image
+    # here instead; which image it is makes no difference to a preset.
+    worker = {"agent": {"worker": {"image": "registry.example/agent@sha256:" + "a" * 64}}}
+    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json",
+                            overlay=[*patches, rounds, worker])
     options = thaw_json(config.task_setup_options)
     if not Path(options["sources"]["model"]["path"]).is_dir():
         pytest.skip("the pinned MiniCPM source exists only on the cluster")
