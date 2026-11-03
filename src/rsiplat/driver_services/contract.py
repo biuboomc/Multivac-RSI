@@ -1,0 +1,287 @@
+"""The managed model service contract, independent of any serving library.
+
+A weights location, a pinned image and a resource declaration go in; an
+OpenAI-compatible endpoint comes out. The service takes its compute through the
+device layer's lease mechanism, is subject to the run's budget and to the Host
+process-identity guard, and is reclaimed on a time to live. It does not train,
+it does not evaluate and it does not select candidates.
+
+This module is the contract, and it holds everything that is true whichever
+library serves: the DEPLOY lease, the weights transfer, the staged platform
+runtime, the address observation, the readiness wait, the process-identity
+binding, the request-bound probe, the fixed one-token settlement and the
+reviewed receipt. What is left to an implementation is the part that really is
+the library's own -- the argv that starts its server, how its model listing
+confirms the context it was given, and the probe that proves it enforces that
+bound -- plus whatever parameters only that library has.
+
+So registering a second serving library is a *library registration*: one more
+``rsiplat.driver_services`` entry point naming a subclass of
+:class:`ManagedModelService`. It needs no new registration kind and no change
+here. Nothing in this module names a serving library, and
+``tests/test_model_service_contract.py`` holds it to that by reading this
+module's own source and this class's own signature -- the check exists because
+the first implementation wrote its own flag spellings, its free-form server
+arguments and its tool-parser selection into what everyone read as the general
+interface, and there was then no way to tell the contract from that one
+library.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+import urllib.request
+
+from rsiplat.driver_services.process_identity import LinuxProcessIdentityObserver
+from rsiplat.serve import serve_pid_path
+
+#: Where the contract puts the weights inside the deployment. The weights
+#: location a configuration gives is the Host's; this is the deployment's, and
+#: it is the platform's choice rather than any library's, so every
+#: implementation serves from the same path.
+WEIGHTS_TARGET = '/job/model'
+
+#: Where the contract stages the implementation's request-bound probe, and
+#: where that probe writes the two artifacts the receipt then freezes.
+PROBE_TARGET = '/job/service_bound_probe.py'
+PROBE_OUTPUT = '/job/service_bounds'
+
+#: The binding name a configured managed Driver is registered under. One
+#: managed service per run, so this is fixed rather than configured.
+SERVICE_BINDING = 'configured-driver'
+
+
+def environment_argv(environment):
+    """``env K=V ...`` -- how the contract hands a deployment its environment.
+
+    An implementation prefixes its own server command with this instead of
+    inventing a second way to pass environment into the lease.
+    """
+    return ['env', *[key + '=' + value for key, value in environment.items()]]
+
+
+class ManagedModelService:
+    """One registered serving library, managed by the platform.
+
+    A subclass declares its receipt schema and its evidence kind, states where
+    its request-bound probe lives, and implements :meth:`server_argv` and
+    :meth:`endpoint_serves`. It declares its own constructor keywords in full
+    and forwards the contract's to ``super().__init__``: the run configuration
+    layer binds the configured options against that signature, so a subclass
+    that swallowed options in ``**kwargs`` would throw away the check that a
+    configuration names only parameters its service really has.
+    """
+
+    #: ``schema_version`` of the receipt this implementation writes. The
+    #: reviewed-context bounds plugin accepts the schemas it knows.
+    receipt_schema_version = None
+
+    #: What the receipt's evidence is, for a reader of the bound's
+    #: capabilities. One string per implementation.
+    evidence_kind = None
+
+    #: Whether this library serves from a directory of weights. A single-file
+    #: format (GGUF, for one) sets this False.
+    weights_are_a_directory = True
+
+    #: The sub-path the endpoint answers OpenAI requests on.
+    api_path = '/v1'
+
+    def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
+                 ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
+                 python='/usr/bin/python3.12', port=8000, identity_profile='executable',
+                 environment=None):
+        from rsiplat.agent_cpu import assert_image_digest_pinned
+        self.image = assert_image_digest_pinned(image)
+        self.model_source = Path(model_source)
+        self.runtime = Path(runtime_source_root)
+        for value in (context, output_allowance, ttl_s, ready_timeout_s, cpu, mem_gb, port):
+            if type(value) is not int or value <= 0:
+                raise ValueError('service resources and limits must be positive integers')
+        served = self.model_source.is_dir() if self.weights_are_a_directory else self.model_source.is_file()
+        if port > 65535 or not served or not self.runtime.is_dir():
+            raise ValueError('invalid managed service assets or port')
+        if identity_profile not in {'executable','lifecycle'}:
+            raise ValueError('invalid process identity profile')
+        # A serving library that runs on CPU asks for no accelerator, so this is
+        # a count and not a flag; it is the only resource that may be zero.
+        if type(gpu) is not int or gpu < 0:
+            raise ValueError('service GPU count must be a non-negative integer')
+        self.context=context; self.output=output_allowance; self.ttl=ttl_s
+        self.ready_timeout=ready_timeout_s; self.gpu=gpu; self.cpu=cpu; self.mem=mem_gb
+        self.python=python; self.port=port; self.identity_profile=identity_profile
+        self.environment=dict(environment or {})
+        if any(not isinstance(k,str) or not isinstance(v,str) for k,v in self.environment.items()):
+            raise ValueError('service environment must be strings')
+        if self.receipt_schema_version is None or self.evidence_kind is None:
+            raise TypeError('a managed model service must declare its receipt schema and evidence kind')
+        self.lease=None
+        self.proxy_environment=None
+
+    # -- what an implementation supplies ----------------------------------
+
+    def server_argv(self, *, driver, weights, environment, runtime):
+        """The command that starts this library's OpenAI-compatible server.
+
+        ``weights`` is the deployment path the weights were put at, ``runtime``
+        is what ``stage_platform_runtime`` returned, and ``environment`` is the
+        environment the contract resolved -- prefix it with
+        :func:`environment_argv`. The server must bind ``0.0.0.0:self.port``,
+        answer as ``driver.model``, and enforce ``self.context``.
+        """
+        raise NotImplementedError
+
+    def endpoint_serves(self, models, driver):
+        """Whether this model listing shows the model and context asked for.
+
+        OpenAI's ``/v1/models`` carries no context field, so how an
+        implementation confirms the bound it was given is the library's own.
+        """
+        raise NotImplementedError
+
+    def bound_probe_source(self):
+        """The local file this implementation's request-bound probe lives in."""
+        raise NotImplementedError
+
+    # -- the contract -----------------------------------------------------
+
+    def prepare(self, host, driver):
+        from rsiplat.agent_cpu import stage_platform_runtime
+        from rsiplat.compute.lease import LeaseSpec,Role
+        from rsiplat.driver_service import register_driver_service,DriverServiceGuard
+        from rsiplat.agent_driver import OpenAICompatibleDriver
+        from dataclasses import replace
+        if driver.kind!='local_serve' or driver.api_protocol!='chat_completions' or driver.output_limit_parameter!='max_tokens' or driver.api_key_env:
+            raise ValueError('this service supports a credential-free local chat Driver')
+        self.compute=host.host_compute()
+        self.lease=self.compute.request(LeaseSpec(Role.DEPLOY,self.image,self.ttl,gpu=self.gpu,cpu=self.cpu,mem_gb=self.mem,label='configured-driver'))
+        from rsiplat.compute.readiness import wait_compute_ready
+        wait_compute_ready(self.compute,self.lease,self.ready_timeout)
+        self.compute.put(self.lease,self.model_source,WEIGHTS_TARGET)
+        env=stage_platform_runtime(self.compute,self.lease,self.runtime)
+        address=self.compute.connect_exec(self.lease,['python3','-c','import socket;print(socket.gethostbyname(socket.gethostname()))'],timeout_s=30)
+        if address.exit_code or address.timed_out:
+            raise RuntimeError('cannot observe service address')
+        environment={'PYTHONPATH':env['PYTHONPATH'],**self.environment}
+        argv=self.server_argv(driver=driver,weights=WEIGHTS_TARGET,environment=environment,runtime=env)
+        endpoint=host.launch_model_service(self.lease,weight_dir=WEIGHTS_TARGET,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
+        # Host transport must reach the internal service directly even when
+        # its control shell inherits a download proxy. Preserve both dialects.
+        self.proxy_environment={key:os.environ.get(key) for key in ('NO_PROXY','no_proxy')}
+        bypass=','.join(filter(None,[os.environ.get('NO_PROXY',''),os.environ.get('no_proxy',''),address.stdout.strip()]))
+        os.environ['NO_PROXY']=bypass
+        os.environ['no_proxy']=bypass
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline=time.monotonic()+self.ready_timeout
+        while True:
+            try:
+                models=json.load(opener.open(endpoint+'/models',timeout=5))
+                if not self.endpoint_serves(models,driver):
+                    raise ValueError('unexpected service model metadata')
+                break
+            except (OSError,ValueError):
+                if host.serve_process_alive(self.lease,port=self.port) is False:
+                    raise RuntimeError('Driver exited during startup')
+                if time.monotonic()>=deadline:
+                    raise TimeoutError('Driver did not become ready')
+                time.sleep(5)
+        pid_file=serve_pid_path(self.port)
+        observer=LinuxProcessIdentityObserver(self.compute,self.lease,pid_file=pid_file,python=self.python,identity_profile=self.identity_profile)
+        identity_before=observer()
+        self.compute.put(self.lease,self.bound_probe_source(),PROBE_TARGET)
+        proof=self.compute.connect_exec(self.lease,[self.python,PROBE_TARGET,f'http://127.0.0.1:{self.port}',
+            driver.model,str(self.context),str(self.output),pid_file,PROBE_OUTPUT],timeout_s=300)
+        if proof.exit_code or proof.timed_out or observer()!=identity_before:
+            raise RuntimeError('fresh Driver bounds verification failed')
+        probe=json.loads(proof.stdout.strip().splitlines()[-1])
+        if probe.get('ok') is not True:
+            raise RuntimeError('Driver proof is not successful')
+        binding=register_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer)
+        if binding.process_identity!=identity_before:
+            raise RuntimeError('Driver identity changed before binding')
+        # Fixed infrastructure inference follows the same reservation/settlement
+        # and process guard as research calls. The negative test has no generation.
+        live_driver=replace(driver,base_url=endpoint)
+        guard=DriverServiceGuard(host,SERVICE_BINDING,live_driver,require_process_identity=True)
+        measured=OpenAICompatibleDriver(live_driver,opener=opener.open,budget=host.budget,
+            request_token_bound=lambda path,payload:self.context+1,request_context=guard.request)
+        measured.request_json('/chat/completions',{'model':driver.model,
+            'messages':[{'role':'user','content':'Reply OK.'}],'max_tokens':1})
+        usage=measured.usage()
+        short_usage={key:usage[key] for key in ('prompt_tokens','completion_tokens')}
+        short_usage['total_tokens']=sum(short_usage.values())
+        if not 0 < short_usage['completion_tokens'] <= 1:
+            raise ValueError('service did not enforce completion allowance')
+        replay_usage={}
+        for field in ('reasoning_content','reasoning'):
+            before=measured.usage()
+            measured.request_json('/chat/completions',{'model':driver.model,'messages':[
+                {'role':'user','content':'Inspect a tool status, then reply OK.'},
+                {'role':'assistant','content':None,field:'Inspect the status before replying.',
+                 'tool_calls':[{'id':'fixed-status','type':'function','function':{'name':'status','arguments':'{}'}}]},
+                {'role':'tool','tool_call_id':'fixed-status','content':'running'}],
+                'tools':[{'type':'function','function':{'name':'status','description':'Return a fixed status',
+                          'parameters':{'type':'object','properties':{}}}}],'max_tokens':1})
+            delta={key:measured.usage()[key]-before[key] for key in ('prompt_tokens','completion_tokens')}
+            delta['total_tokens']=sum(delta.values())
+            if not 0 < delta['completion_tokens'] <= 1:
+                raise ValueError('service did not enforce replay completion allowance')
+            replay_usage[field]=delta
+        evidence=host.run_dir/'control/driver_service'
+        evidence.mkdir()
+        manifest={'schema_version':self.receipt_schema_version,'base_url':endpoint,'model':driver.model,
+            'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
+            'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True}
+        for name in ('implementation','negative_test'):
+            artifact=self.compute.get(self.lease,PROBE_OUTPUT+'/'+name+'.json')
+            path=evidence/(name+'.json')
+            path.write_bytes(host.artifacts.resolve(artifact).read_bytes())
+            if name=='negative_test':
+                negative=json.loads(path.read_text())
+                negative['short_usage']=short_usage
+                negative['reasoning_replay_usage']=replay_usage
+                path.write_text(json.dumps(negative,indent=2)+'\n')
+            manifest[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+        receipt=evidence/'reviewed_receipt.json'
+        receipt.write_text(json.dumps(manifest,indent=2)+'\n')
+        host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
+            infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values()),
+            gpu=self.gpu,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
+        self.endpoint=endpoint
+        return {'base_url':endpoint,'service_binding':SERVICE_BINDING,'bounds_options':
+            {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
+
+    def served_model(self):
+        """The weights and endpoint this service actually serves, after prepare."""
+        if self.lease is None or getattr(self,'endpoint',None) is None:
+            raise ValueError('managed Driver is not prepared')
+        return {'lease_id':self.lease,'weight_dir':str(self.model_source),'serve_url':self.endpoint}
+
+    def close(self, host):
+        # Host.close drains fixed evaluations and releases all its own leases.
+        # This is safe even after partially failed prepare; no external job exists.
+        if self.proxy_environment is not None:
+            for key,value in self.proxy_environment.items():
+                if value is None:
+                    os.environ.pop(key,None)
+                else:
+                    os.environ[key]=value
+            self.proxy_environment=None
+
+
+def reserved_server_args(args, reserved, *, message='server args cannot override service identity or bounds'):
+    """Refuse extra server arguments that would move what the contract fixed.
+
+    Which spellings those are is the library's -- ``--max-model-len`` and
+    ``--context-length`` are the same bound under two names -- so each
+    implementation passes its own set and this only applies it.
+    """
+    values=list(args or [])
+    if any(not isinstance(a,str) or a.split('=',1)[0] in reserved for a in values):
+        raise ValueError(message)
+    return values
+
+
+__all__ = ['ManagedModelService', 'PROBE_OUTPUT', 'PROBE_TARGET', 'SERVICE_BINDING',
+           'WEIGHTS_TARGET', 'environment_argv', 'reserved_server_args']

@@ -610,7 +610,7 @@ class Host:
             self.generations.bind_deploy_lease(generation_id, lid)
         return lid
 
-    def launch_vllm_serve(
+    def launch_model_service(
         self,
         lease_id: LeaseId | str,
         *,
@@ -622,7 +622,14 @@ class Host:
         exec_runner: Callable[[Sequence[str]], object] | None = None,
         background: bool = True,
     ) -> str:
-        """Start vLLM on the deploy worker; return the candidate ``serve_url``.
+        """Start a model server on the deploy worker; return its ``serve_url``.
+
+        Nothing here is particular to one serving library: it backgrounds the
+        ``argv`` it is given, records the PID where
+        :func:`rsiplat.serve.serve_pid_path` says, and composes the URL. Only
+        the default ``argv`` -- for callers that pass none -- is vLLM's.
+        :meth:`launch_vllm_serve` is the older name for this method and still
+        works.
 
         Does **not** mark served — callers must ``mark_generation_served`` after
         a successful health check. ``exec_runner`` is injectable for unit tests
@@ -657,6 +664,10 @@ class Host:
             except Exception:
                 host = "127.0.0.1"
         return serve_url_for(host, port)
+
+    def launch_vllm_serve(self, *args, **kwargs) -> str:
+        """The name :meth:`launch_model_service` had when vLLM was the only one."""
+        return self.launch_model_service(*args, **kwargs)
 
     def serve_process_alive(self, lease_id: LeaseId | str, *, port: int) -> bool:
         """Read actual worker process state; a failed observation is not exit."""

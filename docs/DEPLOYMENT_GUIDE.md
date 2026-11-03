@@ -223,7 +223,7 @@ my-cluster = "my_package.compute:backend_factory"
 |---|---|
 | `openai_compatible` | 远程或自建的模型服务（vLLM、SGLang、LiteLLM、NewAPI、云厂商 API） |
 | `local_serve` | 本机的 serve，显式声明，不从地址推断 |
-| 托管 vLLM（`driver_service: managed-vllm`） | 平台在租约里部署 Agent 自己的模型（自我迭代权重时使用） |
+| 托管模型服务（`driver_service`） | 平台在租约里部署 Agent 自己的模型（自我迭代权重时使用）。后端不钉死在 vLLM 上：`managed-vllm` 和 `managed-sglang` 都是同一个合约的实现，换一个库只换 `plugin` 这一个字符串，见[托管模型服务](MANAGED_DRIVER_SERVICES.md) |
 
 - `driver.api_protocol` 选 `chat_completions`、`responses` 或 `messages`（Anthropic Messages），
   `output_limit_parameter` 给出对应的输出上限字段；`driver.api_key_env` 只写**变量名**，值来自站点

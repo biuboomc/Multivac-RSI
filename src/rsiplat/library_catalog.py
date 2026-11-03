@@ -318,7 +318,20 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "tp_size>1, any model family other than qwen3, and the server entry point -- only in-process "
                        "Engine has run here. The adapter measures no generation time of its own, so there is no "
                        "adapter-side tokens/s; the 418.6s lease was dominated by moving and hashing 8 GB, and the "
-                       "453.9 tok/s above is still the library's number and not the adapter's."),
+                       "453.9 tok/s above is still the library's number and not the adapter's."
+                       " A second adapter for the same library now exists, against a different contract: managed-sglang "
+                       "in rsiplat.driver_services, one implementation of the managed model service "
+                       "(docs/MANAGED_DRIVER_SERVICES.md), which serves an OpenAI-compatible endpoint for a run's "
+                       "Driver rather than generating a batch. It has not served here. Every flag and response field "
+                       "it depends on was read out of this locked 0.5.6 release rather than guessed -- "
+                       "sglang.launch_server, the five CLI flags, the model card's max_model_len, /tokenize's "
+                       "prompt-string request, and the allow_auto_truncate-gated ValueError that the OpenAI serving "
+                       "base turns into a 400 -- but SGLang's HTTP server has never been launched on this cluster, "
+                       "only the in-process Engine has, and no digest-pinned image carries SGLang, so no configuration "
+                       "can name one for its image. SGLang's lock also replaces the GPU base's torch, so that image is "
+                       "a layer of its own. This row stays smoke_verified and keeps naming the batch adapter: the "
+                       "status is about the library, and one entry holds one entry point "
+                       "(docs/development_records/2026-11-04-model-service-contract.md)"),
     LibraryEntry("infer", "tensorrt_llm", "NVIDIA/TensorRT-LLM",
                  "compiled inference for NVIDIA GPUs",
                  notes="Wants its own base image rather than this one, and the reason is "
