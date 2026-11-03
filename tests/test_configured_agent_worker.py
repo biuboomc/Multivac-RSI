@@ -155,3 +155,46 @@ def test_runner_classifies_missing_relay_identity_before_harness(tmp_path,monkey
     report=json.loads(capsys.readouterr().out.splitlines()[-1])
     assert report['ok'] is False and report['stop']=='gate_transport_error'
     assert report['error_kind']=='infrastructure'
+
+
+def test_the_recorded_report_keeps_the_stop_under_an_evidence_failure(gpu_host,tmp_path,monkeypatch):
+    """What epfl6-single-20261104j's agent_process/report.json should have said.
+
+    Two layers wrap the same report -- the Host's stdout marker and this
+    worker's receipt check -- and both used to overwrite stop and agent_stop
+    with "evidence_capture_error". The second wrap must keep an agent_stop the
+    first one already established, or the real stop is lost again one line later.
+    """
+    from rsiplat.agent_cpu import _evidence_marker
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from dataclasses import replace
+    from rsiplat.compute.backend import NetworkMode
+    roles=dict(gpu_host.gateway.task.roles)
+    roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
+    gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
+    monkeypatch.setenv('SELECTED_KEY','selected-test-key')
+    spec=AgentProcessSpec(harness='dsh',python='python',timeout_s=60,session_id='run-agent',
+        evidence=AgentEvidenceSpec(native_trace='required'),
+        driver=AgentDriverSpec(kind='local_serve',base_url='http://model.internal:8000/v1',
+            model='controller',api_key_env='SELECTED_KEY',timeout_s=60))
+    worker={'image':'registry.example/agent@sha256:'+'a'*64,'workdir':'/workspace',
+            'gate':{'listen':'tcp://0.0.0.0:0','advertise_host':'192.0.2.1'},
+            'resources':{'cpu':1,'mem_gb':2,'disk_gb':4}}
+    def launch(compute,**kwargs):
+        # A worker that died before reporting: a traceback on stderr, no report
+        # line on stdout, and the Host's evidence marker appended to it.
+        died=ExecResult(1,"ValueError: unknown harness 'dsh'\n",'',1.0)
+        marker=_evidence_marker(died,stop='evidence_capture_error',harness='dsh',
+            error='required native trace was not retained',session_id=kwargs['session_id'])
+        return ExecResult(1,died.stdout+marker+'\n','',1.0)
+    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',launch)
+    try:
+        report=run_configured_worker(gpu_host,spec,worker,stage_dir=tmp_path)
+        assert report['ok'] is False and report['stop']=='evidence_capture_error'
+        assert report['agent_stop']=='missing_session_report'
+        recorded=json.loads((gpu_host.run_dir/'agent_process/report.json').read_text())
+        assert recorded['agent_stop']=='missing_session_report'
+        assert recorded['native_evidence']['retained'] is not True
+    finally:
+        gpu_host.close()
