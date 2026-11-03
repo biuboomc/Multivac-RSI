@@ -343,7 +343,7 @@ def test_the_script_and_the_module_look_in_the_same_places(machine, tmp_path, ca
 
 # ------------------------------------------------------- the console agrees
 
-def test_the_runs_console_reads_the_per_machine_profile(machine):
+def test_the_runs_console_reads_the_per_machine_profile(machine, tmp_path):
     """``rsiplat.runs`` and ``rsiplat.run_control`` resolve the same one.
 
     Both globbed the checkout independently, which is two more ways for one
@@ -351,22 +351,38 @@ def test_the_runs_console_reads_the_per_machine_profile(machine):
     """
     from rsiplat import run_control, runs
     machine(PROFILE)
-    # The machine's own comes first; a checkout carrying a leftover copy would
-    # yield that after it, which is the ordering this is about.
+    # runs.site_profiles() searches this checkout last and takes no root, so only
+    # the first entry is asserted: a leftover copy here would be yielded after
+    # the machine's own and cannot change this verdict. run_control is given a
+    # root it owns, so nothing about this checkout reaches it at all.
     first = next(iter(runs.site_profiles()))
     assert first["control_host"] == PROFILE["control_host"]
-    path, site = run_control.site_profile()
+    path, site = run_control.site_profile(repo=tmp_path / "no-such-checkout")
     assert path == machine_profile()
     assert site["control_host"] == PROFILE["control_host"]
 
 
 # ------------------------------------------------------ launching without one
 
-def _launch(*argv, home: Path):
-    """``scripts/launch_example.py`` as a person runs it."""
-    return subprocess.run([sys.executable, str(ROOT / "scripts/launch_example.py"), *argv],
-                          capture_output=True, text=True, cwd=str(ROOT),
-                          env=dict(os.environ, XDG_CONFIG_HOME=str(home)))
+def launcher():
+    """``scripts/launch_example.py``, in this process.
+
+    In-process on purpose. These tests used to drive it as a subprocess, and a
+    subprocess takes its legacy search root from the script's own location --
+    nothing in the environment can redirect it. So the verdict turned on whether
+    this checkout happened to carry a leftover ``examples/sites`` copy, and the
+    two tests below passed in one worktree and failed in another worktree of the
+    same commit. Worse: where a leftover profile *was* found, the launcher went
+    on past resolution and snapshotted, writing a read-only
+    ``platform-snapshot-<commit>`` into the real deployment's snapshots root. A
+    test may not do either, so it no longer runs the launcher at all -- only the
+    resolution step, with a root it owns.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "launch_example_for_site_tests", ROOT / "scripts/launch_example.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_a_launch_needs_no_site_argument_once_the_machine_has_a_profile(machine, tmp_path):
@@ -374,29 +390,52 @@ def test_a_launch_needs_no_site_argument_once_the_machine_has_a_profile(machine,
 
     ``--site`` was required, and together with a profile that lived in the
     checkout that is what stopped a fresh worktree: nothing to name until
-    somebody pasted a copy in. The run below still fails -- the example does not
-    exist -- but it must not fail for want of a profile.
+    somebody pasted a copy in. The root here carries a leftover copy that
+    disagrees, so this pins which one wins rather than merely observing that
+    something was found.
     """
     machine(PROFILE)
-    done = _launch("no-such-example", "run-x", home=tmp_path / "xdg")
-    assert done.returncode != 0
-    output = done.stdout + done.stderr
-    assert "no site profile for this machine" not in output, output
-    assert "--site" not in done.stderr.split("error:")[-1], (
-        "it is still asking to be given a profile: " + done.stderr)
+    checkout = _checkout(tmp_path / "checkout",
+                         profile=dict(PROFILE, control_host="leftover.invalid"))
+    assert launcher().resolve_site(None, repo=checkout) == machine_profile()
 
 
 def test_a_launch_with_no_profile_anywhere_says_where_to_put_one(machine, tmp_path):
     machine(empty=True)
-    done = _launch("no-such-example", "run-x", home=tmp_path / "xdg")
-    assert done.returncode != 0
-    assert "no site profile for this machine" in done.stderr, done.stderr
-    assert str(machine_profile()) in done.stderr, done.stderr
+    with pytest.raises(ValueError) as refused:
+        launcher().resolve_site(None, repo=tmp_path / "no-such-checkout")
+    assert "no site profile for this machine" in str(refused.value)
+    assert str(machine_profile()) in str(refused.value)
 
 
-def test_the_console_says_where_to_put_a_profile_when_there_is_none(machine):
+def test_a_named_site_is_used_exactly_as_given(machine, tmp_path):
+    """--site still wins, which is what a run against another profile needs."""
+    machine(PROFILE)
+    named = tmp_path / "named.json"
+    assert launcher().resolve_site(named, repo=tmp_path / "checkout") == named
+
+
+def test_the_console_says_where_to_put_a_profile_when_there_is_none(machine, tmp_path):
     from rsiplat.run_control import ControlError, site_profile
     machine(empty=True)
     with pytest.raises(ControlError) as refused:
-        site_profile()
+        site_profile(repo=tmp_path / "no-such-checkout")
     assert str(machine_profile()) in str(refused.value)
+
+
+def test_the_resolvers_take_their_legacy_root_as_an_argument():
+    """The seam the two tests above need, and why it has to stay.
+
+    ``find_profiles`` reads the checkout's leftover ``examples/sites`` last, on
+    purpose, for the transition. A resolver that fixes that root to its own
+    file's location therefore cannot be asked "and if there were no profile
+    anywhere?" -- the question quietly becomes "does this checkout still carry a
+    leftover copy?", which is untracked local state and answered differently in
+    two worktrees of one commit. Whoever removes these parameters re-creates
+    exactly that, so this fails first.
+    """
+    import inspect
+
+    from rsiplat import run_control
+    assert "repo" in inspect.signature(run_control.site_profile).parameters
+    assert "repo" in inspect.signature(launcher().resolve_site).parameters
