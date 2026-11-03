@@ -73,6 +73,14 @@ Triton 的基座。它和走掉的那三项还差一层：那三项都已经跑�
 本地起一个子进程，这意味着判分那一跑必须发生在带着这个库的那个镜像里，
 也就是要一次 lease——不是再写点代码就能补上的。
 
+那一跑要的两个输入在哪，这里记一下，省得下一个人再去翻一遍文件系统：
+committed 的那份回执（[`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)）
+里的 registry 是洗过的，真正按 digest 钉死的镜像引用和镜像里那个解释器的路径
+（`evaluator_runtime.python` 要的就是它）在部署自己盘上那份**未洗的**回执里：
+`{site:rsi_root}/source/runtime/framework_images/20261031/deepeval_432.json`。
+判分用的那把 key 则在站点档案的 `credential_files` 里，
+适配器只收环境变量名、不收 key 本身。
+
 `deepeval`
 
 ### 不在索引里，或在这里跑不了（7 项）
