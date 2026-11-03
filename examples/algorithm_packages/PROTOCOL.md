@@ -49,7 +49,7 @@ invention rather than the adoption of the first.
 | `ledger` | the `improvement_object.VersionLedger` | the run |
 | `declaration` | the resolved `ObjectDeclaration` for the primary object | the run |
 | `objects` | every declared object by id | the run |
-| `bench` | the epfl6 objective | the run |
+| `bench` | the epfl6 objective, now the run's Host + `EvalBroker` sessions | the run |
 | `levels` | the configured `InvocationLevel`s by name | the run |
 | `splits` | the train / gate / sealed split names | the run |
 | `record_result` | bind one evaluator result to one version | the run |
@@ -87,6 +87,40 @@ case this was for.
 
 **A `newloop` is executed.** A nested cycle is run as another lap whose `path`
 is the outer step's id, so layering needs no mechanism beside the loop.
+
+## Where the scores come from
+
+`bench` keeps its key and its call shape — `evaluate(solver_dir, split,
+level=..., billed=...)` returning a result with `mean_lut_ratio`,
+`feasible_rate` and `split` — because that shape has been exercised by runs on
+record. What it no longer is, is a local scorer. `epfl6_objective.py` opens the
+task package's own registered solver-checker evaluation, a `Host` for it, and
+one `EvalBroker` per evaluation collection; every number an operator sees comes
+back from `EvalBroker.submit_attempt`. Three consequences for an operator
+author:
+
+* **`levels` is honoured by the platform, not by the harness.** A level the run
+  configuration did not declare is refused by the broker, an unbilled level
+  writes under its own receipt root and is billed by nothing, and the billed
+  gate submission is an attempt with a receipt that counts against the task's
+  `max_attempts`.
+* **`per_instance` is empty.** `EvalBroker` serves `aggregate` or `none`
+  feedback, and `eval_levels.granularity_refusal` refuses a `per_task` level
+  against a target that declares aggregate — "a task-package migration, not a
+  platform switch". The rows the old harness produced came from reading the
+  checker's stdout itself. `library/analyze.failure_patterns` therefore sees no
+  cases on this path.
+* **A split is evaluated in full.** An invocation level names a split
+  (`eval_levels.Openness`) and the frozen protocol verifies a split's instances
+  are exactly the frozen set, so `names=` is refused for anything but the whole
+  split. `library/guardrail.minibatch_improvement` asks for the probe split and
+  reports the minibatch size it would have liked.
+
+`splits` names one collection each: an unbilled level binds the **train**
+collection and no other, the **gate** collection answers the billed round
+score, and the **sealed** collection is opened only after the loop ends. A
+broker session is bound to one evaluation target, which is why there are three
+sessions rather than one session with three levels.
 
 ## What is still not honoured, and is not a convention problem
 

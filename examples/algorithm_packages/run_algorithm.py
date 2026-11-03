@@ -27,6 +27,10 @@ What it uses from the platform:
   ledger, ``undeclared_changes``, ``execution_scope``.
 * ``rsiplat.eval_levels`` -- the probe / gate / sealed levels, with
   ``billed_attempts`` deciding what counts against the task's ``max_attempts``.
+* ``rsiplat.eval_broker`` / ``rsiplat.host`` -- through ``epfl6_objective``,
+  which is where every score in this run comes from. There is no second path
+  to the evaluator here: the host does not run the task's checker, it submits
+  to the broker and reports what the broker issued.
 * ``rsiplat.declarations`` -- the four parties, the precedence order and the
   merge rules, resolved before the loop starts.
 * ``rsiplat.monitor`` -- ``layered_monitor_rules`` with three labelled sources.
@@ -48,7 +52,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from epfl6_objective import Epfl6Bench, METRIC_ID  # noqa: E402
+from epfl6_objective import (  # noqa: E402
+    Epfl6Bench,
+    Epfl6EvalError,
+    GATE,
+    METRIC_ID,
+    SEALED,
+    TRAIN,
+)
 
 from rsiplat import declarations as dec  # noqa: E402
 from rsiplat import eval_levels as el  # noqa: E402
@@ -71,14 +82,15 @@ class Run:
         self.repo_root = Path(repo_root)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.package = self.repo_root / config["task"]["package"]
-        self.bench = Epfl6Bench(
-            config["task"]["source_root"], self.package,
-            time_limit_s=int(config["task"].get("time_limit_s", 600)),
-            grace_s=int(config["task"].get("grace_s", 60)),
-            checker_timeout_s=int(config["task"].get("checker_timeout_s", 900)))
         self.splits = dict(config["task"]["splits"])
         self.levels = {name: el.load_invocation_level(raw)
                        for name, raw in config["levels"].items()}
+        # The evaluation is the platform's, so it is opened once the parties'
+        # monitor rules are resolved -- the broker enforces them on every
+        # submission, which is the half the old harness only reported.
+        self.bench = None
+        self.monitor_rules = None
+        self.journal = mon.TrajectoryJournal(self.run_dir / "monitor_trajectory.jsonl")
         self.calls = []           # every evaluator call, for billed_attempts()
         self.state = {"archive": [], "rows": {}, "parents": [], "staged": None,
                       "policy": dict(config.get("policy") or {}), "credit": {}}
@@ -125,6 +137,7 @@ class Run:
             sources.append((dec.Declarer(row["declared_by"]), value))
         rules, ledger = mon.layered_monitor_rules(
             sources, mode=dec.run_mode(self.config.get("isolation_label")).value)
+        self.monitor_rules = rules
         report = {"forbid_patterns": sorted(rules.forbid_patterns),
                   "distill_patterns": sorted(rules.distill_patterns),
                   "forbid_eval_path_leak": bool(rules.forbid_eval_path_leak),
@@ -135,6 +148,36 @@ class Run:
         (self.run_dir / "monitor_rules.resolved.json").write_text(
             json.dumps(report, indent=2, sort_keys=True, default=str), encoding="utf-8")
         return report
+
+    # ---- the evaluation: the platform's, bound to this run's collections
+    def open_bench(self):
+        """Open the Host + brokers that issue every score in this run."""
+        self.bench = Epfl6Bench(
+            self.config["task"]["source_root"], self.package,
+            run_dir=self.run_dir, splits=self.splits, levels=self.levels,
+            options=self.config["task"], monitor_rules=self.monitor_rules,
+            journal=self.journal, describe=self.describe_candidate,
+            time_limit_s=int(self.config["task"].get("time_limit_s", 600)),
+            grace_s=int(self.config["task"].get("grace_s", 60)),
+            checker_timeout_s=int(self.config["task"].get("checker_timeout_s", 900)))
+        return self.bench
+
+    def describe_candidate(self, solver_dir):
+        """The submission metadata the Monitor's required fields are filled from.
+
+        Every submission -- billed or probed -- is checked against the required
+        submission fields the task and the algorithm declared, and the staged
+        row is where the rationale and the moves actually live.
+        """
+        root = Path(solver_dir).parent
+        row = next((r for r in self.state["rows"].values()
+                    if Path(r["root"]) == root), None)
+        if row is None:
+            return {}
+        return {"rationale": row.get("rationale") or "",
+                "changed_surface": ", ".join(
+                    self.config["surface"]["include"]) or "solver",
+                "moves": ", ".join(str(m) for m in (row.get("moves") or ()))}
 
     # ---- feature one: declare the improvement objects
     def declare_objects(self, resolved):
@@ -227,6 +270,14 @@ class Run:
             if result.billed:
                 row["gate_score"] = result.mean_lut_ratio
                 row["task_set"] = result.split
+                # The platform's identifier for the score, so the selection
+                # the run reports names the attempt the platform issued.
+                row.setdefault("evaluations", []).append(result.to_dict())
+                # A reference evaluation is not an attempt and cannot be
+                # selected as the final candidate, so only a candidate
+                # submission names one.
+                if result.collection == GATE and result.purpose == "candidate":
+                    row["gate_attempt_id"] = result.attempt_id
             else:
                 row["probe_score"] = result.mean_lut_ratio
             row["feasible_rate"] = result.feasible_rate
@@ -321,6 +372,7 @@ def main(argv=None):
     declarations = run.resolve_declarations()
     monitor = run.resolve_monitor()
     run.declare_objects(declarations["resolved"])
+    run.open_bench()
 
     structure = build_structure(config)
 
@@ -344,9 +396,18 @@ def main(argv=None):
                "declarations": declarations,
                "monitor": monitor,
                "metric": METRIC_ID, "direction": "minimize",
-               "splits": run.splits, "rounds": []}
+               "splits": run.splits,
+               "evaluation": {"adapter": run.bench.fields["adapter"],
+                              "evaluator_fingerprint": run.bench.fingerprint,
+                              "collections": dict(run.splits),
+                              "receipt": str(run.run_dir / "platform_evaluation.json")},
+               "rounds": []}
 
     # Generation zero: the task package's own baseline, versioned like any other.
+    # It is submitted as the *configured reference*: the task's evaluation
+    # configuration requires a matched reference solver and the broker refuses
+    # candidates until it has completed, so the baseline measurement is the
+    # platform's own precondition rather than an extra evaluation.
     from library import abc_recipe as rep
     baseline = run.stage_candidate(
         pipeline=list(rep.BASELINE), parent=None, moves=["baseline"],
@@ -355,7 +416,8 @@ def main(argv=None):
     run.current_step = "round/0/experiment->observe/0"
     gate_level = run.levels[config["gate_level"]]
     base_gate = run.bench.evaluate(baseline["solver_dir"], run.splits["gate"],
-                                   level=gate_level.name, billed=gate_level.billed)
+                                   level=gate_level.name, billed=gate_level.billed,
+                                   reference=True)
     run.record_result(baseline["version_id"], base_gate)
     baseline["verdict"], baseline["reason"] = "keep", "generation zero"
     summary["baseline"] = {"genid": "0", "version_id": baseline["version_id"],
@@ -420,9 +482,24 @@ def main(argv=None):
             staged = run.state["staged"]
             if staged.get("gate_score") is None:
                 run.current_step = "round/%d/experiment/0" % run.round
-                result = run.bench.evaluate(
-                    staged["solver_dir"], run.splits["gate"],
-                    level=gate_level.name, billed=gate_level.billed)
+                try:
+                    result = run.bench.evaluate(
+                        staged["solver_dir"], run.splits["gate"],
+                        level=gate_level.name, billed=gate_level.billed)
+                except Epfl6EvalError as error:
+                    # A refusal is the platform's answer and is recorded as
+                    # one: the candidate has no certified score, which the
+                    # gate operator already reads as a discard. Scoring it
+                    # some other way is the bypass this run does not have.
+                    staged["refusal"] = str(error)
+                    record["steps"].append(
+                        {"step": run.current_step, "operation": "evaluate",
+                         "performer": "framework", "position": "experiment",
+                         "produced": {"refused": str(error)},
+                         "note": "the platform refused this evaluation"})
+                    run.log(event="evaluation_refused", round=run.round,
+                            genid=staged["genid"], error=str(error))
+                    return None
                 run.record_result(staged["version_id"], result)
                 record["steps"].append(
                     {"step": run.current_step, "operation": "evaluate",
@@ -475,9 +552,16 @@ def main(argv=None):
     summary["best"] = {"genid": best["genid"], "version_id": best["version_id"],
                        "pipeline": best["pipeline"],
                        "gate_mean_lut_ratio": best["gate_score"],
+                       "gate_attempt_id": best.get("gate_attempt_id"),
                        "lineage": [v.version_id for v in
                                    run.ledger.lineage(best["version_id"])],
                        "trace": run.ledger.trace(best["version_id"])}
+    # Selecting a candidate is a platform operation: the gate collection
+    # records which attempt the run chose, and refuses when the task's stop
+    # policy still wants attempts. A refusal is reported, not worked around.
+    if best.get("gate_attempt_id"):
+        summary["final_selection"] = run.bench.request_final(best["gate_attempt_id"])
+        run.log(event="final_selection", **summary["final_selection"])
     # "or" would fall through on an empty string, so --final-split '' could
     # not switch the held-out measurement off: it quietly reverted to the
     # config's split and spent the sealed budget anyway.
@@ -486,9 +570,19 @@ def main(argv=None):
     if final_split:
         sealed = run.levels[config.get("sealed_level", "sealed")]
         run.current_step = "round/%d/experiment->observe/0" % run.round
+        # The sealed collection is opened here and nowhere earlier, and its
+        # baseline is the configured reference again: the same solver, the same
+        # evaluator, the sealed set. The best candidate is one billed attempt
+        # in that collection.
         for label, row in (("baseline", baseline), ("best", best)):
-            result = run.bench.evaluate(row["solver_dir"], final_split,
-                                        level=sealed.name, billed=sealed.billed)
+            try:
+                result = run.bench.evaluate(
+                    row["solver_dir"], final_split, level=sealed.name,
+                    billed=sealed.billed, reference=(label == "baseline"))
+            except Epfl6EvalError as error:
+                summary.setdefault("held_out", {})[label] = {"refused": str(error)}
+                run.log(event="held_out_refused", label=label, error=str(error))
+                continue
             run.record_result(row["version_id"], result)
             summary.setdefault("held_out", {})[label] = result.to_dict()
             run.log(event="held_out", label=label, **result.to_dict())
@@ -497,6 +591,12 @@ def main(argv=None):
     summary["billed_attempts"] = el.billed_attempts(run.calls)
     summary["instance_runs"] = run.bench.instance_runs
     summary["versions"] = len(run.ledger.versions())
+    # What the platform says it did, read from the brokers rather than from
+    # this file's own counters: the receipts, the completed attempts, and the
+    # billed / unbilled split per collection.
+    summary["platform_accounting"] = run.bench.accounting()
+    summary["platform_calls"] = list(run.bench.calls)
+    run.bench.close()
     (Path(args.run_dir) / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True, default=str), encoding="utf-8")
     print(json.dumps({"algorithm": config["algorithm"]["id"],
@@ -504,10 +604,12 @@ def main(argv=None):
                       "baseline_gate": base_gate.mean_lut_ratio,
                       "best_gate": best.get("gate_score"),
                       "best_genid": best["genid"],
-                      "held_out": {k: v["mean_lut_ratio"]
+                      "held_out": {k: v.get("mean_lut_ratio")
                                    for k, v in (summary.get("held_out") or {}).items()},
                       "evaluator_calls": len(run.calls),
                       "billed_attempts": el.billed_attempts(run.calls),
+                      "platform_accounting": summary["platform_accounting"],
+                      "evaluator_fingerprint": run.bench.fingerprint,
                       "versions": len(run.ledger.versions())},
                      indent=2, sort_keys=True))
     return 0

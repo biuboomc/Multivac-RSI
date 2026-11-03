@@ -20,7 +20,19 @@
     },
     "time_limit_s": 600,
     "grace_s": 60,
-    "checker_timeout_s": 900
+    "checker_timeout_s": 900,
+    "evaluation": {
+      "evaluator_compute": {
+        "backend": "local",
+        "options": {}
+      },
+      "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+      "require_offline": false,
+      "shards": 1,
+      "max_evaluator_leases": 8000,
+      "isolation_label": "dev-open",
+      "note": "the acceptance profile, said out loud. The scores come from the task package's own registered solver-checker evaluation through EvalBroker; this block says which compute that evaluator runs on. With backend local a lease is a directory on the machine the job already runs on -- which is this pinned image, because the job runs inside it -- so the solver and the checker execute in the same build a configured run would use, without a fresh worker per evaluation. That backend offers no isolation and says so, which is why require_offline is false and the evaluator Host is labelled dev-open. A configured platform run of this task leases an offline worker per evaluation instead."
+    }
   },
   "surface": {
     "include": [
@@ -58,7 +70,7 @@
       "receipt_root": "probe_evaluation",
       "openness": {
         "purpose": "train",
-        "granularity": "per_task"
+        "granularity": "aggregate"
       },
       "access": {
         "billed": false,

@@ -47,11 +47,21 @@ def _matches(path, pattern):
 def minibatch_improvement(ctx):
     """``library/validate/minibatch_improvement.py``.
 
-    A method-specific pre-evaluation check: score the candidate on a small
-    subset of the train split at the probe level and reject it if it is worse
-    than the parent by more than a tolerance. This is the operator that most
-    needs the probe level: it is an extra evaluation per generation that must
-    not count as an attempt.
+    A method-specific pre-evaluation check: score the candidate on the train
+    split at the probe level and reject it if it is worse than the parent by
+    more than a tolerance. This is the operator that most needs the probe
+    level: it is an extra evaluation per generation that must not count as an
+    attempt.
+
+    It used to ask for a *minibatch* -- the first ``minibatch`` instances of
+    the split. The platform does not serve part of a split and never did: an
+    invocation level names a split (``eval_levels.Openness``), and the frozen
+    solver-checker protocol verifies that a split's instances are exactly the
+    frozen set. The old harness answered a subset by running the checker
+    itself, which is the bypass that is gone. So the request is now the whole
+    declared probe split, the ``minibatch`` option is still read and reported
+    as the size that was asked for, and the comparison is like for like
+    because the parent's ``probe_score`` is a whole-split number too.
     """
     state, options = ctx["state"], ctx["options"]
     level = ctx["levels"][options.get("level", "probe")]
@@ -59,19 +69,19 @@ def minibatch_improvement(ctx):
     parent = state["rows"][candidate["parent"]]
     train = ctx["splits"]["train"]
     names = ctx["bench"].split_names(train)
-    size = max(1, min(len(names), int(options.get("minibatch", 3))))
-    subset = names[:size]
+    asked = max(1, min(len(names), int(options.get("minibatch", 3))))
     result = ctx["bench"].evaluate(state["staged"]["solver_dir"], train,
-                                   level=level.name, billed=level.billed,
-                                   names=subset)
+                                   level=level.name, billed=level.billed)
     reference = parent.get("probe_score")
     tolerance = float(options.get("tolerance", 0.25))
     accept = reference is None or result.mean_lut_ratio <= float(reference) + tolerance
     return {"validation": {"accept": bool(accept),
                            "minibatch_mean_lut_ratio": result.mean_lut_ratio,
                            "parent_probe_score": reference,
-                           "instances": subset, "level": level.name,
-                           "reason": ("minibatch %.4f vs parent %s, tolerance %.2f"
+                           "instances": names, "minibatch_requested": asked,
+                           "level": level.name,
+                           "served": "the platform evaluates a declared split in full",
+                           "reason": ("probe split %.4f vs parent %s, tolerance %.2f"
                                       % (result.mean_lut_ratio, reference, tolerance))}}
 
 

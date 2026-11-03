@@ -9,10 +9,17 @@ fill, which ``CYCLE_ORDER`` schedules after the change fill. Configured at the
 position the table names, this operator runs after the mutation it is supposed
 to inform. See gap F2-1.
 
-It evaluates at the **probe** level: unbilled, train split, per-task scores.
-That is the level ``rsiplat.eval_levels`` defines and ``eval_broker.py`` refuses
-(gap F3-1), so the level object here is carried and honoured by this harness
-rather than by the platform.
+It evaluates at the **probe** level: unbilled, train split. The level is one
+the run's configuration declared and the broker performs, and the score comes
+back from ``submit_attempt`` -- so the level is honoured by the platform now,
+not by this harness.
+
+What it no longer gets is the per-instance rows. ``EvalBroker`` serves
+``aggregate`` feedback and ``eval_levels.granularity_refusal`` refuses a
+``per_task`` level against a target that declares aggregate, calling it a
+task-package migration rather than a platform switch. So ``cases`` is empty on
+this path until the epfl6 package declares per-task feedback; the rows the old
+harness put here came from reading the checker's stdout itself.
 """
 from __future__ import annotations
 
