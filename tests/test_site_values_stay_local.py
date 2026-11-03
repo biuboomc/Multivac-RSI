@@ -193,3 +193,111 @@ def test_the_hook_refuses_rather_than_passing_a_profile_it_cannot_read(guarded):
     assert "carries a site value" not in output, output
     assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
                           capture_output=True).returncode != 0, "the push went through anyway"
+
+
+def test_the_hook_refuses_a_push_whose_history_carries_a_value_under_a_clean_tip(guarded):
+    """The tip is what the working tree shows; the push publishes the commits.
+
+    A value added and then taken out again leaves a clean checkout and a commit
+    that still names the site, and that commit is what travels.
+    """
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "placeholder\n"})
+    notes = repo / "docs/notes.md"
+    notes.write_text("the runs live under /srv/deployment-seventeen/rsi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "leak"], check=True)
+    notes.write_text("the runs live under {site:rsi_root}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "take it out again"], check=True)
+    assert check.leaks(repo) == [], "the tip itself is clean, which is the point"
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "deployment-seventeen" in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+    assert _push(repo, remote, "--no-verify").returncode == 0
+
+
+def test_history_scan_ignores_what_the_remote_already_has(guarded):
+    """Only this push's own commits are its responsibility."""
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    assert _push(repo, remote, "--no-verify").returncode == 0
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(remote)], check=True)
+    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], check=True)
+    (repo / "docs/notes.md").write_text("the runs live under {site:rsi_root}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "name it properly"], check=True)
+    done = _push(repo, remote)
+    assert done.returncode == 0, done.stderr + done.stdout
+
+
+def test_vendoring_the_hook_survives_a_branch_that_does_not_carry_it(tmp_path):
+    """core.hooksPath is shared by every worktree and a relative value resolves
+    inside each one, so a worktree on a branch from before the hook has no hook.
+    --vendor puts the copy outside every branch and names it absolutely."""
+    repo = _repo(tmp_path / "work", profile=None, tracked={"keep.md": "x\n"})
+    (repo / "scripts/hooks").mkdir(parents=True)
+    (repo / "scripts/hooks/pre-push").write_bytes(HOOK.read_bytes())
+    (repo / "scripts/site_leak_check.py").write_bytes(
+        (ROOT / "scripts/site_leak_check.py").read_bytes())
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "hooks"], check=True)
+    done = subprocess.run(["sh", str(ROOT / "scripts/install_git_hooks.sh"), "--vendor"],
+                          cwd=str(repo), capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    vendored = repo / ".git/site-hooks"
+    assert (vendored / "hooks/pre-push").is_file()
+    assert (vendored / "site_leak_check.py").is_file(), "the hook looks for the check beside itself"
+    assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"],
+                          capture_output=True, text=True).stdout.strip() == str(vendored / "hooks")
+    # A worktree on a branch that has neither file still gets the hook.
+    subprocess.run(["git", "-C", str(repo), "branch", "-q", "bare-branch", "HEAD~1"], check=True)
+    other = tmp_path / "elsewhere"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(other), "bare-branch"],
+                   check=True)
+    assert not (other / "scripts/hooks/pre-push").exists()
+    hook = subprocess.run(["git", "-C", str(other), "rev-parse", "--git-path", "hooks/pre-push"],
+                          capture_output=True, text=True).stdout.strip()
+    assert Path(hook).is_file(), hook
+    profile = tmp_path / "elsewhere.json"
+    profile.write_text(json.dumps({"schema_version": "rsiplat.site.v1",
+                                   "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}}),
+                       encoding="utf-8")
+    subprocess.run(["git", "-C", str(other), "config", check.PROFILE_CONFIG, str(profile)], check=True)
+    (other / "notes.md").write_text("under /srv/deployment-seventeen/rsi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(other), "add", "notes.md"], check=True)
+    subprocess.run(["git", "-C", str(other), "commit", "-q", "-m", "leak"], check=True)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    refused = subprocess.run(["git", "-C", str(other), "push", str(remote), "bare-branch"],
+                             capture_output=True, text=True,
+                             env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "push refused" in output, output
+
+
+def test_the_hook_refuses_rather_than_run_a_check_that_cannot_see_history(guarded):
+    """The hook uses the check installed beside it, and says so when that check
+    is too old to look at the commits.
+
+    Found by pushing: a vendored hook preferred the checked-out branch's own
+    copy, which predated --history, read the flag as a repository path, checked
+    the working tree instead and reported it clean -- so a leaking commit under
+    a clean tip was let through.
+    """
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "the runs live under {site:rsi_root}\n"})
+    (repo / "scripts/site_leak_check.py").write_text(
+        "import sys\nsys.exit(0)  # a copy from before the commits were checked\n",
+        encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "older check"], check=True)
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "install_git_hooks.sh" in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"

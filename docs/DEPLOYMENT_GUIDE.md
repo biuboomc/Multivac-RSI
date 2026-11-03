@@ -107,6 +107,31 @@ python3 scripts/site_leak_check.py /path/to/checkout
 它读那份 checkout 里（git 忽略的）站点档案，在 git 跟踪的文件里找那些档案自己的值，
 所以它不需要知道任何具体的站点值。确实要推时，`git push --no-verify` 是 git 自己的出口。
 
+一份有 worktree 的仓库要用 `--vendor`：
+
+```bash
+scripts/install_git_hooks.sh --vendor
+```
+
+`core.hooksPath` 写在所有 worktree 共用的那份 config 里，而相对值是在每个 worktree
+自己的根目录下解析的——于是一个 checkout 在"钩子还不存在"的分支上时它根本没有钩子，
+而那恰恰是最需要钩子的分支。`--vendor` 把钩子和它调用的检查脚本复制到 common git dir
+下的 `site-hooks/`（不属于任何分支），并用绝对路径指过去，这样每个 worktree 不管签出
+什么都会跑它。复制就是复制：改了钩子或检查脚本之后要重新跑一次，
+`<git-common-dir>/site-hooks/SOURCE` 记着它是从哪个提交复制来的。
+
+钩子查两样东西，因为推送发布的是提交而不是工作区：工作区里 git 跟踪的文件，以及这次
+推送真正会发布的那些提交（`--history`，范围取自 git 交给钩子的 stdin，减去远端已有的）。
+一个干净的 tip 底下仍然可以压着一个带值的提交。钩子跑的是**和它一起装的**那份检查脚本（钩子旁边的那份），而不是当前签出分支里的那份：
+分支可以比钩子旧，而一份旧的检查脚本不认识 `--history`，会把这个参数当成路径、只看工作区、
+并报告"干净"——这正是它要拦的那种放行。真遇到旧脚本时它直接拒掉并让你重装。
+
+同一个检查也可以手动对一段历史跑：
+
+```bash
+python3 scripts/site_leak_check.py /path/to/checkout --history <rev> --not --remotes
+```
+
 **这条 hook 救不了没有本地站点档案的 checkout**：没有可比对的东西，它就只能放行并把这件事说出来。
 那样的 checkout 可以指一份：
 

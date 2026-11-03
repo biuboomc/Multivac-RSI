@@ -9,6 +9,10 @@ whether or not that branch has the test.
 
 Usage:
     python3 scripts/site_leak_check.py [REPO] [--quiet]
+    python3 scripts/site_leak_check.py [REPO] --history REV [REV ...]
+
+With --history it reads the commits those revisions reach instead of the
+working tree, which is what a push actually publishes.
 
 Exit status is 1 when a tracked file carries a site value, 0 otherwise -- and 0
 when the machine has no site profile, because then there is nothing to leak.
@@ -131,9 +135,91 @@ def leaks(root: Path) -> list[str]:
     return sorted(found)
 
 
+def reachable_blobs(root: Path, revisions: list[str]) -> dict[str, set[str]]:
+    """blob sha -> the paths it is stored at, for everything ``revisions`` reach.
+
+    A push publishes commits, not a working tree, so this is what a push has to
+    be checked against: a tip whose own files are clean still carries whatever
+    its history carries.
+    """
+    listing = subprocess.run(["git", "-C", str(root), "rev-list", "--objects", *revisions],
+                             capture_output=True, text=True)
+    if listing.returncode:
+        return {}
+    found: dict[str, set[str]] = {}
+    for line in listing.stdout.splitlines():
+        sha, _, name = line.partition(" ")
+        name = name.strip()
+        if not name or Path(name).suffix.lower() in BINARY_SUFFIXES:
+            continue
+        found.setdefault(sha, set()).add(name)
+    return found
+
+
+#: How many blobs to read from one `git cat-file --batch`. Their contents are
+#: held in memory for the length of the batch, and a control host has little.
+BATCH = 256
+
+
+def blobs_carrying(root: Path, shas: list[str], values: set[str]) -> dict[str, list[str]]:
+    """blob sha -> the site values its content carries."""
+    wanted = [value.encode("utf-8") for value in sorted(values)]
+    carried: dict[str, list[str]] = {}
+    if not shas or not wanted:
+        return carried
+    for start in range(0, len(shas), BATCH):
+        batch = shas[start:start + BATCH]
+        done = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
+                              input=("\n".join(batch) + "\n").encode(),
+                              stdout=subprocess.PIPE)
+        stream = done.stdout
+        at = 0
+        while at < len(stream):
+            end = stream.find(b"\n", at)
+            if end < 0:
+                break
+            header = stream[at:end].split()
+            at = end + 1
+            if len(header) < 3:
+                continue
+            size = int(header[2])
+            body = stream[at:at + size]
+            at += size + 1
+            if header[1] != b"blob":
+                continue
+            hits = [value.decode("utf-8") for value in wanted if value in body]
+            if hits:
+                carried[header[0].decode()] = hits
+    return carried
+
+
+def history_leaks(root: Path, revisions: list[str]) -> list[str]:
+    """``"<path> (blob <sha>) carries '<value>'"`` for the commits ``revisions`` reach."""
+    values: set[str] = set()
+    for profile in site_profiles(root):
+        try:
+            values |= identifying(json.loads(profile.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    if not values:
+        return []
+    table = reachable_blobs(root, revisions)
+    found = []
+    for sha, carried in blobs_carrying(root, list(table), values).items():
+        for path in sorted(table[sha]):
+            for value in carried:
+                found.append("%s (blob %s) carries %r" % (path, sha[:10], value))
+    return sorted(found)
+
+
 def main(argv: list[str]) -> int:
     quiet = "--quiet" in argv
     rest = [item for item in argv if item != "--quiet"]
+    history = []
+    if "--history" in rest:
+        at = rest.index("--history")
+        history = rest[at + 1:]
+        rest = rest[:at]
     root = Path(rest[0]).resolve() if rest else Path(
         subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                        text=True, check=True).stdout.strip())
@@ -151,6 +237,20 @@ def main(argv: list[str]) -> int:
         print("fix or remove the profile; a checkout that should name another can use"
               " git config %s /path/to/site.json" % PROFILE_CONFIG)
         return 1
+    if history:
+        found = history_leaks(root, history)
+        if found:
+            print("%d file(s) in the commits being pushed carry a value from this"
+                  " deployment's site profile:" % len(found))
+            for line in found[:40]:
+                print("  " + line)
+            if len(found) > 40:
+                print("  ... and %d more" % (len(found) - 40))
+            print("the commit a blob came from: git log --find-object=<sha>")
+            return 1
+        if not quiet:
+            print("no commit in %s carries a site value" % " ".join(history))
+        return 0
     found = leaks(root)
     if not found:
         if not quiet:
