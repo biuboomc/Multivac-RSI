@@ -7,8 +7,11 @@ internet access (``egress_proxy``). The rjob backend has no default for any of t
 ``rjob_*`` fields; ``rjob_options`` is the only place they are turned into
 backend options. ``values`` names the remaining site values example configs use,
 such as the storage root, model gateway and image registries; a config names one
-as ``{site:NAME}`` and ``bind_values`` fills it in. A site profile is local to its
-deployment and is not committed.
+as ``{site:NAME}`` and ``bind_values`` fills it in. ``values.agent_runner_image``
+is the one value the platform knows by name: this deployment's digest-pinned
+agent-runner, which every example configuration names as
+``{site:agent_runner_image}`` rather than writing a digest of its own. A site
+profile is local to its deployment and is not committed.
 """
 from __future__ import annotations
 
@@ -37,6 +40,9 @@ REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root"
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
                "values", "storage", "operator_ssh", "web_public_base",
                *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
+#: The agent-runner container image, digest-pinned. An outside deployment builds
+#: its own and names it here once; no example configuration carries a digest.
+AGENT_RUNNER_IMAGE_VALUE = "agent_runner_image"
 VALUE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 VALUE_PLACEHOLDER = re.compile(r"\{site:([a-z][a-z0-9_]*)\}")
 
@@ -64,6 +70,12 @@ def load_site(path: str | Path) -> dict:
     if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
                                                and isinstance(value, str) and value for name, value in values.items()):
         raise ValueError("site values must map lower_snake_case names to nonempty strings")
+    runner = values.get(AGENT_RUNNER_IMAGE_VALUE)
+    if runner is not None and "@sha256:" not in runner:
+        # A floating tag resolves to whatever the registry holds at lease time, so a run
+        # would record an image nobody can replay it from.
+        raise ValueError(f"site values.{AGENT_RUNNER_IMAGE_VALUE} must be digest-pinned "
+                         "(<repository>@sha256:<digest>); a floating tag is refused")
     if "storage" in site:
         # Disk limits every run launched on this site gets (rsiplat.storage).
         from rsiplat.storage import parse_storage

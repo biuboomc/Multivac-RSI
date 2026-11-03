@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import tarfile
 import tempfile
 import time
@@ -21,9 +22,24 @@ from typing import Any, Callable, Mapping
 
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
+from rsiplat.site_profile import AGENT_RUNNER_IMAGE_VALUE
 
 # Deployment images belong to run configuration, never to the shared runtime.
 _AGENT_RUNNER_IMAGE_ENV = "RSI_AGENT_RUNNER_IMAGE"
+# An unbound {site:NAME} reaching the resolver means the configuration was never
+# bound to a site profile; the backend would otherwise take the braces for a
+# registry host and the run would fail at lease time, far from the cause.
+_UNBOUND_SITE_VALUE = re.compile(r"\{site:[a-z][a-z0-9_]*\}")
+# The only two places an image reference may come from, named in full: a
+# deployment that configured neither cannot be told which one it meant.
+_MISSING_IMAGE_HELP = (
+    "agent runner image is required, and the platform has no default registry. "
+    f"Either set values.{AGENT_RUNNER_IMAGE_VALUE} in your site profile -- copy "
+    "examples/sites/example.json to examples/sites/<name>.json, which is git-ignored, "
+    f'and write "image": "{{site:{AGENT_RUNNER_IMAGE_VALUE}}}" in agent.worker.image '
+    f"-- or leave agent.worker.image out and export {_AGENT_RUNNER_IMAGE_ENV}. "
+    "Either way the reference must be digest-pinned: <repository>@sha256:<digest>."
+)
 
 # Non-secret nails promoted into lease policy.env (same Host path as GATE).
 # Exec-merge alone is not enough for harness-visible worker os.environ on all
@@ -41,18 +57,34 @@ def assert_image_digest_pinned(image: str) -> str:
     """Fail-closed: agent-cpu / nails path refuses floating tags without @sha256:."""
     img = (image or "").strip()
     if not img:
-        raise ValueError("agent runner image is required; configure worker.image or RSI_AGENT_RUNNER_IMAGE")
+        raise ValueError(_MISSING_IMAGE_HELP)
+    unbound = _UNBOUND_SITE_VALUE.search(img)
+    if unbound is not None:
+        raise ValueError(
+            f"agent runner image {img!r} still carries the unbound site placeholder "
+            f"{unbound.group(0)}. A launch fills it from the site profile's values; add "
+            f"that name to examples/sites/<name>.json, or pass the reference directly."
+        )
     if "@sha256:" not in img:
         raise ValueError(
             "agent runner image must be digest-pinned (@sha256:...); "
             f"refusing floating tag {img!r}. "
-            f"Set {_AGENT_RUNNER_IMAGE_ENV} or pass image=...@sha256:<digest>."
+            f"Pin values.{AGENT_RUNNER_IMAGE_VALUE} in your site profile, set "
+            f"{_AGENT_RUNNER_IMAGE_ENV}, or pass image=...@sha256:<digest>."
         )
     return img
 
 
 def resolve_agent_runner_image(image: str | None = None) -> str:
-    """Resolve explicit image or operator environment; no deployment fallback."""
+    """Resolve an explicit image, else the operator environment; no deployment fallback.
+
+    An explicit reference keeps precedence, because an example writes it as
+    {site:agent_runner_image} and a launch binds that from the site profile:
+    the deployment already chose, and a stale environment variable must not
+    quietly replace the digest a run records. A configuration that names no
+    image is the portable case and falls through to the environment; naming
+    neither raises, with both sources spelled out.
+    """
     env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
     raw = (image or env_img).strip()
     return assert_image_digest_pinned(raw)

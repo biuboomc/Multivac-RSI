@@ -29,7 +29,7 @@
 | 控制器用哪个 Python？ | 站点 `python` |
 | 临时目录放哪？（Unix socket 路径要短） | 站点 `tmp_root` |
 | 算力从哪里来：本机进程、本机 Docker、某个调度器（Slurm、K8s、rjob、云 API）、实验设备？ | 运行配置 `compute.backend` + 后端插件（第 4 节） |
-| worker 需要哪些镜像？镜像仓库地址是什么？是否支持 digest 引用？ | 站点 `values`（如 `registry`、`user_images`），运行配置里写 `{site:user_images}@sha256:…` |
+| worker 需要哪些镜像？镜像仓库地址是什么？是否支持 digest 引用？ | 站点 `values`：agent-runner 整条引用写在 `agent_runner_image`，任务自己的镜像写 `{site:user_images}@sha256:…` |
 | 有没有 GPU？什么型号？单个租约最多几张？能否保证独占？ | 后端 `capabilities()`；运行配置 `budget` |
 | worker 能否完全断网？能否只开回环？是否需要经代理出网？ | 后端 `capabilities().network_modes`；站点 `egress_proxy`、`no_proxy` |
 | Agent 的模型服务在哪里？协议是 Chat Completions、Responses 还是 Anthropic Messages？ | 站点 `values.llm_gateway`；运行配置 `driver` |
@@ -77,7 +77,8 @@ cp examples/sites/example.json examples/sites/my-site.json
 | `values` | 按需 | 配置里 `{site:NAME}` 的取值，名字为 lower_snake_case，值为非空字符串 |
 | `rjob_*` | 仅 rjob | rjob 后端的计费组、镜像、ssh 网关等，只在使用 rjob 时需要 |
 
-示例配置目前引用的 `values`：`rsi_root`（存储根目录）、`llm_gateway`（模型网关 base URL）、
+示例配置目前引用的 `values`：`agent_runner_image`（agent-runner 的**整条** digest 引用，
+平台唯一按名字认识的站点值）、`rsi_root`（存储根目录）、`llm_gateway`（模型网关 base URL）、
 `registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`。新配置需要新的
 站点值时，在本地站点配置和 `example.json`（填假值）里同时加上这个名字。
 
@@ -249,9 +250,9 @@ python scripts/launch_example.py --site examples/sites/my-site.json \
 
 ### 5.3 Worker 镜像
 
-**没有预构建镜像可拉。** 示例配置里的 `rsiplat-agent-runner@sha256:…` 指向本项目自己的私有
-registry，你拉不到。镜像要你自己构建、推到你自己的仓库，再把**你自己的**摘要写回配置：
-`{site:registry}` 会被站点配置替换成你的仓库前缀，摘要不会，它是示例里的字面值。
+**没有预构建镜像可拉。** 镜像要你自己构建、推到你自己的仓库，再把**你自己的**整条引用
+（含摘要）写进站点配置的 `values.agent_runner_image`；运行配置里写的是
+`{site:agent_runner_image}`，所以示例一份都不用改。
 
 构建输入全部公开：基础镜像在 Docker Hub，平台 wheel 已跟踪在
 `docker/agent-runner/wheels/`，四个 harness 引擎与 Claude Code 都在公开 npm / PyPI 上。
@@ -259,8 +260,9 @@ registry，你拉不到。镜像要你自己构建、推到你自己的仓库，
 [AGENT_RUNNER_IMAGE.md 的"外部获取路径"一节](AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像)。
 
 你需要自备：一个算力后端能拉到的可写 registry、一次能访问公开 npm/PyPI 的机会（只有 `:full`
-需要），以及你自己的模型凭据。运行配置里用 digest 引用：
-`"image": "{site:user_images}@sha256:<digest>"`，平台拒绝浮动 tag。Gate 的 TCP 连接没有 TLS，
+需要），以及你自己的模型凭据。镜像引用一律 digest pin，平台拒绝浮动 tag：agent-runner 用
+`"image": "{site:agent_runner_image}"`，任务自己的镜像用
+`"image": "{site:user_images}@sha256:<digest>"`。Gate 的 TCP 连接没有 TLS，
 worker 与控制器之间应是受信网络，或由部署环境提供加密通道。
 
 **完成标准**：`--check-only` 通过；一次短运行里 Agent 完成至少一个模型回合，账本里有对应的

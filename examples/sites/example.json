@@ -33,6 +33,7 @@
     "warn_free_bytes": 536870912000
   },
   "values": {
+    "agent_runner_image": "registry.example.org/project/rsiplat-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "rsi_root": "/srv/storage/rsi",
     "llm_gateway": "http://10.0.0.20:3888/v1",
     "registry": "registry.example.org/project",
