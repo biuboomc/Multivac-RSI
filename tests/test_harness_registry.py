@@ -398,19 +398,33 @@ def test_the_empty_registry_says_so_rather_than_naming_nothing(monkeypatch):
 
 # ------------------------------------------------- the configurations keep working
 def agent_harness_names():
-    """Every harness an example configuration or fragment selects."""
+    """Every harness an example configuration or fragment selects, by name.
+
+    The whole document, not just its top-level ``agent``: a layered run
+    selects a harness for a layer's own agent too, and a fragment overlays
+    one at whatever depth the key sits at.  A value naming a directory is a
+    configured harness *profile* rather than an engine, so it is not one.
+    """
     selected = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            name = node.get("harness")
+            if isinstance(name, str) and "/" not in name:
+                selected.setdefault(name, []).append(relative)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
     for path in sorted((ROOT / "examples").rglob("*.json")):
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if not isinstance(document, dict):
-            continue
-        agent = document.get("agent")
-        name = agent.get("harness") if isinstance(agent, dict) else None
-        if isinstance(name, str):
-            selected.setdefault(name, []).append(path.relative_to(ROOT).as_posix())
+        relative = path.relative_to(ROOT).as_posix()
+        walk(document)
     return selected
 
 
@@ -437,6 +451,9 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
     selected = set(agent_harness_names())
     assert selected == {"dsh", "codex", "claude-code"}
     assert set(harness_engine_names()) - selected - {DOUBLE} == {"opencode", "pi"}
+    # The three that are selected are selected by many configurations, so this
+    # is the platform's actual harness usage and not one stray example each.
+    assert all(len(paths) > 1 for paths in agent_harness_names().values())
 
 
 # ------------------------------------------------- the listing a release can print
