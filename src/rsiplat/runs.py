@@ -450,10 +450,11 @@ class Console:
             self.message = f"refused: {error}"
             return
         if not checked.get("check_ok"):
-            self.message = f"check failed for {run_id}; nothing started (see its check.log)"
+            self.message = (f"check failed for {run_id}; nothing started and the run id is free: "
+                            + " / ".join(checked.get("check_tail") or ["no output"]))
             return
         if self.ask(window, f"check passed — launch {run_id}? [yes/no]:") != "yes":
-            self.message = "cancelled; the checked configuration stays recorded"
+            self.message = "cancelled; nothing was recorded, so the run id is still free"
             return
         try:
             started = launch(site_path, site, example, run_id,
@@ -515,7 +516,8 @@ class Console:
             self.message = f"refused: {error}"
             return
         if not checked.get("check_ok"):
-            self.message = f"check failed for {new_id}; nothing started"
+            self.message = (f"check failed for {new_id}; nothing started: "
+                            + " / ".join(checked.get("check_tail") or ["no output"]))
             return
         if self.ask(window, f"check passed — launch {new_id}? [yes/no]:") != "yes":
             self.message = "cancelled"
