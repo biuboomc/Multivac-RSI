@@ -63,12 +63,18 @@ CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() /
 def site_profiles(site: Path | None = None):
     """Every readable site profile, in the order they are searched.
 
-    A site profile is local to its deployment and is not committed, so the
-    committed template is skipped: it carries placeholder values on purpose.
+    A site profile is local to its deployment and is not committed. It lives
+    outside every checkout, one per machine; ``rsiplat.site_profile.find_profiles``
+    is the resolver, and it reads a checkout's own leftover copy after the
+    machine's own. The committed template is never read: it carries placeholder
+    values on purpose.
     """
-    profiles = [site] if site else [path for path in sorted((Path(__file__).parents[2]
-                                                             / "examples" / "sites").glob("*.json"))
-                                    if path.name != "example.json"]
+    from rsiplat.site_profile import find_profiles
+
+    if site:
+        profiles: list = [site]
+    else:
+        profiles, _state, _searched = find_profiles(Path(__file__).resolve().parents[2])
     for profile in profiles:
         try:
             yield json.loads(Path(profile).read_text(encoding="utf-8"))

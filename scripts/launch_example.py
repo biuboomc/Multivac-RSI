@@ -327,7 +327,11 @@ def controller_env(site: dict, snap: Path, run_id: str) -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--site", type=Path, required=True)
+    parser.add_argument("--site", type=Path,
+                        help="site profile; by default this machine's own "
+                             "($XDG_CONFIG_HOME/rsiplat/site.json). A fresh worktree could not "
+                             "launch anything while this was required and the profile lived in "
+                             "the checkout: there was nothing to name until a copy was pasted in.")
     parser.add_argument("example")
     parser.add_argument("run_id")
     parser.add_argument("--check-only", action="store_true",
@@ -338,6 +342,13 @@ def main(argv=None) -> int:
                              "{config_dir} in a fragment is the example's folder")
     parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
     args = parser.parse_args(argv)
+    if args.site is None:
+        from rsiplat.site_profile import find_profiles, where_to_put_one
+        profiles, _state, _searched = find_profiles(REPO)
+        if not profiles:
+            parser.error("no site profile for this machine, and --site names none. "
+                         + where_to_put_one())
+        args.site = profiles[0]
     site = load_site(args.site)
     storage = storage_check(site)
     snap, commit = snapshot(site)

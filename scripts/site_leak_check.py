@@ -14,12 +14,16 @@ Usage:
 With --history it reads the commits those revisions reach instead of the
 working tree, which is what a push actually publishes.
 
-Exit status is 1 when a tracked file carries a site value, 0 otherwise -- and 0
-when the machine has no site profile, because then there is nothing to leak.
+Exit status is 1 when a tracked file carries a site value, 0 otherwise -- and 1
+when no profile could be found on a machine that looks like a deployment,
+because a check that approves everything it was unable to look at is worse than
+no check. See ``find_profiles`` for how that is told apart from a machine which
+genuinely has no site values, where 0 is the right answer.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,8 +42,40 @@ GENERIC_FIELDS = {"schema_version", "description", "tmp_root", "controller_profi
 
 #: A checkout with no profile of its own names one here:
 #: ``git config rsiplat.siteprofile /path/to/site.json``. Several are allowed,
-#: one per --add.
+#: one per --add. It names a path inside another checkout on this host, which is
+#: how the per-checkout copies came about; the per-machine profile below is what
+#: replaces it.
 PROFILE_CONFIG = "rsiplat.siteprofile"
+
+# ------------------------------------------------------- where the profile is
+#
+# Deliberately a copy of the names and the search in ``rsiplat.site_profile``,
+# because this script has to run with nothing importable: ``install_git_hooks.sh
+# --vendor`` copies it beside the hook, inside the git dir and outside every
+# branch, where there is no ``src`` on the path and the checked-out branch may
+# predate the module. ``tests/test_site_values_stay_local.py`` pins the two
+# implementations to the same answers so they cannot drift apart unnoticed.
+
+#: The per-machine directory: the profile, beside the credential files it names.
+CONFIG_DIR_NAME = "rsiplat"
+PROFILE_FILE = "site.json"
+#: Written by an operator who has decided this machine holds no site values.
+NO_PROFILE_FILE = "no-site-profile"
+#: Names profiles explicitly, os.pathsep-separated; set and empty means "none".
+PROFILE_ENV = "RSIPLAT_SITE_PROFILE"
+LEGACY_DIR = "examples/sites"
+FOUND = "found"
+DECLARED_NONE = "declared-none"
+UNKNOWN = "unknown"
+
+
+def config_home(environ=None) -> Path:
+    environ = os.environ if environ is None else environ
+    return Path(environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / CONFIG_DIR_NAME
+
+
+def machine_profile(environ=None) -> Path:
+    return config_home(environ) / PROFILE_FILE
 
 
 def configured_profiles(root: Path) -> list[Path]:
@@ -50,12 +86,73 @@ def configured_profiles(root: Path) -> list[Path]:
     return [Path(line).expanduser() for line in done.stdout.split("\n") if line.strip()]
 
 
+def legacy_profiles(root: Path) -> list[Path]:
+    sites = Path(root) / LEGACY_DIR
+    if not sites.is_dir():
+        return []
+    return [path for path in sorted(sites.glob("*.json")) if path.name not in COMMITTED]
+
+
+def find_profiles(root: Path, *, environ=None) -> tuple[list[Path], str, list[Path]]:
+    """``(profiles, state, searched)`` -- the profiles to compare against.
+
+    ``state`` separates the two reasons there may be none, which the exit status
+    turns on:
+
+    * ``DECLARED_NONE`` -- this machine says it has no site values, either
+      because the per-machine directory does not exist at all (a clone on a
+      machine never set up as a deployment: an outside user running this check,
+      and there is genuinely nothing of anyone's to leak) or because it exists
+      and holds ``NO_PROFILE_FILE``, which somebody wrote on purpose.
+    * ``UNKNOWN`` -- the directory exists, so this machine *was* set up, and the
+      profile is not in it and nothing says it should not be. The baseline went
+      missing and this check cannot do its job; it refuses.
+
+    The per-machine directory is the discriminator because nothing a checkout
+    does can create or remove it. That is the whole move: the baseline used to
+    live inside ``examples/sites`` -- inside the thing it guards -- so
+    ``git clean -xdf`` took the baseline with it and this check went on
+    reporting every tracked file clean, having read nothing.
+    """
+    environ = os.environ if environ is None else environ
+    searched: list[Path] = []
+    named = environ.get(PROFILE_ENV)
+    if named is not None:
+        if not named.strip():
+            return [], DECLARED_NONE, searched
+        paths = [Path(part).expanduser() for part in named.split(os.pathsep) if part]
+        searched += paths
+        present = [path for path in paths if path.is_file()]
+        # Named and not there is a mistake, not an absence.
+        return present, (FOUND if present else UNKNOWN), searched
+    home = config_home(environ)
+    one = machine_profile(environ)
+    searched.append(one)
+    found = [one] if one.is_file() else []
+    for path in configured_profiles(root):
+        searched.append(path)
+        if path.is_file():
+            found.append(path)
+    for path in legacy_profiles(root):
+        searched.append(path)
+        found.append(path)
+    if found:
+        return found, FOUND, searched
+    if (home / NO_PROFILE_FILE).exists() or not home.exists():
+        return [], DECLARED_NONE, searched
+    return [], UNKNOWN, searched
+
+
 def site_profiles(root: Path) -> list[Path]:
-    sites = root / "examples/sites"
-    found = [path for path in sorted(sites.glob("*.json"))
-             if path.name not in COMMITTED] if sites.is_dir() else []
-    found += [path for path in configured_profiles(root) if path.is_file()]
-    return found
+    """The profiles to compare against, without the reason there may be none."""
+    return find_profiles(root)[0]
+
+
+def where_to_put_one(environ=None) -> str:
+    return ("put this deployment's profile at %s (cp examples/sites/example.json there and "
+            "fill it in), name one with %s=/path/to/site.json, or -- on a machine that has "
+            "no site values -- record that: touch %s"
+            % (machine_profile(environ), PROFILE_ENV, config_home(environ) / NO_PROFILE_FILE))
 
 
 def identifying(site: dict) -> set[str]:
@@ -223,11 +320,25 @@ def main(argv: list[str]) -> int:
     root = Path(rest[0]).resolve() if rest else Path(
         subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                        text=True, check=True).stdout.strip())
-    if not site_profiles(root):
+    _profiles, state, searched = find_profiles(root)
+    if state == UNKNOWN:
+        # Fail closed. This machine has an rsiplat directory, so it was set up as
+        # a deployment, and its profile is not there -- so there are values and
+        # this check cannot see them. Reporting the tree clean would be an answer
+        # reached by reading nothing, which is what it used to do.
+        print("refused: no site profile found, so nothing was compared. This machine has %s,"
+              % config_home())
+        print("so it holds site values; a check that approves what it could not look at is")
+        print("worse than no check. Looked for a profile at:")
+        for path in searched:
+            print("  " + str(path))
+        print(where_to_put_one())
+        print("A checkout may also name one: git config %s /path/to/site.json" % PROFILE_CONFIG)
+        return 1
+    if state == DECLARED_NONE:
         if not quiet:
-            print("no site profile for %s -- nothing to compare against. A checkout that has"
-                  " none of its own can name one: git config %s /path/to/site.json"
-                  % (root, PROFILE_CONFIG))
+            print("this machine records no site values (%s), so nothing can leak from it"
+                  % config_home())
         return 0
     broken = unreadable_profiles(root)
     if broken:
