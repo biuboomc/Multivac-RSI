@@ -76,4 +76,10 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-q"
+# No -q here. A -q in addopts and a -q on the command line make -qq, and at -qq
+# pytest prints no final summary line at all: every test count this project has
+# reported was reconstructed by counting progress characters, and two separate
+# agents read the missing line as the process dying before it could flush. The
+# default run is quiet enough; whoever wants less passes -q themselves and still
+# gets the summary.
+addopts = ""
