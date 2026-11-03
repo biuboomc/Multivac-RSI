@@ -66,9 +66,24 @@ declared-change-substance = "rsiplat.monitor_judges:declared_change_substance"
 
 [project.entry-points."rsiplat.driver_bounds"]
 declared-api-limits = "rsiplat.declared_driver_bounds:create"
+# `vllm-reviewed-context` keeps its name although nothing it checks is
+# particular to a serving library: it reads a receipt for a reviewed
+# single-sequence OpenAI chat endpoint, and its code now lives neutrally at
+# `rsiplat.driver_services.reviewed_bounds`. The name stays because committed
+# run configurations select it, and a neutral synonym was tried and removed --
+# `tests/test_plugin_selection.py` refuses a registered name no shipped
+# configuration selects, and a synonym for an already-selected plugin is
+# exactly that kind of silence. So one bound, one registered name, and the
+# module behind it says what it really does.
 vllm-reviewed-context = "rsiplat.driver_services.vllm_bounds:create"
 
+# Managed model services: a weights location plus a pinned image plus a
+# resource declaration in, an OpenAI-compatible endpoint out. The contract is
+# `rsiplat.driver_services.contract.ManagedModelService` and this group is the
+# library registration for it, so a further serving library is one more line
+# here and no platform change.
 [project.entry-points."rsiplat.driver_services"]
+managed-sglang = "rsiplat.driver_services.sglang:ManagedSglangService"
 managed-vllm = "rsiplat.driver_services.vllm:ManagedVllmService"
 
 [tool.setuptools.packages.find]

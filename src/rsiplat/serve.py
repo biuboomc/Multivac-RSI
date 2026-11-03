@@ -198,6 +198,20 @@ def wait_serve_healthy(
 
 
 
+def serve_pid_path(port: int) -> str:
+    """Where ``Host.launch_model_service`` records the server's PID.
+
+    The filename keeps its historical ``vllm-serve-`` prefix: three callers and
+    the deployments they have already started read this exact path, so renaming
+    it would change observable behaviour for nothing. The *name* of this
+    function is neutral because the convention is the Host's, not any serving
+    library's -- a managed service implementation asks for the path instead of
+    writing the literal, which is how the model service contract stopped
+    spelling vLLM.
+    """
+    return f"/tmp/vllm-serve-{int(port)}.pid"
+
+
 def worker_local_health_argv(port: int = DEFAULT_VLLM_PORT) -> list[str]:
     """Argv for worker-local health probe via python3+urllib (no curl/wget).
 
@@ -233,6 +247,7 @@ __all__ = [
     "build_vllm_serve_argv",
     "copy_model_tree",
     "health_check_serve",
+    "serve_pid_path",
     "serve_url_for",
     "wait_serve_healthy",
     "worker_local_health_argv",
