@@ -1,0 +1,349 @@
+"""The configured loop on a platform run's main path.
+
+``run_config`` has carried a ``loop`` since e435b39d and ``rsiplat.loop_runner``
+has executed one, but the two never met: a configured run validated and froze
+its structure and then handed the whole session to the Agent anyway, so the
+only runs the platform's runner ever walked were the algorithm-package
+demonstrations. This module is the meeting point: a run whose structure is
+non-empty executes it here, and a run whose structure is empty never reaches
+this module at all -- ``run_from_config`` checks ``is_agent_driven`` before
+importing it, because the empty structure is today's behaviour and must stay
+byte for byte what it was.
+
+What the services are, and where they come from
+-----------------------------------------------
+
+An operation is called with the run's handles beside the platform's reserved
+keys (``rsiplat.loop_runner.OperationCall``). On the main path those handles
+are the run's **registered resources**, not anything invented here:
+
+* ``evaluate`` submits a candidate through the run's own
+  :class:`~rsiplat.eval_broker.EvalBroker`, at a named invocation level
+  (``rsiplat.eval_levels``). Every evaluation an operation makes -- the billed
+  gate score and the cheap unbilled probe alike -- goes through the broker, so
+  it lands in the broker's records: a probe in the level's own receipt tree,
+  unbilled, and a gate submission in the official history. There is no second
+  path to the evaluator from here, which is the point: a host that runs the
+  checker itself produces numbers the run cannot account for.
+* ``levels`` is what the session actually performs: the gate, plus whatever
+  unbilled levels the run configuration declared. A probe level big enough for
+  a population algorithm is declared in configuration
+  (``invocation_levels`` -- ``load_invocation_level`` parses it), never by
+  widening the built-in ``PROBE_LEVEL``: the built-in cap is a default, and a
+  run that needs 1600 probe calls says so where the run is declared.
+* ``ledger`` is the run's :class:`~rsiplat.improvement_object.VersionLedger`
+  -- the broker's own when the run declared improvement objects, otherwise one
+  under ``<run_dir>/loop/versions`` so a loop can version what it stages.
+* ``declaration`` and ``objects`` are the run's resolved
+  :class:`~rsiplat.improvement_object.ObjectDeclaration` rows, exactly as the
+  broker bound them.
+* ``workspace`` is the broker's workroot: candidate paths an operation hands
+  to ``evaluate`` are relative to it.
+
+None of these may take a name in
+:data:`~rsiplat.loop_runner.RESERVED_CALL_KEYS`, and a task setup that
+contributes handles of its own (``loop_services`` on the setup) may neither
+take one nor replace a platform handle -- a setup-supplied ``evaluate`` would
+be exactly the evaluator bypass this wiring exists to end.
+
+The framework-owned evaluation
+------------------------------
+
+``EXPERIMENT`` is :data:`~rsiplat.loop_structure.FRAMEWORK_OWNED_POSITION`:
+no operation sits there and the runner does not invent one. The platform
+evaluates the staged candidate from ``after_step``, at the gate level, through
+the same broker -- after the last ``change->experiment`` guard when the
+structure has one, otherwise straight after the operation that produced the
+candidate. Two recorded gaps are deliberately left as they are rather than
+half-fixed here: the framework evaluation is credited to no performer, and its
+step id (``round/N/experiment/0``) can collide with a covered position's.
+Both are written down in ``artifacts/loop-runner/HANDOFF.md``.
+
+Where the Agent still is
+------------------------
+
+Freedom is the absence of operations (``rsiplat.loop_structure``): a position
+no operation accounts for contributes no step, so the runner schedules nothing
+there and the Agent keeps it. On the main path that means the scheduled laps
+execute first, once evaluation is bound, and the Agent session then runs as it
+always has, with the lap record under ``<run_dir>/loop/`` beside it. Running a
+live Agent session *inside* a lap -- the per-position hand-over the outside
+desk performs for a declared ``agent`` operation -- is not built here, and an
+``agent``- or ``human``-performed operation without a desk is recorded as not
+performed rather than silently skipped, exactly as the runner already does.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Mapping
+
+from rsiplat.loop_runner import (
+    LoopRunner,
+    OperationOutcome,
+    RESERVED_CALL_KEYS,
+    StopLap,
+)
+from rsiplat.loop_structure import (
+    CYCLE_ORDER,
+    FRAMEWORK_OWNED_POSITION,
+    LoopStructure,
+    Position,
+)
+
+SCHEMA_VERSION = "rsiplat.loop_host.v1"
+
+#: Where the main path records what the loop did, inside the run directory.
+LOOP_DIR = "loop"
+
+
+def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The run's handles, from its registered resources and nowhere else.
+
+    ``extra`` is what a selected task setup contributes beside them. It may
+    neither take one of the platform's reserved call keys nor replace a
+    platform handle: shadowing ``evaluate`` would route an operation's
+    evaluations around the broker, and a service called ``inputs`` would
+    shadow the declared hand-over itself.
+    """
+    from rsiplat.compute.lease import Requester
+    from rsiplat.improvement_object import VersionLedger
+
+    broker = host.evaluation_session()
+    if broker is None:
+        raise ValueError(
+            "a configured loop requires the run's evaluation session to be "
+            "bound before it executes; there is no second path to the evaluator")
+    default_kind = str(broker.evaluation_target.get("candidate_kind") or "answers")
+
+    def evaluate(path: str | None = None, *, candidates: Any = None,
+                 level: str | None = None, kind: str | None = None,
+                 rationale: str = "", attempt_id: str | None = None) -> dict[str, Any]:
+        """Submit through the run's broker, at a level the session performs.
+
+        No level names the billed gate score; an unbilled level must be one
+        the run configuration declared, and the broker refuses any other --
+        including the built-in probe when the run did not declare one, so a
+        probe allowance is always on the record rather than assumed.
+        """
+        req: dict[str, Any] = {"kind": str(kind) if kind else default_kind,
+                               "rationale": str(rationale or "")}
+        if path is not None:
+            req["path"] = str(path)
+        if candidates is not None:
+            req["candidates"] = [str(item) for item in candidates]
+        if level is not None:
+            req["level"] = str(level)
+        if attempt_id is not None:
+            req["attempt_id"] = str(attempt_id)
+        return broker.submit_attempt(req, requester=Requester.HOST)
+
+    ledger = broker.object_ledger
+    if ledger is None:
+        ledger = VersionLedger(Path(host.run_dir) / LOOP_DIR / "versions")
+    objects = {declaration.object_id: declaration
+               for declaration, _root in broker.improvement_objects}
+    services: dict[str, Any] = {
+        "evaluate": evaluate,
+        "levels": broker.performed_levels(),
+        "workspace": Path(broker.workroot),
+        "ledger": ledger,
+        "objects": objects,
+        "object_roots": {declaration.object_id: Path(root)
+                         for declaration, root in broker.improvement_objects},
+        "declaration": next(iter(objects.values()), None),
+        "record_result": ledger.record_result,
+        "state": {},
+    }
+    for name, value in dict(extra or {}).items():
+        if name in RESERVED_CALL_KEYS:
+            raise ValueError(
+                "run services may not take the platform's own call keys: " + name)
+        if name in services:
+            raise ValueError(
+                f"run services may not replace the platform's {name!r} handle; "
+                "the run's registered resources are what a loop operation is "
+                "handed, and a substitute would be the bypass this wiring ends")
+        services[name] = value
+    clash = sorted(set(services) & set(RESERVED_CALL_KEYS))
+    if clash:
+        raise ValueError(
+            "run services may not take the platform's own call keys: "
+            + ", ".join(clash))
+    return services
+
+
+def evaluation_triggers(structure: LoopStructure) -> set[tuple[Position, str]]:
+    """After which steps the framework-owned evaluation happens.
+
+    The last ``change->experiment`` guard when the structure has one; a
+    structure without that connection has it straight after whatever produced
+    the candidate. Nested cycles are included, because a candidate produced
+    inside a lower lap has to be scored before the lap above reads a verdict.
+    Same rule as the algorithm-package harness, because it is the same hole in
+    the cycle: evaluating is a stage name in neither framework.
+    """
+    out: set[tuple[Position, str]] = set()
+    guards = structure.at(Position.CHANGE_TO_EXPERIMENT)
+    if guards:
+        out.add((Position.CHANGE_TO_EXPERIMENT, guards[-1].name))
+    else:
+        for position in CYCLE_ORDER:
+            for operation in structure.at(position):
+                if "candidate" in operation.outputs:
+                    out.add((position, operation.name))
+    for _position, operation in structure.newloops():
+        if operation.newloop is not None:
+            out |= evaluation_triggers(operation.newloop)
+    return out
+
+
+def _append(path: Path, row: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True,
+                                default=str) + "\n")
+
+
+def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
+                        structure: LoopStructure | None = None) -> dict[str, Any] | None:
+    """Execute the run's declared loop, lap by lap, before the Agent session.
+
+    Returns the loop's report, or ``None`` for an empty structure -- though the
+    caller is expected not to call this at all in that case, so that the
+    agent-driven path stays exactly what it was.
+    """
+    from rsiplat.eval_broker import EvalBrokerError
+
+    structure = config.loop_structure() if structure is None else structure
+    if structure.is_agent_driven:
+        return None
+    broker = host.evaluation_session()
+    extra = None
+    hook = getattr(setup, "loop_services", None) if setup is not None else None
+    if callable(hook):
+        extra = hook(host)
+    services = loop_services(host, extra=extra)
+    evaluate = services["evaluate"]
+    journal = host.trajectory_journal()
+    loop_dir = Path(host.run_dir) / LOOP_DIR
+    steps_log = loop_dir / "steps.jsonl"
+    laps_log = loop_dir / "laps.jsonl"
+    triggers = evaluation_triggers(structure)
+    current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False}
+
+    def before_step(step, operation):
+        current["round"] = step.round
+        journal.append("loop_step_started", step=step.id,
+                       operation=operation.name, position=step.position.value,
+                       performer=operation.performer.value)
+
+    def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
+        _append(steps_log, outcome.to_dict())
+        produced = outcome.produced
+        if not outcome.nested and produced.get("candidate") is not None:
+            current["candidate"] = produced["candidate"]
+            current["evaluated"] = False
+        if (outcome.position, outcome.operation) not in triggers:
+            return None
+        candidate = current["candidate"]
+        if candidate is None or current["evaluated"]:
+            return None
+        rel = candidate.get("path") if isinstance(candidate, Mapping) else candidate
+        if not isinstance(rel, str) or not rel.strip():
+            raise StopLap(
+                "the staged candidate names no workspace-relative path the "
+                "platform can evaluate; a 'candidate' output is a path, or a "
+                "mapping whose 'path' is one")
+        # The framework-owned evaluation keeps the id convention the runs on
+        # record already use. Known and deliberately unworked-around: it is
+        # credited to no performer, and in a covering structure this id can
+        # also be a covered position's credit (HANDOFF.md).
+        step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
+        started = time.monotonic()
+        try:
+            submission = evaluate(path=rel, rationale=(
+                "framework-owned evaluation of the staged candidate at the "
+                "experiment position"))
+        except EvalBrokerError as error:
+            journal.append("loop_framework_evaluation", step=step_id,
+                           ok=False, error=str(error))
+            raise StopLap("framework evaluation refused: " + str(error)) from error
+        current["evaluated"] = True
+        gate = dict(submission)
+        if gate.get("status") in (None, "completed"):
+            try:
+                gate["result"] = broker.last_result()
+            except EvalBrokerError:
+                pass
+        _append(steps_log, {
+            "schema_version": SCHEMA_VERSION, "step": step_id,
+            "operation": "evaluate",
+            "position": FRAMEWORK_OWNED_POSITION.value,
+            "performer": "framework",
+            "attempt_id": gate.get("attempt_id"),
+            "seconds": round(time.monotonic() - started, 3),
+            "note": "framework-owned; no stage name and no Performer value for it"})
+        journal.append("loop_framework_evaluation", step=step_id, ok=True,
+                       attempt_id=str(gate.get("attempt_id") or ""))
+        return {"gate": gate}
+
+    runner = LoopRunner(structure, package_root=config.package,
+                        run_dir=host.run_dir, services=services,
+                        before_step=before_step, after_step=after_step)
+    rounds = config.loop_rounds()
+    journal.append("loop_started", rounds=rounds,
+                   depth=structure.depth,
+                   operations=sorted(runner.operations),
+                   free_positions=[p.value for p in structure.free_positions()])
+    laps = []
+    carried: dict[str, Any] = {}
+    for index in range(1, rounds + 1):
+        current.update(round=index, candidate=None, evaluated=False)
+        lap = runner.lap(index, carried=carried)
+        laps.append(lap)
+        carried = dict(lap.carried)
+        _append(laps_log, lap.to_dict())
+        if lap.stopped:
+            # A stopped lap settled this round against the candidate; running
+            # the remaining rounds would spend the budget on a loop that has
+            # already refused to continue.
+            break
+    stopped = laps[-1].stopped if laps else ""
+    summary = {"schema_version": SCHEMA_VERSION,
+               "structure": structure.to_dict(),
+               "depth": structure.depth,
+               "rounds_configured": rounds, "rounds_run": len(laps),
+               "resolved_operations": sorted(runner.operations),
+               "coverage": {position.value: {"operations": list(row["operations"]),
+                                             "anchor": row["anchor"].value,
+                                             "outputs": list(row["outputs"]),
+                                             "coarse": row["coarse"]}
+                            for position, row in structure.coverage().items()},
+               "free_positions": [p.value for p in structure.free_positions()],
+               "stopped": stopped,
+               "laps": [lap.to_dict() for lap in laps]}
+    (loop_dir / "summary.json").write_text(
+        json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
+        encoding="utf-8")
+    journal.append("loop_finished", rounds_run=len(laps), stopped=stopped)
+    return {"schema_version": SCHEMA_VERSION,
+            "rounds_configured": rounds, "rounds_run": len(laps),
+            "resolved_operations": sorted(runner.operations),
+            "free_positions": [p.value for p in structure.free_positions()],
+            "stopped": stopped,
+            "laps": [{"round": lap.round,
+                      "steps": [row.step.id for row in lap.steps],
+                      "stopped": lap.stopped,
+                      "carried": sorted(lap.carried)} for lap in laps]}
+
+
+__all__ = [
+    "LOOP_DIR",
+    "SCHEMA_VERSION",
+    "evaluation_triggers",
+    "loop_services",
+    "run_configured_loop",
+]

@@ -976,6 +976,16 @@ class EvalBroker:
         return {GATE_LEVEL.name: BUILTIN_LEVELS[GATE_LEVEL.name],
                 **{level.name: level for level in self.levels}}
 
+    def performed_levels(self) -> dict[str, Any]:
+        """The invocation levels this session performs, by name.
+
+        The billed gate the broker has always performed, plus the unbilled
+        levels the run declared. This is the mapping a configured loop hands
+        its operations (``rsiplat.loop_host``), so what an operation may ask
+        for and what the session will do are one list read from one place.
+        """
+        return dict(self._performed_levels())
+
     def _resolve_invocation_level(self, req: Mapping[str, Any] | None) -> Any:
         """The level a request asks the evaluator to be called at.
 

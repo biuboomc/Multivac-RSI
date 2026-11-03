@@ -197,7 +197,8 @@ class Host:
                           agent_driver: AgentDriver | None = None,
                           evaluation_environment: object | None = None,
                           defer_evaluation: bool = False,
-                          resume: bool = False) -> "Host":
+                          resume: bool = False,
+                          invocation_levels: tuple = ()) -> "Host":
         """Assemble configured task, evaluator and Monitor through one entry."""
         from rsiplat.task_package import TaskPackage, load_task_package
         from rsiplat.eval_broker import EvalBroker
@@ -220,7 +221,7 @@ class Host:
                 broker = EvalBroker.open_from_package(
                     package, workroot=host.workspace, run_dir=host.run_dir / "heval",
                     journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
-                    runtime_context=runtime_context,
+                    runtime_context=runtime_context, levels=tuple(invocation_levels),
                 )
                 host.bind_eval_session(broker=broker)
             projection = package.host.run_intent.agent_projection()

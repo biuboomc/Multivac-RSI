@@ -106,12 +106,19 @@ class RunConfig:
     #: Disk floors and the run's own cap (``rsiplat.storage.parse_storage``).
     storage: Mapping = field(default_factory=dict)
     #: The improvement loop's positions, as
-    #: ``rsiplat.loop_structure.LoopStructure.to_dict()`` renders them. Empty
-    #: is today's behaviour -- every position free, so the Agent drives the
-    #: run and nothing is scheduled in its place. Until this field existed
+    #: ``rsiplat.loop_structure.LoopStructure.to_dict()`` renders them, plus
+    #: an optional ``rounds`` (how many laps the platform runs; one if unsaid).
+    #: Empty is today's behaviour -- every position free, so the Agent drives
+    #: the run and nothing is scheduled in its place. Until this field existed
     #: only an algorithm package could declare positions, so the mechanism
     #: was unreachable from a configured run.
     loop: Mapping = field(default_factory=dict)
+    #: Invocation levels this run performs besides the billed gate score, as
+    #: ``rsiplat.eval_levels.load_invocation_level`` rows. Declaring none is
+    #: every run before this. A probe allowance big enough for a population
+    #: algorithm is declared here -- in the run's configuration, on the record
+    #: -- never by widening the built-in ``PROBE_LEVEL``.
+    invocation_levels: tuple = ()
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -126,7 +133,7 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
-        for name in ("nodes", "fork", "storage", "loop"):
+        for name in ("nodes", "fork", "storage", "loop", "invocation_levels"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -150,7 +157,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -284,12 +291,31 @@ class RunConfig:
         # Parsed here rather than at check() time: a loop whose analysis
         # consumes evidence a later step produces is refused by
         # LoopStructure itself, and a configuration must not load at all.
-        loop = parse_declared_loop(raw["loop"]).to_dict() if "loop" in raw else {}
+        loop = {}
+        if "loop" in raw:
+            declared_loop = _object(raw["loop"], "loop")
+            loop_rounds = declared_loop.pop("rounds", 1)
+            if isinstance(loop_rounds, bool) or not isinstance(loop_rounds, int) or loop_rounds < 1:
+                raise ValueError("loop.rounds must be a positive integer")
+            loop = parse_declared_loop(declared_loop).to_dict()
+            if loop_rounds != 1:
+                loop["rounds"] = loop_rounds
+        invocation_levels = ()
+        if "invocation_levels" in raw:
+            from rsiplat.eval_levels import load_invocation_level
+            if not isinstance(raw["invocation_levels"], (list, tuple)):
+                raise ValueError("invocation_levels must be a list of invocation level objects")
+            invocation_levels = tuple(_object(row, "invocation_levels entry")
+                                      for row in raw["invocation_levels"])
+            for row in invocation_levels:
+                # Refused at load, not at the first probe three rounds in.
+                load_invocation_level(row)
         return cls(package, run_dir, backend, expand(options), agent,
                    _names(plugins.get("compute", []), "plugins.compute"),
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
-                   harness_profile, child_control, overlay, nodes, fork, storage, loop)
+                   harness_profile, child_control, overlay, nodes, fork, storage, loop,
+                   invocation_levels)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -315,6 +341,8 @@ class RunConfig:
         for name in ("nodes", "fork", "storage", "loop"):
             if getattr(self, name):
                 raw[name] = thaw_json(getattr(self, name))
+        if self.invocation_levels:
+            raw["invocation_levels"] = thaw_json(self.invocation_levels)
         return raw
 
     def check(self):
@@ -391,7 +419,15 @@ class RunConfig:
         from rsiplat.loop_structure import LoopStructure
         if not self.loop:
             return LoopStructure.empty()
-        return LoopStructure.from_dict(thaw_json(self.loop))
+        declared = dict(thaw_json(self.loop))
+        declared.pop("rounds", None)
+        return LoopStructure.from_dict(declared)
+
+    def loop_rounds(self) -> int:
+        """How many laps the configured loop runs. One unless the loop says more."""
+        if not self.loop:
+            return 1
+        return int(self.loop.get("rounds", 1) or 1)
 
     def _launch_factories(self):
         factories = {}
@@ -547,6 +583,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
     restored = resume.validate(config) if resume is not None else None
+    loop_structure = config.loop_structure()
+    if resume is not None and not loop_structure.is_agent_driven:
+        # The loop's laps have billed and recorded; replaying them against a
+        # restored session would double every one of them.
+        raise ValueError("a run with a configured loop structure is not resumable; start a new run")
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     launch_factories = config._launch_factories()
@@ -566,6 +607,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     if config.task_setup:
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
     validate_research_bindings(setup,config)
+    invocation_levels = ()
+    if config.invocation_levels:
+        from rsiplat.eval_levels import load_invocation_level
+        invocation_levels = tuple(load_invocation_level(thaw_json(row))
+                                  for row in config.invocation_levels)
+        if setup.evaluation_binding == "worker_ready":
+            raise ValueError("this task setup binds evaluation itself; declare "
+                             "invocation levels in its task_setup options")
     fork = None
     if (config.fork or config.nodes.get("record")) and not callable(getattr(setup, "before_agent", None)):
         raise ValueError("selected task setup has no startup node to record or start from")
@@ -577,6 +626,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     host = None
     service = None
     episode = None
+    loop_report = {"report": None}
     failed = False
     monitor_observer = None
     child_control = None
@@ -620,7 +670,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if config.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
             raise ValueError("prepared local_process task must remain dev-open")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
-                                      defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None)
+                                      defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
+                                      invocation_levels=invocation_levels)
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
         host.run_config = config
@@ -683,6 +734,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if config.inference:
                 from rsiplat.inference_launch import bind_configured_inference
                 bind_configured_inference(host,thaw_json(config.inference),registry)
+            if not loop_structure.is_agent_driven:
+                # The declared laps execute on the platform's runner, through
+                # the run's registered resources; the Agent session that
+                # follows keeps every free position (rsiplat.loop_host).
+                from rsiplat.loop_host import run_configured_loop
+                loop_report["report"] = run_configured_loop(host, config, setup=setup,
+                                                            structure=loop_structure)
             report = run_agent_process(host, spec)
         else:
             from rsiplat.agent_worker import run_configured_worker
@@ -728,6 +786,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     json.dump(ready, stream, sort_keys=True)
                     stream.write("\n")
                 os.replace(temporary, marker)
+                if not loop_structure.is_agent_driven:
+                    # Evaluation is bound and the lease is held: the declared
+                    # laps run now, before the Agent session starts, so the
+                    # Agent keeps the free positions and finds the lap record
+                    # under <run_dir>/loop/ (rsiplat.loop_host).
+                    from rsiplat.loop_host import run_configured_loop
+                    loop_report["report"] = run_configured_loop(host, config, setup=setup,
+                                                                structure=loop_structure)
                 return inherited
             if resume is None:
                 report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
@@ -735,6 +801,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
                 report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
                     continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+        if loop_report["report"] is not None:
+            report = {**report, "loop": loop_report["report"]}
         # The Agent session has ended: compute it asked for that has not
         # started can no longer inform it, so finalization does not wait for it.
         try:

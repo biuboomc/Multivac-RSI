@@ -1,0 +1,222 @@
+"""The configured loop on the main path: scheduled laps, broker-only evaluation.
+
+Three statements are verified here. The empty structure is byte-for-byte the
+agent-driven path -- ``rsiplat.loop_host`` is not even imported. A non-empty
+structure executes through ``rsiplat.loop_runner`` before the Agent session,
+with its services built from the run's registered resources, and every
+evaluation an operation makes -- the unbilled probe included -- goes through
+the run's EvalBroker: the probe lands in the level's own receipt tree, billed
+as nothing, and a probe volume beyond the built-in level is admitted only by a
+declared ``invocation_levels`` row, never by a wider default.
+"""
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.eval_broker import EvalBrokerError
+from rsiplat.run_config import RunConfig, run_from_config
+from test_run_config import setup_config
+
+AGENT_REPORT = {'ok': True, 'stop': 'session_end', 'completed_attempts': 0}
+
+OPS = '''
+def mutate(call):
+    (call["workspace"] / "cand.txt").write_text("improved", encoding="utf-8")
+    return {"candidate": "cand.txt"}
+
+
+def record(call):
+    gate = call["inputs"]["gate"]
+    return {"verdict": "keep" if gate.get("accepted") else "discard"}
+
+
+def sweep(call):
+    names = []
+    for index in range(66):
+        name = "cand-%d.txt" % index
+        (call["workspace"] / name).write_text(str(index), encoding="utf-8")
+        names.append(name)
+    out = call["evaluate"](candidates=names, level="probe")
+    return {"observation": {"billed": out["billed"],
+                            "candidates": len(out["candidates"])}}
+
+
+def noop(call):
+    return {}
+'''
+
+#: An unbilled probe allowance wider than the built-in level's 64, declared the
+#: only way the broker admits one: as a configured InvocationLevel.
+PROBE_LEVEL = {'name': 'probe', 'openness': {'purpose': 'train'},
+               'access': {'billed': False, 'max_candidates': 200},
+               'receipt_root': 'probe_evaluation'}
+
+
+def launch_config(tmp_path, monkeypatch, raw_extra):
+    path, raw = setup_config(tmp_path)
+    (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
+    raw.update(raw_extra)
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process',
+                        lambda host, spec: dict(AGENT_REPORT))
+    return RunConfig.load(path)
+
+
+def test_an_empty_structure_keeps_the_agent_driven_path_untouched(tmp_path, monkeypatch):
+    """No loop configured: nothing is scheduled, nothing is recorded, and the
+    loop host is never even imported -- freedom is the absence of operations."""
+    config = launch_config(tmp_path, monkeypatch, {})
+    sys.modules.pop('rsiplat.loop_host', None)
+    report = run_from_config(config)
+    assert {key: report.get(key) for key in AGENT_REPORT} == AGENT_REPORT
+    assert 'loop' not in report
+    assert not (config.run_dir / 'loop').exists()
+    assert 'rsiplat.loop_host' not in sys.modules
+
+
+def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, monkeypatch):
+    """The scheduled steps run on LoopRunner, the framework-owned evaluation at
+    EXPERIMENT goes through the run's broker as a billed gate attempt, and the
+    free positions stay the Agent's."""
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}],
+            'experiment->observe': [{'name': 'record',
+                                     'plugin': 'record = package:ops.py:record',
+                                     'inputs': ['gate'], 'outputs': ['verdict']}]},
+        # 'gate' arrives from outside the scheduled steps: the framework-owned
+        # evaluation deposits it between change and experiment->observe.
+        'available': ['gate']}})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    loop = report['loop']
+    assert loop['rounds_run'] == 1 and loop['stopped'] == ''
+    assert loop['resolved_operations'] == ['mutate', 'record']
+    assert loop['laps'][0]['steps'] == ['round/1/change/0', 'round/1/experiment->observe/0']
+    assert set(loop['laps'][0]['carried']) >= {'candidate', 'gate', 'verdict'}
+    # The positions nothing accounts for are the Agent's; EXPERIMENT is free
+    # even though the platform evaluated there (the recorded credit gap).
+    assert loop['free_positions'] == ['observe', 'observe->change',
+                                      'change->experiment', 'experiment']
+    rows = [json.loads(line) for line in
+            (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
+    framework = [row for row in rows if row.get('performer') == 'framework']
+    assert [row['step'] for row in framework] == ['round/1/experiment/0']
+    # Exactly one billed attempt, in the broker's official tree.
+    assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 1
+    assert not (config.run_dir / 'heval/probe_evaluation').exists()
+    assert (config.run_dir / 'loop/summary.json').is_file()
+
+
+def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_path):
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'rounds': 3,
+                   'positions': {'change': [{'name': 'noop',
+                                             'plugin': 'noop = package:ops.py:noop'}]}}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.loop_rounds() == 3
+    assert 'rounds' not in config.loop_structure().to_dict()
+    path.write_text(json.dumps(config.to_dict()), encoding='utf-8')
+    assert RunConfig.load(path).loop_rounds() == 3
+    raw['loop']['rounds'] = 0
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match='loop.rounds'):
+        RunConfig.load(path)
+
+
+@pytest.mark.parametrize('extra,message', [
+    ({'inputs': 1}, "platform's own call keys"),
+    ({'evaluate': 1}, 'may not replace the platform'),
+])
+def test_run_services_may_not_take_reserved_keys_or_replace_the_broker(
+        tmp_path, monkeypatch, extra, message):
+    """A service named like a reserved call key would shadow the hand-over, and
+    a substitute 'evaluate' would be the evaluator bypass this wiring ends."""
+    from rsiplat.task_setup import DefaultTaskSetup
+
+    class Setup(DefaultTaskSetup):
+        def loop_services(self, host):
+            return dict(extra)
+
+    config = launch_config(tmp_path, monkeypatch, {
+        'task_setup': {'plugin': 'loop-services', 'options': {}},
+        'loop': {'schema_version': 'rsiplat.loop_structure.v1',
+                 'positions': {'change': [{'name': 'noop',
+                                           'plugin': 'noop = package:ops.py:noop'}]}}})
+    entry = SimpleNamespace(name='loop-services', load=lambda: Setup)
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
+                        lambda: {'rsiplat.task_setups': [entry]})
+    with pytest.raises(ValueError, match=message):
+        run_from_config(config)
+
+
+def probe_loop():
+    return {'schema_version': 'rsiplat.loop_structure.v1',
+            'positions': {'observe': [{'name': 'sweep',
+                                       'plugin': 'sweep = package:ops.py:sweep',
+                                       'outputs': ['observation']}]}}
+
+
+def test_probe_calls_go_through_the_broker_and_bill_nothing(tmp_path, monkeypatch):
+    """A declared probe level admits 66 candidates in one unbilled call, the
+    call is on the broker's record in the level's own receipt tree, and the
+    billed history stays empty."""
+    config = launch_config(tmp_path, monkeypatch,
+                           {'invocation_levels': [PROBE_LEVEL], 'loop': probe_loop()})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    assert report['loop']['laps'][0]['steps'] == ['round/1/observe/0']
+    log = config.run_dir / 'heval/probe_evaluation/calls.jsonl'
+    rows = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    assert len(rows) == 1
+    assert rows[0]['billed'] is False and rows[0]['level'] == 'probe'
+    assert len(rows[0]['candidates']) == 66
+    # Unbilled means unbilled: no attempt entered the official history.
+    assert not (config.run_dir / 'heval/evaluation_runs').exists()
+    assert not (config.run_dir / 'heval/attempt_claims').exists()
+
+
+def test_without_a_declared_level_the_probe_is_refused_not_bypassed(tmp_path, monkeypatch):
+    """The built-in probe level is not performed by a session that did not
+    declare one, so the operation's probe is a refusal on the record rather
+    than a quiet host-side evaluation."""
+    config = launch_config(tmp_path, monkeypatch, {'loop': probe_loop()})
+    with pytest.raises(EvalBrokerError, match="this session performs the 'gate' level"):
+        run_from_config(config)
+    assert not (config.run_dir / 'heval/probe_evaluation').exists()
+
+
+@pytest.mark.parametrize('profiles,message', [
+    ((('gate.json', 'gate'), ('train.json', 'train')), 'not the one this session evaluates'),
+    ((('gate.json', 'gate'), ('second.json', 'gate')), 'declares none'),
+])
+def test_a_probe_level_binds_only_to_the_training_profile(tmp_path, monkeypatch,
+                                                          profiles, message):
+    """resolve_probe_profile's rule holds on the main path: an unbilled level
+    bound to a package whose probe-able profile is not the evaluated one -- or
+    which declares no training profile at all -- is refused before the run
+    spends anything."""
+    config = launch_config(tmp_path, monkeypatch,
+                           {'invocation_levels': [PROBE_LEVEL], 'loop': probe_loop()})
+    package = tmp_path / 'package'
+    rels = []
+    for name, purpose in profiles:
+        (package / name).write_text(json.dumps(
+            {'benchmark_key': name.split('.')[0], 'purpose': purpose}), encoding='utf-8')
+        rels.append(name)
+    manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+    manifest['eval_profiles'] = rels
+    # With profiles declared the backend name no longer falls back to the
+    # evaluation config's adapter, so the package has to say it.
+    manifest['score_backend'] = 'command'
+    (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    with pytest.raises(ValueError, match=message):
+        run_from_config(config)
