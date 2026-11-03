@@ -14,6 +14,12 @@ replacing it with an example value.
 The check itself lives in scripts/site_leak_check.py, because a push is the
 moment it matters and the checkouts that can push are not all on a branch that
 has this test. The hook that runs it at push time is tested here too.
+
+Keeping site values out of the repository has a second half: a tracked
+configuration has to stay launchable somewhere else. Every {site:NAME} the
+examples write must be a name the committed template profile documents, or a
+deployment that copies the template is refused at load over a field nobody told
+it to fill. That half is checked at the end of this file.
 """
 
 from __future__ import annotations
@@ -25,6 +31,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from rsiplat.site_profile import VALUE_PLACEHOLDER
+from site_examples import example
 
 ROOT = Path(__file__).resolve().parents[1]
 SITES = ROOT / "examples/sites"
@@ -301,3 +310,65 @@ def test_the_hook_refuses_rather_than_run_a_check_that_cannot_see_history(guarde
     assert "install_git_hooks.sh" in output, output
     assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
                           capture_output=True).returncode != 0, "the push went through anyway"
+
+
+# -------------------------------------------------------- the committed template
+
+#: The one profile that is committed: what an outside deployment copies and fills in.
+TEMPLATE = SITES / "example.json"
+
+
+def tracked_examples() -> list[Path]:
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    return [ROOT / name for name in listing.stdout.split("\0") if name]
+
+
+def written_placeholders() -> dict[str, list[str]]:
+    """Every ``{site:NAME}`` the tracked examples write -> the files writing it."""
+    written: dict[str, list[str]] = {}
+    for path in tracked_examples():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for name in sorted(set(VALUE_PLACEHOLDER.findall(text))):
+            written.setdefault(name, []).append(str(path.relative_to(ROOT)))
+    return written
+
+
+def test_the_template_documents_every_site_value_the_examples_write():
+    """A placeholder the template does not list is a field nobody is told to fill.
+
+    This is not a documentation gap on its own: bind_values refuses an unlisted
+    name, so a deployment that copies the template and launches that
+    configuration fails at load, and nothing it has says the field was ever
+    meant to be there. gpu_base, cpu_namespace, cpu_charged_group and
+    gpu_pool_charged_group were each in exactly that state -- written by tracked
+    configurations, absent from the template -- which is why the names are
+    collected here rather than listed by hand.
+    """
+    documented = set(json.loads(TEMPLATE.read_text(encoding="utf-8")).get("values") or {})
+    missing = {name: files for name, files in written_placeholders().items()
+               if name not in documented}
+    assert not missing, "\n".join(
+        "examples/sites/example.json documents no values.%s, written by %d tracked file(s): %s"
+        % (name, len(files), ", ".join(files[:3])) for name, files in sorted(missing.items()))
+
+
+def test_the_template_binds_every_tracked_example_configuration():
+    """And documented is enough: the template reads every committed configuration.
+
+    site_examples.example() is what a launch does to a config's text, and it now
+    reaches the config fragments too -- the four missing values were all a
+    fragment needed to be unbindable, so nothing could check them this way.
+    """
+    for path in tracked_examples():
+        if path.suffix != ".json" or path == TEMPLATE:
+            continue
+        try:
+            bound = json.dumps(example(path))
+        except ValueError as reason:
+            raise AssertionError("%s: %s" % (path.relative_to(ROOT), reason)) from None
+        assert "{site:" not in bound, "%s keeps a placeholder bind_values does not match" % (
+            path.relative_to(ROOT),)

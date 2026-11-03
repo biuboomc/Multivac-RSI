@@ -79,8 +79,11 @@ cp examples/sites/example.json examples/sites/my-site.json
 
 示例配置目前引用的 `values`：`agent_runner_image`（agent-runner 的**整条** digest 引用，
 平台唯一按名字认识的站点值）、`rsi_root`（存储根目录）、`llm_gateway`（模型网关 base URL）、
-`registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`。新配置需要新的
-站点值时，在本地站点配置和 `example.json`（填假值）里同时加上这个名字。
+`registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`、
+`gpu_base`（解析框架镜像与 adapter 冒烟用的 GPU 基础镜像）、`cpu_namespace` 与
+`cpu_charged_group`（CPU 共享池的命名空间与计费组）、`gpu_pool_charged_group`（评测
+GPU 池的计费组）。新配置需要新的站点值时，在本地站点配置和 `example.json`（填假值）里
+同时加上这个名字，`tests/test_site_values_stay_local.py` 会检查这两边不脱节。
 
 **完成标准**：
 
