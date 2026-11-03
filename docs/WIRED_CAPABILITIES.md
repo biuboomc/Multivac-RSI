@@ -6,7 +6,7 @@
 为无人调用——这一点比接线本身更重要。
 
 接线前的实测状态（逐个 grep 过生产调用方）：新函数里**只有** `widen_boundary_view`
-被 run 碰到（从 `layers.py`）。其余 `commit_boundary` / `undeclared_changes` /
+被 run 碰到（从层协调器）。其余 `commit_boundary` / `undeclared_changes` /
 `eval_levels.py` 的十一个 / `review_behavior` / `layered_monitor_rules` /
 `LoopStructure.steps()` 都只在自己的模块里被调用。
 
@@ -59,9 +59,9 @@
 所以本轮**没有发明绕路**：ledger 能版本化工件，但不能记录从工件里选了什么。
 平台里「决策」实际存在的地方有两处，都不在 ledger 里：
 
-1. `layers.py` 的 activation：`act["decision"]` = `{"kind": ..., "version": ...}`，
+1. 层算法的 activation：`act["decision"]` = `{"kind": ..., "version": ...}`，
    写进 `control/layer/activations.jsonl`（`LayerCoordinator._close`，
-   `src/rsiplat/layers.py:638` 附近）。这是上层在轮边界上对下层 harness 的处置。
+   `src/rsiplat/loop_operations/layer.py`）。这是上层在轮边界上对下层 harness 的处置。
 2. `eval_broker.py` 的 `request_final` / `_keep_reference` 写
    `<broker root>/candidate_selection.json`（`{attempt_id, kind, selected}`）。
    它记了选了哪个 attempt，**没有记依据**，也没有记它是从哪些版本里选的。

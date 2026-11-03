@@ -7,14 +7,14 @@
 多久没有进展算没有进展。这个数值一改就改变所有运行的行为，该由使用这套平台的人
 来定，不该由改代码的人替他定。
 
-## 1. 下层运行结束后，上层可能空转到 activation 超时，运行最后不产生封存结果
+## 1. 上层 Agent 只是"答得慢"时，activation 没有无进展超时
 
-**影响。** 层栈的下层（L0，基础任务）结束之后，上层会开一次 final review 的
-activation。如果上层 Agent 这时答不上来——最常见的原因是它的 driver 一直在报
-upstream 失败——这次 activation 会一直开到 `activation_timeout_s` 为止（默认
-21600 秒，即 6 小时，见 `src/rsiplat/layers.py:444`）。这 6 小时里上层 Agent 的
-lease 一直占着，下层已经没有任何东西在动，运行最后以
-`unstarted_research_stopped` 结束，**没有封存结果**。
+**影响。** 一次 activation 开着、上层 Agent 既没 commit 也没 pass 的时候，唯一
+会结束它的东西是 `activation_timeout_s`（默认 21600 秒，即 6 小时，见
+`src/rsiplat/loop_operations/layer.py` 里的 `DEFAULT_ACTIVATION_TIMEOUT_S`）。
+这段时间里上层 Agent 的 lease 一直占着。最常见的原因是它的 driver 一直在报
+upstream 失败——这种 activation 实际上答不上来，但平台无法把"答不上来"和
+"这一轮 review 本来就要想很久"区分开。
 
 **证据（`epfl6-layered-20261103f`）。** 时间取自该运行的 `monitor_trajectory.jsonl`：
 
@@ -29,21 +29,31 @@ lease 一直占着，下层已经没有任何东西在动，运行最后以
 整段运行里有 715 条 `driver_upstream_failure`：上层 Agent 的 driver 在 review 期间
 就没有答过。
 
-**上层本该在哪里发现。** 不是在"下层死了没人发现"这一点上——
-`ChildRunService._reap()`（`src/rsiplat/child_runs.py:563`，轮询
-`child.process.poll()`）和 `LayerCoordinator._run()` 的循环
-（`src/rsiplat/layers.py:496`，每 `poll_s` 看一次 `child.state`，不是 running 就调
-`_lower_finished()`）**8 秒内就发现了**。该发现的地方是
-`LayerCoordinator._activate()` 的等待循环（`src/rsiplat/layers.py:626`-637）：
-它只看 deadline，不看这次 activation 有没有可能被答上来——Agent 的 driver 是不是
-在答、下层是不是已经**失败**退出（失败退出的 review 本来也评不出结果）。
+**这条证据里已经修掉的部分。** "下层死了没人发现"从来不是问题——
+`ChildRunService._reap()`（`src/rsiplat/child_runs.py`，轮询
+`child.process.poll()`）和层协调器的轮询循环 **8 秒内就发现了**。真正的缺口在
+activation 的等待循环只看 deadline。现在它还看下层：
+
+- 下层**没有以 `completed` 结束**时，不再开 final review，并记一条
+  `layer_final_review_skipped`（带 `lower_state` 与 `returncode`）。失败退出的
+  运行没有下一轮可以让新 harness 生效，review 决定不了任何事。
+- 一次 round activation 开着的时候下层结束了，这次 activation 立刻以
+  `no_decision` 关闭（理由写在 note 里），不再等到 deadline。commit 是通过下层自己的
+  child-control socket 装 harness 的，运行没了就装不上。
+
+所以上面这条 18:07:20 的 6 小时空转不会再发生。**留在这里的是另一半**：上层
+Agent 只是答得慢、而下层还活着的时候，该等多久。
 
 **现在应该怎么做。**
 
 - 在层配置里按这次 review 真正需要的时间显式写 `activation_timeout_s`，不要用 6 小时的默认值。
-- 盯 `layer_lower_finished`：它后面紧跟的 activation 如果迟迟不 close，就是这个形态。
-- 这种情况下手工停掉运行（控制台的 stop，或给 controller 一个 SIGTERM，它会走完 cleanup），
-  不要等 deadline 走完——等下去不会产生结果。
+- 盯 `layer_activation_opened`：如果它后面迟迟没有 `layer_activation_closed`，而
+  `layer_lower_finished` 也没出现，就是这个形态（下层还在跑，上层没在答）。
+- 这种情况下手工停掉运行（控制台的 stop，或给 controller 一个 SIGTERM，它会走完 cleanup）。
+
+**为什么没有直接修。** 一个"多久没有 turn 就算答不上来"的阈值一旦写进代码，就对
+每一次运行生效，包括那些 review 本来就该想很久的任务。定多少是使用者的决定——
+和下面第 2 条是同一类问题。
 
 ## 2. Agent 通道没有静默超时
 

@@ -131,4 +131,4 @@ recurring.
 
 Not done here: nothing in the run loop calls this module yet. It is the
 contract plus its ledger; wiring the round boundary to `commit_boundary()` is a
-separate change against `layers.py` and the runner.
+separate change against the layer algorithm and the runner.

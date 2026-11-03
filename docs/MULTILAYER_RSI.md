@@ -31,6 +31,10 @@ L0 运行（Agent：GPQA 造数据 → 训练 MiniCPM → 提交评测）
 
 自定义条件：在入口点组 `rsiplat.layer_activations` 注册类，`active(state) -> bool`，
 state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activation_round`。
+这个组是**层算法自己的**选择点，不是平台的：平台的 `pyproject.toml` 从来没有声明过它，
+现在也没有。层算法本身是一个注册在 `rsiplat.loop_operations` 里的算法对象
+（`rsiplat.loop_operations.layer`），`layers[k-1]` 的这几项就是它在声明里携带的
+options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处。
 
 另有 `max_turns_per_activation`（默认 40，超出自动 pass）与 `activation_timeout_s`
 （默认 21600 秒）。

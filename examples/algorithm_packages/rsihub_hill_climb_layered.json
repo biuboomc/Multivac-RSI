@@ -3,7 +3,7 @@
     "id": "rsihub.hill_climb.layered",
     "framework": "RSIHub (simple-agent-lab/EvolveX)",
     "upstream": "recipes/hill_climb/evolve.yaml",
-    "why": "the same recipe one layer down. The whole hill_climb cycle is the newloop of a single operation in an upper cycle, which is what loop_structure says layering is and what layers.py does not do. Nothing in the platform is layer-specific: the operation is declared, resolved, called, checked and credited through the one operation contract, and a nested cycle is a lap."
+    "why": "the same recipe one layer down. The whole hill_climb cycle is the newloop of a single operation in an upper cycle, which is what loop_structure says layering is. Nothing in the platform is layer-specific: the operation is declared, resolved, called, checked and credited through the one operation contract, and a nested cycle is a lap."
   },
   "isolation_label": "host-mediated-offline-solver",
   "rounds": 2,

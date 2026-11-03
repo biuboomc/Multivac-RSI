@@ -39,6 +39,13 @@ godel = ["numpy>=1.24", "scipy>=1.10", "pandas>=2"]
 # built-in already uses is refused, so declaring the built-ins here as well
 # would make rsiplat refuse its own metadata.
 
+# The algorithm objects this distribution registers. The group is meant to
+# stay empty -- the platform provides the pipeline, not the methods -- and
+# the one entry is the thing that was not a method of the platform and had
+# been written as one: layering. See rsiplat/loop_operations/__init__.py.
+[project.entry-points."rsiplat.loop_operations"]
+layer = "rsiplat.loop_operations.layer:layer"
+
 [project.entry-points."rsiplat.task_setups"]
 workspace-evaluation = "rsiplat.task_setups.workspace_evaluation:WorkspaceEvaluationTaskSetup"
 configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"

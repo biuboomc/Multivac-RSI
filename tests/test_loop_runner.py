@@ -630,7 +630,7 @@ def test_opro_now_says_it_covers_the_positions_it_was_already_working_in():
 
 
 def test_the_layered_config_is_one_more_agent_layer_and_nothing_else():
-    """layers.py is a mechanism beside the loop -- child runs, boundary held and
+    """A layer stack is one run per layer -- child runs, boundary held and
     released, activations. This is the designed path: one operation."""
     raw = json.loads((PACKAGE / "rsihub_hill_climb_layered.json")
                      .read_text(encoding="utf-8"))

@@ -692,7 +692,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if config.child_control:
             from rsiplat.child_runs import ChildControlServer
             if config.child_control["purpose"] == "layer":
-                from rsiplat.layers import AgentProfile, BaseLayerAction, LayerLink
+                from rsiplat.layer_link import AgentProfile, BaseLayerAction, LayerLink
                 host.layer_link = LayerLink(host, AgentProfile(host, config.agent.get("harness", "dsh"),
                                                                config.harness_profile))
                 if not getattr(getattr(setup, "plugin", None), "is_layer", False):
