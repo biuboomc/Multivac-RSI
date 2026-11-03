@@ -309,8 +309,22 @@ def attach_driver(host, service, state: Mapping) -> None:
         lease_id=str(served["lease_id"]), model_sha256=state["generation"]["model"]["sha256"])
 
 
-# Engines that read a configured harness profile.
-PROFILE_ENGINES = ("dsh", "claude-code", "codex")
+def profile_engines() -> tuple[str, ...]:
+    """Engines that read a configured harness profile.
+
+    Off the one harness registry, where each engine declares it, rather than
+    a fourth list of engine names here.  ``PROFILE_ENGINES`` stays importable
+    as the name this module has always exported.
+    """
+    from rsiplat.harness_engine import harness_engines
+
+    return tuple(name for name, engine in harness_engines().items() if engine.harness_profile)
+
+
+def __getattr__(name):
+    if name == "PROFILE_ENGINES":
+        return profile_engines()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
@@ -329,7 +343,7 @@ def install_harness(path, mount_root: Path, engine: str) -> list[str]:
     ``skills/`` from there, and the Claude Code glue renders them into the
     CLI's own configuration before each turn. Runner seeding keeps existing files.
     """
-    if engine not in PROFILE_ENGINES:
+    if engine not in profile_engines():
         raise ValueError("a configured harness profile supports the DSH, Claude Code and Codex harnesses")
     files = validate_harness(path)
     root = Path(mount_root)

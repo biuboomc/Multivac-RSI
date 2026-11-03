@@ -350,6 +350,8 @@ class RunConfig:
         from rsiplat.task_package import load_task_package
         package = load_task_package(self.package)
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
+        from rsiplat.harness_engine import harness_engine_class
+        harness_engine_class(spec.harness)
         if self.self_iteration:
             # The generation's Driver drives the Agent: a served model through
             # the managed service, or the external endpoint itself.

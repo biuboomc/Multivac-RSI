@@ -12,7 +12,6 @@ from pathlib import Path
 
 from rsiplat.generation import PLATFORM_MOUNT_ROOT
 from rsiplat.runner import ensure_all_surfaces, list_harnesses, load_harness
-from rsiplat.runner.engines import KNOWN_ENGINES
 
 
 def select_loop_mode(inventory: dict | None, *, configured_ownership: str | None = None) -> str:
@@ -282,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--health", action="store_true", help="print harness capabilities as JSON and exit")
     p.add_argument("--list", action="store_true", help="list known open-source harness ids")
     p.add_argument("--init-surfaces", action="store_true",
-                   help="create harness/{dsh,codex,opencode,pi}/ trees and exit")
+                   help="create a harness/<engine>/ tree for every registered engine and exit")
     args = p.parse_args(argv)
 
     if args.list:
@@ -291,7 +290,9 @@ def main(argv: list[str] | None = None) -> int:
 
     workdir = Path(args.workdir)
     if args.init_surfaces:
-        surfaces = ensure_all_surfaces(workdir, KNOWN_ENGINES)
+        from rsiplat.harness_engine import harness_engine_names
+
+        surfaces = ensure_all_surfaces(workdir, harness_engine_names())
         print(json.dumps({
             "ok": True,
             "workdir": str(workdir),

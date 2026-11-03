@@ -73,6 +73,14 @@ class CliHarnessGlue:
     # Every model request the engine makes goes to the configured driver
     # endpoint with the scoped key, so a Host budget proxy can meter it.
     driver_proxy_routed: bool = False
+    # The packaged platform skills are seeded into this engine's surface,
+    # where the engine discovers them.  Declared rather than a set of engine
+    # names in runner/skills.py, which an added engine was simply missing
+    # from: Claude Code renders a profile instead and reads no surface skills.
+    platform_skills: bool = True
+    # The engine installs a configured ``agent.harness_profile`` as its own
+    # profile.  Declared rather than a set of engine names in self_iteration.
+    harness_profile: bool = False
     # How the turn prompt reaches the engine. A prompt in argv is readable from
     # /proc by every process in the sandbox, the Agent's own among them, so a
     # task prompt naming a command the Agent later kills by matching command

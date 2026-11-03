@@ -208,6 +208,10 @@ class DshHarness(CliHarnessGlue):
     # The SDK takes the prompt in-process, so no command line carries it.
     prompt_delivery = "sdk"
     driver_proxy_routed = True
+    harness_profile = True
+    # capabilities() reports this too; declared here so the registry reads the
+    # same answer off the class that the live adapter gives.
+    native_trace_export = True
 
     def __init__(self):
         super().__init__()
@@ -544,6 +548,7 @@ class CodexHarness(CliHarnessGlue):
     prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
+    harness_profile = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1214,6 +1219,10 @@ class ClaudeCodeHarness(CliHarnessGlue):
     prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
+    harness_profile = True
+    # The CLI reads a rendered profile and its own skills directory, not the
+    # surface, so the packaged platform skills were never seeded for it.
+    platform_skills = False
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1352,21 +1361,29 @@ class ClaudeCodeHarness(CliHarnessGlue):
         return turn
 
 
-KNOWN_ENGINES = ("dsh", "codex", "opencode", "pi", "claude-code")
+# The five classes above are registered by name in the
+# ``rsiplat.harness_engines`` entry-point group in ``pyproject.toml`` -- the
+# platform's one declaration of which engines exist -- and read back through
+# :mod:`rsiplat.harness_engine`.  ``ENGINE_CLASSES`` and ``KNOWN_ENGINES``
+# stay the names this module has always exported, but they are now views on
+# that registry rather than a second and a third table that an added engine
+# had to be written into by hand.  Resolved on use, so importing this module
+# still reads no distribution metadata and imports no entry point.
+def __getattr__(name):
+    from rsiplat.harness_engine import harness_engine_classes, harness_engine_names
 
-ENGINE_CLASSES = {
-    "dsh": DshHarness,
-    "codex": CodexHarness,
-    "opencode": OpenCodeHarness,
-    "pi": PiHarness,
-    "claude-code": ClaudeCodeHarness,
-}
-
+    if name == "ENGINE_CLASSES":
+        return harness_engine_classes()
+    if name == "KNOWN_ENGINES":
+        return harness_engine_names()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def routes_driver_proxy(engine_id: str) -> bool:
     """Whether the named harness sends all model traffic through the configured driver."""
-    return bool(getattr(ENGINE_CLASSES.get(engine_id), "driver_proxy_routed", False))
+    from rsiplat.harness_engine import harness_engine_classes
+
+    return bool(getattr(harness_engine_classes().get(engine_id), "driver_proxy_routed", False))
 
 
 __all__ = [
