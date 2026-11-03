@@ -39,6 +39,10 @@
     "registry": "registry.example.org/project",
     "user_images": "registry.example.org/user/images",
     "brainbox_project": "example-project",
-    "project_images": "registry.example.org/project/images"
+    "project_images": "registry.example.org/project/images",
+    "gpu_base": "registry.example.org/project/gpu-base:tag",
+    "cpu_namespace": "example-cpu-namespace",
+    "cpu_charged_group": "example_cpu",
+    "gpu_pool_charged_group": "example_gpu_pool"
   }
 }
