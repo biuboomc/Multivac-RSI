@@ -349,6 +349,31 @@ def test_the_executor_refuses_an_unknown_harness_in_both_of_its_paths(tmp_path, 
         assert name in (turn.error or "")
 
 
+def test_a_run_configuration_naming_an_unknown_harness_is_refused_at_launch(tmp_path):
+    """Refused when the run is checked, not at the Agent's first turn.
+
+    And before the later checks read a property of the name: an unknown engine
+    routes no driver proxy, so a run that also configured a budget proxy was
+    told it needed "a harness that routes all model traffic through it" --
+    about an engine the platform does not have at all.
+    """
+    from rsiplat.run_config import RunConfig
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    assert raw["agent"]["harness"] == "dsh"
+    raw["agent"]["harness"] = UNKNOWN
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError) as caught:
+        RunConfig.load(path).check()
+    assert f"unknown harness {UNKNOWN!r}" in str(caught.value)
+
+    # The registered name the same configuration had before still checks.
+    raw["agent"]["harness"] = "dsh"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert RunConfig.load(path).check() is not None
+
+
 def test_an_engine_that_reads_no_harness_profile_is_refused_one(tmp_path):
     """The profile set is the registry's, so the refusal follows the engine."""
     from rsiplat.self_iteration import install_harness, profile_engines

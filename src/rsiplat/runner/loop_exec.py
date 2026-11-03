@@ -10,11 +10,6 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
 from rsiplat.agent import AgentContext
-from rsiplat.harness_engine import (
-    harness_engine_class,
-    harness_engine_classes,
-    known_harness_engines,
-)
 from rsiplat.runner.cycle_history import (
     format_history_for_prompt,
     persist_cycle,
@@ -403,6 +398,8 @@ class HarnessExecutor:
 
     def _ensure_started(self, ctx: AgentContext) -> AgentHarness:
         if self._harness is None:
+            from rsiplat.harness_engine import harness_engine_class
+
             self._harness = harness_engine_class(self.engine_id)()
             self._workdir = _workspace_of(ctx)
             # Ensure process-visible gate for in-session CLI.
@@ -442,6 +439,8 @@ class HarnessExecutor:
         return self._harness
 
     def _run_turn_in_work(self, work: Any, prompt: str) -> HarnessTurnResult:
+        from rsiplat.harness_engine import harness_engine_classes, known_harness_engines
+
         if self.engine_id not in harness_engine_classes():
             return HarnessTurnResult(
                 messages=(),
