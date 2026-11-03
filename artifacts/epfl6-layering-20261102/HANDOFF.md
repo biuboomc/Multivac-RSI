@@ -86,7 +86,8 @@ run id.
 | `epfl6-single-20261102d` | single-layer | 2026-11-02T17:00Z | `epfl6-agent-*` / `epfl6-eval-*` | `8d1ffd57` |
 | `epfl6-single-20261103e` | single-layer | 2026-11-03T03:18:45Z | `epfl6-agent-20261103-111909-41551c-50503074` | `9f999a91` |
 | `epfl6-layered-20261103f` | layered (3) | 2026-11-03T03:51:3?Z | `epfl6-agent-*` / `epfl6-eval-*` | `981fd6f1` |
-| `epfl6-layered-20261103g` | layered (3) | 2026-11-03T~03:5?Z (submitting) | `epfl6-agent-*` / `epfl6-eval-*` | `981fd6f1` |
+| `epfl6-layered-20261103g` | layered (3) | 2026-11-03T03:56:4?Z | `epfl6-agent-*` / `epfl6-eval-*` | `2cc7e0bf` |
+| `epfl6-single-20261103h` | single-layer | 2026-11-03T~03:5?Z (submitting) | `epfl6-agent-*` / `epfl6-eval-*` | `2cc7e0bf` |
 
 Seed `a` created nothing: it failed in `LayerEvaluation.__init__` with
 `unexpected keyword argument evaluator_compute`, because
@@ -923,4 +924,5 @@ patches.**
 |---|---|---|---|---|---|
 | `epfl6-single-20261103e` | single | 2026-11-03T03:18:45Z | RUNNING by 03:20:34Z (~90 s) | att-ce187b07be 03:48:12Z gate 1.222756456920859 | running, controller pid 2571314 |
 | `epfl6-layered-20261103f` | layered | 2026-11-03T03:51:3?Z | RUNNING by 03:54:05Z | | 3 levels all opus-5-5/claude-code, pid 2577928 |
-| `epfl6-layered-20261103g` | layered | (submitting) | | | |
+| `epfl6-layered-20261103g` | layered | 2026-11-03T03:56:4?Z | | | pid 2578820 |
+| `epfl6-single-20261103h` | single | (submitting) | | | |
