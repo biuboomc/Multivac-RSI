@@ -21,6 +21,11 @@ from rsiplat.iteration_stop import STOP_MODES, IterationStop
 SCHEMA_VERSION = "rsiplat.evaluation_config.v1"
 DIRECTIONS = frozenset({"maximize", "minimize"})
 OWNERSHIPS = frozenset({"agent_owned"})
+#: How much of a result may flow back: one scalar, one figure per instance, or
+#: nothing. ``per_task`` is ``eval_levels.ScoreGranularity.PER_TASK`` -- a target
+#: declaring it is what ``granularity_refusal`` checks a per-task invocation
+#: level against, and what ``targets_needing_per_task`` lists the absence of.
+FEEDBACKS = frozenset({"aggregate", "per_task", "none"})
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,9 @@ class EvaluationTarget:
             raise ValueError(f"evaluation target {self.id!r} needs at least one metric")
         if self.execution_mode not in {"sync", "async"}:
             raise ValueError("evaluation execution_mode must be sync or async")
+        if self.feedback not in FEEDBACKS:
+            raise ValueError("evaluation feedback must be one of "
+                             + ", ".join(sorted(FEEDBACKS)))
         if self.phase not in {'iteration', 'final'}:
             raise ValueError('evaluation phase must be iteration or final')
         from rsiplat.evaluation_backend import evaluation_requirement_errors
@@ -195,6 +203,14 @@ class UnifiedEvaluationConfig:
         elif not isinstance(runtime.get('fingerprint'),str) or not runtime['fingerprint'].strip():
             raise ValueError('user evaluation compositor requires a protocol fingerprint')
         runtime['targets']=children
+        per_task=[t.id for t in targets if t.feedback=='per_task']
+        if per_task:
+            # A group namespaces its members' *metrics*; per-instance rows have
+            # no such namespace here, so composing them would silently report
+            # one member's instances as the group's. Refused rather than
+            # downgraded to aggregate, which is what this used to do.
+            raise ValueError('evaluation group does not compose per-task feedback yet: '
+                             + ', '.join(sorted(per_task)))
         metrics=[{**m.to_dict(),'id':t.id+'/'+m.id,
                   'public':t.public and m.public and t.feedback!='none'} for t in targets for m in t.metrics]
         if len({m['id'] for m in metrics})!=len(metrics):

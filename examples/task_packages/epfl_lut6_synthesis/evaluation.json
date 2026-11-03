@@ -17,7 +17,7 @@
       "suite": "EPFL combinational benchmarks, LUT-6 count",
       "split": "validation",
       "candidate_kind": "solver_program",
-      "feedback": "aggregate",
+      "feedback": "per_task",
       "metrics": [
         {
           "id": "mean_lut_ratio",

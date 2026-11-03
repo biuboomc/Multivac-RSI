@@ -40,18 +40,23 @@ level does not permit.
 What the platform will not serve, and is therefore no longer pretended
 ----------------------------------------------------------------------
 
-* **Per-instance scores.** ``EvalBroker`` accepts ``aggregate`` or ``none``
-  feedback and nothing else, and ``eval_levels.granularity_refusal`` refuses a
-  ``per_task`` level against a target that declares ``aggregate`` -- with the
-  message that this is a task-package migration, not a platform switch. So
-  :attr:`SplitResult.per_instance` is empty on every platform-issued result,
-  and the RSIHub ``analyze`` operator that read those rows now sees none. The
-  old harness produced them by reading the checker's stdout itself; that was
-  the bypass.
 * **Part of a split.** An invocation level names a split, the frozen protocol
   verifies the split's instances are exactly the frozen set, and there is no
   "part of one". A ``names`` subset is refused here rather than silently
   evaluated locally.
+
+What the platform now serves, and where the rows come from
+----------------------------------------------------------
+
+**Per-instance figures.** The epfl6 task package declares
+``feedback: per_task``, so :attr:`SplitResult.per_instance` is filled from
+``last_result()["per_item"]`` for a billed score and from the call's own
+``per_task`` rows for an unbilled one -- the platform's rows, not rows this
+file computed. Each row is the instance's **own** measured LUT-6 count and the
+best-known count it is measured against; the per-instance *ratio* is not in it,
+because a ratio of one reads as a ceiling and the figure it was derived from is
+what an algorithm needs to see. The ``sealed`` collection declares ``aggregate``
+instead: per-instance detail of the sealed set is the seal's own contents.
 
 The acceptance profile, stated rather than implied
 --------------------------------------------------
@@ -73,6 +78,10 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+
+#: The per-task row fields ``rsiplat.eval_broker`` validates: the instance's own
+#: figure and the record it is measured against.
+MEASURED, RECORD = "measured_value", "record_value"
 
 #: From the task package's evaluation.json / the run config's metric block.
 INFEASIBLE_SCORE = 3.0
@@ -100,16 +109,27 @@ class Epfl6EvalError(RuntimeError):
 
 @dataclass
 class InstanceResult:
-    """One instance's row. The platform issues none of these -- see the module
-    docstring -- so this type survives only for the algorithm contract."""
+    """One instance's row, as the platform issues it.
+
+    ``objective`` is the instance's own measured figure and ``reference`` the
+    record it is measured against. ``score`` is kept at ``None`` on a
+    platform-issued row: the platform does not disclose a per-instance relative
+    score and this harness does not compute one, because a derived ratio here
+    would be the number the per-task channel exists to replace.
+    """
 
     name: str
     feasible: bool
     objective: float | None
-    reference: float
-    score: float
+    reference: float | None
+    score: float | None
     seconds: float
     note: str = ""
+
+
+#: The collections whose target declares ``per_task``. The sealed set is not
+#: one: its instances are what the seal is.
+PER_TASK_COLLECTIONS = (TRAIN, GATE)
 
 
 @dataclass
@@ -315,8 +335,15 @@ class Epfl6Bench:
 
     def _target(self, split):
         target = dict(self.fields)
-        target.update({"id": "epfl6-" + self._collection_of[split], "config_id": "epfl6",
-                       "split": split, "modality": "program", "feedback": "aggregate",
+        collection = self._collection_of[split]
+        # One instance cannot be traded off against another, and a single-instance
+        # split already reports measured_value / record_value as metrics, so the
+        # mode is declared only where it says something.
+        per_task = (collection in PER_TASK_COLLECTIONS
+                    and len(self.protocol["splits"].get(split) or ()) > 1)
+        target.update({"id": "epfl6-" + collection, "config_id": "epfl6",
+                       "split": split, "modality": "program",
+                       "feedback": "per_task" if per_task else "aggregate",
                        "metrics": _metrics_for(self.protocol, split)})
         return target
 
@@ -448,8 +475,23 @@ class Epfl6Bench:
             out["moves"] = "unstated"
         return out
 
+    def _rows(self, per_task):
+        """The platform's per-task rows as the algorithm contract's rows.
+
+        Nothing is derived here beyond the rename: an absent ``measured_value``
+        stays absent (the instance was not solved) and no ratio is computed.
+        """
+        out = []
+        for name in sorted(per_task or {}):
+            row = dict(per_task[name])
+            out.append(InstanceResult(
+                name=name, feasible=bool(row.get("feasible")),
+                objective=row.get(MEASURED), reference=row.get(RECORD), score=None,
+                seconds=float(row.get("seconds") or 0.0), note=str(row.get("note") or "")))
+        return out
+
     def _result(self, *, collection, split, level, billed, metrics, attempt_id,
-                receipt_dir, purpose="candidate"):
+                receipt_dir, purpose="candidate", per_task=None):
         mean = metrics.get(METRIC_ID)
         if mean is None:
             raise Epfl6EvalError(
@@ -462,6 +504,7 @@ class Epfl6Bench:
         return SplitResult(split=split, level=level, billed=bool(billed),
                            mean_lut_ratio=float(mean),
                            feasible_rate=float(metrics.get(FEASIBLE_RATE, 0.0)),
+                           per_instance=self._rows(per_task),
                            collection=collection, attempt_id=attempt_id,
                            receipt_dir=str(receipt_dir), purpose=purpose)
 
@@ -490,6 +533,7 @@ class Epfl6Bench:
                                  "submitted (%r)" % (result.get("attempt_id"), aid))
         return self._result(collection=collection, split=split, level=level, billed=True,
                             metrics=dict(result.get("metrics") or {}), attempt_id=aid,
+                            per_task=result.get("per_item"),
                             receipt_dir=broker._run_root() / "evaluation_runs" / aid)
 
     def _probe_result(self, broker, collection, split, rel, level, meta):
@@ -505,6 +549,7 @@ class Epfl6Bench:
         root = self.levels[level].receipt_dir(broker._run_root())
         return self._result(collection=collection, split=split, level=level, billed=False,
                             metrics=dict(rows[0].get("metrics") or {}), attempt_id=call_id,
+                            per_task=rows[0].get("per_task"),
                             receipt_dir=root / "evaluation_runs" / call_id / "0",
                             purpose="unbilled")
 

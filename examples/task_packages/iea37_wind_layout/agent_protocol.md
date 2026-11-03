@@ -18,7 +18,11 @@ The checker prints one JSON line with `feasible` and `objective`. Keep scratch o
 First request `rsiplat eval submit-reference baseline-solver`, wait on its ID with
 `rsiplat eval wait <ID> --timeout 30`, and read the baseline metrics. Submit your program with
 `rsiplat eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
-read `rsiplat eval last-result`. Later submissions need your own --rationale and --changed-surface solver.
+read `rsiplat eval last-result`. It reports the aggregate metrics and, in `per_item`, one row per
+feedback instance: that instance's own measured value, the record it is measured against, whether it was
+solved and how long it took. Use it to see *which* instances you are losing on -- there is no per-instance
+relative score, because the problem's own figure is the one that does not read as a ceiling.
+Later submissions need your own --rationale and --changed-surface solver.
 The primary metric is `mean_aep_gap`: mean per-instance relative AEP shortfall (reference - AEP) / reference, capped at 1 (negative when a layout beats the reference); a layout outside the polygons, too close or with the wrong count scores 1. Lower is better; `feasible_rate` is reported alongside.
 
 There is no internet access and packages cannot be installed: the solver must be self-contained in

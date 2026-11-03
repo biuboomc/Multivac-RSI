@@ -88,15 +88,40 @@ is bound to them.
   metric in `public_metrics` cannot publish it. The flag can only take a metric
   away.
 
-## Per-task scores are a migration, not a switch
+## Per-task scores are a migration, not a switch — and five packages migrated
 
-Per-task feedback means changing `EvaluationTarget.feedback` away from
-`aggregate`, and the published packages — p006 and p008 among them — are
-`aggregate`. `targets_needing_per_task()` produces that list rather than
-guessing it, and `granularity_refusal()` stops a per-task level from serving an
-aggregate target, which would otherwise hand back a fabricated breakdown. GEPA
-and RSIHub's `gepa` are the algorithms blocked on this, and the block is
-configuration, not work.
+Per-task feedback means declaring `EvaluationTarget.feedback: per_task`.
+`targets_needing_per_task()` produces the list of targets that have not rather
+than guessing it, and `granularity_refusal()` stops a per-task level from
+serving an aggregate target, which would otherwise hand back a fabricated
+breakdown. GEPA and RSIHub's `gepa` are the algorithms that were blocked on it.
+
+`EvalBroker` now performs the mode (`eval_broker.FEEDBACK_MODES`) and the five
+solver-checker packages whose scored split holds more than one instance declare
+it: `epfl_lut6_synthesis`, `iea37_wind_layout`, `miplib2017_primal`,
+`roadef2020_rte_maintenance`, `roadef2026_segment_routing`. The ten `fewshots`
+packages do not: each scores one instance with `score: objective`, where the
+aggregate already *is* the measurement and `solver_checker.extra_metrics`
+already reports `measured_value` / `record_value`.
+
+Three rules hold the mode in place:
+
+* **A row is the instance's own figure, never a relative score.**
+  `eval_broker.per_task_rows()` admits `measured_value`, `record_value`,
+  `feasible`, `note` and `seconds`, and refuses `score`, `ratio`, `gap`,
+  `relative_gap` and their relatives *by name*. A gap of zero reads as a
+  ceiling, which is the defect that was closed by making `measured_value` /
+  `record_value` reportable for a one-instance split; this is that disclosure at
+  every instance, and the refusal is what stops it coming back per instance.
+* **A sealed set is not read per instance.** A session with
+  `final_protocol=True`, or one bound to a profile whose purpose is `sealed`,
+  refuses `per_task` outright — the twin of the rule that such a session
+  performs no unbilled level.
+* **The billed path is never narrower than an unbilled one.** The gate projects
+  what the *target* declares, because the gate level is the one the broker
+  performs and `_validated_levels` refuses a second billed level. An unbilled
+  level reads its own `openness.granularity`, so it can see less than the gate
+  and never more; a probe that declared `aggregate` gets aggregate.
 
 ## What the evaluator adds, and what it refuses
 
@@ -163,5 +188,9 @@ inside a directory a submission already gave it). A test holds that list.
 
 An unbilled level is still bound only through a task setup's own options, and
 `resolve_probe_profile` still refuses a package that declares no training
-profile rather than falling back silently. Per-task feedback remains a
-per-task-package migration (above).
+profile rather than falling back silently. Per-task feedback is performed now,
+but it is still declared per task package (above), it is produced only by the
+`solver_checker` evaluator, and `UnifiedEvaluationConfig.execution_target()`
+refuses to compose it across an evaluation group: a group namespaces its
+members' metrics and per-instance rows have no such namespace, so composing
+them would report one member's instances as the group's.

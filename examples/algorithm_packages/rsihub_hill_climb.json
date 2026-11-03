@@ -49,7 +49,7 @@
     "probe": {
       "name": "probe",
       "receipt_root": "probe_evaluation",
-      "openness": {"purpose": "train", "granularity": "aggregate"},
+      "openness": {"purpose": "train", "granularity": "per_task"},
       "access": {"billed": false, "max_candidates": 64}
     },
     "gate": {

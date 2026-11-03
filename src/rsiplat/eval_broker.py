@@ -25,6 +25,7 @@ from rsiplat.eval_contract import (
     load_eval_profile,
     score_exact,
 )
+from rsiplat.eval_levels import ProfilePurpose, ScoreGranularity, profile_purpose
 from rsiplat.heval import (
     AGENT_VISIBLE_RESULT_FIELDS,
     require_host,
@@ -69,6 +70,109 @@ def _designated_attempt_id(label: str, source_attempt_id: str, candidate_sha256:
     blob = json.dumps([str(label), str(source_attempt_id), str(candidate_sha256)],
                       sort_keys=True).encode()
     return "fin-" + hashlib.sha256(blob).hexdigest()[:10]
+
+
+#: The feedback modes a session will project. ``per_task`` is
+#: :attr:`~rsiplat.eval_levels.ScoreGranularity.PER_TASK` under the name a task
+#: package already writes in ``EvaluationTarget.feedback``, so the granularity
+#: axis and the task declaration are one word and not two.
+FEEDBACK_MODES: frozenset[str] = frozenset(
+    {"aggregate", ScoreGranularity.PER_TASK.value, "none"})
+
+#: What one per-task row may report. Each instance gets **its own figure** and
+#: the record that figure is measured against -- the ``measured_value`` /
+#: ``record_value`` pair ``score_backends.solver_checker`` already reports for a
+#: one-instance split, for the reason recorded there: a relative score reads as
+#: a ceiling once it reaches zero, which is where several open-problem runs
+#: stopped. Per-task feedback is that same disclosure at every instance, so the
+#: row keys are deliberately the same two names.
+PER_TASK_ROW_FIELDS: frozenset[str] = frozenset(
+    {"measured_value", "record_value", "feasible", "note", "seconds"})
+
+#: Row keys that would be a relative score wearing a per-instance name. These
+#: are refused rather than dropped: an evaluator that projects one has
+#: misunderstood the channel, and silently discarding it would leave the row
+#: looking complete.
+_RELATIVE_ROW_FIELDS: frozenset[str] = frozenset(
+    {"score", "ratio", "gap", "gaps", "relative_gap", "primal_gap", "delta",
+     "improvement", "normalised_score", "normalized_score", "percent_of_best",
+     "regret"})
+
+_PER_TASK_NUMBERS: tuple[str, ...] = ("measured_value", "record_value", "seconds")
+_PER_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+#: A note is the checker's own word for what happened ("checked", "timeout",
+#: "infeasible"), not a channel for prose.
+_PER_TASK_NOTE_MAX = 128
+
+
+def per_task_rows(raw: Any, *, source: str = "evaluator") -> dict[str, dict[str, Any]]:
+    """Validate per-instance rows before they can become Agent feedback.
+
+    The shape is checked here rather than in each evaluator because the rule it
+    enforces is a platform rule and not an evaluator preference: **each
+    instance reports its own number and never a relative score.** An evaluator
+    that projects a ``score`` / ``gap`` / ``ratio`` per instance is refused by
+    name, so the defect that was closed by making ``measured_value`` /
+    ``record_value`` reportable cannot come back through this channel wearing a
+    per-instance disguise.
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise EvalBrokerError(
+            "per-task feedback is a non-empty object of instance rows", "policy")
+    out: dict[str, dict[str, Any]] = {}
+    for key, value in raw.items():
+        name = str(key)
+        if not _PER_TASK_ID.fullmatch(name):
+            raise EvalBrokerError(
+                "per-task feedback is keyed by safe instance identifiers", "policy")
+        if not isinstance(value, Mapping):
+            raise EvalBrokerError(
+                "per-task row for %r must be an object" % name, "policy")
+        given = {str(field_name) for field_name in value}
+        relative = sorted(given & _RELATIVE_ROW_FIELDS)
+        if relative:
+            raise EvalBrokerError(
+                "per-task feedback reports each instance's own figure, never a relative "
+                "score; %s projected %s for %r -- report the measured value and the record "
+                "it is measured against instead" % (source, ", ".join(relative), name),
+                "policy")
+        unknown = sorted(given - PER_TASK_ROW_FIELDS)
+        if unknown:
+            raise EvalBrokerError(
+                "per-task row for %r declares what nothing reads: %s; the row fields are %s"
+                % (name, ", ".join(unknown), ", ".join(sorted(PER_TASK_ROW_FIELDS))),
+                "policy")
+        row: dict[str, Any] = {}
+        for field_name in _PER_TASK_NUMBERS:
+            if field_name not in value:
+                continue
+            number = value[field_name]
+            if (isinstance(number, bool) or not isinstance(number, (int, float))
+                    or not math.isfinite(number)):
+                raise EvalBrokerError(
+                    "per-task %s for %r must be a finite number" % (field_name, name),
+                    "policy")
+            row[field_name] = float(number)
+        if "feasible" in value:
+            if not isinstance(value["feasible"], bool):
+                raise EvalBrokerError(
+                    "per-task feasible for %r must be boolean" % name, "policy")
+            row["feasible"] = bool(value["feasible"])
+        if row.get("feasible") and "measured_value" not in row:
+            raise EvalBrokerError(
+                "per-task row for %r says the instance was solved and reports no measured "
+                "value; its own figure is the point of the row" % name, "policy")
+        if "note" in value:
+            note = value["note"]
+            if not isinstance(note, str) or len(note) > _PER_TASK_NOTE_MAX:
+                raise EvalBrokerError(
+                    "per-task note for %r must be a short string" % name, "policy")
+            row["note"] = note
+        if not row:
+            raise EvalBrokerError(
+                "per-task row for %r reports nothing" % name, "policy")
+        out[name] = row
+    return out
 
 
 
@@ -261,8 +365,29 @@ class EvalBroker:
         errors = evaluation_requirement_errors(self.evaluation_target)
         if errors:
             raise EvaluationCapabilityError('; '.join(errors))
-        if self.evaluation_target.get('feedback', 'aggregate') not in {'aggregate', 'none'}:
-            raise EvaluationCapabilityError('Broker supports aggregate or none feedback')
+        mode = str(self.evaluation_target.get('feedback', 'aggregate'))
+        if mode not in FEEDBACK_MODES:
+            raise EvaluationCapabilityError(
+                'Broker supports ' + ', '.join(sorted(FEEDBACK_MODES)) + ' feedback')
+        if mode == ScoreGranularity.PER_TASK.value:
+            # Per-task feedback discloses one figure per instance of the set the
+            # session is bound to. On a sealed/final set that is the seal's own
+            # contents, which is exactly what "opened once, at the end" means it
+            # may not be. So the session holding a sealed set projects the
+            # measurement it was opened to produce and nothing per instance.
+            # This is the structural twin of the rule at the top of this
+            # method: a final/sealed session performs no unbilled level
+            # either, for the same reason and in the same words.
+            if self.final_protocol:
+                raise EvaluationCapabilityError(
+                    'a final/sealed session reports its measurement, not one figure per '
+                    'sealed instance; per-task feedback on a sealed set is the seal itself')
+            if (self.profile is not None
+                    and profile_purpose(self.profile) is ProfilePurpose.SEALED):
+                raise EvaluationCapabilityError(
+                    'eval profile %r is sealed; per-task feedback on a sealed set is the '
+                    'seal itself'
+                    % str(getattr(self.profile, 'profile_id', '') or ''))
         if self.evaluation_backend is not None:
             from rsiplat.evaluation_backend import negotiate_evaluation_backend
             self._evaluation_capabilities = negotiate_evaluation_backend(self.evaluation_backend, self.evaluation_target)
@@ -1373,10 +1498,22 @@ class EvalBroker:
                 raise EvalBrokerError(
                     "monitor denied method: " + "; ".join(approval.reasons), "policy")
             digest = payload_digest(kind=kind, answers={}, path=path)
-            metrics = self._probe_score(level, f"{call_id}/{index}", path, digest, requester)
-            results.append({"path": candidate_rel, "candidate_sha256": digest,
-                            "metrics": {name: value for name, value in metrics.items()
-                                        if not visible or name in visible}})
+            metrics, rows = self._probe_score(level, f"{call_id}/{index}", path, digest,
+                                              requester)
+            row: dict[str, Any] = {
+                "path": candidate_rel, "candidate_sha256": digest,
+                "metrics": {name: value for name, value in metrics.items()
+                            if not visible or name in visible}}
+            # The billed gate path projects what the *target* declares, because
+            # the gate level is the one this broker performs and
+            # ``_validated_levels`` refuses a second billed one -- so gating the
+            # gate on a level flag would leave per-task feedback reachable only
+            # unbilled, which is the one thing it must not be. An unbilled level
+            # reads its own ``openness.granularity`` instead, so it can only
+            # ever see less than the billed path and never more.
+            if rows and level.openness.granularity is ScoreGranularity.PER_TASK:
+                row["per_task"] = rows
+            results.append(row)
         self._calls.append({"level": level, "call_id": call_id, "candidates": len(results)})
         log = self._probe_log(level)
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -1391,7 +1528,8 @@ class EvalBroker:
         return {"call_id": call_id, "accepted": True, "level": level.name, "billed": False,
                 "completed_attempts": len(self._history), "candidates": results}
 
-    def _probe_score(self, level, label: str, path: Path, digest: str, requester) -> dict:
+    def _probe_score(self, level, label: str, path: Path, digest: str,
+                     requester) -> tuple[dict, dict]:
         """Score one candidate into the level's own receipt tree."""
         run_dir = level.receipt_dir(self._run_root()) / "evaluation_runs" / label
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -1420,7 +1558,8 @@ class EvalBroker:
             raise EvalBrokerError(
                 "evaluation execution or receipt validation failed; diagnostics retained by "
                 "Host", "runtime") from error
-        return dict(self._adapter_metrics(receipt, candidate_sha256=digest)["_adapter"])
+        projected = self._adapter_metrics(receipt, candidate_sha256=digest)
+        return dict(projected["_adapter"]), dict(projected.get("_per_task") or {})
 
     def _submit_designated(self, req, designated, *, requester):
         """Measure one designated candidate on this session's final/sealed set.
@@ -2378,16 +2517,51 @@ class EvalBroker:
         mode = str(target.get("feedback") or "aggregate")
         if mode == "none":
             names = []
-        elif mode != "aggregate":
+        elif mode not in FEEDBACK_MODES:
             raise EvalBrokerError(f"configured evaluator does not support feedback mode {mode!r}", "policy")
         feedback = (
             self.evaluation_adapter.project_feedback(receipt, policy={"metrics": names, "feedback": mode})
-            if self.evaluation_adapter is not None else {"metrics": receipt.metrics}
+            if self.evaluation_adapter is not None else self._receipt_feedback(receipt, mode)
         )
         metrics = feedback.get("metrics") if isinstance(feedback, Mapping) else None
         if not isinstance(metrics, Mapping):
             metrics = receipt.metrics
-        return {"_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names}}
+        return {"_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names},
+                "_per_task": self._projected_per_task(receipt, feedback, mode)}
+
+    @staticmethod
+    def _receipt_feedback(receipt: Any, mode: str) -> dict[str, Any]:
+        """What a bare backend -- one with no adapter to project for it -- offers.
+
+        The metrics it measured, plus the per-task rows its receipt carries when
+        the target asked for them. A receipt is the one thing both paths have,
+        so neither path grows a row source of its own.
+        """
+        out: dict[str, Any] = {"metrics": receipt.metrics}
+        if mode == ScoreGranularity.PER_TASK.value and isinstance(receipt.metadata, Mapping):
+            out["per_task"] = receipt.metadata.get("per_task")
+        return out
+
+    def _projected_per_task(self, receipt: Any, feedback: Any,
+                            mode: str) -> dict[str, dict[str, Any]]:
+        """The validated per-instance rows for a target that declared per-task.
+
+        An adapter may project them; otherwise they are read from the receipt
+        the evaluator signed. A target that declares the mode together with an
+        evaluator that produces no rows is a refusal rather than an empty map:
+        the algorithms this mode exists for cannot work from one, and an empty
+        channel is how the previous state of this was mistaken for working.
+        """
+        if mode != ScoreGranularity.PER_TASK.value:
+            return {}
+        raw = feedback.get("per_task") if isinstance(feedback, Mapping) else None
+        if raw is None and isinstance(receipt.metadata, Mapping):
+            raw = receipt.metadata.get("per_task")
+        if raw is None:
+            raise EvalBrokerError(
+                "the evaluation target declares per-task feedback and this evaluator "
+                "projected no per-instance rows", "policy")
+        return per_task_rows(raw, source="the %s evaluator" % receipt.adapter)
 
     def _score_all(
         self,
@@ -2427,6 +2601,12 @@ class EvalBroker:
     ) -> dict[str, Any]:
         if self._external_evaluation:
             metrics = dict(dataset_scores.get("_adapter", {}))
+            # ``per_item`` and ``n_tasks`` are already agent-visible
+            # (``heval.AGENT_VISIBLE_RESULT_FIELDS``: "scores only -- never
+            # gold") and the Monitor already drops ``per_item`` from the
+            # journal, so per-task feedback fills the slot this projection has
+            # always declared rather than opening a second one.
+            per_task = dict(dataset_scores.get("_per_task") or {})
             public_goals = self._public_goals()
             primary = str(public_goals[0].get("id") or "") if public_goals else next(iter(metrics)) if len(metrics) == 1 else None
             aggregate = metrics.get(primary) if primary else None
@@ -2442,10 +2622,12 @@ class EvalBroker:
                 "attempt_id": attempt_id, "status": "completed", "ok": True,
                 "score": aggregate, "aggregate": aggregate, "metrics": metrics,
                 "primary_metric": primary, "profile_id": self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id"),
-                "improved": improved, "per_item": None, "n_tasks": None,
+                "improved": improved, "per_item": per_task or None,
+                "n_tasks": len(per_task) or None,
                 "selected": False, "evidence_ok": evidence.evidence_ok,
                 "monitor": evidence.to_dict(), "capability_ok": None, "datasets": [],
             }
 
 
-__all__ = ["DesignatedCandidate", "EvalBroker", "EvalBrokerError"]
+__all__ = ["DesignatedCandidate", "EvalBroker", "EvalBrokerError", "FEEDBACK_MODES",
+           "PER_TASK_ROW_FIELDS", "per_task_rows"]

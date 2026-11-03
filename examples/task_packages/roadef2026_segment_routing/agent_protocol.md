@@ -18,7 +18,11 @@ The checker prints one JSON line with `feasible` and `objective`. Keep scratch o
 First request `rsiplat eval submit-reference baseline-solver`, wait on its ID with
 `rsiplat eval wait <ID> --timeout 30`, and read the baseline metrics. Submit your program with
 `rsiplat eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
-read `rsiplat eval last-result`. Later submissions need your own --rationale and --changed-surface solver.
+read `rsiplat eval last-result`. It reports the aggregate metrics and, in `per_item`, one row per
+feedback instance: that instance's own measured value, the record it is measured against, whether it was
+solved and how long it took. Use it to see *which* instances you are losing on -- there is no per-instance
+relative score, because the problem's own figure is the one that does not read as a ceiling.
+Later submissions need your own --rationale and --changed-surface solver.
 The primary metric is `mean_mlu_gap`: mean per-instance relative gap of the maximum link utilisation over all slots to the reference, capped at 1; a solution the official checker rejects scores 1. The time limit reaches the solver through RSI_TIME_LIMIT_S. Lower is better; `feasible_rate` is reported alongside.
 
 There is no internet access and packages cannot be installed: the solver must be self-contained in

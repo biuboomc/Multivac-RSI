@@ -14,12 +14,13 @@ the run's configuration declared and the broker performs, and the score comes
 back from ``submit_attempt`` -- so the level is honoured by the platform now,
 not by this harness.
 
-What it no longer gets is the per-instance rows. ``EvalBroker`` serves
-``aggregate`` feedback and ``eval_levels.granularity_refusal`` refuses a
-``per_task`` level against a target that declares aggregate, calling it a
-task-package migration rather than a platform switch. So ``cases`` is empty on
-this path until the epfl6 package declares per-task feedback; the rows the old
-harness put here came from reading the checker's stdout itself.
+``cases`` is the platform's own per-instance rows. The epfl6 package declares
+``feedback: per_task`` and ``EvalBroker`` projects one row per instance, so the
+evidence ``analyze`` reads comes back through ``submit_attempt`` like the
+aggregate does -- where it used to come from this harness reading the checker's
+stdout itself, which was the bypass. A row carries the instance's own measured
+count and the record it is measured against; ``ratio`` is left ``None``, because
+a per-instance relative score is the number the per-task channel replaced.
 """
 from __future__ import annotations
 
@@ -39,6 +40,13 @@ def parent_evaluation(ctx):
          "note": row.note}
         for row in result.per_instance
     ]
+    if options.get("require_cases", True) and not cases:
+        # An empty observation in every round is how the wrong stage table went
+        # unnoticed, so this says so instead of distilling nothing.
+        raise ValueError(
+            "the %s level returned no per-instance rows for split %r; analyze has nothing "
+            "to read -- the target must declare feedback: per_task and the level's "
+            "openness.granularity must be per_task" % (level.name, split))
     return {"rollout": {"summary": {"mean_lut_ratio": result.mean_lut_ratio,
                                     "feasible_rate": result.feasible_rate,
                                     "split": result.split, "level": level.name,

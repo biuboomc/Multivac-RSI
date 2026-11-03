@@ -17,7 +17,7 @@
       "suite": "ROADEF/EURO 2020 RTE grid maintenance planning",
       "split": "validation",
       "candidate_kind": "solver_program",
-      "feedback": "aggregate",
+      "feedback": "per_task",
       "metrics": [
         {
           "id": "mean_gap",

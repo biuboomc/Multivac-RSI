@@ -20,7 +20,10 @@ bypass made unprovable:
 * a collection that is not the training one refuses an unbilled call, and the
   training collection refuses a billed one;
 * part of a split is refused rather than evaluated locally;
-* the billed gate score is an attempt with a receipt, counted once.
+* the billed gate score is an attempt with a receipt, counted once;
+* the per-instance rows ``analyze`` reads come from the platform, each one the
+  instance's own measured figure, and the whole ``rollout`` -> ``analyze``
+  chain runs on them through the real :class:`~rsiplat.loop_runner.LoopRunner`.
 """
 from __future__ import annotations
 
@@ -66,11 +69,12 @@ SPLITS = {"dev": ["a", "b"], "validation": ["c", "d"], "test": ["e"]}
 REFERENCES = {name: 2 for name in INSTANCES}
 
 
-def probe_level(**access) -> InvocationLevel:
+def probe_level(granularity=ScoreGranularity.PER_TASK, **access) -> InvocationLevel:
+    """The probe the four RSIHub configurations declare: per-task, because the
+    ``analyze`` operator they feed reads one row per instance."""
     return InvocationLevel(
         name="probe",
-        openness=Openness(purpose=ProfilePurpose.TRAIN,
-                          granularity=ScoreGranularity.AGGREGATE),
+        openness=Openness(purpose=ProfilePurpose.TRAIN, granularity=granularity),
         access=AccessVolume(**{"billed": False, "max_candidates": 4, **access}),
         receipt_root="probe_evaluation")
 
@@ -171,8 +175,15 @@ def test_a_probe_goes_through_the_broker_unbilled_and_outside_the_official_trees
     assert not (root / "evaluation_runs").exists()
     for official in ("heval", "formal_evaluation", "final_evaluation"):
         assert not (root / official).exists()
-    # And the per-instance rows the old harness produced itself are not here.
-    assert result.per_instance == []
+    # And the per-instance rows are the platform's now, not rows this harness
+    # produced by reading the checker itself.
+    assert [row.name for row in result.per_instance] == ["a", "b"]
+    for row in result.per_instance:
+        # Each instance's own count, and the record it is measured against. No
+        # per-instance ratio: a relative score reads as a ceiling, which is the
+        # defect the measured_value / record_value pair closed.
+        assert row.feasible is True and row.objective == 2.0 and row.reference == 2.0
+        assert row.score is None
 
 
 def test_a_level_the_configuration_did_not_declare_is_refused(tmp_path):
@@ -243,6 +254,13 @@ def test_the_gate_score_is_a_billed_attempt_with_a_receipt_counted_once(harness)
     assert gate.attempt_id.startswith("att-")
     assert gate.mean_lut_ratio == pytest.approx(0.5)
     assert (Path(gate.receipt_dir) / "receipt.json").is_file()
+    # The billed path serves the rows the target declares. It has to: the gate
+    # level is the one the broker performs and a second billed level is
+    # refused, so reading a level flag here would leave per-task feedback
+    # reachable only unbilled.
+    assert [row.name for row in gate.per_instance] == ["c", "d"]
+    assert [row.objective for row in gate.per_instance] == [1.0, 1.0]
+    assert [row.reference for row in gate.per_instance] == [2.0, 2.0]
 
     broker = harness.sessions()["gate"]
     status = broker.iteration_status()
@@ -269,15 +287,36 @@ def test_a_required_submission_field_the_host_cannot_fill_is_refused(tmp_path):
         made.close()
 
 
+def test_an_unbilled_level_that_asked_for_aggregate_gets_aggregate(tmp_path):
+    """A level's openness can narrow disclosure and never widen it, so a probe
+    declaring ``aggregate`` sees no rows even though the target would serve
+    them. Unbilled can see less than billed; it must never see more."""
+    made = bench(tmp_path, levels={"probe": probe_level(ScoreGranularity.AGGREGATE),
+                                   "gate": gate_level(), "sealed": sealed_level()})
+    try:
+        solver = solver_tree(made.workroot, "cand", keep=2)
+        result = made.evaluate(solver, "dev", level="probe", billed=False)
+        assert result.mean_lut_ratio == pytest.approx(1.0)
+        assert result.per_instance == []
+    finally:
+        made.close()
+
+
 def test_the_sealed_collection_is_a_session_of_its_own(harness):
     """Three collections, three targets. A session is bound to one target, so
-    nothing a probe may ask for can reach the sealed set."""
+    nothing a probe may ask for can reach the sealed set -- and the sealed
+    target declares ``aggregate``, so no per-instance figure of the sealed set
+    is projected at all."""
     baseline = solver_tree(harness.workroot, "base", keep=2)
     harness.evaluate(baseline, "dev", level="probe", billed=False)
     sealed = harness.evaluate(baseline, "test", level="sealed", billed=True,
                               reference=True)
     assert sealed.collection == "sealed" and sealed.billed is True
     assert sealed.mean_lut_ratio == pytest.approx(1.0)
+    assert sealed.per_instance == []
+    assert harness._target("test")["feedback"] == "aggregate"
+    assert harness._target("dev")["feedback"] == "per_task"
+    assert harness._target("validation")["feedback"] == "per_task"
     train_root = Path(harness.sessions()["train"]._run_root())
     sealed_root = Path(harness.sessions()["sealed"]._run_root())
     assert train_root != sealed_root
@@ -295,6 +334,87 @@ def test_the_harness_declares_no_agent_visible_split_so_every_split_is_scorable(
     assert receipt["agent_split"] is None
     assert receipt["evaluator_fingerprint"] == harness.fingerprint
     assert receipt["collections"]["train"]["split"] == "dev"
+
+
+def test_the_analyze_channel_carries_the_platforms_rows(harness, tmp_path):
+    """The second half of what was missing, end to end.
+
+    ``library/rollout.py`` builds its ``cases`` from the platform's
+    per-instance rows and ``library/analyze.py`` distils them into the bounded
+    evidence ``mutate`` reads. With aggregate-only feedback ``cases`` was empty
+    and the operator distilled an empty string every round -- exit 0, nothing
+    observed, which is the failure mode ``loop_runner``'s docstring records.
+
+    This runs the two real operators at the real positions through the real
+    :class:`~rsiplat.loop_runner.LoopRunner`, on rows that came back from
+    ``submit_attempt``, and writes the lap's observation out as an artefact.
+    """
+    from rsiplat.loop_runner import LoopRunner
+    from rsiplat.loop_structure import parse_declared_loop
+
+    solver = solver_tree(harness.workroot, "parent", keep=3)
+    parent = {"version_id": "v1", "solver_dir": solver, "pipeline": ["strash"]}
+    recorded = []
+    structure = parse_declared_loop({
+        "schema_version": "rsiplat.loop_structure.v1",
+        "positions": {"observe": [
+            {"name": "rollout",
+             "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
+             "outputs": ["rollout"], "options": {"level": "probe"}},
+            {"name": "analyze",
+             "plugin": "analyze_failure_patterns = package:library:analyze.failure_patterns",
+             "inputs": ["rollout"], "outputs": ["observation"],
+             "options": {"max_chars": 30000, "top_k": 5, "slow_s": 60}}]}})
+    runner = LoopRunner(
+        structure, package_root=HARNESS, run_dir=tmp_path / "loop",
+        services={"state": {"rows": {"v1": parent}, "parents": ["v1"]},
+                  "bench": harness, "levels": harness.levels,
+                  "splits": {"train": "dev"},
+                  "record_result": lambda version_id, result: recorded.append(
+                      (version_id, result))})
+    lap = runner.lap(1)
+
+    rollout = lap.carried["rollout"]
+    assert [case["instance"] for case in rollout["cases"]] == ["a", "b"]
+    assert rollout["summary"]["level"] == "probe"
+    assert rollout["summary"]["billed"] is False
+    # The row the operator reads is the instance's own count and the record it
+    # is measured against; the ratio it used to be handed is not there.
+    assert all(case["ratio"] is None for case in rollout["cases"])
+    assert all(case["lut_count"] == 3 and case["reference"] == 2
+               for case in rollout["cases"])
+
+    observation = lap.carried["observation"]
+    assert observation["feedback"], "the analyze channel is empty"
+    assert "3 LUTs vs best-known 2 (+1)" in observation["feedback"]
+    assert observation["worst_instance"] in {"a", "b"}
+    assert observation["infeasible"] == []
+    assert [name for name, _ in recorded] == ["v1"]
+
+    artefact = tmp_path / "analyze_evidence.json"
+    artefact.write_text(json.dumps({"rollout": rollout, "observation": observation},
+                                   indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    assert json.loads(artefact.read_text())["observation"]["feedback"]
+
+
+def test_rollout_says_so_when_the_channel_would_be_empty(harness, tmp_path):
+    """An empty observation in every round is how the wrong stage table went
+    unnoticed, so the operator refuses instead of distilling nothing."""
+    from library import rollout as rollout_op
+    solver = solver_tree(harness.workroot, "quiet", keep=2)
+    parent = {"version_id": "v1", "solver_dir": solver, "pipeline": []}
+    ctx = {"state": {"rows": {"v1": parent}, "parents": ["v1"]},
+           "options": {"level": "aggregate_probe"}, "bench": harness,
+           "levels": {"aggregate_probe": InvocationLevel(
+               name="aggregate_probe",
+               openness=Openness(purpose=ProfilePurpose.TRAIN,
+                                 granularity=ScoreGranularity.AGGREGATE),
+               access=AccessVolume(billed=False, max_candidates=4),
+               receipt_root="probe_evaluation")},
+           "splits": {"train": "dev"}, "record_result": lambda *a: None}
+    harness.levels["aggregate_probe"] = ctx["levels"]["aggregate_probe"]
+    with pytest.raises(ValueError, match="analyze has nothing to read"):
+        rollout_op.parent_evaluation(ctx)
 
 
 #: Modules under ``examples/`` that start a process, and why each one is not an

@@ -104,12 +104,19 @@ author:
   writes under its own receipt root and is billed by nothing, and the billed
   gate submission is an attempt with a receipt that counts against the task's
   `max_attempts`.
-* **`per_instance` is empty.** `EvalBroker` serves `aggregate` or `none`
-  feedback, and `eval_levels.granularity_refusal` refuses a `per_task` level
-  against a target that declares aggregate — "a task-package migration, not a
-  platform switch". The rows the old harness produced came from reading the
-  checker's stdout itself. `library/analyze.failure_patterns` therefore sees no
-  cases on this path.
+* **`per_instance` is the platform's rows.** The epfl6 package declares
+  `feedback: per_task`, so `EvalBroker` projects one row per instance and
+  `epfl6_objective.py` fills `per_instance` from `last_result()["per_item"]`
+  (billed) or the call's own `per_task` rows (unbilled). A row is the
+  instance's **own** measured LUT-6 count and the best-known count it is
+  measured against; `score` stays `None`, because a per-instance relative score
+  reads as a ceiling once it reaches zero and is the number this channel
+  replaced. The rows the old harness produced came from reading the checker's
+  stdout itself — that was the bypass. Two conditions still hold: an unbilled
+  level sees rows only when its own `openness.granularity` is `per_task` (a
+  level can narrow disclosure, never widen it), and the **sealed** collection
+  declares `aggregate`, because per-instance detail of the sealed set is the
+  seal's contents.
 * **A split is evaluated in full.** An invocation level names a split
   (`eval_levels.Openness`) and the frozen protocol verifies a split's instances
   are exactly the frozen set, so `names=` is refused for anything but the whole
