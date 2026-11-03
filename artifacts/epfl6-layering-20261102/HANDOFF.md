@@ -84,7 +84,7 @@ run id.
 | `epfl6-layered-20261102b` | layered (3) | 2026-11-02T~08:4?Z | `epfl6-agent-*` / `epfl6-eval-*` | `bc31bb51` |
 | `epfl6-layered-20261102c` | layered (3) | 2026-11-02T16:47Z | `epfl6-agent-*` / `epfl6-eval-*` | `aa89de43` |
 | `epfl6-single-20261102d` | single-layer | 2026-11-02T17:00Z | `epfl6-agent-*` / `epfl6-eval-*` | `8d1ffd57` |
-| `epfl6-single-20261103e` | single-layer | 2026-11-03T03:4?Z (submitting) | `epfl6-agent-*` / `epfl6-eval-*` | `2527a0ca` |
+| `epfl6-single-20261103e` | single-layer | 2026-11-03T03:18:45Z | `epfl6-agent-20261103-111909-41551c-50503074` | `9f999a91` |
 
 Seed `a` created nothing: it failed in `LayerEvaluation.__init__` with
 `unexpected keyword argument evaluator_compute`, because
@@ -919,4 +919,4 @@ patches.**
 
 | seed | arm | submitted (UTC) | bound to node | first scored attempt | state |
 |---|---|---|---|---|---|
-| `epfl6-single-20261103e` | single | (submitting) | | | |
+| `epfl6-single-20261103e` | single | 2026-11-03T03:18:45Z | RUNNING by 03:20:34Z (~90 s) | | controller pid 2571314 |
