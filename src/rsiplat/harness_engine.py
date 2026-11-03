@@ -12,11 +12,20 @@ and not the others.  A copy taken at import time is also a copy that a later
 registration never reaches, which is how the test double registered for the
 executor was invisible to ``load_harness``.
 
-Registration is the entry-point group ``rsiplat.harness_engines``, the same
-mechanism as the other selection groups (``rsiplat.task_evaluations``,
-``rsiplat.task_setups``, ``rsiplat.driver_services``, ...), so
-``pyproject.toml`` holds the one declaration and an engine outside this
-distribution is installable without editing rsiplat.  What an engine *needs*
+The engines the platform ships are declared in code, in :data:`BUILTIN_ENGINES`
+below, and the entry-point group ``rsiplat.harness_engines`` is purely
+additive on top of it: the mechanism by which a distribution that is not
+rsiplat installs an engine rsiplat does not ship.  The declaration is in code
+rather than in distribution metadata because the platform runs from source
+trees, not from installs, in both of the places that have to be able to
+resolve ``agent.harness``.  The controller runs against a ``git archive HEAD``
+snapshot on ``PYTHONPATH``, and ``src/rsiplat.egg-info`` is git-ignored, so no
+snapshot carries it.  The worker runs the protected runtime bundle, whose
+members must all be under ``src/rsiplat/`` (:mod:`rsiplat.protected_runtime`,
+:mod:`rsiplat.compute.runtime_install`) -- a scope that cannot contain
+``src/rsiplat.egg-info/`` at all, by design.  A table that is only in metadata
+is therefore a table that never reaches the code that needs it; a table in
+this module travels with the module.  What an engine *needs*
 -- its executable, its install prefix in the image, the gateway settings it
 reads and the environment name it reads its credential from -- stays declared
 on the engine class next to the code that uses it; :class:`HarnessEngine`
@@ -32,11 +41,29 @@ rsiplat still costs no engine import and no metadata scan.
 
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Mapping
 
-#: The one declaration of which harness engines exist (``pyproject.toml``).
+#: The additive extension point: where a distribution that is not rsiplat
+#: registers an engine rsiplat does not ship.  It may only *add*; a name a
+#: built-in already uses is refused (see :func:`_load_registered`).
 ENTRY_POINT_GROUP = "rsiplat.harness_engines"
+
+#: The one declaration of which engines the platform itself ships, by the name
+#: a run configuration selects with ``agent.harness``.
+#:
+#: ``module:attribute`` strings rather than imported classes, so that
+#: importing rsiplat still imports no engine: they are resolved on the first
+#: read of the registry, which is also when the entry points are read.
+BUILTIN_ENGINES: Mapping[str, str] = MappingProxyType({
+    "claude-code": "rsiplat.runner.engines:ClaudeCodeHarness",
+    "codex": "rsiplat.runner.engines:CodexHarness",
+    "dsh": "rsiplat.runner.engines:DshHarness",
+    "opencode": "rsiplat.runner.engines:OpenCodeHarness",
+    "pi": "rsiplat.runner.engines:PiHarness",
+})
 
 
 @dataclass(frozen=True)
@@ -46,8 +73,11 @@ class HarnessEngine:
     #: The name a run configuration selects with ``agent.harness``.
     name: str
     engine_class: type
-    #: ``module:attribute`` the registration names, when it came from one.
+    #: ``module:attribute`` the registration names, when it named one.
     entry_point: str = ""
+    #: Whether this engine is one the platform ships (:data:`BUILTIN_ENGINES`)
+    #: rather than one an outside distribution registered.
+    builtin: bool = False
     open_source: bool = True
     license_note: str = ""
     #: Executables searched on PATH and under ``install_env``.  Empty for an
@@ -71,7 +101,8 @@ class HarnessEngine:
     harness_profile: bool = False
 
     @classmethod
-    def describe(cls, name: str, engine_class: type, *, entry_point: str = "") -> "HarnessEngine":
+    def describe(cls, name: str, engine_class: type, *, entry_point: str = "",
+                 builtin: bool = False) -> "HarnessEngine":
         """Read one engine's declaration off its class.
 
         ``getattr`` with the same default the base adapter declares, because an
@@ -87,6 +118,7 @@ class HarnessEngine:
             name=name,
             engine_class=engine_class,
             entry_point=entry_point,
+            builtin=builtin,
             open_source=bool(declared("open_source", True)),
             license_note=str(declared("license_note", "")),
             binary_candidates=tuple(declared("binary_candidates", ())),
@@ -135,6 +167,7 @@ class HarnessEngine:
             "driver_proxy_routed": self.driver_proxy_routed,
             "open_source": self.open_source,
             "license": self.license_note,
+            "builtin": self.builtin,
         }
 
 
@@ -142,22 +175,55 @@ _CLASSES: dict[str, type] | None = None
 _ENTRY_POINTS: dict[str, str] = {}
 
 
+def _engine_class(reference: str, label: str) -> type:
+    """The class ``module:attribute`` names, imported on first use."""
+    module_name, separator, attribute = reference.partition(":")
+    if not module_name or not separator or not attribute:
+        raise ValueError(label + " must name module:attribute, not " + repr(reference))
+    loaded = getattr(importlib.import_module(module_name), attribute)
+    if not isinstance(loaded, type):
+        raise TypeError(label + " did not load a harness engine class")
+    return loaded
+
+
 def _load_registered() -> dict[str, type]:
-    """Load every engine the entry-point group registers, by name."""
+    """The built-in engines, plus whatever the entry-point group adds.
+
+    Built-ins first and from code, because this has to answer on a source tree
+    with no distribution metadata at all -- which is every tree the platform
+    actually runs from.  The group is then read for engines rsiplat does not
+    ship, and may only add to what is already here.
+    """
     from rsiplat.plugin_reference import installed
 
     registered: dict[str, type] = {}
+    for name, reference in sorted(BUILTIN_ENGINES.items()):
+        registered[name] = _engine_class(reference, "built-in harness engine " + name)
+        _ENTRY_POINTS[name] = reference
+
     for entry in sorted(installed(ENTRY_POINT_GROUP), key=lambda item: str(item.name)):
         name = str(entry.name).strip().lower()
+        value = str(getattr(entry, "value", ""))
         if not name:
             raise ValueError(ENTRY_POINT_GROUP + " registers an engine with no name")
+        if name in BUILTIN_ENGINES:
+            # Refused, rather than shadowing the built-in or being dropped.
+            # Which engine a name selects decides what actually researches in
+            # a run, so a disagreement about a name is not something to pick a
+            # winner for quietly; and this is the one message that can tell a
+            # release which install has to be corrected.
+            raise ValueError(
+                ENTRY_POINT_GROUP + " registers " + name + " = " + value + ", but "
+                + name + " is a built-in engine (" + BUILTIN_ENGINES[name] + "): the group"
+                " adds engines the platform does not ship, it never replaces one it does."
+                " Register it under a name no built-in uses, or remove the entry point.")
         if name in registered:
             raise ValueError(ENTRY_POINT_GROUP + " registers one name twice: " + name)
         loaded = entry.load()
         if not isinstance(loaded, type):
             raise TypeError(ENTRY_POINT_GROUP + ":" + name + " did not load a harness engine class")
         registered[name] = loaded
-        _ENTRY_POINTS[name] = str(getattr(entry, "value", ""))
+        _ENTRY_POINTS[name] = value
     return registered
 
 
@@ -179,7 +245,8 @@ def harness_engine_classes() -> dict[str, type]:
 def harness_engines() -> dict[str, HarnessEngine]:
     """The registry as declarations: which engines, and what each requires."""
     return {name: HarnessEngine.describe(name, engine_class,
-                                         entry_point=_ENTRY_POINTS.get(name, ""))
+                                         entry_point=_ENTRY_POINTS.get(name, ""),
+                                         builtin=name in BUILTIN_ENGINES)
             for name, engine_class in sorted(harness_engine_classes().items())}
 
 
@@ -223,13 +290,14 @@ def harness_engine_class(name: str) -> type:
 def known_harness_engines() -> str:
     """The known names as an error message says them.
 
-    Empty means rsiplat's distribution metadata was not found, so the group
-    could not be read at all; that is a different fault from a misspelt name
-    and the message has to be able to tell them apart.
+    Empty means the registry itself could not be built -- the built-in table
+    is empty and no entry point added anything -- which is a different fault
+    from a misspelt name, and the message has to tell them apart.
     """
     return ", ".join(harness_engine_names()) or (
-        "none registered -- rsiplat's installed metadata carries no "
-        + ENTRY_POINT_GROUP + " group, so no engine could be read from it")
+        "none registered -- the built-in table rsiplat.harness_engine."
+        "BUILTIN_ENGINES is empty and no " + ENTRY_POINT_GROUP
+        + " entry point added an engine")
 
 
 def load_harness_engine(name: str):
@@ -267,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
+    "BUILTIN_ENGINES",
     "ENTRY_POINT_GROUP",
     "HarnessEngine",
     "harness_engine_class",

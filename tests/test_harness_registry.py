@@ -12,6 +12,17 @@ These tests hold that there is now exactly one statement of it, that every
 reader agrees with it, that what each engine requires is declared, and that a
 name the registry does not have is refused rather than quietly replaced by a
 default.
+
+That one statement is :data:`rsiplat.harness_engine.BUILTIN_ENGINES`, in code,
+and not the ``rsiplat.harness_engines`` entry-point group: the group is only
+additive, for an engine another distribution installs.  It had been the group
+alone, which broke every run on the release line, because the platform runs
+from source trees that carry no distribution metadata -- a ``git archive``
+snapshot has no git-ignored ``src/rsiplat.egg-info``, and the protected runtime
+bundle is scoped to ``src/rsiplat/`` and so cannot carry one either.  The
+checks below that fix the ambient metadata rather than reading it
+(``no_entry_point_group``) are the ones that would have caught that; every
+earlier check happened to run in a tree with a current egg-info and could not.
 """
 
 import json
@@ -20,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from rsiplat.harness_engine import (
+    BUILTIN_ENGINES,
     ENTRY_POINT_GROUP,
     HarnessEngine,
     harness_engine_class,
@@ -121,6 +133,35 @@ SHIPPED = {
 DOUBLE = "double"
 
 
+class FakeEntryPoint:
+    """One entry point, as ``plugin_reference.installed`` hands them over."""
+
+    def __init__(self, name, value, loads):
+        self.name, self.value, self._loads = name, value, loads
+
+    def load(self):
+        return self._loads
+
+
+@pytest.fixture
+def registry_from(monkeypatch):
+    """Rebuild the registry with exactly the entry points a test names.
+
+    The ambient environment's metadata is replaced, not read.  Every check
+    before this one ran in a tree that happened to carry a current
+    ``src/rsiplat.egg-info``, so none of them could see what the controller and
+    the worker see -- no ``rsiplat.harness_engines`` group at all.
+    """
+    def build(entry_points=()):
+        monkeypatch.setattr("rsiplat.plugin_reference.installed",
+                            lambda group: list(entry_points) if group == ENTRY_POINT_GROUP else [])
+        monkeypatch.setattr("rsiplat.harness_engine._CLASSES", None)
+        monkeypatch.setattr("rsiplat.harness_engine._ENTRY_POINTS", {})
+        return harness_engine_classes()
+
+    return build
+
+
 def pyproject_group(group):
     """The names ``group`` registers in pyproject.toml, read as text.
 
@@ -140,15 +181,126 @@ def pyproject_group(group):
 
 
 # ------------------------------------------------- one place, and only one place
-def test_the_entry_point_group_is_the_one_declaration_of_which_engines_exist():
-    """pyproject, the installed metadata and the registry are one statement."""
-    declared = pyproject_group(ENTRY_POINT_GROUP)
-    assert declared == sorted(declared), "keep the group sorted so a diff is readable"
+def test_the_builtin_table_is_the_one_declaration_of_which_engines_exist():
+    """One statement, in code, and nothing restating it in metadata."""
+    declared = list(BUILTIN_ENGINES)
+    assert declared == sorted(declared), "keep the table sorted so a diff is readable"
     assert set(declared) == set(SHIPPED)
-    assert {entry.name for entry in installed(ENTRY_POINT_GROUP)} == set(SHIPPED), (
-        "the installed metadata does not match pyproject.toml -- rebuild the "
-        "wheel / regenerate src/rsiplat.egg-info")
+    assert {name: BUILTIN_ENGINES[name] for name in SHIPPED} == {
+        name: entry["entry_point"] for name, entry in SHIPPED.items()}
     assert set(harness_engine_names()) == set(SHIPPED) | {DOUBLE}
+    # A second statement in pyproject.toml would be refused by the collision
+    # check below -- rsiplat would refuse its own installed metadata -- so the
+    # group must declare none of the engines this distribution ships.
+    assert pyproject_group(ENTRY_POINT_GROUP) == []
+    assert not {str(entry.name).strip().lower() for entry in installed(ENTRY_POINT_GROUP)} & set(SHIPPED)
+
+
+def test_the_builtins_resolve_with_no_entry_point_group_in_installed_metadata(registry_from):
+    """The condition that broke the release line, asserted directly.
+
+    Not "the group is missing some engines" but "there is no group at all",
+    which is what a git-archive controller snapshot and a protected-runtime
+    worker both see.  Before the built-in table this raised
+    ``unknown harness ...: none registered``, for every engine name equally,
+    about three minutes into a run and with zero driver calls made.
+    """
+    import importlib
+
+    registry = registry_from()
+    assert set(registry) == set(SHIPPED)
+    assert set(harness_engine_names()) == set(SHIPPED)
+    assert "none registered" not in known_harness_engines()
+    for name, reference in BUILTIN_ENGINES.items():
+        module_name, _, attribute = reference.partition(":")
+        assert harness_engine_class(name) is getattr(importlib.import_module(module_name), attribute)
+        # Resolving the name is not enough: it has to produce a working
+        # adapter that agrees about which engine it is.
+        assert load_harness_engine(name).capabilities().name == name
+        assert harness_engines()[name].builtin is True
+        assert harness_engines()[name].entry_point == reference
+    # And the behaviour each name selects is unchanged by where it was
+    # declared: the requirements audit still holds with no metadata at all.
+    for name, expected in SHIPPED.items():
+        assert harness_engines()[name].requirements()["config"]["required"] == expected["required"]
+
+
+def test_the_engine_table_travels_inside_the_protected_runtime_bundle_scope():
+    """Why the table is in code: metadata cannot cross into the worker.
+
+    The bundle's path scope is a boundary and it stays where it is; this holds
+    that the declaration is on the side of it that reaches the worker.
+    """
+    import rsiplat.harness_engine as module
+    from rsiplat.protected_runtime import build_protected_runtime
+
+    source = Path(module.__file__)
+    member = "src/rsiplat/" + source.name
+    bundle = build_protected_runtime({member: source.read_bytes()})
+    assert bundle.payload and bundle.sha256
+    # The table is in the bytes that travel, not in a sibling file.
+    assert b"BUILTIN_ENGINES" in source.read_bytes()
+    for name in SHIPPED:
+        assert name.encode() in source.read_bytes()
+    # Distribution metadata lives outside the scope and always will.
+    with pytest.raises(ValueError, match="scoped and canonical"):
+        build_protected_runtime({"src/rsiplat.egg-info/entry_points.txt": b"[x]\n"})
+
+
+def test_the_group_adds_an_engine_the_platform_does_not_ship(registry_from):
+    """What the group is for, now that it declares none of the built-ins."""
+    class Vendor:
+        engine_id = "vendor"
+        license_note = "vendor terms"
+        binary_candidates = ("vendor",)
+
+    registry = registry_from([FakeEntryPoint("Vendor-Engine", "vendorpkg.engines:Vendor", Vendor)])
+    assert set(registry) == set(SHIPPED) | {"vendor-engine"}
+    engine = harness_engines()["vendor-engine"]
+    assert engine.engine_class is Vendor
+    assert engine.builtin is False
+    assert engine.entry_point == "vendorpkg.engines:Vendor"
+    # Adding one engine does not disturb the built-ins.
+    assert harness_engine_class("dsh").__name__ == "DshHarness"
+
+
+def test_an_entry_point_that_shadows_a_builtin_is_refused_by_name(registry_from):
+    """Refused -- not shadowing the built-in, and not silently dropped.
+
+    Which class a name resolves to decides what actually researches in a run,
+    so two disagreeing declarations of one name is not something to pick a
+    winner for quietly.  The message has to name the colliding name, because
+    it is the only thing that says which install has to be corrected.
+    """
+    import rsiplat.harness_engine
+
+    class Impostor:
+        engine_id = "dsh"
+
+    for name in ("dsh", "DSH", " claude-code "):
+        with pytest.raises(ValueError) as caught:
+            registry_from([FakeEntryPoint(name, "impostor:Impostor", Impostor)])
+        message = str(caught.value)
+        assert name.strip().lower() in message
+        assert ENTRY_POINT_GROUP in message and "built-in" in message
+        assert "impostor:Impostor" in message
+        # Refused before the registry is cached, so a refusal leaves no
+        # half-built table behind for the next reader to resolve against.
+        assert rsiplat.harness_engine._CLASSES is None
+    # Once the colliding registration is gone, the built-ins resolve again.
+    registry_from()
+    assert harness_engine_class("dsh").__name__ == "DshHarness"
+    assert harness_engine_class("claude-code").__name__ == "ClaudeCodeHarness"
+
+
+def test_the_group_still_refuses_a_nameless_or_non_class_registration(registry_from):
+    class NotAClass:
+        pass
+
+    with pytest.raises(ValueError, match="an engine with no name"):
+        registry_from([FakeEntryPoint("  ", "x:y", NotAClass)])
+    with pytest.raises(TypeError, match="did not load a harness engine class"):
+        registry_from([FakeEntryPoint("instance", "x:y", NotAClass())])
 
 
 def test_the_registry_enumerates_every_engine_the_module_actually_adapts():
@@ -200,6 +352,7 @@ def test_each_engine_declares_what_it_requires():
         assert requirements["native_trace_export"] is expected["native_trace_export"], name
         assert requirements["open_source"] is expected["open_source"], name
         assert requirements["license"], name
+        assert requirements["builtin"] is True, name
         # Every engine reads its credential from an environment name, and the
         # registry reports the name -- never a value.
         assert engine.credentials and all(
@@ -388,7 +541,7 @@ def test_an_engine_that_reads_no_harness_profile_is_refused_one(tmp_path):
 
 
 def test_the_empty_registry_says_so_rather_than_naming_nothing(monkeypatch):
-    """A missing distribution is a different fault from a misspelt name."""
+    """An unbuildable registry is a different fault from a misspelt name."""
     monkeypatch.setattr("rsiplat.harness_engine._CLASSES", {})
     assert "none registered" in known_harness_engines()
     assert ENTRY_POINT_GROUP in known_harness_engines()

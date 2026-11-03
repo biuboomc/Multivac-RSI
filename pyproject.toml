@@ -24,17 +24,20 @@ dev = ["pytest>=8"]
 godel = ["numpy>=1.24", "scipy>=1.10", "pandas>=2"]
 
 # The agent harness engines, by the name a run configuration selects with
-# ``agent.harness``.  This group is the platform's only declaration of which
-# engines exist; rsiplat.harness_engine reads it and every other reader --
-# ENGINE_CLASSES, KNOWN_ENGINES, HARNESS_REGISTRY, the set whose surfaces get
-# the platform skills, the set that reads a harness profile -- reads it from
-# there instead of restating the names.
-[project.entry-points."rsiplat.harness_engines"]
-claude-code = "rsiplat.runner.engines:ClaudeCodeHarness"
-codex = "rsiplat.runner.engines:CodexHarness"
-dsh = "rsiplat.runner.engines:DshHarness"
-opencode = "rsiplat.runner.engines:OpenCodeHarness"
-pi = "rsiplat.runner.engines:PiHarness"
+# ``agent.harness``, are NOT declared here.  rsiplat.harness_engine holds the
+# platform's only declaration of which engines it ships, and every other
+# reader -- ENGINE_CLASSES, KNOWN_ENGINES, HARNESS_REGISTRY, the set whose
+# surfaces get the platform skills, the set that reads a harness profile --
+# reads it from there instead of restating the names.
+#
+# No [project.entry-points."rsiplat.harness_engines"] section: the engines
+# this distribution ships are declared in rsiplat.harness_engine.BUILTIN_ENGINES,
+# because the platform resolves agent.harness from source trees that carry no
+# distribution metadata (a git-archive snapshot has no src/rsiplat.egg-info,
+# and the protected runtime bundle cannot carry one).  The group is still read,
+# additively, for an engine installed from another distribution -- and a name a
+# built-in already uses is refused, so declaring the built-ins here as well
+# would make rsiplat refuse its own metadata.
 
 [project.entry-points."rsiplat.task_setups"]
 workspace-evaluation = "rsiplat.task_setups.workspace_evaluation:WorkspaceEvaluationTaskSetup"

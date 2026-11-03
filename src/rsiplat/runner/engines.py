@@ -1361,9 +1361,10 @@ class ClaudeCodeHarness(CliHarnessGlue):
         return turn
 
 
-# The five classes above are registered by name in the
-# ``rsiplat.harness_engines`` entry-point group in ``pyproject.toml`` -- the
-# platform's one declaration of which engines exist -- and read back through
+# The five classes above are named in ``rsiplat.harness_engine.BUILTIN_ENGINES``
+# -- the platform's one declaration of which engines it ships, in code so that
+# it travels inside ``src/rsiplat/`` and therefore reaches a source-tree
+# controller and a protected-runtime worker alike -- and read back through
 # :mod:`rsiplat.harness_engine`.  ``ENGINE_CLASSES`` and ``KNOWN_ENGINES``
 # stay the names this module has always exported, but they are now views on
 # that registry rather than a second and a third table that an added engine
