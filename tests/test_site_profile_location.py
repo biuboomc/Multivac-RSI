@@ -360,6 +360,40 @@ def test_the_runs_console_reads_the_per_machine_profile(machine):
     assert site["control_host"] == PROFILE["control_host"]
 
 
+# ------------------------------------------------------ launching without one
+
+def _launch(*argv, home: Path):
+    """``scripts/launch_example.py`` as a person runs it."""
+    return subprocess.run([sys.executable, str(ROOT / "scripts/launch_example.py"), *argv],
+                          capture_output=True, text=True, cwd=str(ROOT),
+                          env=dict(os.environ, XDG_CONFIG_HOME=str(home)))
+
+
+def test_a_launch_needs_no_site_argument_once_the_machine_has_a_profile(machine, tmp_path):
+    """What "one profile per machine" has to mean at the command line.
+
+    ``--site`` was required, and together with a profile that lived in the
+    checkout that is what stopped a fresh worktree: nothing to name until
+    somebody pasted a copy in. The run below still fails -- the example does not
+    exist -- but it must not fail for want of a profile.
+    """
+    machine(PROFILE)
+    done = _launch("no-such-example", "run-x", home=tmp_path / "xdg")
+    assert done.returncode != 0
+    output = done.stdout + done.stderr
+    assert "no site profile for this machine" not in output, output
+    assert "--site" not in done.stderr.split("error:")[-1], (
+        "it is still asking to be given a profile: " + done.stderr)
+
+
+def test_a_launch_with_no_profile_anywhere_says_where_to_put_one(machine, tmp_path):
+    machine(empty=True)
+    done = _launch("no-such-example", "run-x", home=tmp_path / "xdg")
+    assert done.returncode != 0
+    assert "no site profile for this machine" in done.stderr, done.stderr
+    assert str(machine_profile()) in done.stderr, done.stderr
+
+
 def test_the_console_says_where_to_put_a_profile_when_there_is_none(machine):
     from rsiplat.run_control import ControlError, site_profile
     machine(empty=True)
