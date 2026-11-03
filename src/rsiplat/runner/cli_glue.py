@@ -261,7 +261,10 @@ class CliHarnessGlue:
         files = self._surface.list_files()
         binary = self._binary
         if binary is None:
-            return HarnessTurnResult(messages=(), status="error", error=f"{self.engine_id} engine is not installed")
+            # Classified, because no number of further turns installs a
+            # binary: a caller that retries this is burning the session.
+            return HarnessTurnResult(messages=(), status="error", error_kind="harness_not_installed",
+                                     error=f"{self.engine_id} engine is not installed")
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
     def turn_timeout_s(self) -> int | None:

@@ -114,6 +114,11 @@ class EvalBroker:
     _state_path: Path | None = field(default=None, repr=False)
     _resume: bool = field(default=False, repr=False)
     _selected_attempt_id: str | None = field(default=None, repr=False)
+    #: Primary aggregate per completed attempt. ``attempt_status`` forgets a
+    #: score once the evaluation leaves ``_pending_evaluations`` and
+    #: ``_last_result`` keeps only the newest, so a run stopped before the
+    #: Agent selects had nowhere to read what it had already measured.
+    _scores: dict[str, float] = field(default_factory=dict, repr=False)
     # The first completed candidate that met a ``score`` stop target.
     _target_attempt_id: str | None = field(default=None, repr=False)
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
@@ -508,6 +513,7 @@ class EvalBroker:
                 for r in self._history
             ],
             "last_result": self._last_result,
+            "scores": dict(self._scores),
             "selected_attempt_id": self._selected_attempt_id,
             "target_attempt_id": self._target_attempt_id,
             "references": {rid: {"path": str(path), "candidate_sha256": digest,
@@ -677,6 +683,10 @@ class EvalBroker:
             self._saw_last_result = raw["saw_last_result"]
             self._history = history
             self._last_result = last_result
+            raw_scores = raw.get("scores")
+            self._scores = {aid: float(value) for aid, value in raw_scores.items()
+                            if isinstance(aid, str) and isinstance(value, (int, float))
+                            and not isinstance(value, bool)} if isinstance(raw_scores, dict) else {}
             self._selected_attempt_id = selected
             self._target_attempt_id = target
             self._reference_candidates = references
@@ -1400,6 +1410,9 @@ class EvalBroker:
         self._certify_round(record, projected, minimize=minimize)
         if self._target_attempt_id is None and self.iteration_stop.reached(projected.get("aggregate"), minimize=minimize):
             self._target_attempt_id = record.attempt_id
+        aggregate = projected.get("aggregate")
+        if isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
+            self._scores[record.attempt_id] = float(aggregate)
         self._last_result = projected
         self._saw_last_result = False
         self._persist_state()
@@ -1642,6 +1655,28 @@ class EvalBroker:
             scores=_score_snapshot(snap),
         )
         return snap
+
+    def best_scored_attempt(self) -> dict[str, Any] | None:
+        """The completed attempt with the best primary score, by the configured direction.
+
+        This reads what has already been measured; it selects nothing, because
+        selecting a candidate is the research decision and stays the Agent's.
+        A run stopped before the Agent could select -- the base of
+        epfl6-layered-20261102b was signalled from the layer above it while it
+        was mid-evaluation -- otherwise reports nothing at all, and three
+        scored rounds plus a selectable best attempt went with it.
+        """
+        scored = [(record.attempt_id, self._scores[record.attempt_id]) for record in self._history
+                  if record.attempt_id in self._scores]
+        if not scored:
+            return None
+        goals = self._public_goals()
+        minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        attempt_id, score = (min if minimize else max)(scored, key=lambda pair: pair[1])
+        return {"attempt_id": attempt_id, "score": score, "scored_attempts": len(scored),
+                "completed_attempts": len(self._history),
+                "direction": "minimize" if minimize else "maximize",
+                "metric": str(goals[0].get("id")) if goals else None}
 
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""

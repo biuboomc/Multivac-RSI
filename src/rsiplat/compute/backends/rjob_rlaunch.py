@@ -12,6 +12,16 @@ are required options, and the GPFS location of ``rsi_host_root`` comes from
 ``scripts/launch_example.py`` fills them from the site profile's ``rjob_*``
 fields; a missing value raises ``ValueError`` at construction.
 
+``namespace`` is the Kubernetes namespace jobs are created in. It defaults
+to empty, meaning "say nothing and let the CLI use the workspace's own
+namespace", so existing deployments are unchanged. Only ``rjob submit``
+has a ``--namespace`` flag; ``get``/``logs``/``stop``/``delete`` read
+``KUBEBRAIN_NAMESPACE`` instead (``brainpp/rjob/client.py``), so the
+option has to reach both the submit argv and every observation call's
+environment. A backend that submitted into one namespace and observed in
+another would create a job it cannot see, and the lease would wait out its
+timeout against a pod that is really running.
+
 Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
 ----------------------------------------------------------
 * ``--charged-group`` from the site profile
@@ -279,6 +289,7 @@ class RjobRlaunchBackend:
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
         charged_group: str | None = None,
+        namespace: str = "",
         image: str | None = None,
         max_gpu_per_lease: int = 1,
         enable_sshd: bool = True,
@@ -365,6 +376,14 @@ class RjobRlaunchBackend:
             raise ValueError('worker_python_by_image must be outside research writable roots')
         self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
         self._charged_group = _required_option("charged_group", charged_group)
+        # Empty means "emit no flag and set no variable", the same escape
+        # private_machine has. A namespace with whitespace in it would be
+        # silently mangled on the way to the CLI, so refuse it here.
+        self._namespace = str(namespace or "").strip()
+        if self._namespace != str(namespace or ""):
+            raise ValueError("namespace must not be padded with whitespace")
+        if any(ch.isspace() for ch in self._namespace):
+            raise ValueError("namespace must not contain whitespace")
         self._default_image = _required_option("image", image)
         self._max_gpu = max(0, int(max_gpu_per_lease))
         self._enable_sshd = bool(enable_sshd)
@@ -477,6 +496,19 @@ class RjobRlaunchBackend:
         )
 
     # ---------------------------------------------------------------- helpers
+    def _rjob_env(self) -> dict[str, str] | None:
+        """Namespace environment for *every* rjob call, not just submit.
+
+        ``rjob list``/``get``/``events``/``logs``/``delete``/``stop`` have no
+        namespace flag at all. They resolve it from ``KUBEBRAIN_NAMESPACE``
+        (``brainpp/rjob/client.py``), so a job created elsewhere is simply
+        invisible to them and ``rjob delete`` answers "non-existent".
+        Observation has to carry the same namespace the submit used.
+        """
+        if not self._namespace:
+            return None
+        return {"KUBEBRAIN_NAMESPACE": self._namespace}
+
     def _run_rjob(self, args: list[str], *, timeout_s: float, offline_loopback: bool = False) -> tuple[str, str]:
         argv = [self._rjob, *args]
         if args and args[0] == "submit" and not self._automount_service_account_token:
@@ -488,7 +520,7 @@ class RjobRlaunchBackend:
             program = program.replace('BOOTSTRAP_CAPABILITIES = []',
                 'BOOTSTRAP_CAPABILITIES = '+json.dumps(list(self._worker_bootstrap_capabilities)), 1)
             argv = [self._control_python, "-c", program, *args]
-        res = self._transport.run(argv, timeout_s=timeout_s)
+        res = self._transport.run(argv, timeout_s=timeout_s, env=self._rjob_env())
         if res.timed_out:
             raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
         if res.exit_code != 0:
@@ -932,6 +964,8 @@ class RjobRlaunchBackend:
             f"--preemptible={self._preemptible}",
             f"--auto-restart={self._auto_restart}",
         ]
+        if self._namespace:
+            args.append(f"--namespace={self._namespace}")
         if self._private_machine:
             args.append(f"--private-machine={self._private_machine}")
         if self._enable_sshd:
@@ -1012,7 +1046,8 @@ class RjobRlaunchBackend:
                 # as destroy: stop unless delete_job_on_destroy; skip if hold.
                 if not self._keep_job_on_destroy:
                     self._transport.run(
-                        self._cluster_teardown_argv(job.job_name), timeout_s=60
+                        self._cluster_teardown_argv(job.job_name), timeout_s=60,
+                        env=self._rjob_env(),
                     )
             except Exception:
                 pass
@@ -1256,7 +1291,7 @@ class RjobRlaunchBackend:
         usage = self.usage(h)
         if not self._keep_job_on_destroy and not job.destroyed:
             argv = self._cluster_teardown_argv(job.job_name)
-            res = self._transport.run(argv, timeout_s=120)
+            res = self._transport.run(argv, timeout_s=120, env=self._rjob_env())
             self._log(job, f"[rjob {argv[1]}] rc={res.exit_code}")
         with job.lock:
             job.destroyed = True

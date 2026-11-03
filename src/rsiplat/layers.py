@@ -33,6 +33,9 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
+from rsiplat.improvement_object import (Decision, DecisionOutcome, ImprovementObjectError,
+                                        VersionLedger)
+
 from rsiplat.child_runs import ChildRunError, scrub
 
 LAYER_SCHEMA = "rsiplat.layer.v1"
@@ -448,6 +451,12 @@ class LayerCoordinator:
         self.final_review, self.poll_s = final_review, poll_s
         self.root = host.run_dir / "control/layer"
         self.versions = HarnessVersions(self.root / "versions")
+        # A decision is a first-class improvement object, so it is recorded in
+        # the version ledger and not in a side file of its own. One read of
+        # ``objects/decisions.jsonl`` answers whether a decision was actually
+        # made; ``activations.jsonl`` could not, because a stall and a
+        # deliberate pass were identical in it.
+        self.ledger = VersionLedger(self.root / "objects")
         self.activations: list[dict] = []
         self.current: dict | None = None
         self.rounds: list[dict] = []
@@ -603,7 +612,7 @@ class LayerCoordinator:
             for path in [target, *target.rglob("*")]:
                 path.chmod(0o777 if path.is_dir() else 0o666)
         act = {"id": f"a{number:03d}", "round": round_, "kind": kind, "state": "open", "opened_at": _now(),
-               "turns": 0, "decision": None, "lower_version": current["version"],
+               "turns": 0, "answered_turns": 0, "decision": None, "lower_version": current["version"],
                "workdir": str(work) if kind == "round" else None}
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
@@ -622,15 +631,85 @@ class LayerCoordinator:
                     break
                 self._cond.wait(min(left, 30.0))
         if act["state"] == "open":
-            self._close(act, {"kind": "pass", "note": "activation timed out without a decision", "auto": True})
+            self._close(act, self._no_decision(act, "activation timed out without a decision"))
         return act
+
+    @staticmethod
+    def _no_decision(act: Mapping[str, Any], note: str) -> dict:
+        """The record for an activation the Host closed because nothing was decided.
+
+        In ``epfl6-layered-20261102b`` the layer worker image had no ``claude``
+        binary, so every one of its 40 turns per activation returned
+        "claude-code engine is not installed"; all three activations closed as
+        ``{"kind": "pass", "note": "no decision within 40 turns", "auto":
+        true}``, which is byte for byte what a layer that had read the round
+        and deliberately declined would write. The run looked like three
+        rounds of layering, contained none, and was reported as the mechanism
+        working.
+
+        So this is not a ``pass``. It carries
+        :class:`~rsiplat.improvement_object.DecisionOutcome.NO_DECISION`, the
+        reason there was none and the turn counts behind it, and ``_close``
+        records it in the ledger as the absence of a decision -- which nothing
+        carrying grounds can be mistaken for.
+        """
+        return {"kind": "no_decision", "outcome": DecisionOutcome.NO_DECISION.value,
+                "note": note, "auto": True,
+                "turns": act.get("turns", 0), "answered_turns": act.get("answered_turns", 0)}
+
+    def _decision_record(self, act: Mapping[str, Any], decision: Mapping[str, Any]) -> Decision:
+        """The typed record of what this activation did or did not decide.
+
+        A commit or a revert selected a version; a ``pass`` read the round and
+        declined; anything the Host closed itself decided nothing. The grounds
+        are the note the Agent wrote, and :class:`Decision` cannot be built
+        without them, so a stall cannot borrow the shape of a pass.
+        """
+        kind = str(decision.get("kind") or "")
+        considered = tuple(record["version"] for record in self.versions.records())
+        selected = decision.get("version")
+        if kind == "no_decision":
+            outcome, selected, grounds = DecisionOutcome.NO_DECISION, None, ""
+        elif kind == "pass":
+            outcome, selected, grounds = DecisionOutcome.DECLINED, None, str(decision.get("note") or "")
+        else:
+            outcome, grounds = DecisionOutcome.SELECTED, str(decision.get("note") or "")
+            if selected is not None and str(selected) not in considered:
+                considered = considered + (str(selected),)
+        return Decision(
+            decision_id=f"L{self.index}:{act['id']}", object_id=f"L{self.index}:lower_harness",
+            step=f"L{self.index} activation {act['id']} after round {act.get('round')}",
+            outcome=outcome, considered=considered, selected=selected, grounds=grounds,
+            reason=str(decision.get("note") or "") if outcome is DecisionOutcome.NO_DECISION else "",
+            from_versions=(str(act["lower_version"]),) if act.get("lower_version") else (),
+            author=f"L{self.index}", at=time.time(),
+            detail={"kind": kind, "activation_kind": act.get("kind"),
+                    "turns": act.get("turns"), "answered_turns": act.get("answered_turns"),
+                    "auto": bool(decision.get("auto", False))})
 
     def _close(self, act: dict, decision: dict) -> None:
         with self._cond:
             if act["state"] != "open":
                 return
             if not decision.get("auto"):
-                act["turns"] += 1  # the Agent decided inside a turn that has not ended yet
+                # The Agent decided inside a turn that has not ended yet, so
+                # layer.turn_end never ran for it and never credited it. It
+                # plainly answered -- it issued this very gate call -- and
+                # leaving it uncredited made a real decision read
+                # answered_turns 0, which is the signal for an activation
+                # nobody spoke in. Seen live: epfl6-layered-20261102c L1 a001
+                # closed turns 1, answered_turns 0 on a grounded pass.
+                act["turns"] += 1
+                act["answered_turns"] += 1
+            try:
+                record = self._decision_record(act, decision)
+                self.ledger.record_decision(record)
+                decision = {**decision, "decision_id": record.decision_id,
+                            "outcome": record.outcome.value}
+            except (ImprovementObjectError, OSError) as error:
+                # A failed ledger write must not wedge the stack, and must not
+                # read as a recorded decision either.
+                decision = {**decision, "decision_record_error": type(error).__name__}
             act.update(state="closed", decision=decision, closed_at=_now())
             self.activations.append({key: value for key, value in act.items() if key != "brief"})
             self.current = None
@@ -639,7 +718,10 @@ class LayerCoordinator:
             stream.write(json.dumps(self.activations[-1], ensure_ascii=False) + "\n")
         self.host.trajectory_journal().append("layer_activation_closed", index=self.index, activation=act["id"],
                                               round=act["round"], decision=decision["kind"],
-                                              version=decision.get("version"), auto=decision.get("auto", False))
+                                              version=decision.get("version"), auto=decision.get("auto", False),
+                                              turns=act["turns"], answered_turns=act["answered_turns"],
+                                              outcome=decision.get("outcome"),
+                                              decision_id=decision.get("decision_id"))
         self._write_history()
 
     def _lower_finished(self, record: Mapping) -> None:
@@ -763,8 +845,20 @@ class LayerCoordinator:
         return self.commit(note, source=self.versions.path(version), kind="revert", reverts=version)
 
     def pass_(self, note: str) -> dict:
+        """Decline this activation, having looked. The grounds are not optional.
+
+        Declining is a decision, so it carries grounds like any other --
+        :class:`~rsiplat.improvement_object.Decision` refuses one without
+        them. ``commit`` has always required its note; ``pass`` did not, which
+        left the one decision a layer can make most often as the one with no
+        required grounds, and made a pass with nothing to say shaped exactly
+        like an activation nobody answered in.
+        """
         act = self._open()
-        self._close(act, {"kind": "pass", "note": scrub(str(note or ""))[:4000]})
+        grounds = scrub(str(note or ""))[:4000]
+        if not grounds.strip():
+            raise LayerError("pass needs -m with why you are not changing anything", "invalid")
+        self._close(act, {"kind": "pass", "note": grounds})
         return {"passed": act["id"]}
 
     # ---- runner
@@ -788,14 +882,23 @@ class LayerCoordinator:
                     return {"state": "waiting"}
                 self._cond.wait(left)
 
-    def turn_end(self) -> dict:
+    def turn_end(self, answered: bool = True) -> dict:
+        """End one turn of the open activation; answered is whether it produced a reply.
+
+        A turn that errored before the model ever spoke is counted but not
+        credited, so an activation that ran out of turns can say whether the
+        layer thought and did not decide, or never got a turn at all. The
+        counts land in the ledger as the ``detail`` of its decision record.
+        """
         with self._cond:
             act = self.current
         if act is None or act["state"] != "open":
             return {"activation_open": False}
         act["turns"] += 1
+        if answered:
+            act["answered_turns"] += 1
         if act["turns"] >= self.max_turns:
-            self._close(act, {"kind": "pass", "note": f"no decision within {self.max_turns} turns", "auto": True})
+            self._close(act, self._no_decision(act, f"no decision within {self.max_turns} turns"))
             return {"activation_open": False}
         return {"activation_open": True, "turns": act["turns"]}
 
@@ -829,7 +932,7 @@ class LayerAction:
         if op == "await":
             return c.await_activation(float(payload.get("timeout") or 30))
         if op == "turn_end":
-            return c.turn_end()
+            return c.turn_end(answered=bool(payload.get("answered", True)))
         if op == "history":
             return c.history()
         if op == "status":

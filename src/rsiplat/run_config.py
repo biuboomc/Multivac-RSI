@@ -845,10 +845,30 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
             killed = abort_active_leases("controller stop: " + str(error))
+            # A stop skips finalize entirely, so without this the run says
+            # nothing about what it had already measured. The base of
+            # epfl6-layered-20261102b was signalled from the layer above it
+            # while it was scoring its fourth attempt, and three scored rounds
+            # and a best attempt were discarded with it. Record them here; this
+            # selects nothing.
+            scored = None
+            try:
+                summary = getattr(setup, 'scored_so_far', None)
+                scored = summary() if callable(summary) else None
+            except Exception as reporting_error:
+                scored = {'scored_report_error_type': type(reporting_error).__name__}
             if host is not None:
                 try:
-                    host.trajectory_journal().append('controller_stop', signal=str(error), killed_leases=killed)
+                    host.trajectory_journal().append('controller_stop', signal=str(error), killed_leases=killed,
+                                                     **(scored or {}))
                 except Exception:
+                    pass
+            if scored:
+                try:
+                    (config.run_dir / 'control/stopped_scored_attempts.json').write_text(
+                        json.dumps({'schema_version': 'rsiplat.stopped_scored_attempts.v1',
+                                    'signal': str(error), **scored}, indent=2) + '\n', encoding='utf-8')
+                except OSError:
                     pass
         raise
     finally:

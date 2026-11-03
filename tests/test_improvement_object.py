@@ -71,7 +71,8 @@ def test_a_loop_is_a_kind_and_must_name_the_cycle_below_it():
 
 
 def test_every_kind_the_platform_promises_exists():
-    assert {k.value for k in ObjectKind} == {"harness", "data", "weights", "operator", "loop"}
+    assert {k.value for k in ObjectKind} == {"harness", "data", "weights", "operator", "loop",
+                                              "decision"}
 
 
 def test_a_declaration_round_trips_through_json_and_refuses_unknown_keys():
@@ -532,3 +533,108 @@ def test_a_declared_object_with_no_bound_root_is_refused_rather_than_left_unvers
         EvalBroker.open_from_package(
             package, workroot=tmp_path, run_dir=tmp_path / "heval",
             object_roots={item.object_id: tmp_path for item in package.host.improvement_objects})
+
+
+# ------------------------------------------------------------------ decisions
+def _ledger(tmp_path):
+    return VersionLedger(tmp_path / "objects")
+
+
+def _decision(**over):
+    from rsiplat.improvement_object import Decision
+    fields = dict(decision_id="L1:a001", object_id="L1:lower_harness",
+                  step="L1 activation a001 after round 1", outcome="selected",
+                  considered=("v000", "v001"), selected="v001",
+                  grounds="v001 added BDD collapse starts; dev mean 1.399 -> 1.264",
+                  from_versions=("v000",), author="L1")
+    fields.update(over)
+    return Decision(**fields)
+
+
+def test_decision_is_a_kind_a_round_can_change():
+    """``ObjectKind`` says what a round changes, and a round changes decisions."""
+    assert ObjectKind.DECISION.value == "decision"
+    assert ObjectKind("decision") is ObjectKind.DECISION
+
+
+def test_a_decision_records_the_set_the_member_the_grounds_and_its_versions():
+    """What ``VersionResult`` structurally cannot hold: why, and over what.
+
+    A result says "v001 scored 1.19". It has no room for "v001 was chosen over
+    v000, on these grounds", which is the question a trajectory review asks.
+    """
+    from rsiplat.improvement_object import Decision
+    decision = _decision()
+    assert decision.is_decision() is True
+    raw = decision.to_dict()
+    assert raw["kind"] == "decision" and raw["outcome"] == "selected"
+    assert raw["considered"] == ["v000", "v001"] and raw["selected"] == "v001"
+    assert "dev mean" in raw["grounds"] and raw["from_versions"] == ["v000"]
+    assert Decision.from_dict(raw) == decision
+
+
+def test_a_decision_without_grounds_is_refused():
+    """Grounds are required, which is the point of the typed record.
+
+    epfl6-layered-20261102b recorded three activations whose engine was never
+    installed as ordinary passes. "No grounds, because the driver was
+    unavailable" must not be writable as a decision at all.
+    """
+    with pytest.raises(ImprovementObjectError, match="grounds"):
+        _decision(grounds="")
+    with pytest.raises(ImprovementObjectError, match="grounds"):
+        _decision(outcome="declined", selected=None, grounds="   ")
+
+
+def test_a_pass_with_grounds_is_a_decision_and_a_stall_is_not():
+    """Declining, having looked, is a decision; never answering is not."""
+    from rsiplat.improvement_object import DecisionOutcome
+    declined = _decision(outcome="declined", selected=None,
+                         grounds="round 1 is still the best harness; nothing to change")
+    assert declined.is_decision() is True and declined.outcome is DecisionOutcome.DECLINED
+    stalled = _decision(outcome="no_decision", selected=None, grounds="",
+                        reason="no decision within 40 turns")
+    assert stalled.is_decision() is False
+
+
+def test_a_no_decision_may_not_borrow_the_shape_of_a_decision():
+    with pytest.raises(ImprovementObjectError, match="no grounds"):
+        _decision(outcome="no_decision", selected=None, grounds="looked and declined",
+                  reason="no decision within 40 turns")
+    with pytest.raises(ImprovementObjectError, match="selected nothing"):
+        _decision(outcome="no_decision", grounds="", reason="stalled")
+    with pytest.raises(ImprovementObjectError, match="why no decision"):
+        _decision(outcome="no_decision", selected=None, grounds="", reason="")
+
+
+def test_a_selected_member_must_come_from_the_set_it_was_chosen_from():
+    with pytest.raises(ImprovementObjectError, match="not in the candidate set"):
+        _decision(selected="v009")
+
+
+def test_a_decision_names_the_step_that_made_it():
+    with pytest.raises(ImprovementObjectError, match="names the step"):
+        _decision(step="  ")
+
+
+def test_the_ledger_appends_decisions_and_can_drop_the_stalls(tmp_path):
+    ledger = _ledger(tmp_path)
+    ledger.record_decision(_decision())
+    ledger.record_decision(_decision(decision_id="L1:a002", outcome="no_decision", selected=None,
+                                     grounds="", reason="no decision within 40 turns"))
+    assert [d.decision_id for d in ledger.decisions()] == ["L1:a001", "L1:a002"]
+    assert [d.decision_id for d in ledger.decisions(made_only=True)] == ["L1:a001"]
+    assert ledger.decisions(object_id="nothing-of-that-name") == []
+    assert len(_ledger(tmp_path).decisions()) == 2, "a second ledger over the same root reads them"
+
+
+def test_a_version_trace_reaches_the_decisions_made_from_it(tmp_path, harness_root):
+    """Traceability: from a version to the choices that were made over it."""
+    ledger = _ledger(tmp_path)
+    version = ledger.commit_boundary(harness_declaration(), harness_root, produced_by="round/1/boundary")
+    ledger.record_decision(_decision(considered=("v000", version.version_id),
+                                     selected=version.version_id,
+                                     from_versions=(version.version_id,)))
+    trace = ledger.trace(version.version_id)
+    assert [d["decision_id"] for d in trace["decisions"]] == ["L1:a001"]
+    assert trace["decisions"][0]["grounds"]

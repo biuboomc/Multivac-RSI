@@ -693,6 +693,18 @@ class ConfiguredTaskSetup:
             return None
         return self.broker.selected_payload_path()
 
+    def scored_so_far(self) -> dict:
+        """What this run has already measured, for a report that has no selection.
+
+        It selects nothing: choosing the final candidate is the research
+        decision and stays the Agent's. It only stops a run that ended without
+        a selection from reporting nothing at all.
+        """
+        if self.broker is None:
+            return {}
+        best = getattr(self.broker, "best_scored_attempt", None)
+        return {"best_scored_attempt": best() if callable(best) else None}
+
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         if getattr(self.plugin, "selection_free", False) is True:
@@ -700,7 +712,13 @@ class ConfiguredTaskSetup:
             result = dict(self.plugin.final(self.context, self.broker))
             return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
         if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
-            return {"ok": False, "reason": "Agent did not finish and select a completed candidate"}
+            # Not selecting for the Agent, but not discarding the measurements
+            # either. The base of epfl6-layered-20261102b had three scored
+            # rounds and a best attempt when the layer above it stopped it, and
+            # finalization returned this bare reason, so the run reported
+            # nothing at all.
+            return {"ok": False, "reason": "Agent did not finish and select a completed candidate",
+                    **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
             return hook(self.context, self.broker)

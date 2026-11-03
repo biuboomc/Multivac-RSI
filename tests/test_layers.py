@@ -639,3 +639,189 @@ def test_base_run_does_not_hold_the_round_that_reached_the_score_target(tmp_path
     assert action.call("turn_end", {}) == {"hold": False}
     broker.target = None
     assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+
+
+def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path):
+    """A worker image without the selected engine ends the session, not 120 turns.
+
+    epfl6-layered-20261102b ran a layer whose image had no claude
+    binary. Every turn returned "claude-code engine is not installed", which
+    is not a transient upstream failure and cannot become one, yet the session
+    spent the full 40-turn cap on each of three activations before
+    driver_stall_activations ended it -- 120 model-less turns, and three
+    activations recorded as decisions. The condition is known at turn one.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+
+    class NoEngine:
+        def run_turn(self, prompt, session_id=None):
+            return SimpleNamespace(status="error", error_kind="harness_not_installed",
+                                   error="claude-code engine is not installed")
+
+    replies = iter([{"ok": True, "result": {"state": "activation", "prompt": "brief", "round": 1}},
+                    {"ok": True, "result": {"activation_open": True}}])
+    calls: list = []
+    report = run_layer_session(NoEngine(), prompt="opening", workdir=tmp_path,
+                               call=lambda request: calls.append(request) or next(replies),
+                               sleep=lambda s: None, driver_retries=60, driver_stall_activations=3)
+    assert report["stop"] == "driver_unavailable" and report["harness_installed"] is False
+    assert report["turns"] == 1 and report["activations"] == 1
+    assert report["error"] == "claude-code engine is not installed"
+    # The one turn it did take is reported as unanswered, so the Host closes
+    # that activation as stalled rather than as a pass.
+    assert calls[-1] == {"op": "layer.turn_end", "answered": False}
+
+
+def _bare_coordinator(tmp_path, max_turns=3):
+    """A coordinator with its record directories, and no stack under it."""
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        policy=ScheduleActivation(), max_turns=max_turns, activation_timeout_s=30, poll_s=0.02,
+        final_review=False)
+    coordinator.root.mkdir(parents=True, exist_ok=True)
+    return coordinator
+
+
+def _open_activation(activation_id, *, round_, kind="round"):
+    return {"id": activation_id, "round": round_, "kind": kind, "state": "open", "opened_at": "now",
+            "turns": 0, "answered_turns": 0, "decision": None, "lower_version": "v000",
+            "workdir": f"layer/{activation_id}/lower_harness", "brief": "b"}
+
+
+def test_a_stalled_activation_cannot_be_recorded_as_a_decision(tmp_path):
+    """The acceptance test for DECISION as a first-class improvement object.
+
+    Seed epfl6-layered-20261102b recorded
+    ``{"kind": "pass", "note": "no decision within 40 turns", "auto": true}``
+    for three activations whose engine was never installed -- byte for byte
+    what a layer that read the round and deliberately declined writes. So the
+    run looked like three rounds of layering, contained none, and was reported
+    as the mechanism working.
+
+    With a typed decision carrying required grounds, "no grounds because the
+    driver was unavailable" cannot be written as a pass, and the two are told
+    apart by reading the ledger alone: no activations.jsonl, no agent stdout,
+    no trajectory.
+    """
+    from rsiplat.improvement_object import DecisionOutcome, VersionLedger
+    coordinator = _bare_coordinator(tmp_path, max_turns=3)
+
+    # One activation in which the layer never speaks: the Host closes it.
+    coordinator.current = _open_activation("a001", round_=1)
+    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1}
+    coordinator.turn_end(answered=False)
+    assert coordinator.turn_end(answered=False) == {"activation_open": False}
+
+    # One in which it speaks and then declines, with grounds.
+    coordinator.current = _open_activation("a002", round_=2)
+    coordinator.turn_end(answered=True)
+    coordinator.pass_("round 1 is still the best harness; nothing worth changing yet")
+
+    # Everything below reads only the ledger.
+    decisions = VersionLedger(coordinator.root / "objects").decisions()
+    assert [d.decision_id for d in decisions] == ["L1:a001", "L1:a002"]
+    stall, declination = decisions
+    assert stall.outcome is DecisionOutcome.NO_DECISION and stall.is_decision() is False
+    assert stall.grounds == "" and "no decision within 3 turns" in stall.reason
+    assert stall.detail["answered_turns"] == 0 and stall.detail["turns"] == 3
+    assert declination.outcome is DecisionOutcome.DECLINED and declination.is_decision() is True
+    assert "nothing worth changing" in declination.grounds
+    assert [d.decision_id for d in
+            VersionLedger(coordinator.root / "objects").decisions(made_only=True)] == ["L1:a002"]
+    # And the activation record points at the ledger rather than holding the grounds.
+    assert coordinator.activations[0]["decision"]["decision_id"] == "L1:a001"
+    assert coordinator.activations[0]["decision"]["outcome"] == "no_decision"
+
+
+def test_a_commit_selects_a_version_out_of_the_set_that_existed(tmp_path):
+    """A commit is a selection, and its record says over which candidate set."""
+    from rsiplat.improvement_object import DecisionOutcome
+    coordinator = _bare_coordinator(tmp_path)
+    act = _open_activation("a001", round_=1)
+    decision = coordinator._decision_record(
+        act, {"kind": "commit", "version": "v001", "note": "tightened the ABC flow caps"})
+    assert decision.outcome is DecisionOutcome.SELECTED and decision.selected == "v001"
+    assert "v001" in decision.considered and decision.from_versions == ("v000",)
+    assert "ABC flow caps" in decision.grounds
+
+
+def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
+    """The bare reason string discarded everything the run had measured.
+
+    epfl6-layered-20261102b propagated task_finalization_failed with
+    {"ok": false, "reason": "Agent did not finish and select a completed
+    candidate"} and nothing else, although its broker held three scored
+    attempts. Selecting stays the Agent's decision -- this reports, it does
+    not select.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    best = {"attempt_id": "att-29bbee1373", "score": 1.19062692868011, "scored_attempts": 3,
+            "completed_attempts": 3, "direction": "minimize", "metric": "mean_lut_ratio"}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = None
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best)
+    report = setup.finalize(None, None, {"ok": False})
+    assert report["ok"] is False and report["best_scored_attempt"] == best
+    assert "did not finish and select" in report["reason"]
+    # Nothing was selected on the Agent*s behalf.
+    assert "selected_attempt_id" not in report
+    # And it is the same summary a controller stop records.
+    assert setup.scored_so_far() == {"best_scored_attempt": best}
+
+
+def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = setup.broker = None
+    assert setup.scored_so_far() == {}
+    assert setup.finalize(None, None, {"ok": False})["ok"] is False
+
+
+def test_a_pass_needs_its_grounds_just_as_a_commit_needs_its_note(tmp_path):
+    """Declining is a decision, so it may not be recorded without grounds.
+
+    ``commit`` has always required -m. ``pass`` did not, which left the
+    decision a layer makes most often as the only one with no required
+    grounds -- and a pass with nothing to say is shaped exactly like an
+    activation nobody answered in, which is the confusion
+    epfl6-layered-20261102b was misread through.
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    with pytest.raises(LayerError, match="pass needs -m"):
+        coordinator.pass_("   ")
+    assert coordinator.current is not None, "a refused pass leaves the activation open"
+    coordinator.pass_("the base solver is still improving on its own")
+    assert coordinator.activations[-1]["decision"]["outcome"] == "declined"
+
+
+def test_the_turn_an_agent_decides_inside_counts_as_answered(tmp_path):
+    """A real decision must not read like an activation nobody spoke in.
+
+    ``layer.turn_end`` credits a turn that answered, but an Agent that decides
+    inside a turn never ends that turn, so the credit never happened and the
+    decision closed with ``answered_turns`` 0 -- the same number a stall
+    writes. Seen live: ``epfl6-layered-20261102c`` L1 ``a001`` closed
+    ``turns 1, answered_turns 0`` on a pass whose note read "Round 1 improved
+    1.577->1.273 ... No harness problem evident; keep v000."
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    coordinator.pass_("round 1 improved on its own; no harness problem evident")
+    record = coordinator.activations[-1]
+    assert record["turns"] == 1 and record["answered_turns"] == 1
+    assert record["decision"]["outcome"] == "declined"
+
+    # An activation the Host closed is still uncredited, which is the point.
+    coordinator.current = _open_activation("a002", round_=2)
+    for _ in range(3):
+        coordinator.turn_end(answered=False)
+    stalled = coordinator.activations[-1]
+    assert stalled["answered_turns"] == 0
+    assert stalled["decision"]["outcome"] == "no_decision"

@@ -140,3 +140,24 @@ def test_scoped_max_tokens_driver_uses_adapter_that_preserves_error_envelope(tmp
     assert captured['provider']=='rsiplat-compatible'
     assert captured['max_tokens']==128000
     assert result.error_kind==expected
+
+
+def test_an_evidence_failure_keeps_the_session_own_stop_reason():
+    """"evidence_capture_error" must not be the only stop a session reports.
+
+    Every level of epfl6-layered-20261102b read stop_reason
+    "evidence_capture_error". The real cause -- a layer worker image with no
+    claude binary, so "driver_unavailable" -- was only in the agent process
+    stdout, four files away from the session end. An evidence failure is a
+    second fact about the session, not a replacement for the first.
+    """
+    from rsiplat.agent_process import session_report
+    stdout = "\n".join([
+        json.dumps({"ok": False, "stop": "driver_unavailable", "turns": 1, "activations": 1,
+                    "error": "claude-code engine is not installed"}),
+        json.dumps({"ok": False, "stop": "evidence_capture_error"}),
+    ])
+    report = session_report(stdout, 0, session_id="claude-code-layer")
+    assert report["stop"] == "evidence_capture_error"
+    assert report["agent_stop"] == "driver_unavailable"
+    assert report["agent_report"]["error"] == "claude-code engine is not installed"

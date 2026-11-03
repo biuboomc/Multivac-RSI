@@ -122,7 +122,8 @@ def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: 
             continue
         if isinstance(value, dict) and "stop" in value and "ok" in value:
             if value.get("stop") == "evidence_capture_error" and report is not None:
-                value = {**value, "agent_report": report.get("agent_report", report)}
+                value = {**value, "agent_report": report.get("agent_report", report),
+                         "agent_stop": value.get("agent_stop") or report.get("stop")}
             report = value
     if timed_out:
         report = {"ok": False, "stop": "process_timeout"}
@@ -186,7 +187,15 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
                 engine=spec.harness, session_id=spec.session_id, spec=spec.evidence, secrets=credential_values(env))
         except TraceEvidenceError:
             native = json.loads((evidence / "native_trace/retention_receipt.json").read_text())
-            report = {"ok": False, "stop": "evidence_capture_error", "session_id": spec.session_id, "agent_report": report}
+            # Keep the session's own stop next to the evidence failure.
+            # epfl6-layered-20261102b read agent_session_end stop_reason
+            # "evidence_capture_error" at every level, and the real cause --
+            # a layer whose image had no claude, so "driver_unavailable" --
+            # was only in the agent process stdout, four files away. An
+            # evidence failure is a second fact about the session, not a
+            # replacement for the first.
+            report = {"ok": False, "stop": "evidence_capture_error", "session_id": spec.session_id,
+                      "agent_report": report, "agent_stop": (report or {}).get("stop")}
         report["native_evidence"] = native
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
             ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),

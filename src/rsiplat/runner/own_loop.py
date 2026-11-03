@@ -373,14 +373,26 @@ def run_layer_session(
         while True:
             result = harness.run_turn(current, session_id=session_id)
             turns += 1
-            answered = answered or getattr(result, "status", None) == "ok"
+            this_turn_answered = getattr(result, "status", None) == "ok"
+            answered = answered or this_turn_answered
+            if getattr(result, "error_kind", None) == "harness_not_installed":
+                # The engine is absent from this worker's image. That is true
+                # at the first turn and no later turn can change it, so the
+                # session ends here instead of spending max_turns on every
+                # activation the stack opens. epfl6-layered-20261102b ran 120
+                # turns and three activations this way, recorded all three as
+                # ordinary passes, and looked like a layered run.
+                call({"op": "layer.turn_end", "answered": False})
+                return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
+                        "stalled_activations": stalled + 1, "harness_installed": False,
+                        "error": getattr(result, "error", None)}
             if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
                 driver_retried += 1
                 _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
                 sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
                 current = DRIVER_RETRY_NOTICE
                 continue
-            ended = call({"op": "layer.turn_end"})
+            ended = call({"op": "layer.turn_end", "answered": this_turn_answered})
             if getattr(result, "status", None) != "ok" and getattr(result, "error_kind", None) in {
                     "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable"}:
                 return {"stop": _failure_stop(result), "turns": turns, "activations": activations,
