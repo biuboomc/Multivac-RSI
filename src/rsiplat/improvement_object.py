@@ -83,7 +83,7 @@ class ObjectKind(str, enum.Enum):
     cannot be declared and has to become a special mechanism instead.
 
     ``DECISION`` is the case where that rule was not applied, and it became
-    exactly such a special mechanism: ``layers.py`` wrote ``act["decision"]``
+    exactly such a special mechanism: the layer coordinator wrote ``act["decision"]``
     into ``control/layer/activations.jsonl`` and candidate selection wrote
     ``heval/candidate_selection.json``, which holds the chosen attempt and no
     grounds. :class:`VersionResult` cannot stand in -- it says "v3 scored

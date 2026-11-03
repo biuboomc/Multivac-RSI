@@ -2,7 +2,8 @@
 
 `src/rsiplat/loop_structure.py` declares the positions,
 `src/rsiplat/loop_runner.py` executes them, `run_config.py` lets an ordinary
-configured run carry one, plus a widened boundary view in `layers.py`.
+configured run carry one, and `src/rsiplat/loop_operations/layer.py` is the
+one algorithm object this distribution registers in `rsiplat.loop_operations`.
 Tests: `tests/test_loop_structure.py`, `tests/test_loop_runner.py`,
 `tests/test_run_config.py`.
 
@@ -74,12 +75,16 @@ an agent layer above a running loop does.
 `round/1/change/0`, the upper `change` and `experiment` fills credited to that
 one operation.
 
-**`src/rsiplat/layers.py` is still a second mechanism, and is untouched.** It
-does not import `loop_structure` at all: it is child runs,
-`layer_boundary_held` / `layer_boundary_released` and `activations.jsonl`. The
-designed path above exists beside it rather than under it, because the epfl6
-layered arms depend on `layers.py` while they are running. What converging
-would take is in the table at the end of this document.
+**`layers.py` no longer exists.** The algorithm half of it is
+`src/rsiplat/loop_operations/layer.py`, the one entry this distribution
+registers in `rsiplat.loop_operations`: `declare()` renders a configured stack
+as nested `LoopStructure`s, and the coordinator executes **one lap of its own
+level** per round boundary, so a boundary is the `experiment->observe` step of
+a declared cycle rather than a mechanism of its own. What stayed, as
+`src/rsiplat/layer_link.py`, is the part that is not an algorithm: the wire
+protocol between a run and the run above it, installing a harness into a bound
+workspace, and the ssh grants. The table at the end of this document records
+what that convergence moved and the one thing it could not.
 
 It also makes the single-layer / multi-layer comparison structural: the two
 arms differ by one nested operation and nothing else, same runner, same splits,
@@ -280,7 +285,7 @@ Today the view handed over at a boundary carries four keys: `round`,
 many rounds have passed" and nothing else.
 
 `widen_boundary_view()` adds `score_history`, `last_score`, `best_score`,
-`cost`, `last_verdict` and `step`, and `layers.py`'s `_boundary` now builds the
+`cost`, `last_verdict` and `step`, and the layer algorithm's boundary step builds the
 view through it. The widening is **purely additive** and the test for it is
 parameterised over both built-in activation policies and four views, asserting
 each policy decides *the same* on the narrow and the widened view — because
@@ -301,28 +306,35 @@ hang off the round, and only one of them is done:
 
 | anchor | state |
 | --- | --- |
-| `BUILTIN_ACTIVATIONS`' `schedule` and `stalled` test only `int(view["round"])` | **unchanged**, by design — they keep working, and a step-aware policy can now be written because the view carries the step |
-| `control/layer/history.json` is shaped `rounds[].score` | **not done**. Re-shaping it to steps is a migration of a file live runs are writing |
+| `BUILTIN_ACTIVATIONS`' `schedule` and `stalled` test only `int(view["round"])` | **unchanged**, by design — they keep working, and a step-aware policy can now be written because the view carries the step, which is now the lap's own `Step.id` rather than one built by hand |
+| `control/layer/history.json` is shaped `rounds[].score` | **not done**. Re-shaping it to steps is a migration of a file live runs are writing. `control/layer/laps.jsonl` is new beside it and is shaped by steps |
 | the layer boundary is `layer_boundary_held` / `layer_boundary_released` | **not done**. Still one boundary per round, not one per position |
 
 A runner now walks a `LoopStructure` (above), but the three anchors below it
 are untouched: the boundary is still one per round, not one per position, so a
 step-aware activation policy is writable and nothing writes one.
 
-What converging `layers.py` onto the `newloop` operation would take, written
-down here rather than attempted, because the epfl6 layered arms depend on that
-module while they are running:
+What converging the layer mechanism onto the `newloop` operation moved, and
+the one thing it could not:
 
-| in `layers.py` today | what the operation path would need |
+| what it was | what it is |
 | --- | --- |
-| a layer is a child run (`child_runs`, `base_config` / `base_patch`) | a `newloop` operation whose structure is the lower cycle, and a run service that launches a child run as the way that operation executes — the runner already treats a nested lap as one step |
-| `BUILTIN_ACTIVATIONS` decide at `layer_boundary_held` on a view keyed by `round` | the boundary is the `experiment->observe` step; the widened view already carries `step`, so an activation could read it |
-| `control/layer/history.json` is `rounds[].score` | per-step records; this is a migration of a file live runs are writing |
-| `activations.jsonl` is the layer's own journal | `LapOutcome.to_dict()` already carries the steps, what each was handed, and which positions it satisfied |
+| a layer is a child run (`child_runs`, `base_config` / `base_patch`) | the child run is still how the layer below is executed, and it is now **declared** as a `newloop` operation covering the upper change and experiment fills. The nested cycle a layer run *executes* is `LoopStructure.empty()` (`own_level()`), because the lap of the layer below is walked in that layer's own process; what it produced arrives through `available` |
+| `BUILTIN_ACTIVATIONS` decide at `layer_boundary_held` on a view keyed by `round` | they decide inside the registered operation, at the `experiment->observe` step, on the same widened view — whose `step` is now the lap's own `Step.id`, `L2/round/3/experiment->observe/0` |
+| `activations.jsonl` is the layer's own journal | unchanged, and `LapOutcome.to_dict()` now carries, per boundary, the steps, what each was handed, and which positions it satisfied |
+| an entry in `rsiplat.task_evaluations` that evaluates nothing | kept as the **selection** a layered configuration has always written, so a configuration that ran before still expresses the same experiment. It holds no layering logic: it calls `declare()` and hands the result to the algorithm object |
+| its own entry-point group `rsiplat.layer_activations` | the algorithm's own selection point, read additively, and still not declared by the platform's `pyproject.toml` — which it never was |
 
-None of that is started. What is done is that the designed path exists, is
-executed, and has run: a layer is an operation, declared and credited like any
-other, and no part of the runner knows the word.
+**The one thing that could not move is the recursion being inside one lap.** A
+layer stack is one operating-system process per layer: L(k-1) has its own
+Agent, its own gate and its own evaluation session, so Lk's runner cannot walk
+its positions. The recursion is across processes, and `layer_link.py` is where
+it crosses. That is why the nested cycle is declared and not executed here, and
+why claiming it is executed would have been exactly the stub this change was
+for avoiding.
+
+Whether layering **helps** is a separate and open question. None of the above
+is evidence about it.
 
 **One of the three performers is now executed.** `rsiplat/human_step.py` runs a
 position whose performer is `HUMAN` — it opens the request where a person or an

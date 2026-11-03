@@ -1,8 +1,23 @@
-"""An upper layer of a layer stack (``rsiplat.layers``) as a configured task.
+"""An upper layer of a stack as a configured task: the selection, not the method.
+
+The method is :mod:`rsiplat.loop_operations.layer`, one registered algorithm
+object. This module is only how a run **selects** it: a layered configuration
+has always named ``task_setup.options.evaluation.plugin = "layer"``, and a
+configuration that ran before must still express the same experiment, so that
+name still resolves -- to this, which carries no layering logic of its own.
+
+What it does is read the options, ask
+:func:`rsiplat.loop_operations.layer.declare` for the stack's
+:class:`~rsiplat.loop_structure.LoopStructure`, and hand that declaration to
+the algorithm object's coordinator. So every layered run goes through the
+registered operation, and the configuration's ``layers`` list is nothing but
+the declaration in another notation: ``declare`` is the single place that turns
+one into the other, and the run records what came out of it
+(:meth:`freeze`, and ``control/layer/history.json``).
 
 The run's Agent improves the harness of the layer below it. It has no
-evaluation of its own: the base task's rounds are the stack's only
-evaluation, so the evaluation target registered here refuses every request.
+evaluation of its own: the base task's rounds are the stack's only evaluation,
+so the evaluation target registered here refuses every request.
 
 ``layers`` lists the upper layers from L1 up; this run is the last one,
 ``L{len(layers)}``. Its lower layer is the same configuration with one layer
@@ -23,8 +38,7 @@ from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluatio
 
 ADAPTER = "layer"
 CANDIDATE_KIND = "layer_harness"
-_SOURCES = ("task_evaluations/layer.py", "layers.py", "child_runs.py")
-_LAYER_KEYS = {"activation", "max_turns_per_activation", "activation_timeout_s"}
+_SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
 
 
@@ -63,7 +77,7 @@ class LayerEvaluation:
     def __init__(self, *, base_config, layers, base_patch=None, layer_harness=None, propagate_up=True,
                  lower_ssh=True, final_review=True, budget=None, limits=None, poll_s=10.0, python=None):
         from rsiplat.child_runs import overlay_list
-        from rsiplat.layers import load_activation
+        from rsiplat.loop_operations.layer import declare
         if isinstance(base_config, str):
             if not Path(base_config).is_absolute() or not Path(base_config).is_file():
                 raise ValueError("base_config must be an absolute path to a run config (use {config_dir}) "
@@ -73,21 +87,12 @@ class LayerEvaluation:
         self.base_config = base_config
         self.base_patch = overlay_list([_patch_file(item) for item in (
             base_patch if isinstance(base_patch, list) else [base_patch] if base_patch else [])], "base_patch")
-        if not isinstance(layers, list) or not layers or not all(isinstance(item, dict) for item in layers):
-            raise ValueError("layers lists the upper layers from L1 up, one object each")
-        for number, item in enumerate(layers, 1):
-            unknown = set(item) - _LAYER_KEYS
-            if unknown:
-                raise ValueError(f"layers[{number - 1}] (L{number}) has unknown fields: " + ", ".join(sorted(unknown)))
-            load_activation(item.get("activation"))
-            turns = item.get("max_turns_per_activation", 40)
-            if type(turns) is not int or turns < 1:
-                raise ValueError("max_turns_per_activation must be a positive integer")
-            timeout = item.get("activation_timeout_s", 21600)
-            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-                raise ValueError("activation_timeout_s must be positive")
+        # declare() validates each layer's settings where it turns them into the
+        # declaration, so the configuration and the structure cannot disagree
+        # about what a layer setting is.
+        self.structure = declare(layers)
         self.layers = [dict(item) for item in layers]
-        self.index = len(layers)
+        self.index = len(self.layers)
         if self.index > 1:
             if not isinstance(layer_harness, str) or not Path(layer_harness).is_absolute():
                 raise ValueError("a stack of more than one upper layer needs layer_harness, the initial harness of "
@@ -129,7 +134,10 @@ class LayerEvaluation:
                 "evaluator_runtime": {"fingerprint": self.fingerprint, "timeout_s": 60}}
 
     def freeze(self, context):
-        return {"layer": {"role": "layer", "index": self.index, "lower": f"L{self.index - 1}"}}
+        from rsiplat.loop_operations.layer import LAYER_OPERATION
+        return {"layer": {"role": "layer", "index": self.index, "lower": f"L{self.index - 1}",
+                          "operation": LAYER_OPERATION, "depth": self.structure.depth,
+                          "structure": self.structure.to_dict()}}
 
     def _lower(self, host):
         """(source, patches, initial harness, lower is a layer) of this run's lower layer."""
@@ -158,7 +166,8 @@ class LayerEvaluation:
 
     def bind(self, context, registry, workspace):
         from rsiplat.child_runs import ChildLimits, ChildRunService
-        from rsiplat.layers import AgentProfile, LayerAction, LayerCoordinator, load_activation
+        from rsiplat.layer_link import AgentProfile, LayerAction
+        from rsiplat.loop_operations.layer import LayerCoordinator
         from rsiplat.config_snapshot import thaw_json
         host = context.host
 
@@ -174,7 +183,7 @@ class LayerEvaluation:
         registry.register("evaluation", ADAPTER, adapter)
         registry.register("evaluation_backend", ADAPTER, backend)
 
-        source, patches, harness, lower_is_layer = self._lower(host)
+        source, patches, harness, _lower_is_layer = self._lower(host)
         service = ChildRunService(host, source=source, patch=patches, budget=self.budget,
                                   limits=ChildLimits(ssh=self.lower_ssh, **self.limits), python=self.python)
         link = host.layer_link
@@ -182,13 +191,10 @@ class LayerEvaluation:
         profile = link.profile if link is not None else AgentProfile(
             host, thaw_json(config.agent).get("harness", "dsh") if config is not None else "dsh",
             config.harness_profile if config is not None else None)
-        settings = self.layers[-1]
         self.coordinator = LayerCoordinator(
-            host, index=self.index, service=service, lower_harness=harness, lower_is_layer=lower_is_layer,
-            workspace=Path(workspace), profile=profile, link=link, policy=load_activation(settings.get("activation")),
+            host, structure=self.structure, index=self.index, service=service, lower_harness=harness,
+            workspace=Path(workspace), profile=profile, link=link,
             propagate_up=self.propagate_up, lower_ssh=self.lower_ssh,
-            max_turns=settings.get("max_turns_per_activation", 40),
-            activation_timeout_s=float(settings.get("activation_timeout_s", 21600)),
             final_review=self.final_review, poll_s=self.poll_s)
         host.bind_layer_action(LayerAction(self.coordinator))
         self.coordinator.start()

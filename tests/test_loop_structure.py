@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.layers import ScheduleActivation, StalledActivation
+from rsiplat.loop_operations.layer import ScheduleActivation, StalledActivation
 from rsiplat.loop_structure import (
     CONNECTIONS,
     CYCLE_ORDER,

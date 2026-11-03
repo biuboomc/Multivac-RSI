@@ -1,6 +1,6 @@
 """Child runs: a layer run starts and observes the run of the layer below it.
 
-In a layer stack (``rsiplat.layers``) every upper layer run has exactly one
+In a layer stack (``rsiplat.layer_link``) every upper layer run has exactly one
 child: the run of the layer below, a complete configured run with its own
 controller process, Host, budget and Monitor files in
 ``<parent run_dir>/children/<child_id>/run``. The child's control socket serves

@@ -151,7 +151,7 @@ The cost is re-anchoring
 ------------------------
 
 Today the only boundary is the round, and three things hang off it:
-``layers.BUILTIN_ACTIVATIONS``' ``schedule`` and ``stalled`` both test only
+``loop_operations.layer``'s ``schedule`` and ``stalled`` both test only
 ``int(view["round"])``; ``control/layer/history.json`` is shaped
 ``rounds[].score``; and the layer boundary is ``layer_boundary_held`` /
 ``layer_boundary_released``. :func:`widen_boundary_view` does the part that can

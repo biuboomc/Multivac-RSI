@@ -91,7 +91,7 @@ class Host:
     _inference_action: object | None = field(default=None, repr=False)
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
-    #: This run's link to the layer above it in a layer stack (``rsiplat.layers``).
+    #: This run's link to the layer above it in a layer stack (``rsiplat.layer_link``).
     layer_link: object | None = field(default=None, repr=False)
     #: The run configuration this Host was started from (``rsiplat.run_config``).
     run_config: object | None = field(default=None, repr=False)
@@ -485,7 +485,7 @@ class Host:
             self._agent_gate.set_storage_guard(guard)
 
     def bind_layer_action(self, action):
-        """Trusted startup binds this run's place in a layer stack (``rsiplat.layers``)."""
+        """Trusted startup binds this run's place in a layer stack (``rsiplat.layer_link``)."""
         if any(not callable(getattr(action, name, None))
                for name in ("describe", "call", "close", "open_ssh_tunnel", "check_round_start")):
             raise TypeError("layer action must provide describe, call, check_round_start, open_ssh_tunnel and close")

@@ -2,10 +2,13 @@
 
 ``loop_structure.py`` has always said that layering is not a special mechanism
 but this same structure applied to another kind of object, with ``newloop`` as
-the operation and ``depth`` as the count. ``src/rsiplat/layers.py`` does not
-import ``loop_structure`` at all: it is child runs, ``layer_boundary_held`` /
-``layer_boundary_released`` and ``activations.jsonl``, a second mechanism
-beside the loop rather than a use of it.
+the operation and ``depth`` as the count. This config is one kind of layer: a
+whole algorithmic cycle nested inside another, both walked by one runner in one
+process. The other kind -- a stack of Agent runs, one process per layer -- is
+``rsiplat.loop_operations.layer``, which declares itself the same way and is
+registered in the same group. It is a separate object because its nested cycle
+is walked by another Agent in another process, not because the platform needs
+two mechanisms.
 
 This config is the designed path instead. The whole ``rsihub.hill_climb``
 cycle -- the same six operators, character for character -- becomes the
@@ -32,7 +35,7 @@ config["algorithm"]["id"] = "rsihub.hill_climb.layered"
 config["algorithm"]["why"] = (
     "the same recipe one layer down. The whole hill_climb cycle is the newloop "
     "of a single operation in an upper cycle, which is what loop_structure says "
-    "layering is and what layers.py does not do. Nothing in the platform is "
+    "layering is. Nothing in the platform is "
     "layer-specific: the operation is declared, resolved, called, checked and "
     "credited through the one operation contract, and a nested cycle is a lap."
 )

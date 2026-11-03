@@ -251,7 +251,9 @@ src/rsiplat/
 ├── compute/                                         网关、租约、设备运行时、后端（local/docker/rjob）
 ├── runner/                                          Agent worker 进程、harness 引擎、原生 trace
 ├── task_setups/, task_evaluations/, score_backends/ 通用任务准备、注册的评测插件与评分实现
-├── layers.py, child_runs.py, self_iteration.py      多层栈与自我迭代
+├── layer_link.py, child_runs.py, self_iteration.py  层栈的进程间链路与自我迭代
+├── loop_structure.py, loop_runner.py, loop_host.py  改进循环的六个位置、执行与接线
+├── loop_operations/                                 本发行版注册的算法对象（只有层算法）
 ├── run_nodes.py, storage.py                         运行节点分叉、存储上限与回收
 ├── runs.py, run_facts.py, run_chart.py              终端里的运行控制台（列出、观察、回收）
 ├── runs_web.py                                      同一个控制台的网页形态（w / --web）

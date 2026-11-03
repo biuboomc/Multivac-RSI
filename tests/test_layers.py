@@ -8,9 +8,21 @@ from types import SimpleNamespace
 import pytest
 
 from rsiplat.child_runs import ChildRunError
-from rsiplat.layers import (AgentProfile, BaseLayerAction, HarnessVersions, LayerAction, LayerCoordinator,
-                            LayerError, LayerLink, ScheduleActivation, StalledActivation, base_notice,
-                            harness_diff, load_activation, round_scores)
+from rsiplat.layer_link import (AgentProfile, BaseLayerAction, LayerAction, LayerError, LayerLink,
+                                base_notice, round_scores)
+from rsiplat.loop_operations.layer import (HarnessVersions, LayerCoordinator, ScheduleActivation,
+                                           StalledActivation, declare, harness_diff, load_activation)
+
+
+def _declare(index: int, settings=None):
+    """The declaration of a stack of ``index`` upper layers, as a config's is.
+
+    Only the top layer's settings are this layer's; the rows below it are there
+    to make the nesting the right depth, which is what tells the coordinator
+    whether the run below it is another layer or the agent-driven base task.
+    """
+    rows = [{"activation": {"plugin": "schedule"}} for _ in range(index - 1)]
+    return declare([*rows, dict(settings or {})])
 
 
 def _harness(root: Path, text: str = "# Agent\nwork carefully\n", skills=None) -> Path:
@@ -174,17 +186,19 @@ def test_base_run_holds_after_each_round_until_released(tmp_path):
 
 # ------------------------------------------------------------ the stack
 class _Child:
-    def __init__(self, host, finished):
+    def __init__(self, host, finished, *, ended="completed", returncode=0):
         self.id, self.host, self._finished = "lx-" + host.run_dir.parent.name, host, finished
         self.run_dir = host.run_dir
+        self.ended, self.returncode = ended, returncode
 
     @property
     def state(self):
-        return "completed" if self._finished() else "running"
+        return self.ended if self._finished() else "running"
 
     def record(self):
-        return {"state": self.state, "returncode": 0, "run_dir": str(self.run_dir),
-                "result": {"ok": True, "stop": "attempts", "task_finalization": {"ok": True, "metrics": {"m": 1}}},
+        ok = self.ended == "completed"
+        return {"state": self.state, "returncode": self.returncode, "run_dir": str(self.run_dir),
+                "result": {"ok": ok, "stop": "attempts", "task_finalization": {"ok": ok, "metrics": {"m": 1}}},
                 "usage": {}}
 
 
@@ -208,8 +222,9 @@ class _Control:
 class _Service:
     """In-process stand-in for ChildRunService: the lower layer is a Host in this process."""
 
-    def __init__(self, lower, finished):
-        self.lower, self.child = lower, _Child(lower, finished)
+    def __init__(self, lower, finished, *, ended="completed", returncode=0):
+        self.lower = lower
+        self.child = _Child(lower, finished, ended=ended, returncode=returncode)
         self.started, self.closed = [], False
 
     def start(self, *, purpose, harness, name=None):
@@ -249,10 +264,13 @@ class _Stack:
                 host.layer_link = LayerLink(host, AgentProfile(host, "dsh", layer_initial))
             profile = host.layer_link.profile if host.layer_link else AgentProfile(host, "dsh", layer_initial)
             coordinator = LayerCoordinator(
-                host, index=index, service=_Service(lower, lower_done),
-                lower_harness=base_initial if index == 1 else layer_initial, lower_is_layer=index > 1,
-                workspace=host.workspace, profile=profile, link=host.layer_link, policy=schedules[index],
-                propagate_up=propagate_up, max_turns=5, activation_timeout_s=30, poll_s=0.02)
+                host, structure=_declare(index, {"activation": schedules[index],
+                                                 "max_turns_per_activation": 5,
+                                                 "activation_timeout_s": 30}),
+                index=index, service=_Service(lower, lower_done),
+                lower_harness=base_initial if index == 1 else layer_initial,
+                workspace=host.workspace, profile=profile, link=host.layer_link,
+                propagate_up=propagate_up, poll_s=0.02)
             self.hosts[index], self.coordinators[index] = host, coordinator
             lower, lower_done = host, (lambda c=coordinator: c.finished)
         self.plans = {}  # (index, round) -> ("commit", text) | ("pass",) | ("revert", version)
@@ -306,8 +324,8 @@ class _Stack:
 
 
 def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
-    schedules = {1: ScheduleActivation(first_round=1, every=1), 2: ScheduleActivation(first_round=2, every=2),
-                 3: ScheduleActivation(first_round=3, every=3)}
+    schedules = {index: {"plugin": "schedule", "options": {"first_round": index, "every": index}}
+                 for index in (1, 2, 3)}
     stack = _Stack(tmp_path, schedules)
     stack.plans = {(1, 1): ("commit", "# base v1"), (2, 2): ("commit", "# layer by L2"),
                    (3, 3): ("commit", "# layer by L3"), (1, 3): ("revert", "v000"), (1, 4): ("commit", "# base v3")}
@@ -349,8 +367,9 @@ def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
 
 
 def test_propagation_can_be_switched_off(tmp_path):
-    schedules = {1: ScheduleActivation(first_round=99), 2: ScheduleActivation(first_round=1),
-                 3: ScheduleActivation(first_round=99)}
+    schedules = {1: {"plugin": "schedule", "options": {"first_round": 99}},
+                 2: {"plugin": "schedule", "options": {"first_round": 1}},
+                 3: {"plugin": "schedule", "options": {"first_round": 99}}}
     stack = _Stack(tmp_path, schedules, propagate_up=False)
     stack.plans = {(2, 1): ("commit", "# layer by L2")}
     stack.round(1)
@@ -363,7 +382,8 @@ def test_propagation_can_be_switched_off(tmp_path):
 
 
 def test_activation_decisions_are_checked_and_bounded(tmp_path):
-    schedules = {1: ScheduleActivation(), 2: ScheduleActivation(first_round=99), 3: ScheduleActivation(first_round=99)}
+    schedules = {1: {"plugin": "schedule"}, 2: {"plugin": "schedule", "options": {"first_round": 99}},
+                 3: {"plugin": "schedule", "options": {"first_round": 99}}}
     stack = _Stack.__new__(_Stack)
     stack.order, stack.notes, stack.plans = [], [], {}
     broker = _Broker()
@@ -372,9 +392,11 @@ def test_activation_decisions_are_checked_and_bounded(tmp_path):
     host = _Host(tmp_path / "L1")
     finished = []
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
-        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=schedules[1], max_turns=3, activation_timeout_s=30, poll_s=0.02, final_review=False)
+        host, structure=_declare(1, {"activation": schedules[1], "max_turns_per_activation": 3,
+                                     "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        poll_s=0.02, final_review=False)
     action = LayerAction(coordinator)
     coordinator.start()
     with pytest.raises(LayerError, match="no activation is open"):
@@ -425,9 +447,9 @@ def test_a_lower_layer_that_ends_before_any_round_gets_no_review(tmp_path):
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     host = _Host(tmp_path / "L1")
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: True), lower_harness=tmp_path / "bh", lower_is_layer=False,
-        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=ScheduleActivation(), activation_timeout_s=30, poll_s=0.02)
+        host, structure=_declare(1, {"activation_timeout_s": 30}), index=1,
+        service=_Service(base, lambda: True), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02)
     coordinator.start()
     assert coordinator.await_activation(5)["state"] == "finished"
     assert coordinator.activations == [] and coordinator.lower_result["state"] == "completed"
@@ -441,9 +463,9 @@ def test_activation_records_turns_open_state_and_the_last_base_round(tmp_path):
     finished = []
     host = _Host(tmp_path / "L1")
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
-        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=ScheduleActivation(), max_turns=5, activation_timeout_s=30, poll_s=0.02)
+        host, structure=_declare(1, {"max_turns_per_activation": 5, "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02)
     coordinator.start()
     submits.write_text(json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
     broker.completed = 1
@@ -564,7 +586,10 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
     layers = [{"activation": {"plugin": "schedule", "options": {"every": 1}}}, {"max_turns_per_activation": 3}]
     plugin = LayerEvaluation(base_config=base, layers=layers, layer_harness=str(_harness(tmp_path / "lh")))
     assert plugin.index == 2
-    assert plugin.freeze(None) == {"layer": {"role": "layer", "index": 2, "lower": "L1"}}
+    frozen = plugin.freeze(None)["layer"]
+    assert {key: frozen[key] for key in ("role", "index", "lower", "operation", "depth")} == {
+        "role": "layer", "index": 2, "lower": "L1", "operation": "layer", "depth": 3}
+    assert frozen["structure"] == plugin.structure.to_dict()
     fields = plugin.prepare(None)
     assert fields["adapter"] == "layer" and fields["evaluator_runtime"]["fingerprint"].startswith("layer@sha256:")
     source = tmp_path / "launch.json"
@@ -678,9 +703,9 @@ def _bare_coordinator(tmp_path, max_turns=3):
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     host = _Host(tmp_path / "L1")
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
-        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=ScheduleActivation(), max_turns=max_turns, activation_timeout_s=30, poll_s=0.02,
+        host, structure=_declare(1, {"max_turns_per_activation": max_turns, "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02,
         final_review=False)
     coordinator.root.mkdir(parents=True, exist_ok=True)
     return coordinator
@@ -825,3 +850,136 @@ def test_the_turn_an_agent_decides_inside_counts_as_answered(tmp_path):
     stalled = coordinator.activations[-1]
     assert stalled["answered_turns"] == 0
     assert stalled["decision"]["outcome"] == "no_decision"
+
+
+# ------------------------------------------ the lap, and a lower run that failed
+def _one_round(base, broker, submits, *, score=0.3, attempt="eval-1"):
+    """Finish one base round and hold the boundary, as the base runner does."""
+    with submits.open("a") as stream:
+        stream.write(json.dumps({"event": "submit", "ok": True, "attempt_id": attempt,
+                                 "aggregate": score}) + "\n")
+    broker.completed = len(submits.read_text().splitlines())
+    BaseLayerAction(base.layer_link, base).call("turn_end", {})
+
+
+def _stack_of_one(tmp_path, *, ended="completed", returncode=0, finished=None, final_review=True,
+                  settings=None):
+    """L1 over L0, with the lower run's end state under the test's control."""
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    done = [] if finished is None else finished
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, settings or {"max_turns_per_activation": 5,
+                                                 "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: bool(done), ended=ended, returncode=returncode),
+        lower_harness=tmp_path / "bh", workspace=host.workspace,
+        profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02,
+        final_review=final_review)
+    return coordinator, base, host, broker, done
+
+
+def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
+    """The boundary runs on the platform's loop runner, not beside it.
+
+    The layer's work at a boundary is the ``experiment->observe`` step of its
+    own cycle, executed through the one operation contract: the registered
+    ``layer`` object is resolved out of ``rsiplat.loop_operations``, handed
+    exactly its declared ``lower_rounds``, and checked for the
+    ``lower_harness`` it declared. The lap is recorded the way every other
+    configured loop records one.
+    """
+    coordinator, base, host, broker, _ = _stack_of_one(tmp_path)
+    coordinator.start()
+    assert sorted(coordinator.runner.operations) == ["layer"]
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    assert coordinator.await_activation(5)["state"] == "activation"
+    coordinator.commit("# base v1 written by the layer")
+    deadline = time.monotonic() + 5
+    laps = coordinator.root / "laps.jsonl"
+    while time.monotonic() < deadline and not laps.is_file():
+        time.sleep(0.02)
+    lap, = [json.loads(line) for line in laps.read_text().splitlines()]
+    assert [row["step"] for row in lap["steps"]] == ["L1/round/1/change/0",
+                                                     "L1/round/1/experiment->observe/0"]
+    # The lower cycle is another process, so what it produced was handed over.
+    assert lap["steps"][0]["inputs"] == ["lower_rounds", "lower_result"]
+    assert lap["steps"][0]["nested"] == [] and lap["steps"][1]["inputs"] == ["lower_rounds"]
+    assert {row["position"]: row["operation"] for row in lap["satisfied"]} == {
+        "change": "L0", "experiment": "L0", "experiment->observe": "L1"}
+    assert sorted(lap["free_positions"]) == ["change->experiment", "observe", "observe->change"]
+    # And the version the operation produced is the one the layer committed.
+    assert lap["carried"] == ["lower_harness", "lower_result", "lower_rounds"]
+    coordinator.close()
+
+
+def test_a_failed_lower_run_opens_no_final_review(tmp_path):
+    """The epfl6-layered-20261103f shape, from its journal.
+
+    L0's controller exited with returncode 1. The parent noticed in 8 seconds
+    -- that was never the gap -- and then opened a final review that the upper
+    Agent never answered and held it for the full six-hour
+    ``activation_timeout_s``, ending the run with no sealed result. A review of
+    a run that failed can decide nothing: there is no next round for a harness
+    to reach, and the rounds it would reflect on were cut short by the failure.
+    So none is opened, and the skip is on the journal with the state and the
+    returncode that caused it.
+    """
+    coordinator, base, host, broker, done = _stack_of_one(
+        tmp_path, ended="failed", returncode=1, finished=[True])
+    (base.run_dir / "monitor_trajectory.jsonl").write_text(
+        json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
+    coordinator.start()
+    assert coordinator.await_activation(5)["state"] == "finished"
+    assert coordinator.activations == []
+    assert coordinator.lower_result["state"] == "failed" and coordinator.lower_result["returncode"] == 1
+    skipped = [fields for event, fields in host.journal.events if event == "layer_final_review_skipped"]
+    assert skipped == [{"index": 1, "round": 1, "lower_state": "failed", "returncode": 1,
+                        "reason": "the lower run did not complete, so a review of it cannot decide anything"}]
+    assert not any(event == "layer_activation_opened" for event, _ in host.journal.events)
+    coordinator.close()
+
+
+def test_a_completed_lower_run_still_gets_its_final_review(tmp_path):
+    """The other half of the same condition: completing is what makes it reviewable."""
+    coordinator, base, host, broker, done = _stack_of_one(tmp_path, finished=[True])
+    (base.run_dir / "monitor_trajectory.jsonl").write_text(
+        json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
+    coordinator.start()
+    opened = coordinator.await_activation(5)
+    assert opened["state"] == "activation" and opened["kind"] == "final" and opened["round"] == 1
+    coordinator.pass_("retrospective written")
+    assert coordinator.await_activation(5)["state"] == "finished"
+    coordinator.close()
+
+
+def test_an_activation_open_when_the_lower_run_dies_is_closed_as_no_decision(tmp_path):
+    """The wait loop watches the lower run, not only its deadline.
+
+    A round activation's only outcome that changes anything is a commit, and a
+    commit installs its harness through the lower run's own child-control
+    socket. Once that run is gone the activation is undecidable rather than
+    slow, and waiting out ``activation_timeout_s`` holds a lease for nothing.
+    It is closed as the absence of a decision, naming why -- which is not a
+    ``pass``, so it cannot be read as a layer that looked and declined.
+    """
+    from rsiplat.improvement_object import DecisionOutcome
+
+    coordinator, base, host, broker, done = _stack_of_one(
+        tmp_path, ended="failed", returncode=1, settings={"activation_timeout_s": 3600})
+    coordinator.start()
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    assert coordinator.await_activation(5)["state"] == "activation"
+    done.append(True)  # the lower run dies while the layer is still thinking
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not coordinator.activations:
+        time.sleep(0.02)
+    closed, = coordinator.activations
+    assert closed["decision"]["kind"] == "no_decision"
+    assert closed["decision"]["outcome"] == DecisionOutcome.NO_DECISION.value
+    assert "no harness change can reach a run that has gone" in closed["decision"]["note"]
+    # And no final review follows a run that failed.
+    assert coordinator.await_activation(5)["state"] == "finished"
+    assert len(coordinator.activations) == 1
+    coordinator.close()

@@ -476,7 +476,7 @@ class _EchoLayerAction:
 
     def check_round_start(self, op):
         if op == "train.submit":
-            from rsiplat.layers import LayerError
+            from rsiplat.layer_link import LayerError
             raise LayerError("review pending", "layer_review")
 
     def call(self, op, payload):
