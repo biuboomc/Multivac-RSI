@@ -82,6 +82,9 @@ run id.
 | `epfl6-single-20261102a` | single-layer | 2026-11-02T07:00:04Z | `epfl6-agent-20261102-150004-bccca6-5310850` | `7c23eeb8` |
 | `epfl6-layered-20261102a` | layered (3) | 2026-11-02T08:15:49Z | **died at startup, no pods** | `2801d61a` |
 | `epfl6-layered-20261102b` | layered (3) | 2026-11-02T~08:4?Z | `epfl6-agent-*` / `epfl6-eval-*` | `bc31bb51` |
+| `epfl6-layered-20261102c` | layered (3) | 2026-11-02T16:47Z | `epfl6-agent-*` / `epfl6-eval-*` | `aa89de43` |
+| `epfl6-single-20261102d` | single-layer | 2026-11-02T17:00Z | `epfl6-agent-*` / `epfl6-eval-*` | `8d1ffd57` |
+| `epfl6-single-20261103e` | single-layer | 2026-11-03T03:4?Z (submitting) | `epfl6-agent-*` / `epfl6-eval-*` | `2527a0ca` |
 
 Seed `a` created nothing: it failed in `LayerEvaluation.__init__` with
 `unexpected keyword argument evaluator_compute`, because
@@ -870,3 +873,50 @@ Next steps, in order:
   the waiter will never fire. Harmless; left in place rather than killed.
 
 The full suite is green at `c2f0defb` (exit 0, 100%, skips only).
+
+## Seeds e/f/g/h (2026-11-03) — and a patch set that must not be hand-typed
+
+Target: at least three valid seeds per arm. Two are in hand
+(`epfl6-single-20261102a`, `epfl6-single-20261102d` single;
+`epfl6-layered-20261102c` layered), so this batch is two more single and two
+more layered, launched one at a time and alternating:
+`epfl6-single-20261103e`, `epfl6-layered-20261103f`,
+`epfl6-single-20261103g`, `epfl6-layered-20261103h`. All at `2527a0ca`.
+
+### The work order's layered command would have produced a fourth invalid seed
+
+The work order for this batch spelled the layered arm as
+
+    --patch rjob_cpu_shared_pool --patch epfl6_layered_l0
+
+That is **both** of the already-recorded failure modes at once, and
+`--check-only` returns `check_ok: true` on it, as it did for seed `a`.
+Checked by reading the `launch.json` the launcher wrote for it:
+
+| | `launch_seed.sh` patch set | the work order's literal command |
+|---|---|---|
+| top-level (layer) evaluation options | no `evaluator_compute` | **`evaluator_compute` present** |
+| layer agent harness | `claude-code` | **`dsh`** |
+| layer agent image | `...@sha256:5e94acc8...` (has `claude`) | **`...@sha256:e3b81a22...` (no `claude`)** |
+
+The first column of differences is what raised
+`LayerEvaluation.__init__() unexpected keyword argument evaluator_compute`
+and killed seed `a` at startup; the second and third are what made seed `b`
+contain no layering. So the seeds in this batch use `launch_seed.sh`'s patch
+set, which is the set the one valid layered seed (`c`) ran with:
+
+    --patch rjob_cpu_shared_pool_layer --patch epfl6_layer_opus55 --patch epfl6_layered_l0
+
+`cmp_arms.py` cannot catch this, and that is not a defect in it: it compares
+L0 only, and L0 is identical either way because it comes from
+`epfl6_layered_l0`'s `base_patch`. It exits 0 on the broken config too
+(verified). The arms' difference lives entirely in the layers above L0, which
+is exactly what `cmp_arms.py` is designed to ignore. **Nothing in this folder
+validates the layer block. Use `launch_seed.sh` and do not hand-type the
+patches.**
+
+### Launch log for this batch
+
+| seed | arm | submitted (UTC) | bound to node | first scored attempt | state |
+|---|---|---|---|---|---|
+| `epfl6-single-20261103e` | single | (submitting) | | | |
