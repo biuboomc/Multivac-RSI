@@ -107,8 +107,10 @@ def _check_access(overrides):
             raise ValueError("framework image references are framework:<role>/<adapter>")
     if "evaluation" in overrides:
         evaluation = _keys(dict(overrides["evaluation"]), ("metrics", "feedback"), "overrides.evaluation")
-        if evaluation.get("feedback", "aggregate") not in ("aggregate", "none"):
-            raise ValueError("overrides.evaluation.feedback must be aggregate or none")
+        from rsiplat.eval_config import FEEDBACKS
+        if evaluation.get("feedback", "aggregate") not in FEEDBACKS:
+            raise ValueError("overrides.evaluation.feedback must be one of "
+                             + ", ".join(sorted(FEEDBACKS)))
         goals = evaluation.get("metrics", [])
         if not isinstance(goals, (list, tuple)) or any(not isinstance(goal, dict) or not goal.get("id") for goal in goals):
             raise ValueError("overrides.evaluation.metrics must list metric goals with an id")

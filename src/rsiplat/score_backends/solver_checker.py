@@ -7,11 +7,15 @@ every process the solver started once it exits, and its output leaves the unit
 before the next instance arrives. A second fresh lease runs the task checker on
 the retrieved outputs, so candidate code never shares a unit with the checker.
 The Host turns checker JSON and fixed reference values into per-instance
-scores; only the configured aggregate metrics leave it.
+scores. Only the configured aggregate metrics leave it, unless the target
+declares ``feedback: per_task`` -- then each instance's own measured objective
+and the record it is measured against leave it too, and the per-instance
+*scores* still do not.
 """
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
@@ -38,6 +42,13 @@ FEASIBLE_RATE = "feasible_rate"
 # neither: there is nothing left to disclose and no record claim to make.
 MEASURED = "measured_value"
 RECORD = "record_value"
+# Per-task feedback is that same disclosure at every instance of a multi-instance
+# split: one row per instance carrying the instance's own measured objective and
+# the record it is measured against, and no ratio, gap or score. A split's mean
+# gap tells an algorithm it lost; it does not tell it where, which is why the
+# GEPA family cannot be connected to an aggregate-only target at all.
+PER_TASK = "per_task"
+FEEDBACK_MODES = ("aggregate", "none", PER_TASK)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PLACEHOLDERS = ("{solver}", "{instance}", "{output}", "{time_limit_s}", "{threads}", "{checker}")
 # Staging, launching, retrieving and clearing one instance, on top of its own time.
@@ -167,6 +178,39 @@ def validate_solver_program(path, *, kind, entrypoint, max_bytes):
     if not (root / entrypoint).is_file():
         raise SolverCheckerError("solver candidate lacks its entrypoint " + entrypoint)
     return payload_digest(kind=kind, answers={}, path=root)
+
+
+def instance_rows(protocol, results, runs, ids):
+    """One row per instance: its own figure, never its score.
+
+    ``record_value`` is omitted exactly where :func:`extra_metrics` omits it --
+    an ``objective`` score *is* the measurement and claims no record, so there
+    is no record to disclose. An instance the checker rejected reports no
+    measured value and says, in the checker's own word, why not.
+    """
+    claims_record = protocol["metric"]["score"] != "objective"
+    references = protocol["references"]
+    rows = {}
+    for name in ids:
+        result, run = results[name], runs.get(name) or {}
+        feasible = result.get("feasible") is True
+        objective = result.get("objective")
+        row = {"feasible": feasible}
+        if (feasible and not isinstance(objective, bool)
+                and isinstance(objective, (int, float)) and math.isfinite(objective)):
+            row[MEASURED] = float(objective)
+        else:
+            row["feasible"] = False
+        if claims_record and name in references:
+            row[RECORD] = float(references[name])
+        duration = run.get("duration_s")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            row["seconds"] = round(float(duration), 2)
+        reason = result.get("reason")
+        if isinstance(reason, str) and reason:
+            row["note"] = reason[:128]
+        rows[name] = row
+    return rows
 
 
 def extra_metrics(protocol, split):
@@ -402,7 +446,8 @@ class SolverCheckerRunner:
                 metrics[MEASURED] = float(objective)
                 metrics[RECORD] = float(references[ids[0]])
         return {"status": "passed", "split": split, "instances": ids, "output_artifact_sha256": output_digest,
-                "metrics": metrics}
+                "metrics": metrics,
+                "per_task": instance_rows(self.protocol, results, runs, ids)}
 
 
 class SolverCheckerAdapter:
@@ -425,8 +470,19 @@ class SolverCheckerAdapter:
         reported = scored + list(extra_metrics(self.protocol, target.get("split")))
         if names not in (scored, reported):
             raise SolverCheckerError("solver-checker reports the configured score, then feasible_rate")
-        if target.get("feedback", "aggregate") not in {"aggregate", "none"}:
-            raise SolverCheckerError("solver-checker supports aggregate or no feedback")
+        feedback = target.get("feedback", "aggregate")
+        if feedback not in FEEDBACK_MODES:
+            raise SolverCheckerError("solver-checker supports " + ", ".join(FEEDBACK_MODES)
+                                     + " feedback")
+        if feedback == PER_TASK and len(self.protocol["splits"].get(target.get("split")) or ()) < 2:
+            # A one-instance split already reports its measurement and record as
+            # metrics (``extra_metrics``), so per-task rows would be the same two
+            # numbers under a second name -- and a target that declares the mode
+            # is saying an algorithm trades off *between* instances.
+            raise SolverCheckerError(
+                "per-task feedback needs a split with more than one instance; "
+                + repr(target.get("split")) + " has one, which already reports "
+                + MEASURED + " and " + RECORD)
         if target.get("evaluator_runtime", {}).get("fingerprint") != self.fingerprint:
             raise SolverCheckerError("evaluator fingerprint differs from frozen protocol")
 
@@ -464,10 +520,20 @@ class SolverCheckerAdapter:
                                    max_bytes=protocol["max_candidate_bytes"]) != digest:
             raise SolverCheckerError("solver changed during evaluation")
         reported = [*names, *(key for key in extra_metrics(protocol, target["split"]) if key in metrics)]
+        metadata = {"split": target["split"], "instances": len(raw["instances"]),
+                    "output_artifact_sha256": raw["output_artifact_sha256"],
+                    "score": protocol["metric"]["score"]}
+        if target.get("feedback") == PER_TASK:
+            # Only when the target asked. A receipt for an aggregate target is
+            # byte-for-byte what it was before this mode existed.
+            rows = raw.get("per_task")
+            if not isinstance(rows, dict) or sorted(rows) != sorted(raw["instances"]):
+                raise SolverCheckerError(
+                    "per-task feedback needs one row per instance of the scored split")
+            metadata[PER_TASK] = {name: dict(rows[name]) for name in sorted(rows)}
         receipt = EvaluationReceipt(NAME, self.fingerprint, digest,
             {name: float(metrics[name]) for name in reported},
-            str(run_dir / "receipt.json"), {"split": target["split"], "instances": len(raw["instances"]),
-            "output_artifact_sha256": raw["output_artifact_sha256"], "score": protocol["metric"]["score"]})
+            str(run_dir / "receipt.json"), metadata)
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         self._receipt = receipt
         return receipt
@@ -476,8 +542,17 @@ class SolverCheckerAdapter:
         return self._receipt
 
     def project_feedback(self, receipt, *, policy):
-        names = set(policy.get("metrics", ())) if policy.get("feedback", "aggregate") == "aggregate" else set()
-        return {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
+        mode = policy.get("feedback", "aggregate")
+        names = set(policy.get("metrics", ())) if mode in ("aggregate", PER_TASK) else set()
+        out = {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
+        if mode == PER_TASK:
+            # The Broker validates the rows (``eval_broker.per_task_rows``): it
+            # is the Broker that refuses a relative score in a row, so one rule
+            # holds for every evaluator rather than per adapter.
+            rows = receipt.metadata.get(PER_TASK) if isinstance(receipt.metadata, Mapping) else None
+            if rows is not None:
+                out[PER_TASK] = {str(name): dict(row) for name, row in rows.items()}
+        return out
 
 
 def register_solver_checker_evaluation(registry, *, runner, protocol):
@@ -491,7 +566,8 @@ def register_solver_checker_evaluation(registry, *, runner, protocol):
     def backend(target):
         adapter(target)
         return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME,
-            modalities=frozenset({"program"}), candidate_kinds=frozenset({protocol["candidate_kind"]})))
+            modalities=frozenset({"program"}), candidate_kinds=frozenset({protocol["candidate_kind"]}),
+            feedback_modes=frozenset(FEEDBACK_MODES)))
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
     return fingerprint

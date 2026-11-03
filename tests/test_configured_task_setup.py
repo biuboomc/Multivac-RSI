@@ -506,7 +506,7 @@ def test_access_overrides_reach_the_gateway_and_the_agent_inventory(tmp_path, pl
     ({"roles": {"oracle": {"max_gpu": 1}}}, "oracle"),
     ({"service_only_roles": ["train", "train"]}, "distinct"),
     ({"lease_images": {"infer": "framework:vllm_batch"}}, "framework:<role>/<adapter>"),
-    ({"evaluation": {"feedback": "per_item"}}, "aggregate or none"),
+    ({"evaluation": {"feedback": "per_item"}}, "must be one of aggregate, none, per_task"),
     ({"evaluation": {"metrics": [{"direction": "minimize"}]}}, "with an id"),
 ])
 def test_invalid_access_overrides_are_rejected(tmp_path, plugin, overrides, message):

@@ -70,7 +70,7 @@
       "receipt_root": "probe_evaluation",
       "openness": {
         "purpose": "train",
-        "granularity": "aggregate"
+        "granularity": "per_task"
       },
       "access": {
         "billed": false,
