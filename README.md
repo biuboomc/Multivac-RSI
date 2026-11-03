@@ -318,6 +318,10 @@ docker build -f docker/agent-runner/Dockerfile --target full -t REGISTRY/rsiplat
 Claude Code。运行配置用 digest 引用镜像（`{site:…}@sha256:…`），不使用可变 tag。
 见 [Agent Runner 镜像](docs/AGENT_RUNNER_IMAGE.md)。
 
+本仓库**不发布预构建镜像**，示例配置里的摘要指向本部署的私有 registry。构建输入全部公开，
+逐项清单与外部用户的获取路径见
+[同一文档的"外部获取路径"一节](docs/AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像)。
+
 ## 🤝 Contributing
 
 1. 从 `main` 建分支，提交前运行 `python -m pytest -q`。

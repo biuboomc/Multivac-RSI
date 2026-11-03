@@ -224,9 +224,19 @@ python scripts/launch_example.py --site examples/sites/my-site.json \
 
 ### 5.3 Worker 镜像
 
-按 [AGENT_RUNNER_IMAGE.md](AGENT_RUNNER_IMAGE.md) 构建镜像并推到你的仓库，运行配置里用 digest 引用：
-`"image": "{site:user_images}@sha256:<digest>"`。Gate 的 TCP 连接没有 TLS，worker 与控制器之间
-应是受信网络，或由部署环境提供加密通道。
+**没有预构建镜像可拉。** 示例配置里的 `rsiplat-agent-runner@sha256:…` 指向本项目自己的私有
+registry，你拉不到。镜像要你自己构建、推到你自己的仓库，再把**你自己的**摘要写回配置：
+`{site:registry}` 会被站点配置替换成你的仓库前缀，摘要不会，它是示例里的字面值。
+
+构建输入全部公开：基础镜像在 Docker Hub，平台 wheel 已跟踪在
+`docker/agent-runner/wheels/`，四个 harness 引擎与 Claude Code 都在公开 npm / PyPI 上。
+逐项的"外部可得／不可得"清单、确切版本、取法，以及我们没有提供什么，见
+[AGENT_RUNNER_IMAGE.md 的"外部获取路径"一节](AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像)。
+
+你需要自备：一个算力后端能拉到的可写 registry、一次能访问公开 npm/PyPI 的机会（只有 `:full`
+需要），以及你自己的模型凭据。运行配置里用 digest 引用：
+`"image": "{site:user_images}@sha256:<digest>"`，平台拒绝浮动 tag。Gate 的 TCP 连接没有 TLS，
+worker 与控制器之间应是受信网络，或由部署环境提供加密通道。
 
 **完成标准**：`--check-only` 通过；一次短运行里 Agent 完成至少一个模型回合，账本里有对应的
 计量记录。
