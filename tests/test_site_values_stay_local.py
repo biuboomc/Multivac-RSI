@@ -2,8 +2,10 @@
 
 Site values belong in configuration and never in the repository, so the check
 cannot name them: it reads whatever site profiles are on this machine -- they are
-git-ignored -- and looks for their own values in the files git tracks. On a
-machine with no site profile there is nothing to leak and nothing to check.
+git-ignored and live outside the checkout, one per machine -- and looks for their
+own values in the files git tracks. On a machine that records no site values
+there is nothing to leak and nothing to check; on a machine that has them and
+cannot find them, the check refuses rather than reporting every file clean.
 
 A match is not always a mistake: a value may be a word (an account named "admin",
 a port, a one-character root). The check therefore ignores values that are too
@@ -21,6 +23,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -91,8 +94,16 @@ def _repo(path: Path, *, profile: dict | None, tracked: dict[str, str]) -> Path:
     return path
 
 
-def _push(repo: Path, remote: Path, *extra: str):
-    environment = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+def _push(repo: Path, remote: Path, *extra: str, config_home: Path | None = None):
+    """Push, with the per-machine profile directory pinned under the fixture.
+
+    Pinned because the check reads it: left inherited, every one of these
+    assertions would depend on whether the machine running the suite happens to
+    be a deployment. ``<tmp_path>/xdg/rsiplat`` does not exist unless a test
+    makes it, which is the "this machine has no site values" state.
+    """
+    home = repo.parent / "xdg" if config_home is None else config_home
+    environment = dict(os.environ, GIT_TERMINAL_PROMPT="0", XDG_CONFIG_HOME=str(home))
     return subprocess.run(["git", "-C", str(repo), "push", *extra, str(remote), "main"],
                           capture_output=True, text=True, env=environment)
 
@@ -141,15 +152,19 @@ def test_the_hook_lets_a_clean_push_through(guarded):
     assert done.returncode == 0, done.stderr
 
 
-def test_the_hook_says_what_it_cannot_check(guarded):
-    """A checkout with no profile of its own is the gap, and it is named rather
-    than passed over in silence: one of the pushable checkouts on this machine
-    is in exactly that state."""
+def test_the_hook_lets_through_a_machine_that_records_no_site_values(guarded):
+    """Somebody who cloned the repository can still push from it.
+
+    No per-machine directory means this machine was never set up as a deployment,
+    so there is genuinely nothing of anyone's to leak and a pass is the right
+    answer. Named a profile explicitly, the same checkout is refused.
+    """
     repo, remote = guarded(profile=None,
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    assert not (repo.parent / "xdg/rsiplat").exists(), "the fixture's premise"
     done = _push(repo, remote)
-    assert done.returncode == 0
-    assert check.PROFILE_CONFIG in done.stderr + done.stdout
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "records no site values" in done.stderr + done.stdout
     # Named explicitly, the same checkout is refused.
     profile = repo.parent / "elsewhere.json"
     profile.write_text(json.dumps({"schema_version": "rsiplat.site.v1",
@@ -157,6 +172,56 @@ def test_the_hook_says_what_it_cannot_check(guarded):
                        encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "config", check.PROFILE_CONFIG, str(profile)], check=True)
     assert _push(repo, remote).returncode != 0
+
+
+def test_the_hook_refuses_when_a_deployments_profile_cannot_be_found(guarded):
+    """Fail closed: a deployment whose profile went missing is not a clean tree.
+
+    This is the hole the per-machine location closes. The baseline used to live
+    in ``examples/sites`` -- inside the checkout the check guards -- so
+    ``git clean -xdf`` or deleting that directory left the check with no values
+    to look for, and it reported every tracked file clean and exited 0. The
+    values had not gone anywhere; only the check's ability to see them had.
+
+    The per-machine directory is what tells the two apart: it exists here, so
+    this machine holds site values, and the profile is not in it.
+    """
+    repo, remote = guarded(profile=None,
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    (repo.parent / "xdg/rsiplat").mkdir(parents=True)
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "refused" in output, output
+    assert "no site profile found" in output, output
+    assert "carries a site value" not in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+    # Saying so is the way out, and it is the same directory that was the signal.
+    (repo.parent / "xdg/rsiplat" / check.NO_PROFILE_FILE).touch()
+    assert _push(repo, remote).returncode == 0
+
+
+def test_a_profile_outside_the_checkout_survives_cleaning_the_checkout(guarded):
+    """The same leak, found after the checkout's own copy is gone.
+
+    Exactly the sequence that used to disarm the check: put the values where the
+    machine keeps them, take ``examples/sites`` away, and push.
+    """
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    home = repo.parent / "xdg/rsiplat"
+    home.mkdir(parents=True)
+    (home / check.PROFILE_FILE).write_text(
+        (repo / "examples/sites/local.json").read_text(encoding="utf-8"), encoding="utf-8")
+    shutil.rmtree(repo / "examples/sites")
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "deployment-seventeen" in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
 
 
 def test_the_installer_only_sets_one_thing(tmp_path):

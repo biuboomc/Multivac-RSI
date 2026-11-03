@@ -10,12 +10,21 @@ such as the storage root, model gateway and image registries; a config names one
 as ``{site:NAME}`` and ``bind_values`` fills it in. ``values.agent_runner_image``
 is the one value the platform knows by name: this deployment's digest-pinned
 agent-runner, which every example configuration names as
-``{site:agent_runner_image}`` rather than writing a digest of its own. A site
-profile is local to its deployment and is not committed.
+``{site:agent_runner_image}`` rather than writing a digest of its own.
+
+A site profile is local to its deployment and is not committed. It lives
+*outside* every checkout, at ``$XDG_CONFIG_HOME/rsiplat/site.json`` (by default
+``~/.config/rsiplat/site.json``), beside the credential files it names. One
+profile per machine is the point: a checkout is disposable -- a fresh worktree, a
+``git clean -xdf``, a frozen snapshot -- and the deployment it sits on is not, so
+a profile kept inside a checkout becomes as many profiles as there are checkouts
+and they drift. ``find_profiles`` is the one resolver; everything that needs a
+profile without being handed one goes through it.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Mapping
@@ -45,6 +54,115 @@ SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_
 AGENT_RUNNER_IMAGE_VALUE = "agent_runner_image"
 VALUE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 VALUE_PLACEHOLDER = re.compile(r"\{site:([a-z][a-z0-9_]*)\}")
+
+# ------------------------------------------------------- where the profile is
+
+#: The per-machine directory holding this deployment's own state: the profile
+#: and the credential files it names. Outside every checkout on purpose.
+CONFIG_DIR_NAME = "rsiplat"
+#: The one profile a machine has.
+PROFILE_FILE = "site.json"
+#: An operator who has decided this machine holds no deployment values writes
+#: this, so "none" is something the machine states rather than something a
+#: caller infers from an absence.
+NO_PROFILE_FILE = "no-site-profile"
+#: Names profiles explicitly, ``os.pathsep``-separated. Set and empty means
+#: "this machine has none, deliberately" -- what a clone in CI wants.
+PROFILE_ENV = "RSIPLAT_SITE_PROFILE"
+#: Where profiles used to live, inside the checkout. Still read, so the
+#: checkouts that have one -- and the runs they launched -- keep working, and so
+#: a leak check still searches for their values. Never the committed template,
+#: which carries placeholder values on purpose.
+LEGACY_DIR = "examples/sites"
+TEMPLATE_NAME = "example.json"
+
+#: What ``find_profiles`` concluded. ``UNKNOWN`` is the one a caller must not
+#: treat as ``DECLARED_NONE``: nothing was found and nothing was said, so an
+#: answer reached from it was reached by reading nothing.
+FOUND = "found"
+DECLARED_NONE = "declared-none"
+UNKNOWN = "unknown"
+
+
+def config_home(environ: Mapping | None = None) -> Path:
+    """The per-machine rsiplat directory, honouring ``XDG_CONFIG_HOME``."""
+    environ = os.environ if environ is None else environ
+    return Path(environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / CONFIG_DIR_NAME
+
+
+def machine_profile(environ: Mapping | None = None) -> Path:
+    """Where this machine's profile belongs, whether or not it is there."""
+    return config_home(environ) / PROFILE_FILE
+
+
+def legacy_profiles(root: str | Path) -> list[Path]:
+    """The in-checkout profiles a checkout still carries, template excluded."""
+    directory = Path(root) / LEGACY_DIR
+    if not directory.is_dir():
+        return []
+    return [path for path in sorted(directory.glob("*.json")) if path.name != TEMPLATE_NAME]
+
+
+def find_profiles(root: str | Path | None = None, *, environ: Mapping | None = None,
+                  extra: tuple | list = ()) -> tuple[list[Path], str, list[Path]]:
+    """``(profiles, state, searched)`` -- this machine's site profiles.
+
+    Searched in order: ``PROFILE_ENV``, the per-machine profile, ``extra`` (a
+    caller's own sources, such as a checkout's ``git config``), then ``root``'s
+    legacy in-checkout copies. ``state`` is one of ``FOUND``, ``DECLARED_NONE``
+    or ``UNKNOWN``, and the third is the whole point of returning it:
+
+    * ``FOUND`` -- at least one profile to read.
+    * ``DECLARED_NONE`` -- this machine says it has no site values. Either the
+      per-machine directory does not exist at all, which is a clone on a machine
+      that was never set up as a deployment, or it exists and holds
+      ``NO_PROFILE_FILE``, which an operator wrote on purpose.
+    * ``UNKNOWN`` -- the directory exists, so this machine *was* set up, but the
+      profile is not in it and nothing says it should not be. The baseline went
+      missing. A caller that would otherwise approve something must refuse.
+
+    The discriminator between the last two is the per-machine directory, and it
+    works because nothing a checkout does can create or remove it: ``git clean
+    -xdf``, deleting ``examples/sites``, making a worktree and freezing a
+    snapshot all leave it exactly as it was.
+    """
+    environ = os.environ if environ is None else environ
+    searched: list[Path] = []
+    named = environ.get(PROFILE_ENV)
+    if named is not None:
+        if not named.strip():
+            return [], DECLARED_NONE, searched
+        paths = [Path(part).expanduser() for part in named.split(os.pathsep) if part]
+        searched += paths
+        present = [path for path in paths if path.is_file()]
+        # Named and not there is a mistake, not an absence.
+        return present, (FOUND if present else UNKNOWN), searched
+    home = config_home(environ)
+    one = machine_profile(environ)
+    searched.append(one)
+    found = [one] if one.is_file() else []
+    for path in extra:
+        searched.append(Path(path))
+        if Path(path).is_file():
+            found.append(Path(path))
+    if root is not None:
+        for path in legacy_profiles(root):
+            searched.append(path)
+            found.append(path)
+    if found:
+        return found, FOUND, searched
+    if (home / NO_PROFILE_FILE).exists() or not home.exists():
+        return [], DECLARED_NONE, searched
+    return [], UNKNOWN, searched
+
+
+def where_to_put_one(environ: Mapping | None = None) -> str:
+    """The sentence a caller prints when it has no profile to read."""
+    return ("put this deployment's profile at %s (cp examples/sites/%s there and fill "
+            "it in), name one with %s=/path/to/site.json, or -- on a machine that has no "
+            "site values -- record that: touch %s"
+            % (machine_profile(environ), TEMPLATE_NAME, PROFILE_ENV,
+               config_home(environ) / NO_PROFILE_FILE))
 
 
 def load_site(path: str | Path) -> dict:

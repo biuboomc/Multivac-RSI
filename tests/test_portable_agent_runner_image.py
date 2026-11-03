@@ -253,10 +253,11 @@ def can_run(image: str, harness: str) -> bool:
 def site_profiles() -> list[Path]:
     """This deployment's own profiles: every site file but the committed template.
 
-    Found by what is in the directory rather than by name, because a profile is
-    named after the deployment it belongs to and is not committed.
+    Resolved rather than globbed, because the profile lives outside the checkout:
+    one per machine, plus whatever leftover copies a checkout still carries.
     """
-    return sorted(p for p in (ROOT / "examples/sites").glob("*.json") if p.name != "example.json")
+    from rsiplat.site_profile import find_profiles
+    return list(find_profiles(ROOT)[0])
 
 
 def test_one_runner_build_holds_a_binary_for_every_engine_the_platform_ships():

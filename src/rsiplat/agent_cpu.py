@@ -35,7 +35,9 @@ _UNBOUND_SITE_VALUE = re.compile(r"\{site:[a-z][a-z0-9_]*\}")
 _MISSING_IMAGE_HELP = (
     "agent runner image is required, and the platform has no default registry. "
     f"Either set values.{AGENT_RUNNER_IMAGE_VALUE} in your site profile -- copy "
-    "examples/sites/example.json to examples/sites/<name>.json, which is git-ignored, "
+    "examples/sites/example.json to this machine's profile "
+    "($XDG_CONFIG_HOME/rsiplat/site.json, by default ~/.config/rsiplat/site.json, "
+    "which is outside every checkout and not committed), "
     f'and write "image": "{{site:{AGENT_RUNNER_IMAGE_VALUE}}}" in agent.worker.image '
     f"-- or leave agent.worker.image out and export {_AGENT_RUNNER_IMAGE_ENV}. "
     "Either way the reference must be digest-pinned: <repository>@sha256:<digest>."
@@ -63,7 +65,7 @@ def assert_image_digest_pinned(image: str) -> str:
         raise ValueError(
             f"agent runner image {img!r} still carries the unbound site placeholder "
             f"{unbound.group(0)}. A launch fills it from the site profile's values; add "
-            f"that name to examples/sites/<name>.json, or pass the reference directly."
+            f"that name to this machine's site profile, or pass the reference directly."
         )
     if "@sha256:" not in img:
         raise ValueError(

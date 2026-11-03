@@ -8,8 +8,13 @@
 
 部署过程中任何时候都不能违反：
 
-1. **站点值不进仓库。** 存储根目录、主机地址、网关、镜像仓库、项目或计费组名称只写在
-   `examples/sites/<站点>.json`（已被 git 忽略）。提交的运行配置和配置片段只用 `{site:NAME}` 引用。
+1. **站点值不进仓库，也不进任何 checkout。** 存储根目录、主机地址、网关、镜像仓库、项目或
+   计费组名称只写在**每台机器一份**的站点配置
+   `$XDG_CONFIG_HOME/rsiplat/site.json`（默认 `~/.config/rsiplat/site.json`，与
+   `credential_files` 指向的凭据文件放在一起）。提交的运行配置和配置片段只用 `{site:NAME}` 引用。
+   放在 checkout 里曾经是默认做法，但 checkout 是一次性的（新 worktree、`git clean -xdf`、
+   冻结快照），于是一份配置变成了每个 checkout 一份并各自漂移；`rsiplat.site_profile.find_profiles`
+   仍会读 checkout 里遗留的 `examples/sites/*.json`，但优先用机器那一份。
 2. **凭据不进仓库、不进命令行参数、不进日志。** 凭据文件的路径写在站点配置的 `credential_files` 里，
    启动器只把文件内容读进控制器进程的环境变量。不要 `echo` 凭据，不要把它们传给子命令的 argv。
 3. **不写任务专用代码。** 新任务写任务包和运行配置；新的评测种类写成可复用的注册插件。
@@ -56,10 +61,13 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 ## 3. 写站点配置
 
 ```bash
-cp examples/sites/example.json examples/sites/my-site.json
+mkdir -p ~/.config/rsiplat
+cp examples/sites/example.json ~/.config/rsiplat/site.json
+chmod 600 ~/.config/rsiplat/site.json
 ```
 
-`examples/sites/*.json` 除模板外都被 git 忽略。按第 1 节的答案填写：
+每台机器一份，放在所有 checkout 之外；`examples/sites/*.json` 除模板外仍被 git 忽略且仍会被读到，
+但那是迁移前的位置，不要再新建。按第 1 节的答案填写：
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
@@ -85,9 +93,16 @@ cp examples/sites/example.json examples/sites/my-site.json
 **完成标准**：
 
 ```bash
-python -c "from rsiplat.site_profile import load_site; load_site('examples/sites/my-site.json')"
-git status --short examples/sites/   # 不应出现 my-site.json
+python -c "from rsiplat.site_profile import load_site, machine_profile; load_site(machine_profile())"
+python -c "from rsiplat.site_profile import find_profiles; print(find_profiles('.')[1])"  # found
+git status --short examples/sites/   # 应该没有输出
+python3 scripts/site_leak_check.py   # 必须给出结论，不能说找不到配置
 ```
+
+没有站点值的机器（比如外部用户刚 clone 下来跑测试）不需要做任何事：`~/.config/rsiplat`
+不存在就说明这台机器不是部署机，检查会通过。已经是部署机、但配置找不到了，检查会**拒绝**
+而不是放行——这两种情况的区别就是那个目录在不在，而 checkout 做什么都改不了它。
+确实没有站点值却又有这个目录的机器，用 `touch ~/.config/rsiplat/no-site-profile` 明说。
 
 ### 3.1 装上推送前的防护
 

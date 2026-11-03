@@ -46,19 +46,25 @@ class ControlError(RuntimeError):
 def site_profile(path: Path | None = None) -> tuple[Path, dict]:
     """The site this console acts on, and its profile.
 
-    The same discovery the listing uses: a profile the deployment keeps locally,
-    never the committed template, which carries placeholder values on purpose.
+    The same discovery the listing uses, and the same one profile per machine
+    (``rsiplat.site_profile.find_profiles``) rather than one per checkout, so a
+    console in any checkout on this host acts on the same values. An explicit
+    path still wins, which is how a run launched against a profile of its own --
+    a frozen snapshot replaying one, say -- keeps working.
     """
-    from rsiplat.site_profile import load_site
+    from rsiplat.site_profile import find_profiles, load_site, where_to_put_one
 
-    candidates = [path] if path else [p for p in sorted((REPO / "examples" / "sites").glob("*.json"))
-                                      if p.name != "example.json"]
+    if path:
+        candidates = [Path(path)]
+    else:
+        candidates, _state, _searched = find_profiles(REPO)
     for candidate in candidates:
         try:
             return Path(candidate), load_site(candidate)
         except (OSError, ValueError):
             continue
-    raise ControlError("no usable site profile; pass one with --site")
+    raise ControlError("no usable site profile; pass one with --site, or "
+                       + where_to_put_one())
 
 
 def examples(repo: Path | None = None) -> list[str]:
