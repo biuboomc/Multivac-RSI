@@ -19,6 +19,7 @@ import pytest
 
 from rsiplat.child_runs import merge_overlay
 from rsiplat.run_config import RunConfig, main
+from test_portable_agent_runner_image import can_run, engine_binaries
 from test_run_config import setup_config
 
 FRAGMENTS = Path(__file__).parents[1] / "examples/config_fragments"
@@ -129,7 +130,16 @@ def _agent_blocks(obj: object, path: str = ""):
 
 @pytest.mark.parametrize("fragment", fragments(), ids=lambda p: p.stem)
 def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
-    """A fragment that switches agent.harness must pin agent.worker.image.
+    """A fragment that switches agent.harness must name an image that can run it.
+
+    Pinning an image is no longer the whole of it. One agent-runner serves every
+    engine, so a fragment writes ``{site:agent_runner_image}`` and the deployment
+    decides which build that is. What a fragment can still get wrong is naming a
+    *task's* image, which carries a solver toolchain plus whichever harness that
+    build happened to include. So the check is the property the pin was standing in
+    for: the image this fragment names is recorded to hold a binary that starts the
+    harness it selects, and naming no image still fails, because an image chosen
+    for another engine is not a record of anything.
 
     epfl6_layer_opus55 set harness: claude-code and no image, so the
     layer agents of epfl6-layered-20261102b kept the run config's default
@@ -144,8 +154,14 @@ def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
     patches = json.loads(fragment.read_text(encoding="utf-8"))
     for patch in patches if isinstance(patches, list) else [patches]:
         for where, agent in _agent_blocks(patch):
-            if not agent.get("harness"):
+            harness = agent.get("harness")
+            if not harness:
                 continue
             image = (agent.get("worker") or {}).get("image")
-            assert image, (f"{fragment.name} selects harness "
-                           f"{agent['harness']!r} at {where} and pins no worker image")
+            assert image, (f"{fragment.name} selects harness {harness!r} at {where} and names "
+                           "no image, so it runs on whatever the run config pinned for some "
+                           "other engine")
+            assert can_run(image, harness), (
+                f"{fragment.name} selects harness {harness!r} at {where} on an image recorded "
+                f"to hold none of {sorted(engine_binaries(harness))}; see RUNNER_BUILDS and "
+                "SOLVER_BUILDS in tests/test_portable_agent_runner_image.py")

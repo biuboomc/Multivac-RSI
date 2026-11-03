@@ -53,7 +53,7 @@
                   "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
                 },
                 "worker": {
-                  "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+                  "image": "{site:agent_runner_image}"
                 }
               }
             },

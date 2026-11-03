@@ -170,8 +170,8 @@
     },
     "harness_model": "platform-owned",
     "lease_images": {
-      "env": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
-      "worker": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+      "env": "rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339",
+      "worker": "rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
     }
   }
 }

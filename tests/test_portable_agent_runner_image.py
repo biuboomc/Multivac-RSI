@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from rsiplat.agent_cpu import assert_image_digest_pinned, resolve_agent_runner_image
+from rsiplat.child_runs import merge_overlay
 from rsiplat.run_config import RunConfig
 from rsiplat.site_profile import AGENT_RUNNER_IMAGE_VALUE, bind_values, load_site
 from site_examples import SITE, example
@@ -171,3 +172,197 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
         assert RUNNER_BY_DIGEST not in image, (
             f"{path.name} pins the shared agent-runner at {where}; write "
             f"{{site:{AGENT_RUNNER_IMAGE_VALUE}}} so one site value serves every example")
+
+
+#: What each agent-runner build holds on PATH, from running it:
+#: ``docker run --rm --entrypoint sh <build> -c 'command -v claude codex dsh
+#: opencode pi'`` (2026-11-03). ``THE_RUNNER`` is the one build a deployment now
+#: names. The retired build stays recorded because the single thing that
+#: separated them -- a ``claude`` binary -- is what epfl6-layered-20261102b turned
+#: on, and a record holding only the survivor could no longer say so.
+THE_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+RUNNER_BUILDS = {
+    THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    RETIRED_RUNNER: frozenset({"codex", "dsh", "opencode", "pi"}),
+}
+#: A task's own solver image, measured the same way. A configuration may select a
+#: harness on one of these instead of on the runner, because the image carries the
+#: task's solver toolchain as well as a harness -- and only some of them were built
+#: with Claude Code. Pairing claude-code with one of the five that hold no
+#: ``claude`` is the incident again on an image no site value can correct.
+SOLVER_BUILDS = {
+    "04fe9040bf36dadd62c79124128d21c078c2d2c4e006f7481ff403cf126ec465":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "1cad8bbee04ba52722fd6487fd7eb6516103ae4c4a6dd7bee65f32fe9b849f29":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "67594caf9cbc24ea25dc7ada3023e83962543b12c29c0ceb1e7b0b087ce61af9":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "85a8832f11766df3cf68b87b95b3f2e45ea50155d176314ade1a53d4687a24f7":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "f6f412e55f5303381fe4f9e3f1f70cf642afaca6d8dce57c7305d10fc3025723":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0":
+        frozenset({"codex", "dsh", "opencode", "pi"}),
+    "5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6":
+        frozenset({"codex", "dsh", "opencode", "pi"}),
+    "b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a":
+        frozenset({"codex", "dsh", "opencode", "pi"}),
+    "bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679":
+        frozenset({"codex", "dsh", "opencode", "pi"}),
+    "f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8":
+        frozenset({"codex", "dsh", "opencode", "pi"}),
+}
+#: The site value as an example writes it, before a profile binds it.
+RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
+
+
+def engine_binaries(harness: str) -> frozenset:
+    """The binaries, any one of which starts the engine ``harness`` selects."""
+    from rsiplat.harness_engine import harness_engines
+    engine = harness_engines().get(harness)
+    assert engine is not None, f"{harness!r} is not a registered harness engine"
+    return frozenset(engine.binary_candidates)
+
+
+def recorded_binaries(image: str) -> frozenset | None:
+    """What ``image`` is recorded to hold, or ``None`` for a build nobody measured.
+
+    ``{site:agent_runner_image}`` is credited with the one runner build: that
+    placeholder is how an example says "whatever this deployment's runner is", and
+    :func:`test_the_runner_a_profile_names_is_a_build_that_was_measured` is what
+    holds a profile to a build somebody ran.
+    """
+    if image == RUNNER_PLACEHOLDER:
+        return RUNNER_BUILDS[THE_RUNNER]
+    digest = image.rsplit("@sha256:", 1)[-1] if "@sha256:" in image else ""
+    return SOLVER_BUILDS.get(digest) or RUNNER_BUILDS.get(digest)
+
+
+def can_run(image: str, harness: str) -> bool:
+    """Whether ``image`` is recorded to hold a binary that starts ``harness``."""
+    candidates = engine_binaries(harness)
+    if not candidates:
+        return True  # an in-process SDK engine needs nothing on PATH
+    recorded = recorded_binaries(image)
+    return bool(recorded and candidates & recorded)
+
+
+def site_profiles() -> list[Path]:
+    """This deployment's own profiles: every site file but the committed template.
+
+    Found by what is in the directory rather than by name, because a profile is
+    named after the deployment it belongs to and is not committed.
+    """
+    return sorted(p for p in (ROOT / "examples/sites").glob("*.json") if p.name != "example.json")
+
+
+def test_one_runner_build_holds_a_binary_for_every_engine_the_platform_ships():
+    """One agent-runner is only enough if it can start every engine in the registry.
+
+    Two builds existed because the older one had no ``claude``, so selecting
+    claude-code meant pinning a second digest by hand in fifteen places -- and
+    getting it wrong once. Collapsing them rests on the surviving build being a
+    superset, which is a fact about that image and the registry together: a sixth
+    shipped engine whose binary the runner does not hold would reopen exactly the
+    gap, so the two are compared here instead of assumed to have stayed in step.
+    """
+    from rsiplat.harness_engine import BUILTIN_ENGINES
+    held = RUNNER_BUILDS[THE_RUNNER]
+    for harness in BUILTIN_ENGINES:
+        candidates = engine_binaries(harness)
+        assert not candidates or candidates & held, (
+            f"the agent-runner holds none of {sorted(candidates)}, so a configuration that "
+            f"selects the shipped engine {harness!r} cannot start it; either the runner build "
+            f"gains the binary or {harness!r} needs an image of its own")
+
+
+def test_the_retired_runner_is_why_the_site_value_had_to_move():
+    """The incident as data: the old default could not run claude-code.
+
+    Kept as a check rather than a comment so the two builds cannot later be
+    described as interchangeable. Everything the retired build held the surviving
+    one holds too, which is what made collapsing them safe rather than a trade.
+    """
+    assert "claude" not in RUNNER_BUILDS[RETIRED_RUNNER]
+    assert engine_binaries("claude-code") & RUNNER_BUILDS[THE_RUNNER]
+    assert RUNNER_BUILDS[RETIRED_RUNNER] < RUNNER_BUILDS[THE_RUNNER], "the kept build is a superset"
+
+
+def test_a_configuration_that_selects_claude_code_lands_on_an_image_holding_claude():
+    """Inheriting the deployment's runner is safe for claude-code now, and was not.
+
+    Selecting a harness and leaving the image to the site value is the shape that
+    failed: while a profile named the retired build it resolved to an agent-runner
+    with no ``claude``, every turn returned "claude-code engine is not installed",
+    and fifteen hand-pinned digests were the workaround. With one runner the
+    inheritance is correct on its own, for this engine and for every other.
+    """
+    from rsiplat.harness_engine import BUILTIN_ENGINES
+    unbound = json.loads(AN_EXAMPLE.read_text(encoding="utf-8"))
+    composed = merge_overlay(unbound, {"agent": {"harness": "claude-code"}})
+    image = composed["agent"]["worker"]["image"]
+    assert image == RUNNER_PLACEHOLDER, "the example must leave the image to the deployment"
+    assert can_run(image, "claude-code"), (
+        "a configuration that selects claude-code and inherits the deployment's runner "
+        "resolves to an image that holds no claude")
+    for harness in BUILTIN_ENGINES:
+        assert can_run(image, harness), f"the one runner cannot start {harness!r}"
+
+
+@pytest.mark.parametrize("profile", site_profiles(), ids=lambda p: p.stem)
+def test_the_runner_a_profile_names_is_a_build_that_was_measured(profile: Path):
+    """A deployment's own profile must name a runner whose contents are known.
+
+    The examples say ``{site:agent_runner_image}`` and the digest lives in the
+    profile, so this is the one place a profile can be held to a build somebody
+    ran. A deployment that builds its own runner records what it holds in
+    RUNNER_BUILDS; pointing the value at an unmeasured digest is how a
+    configuration quietly gets an image that cannot start the harness it selects.
+    """
+    named = load_site(profile).get("values", {}).get(AGENT_RUNNER_IMAGE_VALUE)
+    if named is None:
+        pytest.skip("this profile names no agent-runner")
+    digest = named.rsplit("@sha256:", 1)[-1]
+    assert digest in RUNNER_BUILDS, (
+        f"{profile.name} names an agent-runner @sha256:{digest[:12]} that no entry in "
+        "RUNNER_BUILDS records; run the image and record what it holds")
+    assert digest == THE_RUNNER, (
+        f"{profile.name} still names the retired runner @sha256:{digest[:12]}; the one "
+        f"build is @sha256:{THE_RUNNER[:12]}")
+
+
+def _harness_blocks(obj, path: str = ""):
+    """Every agent block that selects a harness, base_patch blocks included."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key == "agent" and isinstance(value, dict) and value.get("harness"):
+                yield path + "agent", value
+            yield from _harness_blocks(value, f"{path}{key}.")
+    elif isinstance(obj, list):
+        for index, value in enumerate(obj):
+            yield from _harness_blocks(value, f"{path}{index}.")
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "examples/run_configs").glob("*.json")),
+                         ids=lambda p: p.stem)
+def test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it(path: Path):
+    """The fragment rule reaches into a run configuration's base_patch too.
+
+    ``test_no_run_configuration_pins_the_shared_runner_by_digest`` reads
+    ``agent.worker.image`` and ``lease_images`` only, which is how fifteen
+    hand-pinned digests sat in ``task_setup.options.evaluation.options.base_patch``
+    without any test seeing them. A layer's agent block chooses a harness exactly
+    as a fragment does, so it answers for its image the same way; naming none is
+    allowed here and nowhere else, because a run configuration may leave the image
+    to ``RSI_AGENT_RUNNER_IMAGE``.
+    """
+    for where, agent in _harness_blocks(json.loads(path.read_text(encoding="utf-8"))):
+        image = (agent.get("worker") or {}).get("image")
+        if not image:
+            continue  # the documented environment fallback
+        assert can_run(image, agent["harness"]), (
+            f"{path.name} selects harness {agent['harness']!r} at {where} on an image recorded "
+            f"to hold none of {sorted(engine_binaries(agent['harness']))}")

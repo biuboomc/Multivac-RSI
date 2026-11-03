@@ -20,7 +20,9 @@ Agent 用普通的 `ssh`/`scp`/`sftp`/`rsync` 登录单元自己的 sshd，会�
 - Agent 所在的工作镜像要有 `ssh`、`ssh-keygen`（`rsync` 可选）。`python:3.12-slim` 底的
   agent-runner 镜像没有，`rsiplat ssh` 会报 `No such file or directory`；用
   `docker/agent-runner/Dockerfile.tools` 在已钉死的镜像上加 openssh-client 和 rsync
-  （示例配置已换成这样派生出的 `rsiplat-agent-runner@sha256:e3b81a22…`）。
+  （示例配置经站点配置的 `values.agent_runner_image` 指向这样派生出的
+  `rsiplat-agent-runner@sha256:5e94acc8…`，它是在那个加了 openssh-client 和 rsync 的构建上
+  再加一个 `claude` 得到的，`ssh` / `ssh-keygen` / `rsync` 都还在）。
 
 ## 使用
 

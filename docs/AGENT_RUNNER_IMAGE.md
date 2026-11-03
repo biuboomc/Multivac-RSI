@@ -152,10 +152,16 @@ docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/rsiplat-agent-r
 shell 里留下的旧变量悄悄换掉。
 
 选 harness 的配置片段（`agent_claude_code`、`agent_codex`、`agent_ai4ai_*`、`epfl6_layer_opus55`
-及几个 `layered_*_setup` 的 `base_patch`）仍然各自钉死镜像：选引擎就是选一个装了那个引擎的
-镜像（`tests/test_config_fragments.py`）。它们钉的是本部署的另一个构建
-（`@sha256:5e94acc8`，比运行配置的默认镜像多装了 claude），所以用这些片段的外部用户还要改那
-一行，或者把它也换成 `{site:agent_runner_image}`。
+及几个 `layered_*_setup` 的 `base_patch`）也写 `{site:agent_runner_image}`。曾经它们各自钉死
+本部署的第二个构建（`@sha256:5e94acc8`，比当时的默认镜像多一个 `claude`），一共十五处；现在
+只有一个 agent-runner，五个引擎的二进制都在里面，所以片段不再需要自己的摘要，外部用户一行
+都不用改。
+
+选引擎仍然是选一个装了那个引擎的镜像，只是这件事现在由站点配置的那一个值回答。片段若要钉
+**任务自己的**镜像（`{site:user_images}@sha256:…`，带 solver 工具链），那就得是一个确实装了
+所选 harness 的构建：`tests/test_portable_agent_runner_image.py` 的 `RUNNER_BUILDS` /
+`SOLVER_BUILDS` 记着每个构建实测装了哪些 harness 二进制，`tests/test_config_fragments.py`
+和 `test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it` 据此检查。
 
 ### 我们还没有提供的
 
@@ -164,9 +170,10 @@ shell 里留下的旧变量悄悄换掉。
 - **`vendor/` 的 lock 文件。** 上表的版本是从本部署当前镜像里实测出来的（`rsi.tip_sha`
   标签只记平台 tip，不记 harness 版本），仓库里没有一份可被校验的 vendor 清单；除 `bwrap`
   以外的 vendor 二进制也没有钉死的哈希。
-- **配置片段里的摘要。** 运行配置已经是 `{site:agent_runner_image}`，但选 harness 的片段还
-  各自钉死本部署的另一个构建（`@sha256:5e94acc8`）。两个摘要留哪一个是部署自己的决定，所以
-  这里没有替外部用户选；用到这些片段就还要改一行。
+- **一个以上的 agent-runner 构建。** 这里只剩一个（`claude-code-2.1.306`，`@sha256:5e94acc8`，
+  在旧的 `ssh-tools-20261020` 上只多三层：`COPY claude` + `chmod` + `LABEL`，`docker history`
+  可核）。运行配置、配置片段和任务包现在都只认这一个；外部用户同样只需要一个构建，但它必须
+  装齐五个引擎的二进制，否则选 harness 又会落到一个起不来的镜像上。
 - **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
