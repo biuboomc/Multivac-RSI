@@ -323,11 +323,19 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
 - 控制机 `/` 已经 100% 满（约 800M 可用、约 1.5M inode 可用）。**只开一个 basetemp，
   用完删掉**，前后都 `df -i /`。
 - 改过 `src/` 就要重建 wheel：
-  `pip wheel . -w docker/agent-runner/wheels --no-deps`（`TMPDIR` 指到自己的
-  basetemp），`tests/test_agent_runner_wheel_contract.py` 是逐字节比对。
+  `pip wheel . -w docker/agent-runner/wheels --no-deps`，`TMPDIR` 指到 **tmpfs**
+  （例如 `/tmp` 下自己的目录）。不要指到共享卷上的 basetemp：pip 的隔离构建环境在
+  fuse/virtiofs 上建不起来，报 `OSError(19, 'No such device')`。
+  `tests/test_agent_runner_wheel_contract.py` 是逐字节比对。
   这个 worktree 是多个 agent 共用的，wheel 里会同时包含别人未提交的 `src/` 改动；
   比对的是 wheel 与**工作区** `src/`，所以这样仍然通过。
-- `src/rsiplat.egg-info/` 被 gitignore，但测试靠它解析 entry point。
-  新增 entry-point group 之后必须重新生成它，否则 `plugin_reference.resolve` 找不到。
+- `src/rsiplat.egg-info/` 被 gitignore，但测试靠它解析 entry point。新增
+  entry-point group 之后必须重新生成它（`pip wheel` 顺带就生成了），否则
+  `plugin_reference.resolve` 找不到。**harness engine 是例外**：平台自带的 engine
+  列在代码里的 `BUILTIN_ENGINES`（`src/rsiplat/harness_engine.py`），
+  `rsiplat.harness_engines` entry-point group 只能**追加**平台没带的 engine，不能
+  替换自带的。自带 engine 不需要 egg-info——正是因为 metadata 到不了 worker：
+  worker 镜像里的 rsiplat 元数据没有这个 group 时，`load_harness_engine` 曾经一个
+  engine 都注册不出来，运行以 `ValueError: unknown harness` 开场。
 - 提交前跑 `PYTHONPATH=src python scripts/site_leak_check.py`。
 - `.pytest_cache` 是这个 worktree 里所有 agent 共用的，`--lf` 不可信。

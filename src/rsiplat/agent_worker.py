@@ -97,7 +97,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             # replacement for the first.
             original = report.get("agent_report", report)
             report = {**report, "ok": False, "stop": "evidence_capture_error", "agent_report": original,
-                      "agent_stop": report.get("stop")}
+                      "agent_stop": report.get("agent_stop") or report.get("stop")}
         report["native_evidence"] = native
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
             ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
@@ -106,7 +106,8 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
         path=evidence/'native_checkpoint/retention_receipt.json'
         checkpoint=json.loads(path.read_text()) if path.is_file() else {'ok':False,'retained':False}
         if spec.evidence.native_checkpoint=='required' and checkpoint.get('retained') is not True:
-            report={**report,'ok':False,'stop':'checkpoint_capture_error','agent_report':report.get('agent_report',dict(report))}
+            report={**report,'ok':False,'stop':'checkpoint_capture_error','agent_report':report.get('agent_report',dict(report)),
+                'agent_stop':report.get('agent_stop') or report.get('stop')}
         report['native_checkpoint']={key:checkpoint[key] for key in ('ok','retained','archive_sha256','session_sha256','minimum_seq') if key in checkpoint}
         journal.append('native_checkpoint_retained',session_id=spec.session_id,engine=spec.harness,
             ok=checkpoint.get('retained') is True,archive_sha256=checkpoint.get('archive_sha256'),minimum_seq=checkpoint.get('minimum_seq'))

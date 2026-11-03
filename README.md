@@ -293,6 +293,7 @@ tests/                 单元、协议一致性与端到端替身测试
 
 ## 📚 Documentation
 
+- [**已知问题（发布前先读这一页）**](docs/KNOWN_ISSUES.md)
 - [部署指南（私有环境、算力接口、设备注册）](docs/DEPLOYMENT_GUIDE.md)
 - [配置说明与全部示例](examples/run_configs/README.md)
 - [启动入口与插件接口](docs/CONFIGURED_RUN_ENTRY.md)
@@ -324,7 +325,9 @@ Claude Code。运行配置用 digest 引用镜像（`{site:…}@sha256:…`）�
 
 ## 🤝 Contributing
 
-1. 从 `main` 建分支，提交前运行 `python -m pytest -q`。
+1. 从 `main` 建分支，提交前运行 `python -m pytest`（不要再加 `-q`：配置里的
+   `addopts` 已经不带它，自己再加一个会变成 `-qq`，那样 pytest 连最后那行
+   `N passed in Xs` 都不打印）。
 2. 改动 `src/rsiplat` 中 worker 会用到的代码时，同步重建 `docker/agent-runner/wheels/` 下的 wheel，
    单独提交。
 3. 提交 Pull Request，说明行为变化与验证方式。

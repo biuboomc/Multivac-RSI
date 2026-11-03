@@ -415,3 +415,110 @@ def test_a_site_may_record_where_a_browser_reaches_its_ports(tmp_path):
         path.write_text(json.dumps({**site(tmp_path), "web_public_base": bad}), encoding="utf-8")
         with pytest.raises(ValueError):
             module.load_site(path)
+
+
+def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None):
+    """main() without a git archive, a plugin check or a controller."""
+    # No storage section: a tmp_path runs root is never above a deployment's floor.
+    profile = {name: value for name, value in site(tmp_path).items() if name != "storage"}
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(module, "load_site", lambda path: profile)
+    monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
+    monkeypatch.setattr(module, "controller_env", lambda given, snap, run_id: {})
+
+    class _Checked:
+        returncode = check_rc
+
+    class _Started:
+        pid = 4242
+
+    def check(argv, **kwargs):
+        Path(kwargs["cwd"], "check.log")  # the caller opened it; the check writes nothing here
+        return _Checked()
+
+    monkeypatch.setattr(module.subprocess, "run", check)
+    monkeypatch.setattr(module.subprocess, "Popen",
+                        lambda *args, **kwargs: (started.append(kwargs) if started is not None else None)
+                        or _Started())
+    return profile
+
+
+@pytest.mark.parametrize("check_rc,argv,code", [(0, ["--check-only"], 0), (1, [], 1), (1, ["--check-only"], 1)])
+def test_a_check_that_does_not_launch_leaves_the_run_id_free(tmp_path, monkeypatch, check_rc, argv, code):
+    """A pre-check used to claim the record directory before deciding anything.
+
+    --check-only and every failed check consumed the run id: the console's own
+    offer -- check, ask, then launch the same id -- was refused by its second
+    step, and a configuration that failed its check could only be retried under
+    a new name.
+    """
+    module = launcher()
+    profile = _staged_launch(module, monkeypatch, tmp_path, check_rc=check_rc)
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-chk"] + argv) == code
+    records = Path(profile["records_root"])
+    assert not (records / "run-chk").exists()
+    # Not even the staging directory: no trace at all.
+    assert list(records.iterdir()) == []
+
+
+def test_a_real_launch_records_the_run_and_still_refuses_a_second_one(tmp_path, monkeypatch):
+    module = launcher()
+    started: list = []
+    profile = _staged_launch(module, monkeypatch, tmp_path, started=started)
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-go"]) == 0
+    launch_dir = Path(profile["records_root"]) / "run-go"
+    assert len(started) == 1
+    for name in ("launch.json", "launch_inputs.json", "check.log", "controller.json", "controller.log"):
+        assert (launch_dir / name).is_file(), name
+    assert json.loads((launch_dir / "launch.json").read_text(encoding="utf-8"))["run_dir"].endswith("run-go")
+    # The record directory is the claim, so the name cannot be taken twice.
+    with pytest.raises(SystemExit, match="already exists"):
+        module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-go"])
+
+
+def test_a_reused_snapshot_must_still_be_the_commit_it_names(tmp_path, monkeypatch):
+    """A snapshot was reused on its name alone; existence was the whole check.
+
+    platform-snapshot-4e3e3479 had an src/rsiplat.egg-info written into it by
+    hand as a workaround, so every later launch at that commit would have run a
+    tree that is not the commit it reports, and said nothing about it.
+    """
+    import subprocess
+    module = launcher()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    (repo / "src").mkdir()
+    (repo / "src/rsiplat.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "src/rsiplat.py")
+    git("-c", "commit.gpgsign=false", "commit", "-qm", "one")
+    commit = git("rev-parse", "--short", "HEAD").stdout.strip()
+    monkeypatch.setattr(module, "REPO", repo)
+    profile = {"snapshots_root": str(tmp_path / "snapshots")}
+
+    target, named = module.snapshot(profile)
+    assert named == commit and (target / "src/rsiplat.py").is_file()
+    assert module.snapshot(profile) == (target, commit)  # an intact snapshot is reused
+
+    subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+    (target / "src/rsiplat.egg-info").mkdir()
+    (target / "src/rsiplat.egg-info/entry_points.txt").write_text("[g]\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        module.snapshot(profile)
+    assert "src/rsiplat.egg-info/entry_points.txt" in str(refused.value)
+    assert "1 added" in str(refused.value) and commit in str(refused.value)
+
+    (target / "src/rsiplat.egg-info/entry_points.txt").unlink()
+    (target / "src/rsiplat.egg-info").rmdir()
+    (target / "src/rsiplat.py").write_text("x = 2\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="1 edited"):
+        module.snapshot(profile)
+    (target / "src/rsiplat.py").unlink()
+    with pytest.raises(SystemExit, match="1 missing"):
+        module.snapshot(profile)

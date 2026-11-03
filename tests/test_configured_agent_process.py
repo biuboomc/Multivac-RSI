@@ -142,6 +142,41 @@ def test_scoped_max_tokens_driver_uses_adapter_that_preserves_error_envelope(tmp
     assert result.error_kind==expected
 
 
+def test_a_startup_failure_is_not_reported_as_an_evidence_failure(gpu_host, tmp_path, monkeypatch):
+    """The Host's evidence marker must not become the whole session report.
+
+    epfl6-single-20261104j: the worker image had no engine registered for the
+    configured harness, "ValueError: unknown harness 'claude-code'", so the
+    process died before it could report anything. The Host then appended its own
+    evidence marker to the worker's stdout, and that marker was the only report
+    line there, so it became the report: stop "evidence_capture_error",
+    error_kind "evidence", and an agent_report that was a copy of itself. A full
+    debugging cycle went to trace retention. The marker now carries the
+    session's own report and stop, so "missing_session_report" -- the process,
+    not the evidence subsystem -- is what the report points at.
+    """
+    import rsiplat.trace_retention as trace_retention
+    from fakes import TEST_RUNNER_IMAGE
+    from rsiplat.agent_cpu import run_agent_cpu_worker
+    from rsiplat.agent_process import session_report
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError
+
+    def refuse(*args, **kwargs):
+        raise TraceEvidenceError("native trace retrieval or verification failed")
+
+    monkeypatch.setattr(trace_retention, "retain_worker_native_trace", refuse)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    result = run_agent_cpu_worker(gpu_host.host_compute(), prompt="x", harness="claude-code",
+        timeout_s=60, session_id="claude-code-agent", evidence_dir=evidence, image=TEST_RUNNER_IMAGE,
+        native_evidence=AgentEvidenceSpec(native_trace="required", native_checkpoint="disabled"))
+    # The fake worker, like the real one, printed no session report of its own.
+    report = session_report(result.stdout, result.exit_code, session_id="claude-code-agent")
+    assert report["stop"] == "evidence_capture_error" and report["error_kind"] == "evidence"
+    assert report["agent_stop"] == "missing_session_report"
+    assert report["agent_report"]["stop"] == "missing_session_report"
+
+
 def test_an_evidence_failure_keeps_the_session_own_stop_reason():
     """"evidence_capture_error" must not be the only stop a session reports.
 

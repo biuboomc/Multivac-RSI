@@ -492,6 +492,30 @@ def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[
     return {"PYTHONPATH": destination + "/src", "RSI_PLATFORM_SOURCE_SHA256": digest}
 
 
+def _evidence_marker(result: ExecResult, *, stop: str, harness: str, error: str,
+                     session_id: str | None) -> str:
+    """An evidence failure as a report line that keeps the session's own stop.
+
+    epfl6-single-20261104j ended with stop "evidence_capture_error" and an
+    error_kind of "evidence", so a debugging cycle went to trace retention. The
+    real cause was a startup failure -- the worker could not load the configured
+    harness, "ValueError: unknown harness 'claude-code'" -- which survived only
+    in agent_process/stderr.log, because this marker was the only report line in
+    stdout and so became the whole report. An evidence failure is a second fact
+    about the session, not a replacement for the first: carry the session's own
+    report and stop alongside, as agent_worker does for its own path (see the
+    epfl6-layered-20261102b note there). When the worker never reported at all,
+    that is itself the fact to keep -- "missing_session_report" points at the
+    process, not at evidence retention.
+    """
+    from rsiplat.agent_process import session_report
+    agent = session_report(result.stdout, result.exit_code, session_id=session_id or "",
+                           timed_out=result.timed_out)
+    return json.dumps({"ok": False, "stop": stop, "harness": harness, "error_kind": "evidence",
+                       "error": error, "agent_report": agent,
+                       "agent_stop": agent.get("agent_stop") or agent.get("stop")})
+
+
 def run_agent_cpu_worker(
     compute: Any,
     *,
@@ -675,22 +699,24 @@ def run_agent_cpu_worker(
                         engine=harness, session_id=session_id, spec=native_evidence,
                         secrets=credential_values(merged), resolver=artifacts_resolve)
                 except TraceEvidenceError:
-                    marker = json.dumps({"ok": False, "stop": "evidence_capture_error", "harness": harness,
-                        "error_kind": "evidence", "error": "required native trace was not retained"})
+                    marker = _evidence_marker(result, stop="evidence_capture_error", harness=harness,
+                        error="required native trace was not retained", session_id=session_id)
                     result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
                         result.stderr, result.duration_s, timed_out=result.timed_out)
-            if native_evidence is not None and native_evidence.native_checkpoint != 'disabled':
+            if native_evidence is not None and native_evidence.native_checkpoint != "disabled":
                 from rsiplat.trace_retention import retain_worker_native_checkpoint
-                from rsiplat.runner.trace_evidence import credential_values,TraceEvidenceError
-                if evid is None:raise TraceEvidenceError('native checkpoint requires a Host evidence directory')
+                from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
+                if evid is None:
+                    raise TraceEvidenceError("native checkpoint requires a Host evidence directory")
                 try:
-                    retain_worker_native_checkpoint(compute,lid,workdir=work,destination=evid/'native_checkpoint',
-                        engine=harness,session_id=session_id,spec=native_evidence,
-                        secrets=credential_values(merged),resolver=artifacts_resolve)
+                    retain_worker_native_checkpoint(compute, lid, workdir=work, destination=evid / "native_checkpoint",
+                        engine=harness, session_id=session_id, spec=native_evidence,
+                        secrets=credential_values(merged), resolver=artifacts_resolve)
                 except TraceEvidenceError:
-                    marker=json.dumps({'ok':False,'stop':'checkpoint_capture_error','harness':harness,
-                        'error_kind':'evidence','error':'required native checkpoint was not retained'})
-                    result=ExecResult(result.exit_code or 1,result.stdout+'\n'+marker+'\n',result.stderr,result.duration_s,timed_out=result.timed_out)
+                    marker = _evidence_marker(result, stop="checkpoint_capture_error", harness=harness,
+                        error="required native checkpoint was not retained", session_id=session_id)
+                    result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
+                        result.stderr, result.duration_s, timed_out=result.timed_out)
             try:
                 _pull_worker_live_env(
                     compute,
