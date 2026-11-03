@@ -50,16 +50,52 @@ layer = "rsiplat.loop_operations.layer:layer"
 workspace-evaluation = "rsiplat.task_setups.workspace_evaluation:WorkspaceEvaluationTaskSetup"
 configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 
+# The evaluations a configured task scores with, by the name
+# `task_setup.options.evaluation.plugin` selects. Evaluation is not one of the
+# release's user-facing registrations -- those are the device, the library and
+# the algorithm -- so this group holds the platform's own scorers and nothing
+# may hide in it: every entry below was audited for whether it scores, and
+# each one declares what it is.
+#
+# A role is an entry-point extra, `name = "module:Attr [role]"`. The brackets
+# are part of the entry-point grammar, so `importlib.metadata` parses them
+# into `EntryPoint.extras` while `module`, `attr` and `load()` ignore them, and
+# setuptools writes them through to the installed metadata. That is the point:
+# the role travels with the registration, so a reader of this file -- or of an
+# installed distribution's `entry_points.txt` -- can tell what a name is
+# without opening the module behind it. The vocabulary is
+# `rsiplat.task_evaluation.ROLES`, and `load_task_evaluation` refuses a role
+# that disagrees with the plugin the entry actually loads:
+#
+#   [scorer]     it scores a candidate. It registers this benchmark's
+#                evaluation adapter and score backend, and a round's
+#                measurement is what it returns. Eight of the nine.
+#   [selection]  it scores nothing. One entry carries it, `layer`, and it is
+#                kept deliberately: every layered configuration has always
+#                written `evaluation.plugin = "layer"`, so that name must keep
+#                resolving. It holds no layering logic -- it hands the stack's
+#                declaration to the registered algorithm object
+#                (`rsiplat.loop_operations.layer`) and registers an evaluation
+#                target that refuses every request, because the base task's
+#                rounds are the stack's only evaluation. The role is how the
+#                group says so, instead of leaving a reader to find out.
+#
+# A role is not a feedback declaration. Which feedback modes an evaluation
+# supports (`eval_broker.FEEDBACK_MODES`) depends on the options it was
+# constructed with -- `solver-checker` offers per-task rows only for the
+# splits it was given -- so it is negotiated at bind time through
+# `evaluation_backend.EvaluationCapabilities.feedback_modes` and cannot be a
+# static fact about a name.
 [project.entry-points."rsiplat.task_evaluations"]
-rsibench-gpqa-weights = "rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation"
-rsibench-gpqa-harness = "rsiplat.task_evaluations.gpqa_harness:GpqaHarnessEvaluation"
-godel-solver = "rsiplat.task_evaluations.godel:GodelSolverEvaluation"
-posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation"
-aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation"
-ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"
-layer = "rsiplat.task_evaluations.layer:LayerEvaluation"
-harbor-weights = "rsiplat.task_evaluations.harbor:HarborWeightsEvaluation"
-solver-checker = "rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation"
+rsibench-gpqa-weights = "rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation [scorer]"
+rsibench-gpqa-harness = "rsiplat.task_evaluations.gpqa_harness:GpqaHarnessEvaluation [scorer]"
+godel-solver = "rsiplat.task_evaluations.godel:GodelSolverEvaluation [scorer]"
+posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation [scorer]"
+aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation [scorer]"
+ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation [scorer]"
+layer = "rsiplat.task_evaluations.layer:LayerEvaluation [selection]"
+harbor-weights = "rsiplat.task_evaluations.harbor:HarborWeightsEvaluation [scorer]"
+solver-checker = "rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation [scorer]"
 
 [project.entry-points."rsiplat.monitor_reviews"]
 declared-change-substance = "rsiplat.monitor_judges:declared_change_substance"

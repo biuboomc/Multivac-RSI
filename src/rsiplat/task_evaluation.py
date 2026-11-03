@@ -13,6 +13,93 @@ from typing import Any, Mapping, Protocol
 
 ENTRY_POINT_GROUP = "rsiplat.task_evaluations"
 
+#: What a registered evaluation is, in one word. Declared on the entry point
+#: itself as an extra -- ``name = "module:Attr [role]"``, which
+#: ``importlib.metadata`` parses into ``EntryPoint.extras`` and setuptools
+#: writes through to the installed metadata -- so the group in
+#: ``pyproject.toml`` says what each name is without a reader opening the
+#: module behind it.
+#:
+#: The group is meant to hold scorers; a benchmark needs no other role. The
+#: second role exists because one registered name is not a scorer, and saying
+#: so on the entry is better than letting a reader discover it: see
+#: :mod:`rsiplat.task_evaluations.layer`.
+ROLES: Mapping[str, str] = {
+    "scorer": "scores a candidate: it registers this benchmark's evaluation adapter and "
+              "score backend, and a round's measurement is what it returns",
+    "selection": "scores nothing: it is the name a configuration resolves, and it hands "
+                 "the work to a registered algorithm object instead",
+}
+
+#: Spellings of the two roles, so a caller names one without quoting a string.
+SCORER = "scorer"
+SELECTION = "selection"
+
+
+def entry_role(entry) -> str | None:
+    """The role one resolved entry declares, or ``None`` if it declares none.
+
+    A reference a configuration supplied (``name = package:evaluation.py:X``)
+    puts the code's location where the extra would go and declares no role.
+    That is deliberate: this group's shape is a statement about what the
+    platform registers, and a task package carrying its own evaluation owes it
+    no classification.
+    """
+    label = ENTRY_POINT_GROUP + ":" + str(getattr(entry, "name", "?"))
+    extras = tuple(getattr(entry, "extras", ()) or ())
+    if not extras:
+        return None
+    if len(extras) != 1:
+        raise ValueError(label + " declares " + str(len(extras)) + " roles; an entry plays one of "
+                         + ", ".join(sorted(ROLES)))
+    if extras[0] not in ROLES:
+        raise ValueError(label + " declares an unknown role " + repr(extras[0])
+                         + "; the roles are " + ", ".join(sorted(ROLES)))
+    return extras[0]
+
+
+def check_entry_role(entry, plugin):
+    """Refuse a declared role that disagrees with the plugin the entry loads.
+
+    Without this the role would be a comment. Checked here, a selection shim
+    registered as a ``scorer`` -- or a scorer that quietly stopped selecting a
+    candidate -- fails when the run starts instead of at the round that needed
+    a measurement. ``selection_free`` is the platform's existing word for
+    "selects no candidate, reports instead", the attribute
+    ``ConfiguredTaskSetup.finalize`` and ``run_config`` already read, so the
+    two roles are that one fact declared where the name is registered.
+    """
+    from rsiplat.plugin_reference import ConfiguredEntry
+    label = ENTRY_POINT_GROUP + ":" + str(getattr(entry, "name", "?"))
+    role = entry_role(entry)
+    if role is None:
+        if isinstance(entry, ConfiguredEntry):
+            return plugin
+        raise ValueError(label + " is registered without a role; declare one of "
+                         + ", ".join(sorted(ROLES)) + " as an entry-point extra")
+    scores_nothing = getattr(plugin, "selection_free", False) is True
+    if (role == SELECTION) is not scores_nothing:
+        raise ValueError(label + " is registered as " + role + " but the plugin it loads "
+                         + ("scores nothing" if scores_nothing else "scores a candidate"))
+    return plugin
+
+
+def registered_roles() -> dict[str, str]:
+    """Every name this distribution registers in the group, and its role.
+
+    Reading the group is the audit: an entry with no role, or a role the
+    vocabulary does not know, fails here rather than in a run.
+    """
+    from rsiplat.plugin_reference import installed
+    found: dict[str, str] = {}
+    for entry in sorted(installed(ENTRY_POINT_GROUP), key=lambda item: item.name):
+        role = entry_role(entry)
+        if role is None:
+            raise ValueError(ENTRY_POINT_GROUP + ":" + entry.name + " declares no role; every "
+                             "registered evaluation says what kind of thing it is")
+        found[entry.name] = role
+    return found
+
 
 @dataclass
 class TaskContext:
@@ -46,14 +133,17 @@ class TaskEvaluation(Protocol):
 def load_task_evaluation(name: str, options: Mapping[str, object], *, package_root=None):
     """``name`` is an installed plugin, or where its code is -- see
     :mod:`rsiplat.plugin_reference`. A benchmark's protocol belongs with its
-    task package at least as much as it belongs in this distribution."""
+    task package at least as much as it belongs in this distribution.
+
+    An installed name also declares its :data:`ROLES` role, and the role has to
+    agree with the plugin it loads -- see :func:`check_entry_role`."""
     from rsiplat.plugin_reference import resolve
     entry, = resolve(ENTRY_POINT_GROUP, (name,), package_root=package_root,
                      missing="task evaluation plugin is not registered")
     factory = entry.load()
     if not callable(factory):
         raise TypeError("task evaluation plugin must be a factory")
-    return validate_task_evaluation(factory(**dict(options)))
+    return check_entry_role(entry, validate_task_evaluation(factory(**dict(options))))
 
 
 def validate_task_evaluation(plugin):
