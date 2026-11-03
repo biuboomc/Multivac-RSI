@@ -91,7 +91,7 @@ Env:
 |---------------------|----------------------------------------------|
 | `RSI_AGENT_GATE`    | Absolute path to the Unix domain socket      |
 | `RSI_EXECUTE_MODE`  | unset/`harness` = product; `connect-cli` = scaffold; legacy raises |
-| `RSI_HARNESS`       | Engine id for HarnessExecutor (required: `dsh`/`codex`/`opencode`/`pi`) |
+| `RSI_HARNESS`       | Engine id for HarnessExecutor. Required — there is no default engine. Registered: `claude-code`/`codex`/`dsh`/`opencode`/`pi` (`python -m rsiplat.harness_engine` is the authoritative list). `claude-code` is **not open source**: `require_open_source` refuses it unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it exactly |
 | `RSI_CONNECT_ROLE`  | Role for scaffold ConnectCli leases (default `env`)        |
 | `RSI_CONNECT_IMAGE` | Image for scaffold ConnectCli leases                       |
 
