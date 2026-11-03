@@ -10,7 +10,11 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
 from rsiplat.agent import AgentContext
-from rsiplat.runner.engines import ENGINE_CLASSES
+from rsiplat.harness_engine import (
+    harness_engine_class,
+    harness_engine_classes,
+    known_harness_engines,
+)
 from rsiplat.runner.cycle_history import (
     format_history_for_prompt,
     persist_cycle,
@@ -399,14 +403,7 @@ class HarnessExecutor:
 
     def _ensure_started(self, ctx: AgentContext) -> AgentHarness:
         if self._harness is None:
-            try:
-                cls = ENGINE_CLASSES[self.engine_id]
-            except KeyError as e:
-                known = ", ".join(sorted(ENGINE_CLASSES))
-                raise ValueError(
-                    f"unknown harness {self.engine_id!r}; known open-source adapters: {known}"
-                ) from e
-            self._harness = cls()
+            self._harness = harness_engine_class(self.engine_id)()
             self._workdir = _workspace_of(ctx)
             # Ensure process-visible gate for in-session CLI.
             gate = os.environ.get(AGENT_GATE_ENV)
@@ -445,12 +442,12 @@ class HarnessExecutor:
         return self._harness
 
     def _run_turn_in_work(self, work: Any, prompt: str) -> HarnessTurnResult:
-        if self.engine_id not in ENGINE_CLASSES:
-            known = ", ".join(sorted(ENGINE_CLASSES))
+        if self.engine_id not in harness_engine_classes():
             return HarnessTurnResult(
                 messages=(),
                 status="error",
-                error=f"unknown harness {self.engine_id!r}; known open-source adapters: {known}",
+                error=f"unknown harness {self.engine_id!r}; known open-source adapters: "
+                      f"{known_harness_engines()}",
             )
         timeout = self.timeout_s or _exec_timeout_s(
             int(getattr(getattr(work, "spec", None), "timeout_s", 300) or 300)

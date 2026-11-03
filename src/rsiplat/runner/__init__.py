@@ -1,6 +1,5 @@
 """Agent runner: pluggable open-source harness adapters + iterable surfaces."""
 
-from rsiplat.runner.engines import ENGINE_CLASSES, KNOWN_ENGINES
 from rsiplat.runner.harness import (
     AgentHarness,
     HarnessAdapterBridge,
@@ -47,23 +46,34 @@ from rsiplat.runner.skills import (
     skill_loaded,
 )
 
-HARNESS_REGISTRY = dict(ENGINE_CLASSES)
+# ``HARNESS_REGISTRY`` and ``KNOWN_ENGINES`` are the one registry in
+# :mod:`rsiplat.harness_engine`, not copies of it.  ``dict(ENGINE_CLASSES)``
+# snapshotted it at import time, so an engine registered after that reached
+# the executor and stayed unknown to ``load_harness`` -- which is exactly what
+# happened to the test double.  Resolved on use, so importing this package
+# still reads no distribution metadata.
+def __getattr__(name):
+    from rsiplat.harness_engine import harness_engine_classes, harness_engine_names
+
+    if name == "HARNESS_REGISTRY":
+        return harness_engine_classes()
+    if name == "KNOWN_ENGINES":
+        return harness_engine_names()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def load_harness(name: str):
-    key = (name or "").strip().lower()
-    if not key:
-        raise ValueError("a harness adapter id is required")
-    try:
-        cls = HARNESS_REGISTRY[key]
-    except KeyError as e:
-        known = ", ".join(sorted(HARNESS_REGISTRY))
-        raise ValueError(f"unknown harness {name!r}; known open-source adapters: {known}") from e
-    return cls()
+    """Instantiate the harness the name selects; an unknown name is refused."""
+    from rsiplat.harness_engine import load_harness_engine
+
+    return load_harness_engine(name)
 
 
 def list_harnesses() -> list[str]:
-    return sorted(HARNESS_REGISTRY)
+    """Every registered harness name."""
+    from rsiplat.harness_engine import harness_engine_names
+
+    return list(harness_engine_names())
 
 
 __all__ = [

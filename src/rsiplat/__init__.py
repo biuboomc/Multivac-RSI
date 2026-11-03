@@ -103,9 +103,19 @@ from rsiplat.plan_compile import (
     compile_cycle_plan,
 )
 from rsiplat.runner import (
-    load_harness, list_harnesses, HarnessSurface, KNOWN_ENGINES,
+    load_harness, list_harnesses, HarnessSurface,
     HarnessAdapterBridge, HarnessSession,
 )
+
+
+# ``KNOWN_ENGINES`` is the harness registry's own list of names, resolved when
+# it is read: importing rsiplat reads no distribution metadata, as before.
+def __getattr__(name):
+    if name == "KNOWN_ENGINES":
+        from rsiplat.harness_engine import harness_engine_names
+
+        return harness_engine_names()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 from rsiplat.conformance import assert_platform_conformance
 from rsiplat.eval_contract import (
     BOUNDARY_NOTE as EVAL_CONTRACT_BOUNDARY,

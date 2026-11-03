@@ -26,6 +26,10 @@ _WRITE = re.compile(r"\[\[WRITE:(?P<rel>[^\]]+)\]\](?P<body>.*?)\[\[/WRITE\]\]",
 
 
 class DoubleHarness:
+    # Seeded the platform skills like the real CLI engines, which is what the
+    # surface assertions below read back.
+    platform_skills = True
+
     def __init__(self) -> None:
         self._workdir: Path | None = None
         self._surface: HarnessSurface | None = None

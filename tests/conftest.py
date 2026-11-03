@@ -25,12 +25,16 @@ from harness_double import ENGINE as DOUBLE_ENGINE, DoubleHarness
 
 @pytest.fixture(autouse=True)
 def _register_harness_double(monkeypatch):
-    """Expose the test-only ``double`` adapter next to the real engines."""
-    import rsiplat.runner as runner
-    from rsiplat.runner import engines, skills
-    monkeypatch.setitem(engines.ENGINE_CLASSES, DOUBLE_ENGINE, DoubleHarness)
-    monkeypatch.setitem(runner.HARNESS_REGISTRY, DOUBLE_ENGINE, DoubleHarness)
-    monkeypatch.setattr(skills, "_SKILL_ENGINES", skills._SKILL_ENGINES | {DOUBLE_ENGINE})
+    """Expose the test-only ``double`` adapter next to the real engines.
+
+    One registration in the one registry.  It used to take three -- the
+    engine table, the copy of it in ``rsiplat.runner``, and the set of
+    engines that are seeded platform skills -- because those were separate
+    statements of the same thing.
+    """
+    from rsiplat.harness_engine import harness_engine_classes
+
+    monkeypatch.setitem(harness_engine_classes(), DOUBLE_ENGINE, DoubleHarness)
 
 
 def pytest_collection_modifyitems(items):
