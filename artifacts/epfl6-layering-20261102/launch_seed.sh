@@ -63,19 +63,31 @@ esac
 # total, one controller per layer, and a harbor child was OOM-killed at 10.6
 # GB. Refuse rather than start a seed that will be killed hours in.
 AVAIL=$(free -m | awk '/^Mem:/ {print $7}')
-echo "available memory: ${AVAIL} MiB (this arm wants >= ${NEED_MB} MiB)"
+# Floor independent of the per-arm estimate: with several seeds in flight the
+# estimates are what is already spent, and the next seed must not be the one
+# that takes the host under. If this is what caps the seed count, that is a
+# result about this deployment and belongs in the report.
+FLOOR_MB=${EPFL6_FLOOR_MB:-2048}
+echo "available memory: ${AVAIL} MiB (this arm wants >= ${NEED_MB} MiB, floor ${FLOOR_MB} MiB)"
+if [ "$AVAIL" -lt "$FLOOR_MB" ]; then
+    echo "REFUSING: available memory ${AVAIL} MiB is under the ${FLOOR_MB} MiB floor." >&2
+    echo "Report that memory capped the seed count, and at what number." >&2
+    exit 1
+fi
 if [ "$AVAIL" -lt "$NEED_MB" ]; then
     echo "REFUSING: not enough memory for a ${ARM} seed. Wait for a running" >&2
     echo "seed to finish, or say in the report that memory capped the count." >&2
     exit 1
 fi
 
-# One at a time: a second concurrent seed competes for the same controller
-# memory and makes both slower to diagnose.
-# One seed per ARM at a time, not one seed in total.
+# Bounded concurrency, balanced across arms: EPFL6_MAX_PER_ARM seeds of one
+# arm (default 2) and EPFL6_MAX_TOTAL in all (default 4).
 #
-# Serial seeds cannot deliver the experiment: a seed is about six hours and the
-# question needs three per arm, so one at a time is 36 hours of wall clock.
+# Serial seeds cannot deliver the experiment. A seed is about six to nine hours
+# and the question now needs eight per arm, so one at a time is weeks of wall
+# clock. Three seeds have launched and bound cleanly, so the failure the
+# one-at-a-time rule was guarding against -- a launch that never binds and
+# looks alive for hours -- is characterised rather than hypothetical.
 # Memory is not what stops a pair -- a single-layer seed's whole control-host
 # footprint measured 106 MB and a 3-layer arm's three controllers 132 MB,
 # against about 16 GiB on the host -- and the solver work happens in cluster
@@ -85,17 +97,22 @@ fi
 # serialization. Both arms then meet the same cluster contention; run
 # serially, a later seed can meet a quieter pool and finish more attempts
 # inside the same wall budget, which is a confound in exactly the dimension
-# being measured. Two seeds of the SAME arm still refuse, because that is
-# contention with no matching control.
+# being measured. The per-arm cap is what keeps that true: it stops the arms
+# drifting apart in seed count, which is contention with no matching control.
 #
 # The guard reads each run's own control record, not the process table. A
 # launcher matched by name is useless here: ps shows the live controllers as
 # "python -m rsiplat.run_config launch.json", with no run id on the top one,
 # and pgrep -f plus the [b]racket trick both match this script's own argv.
 # <run>/control/monitor_runtime.json carries the controller pid and the phase,
-# so "is a seed of this arm alive" is answerable exactly.
+# so "how many seeds of this arm are alive" is answerable exactly.
 RUNS_ROOT=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['runs_root'])" "$SITE")
-for runtime in "$RUNS_ROOT"/${RUN_PREFIX}*/control/monitor_runtime.json; do
+MAX_PER_ARM=${EPFL6_MAX_PER_ARM:-2}
+MAX_TOTAL=${EPFL6_MAX_TOTAL:-4}
+LIVE_ARM=0
+LIVE_TOTAL=0
+LIVE_NAMES=""
+for runtime in "$RUNS_ROOT"/epfl6-single-*/control/monitor_runtime.json                "$RUNS_ROOT"/epfl6-layered-*/control/monitor_runtime.json; do
     [ -f "$runtime" ] || continue
     other=$(basename "$(dirname "$(dirname "$runtime")")")
     [ "$other" = "$RUN_ID" ] && continue
@@ -105,11 +122,26 @@ d=json.load(open(sys.argv[1]))
 print(d.get('pid') or 0, d.get('phase') or '')" "$runtime")
 EOF
     if [ "${phase}" != "finished" ] && [ "${pid:-0}" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then
-        echo "REFUSING: ${ARM} seed ${other} is still running (pid ${pid}, phase ${phase})." >&2
-        echo "One seed per arm at a time; launch the other arm, or wait for it." >&2
-        exit 1
+        LIVE_TOTAL=$((LIVE_TOTAL + 1))
+        LIVE_NAMES="${LIVE_NAMES} ${other}(${phase})"
+        case "$other" in ${RUN_PREFIX}*) LIVE_ARM=$((LIVE_ARM + 1));; esac
     fi
 done
+echo "live seeds: ${LIVE_TOTAL} total, ${LIVE_ARM} of this arm --${LIVE_NAMES:- none}"
+# Concurrency is a cap, not a ban. One-at-a-time was a protocol for catching a
+# launch that never binds, and that risk is characterised now; running the
+# arms side by side also exposes both to the same cluster contention, which
+# strict serialization does not. Still capped per arm, so the arms cannot
+# silently drift apart in seed count, and capped overall.
+if [ "$LIVE_ARM" -ge "$MAX_PER_ARM" ]; then
+    echo "REFUSING: ${LIVE_ARM} ${ARM} seed(s) already live (cap ${MAX_PER_ARM})." >&2
+    echo "Launch the other arm, or raise EPFL6_MAX_PER_ARM deliberately." >&2
+    exit 1
+fi
+if [ "$LIVE_TOTAL" -ge "$MAX_TOTAL" ]; then
+    echo "REFUSING: ${LIVE_TOTAL} seed(s) already live (cap ${MAX_TOTAL})." >&2
+    exit 1
+fi
 
 echo "launching ${ARM} seed ${RUN_ID} from $(git rev-parse --short HEAD)"
 PYTHONPATH=src python3 scripts/launch_example.py \
