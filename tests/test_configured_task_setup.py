@@ -155,12 +155,20 @@ def test_final_protocol_carries_the_selected_handoff_provenance(tmp_path, plugin
         host._eval_broker.request_final({"attempt_id": ack["attempt_id"]})
         del contexts[:]
         provenance = {"job_id": "round-1", "artifact_sha256": "0" * 64}
-        monkeypatch.setattr(host._eval_broker, "submission_identity",
-                            lambda attempt_id: {"attempt_id": attempt_id, "provenance": provenance})
+        # The provenance a trusted handoff recorded travels with the designated
+        # candidate: ``selected_identity`` is what the final session is handed.
+        identity = host._eval_broker.selected_identity
+        monkeypatch.setattr(host._eval_broker, "selected_identity",
+                            lambda: {**identity(), "provenance": provenance})
         assert setup.finalize(host, package, {"ok": True})["ok"] is True
         assert [context["purpose"] for context in contexts] == ["reference", "selected"]
         assert contexts[0]["reference_id"] == "initial" and "artifact_source" not in contexts[0]
         assert contexts[1]["artifact_source"] == provenance
+        # Every final measurement now carries the attempt id of the submission
+        # that issued it, and the digest the gate recorded for the candidate.
+        for context in contexts:
+            assert context["attempt_id"].startswith("fin-")
+        assert contexts[1]["candidate_sha256"] == identity()["recorded_sha256"]
     finally:
         host.close()
         setup.close(host)

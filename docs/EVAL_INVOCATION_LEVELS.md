@@ -111,10 +111,57 @@ configuration, not work.
   level and the isolation mode all match. Anything else is two measurements
   wearing one number. This is the precondition for the unrestricted-mode path.
 
+## The three sets are three sessions, not three levels
+
+A broker session is bound to **one** evaluation target: `evaluation_target` is
+frozen in `__post_init__`, the backend is negotiated once against it, and every
+scoring path sends that one target. `_bind_levels` says so in as many words.
+So the gate set and the sealed set are two sessions, and that is what makes the
+safety semantics structural rather than checked: an unbilled level cannot reach
+the sealed set because its session does not evaluate the sealed set.
+
+`_validated_levels` only accepts an **unbilled** added level, because being
+billed in a broker *is* being in its `_history` and only the gate path appends
+there. `SEALED_LEVEL` is billed, so it can never be an added level — the sealed
+measurement is the billed path of a session of its own.
+
+### `EvalBroker.open_final` and the designated candidate
+
+`open_final(target, receipt_root=...)` opens that session: Host-only, no
+unbilled level may be bound to it (`probing a sealed set voids the seal`), and
+its receipt root must be one of `OFFICIAL_RECEIPT_ROOTS`. It keeps no separate
+state file — its state *is* the receipt tree, which is also what a resumed Host
+restores from.
+
+Into it goes a `DesignatedCandidate`, which is the operation that did not exist
+before and the reason the run's own final measurement went around the broker:
+an ordinary submission resolves `path` under the **Agent's** workspace, and the
+candidate a final protocol measures is a frozen artifact in the *producing*
+session's Host-private storage. It carries two identities of the same bytes:
+
+* `recorded_sha256` — `payload_digest` as the producing session recorded it
+  (`SubmitRecord.payload_sha256`, or a bound reference's digest). The final
+  session **recomputes it and refuses a mismatch**. This is what makes "the
+  artifact finally evaluated is the one that passed the gate" a mechanism.
+  Before it, `configured.finalize` wrote a `candidate_sha256` into the receipt
+  context that nothing compared.
+* `candidate_sha256` — the identity the configured evaluator fingerprints, so
+  `validate_evaluation_receipt` can compare it against the receipt's
+  `model_fingerprint`. Usually the same digest; `task_evaluations/gpqa_harness.py`
+  uses the ArtifactStore digest instead, which is a different function of the
+  same bytes. Defaults to `recorded_sha256`.
+
+Its receipts go to `<receipt root>/<label>`, which is exactly where every run
+has put them, so `final_evaluation/*/receipt.json` keeps reading old and new run
+directories alike. `configured.finalize` uses it with `final_evaluation`,
+`task_evaluations/ai4ai.py`'s Formal phase with `formal_evaluation`, and the
+only module that hands an evaluation backend a receipt directory is now
+`eval_broker.py` itself (plus `evaluators/group.py`, which composes components
+inside a directory a submission already gave it). A test holds that list.
+
 ## Not done here
 
-Nothing in the evaluation broker calls these levels yet: `eval_broker.py` still
-has one path, and every submitted attempt is billed. This is the contract and
-its refusals; threading `level=` through `eval.submit_attempt`, the broker and
-the receipt writers is a separate change, and it is what an actual OPRO or
-EvoPrompt integration will need first.
+An unbilled level is still bound only through a task setup's own options, and
+`resolve_probe_profile` still refuses a package that declares no training
+profile rather than falling back silently. Per-task feedback remains a
+per-task-package migration (above).

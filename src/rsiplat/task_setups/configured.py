@@ -728,30 +728,53 @@ class ConfiguredTaskSetup:
             result["selected_reference_id"] = self.broker.selected_reference_id
         if self.final_config is None:
             return result
+        from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+        from rsiplat.monitor import Monitor
         host.trajectory_journal().append("task_fixed_final_protocol", candidate_sha256=self._digest(selected),
             attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
         target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
                   "feedback": "none"}
-        # A handed-off artifact (a trained checkpoint) keeps the provenance its
-        # trusted handoff recorded; the evaluator re-authorizes it as before.
-        identity = self.broker.submission_identity(self.broker.selected_attempt_id) or {}
-        backend = evaluation_backend_from_config(target, registry=self.registry)
+        # The final measurement goes through the evaluation module like every
+        # other score in the run. It cannot go through the Agent's own session:
+        # that session is bound to the gate target, its anti-cheat refuses the
+        # candidate it already scored, and its attempt budget is spent -- see
+        # ``EvalBroker.open_final``. So this is a second, Host-only session on
+        # the final target, measuring candidates designated by the identity the
+        # gate session recorded for them, with the same Monitor rules in force.
+        final = EvalBroker.open_final(
+            target, receipt_root=host.run_dir / "final_evaluation",
+            evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
+            monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
         metrics = {}
         try:
             for label in self.final_config.get("candidates", ["selected"]):
-                source = selected if label == "selected" else self.reference_paths[label]
-                context = {"purpose": label, "requester": "host", "candidate_sha256": self._digest(source)}
-                if label != "selected":
-                    context.update(purpose="reference", reference_id=label)
-                elif identity.get("provenance"):
-                    context["artifact_source"] = identity["provenance"]
-                configured = {**target, "execution_context": context}
-                handle = backend.evaluate(source, configured, run_dir=host.run_dir / "final_evaluation" / label)
-                if backend.wait(handle).state != "completed":
-                    return {"ok": False, "reason": "fixed final evaluation failed", "phase": label}
-                metrics[label] = dict(backend.receipt(handle).metrics)
+                identity = (self.broker.selected_identity() if label == "selected"
+                            else self.broker.reference_identity(label))
+                source = Path(identity["path"]).resolve()
+                # The plugin's own candidate screen still runs, and its digest is
+                # what the evaluator fingerprints; a plugin whose digest is the
+                # platform's (most of them) declares one identity, not two.
+                designated = DesignatedCandidate(
+                    label=label, attempt_id=str(identity["attempt_id"] or label),
+                    kind=str(identity["kind"] or target.get("candidate_kind") or ""),
+                    source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
+                    candidate_sha256=self._digest(source),
+                    purpose="selected" if label == "selected" else "reference",
+                    reference_id=None if label == "selected" else label,
+                    # A handed-off artifact (a trained checkpoint) keeps the
+                    # provenance its trusted handoff recorded; the evaluator
+                    # re-authorizes it as it did at the gate.
+                    provenance=identity.get("provenance") or {})
+                try:
+                    answer = final.submit_attempt(
+                        {"kind": designated.kind, "resume": bool(host.resumed)},
+                        designated=designated)
+                except EvalBrokerError as error:
+                    return {"ok": False, "reason": "fixed final evaluation failed",
+                            "phase": label, "error": str(error)}
+                metrics[label] = dict(answer["metrics"])
         finally:
-            backend.close()
+            final.close()
         return {**result, "metrics": metrics, **thaw_json(self.final_config.get("report", {}))}
 
     def close(self, host):

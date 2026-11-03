@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from rsiplat.monitor import Monitor, payload_digest
+
 import pytest
 
 from rsiplat.task_package import load_task_package
@@ -305,7 +307,16 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     selected = patch(tmp_path / "selected.patch", value=2)
     unselected = patch(tmp_path / "unselected.patch", value=99)
     digest = hashlib.sha256(selected.read_bytes()).hexdigest()
-    task.broker = SimpleNamespace(selected_attempt_id="att-chosen", selected_payload_path=lambda: selected)
+    # The Formal phase is handed the identity the proxy session recorded, and
+    # re-derives the digest from the content, so the fake broker supplies both.
+    current = [selected]
+    def identity():
+        return {"attempt_id": "att-chosen", "kind": "source_patch", "path": current[0],
+                "recorded_sha256": payload_digest(kind="source_patch", answers={}, path=current[0]),
+                "reference_id": None, "provenance": {}}
+    task.broker = SimpleNamespace(selected_attempt_id="att-chosen", monitor=Monitor(),
+                                  selected_payload_path=lambda: current[0],
+                                  selected_identity=identity)
     calls, events = [], []
     class Runner:
         def run_baseline(self, **kwargs):
@@ -333,7 +344,15 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     assert calls[1] == (selected, "formal", selected.read_bytes())
     assert verified == [(digest, .4, .5)]
     assert unselected.read_bytes() != calls[1][2]
-    assert len(events) == 3
+    names = [args[0] for args, _ in events]
+    assert names[0] == "task_fixed_final_protocol"
+    assert names[-1] == "task_final_evaluation_completed"
+    assert "task_final_evaluation_started" in names
+    # The Broker's own record of the sealed measurement is in the same journal:
+    # an attempt id, the Monitor's method and anti-cheat verdicts, the digest
+    # comparison, and the billed submission.
+    assert {"designated_candidate", "final_evaluation_started", "method", "anticheat",
+            "submit", "final_evaluation_completed"} <= set(names)
     state = json.loads((run / "formal_evaluation/selected/backend_state.json").read_text())
     assert state["receipt"]["model_fingerprint"] == digest
     handle_id = state['id']
@@ -342,7 +361,7 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     assert resumed_result['ok'] is True and resumed_result['evaluation_handle']['id'] == handle_id
     assert len([item for item in calls if isinstance(item, tuple)]) == 1
     assert len(calls) == 3  # fixture baseline call again; real baseline identity is tested separately
-    task.broker.selected_payload_path = lambda: unselected
+    current[0] = unselected
     with pytest.raises(ValueError, match='original selection'):
         task.finalize(host, package, {'ok': True})
     assert len(calls) == 3
