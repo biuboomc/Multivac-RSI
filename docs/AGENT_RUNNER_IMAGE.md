@@ -1,7 +1,11 @@
 ## Unified max tokens
 
-`RSI_MAX_TOKENS` default **65536** (64k). Overrides: `DSH_MAX_TOKENS`, `RSI_PI_MAX_TOKENS`.
-Gemini models are clamped to **65536** (API upper bound exclusive 65537).
+`RSI_MAX_TOKENS` default **128000** (`generation_limits.DEFAULT_MAX_TOKENS`).
+Overrides, first one set wins in this order: `DSH_MAX_TOKENS`, `RSI_PI_MAX_TOKENS`,
+`RSI_MAX_TOKENS`. A non-positive or unparseable value falls back to the default.
+**No model-name clamp:** `resolve_max_tokens` accepts `model=` but never reduces the
+configured allowance because of it, so a provider's own ceiling surfaces as a provider
+rejection rather than a silent downgrade.
 
 # Agent Runner 镜像
 
@@ -58,7 +62,11 @@ docker build -f docker/agent-runner/Dockerfile --target lean \
 docker run --rm YOUR_REGISTRY/rsiplat-agent-runner:dev --health
 ```
 
-lean 里**没有任何 harness 引擎**。默认 `RSI_HARNESS=dsh`，在 lean 里 `run_turn` 会直接报错。
+lean 里**没有任何 harness 引擎**。镜像的 ENV 把 `RSI_HARNESS` 预设成 `dsh`（`Dockerfile`
+第 22 行 base 层、第 93 行 full 层各一次），但**平台代码本身没有默认引擎**：
+`harness_engine_class` 对未设 / 空 / 空白的 id 直接抛
+`ValueError`（`a harness adapter id is required`），不会回落到任何引擎。所以在 lean 里即便
+沿用预设的 `dsh`，`run_turn` 也会直接报错。
 lean 只够 `--health`、CLI 接线检查，以及跑你自己写的 harness。
 
 ### full（`:full`）：先把公开发行物放进 gitignore 的 `vendor/`
@@ -159,7 +167,7 @@ shell 里留下的旧变量悄悄换掉。
 - **配置片段里的摘要。** 运行配置已经是 `{site:agent_runner_image}`，但选 harness 的片段还
   各自钉死本部署的另一个构建（`@sha256:5e94acc8`）。两个摘要留哪一个是部署自己的决定，所以
   这里没有替外部用户选；用到这些片段就还要改一行。
-- **模型凭据。** 四个 harness 都要你自己的 API key，只经站点配置的 `credential_files` 进控制
+- **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
 ## Tip 刷新（ENV_NAIL / Host timeout·hint → 预构建 wheel → 镜像）
@@ -272,7 +280,10 @@ docker run --rm rsiplat-agent-runner:full --health
 docker run --rm -e RSI_HARNESS=dsh rsiplat-agent-runner:full --prompt "hello"
 ```
 
-默认 `RSI_HARNESS=dsh`。`:full` 里可切 `codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
+镜像 ENV 预设 `RSI_HARNESS=dsh`（平台代码无默认，见下面「配置」一节）。`:full` 里可切
+`codex`/`opencode`/`pi`；`claude-code` 只在 `Dockerfile.claude-code` 变体里，且须由
+`RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名才允许。`run_turn` 会调各引擎非交互 CLI（无 API key
+时真实模型调用会失败，但 argv/进程接线已通）。
 
 ```bash
 docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
@@ -282,16 +293,16 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 
 | 变量 | 含义 | 默认 |
 |---|---|---|
-| `RSI_HARNESS` | 开源 harness 适配器 id：`dsh`/`codex`/`opencode`/`pi` | 无（必须指定） |
+| `RSI_HARNESS` | 引擎 id。已注册的五个：`claude-code`/`codex`/`dsh`/`opencode`/`pi`（权威清单：`python -m rsiplat.harness_engine`，只打印名字与要求，不打印值）。`claude-code` **不是开源**，`require_open_source` 会拒绝它，除非 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 用逗号分隔的列表按**精确 id** 点名（读进程环境变量，不是运行配置字段）| 平台代码**无默认**（未设即报错）；本镜像的 ENV 预设 `dsh` |
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
-| `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
+| `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | 无默认；未设即只发 opening brief。（`health-check` 不是默认值，只是 `prepare_turn_prompt` 与空串同等对待的占位串）|
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
 | `RSI_OPENCODE_MODEL` / `RSI_OPENCODE_PROVIDER` | OpenCode `-m provider/model`（裸 model 时默认 provider=`newapi`） | 空 |
 | `RSI_CODEX_MODEL` / `RSI_CODEX_BASE_URL` | Codex：有 base URL 时写入 `CODEX_HOME/config.toml` 的 `model` + 自定义 `model_providers`（也可复用 `OPENAI_MODEL` / `OPENAI_BASE_URL`）；无 base URL 时仍可用 `-c model=` | 空 |
 | `RSI_CODEX_PROVIDER` | 自定义 provider id（写入 `model_provider` / `[model_providers.<id>]`） | `newapi` |
 | `DSH_MODEL` / `DSH_PROVIDER` | DeepSeek Harness SDK model/provider（NewAPI 需自定义 llm-pi-ai Cordis 配置，见下方） | 空 |
 
-适配器已注册：`dsh`/`codex`/`opencode`/`pi`；引擎未安装时 turn 直接报错。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
+适配器已注册：`claude-code`/`codex`/`dsh`/`opencode`/`pi`（`claude-code` 另需 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名）；引擎未安装时 turn 直接报错。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
 
 
 ## :full bake checklist (Pi + libatomic)
@@ -377,7 +388,11 @@ sudo docker run --rm \
 
 换地址：`-e HTTP_PROXY=...` 覆盖（Host `collect_worker_env` / 启动 `-e` 优先于镜像 ENV）。IP 若变更，重建镜像或运行时覆盖环境变量。
 
-一般镜像用途可 `-e RSI_DISABLE_PROXY=1` 关闭代理；**pack1** `scripts/rsibench_gpqa_agent_cpu_launch.py` **禁止** `RSI_DISABLE_PROXY`（launch / `--dry-run-launch` / `--check` 会失败），worker 须走 mihomo `198.51.100.11:17890` / `:17891`。
+一般镜像用途可 `-e RSI_DISABLE_PROXY=1` 关闭代理。pack1 对 `RSI_DISABLE_PROXY` 的禁令曾由
+`scripts/rsibench_gpqa_agent_cpu_launch.py` 执行，**该脚本已在 `3518845e` 删除**，现在仓库里
+没有任何代码强制这条禁令；它只留在
+`examples/task_packages/rsibench_gpqa_diamond/development_records/` 的历史检查单里。worker 仍
+应走 mihomo 的 mixed / SOCKS 端口。
 
 `docker build` 拉外网时可 `-e`/`--build-arg` 使用同一代理，或 `--network=host`。
 
@@ -403,7 +418,7 @@ sudo docker run --rm \
 - **Codex + NewAPI**：必须写自定义 `model_providers.<id>`（`base_url` + `env_key = "OPENAI_API_KEY"` + `wire_api = "responses"`），并由 runner 设置 `CODEX_HOME=<workdir>/.codex`。不要用内置 `openai_base_url`（会走 ChatGPT 登录路径 → 401）。有 base URL 时**不要**传 `--ignore-user-config`。
 - **直连 NewAPI**（非 pack1 launch）：关闭镜像内置 mihomo 代理，`-e RSI_DISABLE_PROXY=1`。pack1 agent_cpu launch **forbid** `RSI_DISABLE_PROXY`。
 - **OpenCode**：需要可写的 `XDG_CONFIG`（或等价配置目录），否则 provider 配置无法落盘。
-- **DSH**：用默认 `deepseek-official` + `OPENAI_BASE_URL`/`DEEPSEEK_BASE_URL` + key；**禁止** `DSH_PROVIDER=openai`。有 base URL 时默认 `max_tokens=8192`（Gemini 上限 <65537）。
+- **DSH**：用默认 `deepseek-official` + `OPENAI_BASE_URL`/`DEEPSEEK_BASE_URL` + key；**禁止** `DSH_PROVIDER=openai`。`max_tokens` 走 `resolve_max_tokens`，即上面「Unified max tokens」那一套（默认 **128000**，用 `DSH_MAX_TOKENS` 覆盖）；有 base URL 时**没有** 8192 这样的另一套默认，也没有按模型名的上限钳制——端点自己的上限由端点拒绝来体现。
 - **Pi vendor**：需 `node_modules/@earendil-works/chord`（及 `pi-agent-core`/`pi-ai`/`pi-tui`）+ `libatomic`；详见 [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md)。
 
 See also [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md).
@@ -415,13 +430,16 @@ OpenAI-compatible NewAPI 需要 Cordis/`llm-pi-ai` 自定义 provider（`api: op
 
 
 
-## Option A non-stub smoke (control-host)
+## Non-stub smoke (control-host)
 
-Prefer **codex** first (script default):
+`scripts/e2e-option-a-nonstub-smoke.sh` was deleted in `3518845e`. The non-stub smoke that
+exists is the real-rjob full loop, which also defaults to **codex**:
 
 ```bash
-HARNESS=codex STEPS=2 bash scripts/e2e-option-a-nonstub-smoke.sh
+HARNESS=codex MULTI_IN_TURN=3 bash scripts/e2e-nonstub-rjob-full-loop.sh
 ```
+
+(It takes `MULTI_IN_TURN`, not `STEPS`, and syncs the tree to the control host itself.)
 
 `:full` must include `/opt/harness/bin/bwrap` whose sha256 matches
 `docker/agent-runner/bwrap.codex-digest` (Codex-bundled, not system bwrap).
