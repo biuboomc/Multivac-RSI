@@ -84,10 +84,10 @@ run id.
 | `epfl6-layered-20261102b` | layered (3) | 2026-11-02T~08:4?Z | `epfl6-agent-*` / `epfl6-eval-*` | `bc31bb51` |
 | `epfl6-layered-20261102c` | layered (3) | 2026-11-02T16:47Z | `epfl6-agent-*` / `epfl6-eval-*` | `aa89de43` |
 | `epfl6-single-20261102d` | single-layer | 2026-11-02T17:00Z | `epfl6-agent-*` / `epfl6-eval-*` | `8d1ffd57` |
-| `epfl6-single-20261103e` | single-layer | 2026-11-03T03:18:45Z | `epfl6-agent-20261103-111909-41551c-50503074` | `9f999a91` |
-| `epfl6-layered-20261103f` | layered (3) | 2026-11-03T03:51:3?Z | `epfl6-agent-*` / `epfl6-eval-*` | `981fd6f1` |
-| `epfl6-layered-20261103g` | layered (3) | 2026-11-03T03:56:4?Z | `epfl6-agent-*` / `epfl6-eval-*` | `2cc7e0bf` |
-| `epfl6-single-20261103h` | single-layer | 2026-11-03T~03:5?Z (submitting) | `epfl6-agent-*` / `epfl6-eval-*` | `2cc7e0bf` |
+| `epfl6-single-20261103e` | single-layer | 2026-11-03T03:19:09Z | `epfl6-agent-20261103-111909-41551c-50503074` | `9f999a91` |
+| `epfl6-layered-20261103f` | layered (3) | 2026-11-03T03:51:28Z | `epfl6-agent-20261103-115259-e5194e-80154295` | `981fd6f1` |
+| `epfl6-layered-20261103g` | layered (3) | 2026-11-03T03:54:29Z | `epfl6-agent-20261103-115615-ee3fc9-77051102` | `2cc7e0bf` |
+| `epfl6-single-20261103h` | single-layer | 2026-11-03T03:54:50Z | `epfl6-agent-20261103-115450-45cbb7-91836269` | `c2928807` |
 
 Seed `a` created nothing: it failed in `LayerEvaluation.__init__` with
 `unexpected keyword argument evaluator_compute`, because
@@ -920,9 +920,41 @@ patches.**
 
 ### Launch log for this batch
 
-| seed | arm | submitted (UTC) | bound to node | first scored attempt | state |
-|---|---|---|---|---|---|
-| `epfl6-single-20261103e` | single | 2026-11-03T03:18:45Z | RUNNING by 03:20:34Z (~90 s) | att-ce187b07be 03:48:12Z gate 1.222756456920859 | running, controller pid 2571314 |
-| `epfl6-layered-20261103f` | layered | 2026-11-03T03:51:3?Z | RUNNING by 03:54:05Z | | 3 levels all opus-5-5/claude-code, pid 2577928 |
-| `epfl6-layered-20261103g` | layered | 2026-11-03T03:56:4?Z | | | pid 2578820 |
-| `epfl6-single-20261103h` | single | (submitting) | | | |
+Four seeds live at once, 2 per arm. Every one of them bound to a node inside
+the healthy window and carries zero `infra_failure`. **Validity gate: every
+level resolved to `claude-opus-5-5` through `claude-code` on the pinned
+image**, read from each level's own `control/run_config.json` by
+`check_models.py` -- not from the fragments, because the layered config's
+defaults are `dsh` + `deepseek-v4.1-flash` at both levels.
+
+| seed | arm | submitted (UTC) | RUNNING by | provisioning | levels valid | first gate |
+|---|---|---|---|---|---|---|
+| `epfl6-single-20261103e` | single | 03:19:09Z | 03:20:34Z | ~85 s | 1/1 | `att-ce187b07be` 03:48:12Z **1.222756456920859** |
+| `epfl6-layered-20261103f` | layered (3) | 03:51:28Z | 03:54:05Z | ~157 s | 3/3 | pending |
+| `epfl6-layered-20261103g` | layered (3) | 03:54:29Z | by 03:58:50Z | < 261 s | 3/3 | pending |
+| `epfl6-single-20261103h` | single | 03:54:50Z | by 03:58:51Z | < 241 s | 1/1 | pending |
+
+Controller pids: e 2571314, f 2577928, g 2578820, h 2579087. Available memory
+after all four were up: 6114 MiB of ~16 GiB, so **controller memory is not
+what caps the seed count here** -- the per-arm and total caps are, and they
+are a deliberate choice rather than a limit of the host.
+
+### Seed count against the target
+
+Target moved to **eight valid seeds per arm**. Why eight and not three: the
+matched pair's sealed difference is 0.0163 while the sealed seed-to-seed
+spread measured on the single arm is 0.0775 from only n=2. The standard error
+of the arm difference is 0.0775*sqrt(2/n), so n=3 gives 0.063, n=8 gives
+0.039, n=20 0.025, n=45 0.016. **Eight per arm does not resolve a 0.0163
+effect.** It pins down the sealed spread, which is the single most uncertain
+quantity in the comparison and is currently an n=2 estimate, and it halves
+the interval. If the real spread comes in much smaller than 0.0775 the
+required n drops fast, so the spread estimate is worth reporting on its own as
+it firms up.
+
+| arm | valid seeds with a sealed score | in flight | still needed for 8 |
+|---|---|---|---|
+| single | 2 (`...1102a`, `...1102d`) | 2 (`e`, `h`) | 4 more after those |
+| layered | 1 (`...1102c`) | 2 (`f`, `g`) | 5 more after those |
+
+`epfl6-layered-20261102b` is excluded: it contained no layering.
