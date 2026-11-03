@@ -220,3 +220,92 @@ def test_a_probe_level_binds_only_to_the_training_profile(tmp_path, monkeypatch,
     (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
     with pytest.raises(ValueError, match=message):
         run_from_config(config)
+
+
+# ------------------------------------------------ the loop's other wiring site
+
+
+def test_the_worker_transport_runs_the_laps_once_the_lease_is_ready(tmp_path, monkeypatch):
+    """``run_from_config`` wires the loop at two places and this is the other
+    one: a ``compute_worker`` run executes its laps inside ``on_ready`` --
+    evaluation bound and the lease held -- and therefore before the Agent
+    session is handed the worker, not after it."""
+    from test_run_config import worker_settings
+
+    path, raw = setup_config(tmp_path)
+    (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
+    raw['agent'].update(transport='compute_worker', worker=worker_settings())
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'positions': {'change': [{'name': 'mutate',
+                                             'plugin': 'mutate = package:ops.py:mutate',
+                                             'outputs': ['candidate']}]}}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    config = RunConfig.load(path)
+    seen = {}
+
+    def launch(host, spec, worker, *, stage_dir, on_ready):
+        # Nothing has been scheduled before the lease is ready, and everything
+        # has been by the time the worker is handed over.
+        assert not (config.run_dir / 'loop').exists()
+        on_ready(host.host_compute(), 'lease-loop')
+        seen['summary'] = json.loads(
+            (config.run_dir / 'loop/summary.json').read_text(encoding='utf-8'))
+        return {'ok': True, 'stop': 'agent'}
+
+    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker', launch)
+    report = run_from_config(config)
+    assert report['loop']['rounds_run'] == 1
+    assert seen['summary']['rounds_run'] == 1
+    assert seen['summary']['resolved_operations'] == ['mutate']
+    rows = [json.loads(line) for line in
+            (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [row['step'] for row in rows if row.get('performer') == 'framework'] == [
+        'round/1/experiment/0']
+    assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 1
+
+
+def test_a_configured_loop_refuses_to_resume_rather_than_replay_billed_laps(
+        tmp_path, monkeypatch):
+    """The laps have billed and recorded. Replaying them against a restored
+    session would bill every one of them a second time, so a run with a
+    configured structure is refused a continuation instead."""
+    from dataclasses import replace
+
+    from rsiplat.loop_structure import parse_declared_loop
+    from test_run_resume import frozen
+
+    config, resume = frozen(tmp_path, monkeypatch)
+    # config.check() resolves the declared operations before the continuation
+    # is judged, so the package has to hold the module they name.
+    (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
+    structure = parse_declared_loop(
+        {'schema_version': 'rsiplat.loop_structure.v1',
+         'positions': {'change': [{'name': 'noop',
+                                   'plugin': 'noop = package:ops.py:noop'}]}})
+    config = replace(config, loop=structure.to_dict())
+    (config.run_dir / 'control/run_config.json').write_text(
+        json.dumps(config.to_dict()), encoding='utf-8')
+    with pytest.raises(ValueError, match='not resumable'):
+        run_from_config(config, resume=resume)
+
+
+def test_a_worker_bound_evaluator_takes_its_levels_in_the_setup_not_the_run(
+        tmp_path, monkeypatch):
+    """A task setup that binds evaluation itself owns the level list: the run
+    configuration declaring one beside it would be two sources for a single
+    statement, with only one of them reaching the evaluator."""
+    from rsiplat.task_setup import DefaultTaskSetup
+
+    class Setup(DefaultTaskSetup):
+        evaluation_binding = 'worker_ready'
+
+    config = launch_config(tmp_path, monkeypatch, {
+        'task_setup': {'plugin': 'worker-bound', 'options': {}},
+        'invocation_levels': [PROBE_LEVEL], 'loop': probe_loop()})
+    entry = SimpleNamespace(name='worker-bound', load=lambda: Setup)
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
+                        lambda: {'rsiplat.task_setups': [entry]})
+    with pytest.raises(ValueError,
+                       match='declare invocation levels in its task_setup options'):
+        run_from_config(config)
