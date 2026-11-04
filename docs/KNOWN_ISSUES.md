@@ -74,7 +74,7 @@ pod 既在、也回话，只是不干活。真正缺的是一个**无进展超�
 **为什么没有直接修。** 这个阈值一旦写进代码，就对每一次运行生效，包括那些
 "长时间不说话是正常的"的任务（一次长编译、一次大评测）。定多少是使用者的决定。
 
-## 3. 新 checkout 没有 `src/rsiplat.egg-info`，测试失败看起来像代码坏了
+## 3. 新 checkout 没有 `src/rsiplat.egg-info`，测试跑不起来，看起来像代码坏了
 
 **影响。** 一个刚 `git clone` 或刚 `git worktree add` 出来的工作区里没有
 `src/rsiplat.egg-info`。它是构建 wheel 的副产物，并且在 `.gitignore` 里，所以不会
