@@ -1,0 +1,105 @@
+{
+ "started": "2026-11-04T06:24:53+0000",
+ "ok": true,
+ "image_python": "3.12.14",
+ "opencompass": "0.5.4",
+ "numpy": "1.26.4",
+ "pyarrow": "17.0.0",
+ "datasets": "3.6.0",
+ "key_env_read_by": "OpenAI",
+ "key_env_lines": [
+  "if key == 'ENV':",
+  "if 'OPENAI_API_KEY' not in os.environ:",
+  "self.keys = os.getenv('OPENAI_API_KEY').split(',')",
+  "if openai_proxy_url == 'ENV':"
+ ],
+ "registered_evaluations": [
+  "command",
+  "deepeval",
+  "evalscope",
+  "evaluation_group",
+  "inspect_ai",
+  "lighteval",
+  "lm_eval_harness",
+  "lmms_eval",
+  "opencompass",
+  "ragas",
+  "tau_bench",
+  "vlmevalkit"
+ ],
+ "adapter_class": "OpencompassAdapter",
+ "argv": [
+  "/usr/local/bin/python",
+  "-m",
+  "opencompass.cli.main",
+  "{config}",
+  "-w",
+  "{results_dir}",
+  "--debug",
+  "--max-num-workers",
+  "1"
+ ],
+ "config_template_sha256": "daeae35255590550042209184776ea3a70d4d0c9d1b282f4f8926ef91d1fbae0",
+ "key_in_argv": false,
+ "wall_s": 31.89,
+ "metrics": {
+  "arith5.deepseek-v4.1-flash.score": 100.0
+ },
+ "metadata": {
+  "library": "opencompass",
+  "returncode": 0,
+  "served_model": {
+   "model": "deepseek-v4.1-flash",
+   "api_base": "https://api.example.com/v1"
+  },
+  "dataset": {
+   "abbr": "arith5",
+   "path": "/workspace/shared/rsi/adapter-smoke-runs/opencompass-eval/run/arith5.jsonl",
+   "input_columns": [
+    "question"
+   ],
+   "output_column": "answer",
+   "prompt": "{question}",
+   "think_re_pattern": "</think>\\s*(.*)"
+  },
+  "summary": "opencompass_work/20261104_062508/summary/summary_20261104_062508.csv",
+  "config_sha256": "ff011c14da3d6f9d734c628e8262ddb929bbd88ff611b00ab60c8aaf18b52260",
+  "config_template_sha256": "daeae35255590550042209184776ea3a70d4d0c9d1b282f4f8926ef91d1fbae0",
+  "target": "/workspace/shared/rsi/adapter-smoke-runs/opencompass-eval/run/evaluation_target.json",
+  "dependency_versions": {
+   "opencompass": "0.5.4"
+  }
+ },
+ "feedback": {
+  "metrics": {
+   "arith5.deepseek-v4.1-flash.score": 100.0
+  }
+ },
+ "wrote_opencompass_config.py": "\"\"\"Written by rsiplat's opencompass bridge. Do not edit; it is generated.\n\nEverything below the SPEC line is identical for every run. The SPEC itself is\none JSON literal, which mmengine's lazy-import config loader accepts as plain\ndata; this file cannot open a sidecar because that loader rejects a `with`\nblock whose context manager is not `read_base`.\n\"\"\"\nfrom opencompass.datasets import CustomDataset\nfrom opencompass.models import OpenAISDK\nfrom opencompass.openicl.icl_evaluator import EMEvaluator\nfrom opencompass.openicl.icl_inferencer import GenInferencer\nfrom opencompass.openicl.icl_prompt_template import PromptTemplate\nfrom opencompass.openicl.icl_retriever import ZeroRetriever\nfrom opencompass.utils.text_postprocessors import think_pred_postprocess\n\nSPEC = {\n    \"dataset\": {\n        \"abbr\": \"arith5\",\n        \"input_columns\": [\n            \"question\"\n        ],\n        \"output_column\": \"answer\",\n        \"path\": \"/workspace/shared/rsi/adapter-smoke-runs/opencompass-eval/run/arith5.jsonl\",\n        \"prompt\": \"{question}\",\n        \"think_re_pattern\": \"</think>\\\\s*(.*)\"\n    },\n    \"model\": {\n        \"abbr\": \"deepseek-v4.1-flash\",\n        \"api_base\": \"https://api.example.com/v1\",\n  ",
+ "wrote_opencompass_spec.json": "{\n  \"model\": {\n    \"abbr\": \"deepseek-v4.1-flash\",\n    \"path\": \"deepseek-v4.1-flash\",\n    \"api_base\": \"https://api.example.com/v1\",\n    \"max_seq_len\": 16384,\n    \"max_out_len\": 2048,\n    \"query_per_second\": 1,\n    \"retry\": 2,\n    \"temperature\": 0.0\n  },\n  \"dataset\": {\n    \"abbr\": \"arith5\",\n    \"path\": \"/workspace/shared/rsi/adapter-smoke-runs/opencompass-eval/run/arith5.jsonl\",\n    \"input_columns\": [\n      \"question\"\n    ],\n    \"output_column\": \"answer\",\n    \"prompt\": \"{question}\",\n    \"think_re_pattern\": \"</think>\\\\s*(.*)\"\n  }\n}\n",
+ "key_in_spec": false,
+ "key_in_config": false,
+ "summary_csv": "dataset,version,metric,mode,deepseek-v4.1-flash\narith5,aff727,score,gen,100.00\n",
+ "job": "adpsmoke-opencompass-20261104-142344-92f08e-35707",
+ "lease": {
+  "gpu": 0,
+  "cpu": 4,
+  "memory_mb": 16384,
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "private_machine": "group"
+ },
+ "image": "{site:user_images}:rsiplat-opencompass-054-20261031",
+ "what_this_is": "rsiplat's opencompass adapter driven against a real served model from inside the library's own pushed image, built by default_evaluation_registry()/evaluation_adapter_from_config. The score is OpenCompass's own summary table, read out of the CSV its DefaultSummarizer writes.",
+ "does_it_reproduce_the_lock": "YES. The lock recorded score 100.0 with 5 of 5 correct over its five-item arithmetic set in 25s; this run read 100.00 over the same five items in 31.9s through the platform adapter. The number is a ceiling on five easy items and says nothing about the library's real coverage -- none of the benchmarks OpenCompass ships was touched, because they fetch from ModelScope or HuggingFace. What it establishes is that the adapter drives the library and gets the library's own metric out of it.",
+ "the_config_is_python_and_that_is_the_hard_part": "OpenCompass takes a config module as its positional argument, and its only command-line model shortcuts are the Hugging Face ones, which build a LOCAL model -- there is no option pointing it at an OpenAI-compatible endpoint. So an endpoint evaluation needs a Python config, and generating one by interpolating configured strings into source text would turn configuration into code. The first version of this bridge avoided that by having the config read a JSON sidecar, and mmengine refused it: Config.fromfile parses the module's AST in lazy-import mode and Config._get_base_modules raises ConfigParsingError, only the read_base context manager being usable in a config, on the with open(...). A config here cannot open a file. The configured values therefore go in as a single JSON literal and nothing else: a JSON document of str/int/float/list/dict is also a valid Python literal expression, JSON string escaping means no configured string can close its own quote, and the bridge proves the embedding on every render by parsing the rendered text and reading the literal back with ast.literal_eval to compare against the spec. A test feeds it a prompt that tries to close the quote and run os.system, and it stays data.",
+ "the_results_are_not_under_the_work_dir": "main.py always does cfg['work_dir'] = osp.join(cfg.work_dir, dir_time_str) with a %Y%m%d_%H%M%S stamp, and DefaultSummarizer then writes summary/summary_<time>.csv inside that, so the path has two clock-named components and no option suppresses either. This run's summary landed at opencompass_work/20261104_062508/summary/summary_20261104_062508.csv. A bridge looking for <work_dir>/summary finds nothing, so the summary is found by searching and two of them is an error rather than a guess.",
+ "why_debug_is_always_passed": "Without --debug OpenCompass hands each task to a partitioner that spawns it as a separate process and logs the failure to a file instead of failing, so a run whose inference never happened still exits 0. With it the tasks run inline and a failure is the command's failure.",
+ "the_key_stays_out_of_everything": "key_in_argv, key_in_spec and key_in_config are all false in this receipt. OpenAISDK's key parameter defaults to the sentinel 'ENV', and this run read the resolution out of the image to confirm it: OpenAI.__init__ does `if key == 'ENV'`, then checks 'OPENAI_API_KEY' is in os.environ and does self.keys = os.getenv('OPENAI_API_KEY').split(','). The template always passes key='ENV' and the bridge exports the variable into the child, so the key is in no argv element, no generated config and no spec on disk.",
+ "not_covered": [
+  "five arithmetic items; none of OpenCompass's shipped benchmarks was run, because they fetch from ModelScope or HuggingFace",
+  "one evaluator (EMEvaluator) and one dataset class (CustomDataset)",
+  "the Hugging Face local-model path is refused outright: the subject here is a served endpoint",
+  "--reuse is refused because it replays a previous work directory instead of asking the model"
+ ]
+}

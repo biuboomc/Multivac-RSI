@@ -30,11 +30,15 @@
     "separates_relevant_from_irrelevant": true,
     "wall_s": 14.3
    },
-   "status": "adapter_unverified",
+   "status": "smoke_verified",
    "not_yet": [
-    "a platform evaluation adapter now exists (rsiplat.evaluators.deepeval:DeepEvalAdapter) and a run configuration can select it by name, but it has never been run against the judge endpoint through that adapter, so the status is adapter_unverified and not smoke_verified",
     "only AnswerRelevancyMetric is offered: the metrics that also need retrieval context are a different input contract and the bridge does not accept one"
-   ]
+   ],
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "the platform adapter was driven against this same judge endpoint from inside the pushed image, job adpsmoke-deepeval-20261104-115903-11aa49, so the row is smoke_verified and no longer adapter_unverified",
+    "evidence": "artifacts/adapter-smoke/deepeval.json"
+   }
   },
   {
    "id": "evalscope",
@@ -61,13 +65,26 @@
      "avg_output_tokens": 31
     },
     "reading": "the scores say more about the fixture than about the model: one-word references against sentence-long answers. What is verified is that evalscope loaded a local set, drove the endpoint, computed BLEU and ROUGE and per-request latency, and wrote a report, offline but for the endpoint",
-    "wall_s": 9.3
+    "wall_s": 9.3,
+    "eval_type_correction": {
+     "date": "2026-11-04",
+     "the_recorded_value_is_false": "eval_type 'server' does not exist in 1.14.1. evalscope.constants.EvalType defines llm_ckpt, openai_api, systemone_api, autotrust_api, openai_responses_api, anthropic_api, litellm, mock_llm, text2image, text2speech, image_editing and custom. The endpoint member is openai_api, and that is what the adapter passes.",
+     "what_was_true_in_the_record": "the behaviour: 1.14.1 does refuse a wrong --eval-type loudly and does list every legal value in the error. That error is how this was found a second time, after a smoke submitted with 'server' failed.",
+     "why_it_is_recorded_rather_than_edited": "the measurement below was really taken and the note really said this; overwriting it would hide that a recorded reason in this file can be wrong. A sibling found the same class of error in axolotl's recorded block.",
+     "found_by": "docs/evidence/2026-11-04-adapters-eval.json"
+    }
    },
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
     "no platform evaluation adapter, so nothing a run config can select",
     "only the custom-dataset path is exercised; the 219 built-in benchmarks download from ModelScope and none was tried"
-   ]
+   ],
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "a platform adapter exists and was driven against a real served model from inside the pushed image. It did NOT reproduce the metrics recorded below and is not claimed to: it read Rouge-L recall 0.3333 on three general_qa rows, which is the same value this record happens to have, but an earlier run of the same configuration on the same three questions read 0.6667 -- at three open-ended items against a reasoning model, Rouge is scoring wording and the number is noise. The row is smoke_verified because the adapter drives the library and gets the library's own primary metric out of it.",
+    "job": "adpsmoke-evalscope-20261104-134027-9643da",
+    "evidence": "artifacts/adapter-smoke/evalscope.json"
+   }
   },
   {
    "id": "ragas",
@@ -99,11 +116,16 @@
     "separates_grounded_from_invented": true,
     "wall_s": 12.7
    },
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
     "only an LLM-judged metric is exercised; the metrics that need embeddings were not, because the configured endpoint was not asked for an embedding model"
-   ]
+   ],
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "a platform adapter exists and was driven against this same judge endpoint from inside the pushed image, reproducing this record's own 1.0 / 0.0 pair, so the row is smoke_verified",
+    "job": "adpsmoke-ragas-20261104-130455-5afef8",
+    "evidence": "artifacts/adapter-smoke/ragas.json"
+   }
   },
   {
    "id": "guidellm",
@@ -212,12 +234,18 @@
     "items": 5,
     "wall_s": 25
    },
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
     "no platform evaluation adapter, so nothing a run config can select",
     "none of the built-in benchmarks was run: they fetch from ModelScope or HuggingFace",
     "a five-item arithmetic set proves the pipeline, not the library's real coverage"
-   ]
+   ],
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "a platform adapter exists and was driven against a real served model from inside the pushed image, reproducing this record's own score 100.00 over the same five-item dataset, so the row is smoke_verified",
+    "job": "adpsmoke-opencompass-20261104-142344-92f08e",
+    "evidence": "artifacts/adapter-smoke/opencompass.json"
+   }
   },
   {
    "id": "genai_perf",
@@ -384,12 +412,17 @@
     "evaluation_seconds": 54.68,
     "wall_s": 76
    },
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
     "four samples of one task out of 646; nothing says anything about the rest",
     "--save-details still cannot be used, and the image has no git"
-   ]
+   ],
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "a platform adapter exists and was driven against a real served model from inside the pushed image. It did NOT reproduce this record's 1.0: it got extractive_match 0.75 on the same task and the same 4 samples, which at 4 samples is indistinguishable from it (lighteval's own stderr is 0.25). The row is smoke_verified because the adapter drives the library and gets its real metric, not because the number matched.",
+    "job": "adpsmoke-lighteval-20261104-131821-7c4484",
+    "evidence": "artifacts/adapter-smoke/lighteval.json"
+   }
   },
   {
    "id": "llama_cpp",
@@ -1259,13 +1292,18 @@
    "offline_install": "48 locked wheels installed with --no-index --require-hashes in 12s",
    "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
    "gpu_result": "job libgpu-lmms-eval-20261101-165901-42238869. lmms-eval 0.7.4 scored Qwen2.5-VL-3B-Instruct on AI2D and produced exact_match 0.825, stderr 0.0608, over 40 of that split's 3088 test questions (lmms-eval's own --limit), through its own qwen2_5_vl model class and its own flexible-extract path. The metric is lmms-eval's own rule-based exact_match with ignore_case and ignore_punctuation; no judge model and no API key were involved, so the number is not another LLM's opinion. The score was read out of lmms-eval's own results file, 20261101_165949_results.json, not computed here.",
-   "status": "library_locked",
+   "status": "smoke_verified",
    "not_yet": [
     "40 of 3088 questions on ONE task. AI2D is one of the 58 task groups the wheel ships; nothing else in lmms-eval's benchmark set has been run, and this number says nothing about the rest.",
     "The task config is a copy. The base image's datasets raises ConnectionError(OfflineModeIsEnabled) rather than falling back to its cache, so the hub id lmms-lab-encoder/ai2d cannot be resolved in a job with no network. The copied ai2d task, renamed ai2d_cached so the run says so, points at the very parquet shards that hub id resolves to (test-00000-of-00002.parquet and test-00001-of-00002.parquet, 62292686 and 77173738 bytes). Rows, images, prompt and metric are untouched, but a plain unmodified lmms-eval task will not run offline on this base.",
-    "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all.",
-    "No image is pushed and no rsiplat evaluator adapter exists, so this is a locked and GPU-measured library, not an integrated one."
-   ]
+    "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all."
+   ],
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "the platform adapter was driven against the real library on one H200 and reproduced this record's own exact_match 0.825 / stderr 0.0608, so the row is smoke_verified. The assets this record measured on had been collected and were refetched; the two AI2D shards came back at the byte sizes recorded here.",
+    "job": "adpsmoke-lmms-eval-20261104-124140-ef93a9",
+    "evidence": "artifacts/adapter-smoke/lmms_eval.json"
+   }
   },
   {
    "id": "vlmevalkit",
@@ -1279,7 +1317,7 @@
    "offline_install": "73 locked wheels in 17s, plus the 1-wheel rouge-score correction; both exit 0",
    "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
    "gpu_result": "job libgpu-vlmevalkit-20261101-172322-3215483. VLMEvalKit ran real inference over 300 real MMBench dev EN rows with Qwen2.5-VL-3B-Instruct, through its own Qwen2VLChat class and its own dataset loader, in 91 seconds at about 3.3 rows/s, and wrote its predictions to its own xlsx. The rows are the first 300 of the genuine MMBench_dev_en TSV (4317 rows, answer spread A 80 / B 116 / C 54 / D 50 in the subset), carried under the name MMBench_dev_en_first300 so a number on it cannot be read as a number on the split.",
-   "status": "library_locked",
+   "status": "adapter_unverified",
    "not_yet": [
     "NO VLMEvalKit accuracy number was obtained, and none is claimed. Forced to its own rule-based judge (--judge exact_matching) it completes and then writes an EMPTY accuracy table -- the acc.csv is 18 bytes, the header '\"split\",\"Overall\"' and no rows -- because only 3 of the 300 predictions are a bare letter; the rest are of the form 'B. The group of people is physically eng...', and the extractor drops them rather than scoring them.",
     "Left to itself VLMEvalKit's MMBench path builds an LLM judge instead: it logs 'Using API Base: https://api.openai.com/v1/chat/completions; API Key:' with an empty key and, with no egress, sat there 43 minutes and wrote no score. So on this benchmark VLMEvalKit effectively requires a judge model, which is a dependency on another LLM that the platform has not decided to take.",
@@ -1295,7 +1333,13 @@
     "source_wheel_sha256": "93d0ea7502b85af327b46dbd7c7e5a626c9ee8bc0a1e0a4cbcf833f64146046d",
     "why_from_source": "its setup.py declares version 0.1.0 for every commit, so the commit is the real identity."
    },
-   "locked_what": "73 wheels from its own declared dependencies, plus one correction: VLMEvalKit's requirements.txt asks for 'rouge' (distribution rouge 1.0.1, module 'rouge') while its own code does 'from rouge_score import rouge_scorer' in vlmeval/dataset/utils/mmlongbench_metrics.py:15, which is the different distribution rouge-score. A faithful resolution of its declared dependencies therefore cannot satisfy its imports, and the first job died on ModuleNotFoundError: No module named 'rouge_score'. rouge-score 0.1.2 is locked separately as resolved/vlmevalkit-extra so the record shows it is a correction to upstream's dependency NAME, not a version chosen here."
+   "locked_what": "73 wheels from its own declared dependencies, plus one correction: VLMEvalKit's requirements.txt asks for 'rouge' (distribution rouge 1.0.1, module 'rouge') while its own code does 'from rouge_score import rouge_scorer' in vlmeval/dataset/utils/mmlongbench_metrics.py:15, which is the different distribution rouge-score. A faithful resolution of its declared dependencies therefore cannot satisfy its imports, and the first job died on ModuleNotFoundError: No module named 'rouge_score'. rouge-score 0.1.2 is locked separately as resolved/vlmevalkit-extra so the record shows it is a correction to upstream's dependency NAME, not a version chosen here.",
+   "settled_since": {
+    "date": "2026-11-04",
+    "what": "the judge decision this record was waiting on was taken: a reachable OpenAI-compatible judge, named through --judge with its API root through --judge-base-url, and an LLM-judged MMBench number is accepted. A platform adapter now implements that, with the judge inside the protocol fingerprint because the judge model decides the number. It has NOT been driven, so the row is adapter_unverified and not smoke_verified.",
+    "what_still_blocks_a_real_run": "infrastructure, not the judge. This is the one eval row with no pushed image, and the 73 locked wheels, the Qwen2.5-VL-3B-Instruct checkpoint and the MMBench TSV recorded here are all absent from storage as well -- only the source tree at source/code/vlmevalkit-e6fcedaf and the two lock INPUT configs (examples/framework_images/srclock_vlmevalkit.json, resolve_vlmevalkit_extra.json) survive. A real smoke therefore means re-resolving the lock through the egress proxy, building and pushing an image, refetching a 7GB checkpoint over the mihomo relay and the benchmark TSV from a mirror, and one GPU lease. That is a different order of cost from the single cheap CPU lease the endpoint-scored rows need.",
+    "evidence": "docs/evidence/2026-11-04-adapters-eval.json"
+   }
   }
  ]
 }

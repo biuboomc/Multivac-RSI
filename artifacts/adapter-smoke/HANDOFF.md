@@ -270,3 +270,108 @@ One more thing to know before reusing this: the driver writes the receipt
 itself, and its traceback and run paths name the deployment's own roots, so a
 receipt that is going to be committed has to be rewritten with `{site:NAME}`
 first — `scripts/site_leak_check.py` catches it, and it caught it twice here.
+## Evaluation adapters, 2026-11-04
+
+`scripts/adapter_smoke_platform.py` does **not** cover these. Its `--kind`
+accepts only `inference` and `training`, and the gap is not an oversight:
+`CommandEvaluationAdapter.score` runs the evaluator with `subprocess.run` in
+the calling process, so an evaluation adapter has no worker to send to a lease.
+An evaluation smoke is therefore the other way round — **the adapter's own
+process goes into the library's image** — and the driver is a small script per
+library under `{site:rsi_root}/adapter-smoke-runs/<library>/`.
+
+### Job names and namespaces
+
+| job | pool | namespace | what |
+| --- | --- | --- | --- |
+| `adpsmoke-deepeval-20261104-115439-4d819a-80248469` | CPU | `{site:cpu_namespace}` | probe: image, GPFS mount, endpoint reachability |
+| `adpsmoke-deepeval-20261104-115903-11aa49-44167827` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified` |
+| `adpsmoke-lmms-eval-20261104-121254-e3edfc-74-a7f9d` | CPU | `{site:cpu_namespace}` | `gpu=0` wiring probe on the GPU base |
+| `adpsmoke-lmms-eval-20261104-122533-c62c42-34-b4bb2` | GPU | default | first scoring attempt; refused on the shard paths, one H200 |
+| `adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613` | GPU | default | the scoring run; `smoke_verified`, one H200 |
+| `adpsmoke-ragas-20261104-130455-5afef8-1354538` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified`, first try |
+| `adpsmoke-lighteval-20261104-131821-7c4484-2157774` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified`, first try |
+| `adpsmoke-evalscope-20261104-133008-0863d5-9622261` | CPU | `{site:cpu_namespace}` | failed: `-m evalscope` -- the distribution ships no `evalscope/__main__.py` |
+| `adpsmoke-evalscope-20261104-133138-7c157b-99080674` | CPU | `{site:cpu_namespace}` | failed: `--eval-type server`, which 1.14.1 does not define; its error named the twelve it does |
+| `adpsmoke-evalscope-20261104-133352-c38be8-32828750` | CPU | `{site:cpu_namespace}` | scored, and reading it is what found the metric collapse and the silent BLEU zero |
+| `adpsmoke-evalscope-20261104-134027-9643da-28598298` | CPU | `{site:cpu_namespace}` | the scoring run this receipt is from; `smoke_verified` |
+
+Two things about these names and how to see them again:
+
+* **`rjob list`, `get`, `logs`, `delete` and `stop` have no namespace flag.**
+  They resolve it from `KUBEBRAIN_NAMESPACE`, so a job submitted to the CPU
+  pool with `--namespace` is **invisible** to them by default and `rjob delete`
+  answers "non-existent". Every observation of a CPU-pool job above needs
+  `export KUBEBRAIN_NAMESPACE={site:cpu_namespace}` first. The GPU job is in
+  the default namespace and needs the variable *unset*. The rjob backend
+  already records this in `_rjob_env`; it is repeated here because the first
+  check of these jobs read an empty `rjob list` as "the job never existed".
+* **`rjob` rewrites an underscore in a job name.** `adpsmoke-lmms_eval-...`
+  was normalized to `adpsmoke-lmms-eval-...-74-a7f9d`. So the name a submitter
+  prints is not the name the cluster uses: capture it from the submit output.
+
+### Collecting and cleaning up
+
+    source /etc/profile.d/ssh-init.sh
+    export KUBEBRAIN_NAMESPACE={site:cpu_namespace}   # CPU jobs only
+    rjob list | grep adpsmoke
+    rjob get <name>                                   # Succeeded means it is done
+    rjob delete <name>                                # once it is not RUNNING
+
+The CPU jobs are one-shot `rjob submit -- <command>`: they exit on their own
+and hold no device. The GPU job holds an H200 for the length of one
+`lmms-eval` run, and its driver has `timeout_s` 3300, so if it is still
+RUNNING well past that the adapter is not what is holding it — check it and
+delete it, because an idle H200 breaks the 40 W rule.
+
+`adpsmoke-lmdeploy-20261102-134849-...` still listed as `Stopped` is the 11-02
+orphan the top of this file describes. It was not created by this work.
+
+Every job above is a one-shot `rjob submit -- <command>`: the command exits and
+the job goes `Succeeded`, so none of them needs stopping and none holds a
+device after it finishes. That includes the GPU jobs, and it is worth saying
+plainly, because a `Succeeded` job here does **not** mean the smoke passed --
+the driver writes its receipt in a `finally` and exits 0 either way. Read
+`ok` in the receipt, not the job state. The first GPU attempt is exactly this
+case: `Succeeded`, card released, `ok: false`.
+
+### Outcome
+
+| adapter | leases | result |
+| --- | --- | --- |
+| `deepeval` | 2 CPU (one probe, one scoring) | first try; 1.0 / 0.0 over the configured judge, `smoke_verified` |
+| `lmms_eval` | 1 CPU probe + 2 H200 | third try; `exact_match` 0.825, stderr 0.0608, which is the library lock's own number exactly, `smoke_verified` |
+| `ragas` | 1 CPU | first try; 1.0 / 0.0 grounded vs invented, the library lock's own pair, `smoke_verified` |
+| `lighteval` | 1 CPU | first try; `extractive_match` 0.75 over 4 gsm8k samples -- NOT the lock's 1.0, and see the receipt for why that is expected rather than wrong, `smoke_verified` |
+| `vlmevalkit` | none spent | adapter + 48 tests landed, NEVER DRIVEN, so `adapter_unverified`. The judge block this row recorded is resolved; the real block is that it is the only eval row with no pushed image, and its locked wheels, subject checkpoint, benchmark TSV and saved predictions are all gone from storage too. A real smoke is an image build plus three refetches plus one GPU lease |
+| `opencompass` | 4 CPU x2 + 2 probes | two tries; score 100.00 over the five-item set, which reproduces the lock's own 100.0. Its config is Python and mmengine parses rather than runs it, refusing any non-`read_base` `with` block, so the configured values go in as one JSON literal with a parse-and-read-back check. `smoke_verified` |
+| `tau_bench` | 4 CPU x2 + 1 probe | two tries; retail task 0 scored reward 1.0 over a 24-turn trajectory, reproducing the lock. The environment owns the score. First try was lost to tau-bench interpolating `user_model` raw into its checkpoint filename -- a `provider/model` name puts a path separator in it and the save fails after the trajectory has been scored. `smoke_verified` |
+| `evalscope` | 4 CPU | four tries; Rouge-L recall 0.3333 over 3 `general_qa` rows, the metric the library itself names primary. Corrects the lock in one place (`eval_type` is `openai_api`, not `server`, which 1.14.1 does not define) and fixed two adapter defects it exposed: thirteen metrics collapsing onto one key, and BLEU's offline `0.0` being indistinguishable from a real zero. `smoke_verified` |
+
+Both rows were `library_locked` or `adapter_unverified` before this and are
+`smoke_verified` now. The `gpu=0` probe on the GPU base image is the part worth
+reusing: it costs no card and it caught a `model_args` key the library does not
+accept, which would otherwise have been a wasted H200.
+
+### Receipts
+
+* `artifacts/adapter-smoke/deepeval.json` — committed.
+* `{site:rsi_root}/adapter-smoke-runs/deepeval-eval/` — driver, submitter, run tree.
+* `{site:rsi_root}/adapter-smoke-runs/lmms-eval-run/` — same for lmms-eval.
+* `{site:rsi_root}/adapter-smoke-runs/lmms-eval-assets/` — the refetched
+  Qwen2.5-VL-3B-Instruct checkpoint (7,520,919,614 bytes), the two AI2D test
+  parquet shards (62,292,686 and 77,173,738 bytes, identical to the library
+  lock's record) and the `ai2d_cached` task directory rebuilt from the wheel's
+  own `ai2d.yaml` and `utils.py`. **These are inputs, not outputs**: the lock's
+  copies had been collected, and refetching them needs the mihomo relay because
+  the platform's egress proxy does not reach huggingface.co.
+
+### One configuration fact that cost a job
+
+`lmms_eval`'s `qwen2_5_vl` class ends its `__init__` with
+`assert kwargs == {}`, so **every** `model_args` key has to be one it declares.
+`dtype` is not one of them — `max_pixels`, `min_pixels`, `attn_implementation`,
+`device_map`, `system_prompt` and `batch_size` are. The `gpu=0` wiring probe is
+what found this, which is the argument for running one before taking a card:
+it reached model construction, proved the install, the adapter, the rendered
+argv, `--include_path` and the custom offline task all work, and cost no GPU.

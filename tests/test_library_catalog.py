@@ -150,6 +150,27 @@ def test_the_evaluation_adapter_descriptors_take_their_status_from_the_catalog()
         assert descriptor.project == item.project, descriptor.id
 
 
+def test_no_catalog_field_carries_a_pipe():
+    """A pipe in a catalog field silently drops its row out of the document.
+
+    docs/LIBRARY_SUPPORT.md renders project, purpose and notes into markdown
+    table cells, and the test below parses that table with a `[^|]*` cell
+    pattern. So one `|` anywhere in those fields does not corrupt the row --
+    it makes the row stop matching, the id disappears from the parsed set, and
+    the failure arrives as "extra items in the right set" pointing at the
+    catalog rather than at the character that caused it.
+
+    This is the constraint stated directly, because that is a long way from
+    the symptom. Writing a library's own syntax that happens to contain a pipe
+    (a task name joined to a fewshot count, an alternation in a metric key) is
+    the natural way to hit it.
+    """
+    for item in library_catalog.CATALOG:
+        for name, value in (("project", item.project), ("purpose", item.purpose),
+                            ("notes", item.notes)):
+            assert "|" not in (value or ""), f"{item.id}.{name} contains a pipe"
+
+
 def test_the_document_and_the_catalog_say_the_same_thing():
     """A matrix in prose drifts from a matrix in code unless something checks.
 
@@ -176,7 +197,7 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 55
-    assert len(library_catalog.proven()) == 19
+    assert len(library_catalog.proven()) == 26
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
