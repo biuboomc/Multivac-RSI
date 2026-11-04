@@ -140,6 +140,13 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 
 差的 4 个——`rsiplat.backends`、`rsiplat.adapters`、`rsiplat.harness_engines`、
 `rsiplat.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+
+**上面那一列的 0 是"平台没往里发东西"，不是"没人读这个组"。** 这一点要说死，因为
+它今天刚把人误导过一次：有人照着 `pyproject.toml` 的 0 得出 `rsiplat.adapters`
+这个组不存在。它存在，而且是被读的——`rsiplat/adapters.py` 的
+`AdapterRegistry.load_entry_points` 默认就按这个组名取，`evaluation_execution.py`
+再按这个组名筛出选中的那几条。一个别的发行版往 `rsiplat.adapters` 里注册一个适配器，
+今天就能被运行配置按名字选到，不需要改这个仓库一行代码——那正是这 4 个组的用途。
 前两个是别的发行版注册自己的后端和适配器的地方；后两个各有一个具体理由。
 
 ### 为什么 harness 引擎在代码里声明，而那个组只能往上加

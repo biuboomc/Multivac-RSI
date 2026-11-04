@@ -378,8 +378,9 @@ entry point 一个都解析不出来。这件事已经把三次独立的排查�
   `rsiplat.driver_services` 必须注册了东西。
 - 加上 `--ignore=tests/test_model_service_contract.py` 让它跑下去 →
   **107 failed, 3971 passed, 23 skipped**。
-- 同一个 commit 在有 egg-info 的工作区上是 **1 failed, 4093 passed, 23 skipped**，
-  那 1 个是已知的计时抖动，单独重跑就过。
+- 有 egg-info 的工作区上，在发布线 tip `a4d591de` 实测是
+  **4097 passed, 22 skipped**，没有失败。这个总数跟机器有关，别拿去跨机器比：
+  见[已知问题](docs/KNOWN_ISSUES.md)第 3 条最后一段。
 
 生成一次就有了：
 

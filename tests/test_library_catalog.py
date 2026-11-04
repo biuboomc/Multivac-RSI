@@ -9,6 +9,7 @@ from rsiplat import library_catalog
 from rsiplat.eval_config import OPEN_SOURCE_ADAPTERS
 
 DOC = Path(__file__).parents[1] / "docs/LIBRARY_SUPPORT.md"
+DELIVERY = Path(__file__).parents[1] / "docs/DELIVERY_STATE.md"
 
 
 def test_every_entry_is_shaped_the_same():
@@ -214,6 +215,33 @@ def test_a_pushed_image_is_not_still_listed_as_missing():
                    if entry["id"] in pushed
                    and any("no image pushed" in line for line in entry["not_yet"]))
     assert not stale, "these have a pushed image and still say they have none: " + ", ".join(stale)
+
+
+def test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim():
+    """One `not_yet` line was written once and applied to every image record.
+
+    `docs/evidence/2026-10-31-framework-images-pushed.json` gives all seventeen
+    of its image records the same "no platform adapter: no entry point, so a
+    run configuration cannot select it by name", and its own
+    `read_carefully.an_image_is_not_an_adapter` states it for every record at
+    once. That was true on 2026-10-31 and it is not a current statement about
+    the catalog; repeating it as one is what made a library-coverage audit
+    wrong for several rows. The receipt is evidence and is never rewritten, so
+    the burden falls on `docs/DELIVERY_STATE.md`, which has to state how many
+    of those rows have since gained adapter code -- and this test re-derives
+    both numbers so the sentence cannot go stale again.
+    """
+    record = json.loads(IMAGES.read_text(encoding="utf-8"))
+    blanket = [item["id"] for item in record["images"]
+               if any("no platform adapter" in line for line in item.get("not_yet", ()))]
+    assert blanket, "the receipt no longer carries that line; this test has lost its subject"
+    with_code = [i for i in blanket
+                 if library_catalog.entry(i).status in library_catalog.CLAIMS_CODE]
+    delivery = DELIVERY.read_text(encoding="utf-8")
+    assert f"这 {len(blanket)} 条里有 **{len(with_code)}** 条已经拿到适配器代码" in delivery, (
+        f"{len(blanket)} records carry the blanket line and {len(with_code)} of them "
+        f"({sorted(with_code)}) now claim adapter code; DELIVERY_STATE.md says otherwise")
+    assert f"**{len(blanket) - len(with_code)}** 条还没有" in delivery
 
 
 def test_the_lock_record_only_describes_catalogued_libraries():

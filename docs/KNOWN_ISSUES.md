@@ -87,14 +87,30 @@ pod 既在、也回话，只是不干活。真正缺的是一个**无进展超�
 回归"开始查，而真正的原因是工作区里缺一个目录。这一条不是靠读代码推出来的，是
 那三次排查留下的。
 
-这一版的数字是在 commit `c00377ea` 上重新量过的，和早先记下的"约 88 个"不一样，
-**症状本身也变了**——现在第一个症状是收集中断而不是一批失败：
+数字是量出来的，不是继承的，和早先记下的"约 88 个"不一样（那个数早于这次测量）；
+**症状本身也变了**——现在第一个症状是收集中断而不是一批失败。每一行标明它是在哪个
+commit 上量的，因为这三行不是同一次测量：
 
-| 工作区 | 命令 | 结果 |
-| --- | --- | --- |
-| 缺 egg-info | `python -m pytest` | `Interrupted: 1 error during collection`；`2 skipped, 1 error in 18.95s`；**0 个测试被执行** |
-| 缺 egg-info | 同上 `--ignore=tests/test_model_service_contract.py` | **107 failed, 3971 passed, 23 skipped** |
-| 有 egg-info | `python -m pytest` | **1 failed, 4093 passed, 23 skipped**；那 1 个是已知计时抖动，单独重跑就过 |
+| 工作区 | 命令 | 结果 | 量于 |
+| --- | --- | --- | --- |
+| 缺 egg-info | `python -m pytest` | `Interrupted: 1 error during collection`；`2 skipped, 1 error in 18.95s`；**0 个测试被执行** | `c00377ea` |
+| 缺 egg-info | 同上 `--ignore=tests/test_model_service_contract.py` | **107 failed, 3971 passed, 23 skipped** | `c00377ea` |
+| 有 egg-info | `python -m pytest` | **4097 passed, 22 skipped**，没有失败 | `a4d591de`（发布线 tip） |
+
+**`c00377ea` 上那 1 个失败是怎么没的。** 旧的这一行写的是 `1 failed, 4093 passed,
+23 skipped`，并把那 1 个记成"已知计时抖动"。`c00377ea..a4d591de` 之间只有三个 commit，
+**改的全是文档**——没有 `src/`、没有 `tests/`（`git log --stat c00377ea..a4d591de` 可以自己看）。
+所以它既不是被修掉的，也不是被从收集里去掉的（收集总数还涨了）：它是一个抖动的测试
+这一次恰好过了。旧的那一行**没有写出它是哪一个测试**，那才是这里真正的缺陷：
+下次记一个失败，连测试名一起记，否则"修了还是没收集"这个问题没人能回答。
+
+**这几个总数不要当成跨机器可比的基线。**
+`tests/test_site_values_stay_local.py::test_no_tracked_file_carries_a_site_value`
+按 `scripts/site_leak_check.py` 在**这台机器**上找到的站点 profile 逐个参数化，
+而那个查找会读 `git config --get-all rsiplat.siteprofile`——git 配置是所有 worktree 共用的，
+于是一个新 worktree 会把**另一个 checkout** 的 profile 也算进来，多出一个用例。
+在 `a4d591de` 的一份干净导出上 `--collect-only` 是 4114 个用例，在一个带着那条 git 配置的
+worktree 里是 4115。所以"N passed"这种写法只有连同机器和 checkout 一起说才有意义。
 
 中断来自 `tests/test_model_service_contract.py`：它在模块导入时就断言
 `rsiplat.driver_services` 必须注册了东西，于是这一个断言把整次收集拦下来。

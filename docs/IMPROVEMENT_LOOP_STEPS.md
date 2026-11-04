@@ -362,12 +362,19 @@ seen from the performer side, and it is open. It is recorded separately from
 the `HUMAN` path because closing it is not a prerequisite for that path.
 
 One thing in this module is still declarable and does nothing.
-`Placement.PROCESS` is implemented nowhere — `Placement` appears in no module
-under `src/rsiplat/` except `loop_structure.py`, so a configuration asking for
-it is parsed and then refused by the runner rather than quietly run inline. It
-is kept so existing configurations still deserialise, and a test fails if
-another module starts reading `Placement`, so the docstring cannot quietly
-become false.
+`Placement.PROCESS` is implemented nowhere: a configuration asking for it is
+parsed, and then `LoopRunner.perform` refuses it when the lap reaches that
+step. It is not quietly run inline, which is what the enum's own docstring
+claimed until 2026-11-04. It is kept so existing configurations still
+deserialise.
+
+The test that guards this used to assert only that no module under
+`src/rsiplat/` other than `loop_structure.py` mentions the name `Placement`.
+That is still true and still asserted, but it never carried the weight it
+looked like it carried: `loop_runner` reads `operation.placement.value` without
+naming the class, so the name count was satisfied while the runner was already
+reading the enum. The test now asserts the refusal itself, by running a
+`process` step and expecting `LoopRunError`.
 
 `is_agent_driven` is still one boolean for the whole loop, true only when
 nothing at all is scheduled, and that is deliberate: freedom is the absence of
