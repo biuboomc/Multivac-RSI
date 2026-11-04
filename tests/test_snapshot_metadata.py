@@ -184,5 +184,59 @@ def test_this_checkout_carries_the_metadata_its_own_pyproject_generates():
     these bytes on a read-only snapshot, offline, at launch time.
 
     If this assertion ever fails, the suite running at all is luck.
+
+    ``shortfalls`` rather than ``differences``: this checkout is built by
+    setuptools, so its ``PKG-INFO`` is the rich one and will never equal this
+    module's minimum. What has to hold is that nothing is missing, that
+    ``entry_points.txt`` is exactly what the pyproject declares, and that the
+    name and version entries are attributed to still agree.
     """
-    assert snapshot_metadata.differences(ROOT) == []
+    assert snapshot_metadata.shortfalls(ROOT) == []
+
+
+def test_a_richer_pkg_info_is_a_difference_but_not_a_shortfall(tmp_path):
+    """The distinction the checkout test rests on, in both directions.
+
+    ``verify_snapshot`` still has to report a ``PKG-INFO`` it did not write --
+    that is how a hand-doctored snapshot was caught in the first place -- so
+    ``differences`` stays byte-exact. Only the runnability question forgives
+    the richer file, and a file naming some *other* distribution is forgiven
+    by neither.
+    """
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    (tree / "pyproject.toml").write_text(
+        (ROOT / "pyproject.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    expected = snapshot_metadata.generated_files(tree)
+    assert expected, "the copied pyproject declares a distribution"
+    snapshot_metadata.write(tree)
+    assert snapshot_metadata.differences(tree) == []
+    assert snapshot_metadata.shortfalls(tree) == []
+
+    pkg_info = next(tree / name for name in expected if name.endswith("PKG-INFO"))
+    minimum = pkg_info.read_bytes()
+    name, version = snapshot_metadata.distribution_identity(minimum)
+    assert name and version
+
+    # Setuptools' shape: same identity, much more of it.
+    pkg_info.write_bytes(
+        b"Metadata-Version: 2.4\nName: " + name.encode() + b"\nVersion: "
+        + version.encode() + b"\nSummary: anything\nRequires-Dist: tzdata\n"
+        b"\nA long description, which may itself contain\nName: not-a-header\n")
+    assert snapshot_metadata.differences(tree) == [
+        (pkg_info.relative_to(tree).as_posix(), "differs")]
+    assert snapshot_metadata.shortfalls(tree) == []
+
+    # A different distribution is not forgiven.
+    pkg_info.write_bytes(b"Metadata-Version: 2.1\nName: somethingelse\nVersion: "
+                         + version.encode() + b"\n")
+    assert snapshot_metadata.shortfalls(tree) == [
+        (pkg_info.relative_to(tree).as_posix(), "names a different distribution")]
+
+    # And an entry-point file that differs is never forgiven, because that one
+    # is what the controller reads.
+    pkg_info.write_bytes(minimum)
+    entry_points = next(tree / n for n in expected if n.endswith("entry_points.txt"))
+    entry_points.write_bytes(entry_points.read_bytes() + b"\n[extra]\nx = y\n")
+    assert snapshot_metadata.shortfalls(tree) == [
+        (entry_points.relative_to(tree).as_posix(), "differs")]

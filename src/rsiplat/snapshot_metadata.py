@@ -104,7 +104,7 @@ importable.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 #: ``[project.scripts]`` is written under this group, as setuptools writes it.
 SCRIPTS_GROUP = "console_scripts"
@@ -341,6 +341,60 @@ def differences(tree, expected=None) -> list[tuple[str, str]]:
             found.append((path, "absent"))
         elif here.read_bytes() != content:
             found.append((path, "differs"))
+    return found
+
+
+def distribution_identity(body: bytes) -> tuple[str | None, str | None]:
+    """``(name, version)`` from a ``PKG-INFO`` header block, or ``(None, None)``.
+
+    Only the headers before the first blank line: a long description can
+    contain anything, a line beginning ``Name:`` among it.
+    """
+    name = version = None
+    for raw in body.split(b"\n"):
+        line = raw.rstrip(b"\r")
+        if not line:
+            break
+        if line.startswith(b"Name:"):
+            name = line[len(b"Name:"):].strip().decode("utf-8", "replace")
+        elif line.startswith(b"Version:"):
+            version = line[len(b"Version:"):].strip().decode("utf-8", "replace")
+    return name, version
+
+
+def shortfalls(tree, expected=None) -> list[tuple[str, str]]:
+    """``differences`` minus the one case where a real build legitimately wins.
+
+    A tree that setuptools has built carries a far richer ``PKG-INFO`` than
+    this module writes: ``Metadata-Version: 2.4``, the dependencies, the whole
+    README as the long description. That file is not what makes an entry point
+    resolvable -- ``entry_points.txt`` is, and ``PKG-INFO`` only has to agree
+    on the name and version those entries are attributed to. Requiring byte
+    equality there would mean overwriting complete metadata with this module's
+    minimum and losing ``Requires-Dist`` for nothing.
+
+    Measured, not assumed: this checkout carries setuptools' ``PKG-INFO`` and
+    its entry points resolve -- the full suite passes on it. So the condition
+    worth holding a tree to is this one.
+
+    Absent is still absent, and every other generated file is still byte-exact.
+    """
+    tree = Path(tree)
+    expected = generated_files(tree) if expected is None else expected
+    found = []
+    for path, content in sorted(expected.items()):
+        here = tree / path
+        if not here.is_file():
+            found.append((path, "absent"))
+            continue
+        on_disk = here.read_bytes()
+        if on_disk == content:
+            continue
+        if PurePosixPath(path).name != "PKG-INFO":
+            found.append((path, "differs"))
+            continue
+        if distribution_identity(on_disk) != distribution_identity(content):
+            found.append((path, "names a different distribution"))
     return found
 
 

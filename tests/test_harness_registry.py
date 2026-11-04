@@ -595,18 +595,31 @@ def test_every_harness_an_example_configuration_selects_is_registered():
 
 
 def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
-    """dsh, codex and claude-code are selected; opencode and pi are adapted.
+    """All five engines are selected, three of them by many configurations.
 
     Recorded so that "which harnesses are actually exercised" is not a claim
-    in a document.  opencode and pi are registered and smoke-tested but no
-    example configuration selects them, which is honest about their status.
+    in a document.  This used to assert that opencode and pi were registered
+    and smoke-tested but selected by nothing, which was honest while it held;
+    the AC001 validation set selects each of them once, because one run per
+    harness is the whole point of that set.  The asymmetry is named here
+    rather than folded away: three harnesses carry the platform's ordinary
+    usage, two are so far exercised only by the validation examples.
     """
-    selected = set(agent_harness_names())
-    assert selected == {"dsh", "codex", "claude-code"}
-    assert set(harness_engine_names()) - selected - {DOUBLE} == {"opencode", "pi"}
-    # The three that are selected are selected by many configurations, so this
-    # is the platform's actual harness usage and not one stray example each.
-    assert all(len(paths) > 1 for paths in agent_harness_names().values())
+    selected = agent_harness_names()
+    assert set(selected) == set(harness_engine_names()) - {DOUBLE}
+    established = {"dsh", "codex", "claude-code"}
+    validation_only = {"opencode", "pi"}
+    assert set(selected) == established | validation_only
+    # The established three are selected by many configurations, so that is
+    # the platform's actual harness usage and not one stray example each.
+    assert all(len(selected[name]) > 1 for name in established), {
+        name: selected[name] for name in established
+    }
+    # The other two are selected by the validation configurations and nothing
+    # else.  When ordinary configurations start using them, this narrows.
+    for name in sorted(validation_only):
+        stray = [path for path in selected[name] if "/val_" not in path]
+        assert not stray, (name, stray)
 
 
 # ------------------------------------------------- the listing a release can print
