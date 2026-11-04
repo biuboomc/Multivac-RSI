@@ -110,6 +110,10 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
     if isinstance(initial.get("harness"), str):
         # launch.json lives in the records directory; keep paths relative to the example.
         initial["harness"] = str((example.parent / initial["harness"]).resolve())
+    elif isinstance(initial.get("harness"), dict) and isinstance(initial["harness"].get("path"), str):
+        # A structured harness descriptor still names its artifact relative to
+        # the example.  This includes target-Agent runtimes such as OpenClaw.
+        initial["harness"]["path"] = str((example.parent / initial["harness"]["path"]).resolve())
     agent = config["agent"]
     if isinstance(agent.get("harness_profile"), str):
         agent["harness_profile"] = str((example.parent / agent["harness_profile"]).resolve())

@@ -8,8 +8,6 @@ can reach a daemon (see docker_available()).
 from __future__ import annotations
 
 import os
-import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -225,6 +223,44 @@ def test_provision_failure_raises_backend_error():
     with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
         with pytest.raises(BackendError, match="docker run failed"):
             backend.provision(_resolved())
+
+
+def test_provision_binds_retained_host_workspace_for_configured_worker(tmp_path):
+    """A configured task can seed a Host-visible, worker-writable child mount."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    backend = DockerSiblingBackend(
+        docker_bin=["docker"],
+        detect=False,
+        workspace_root=run_dir,
+        workspace_mount="/workspace/mount_space",
+    )
+    run_argv: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        if "run" in argv:
+            run_argv.extend(argv)
+            return MagicMock(returncode=0, stdout="deadbeefcid\n", stderr="")
+        if "rm" in argv:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=1, stdout="", stderr="unexpected")
+
+    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        handle = backend.provision(_resolved())
+        workspace = backend.host_mount_path(handle)
+        assert workspace.parent == run_dir.resolve()
+        assert workspace.is_dir()
+        assert backend.agent_mount_path(handle) == "/workspace/mount_space"
+        assert f"{workspace}:/workspace/mount_space:rw" in run_argv
+        backend.destroy(handle)
+
+    # Evaluation and the final frozen candidate outlive the worker container.
+    assert workspace.is_dir()
+
+
+def test_workspace_mapping_rejects_relative_host_root():
+    with pytest.raises(ValueError, match="workspace_root must be an absolute"):
+        DockerSiblingBackend(docker_bin=["docker"], detect=False, workspace_root="relative")
 
 
 def test_copy_out_missing_maps_to_file_not_found(tmp_path):

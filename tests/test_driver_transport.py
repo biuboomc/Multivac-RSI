@@ -74,6 +74,24 @@ def test_compute_proxy_requires_explicit_address_before_plugin_load(gpu_host,mon
     finally:gpu_host.close()
 
 
+def test_compute_proxy_bypasses_image_egress_proxy_for_advertised_host(gpu_host,monkeypatch):
+    from rsiplat.compute.backend import NetworkMode
+    from rsiplat.compute.lease import Role
+    roles=dict(gpu_host.gateway.task.roles)
+    roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
+    gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
+    selected(monkeypatch);monkeypatch.setenv('UPSTREAM_KEY','upstream-secret')
+    original=replace(spec(),env={'NO_PROXY':'localhost,127.0.0.1','no_proxy':'control.internal'},
+        driver_transport={**dict(spec().driver_transport),'advertise_host':'host.containers.internal'})
+    try:
+        with configured_driver_transport(gpu_host,original,worker={'role':'agent'}) as binding:
+            env=configured_agent_env(binding.spec,credential_override=binding.credential)
+            expected='localhost,127.0.0.1,control.internal,host.containers.internal'
+            assert env['NO_PROXY']==expected
+            assert env['no_proxy']==expected
+    finally:gpu_host.close()
+
+
 def test_local_launch_strips_original_credential_environment(local_driver_host,monkeypatch):
     gpu_host=local_driver_host
     from rsiplat.agent_process import run_agent_process

@@ -22,6 +22,39 @@ from rsiplat.driver_requests import DriverRequestAlreadySent,DriverUsageUnavaila
 from rsiplat.driver_service import DriverServiceUnavailable
 
 
+def _unique_json_object(items):
+    """Reject duplicate request keys before a proxy rewrites a dialect alias."""
+    value={}
+    for key,item in items:
+        if key in value:raise ValueError('duplicate driver request JSON key')
+        value[key]=item
+    return value
+
+
+def _normalize_nonstream_output_limit(driver,payload):
+    """Map a trusted OpenAI client's chat-limit spelling to the configured one.
+
+    Some benchmark checkers instantiate the stock OpenAI Python client, which
+    emits ``max_tokens`` even when the selected upstream model requires
+    ``max_completion_tokens``.  Only a non-streaming chat request may use this
+    compatibility path; the rewritten bytes still pass the configured Host
+    request-bound validator before they can be sent upstream.
+    """
+    if driver.spec.api_protocol!='chat_completions':return payload
+    expected=driver.spec.output_limit_parameter
+    if expected not in {'max_tokens','max_completion_tokens'}:return payload
+    alternate='max_completion_tokens' if expected=='max_tokens' else 'max_tokens'
+    try:
+        request=json.loads(payload,object_pairs_hook=_unique_json_object)
+        if not isinstance(request,dict) or expected in request or alternate not in request:return payload
+        request[expected]=request.pop(alternate)
+        return json.dumps(request,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
+    except (TypeError,ValueError,UnicodeError):
+        # The normal forwarded-request validator reports malformed/unreviewed
+        # payloads without this helper broadening what is accepted.
+        return payload
+
+
 def validate_request_identity(header,namespace):
     if header is None and namespace is None:return
     if (not isinstance(header,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,63}',header)
@@ -58,6 +91,15 @@ class DriverStreamProxy:
                 self.send_response(status);self.send_header('Content-Type','application/json')
                 self.send_header('Content-Length',str(len(raw)));self.send_header('Connection','close')
                 self.end_headers();self.wfile.write(raw);self.close_connection=True
+            def stream_chunk(self,value):
+                """Write one HTTP/1.1 chunk without buffering an SSE response."""
+                self.wfile.write(format(len(value),'X').encode('ascii')+b'\r\n')
+                self.wfile.write(value)
+                self.wfile.write(b'\r\n')
+                self.wfile.flush()
+            def end_stream(self):
+                self.wfile.write(b'0\r\n\r\n')
+                self.wfile.flush()
             def error(self,status,code):
                 # Some clients surface only the message text; it carries the
                 # scope so their harness can still classify the failure.
@@ -90,7 +132,9 @@ class DriverStreamProxy:
                         binding=[request_identity_namespace,owner.driver.spec.base_url,owner.driver.spec.model,
                                  owner.driver.spec.api_protocol,ids[0]]
                         identity='driver-logical-'+hashlib.sha256(json.dumps(binding,separators=(',',':')).encode()).hexdigest()
-                stream=None;started=False
+                stream=None
+                started=False
+                chunked=False
                 try:
                     payload=self.rfile.read(length)
                     if len(payload)!=length:raise ValueError('truncated request')
@@ -101,18 +145,30 @@ class DriverStreamProxy:
                         self.error(400,'invalid_request_identity');return
                     kwargs={'reject_unresolved':True}
                     if identity is not None:kwargs['request_id']=identity
-                    if owner.driver.spec.api_protocol=='messages' and json.loads(payload).get('stream') is not True:
-                        # Messages clients also send short unstreamed requests;
-                        # they are metered the same way and answered as JSON.
+                    if json.loads(payload).get('stream') is not True:
+                        # Judge clients (including WildClawBench's OpenAI
+                        # client) use ordinary, non-streaming chat
+                        # completions.  They must use the same metered
+                        # Host-side transport as a streaming harness request;
+                        # only the response framing differs.
                         kwargs.pop('reject_unresolved')
+                        payload=_normalize_nonstream_output_limit(owner.driver,payload)
                         result=owner.driver.forward_request(payload,**kwargs)
                         started=True;self.reply(200,dict(result));return
                     stream=owner.driver.stream_request(payload,**kwargs)
                     first=next(stream)  # Admission/dispatch precede successful headers.
                     self.send_response(200);self.send_header('Content-Type','text/event-stream')
-                    self.send_header('Connection','close');self.end_headers();started=True
-                    self.wfile.write(first);self.wfile.flush()
-                    for chunk in stream:self.wfile.write(chunk);self.wfile.flush()
+                    # An HTTP/1.1 client cannot reliably treat connection
+                    # teardown as an SSE body delimiter.  Chunk framing keeps
+                    # the response streaming while giving it an explicit end.
+                    self.send_header('Transfer-Encoding','chunked')
+                    self.send_header('Connection','close')
+                    self.end_headers()
+                    started=True
+                    chunked=True
+                    self.stream_chunk(first)
+                    for chunk in stream:
+                        self.stream_chunk(chunk)
                 except TokenBudgetRejected:
                     if not started:self.error(402,'budget_exhausted')
                 except TokenUsageUnresolved:
@@ -136,6 +192,9 @@ class DriverStreamProxy:
                     if stream is not None:
                         try:stream.close()
                         except Exception:pass  # Ledger already retains uncertain/settled state.
+                    if chunked:
+                        try:self.end_stream()
+                        except Exception:pass  # The downstream may have disconnected.
                     self.close_connection=True
         self.server=ThreadingHTTPServer((host,port),Handler)
         # Accepted requests must finish/account before Host teardown returns.

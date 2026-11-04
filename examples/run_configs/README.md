@@ -141,9 +141,17 @@ RunConfig.check和显式check_plugins。没有检查私有资产内容或访问�
 包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
 `self_iteration.generations` 是一次运行内的代数上限：控制器在 `<run_dir>/generations/gen<k>`
 依次运行各代，后一代从前一代的晋升产物开始（权重：托管 Driver 部署晋升的 checkpoint；
-harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停止，无需再次启动。
+harness：`outer_rsi_agent` 成为 Agent 的 profile，`target_agent` 交给评测器），某代未晋升即停止，无需再次启动。
 `--parent-run <run_id>[/generations/gen<k>]` 只用于从一次已结束运行的某一代接着跑。
 细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。
+
+`self_openclaw_wildclawbench_smoke.json` 也使用 `subject: harness`：它的
+`initial.harness` 显式声明 `scope: target_agent` 与 `runtime: openclaw`。因此候选仍是
+`agent_harness`，但不会覆盖外层 RSI Agent 的 DSH/Codex profile；只有 WildClawBench
+评测器会把它装入新的目标 Agent 容器。该配置还把
+`{self_harness_runtime}` 传给 evaluator 的 `target_runtime`；当前包只接受 `openclaw`。
+WildClawBench 上游也提供 Codex CLI、Claude Code、Hermes Agent 条件，但每一种都需要自己的
+镜像与 evaluator adapter，而不是把 OpenClaw workspace 当成通用 harness 制品。
 
 ## 多层 RSI 配置
 

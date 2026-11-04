@@ -1,0 +1,26 @@
+{
+  "schema_version": "0.2.0",
+  "benchmark_key": "wildclawbench_openclaw",
+  "benchmark_id": "wildclawbench-openclaw@8e1fde7",
+  "target_benchmark": "wildclawbench-openclaw",
+  "display_name": "WildClawBench OpenClaw domain-balanced smoke v1",
+  "task_family": "agent_environment",
+  "primary_metric": "overall_score_gain",
+  "official_eval": {
+    "dataset_order": "domains_n2_v1",
+    "n_tasks": 12,
+    "n_concurrent": 1,
+    "step_limit": 0,
+    "timeout_sec": 900,
+    "description": "Two fixed tasks from each upstream WildClawBench domain, frozen for inner, outer, and joint harness-RSI comparisons.",
+    "n_attempts": 1
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "OpenClaw",
+    "checker": "WildClawBench automated checker in a fresh verifier container",
+    "max_steps": 0,
+    "timeout_sec": 900,
+    "serving_protocol": "openai-compatible",
+    "task_profile": "domains_n2_v1"
+  }
+}
