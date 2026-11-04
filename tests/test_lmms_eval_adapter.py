@@ -23,7 +23,7 @@ import textwrap
 import pytest
 
 from rsiplat.evaluators.lmms_eval import (DISTRIBUTION, LmmsEvalAdapter, LmmsEvalRuntimeError,
-                                          _pair_string)
+                                          _pair_string, task_source_digest)
 
 #: A pin the dependency probe can actually satisfy in this test run.
 PINNED = {"pytest": version("pytest")}
@@ -288,8 +288,7 @@ def test_a_symlinked_candidate_is_refused(tmp_path, stub_site, checkpoint):
 
 
 def test_a_task_source_that_drifted_is_refused(tmp_path, stub_site, checkpoint, task_source):
-    from rsiplat.monitor import payload_digest
-    digest = payload_digest(kind="code", answers={}, path=task_source)
+    digest = task_source_digest(task_source)
     target = make_target(stub_site, include_path=str(task_source), include_path_sha256=digest)
     adapter = LmmsEvalAdapter.from_target(target)
     (task_source / "ai2d_cached" / "ai2d_cached.yaml").write_text("task: changed\n",
@@ -300,8 +299,7 @@ def test_a_task_source_that_drifted_is_refused(tmp_path, stub_site, checkpoint, 
 
 def test_a_task_source_that_matches_is_recorded_in_the_receipt(
         tmp_path, stub_site, checkpoint, task_source):
-    from rsiplat.monitor import payload_digest
-    digest = payload_digest(kind="code", answers={}, path=task_source)
+    digest = task_source_digest(task_source)
     target = make_target(stub_site, include_path=str(task_source), include_path_sha256=digest)
     adapter = LmmsEvalAdapter.from_target(target)
     receipt = adapter.score(checkpoint, target, run_dir=tmp_path / "run")
@@ -370,3 +368,38 @@ def test_a_configuration_selects_it_by_name(stub_site):
     from rsiplat.evaluation_runtime import evaluation_adapter_from_config
     adapter = evaluation_adapter_from_config(make_target(stub_site))
     assert type(adapter).__name__ == "LmmsEvalAdapter"
+
+
+def test_a_bytecode_cache_the_library_writes_is_not_task_source_drift(task_source):
+    """The defect one real GPU lease found.
+
+    lmms-eval imports the task's utils.py through --include_path, so CPython
+    writes __pycache__ into the task directory while the library runs. A digest
+    over everything under the path therefore changed underneath the evaluation,
+    and the post-run check refused the run it had itself started.
+    """
+    before = task_source_digest(task_source)
+    cache = task_source / "ai2d_cached" / "__pycache__"
+    cache.mkdir()
+    (cache / "utils.cpython-312.pyc").write_bytes(b"\x00compiled")
+    assert task_source_digest(task_source) == before
+    (task_source / "ai2d_cached" / "stray.pyc").write_bytes(b"\x00compiled")
+    assert task_source_digest(task_source) == before
+    # A real source change still moves it.
+    (task_source / "ai2d_cached" / "utils.py").write_text("# changed\n", encoding="utf-8")
+    assert task_source_digest(task_source) != before
+
+
+def test_the_task_digest_refuses_a_symlink_and_an_empty_directory(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(LmmsEvalRuntimeError, match="holds no task files"):
+        task_source_digest(empty)
+    linked = tmp_path / "linked"
+    (linked / "t").mkdir(parents=True)
+    (linked / "t" / "real.yaml").write_text("task: t\n", encoding="utf-8")
+    (linked / "t" / "link.yaml").symlink_to(linked / "t" / "real.yaml")
+    with pytest.raises(LmmsEvalRuntimeError, match="cannot contain a symlink"):
+        task_source_digest(linked)
+    with pytest.raises(LmmsEvalRuntimeError, match="must be a task directory"):
+        task_source_digest(tmp_path / "does-not-exist")

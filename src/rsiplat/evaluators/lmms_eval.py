@@ -43,6 +43,7 @@ it finishes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -188,6 +189,50 @@ def _numeric_metrics(results: Mapping) -> dict[str, float]:
     return out
 
 
+#: Names inside a task directory that are the interpreter's, not the task's.
+#: lmms-eval imports the task's ``utils.py`` through ``--include_path``, so
+#: CPython writes a bytecode cache into the directory while the library runs.
+#: A digest that counted it would see the task source change underneath its own
+#: evaluation and refuse the run it had just started -- which is what happened
+#: on the first real GPU lease.
+_NOT_TASK_SOURCE = ("__pycache__",)
+
+
+def task_source_digest(path_like: object) -> str:
+    """Identify a task directory by its source, ignoring bytecode caches.
+
+    This is deliberately not ``payload_digest``: that hashes everything under a
+    path, and everything under this path includes a ``__pycache__`` the library
+    itself creates. What pins a task is the files a human wrote, so the digest
+    is taken over the task's own files -- relative path and bytes, sorted --
+    and a ``.pyc`` is excluded whether or not it existed when the digest was
+    configured.
+    """
+    root = Path(path_like)
+    if not root.is_dir():
+        raise LmmsEvalRuntimeError("lmms-eval include_path must be a task directory")
+    digest = hashlib.sha256()
+    members = []
+    for item in sorted(root.rglob("*")):
+        relative = item.relative_to(root)
+        if any(part in _NOT_TASK_SOURCE for part in relative.parts) or item.suffix == ".pyc":
+            continue
+        if item.is_symlink():
+            raise LmmsEvalRuntimeError("lmms-eval task source cannot contain a symlink")
+        if item.is_dir():
+            continue
+        if not item.is_file():
+            raise LmmsEvalRuntimeError("lmms-eval task source contains an unsafe file type")
+        members.append((relative.as_posix(), item))
+    if not members:
+        raise LmmsEvalRuntimeError("lmms-eval task directory holds no task files")
+    for relative, item in members:
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(item.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def _tree_digest(path_like: object, *, kind: str, required: bool) -> str | None:
     """The digest of a checkpoint directory or a task-source directory.
 
@@ -316,9 +361,7 @@ class LmmsEvalAdapter:
     def _verify_task_source(self) -> str | None:
         if self.include_path is None:
             return None
-        if not Path(self.include_path).is_dir():
-            raise LmmsEvalRuntimeError("lmms-eval include_path must be a task directory")
-        digest = _tree_digest(self.include_path, kind="code", required=True)
+        digest = task_source_digest(self.include_path)
         if digest != self.include_path_sha256:
             raise LmmsEvalRuntimeError("lmms-eval custom task source differs from configured identity")
         return digest
@@ -523,4 +566,5 @@ class LmmsEvalAdapter:
         return {"metrics": metrics}
 
 
-__all__ = ["LmmsEvalAdapter", "LmmsEvalRuntimeError", "DISTRIBUTION"]
+__all__ = ["LmmsEvalAdapter", "LmmsEvalRuntimeError", "DISTRIBUTION",
+           "task_source_digest"]

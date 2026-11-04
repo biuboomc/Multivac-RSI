@@ -27,7 +27,17 @@ library starts and again after it finishes.
 
     lmms_eval_offline_task.py --wheel lmms_eval-0.7.4-py3-none-any.whl \\
         --task ai2d --split test --shards <dir with test-*.parquet> \\
-        --out <tasks dir>
+        --out <tasks dir> [--shards-as <the path the LEASE will see>]
+
+``--shards-as`` exists because the task file is written on one host and read
+inside a lease, and the shards are not at the same path in both. The build host
+sees the shared volume at its own mount point; the lease sees it wherever the
+job mounted it. Globbing happens at ``--shards`` and the yaml records
+``--shards-as``, so the paths the library opens are the lease's. Leaving it out
+writes the build host's paths, which is right only when the two agree -- and
+when they do not, the library fails late, inside its own dataset download, as
+``tenacity.RetryError[... FileNotFoundError]`` with no mention of a path. That
+is what one H200 lease was spent discovering.
 
 The wheel is read, never installed and never executed: the task files are
 pulled out of the archive with zipfile.
@@ -43,7 +53,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from rsiplat.monitor import payload_digest  # noqa: E402
+from rsiplat.evaluators.lmms_eval import task_source_digest  # noqa: E402
 
 
 def arguments():
@@ -57,6 +67,9 @@ def arguments():
     parser.add_argument("--shards", type=Path, required=True,
                         help="directory holding the split's parquet shards")
     parser.add_argument("--glob", default="*.parquet", help="shard glob within --shards")
+    parser.add_argument("--shards-as", type=Path,
+                        help="the directory the LEASE will see these shards at; the yaml records "
+                             "this instead of --shards. Defaults to --shards.")
     parser.add_argument("--suffix", default="_cached",
                         help="appended to the task name so a result says it is this copy")
     parser.add_argument("--out", type=Path, required=True, help="task directory to write")
@@ -83,13 +96,10 @@ def main() -> int:
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "utils.py").write_bytes(utils)
 
-    files = "\n".join(f"      - {shard}" for shard in shards)
-    replacements = [
-        (f"dataset_path: ", "dataset_path: parquet\n#", True),
-        (f'task: "{args.task}"', f'task: "{name}"', False),
-        (f"task: {args.task}\n", f"task: {name}\n", False),
-    ]
-    # dataset_path first, by line, so a commented hub id stays as provenance.
+    seen_at = args.shards_as or args.shards
+    recorded = [seen_at / shard.name for shard in shards]
+    files = "\n".join(f"      - {shard}" for shard in recorded)
+    # Line by line, so the commented-out hub id stays as provenance.
     lines = []
     for line in yaml_text.splitlines():
         if line.startswith("dataset_path:"):
@@ -111,14 +121,16 @@ def main() -> int:
         text += ("dataset_kwargs:\n  data_files:\n    " + args.split + ":\n" + files + "\n")
     (destination / f"{name}.yaml").write_text(text, encoding="utf-8")
 
-    digest = payload_digest(kind="code", answers={}, path=args.out)
+    digest = task_source_digest(args.out)
     report = {
         "task": name,
         "include_path": str(args.out),
         "include_path_sha256": digest,
         "wheel": args.wheel.name,
         "wheel_sha256": hashlib.sha256(args.wheel.read_bytes()).hexdigest(),
-        "shards": [{"path": str(shard), "bytes": shard.stat().st_size} for shard in shards],
+        "shards": [{"built_from": str(shard), "recorded_as": str(record),
+                    "bytes": shard.stat().st_size}
+                   for shard, record in zip(shards, recorded)],
         "copied_verbatim": ["utils.py"],
         "changed": ["dataset_path -> parquet (the hub id is kept as a comment)",
                     "dataset_kwargs.data_files -> the local shards",
