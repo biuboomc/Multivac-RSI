@@ -880,7 +880,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench",
                  "tool and API interaction evaluation",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.tau_bench:TauBenchAdapter",
                  notes="not on PyPI, which this row used to treat as the end of it -- the"
                        " successor tau2 is there, tau-bench is not. The project itself is on"
                        " GitHub, so it was taken from there: cloned at commit 59a200c6, built"
@@ -898,8 +899,22 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " and the simulated user: a 24-turn trajectory, the environment scored"
                        " reward 1.0 with r_actions 1.0, and the five actions it took matched the"
                        " ground truth exactly. The version string alone does not identify this"
-                       " one, so the commit is part of the record. Still no platform adapter"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"),
+                       " one, so the commit is part of the record"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"
+                       ". Adapter drives it inside that image and reproduced that result on"
+                       " 2026-11-04: retail task 0 scored reward 1.0 over a 24-turn trajectory,"
+                       " 52.4s (artifacts/adapter-smoke/tau_bench.json). The bridge is a"
+                       " different shape from the other evaluation ones because the environment"
+                       " owns the score -- nothing on this side computes or post-processes the"
+                       " reward. Two things it has to encode: the wheel exposes no command line"
+                       " at all, no console script and no __main__, only run(config), so a fixed"
+                       " driver this bridge owns calls it; and a model name must not carry a"
+                       " provider prefix, because litellm takes the provider as its own"
+                       " custom_llm_provider argument and tau_bench.run interpolates user_model"
+                       " raw into its checkpoint filename while passing the agent model through"
+                       " split('/')[-1] -- so a slash there puts a path separator in the filename"
+                       " and the run dies with FileNotFoundError after the conversation has been"
+                       " scored, which is how this was found"),
     # -- performance -------------------------------------------------------
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
                  "load-test a serving deployment for throughput, latency and saturation",

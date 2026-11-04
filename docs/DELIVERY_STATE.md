@@ -15,8 +15,8 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **17** | 22 |
-| 合计 | **22** | 45 |
+| 评测 | **18** | 22 |
+| 合计 | **23** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
@@ -185,6 +185,48 @@ evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接
 顺带记一句可复用的：`run.py` 收 `--mode eval` 和 `--reuse`，所以**对已有预测重新判分根本不需要 GPU**。
 要是当初那次的预测还在，这一行就是一次便宜的 CPU lease。预测没留下，这条捷径就用不上了——
 如果以后有人接这一行，这是第一件该试的事。
+
+`opencompass` 和 `tau_bench` 是 2026-11-04 的第九、第十个，都 `smoke_verified`，
+而且两个都**把库锁自己的数字一模一样地复现了**：opencompass 在同一份五条算术题上读到 score 100.00
+（31.9 秒，job `adpsmoke-opencompass-20261104-142344-92f08e`），
+tau_bench 在 retail 的第 0 号任务上拿到环境给的 reward 1.0、24 轮轨迹
+（52.4 秒，job `adpsmoke-tau-bench-20261104-143044-a674a0`）。
+
+这两个各自有一件事值得记下来，因为都不是"再写一个 CommandEvaluationAdapter"能解决的。
+
+**opencompass 的配置是 Python，而且那个 Python 文件不是普通 Python。** 它的命令行只接一个
+config 模块，而唯一的模型快捷参数是 Hugging Face 那一套（建的是本地模型）——
+没有任何参数能把它指到一个 OpenAI 兼容端点上，所以端点评测必须有一份 config 文件。
+"把配置里的字符串拼进源码"等于把配置变成代码，所以第一版让 config 去读一个 JSON sidecar，
+结果 mmengine 直接拒了：`Config.fromfile` 是**解析** AST（lazy import 模式）而不是执行，
+`Config._get_base_modules` 会拒绝任何上下文管理器不是 `read_base` 的 `with` 块。
+也就是说这里的 config **不能打开文件**。所以配置值是以**一个 JSON 字面量**的形式进去的：
+只含 str/int/float/list/dict 的 JSON 文档同时也是合法的 Python 字面量表达式，
+而 JSON 的字符串转义保证任何配置字符串都闭不掉自己的引号。桥不只是这么论证——
+它每次渲染都会把渲染结果 `ast.parse` 一遍、再用 `ast.literal_eval` 把字面量读回来和 spec 比对，
+并且拒绝 spec 里出现 bool/None（JSON 写成 true/false/null，那不是 Python）。
+测试里喂了一个试图闭引号再 `os.system` 的 prompt，它老老实实是数据。
+另外 opencompass 的 work dir **不是**结果所在的地方：`main.py` 自己会追加一个时钟命名的层级、
+summarizer 再加一层，所以 summary 在两层时钟目录下面，只能靠搜索找；
+找到两个就报错，而不是挑一个。
+
+**tau_bench 则是"环境自己算分"。** 别的桥是请一个库给一个答案打分；tau_bench 是跑一整段对话——
+agent 和模拟用户都是那个被服务的模型——然后它自己的环境拿 agent 对数据库做的写操作去对任务的
+ground truth，给出一个 reward。平台这一侧**不计算、不缩放、不后处理**这个数，回执里专门有一个
+字段说明这件事。它还有两个硬事实：这个 wheel **根本没有命令行**（没有 console script、
+没有 `__main__`，打进包的 `run.py` 里既没有 argparse 也没有 `__main__` 守卫，
+仓库顶层那个 `run.py` 没被打包），对外只有 `run(config: RunConfig)`，
+所以是一个桥自己拥有的固定 driver 去调它——和 opencompass 的 config 模板同一个套路、同一个理由：
+不让任何来自 target 的东西变成 Python 源码。
+
+另一个硬事实是第一次 smoke 的学费：`tau_bench.run` 拼 checkpoint 文件名的时候，
+agent 模型过了一次 `split('/')[-1]`，而 `user_model` 是**原样**插进去的。
+第一次用的是 litellm 风格的 `openai/deepseek-v4.1-flash`，于是文件名里多了一个路径分隔符，
+而库只 `os.makedirs(log_dir)` 自己那一层——对话跑完了、环境也打完分了，
+最后存盘抛 `FileNotFoundError`，整次 run 全丢。读库才定下正确形式：agent 和用户都是
+`litellm.completion(model=self.model, custom_llm_provider=self.provider, ...)`，
+provider 走自己的参数，名字必须是光的。现在适配器会直接拒掉任何一个模型名里的斜杠，
+并把这个理由写在报错里——而不是等付完一整段轨迹的代价之后才发现。
 
 ## 二、另外 10 个库：有锁、有真结果、还没有适配器
 

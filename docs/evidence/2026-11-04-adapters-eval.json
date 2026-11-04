@@ -299,12 +299,22 @@
     },
     {
       "id": "tau_bench",
-      "status": "image_prepared",
-      "outcome": "ASSESSED",
-      "gate": "no adapter. Endpoint-scored, but the contract is not a scorer's.",
-      "real_result_it_already_has": "the retail environment with a tool-calling agent, five real actions taken (find_user_id_by_name_zip, get_order_details, get_product_details x2, exchange_delivered_order_items); both the agent and the simulated user were the configured endpoint, measured inside the pushed digest",
-      "cost_to_land": "one CPU lease, no GPU",
-      "caveat": "the environment owns the reward and both sides of the conversation are the endpoint, so what an adapter submits is a policy rather than an answer set. Closer to the inspect_ai bridge's shape than to deepeval's."
+      "status": "smoke_verified",
+      "outcome": "LANDED",
+      "adapter": "rsiplat.evaluators.tau_bench:TauBenchAdapter",
+      "tests": "tests/test_tau_bench_adapter.py, 43 tests",
+      "smoke": {
+        "job": "adpsmoke-tau-bench-20261104-143044-a674a0-45279646",
+        "lease": "gpu=0, 4 CPU, tau-bench 0.1.0 image, Python 3.12.14, 52.4s, exit 0",
+        "benchmark": "retail task 0 of the test split, the served model as both agent and user",
+        "score": "reward 1.0 over a 24-turn trajectory, which reproduces the lock record",
+        "receipt": "artifacts/adapter-smoke/tau_bench.json",
+        "tries": 2
+      },
+      "the_environment_owns_the_score": "The one structural difference from the other endpoint bridges. tau-bench runs a conversation and its own environment compares the agent's database writes against the task's ground truth to produce a reward; nothing on the platform side computes or post-processes it. The receipt says so in a field of its own.",
+      "no_command_line_exists": "The distribution ships no console_scripts, no tau_bench/__main__.py, and the packaged tau_bench/run.py has neither argparse nor a __main__ guard -- the repository's top-level run.py is the CLI and is not in the wheel. What the wheel exposes is run(config: RunConfig). So the bridge runs a fixed driver it owns, which reads the spec as JSON and calls run(); the driver's digest is in every receipt. Same pattern as the opencompass config template and for the same reason: nothing from a target becomes Python source.",
+      "the_bug_that_cost_the_first_try": "tau_bench.run interpolates config.user_model raw into its checkpoint filename while passing config.model through split('/')[-1]. A litellm-style user_model of openai/deepseek-v4.1-flash therefore put a path separator in the filename, the library only makedirs the log_dir itself, and the run died with FileNotFoundError AFTER the conversation had run and been scored. Reading the library settled the right form: agent and user both call litellm.completion(model=self.model, custom_llm_provider=self.provider, ...), so the provider is its own argument and the name must be bare. The adapter now refuses a slash in either name with that reason.",
+      "not_covered": "one task of 115, one trial, one agent strategy and one user strategy; the airline environment is allowed but never driven; the few-shot strategy is refused; agent and user were the same model, so nothing here speaks to a harder or easier simulated user."
     },
     {
       "id": "browsergym",
