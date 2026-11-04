@@ -11,7 +11,7 @@ documents plus `memory/`, `skills/`, and `hooks/` bundles. Do not add model
 configuration, credentials, binaries, symlinks, task answers, or benchmark
 data. Do not call RSI control commands or attempt to submit an evaluation.
 
-For this smoke evaluator, take a deliberately short path: read only
+For this sealed one-turn evaluator, take a deliberately short path: read only
 `self/harness/AGENTS.md`, make one concrete edit to that file, and then finish.
 Do not inspect platform source, evaluator files, benchmark tasks, model
 configuration, or unrelated directories; do not run tests or wait for a

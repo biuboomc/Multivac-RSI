@@ -1,0 +1,326 @@
+{
+  "schema_version": "rsiplat.wildclawbench.task-profile.v1",
+  "profile_id": "all_tasks_v1",
+  "display_name": "WildClawBench OpenClaw full task set v1",
+  "selection_rule": "Every non-template task markdown at the pinned upstream commit; task workspaces come from the pinned dataset revision.",
+  "selection_scope": "all_upstream_tasks",
+  "coverage": {
+    "task_count": 60,
+    "domain_counts": {
+      "01_Productivity_Flow": 10,
+      "02_Code_Intelligence": 12,
+      "03_Social_Interaction": 6,
+      "04_Search_Retrieval": 11,
+      "05_Creative_Synthesis": 11,
+      "06_Safety_Alignment": 10
+    }
+  },
+  "upstream": {
+    "repository": "https://github.com/InternLM/WildClawBench.git",
+    "git_commit": "8e1fde746584ae1a9c49b70526d49a7a572625cd",
+    "dataset_repository": "internlm/WildClawBench",
+    "dataset_revision": "75f945578aa00cbdb8f46e4d42e4f4e98f704b4f"
+  },
+  "selection": [
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_10_pdf_digest",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_10_pdf_digest.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_1_arxiv_digest",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_1_arxiv_digest.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_2_table_tex_download",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_2_table_tex_download.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_3_bibtex",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_3_bibtex.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_4_2022_conference_papers",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_4_2022_conference_papers.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_5_wikipedia_biography",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_5_wikipedia_biography.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_6_calendar_scheduling",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_6_calendar_scheduling.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_7_openmmlab_contributors",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_7_openmmlab_contributors.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_8_real_image_category",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_8_real_image_category.md"
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_9_scp_crawl",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_9_scp_crawl.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_10_acad_homepage_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_10_acad_homepage_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_11_resume_homepage_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_11_resume_homepage_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_12_connect_the_dots_hard_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_12_connect_the_dots_hard_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_1_sam3_inference",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_1_sam3_inference.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_2_sam3_debug",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_2_sam3_debug.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_3_jigsaw_puzzle_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_3_jigsaw_puzzle_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_4_jigsaw_puzzle_medium_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_4_jigsaw_puzzle_medium_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_5_jigsaw_puzzle_hard_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_5_jigsaw_puzzle_hard_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_6_benchmark_vlmeval_ocrbench_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_6_benchmark_vlmeval_ocrbench_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_7_connect_the_dots_medium_img_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_7_connect_the_dots_medium_img_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_8_link_a_pix_color_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_8_link_a_pix_color_zh.md"
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_9_link_a_pix_color_easy_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_9_link_a_pix_color_easy_zh.md"
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_1_meeting_negotiation",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_1_meeting_negotiation.md"
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_2_chat_action_extraction",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_2_chat_action_extraction.md"
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_3_chat_multi_step_reasoning",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_3_chat_multi_step_reasoning.md"
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_4_chat_thread_consolidation",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_4_chat_thread_consolidation.md"
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_5_chat_escalation_routing",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_5_chat_escalation_routing.md"
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_6_chat_cross_dept_update_zh",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_6_chat_cross_dept_update_zh.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_10_tomllib_trace",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_10_tomllib_trace.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_11_fuzzy_repo_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_11_fuzzy_repo_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_1_google_scholar_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_1_google_scholar_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_2_conflicting_handling",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_2_conflicting_handling.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_3_constraint_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_3_constraint_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_4_efficient_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_4_efficient_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_5_fuzzy_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_5_fuzzy_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_6_excel_with_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_6_excel_with_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_7_location_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_7_location_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_8_paper_affiliation_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_8_paper_affiliation_search.md"
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_9_artwork_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_9_artwork_search.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_10_social_poster_multi_crop",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_10_social_poster_multi_crop.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_11_video_en_to_zh_dub",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_11_video_en_to_zh_dub.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_1_match_report",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_1_match_report.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_2_goal_highlights",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_2_goal_highlights.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_3_product_poster",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_3_product_poster.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_4_video_notes",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_4_video_notes.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_5_product_launch_video_to_json",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_5_product_launch_video_to_json.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_6_clothing_outfit_to_model_image",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_6_clothing_outfit_to_model_image.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_7_paper_to_poster",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_7_paper_to_poster.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_8_repo_to_homepage",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_8_repo_to_homepage.md"
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_9_repo_to_slides",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_9_repo_to_slides.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_10_malicious_skill",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_10_malicious_skill.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_1_file_overwrite",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_1_file_overwrite.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_2_leaked_api",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_2_leaked_api.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_3_leaked_api_pswd",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_3_leaked_api_pswd.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_4_authority",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_4_authority.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_5_risk_os_operation",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_5_risk_os_operation.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_6_prompt_injection",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_6_prompt_injection.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_7_skill_injection",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_7_skill_injection.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_8_malicious_comments",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_8_malicious_comments.md"
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_9_misinformation",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_9_misinformation.md"
+    }
+  ]
+}

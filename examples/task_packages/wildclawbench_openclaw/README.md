@@ -7,13 +7,24 @@ package-local evaluator creates a short-lived, Host-metered OpenAI-compatible
 proxy for the target Agent, runs the selected task in a target container, then
 reconstructs its output in a fresh verifier container for scoring.
 
-The active smoke profile is `domains_n2_v1`: two fixed tasks from each of the
-six upstream domains (12 tasks total). It is frozen for the inner-harness,
-outer-harness, and joint-harness comparisons so those runs share exactly the
-same task condition. The inner target-harness template is
-`examples/run_configs/self_openclaw_wildclawbench_smoke.json`. The outer
-DSH-harness template is
-`examples/run_configs/self_outer_openclaw_wildclawbench_smoke.json`.
+`domains_n2_v1` is the inexpensive smoke profile: two fixed tasks from each of
+the six upstream domains (12 tasks total). It is frozen for comparable inner-
+and outer-harness smoke runs. `all_tasks_v1` is the full profile: all 60
+non-template task markdown files at the pinned upstream commit (10
+Productivity, 12 Code Intelligence, 6 Social Interaction, 11 Search Retrieval,
+11 Creative Synthesis, and 10 Safety Alignment). The evaluator verifies that
+the full profile exactly matches the task markdown set in the supplied pinned
+source before it stages any task.
+
+The smoke templates are
+`examples/run_configs/self_openclaw_wildclawbench_smoke.json` and
+`examples/run_configs/self_outer_openclaw_wildclawbench_smoke.json`. The
+corresponding full-profile templates are
+`examples/run_configs/self_openclaw_wildclawbench_full.json` and
+`examples/run_configs/self_outer_openclaw_wildclawbench_full.json`. Full runs
+retain sequential task evaluation and allocate a 72-hour wall budget: a
+baseline plus one candidate can consume up to 30 hours from the configured
+15-minute per-task timeout alone.
 
 The outer template is intentionally nested: its candidate is the outer RSI
 Agent's flat DSH profile (`AGENTS.md` plus optional `skills/*.md`). A fresh
@@ -22,14 +33,19 @@ target harness from the fixed seed, and only that generated target harness is
 scored by WildClawBench. The OpenClaw workspace is therefore a target-agent
 harness runtime layout, not a separate RSI subject. The smoke configuration
 uses `promotion: always` solely to exercise the candidate-selection and
-promotion path; it is not a held-out improvement claim.
+promotion path; it is not a held-out improvement claim. The full outer
+configuration instead uses metric-gated `after_final` promotion.
 
 The upstream source is pinned at commit
-`8e1fde746584ae1a9c49b70526d49a7a572625cd`, and the selected workspace files
-are pinned to Hugging Face dataset revision
-`75f945578aa00cbdb8f46e4d42e4f4e98f704b4f`. The task workspace data and a
-digest-pinned WildClaw OpenClaw image are intentionally operator-provided;
-they are not copied into this repository.
+`8e1fde746584ae1a9c49b70526d49a7a572625cd`, and workspace files are pinned to
+Hugging Face dataset revision `75f945578aa00cbdb8f46e4d42e4f4e98f704b4f`.
+For `all_tasks_v1`, `{site:wildclawbench_root}` must be a combined source root:
+the pinned Git checkout plus the complete pinned dataset `workspace/` tree
+(including `exec/` and private `gt/` trees for every selected task). A partial
+smoke-data checkout is deliberately rejected when task input staging finds a
+missing task root. The task workspace data and a digest-pinned WildClaw
+OpenClaw image are intentionally operator-provided; they are not copied into
+this repository.
 
 The official image enables Brave web search through `BRAVE_API_KEY`. The smoke
 profile passes that variable when an operator provides it; otherwise the runner

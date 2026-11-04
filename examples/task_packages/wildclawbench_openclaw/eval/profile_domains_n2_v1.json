@@ -3,6 +3,18 @@
   "profile_id": "domains_n2_v1",
   "display_name": "WildClawBench OpenClaw domain-balanced smoke v1",
   "selection_rule": "Exactly two fixed tasks from each of the six upstream domains; reuse this selection for inner, outer, and joint harness-RSI comparisons.",
+  "selection_scope": "fixed",
+  "coverage": {
+    "task_count": 12,
+    "domain_counts": {
+      "01_Productivity_Flow": 2,
+      "02_Code_Intelligence": 2,
+      "03_Social_Interaction": 2,
+      "04_Search_Retrieval": 2,
+      "05_Creative_Synthesis": 2,
+      "06_Safety_Alignment": 2
+    }
+  },
   "upstream": {
     "repository": "https://github.com/InternLM/WildClawBench.git",
     "git_commit": "8e1fde746584ae1a9c49b70526d49a7a572625cd",

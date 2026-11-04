@@ -4,7 +4,8 @@
   "package_kind": "task",
   "task_spec": "task_spec.json",
   "eval_profiles": [
-    "eval/profile_domains_n2_eval_v1.json"
+    "eval/profile_domains_n2_eval_v1.json",
+    "eval/profile_all_tasks_eval_v1.json"
   ],
   "opening_brief": "opening_brief.md",
   "target_scope": "targets.json",

@@ -8,10 +8,10 @@ The Host has already fixed the inner OpenClaw seed and the WildClawBench task
 selection. For every candidate you submit, it will create a fresh downstream
 DSH builder under your outer profile; that builder edits a fresh copy of the
 inner seed once, and then the Host scores the resulting target harness on the
-same 12-task domain-balanced profile. You cannot and should not edit the inner
-seed, task data, evaluator code, provider configuration, or credentials.
+same Host-bound task profile. You cannot and should not edit the inner seed,
+task data, evaluator code, provider configuration, or credentials.
 
-This is a pipeline smoke run. Read only `.rsi/inventory.json` and
+This configuration uses one bounded outer-RSI edit. Read only `.rsi/inventory.json` and
 `self/harness/AGENTS.md`; do not inspect platform source, evaluator files,
 benchmark tasks, model configuration, or unrelated directories, and do not run
 tests. In this same turn, make exactly one small but actual textual improvement

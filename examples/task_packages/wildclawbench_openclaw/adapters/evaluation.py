@@ -31,8 +31,12 @@ ADAPTER = "wildclawbench_openclaw"
 CANDIDATE_KIND = "agent_harness"
 TARGET_RUNTIME = "openclaw"
 TASK_PROFILE_SCHEMA = "rsiplat.wildclawbench.task-profile.v1"
-_TASK_PROFILES = {"domains_n2_v1": "profile_domains_n2_v1.json"}
+_TASK_PROFILES = {
+    "domains_n2_v1": "profile_domains_n2_v1.json",
+    "all_tasks_v1": "profile_all_tasks_v1.json",
+}
 _TASK_PATH = re.compile(r"tasks/[0-9][0-9]_[A-Za-z_]+/[A-Za-z0-9_.-]+\.md\Z")
+_TASK_SELECTION_SCOPES = frozenset({"fixed", "all_upstream_tasks"})
 
 
 def _sha256(path: Path) -> str:
@@ -74,6 +78,9 @@ def _load_task_profile(name: str) -> dict[str, object]:
         raise ValueError("WildClaw task profile has an unsupported schema")
     if raw.get("profile_id") != name:
         raise ValueError("WildClaw task profile id differs from its configured ID")
+    selection_scope = raw.get("selection_scope")
+    if selection_scope not in _TASK_SELECTION_SCOPES:
+        raise ValueError("WildClaw task profile has an unsupported selection_scope")
     upstream = raw.get("upstream")
     if not isinstance(upstream, Mapping) or not isinstance(upstream.get("git_commit"), str):
         raise ValueError("WildClaw task profile lacks its upstream commit")
@@ -94,14 +101,50 @@ def _load_task_profile(name: str) -> dict[str, object]:
         domains[domain] = domains.get(domain, 0) + 1
     if len(paths) != len(set(paths)):
         raise ValueError("WildClaw task profile repeats a task")
-    if len(paths) != 12 or set(domains.values()) != {2} or len(domains) != 6:
-        raise ValueError("WildClaw domains_n2_v1 must select two tasks from each of six domains")
+    coverage = raw.get("coverage")
+    if not isinstance(coverage, Mapping):
+        raise ValueError("WildClaw task profile lacks coverage metadata")
+    task_count, domain_counts = coverage.get("task_count"), coverage.get("domain_counts")
+    if type(task_count) is not int or task_count <= 0:
+        raise ValueError("WildClaw task profile has an invalid coverage task_count")
+    if not isinstance(domain_counts, Mapping) or not domain_counts:
+        raise ValueError("WildClaw task profile has invalid coverage domain_counts")
+    expected_domains: dict[str, int] = {}
+    for domain, count in domain_counts.items():
+        if not isinstance(domain, str) or not domain or type(count) is not int or count <= 0:
+            raise ValueError("WildClaw task profile has invalid coverage domain_counts")
+        expected_domains[domain] = count
+    if len(paths) != task_count or domains != expected_domains:
+        raise ValueError("WildClaw task profile selection differs from its coverage metadata")
     dataset_revision = upstream.get("dataset_revision")
     if dataset_revision is not None and not isinstance(dataset_revision, str):
         raise ValueError("WildClaw task profile has an invalid dataset revision")
     return {"id": name, "task_paths": tuple(paths), "upstream_git_commit": upstream["git_commit"],
-            "upstream_dataset_revision": dataset_revision,
+            "upstream_dataset_revision": dataset_revision, "selection_scope": selection_scope,
+            "coverage": {"task_count": task_count, "domain_counts": expected_domains},
             "sha256": hashlib.sha256(raw_bytes).hexdigest()}
+
+
+def _validate_profile_source_coverage(profile: Mapping[str, object], source_root: str | Path) -> None:
+    """Require an all-upstream profile to name precisely the pinned source tasks."""
+    if profile.get("selection_scope") != "all_upstream_tasks":
+        return
+    source = Path(source_root).resolve()
+    task_root = source / "tasks"
+    if not task_root.is_dir():
+        raise ValueError("WildClaw source lacks tasks/")
+    source_paths: set[str] = set()
+    for path in task_root.rglob("*.md"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source).as_posix()
+        if relative == "tasks/task0_template.md":
+            continue
+        if not _TASK_PATH.fullmatch(relative):
+            raise ValueError("WildClaw source has an unsupported task markdown path")
+        source_paths.add(relative)
+    if source_paths != set(profile["task_paths"]):
+        raise ValueError("WildClaw all_upstream_tasks profile differs from pinned source tasks")
 
 
 class WildClawBenchScorer:
@@ -382,6 +425,7 @@ class WildClawBenchEvaluation:
             pinned = (context.source_pins.get(self.source_name) or {}).get("git_commit")
             if pinned != self.task_profile["upstream_git_commit"]:
                 raise ValueError("WildClaw task profile and configured source pin differ")
+            _validate_profile_source_coverage(self.task_profile, source)
         tasks = []
         for relative in self.task_paths:
             safe = Path(relative)
@@ -394,8 +438,6 @@ class WildClawBenchEvaluation:
         baseline = evaluation.get("baseline", {})
         if baseline.get("reference_id") != "generation_harness":
             raise ValueError("WildClaw evaluation requires the generation_harness baseline")
-        if evaluation.get("split") != self.split:
-            raise ValueError("WildClaw package split differs from task-evaluation options")
         protocol = {
             "source": _safe_source_pin(context.source_pins.get(self.source_name)),
             "target_runtime": self.target_runtime,
@@ -418,6 +460,7 @@ class WildClawBenchEvaluation:
             metrics.append({"id": "overall_score_gain", "direction": "maximize", "public": True})
         return {
             "adapter": ADAPTER,
+            "split": self.split,
             "candidate_kind": CANDIDATE_KIND,
             "backend_api_version": "rsiplat.evaluation_backend.v1",
             "execution_mode": "async",
@@ -472,5 +515,6 @@ class WildClawBenchEvaluation:
 
 __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "WildClawBenchAdapter", "WildClawBenchEvaluation", "WildClawBenchScorer",
-    "TARGET_RUNTIME", "TASK_PROFILE_SCHEMA", "evaluator_fingerprint", "register_wildclawbench_evaluation",
+    "TARGET_RUNTIME", "TASK_PROFILE_SCHEMA", "_load_task_profile", "_validate_profile_source_coverage",
+    "evaluator_fingerprint", "register_wildclawbench_evaluation",
 ]

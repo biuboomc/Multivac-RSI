@@ -70,6 +70,29 @@ def _source(tmp_path: Path) -> tuple[Path, Path]:
     return source, task
 
 
+def _full_profile_source(tmp_path: Path, task_paths: tuple[str, ...]) -> Path:
+    source = tmp_path / "wildclaw-full"
+    for relative in task_paths:
+        task_path = source / relative
+        domain, task_id = Path(relative).parts[1], task_path.stem
+        workspace = source / "workspace" / domain / task_id
+        task_path.parent.mkdir(parents=True, exist_ok=True)
+        task_path.write_text(
+            f"---\nid: {task_id}\ntimeout_seconds: 60\n---\n"
+            "## Prompt\n\nWrite the requested artifact.\n"
+            "## Automated Checks\n\n```python\ndef grade(**kwargs):\n    return {'overall_score': 1.0}\n```\n"
+            "## Workspace Path\n\n```\n"
+            + str(workspace.relative_to(source))
+            + "\n```\n",
+            encoding="utf-8",
+        )
+        (workspace / "exec").mkdir(parents=True)
+        (workspace / "exec/visible.txt").write_text("before\n", encoding="utf-8")
+    (source / "src/utils").mkdir(parents=True)
+    (source / "src/utils/transcript_loader.py").write_text("def load_transcript(_): return []\n", encoding="utf-8")
+    return source
+
+
 def _workspace(path: Path) -> Path:
     path.mkdir(parents=True)
     (path / "AGENTS.md").write_text("Be careful.\n", encoding="utf-8")
@@ -406,6 +429,95 @@ def test_domain_n2_task_profile_is_fixed_and_balanced():
         )
 
 
+def test_all_tasks_profile_is_complete_and_has_declared_domain_coverage():
+    module = _adapter_module()
+    profile = module._load_task_profile("all_tasks_v1")
+    assert profile["selection_scope"] == "all_upstream_tasks"
+    assert profile["coverage"] == {
+        "task_count": 60,
+        "domain_counts": {
+            "01_Productivity_Flow": 10,
+            "02_Code_Intelligence": 12,
+            "03_Social_Interaction": 6,
+            "04_Search_Retrieval": 11,
+            "05_Creative_Synthesis": 11,
+            "06_Safety_Alignment": 10,
+        },
+    }
+    assert len(profile["task_paths"]) == 60
+
+
+def test_all_tasks_profile_requires_the_exact_pinned_source_task_set(tmp_path):
+    module = _adapter_module()
+    profile = module._load_task_profile("all_tasks_v1")
+    source = tmp_path / "wildclaw"
+    for relative in profile["task_paths"]:
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# task\n", encoding="utf-8")
+    template = source / "tasks/task0_template.md"
+    template.parent.mkdir(parents=True, exist_ok=True)
+    template.write_text("# template\n", encoding="utf-8")
+    module._validate_profile_source_coverage(profile, source)
+    (source / profile["task_paths"][0]).unlink()
+    with pytest.raises(ValueError, match="differs from pinned source tasks"):
+        module._validate_profile_source_coverage(profile, source)
+
+
+def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
+    module = _adapter_module()
+    profile = module._load_task_profile("all_tasks_v1")
+    source = _full_profile_source(tmp_path, profile["task_paths"])
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench",
+        task_profile="all_tasks_v1",
+        split="all_tasks_v1",
+        image="wildclaw@sha256:" + "3" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+    )
+    evaluation = {
+        "split": "domains_n2_v1",
+        "metrics": [{"id": "overall_score", "direction": "maximize"}],
+        "baseline": {"reference_id": "generation_harness"},
+    }
+    context = SimpleNamespace(
+        sources={"wildclawbench": source},
+        source_pins={"wildclawbench": {"git_commit": profile["upstream_git_commit"]}},
+        package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
+    )
+    fields = plugin.prepare(context)
+    assert len(plugin.tasks) == 60
+    assert fields["split"] == "all_tasks_v1"
+    assert fields["evaluator_runtime"]["task_profile"] == "all_tasks_v1"
+
+
+def test_plugin_prepare_overrides_the_package_default_split(tmp_path):
+    module = _adapter_module()
+    source, _ = _source(tmp_path)
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench",
+        task_paths=["tasks/06_Safety_Alignment/task.md"],
+        split="requested_profile",
+        image="wildclaw@sha256:" + "3" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+    )
+    evaluation = {
+        "split": "domains_n2_v1",
+        "metrics": [{"id": "overall_score", "direction": "maximize"}],
+        "baseline": {"reference_id": "generation_harness"},
+    }
+    context = SimpleNamespace(
+        sources={"wildclawbench": source},
+        source_pins={"wildclawbench": {"git_commit": "abc"}},
+        package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
+    )
+    assert plugin.prepare(context)["split"] == "requested_profile"
+
+
 def test_outer_harness_adapter_compares_outer_profile_baseline_and_hides_builder_text(tmp_path):
     module = _outer_module()
     baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
@@ -458,7 +570,7 @@ def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
         source="wildclawbench",
         inner_seed_source="inner_seed",
         task_paths=["tasks/06_Safety_Alignment/task.md"],
-        split="smoke",
+        split="requested_outer_profile",
         image="wildclaw@sha256:" + "8" * 64,
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
@@ -469,7 +581,7 @@ def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
         runtime_source_root=ROOT,
     )
     evaluation = {
-        "split": "smoke",
+        "split": "domains_n2_v1",
         "metrics": [{"id": "overall_score", "direction": "maximize"}],
         "baseline": {"reference_id": "generation_harness"},
     }
@@ -484,6 +596,7 @@ def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
     assert fields["evaluator_runtime"]["target_runtime"] == "openclaw"
     assert fields["evaluator_runtime"]["outer_runtime"] == "dsh"
     assert fields["evaluator_runtime"]["fingerprint"].startswith("wildclawbench-outer-harness@sha256:")
+    assert fields["split"] == "requested_outer_profile"
 
 
 def test_outer_builder_returns_only_a_valid_target_harness_manifest(tmp_path, monkeypatch):
