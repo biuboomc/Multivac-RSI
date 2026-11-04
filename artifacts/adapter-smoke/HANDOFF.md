@@ -226,6 +226,7 @@ case: `Succeeded`, card released, `ok: false`.
 | `lmms_eval` | 1 CPU probe + 2 H200 | third try; `exact_match` 0.825, stderr 0.0608, which is the library lock's own number exactly, `smoke_verified` |
 | `ragas` | 1 CPU | first try; 1.0 / 0.0 grounded vs invented, the library lock's own pair, `smoke_verified` |
 | `lighteval` | 1 CPU | first try; `extractive_match` 0.75 over 4 gsm8k samples -- NOT the lock's 1.0, and see the receipt for why that is expected rather than wrong, `smoke_verified` |
+| `vlmevalkit` | none spent | adapter + 48 tests landed, NEVER DRIVEN, so `adapter_unverified`. The judge block this row recorded is resolved; the real block is that it is the only eval row with no pushed image, and its locked wheels, subject checkpoint, benchmark TSV and saved predictions are all gone from storage too. A real smoke is an image build plus three refetches plus one GPU lease |
 | `evalscope` | 4 CPU | four tries; Rouge-L recall 0.3333 over 3 `general_qa` rows, the metric the library itself names primary. Corrects the lock in one place (`eval_type` is `openai_api`, not `server`, which 1.14.1 does not define) and fixed two adapter defects it exposed: thirteen metrics collapsing onto one key, and BLEU's offline `0.0` being indistinguishable from a real zero. `smoke_verified` |
 
 Both rows were `library_locked` or `adapter_unverified` before this and are

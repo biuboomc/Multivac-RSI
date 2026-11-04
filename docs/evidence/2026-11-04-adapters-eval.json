@@ -110,21 +110,24 @@
     },
     {
       "id": "vlmevalkit",
-      "status_before": "library_locked",
-      "status_after": "library_locked",
-      "outcome": "BLOCKED ON A DECISION ONLY THE OPERATOR CAN TAKE",
-      "layer": "DECISION",
-      "the_decision": {
-        "question": "which model scores VLMEvalKit's MMBench predictions, and is a score produced that way one this project is willing to report?",
-        "why_it_cannot_be_deferred": "VLMEvalKit's MMBench path has exactly two scoring policies and neither works without this being settled. Forced to its own rule-based extractor (--judge exact_matching) it completes and writes an EMPTY accuracy table -- 18 bytes, the header and no rows -- because only 3 of 300 predictions are a bare letter; the rest look like 'B. The group of people is physically eng...' and the extractor drops them. That is by design, not a misconfiguration: vlmeval/dataset/utils/multiple_choice.py logs 'Failed in Prefetch, no GPT-based answer matching under `exact_matching` policy.' and has no fallback. Left to itself it builds an LLM judge instead, because image_base.get_default_judge_model returns 'gpt-4o-mini' for any MCQ dataset, and it then logs 'Using API Base: https://api.openai.com/v1/chat/completions; API Key:' with an empty key and sat for 43 minutes writing no score.",
-        "what_the_operator_must_choose": [
-          "(1) WHICH JUDGE MODEL. VLMEvalKit takes it as --judge <model> with --judge-base-url and --judge-key, or as --judge-args '{\"model\": ...}'. The configured endpoint already reachable from a lease serves deepseek-v4.1-flash, which is what deepeval's judge run used. The library's own default is gpt-4o-mini at api.openai.com, which is NOT reachable from here and would be a different dependency besides.",
-          "(2) WHETHER AN LLM-JUDGED MMBENCH NUMBER IS ACCEPTABLE AT ALL. A judged score is another model's opinion, and it is not comparable to a published MMBench number produced with a different judge. If the answer is no, the alternative is to pick a benchmark whose metric is rule-based end to end rather than to make VLMEvalKit's MMBench path work.",
-          "(3) IF A JUDGE IS ACCEPTED, WHETHER IT GOES IN THE PROTOCOL FINGERPRINT. deepeval's bridge puts the judge's model and base_url in its fingerprint on the ground that a score from one judge is not a score from another. The same question arises here and the answer should be the same one, but it is a commitment about what a receipt means."
-        ],
-        "not_a_blocker": "the adapter itself. The remaining work after the decision is the same shape as lmms_eval's, plus whichever judge flags the decision picks; it was deliberately not written, because the judge knobs are the part the decision changes and writing them first would bake in a guess.",
-        "cross_check_that_is_not_a_score": "counting predictions whose text begins with the gold letter gives 240 of 300, 0.80. That is arithmetic on an output file, not a VLMEvalKit metric, and it is recorded in the lock so that nobody mistakes it for one."
-      }
+      "status": "adapter_unverified",
+      "outcome": "ADAPTER LANDED, SMOKE BLOCKED -- AND THE BLOCK IS NOT THE ONE THE ROW RECORDED",
+      "adapter": "rsiplat.evaluators.vlmevalkit:VlmevalkitAdapter",
+      "tests": "tests/test_vlmevalkit_adapter.py, 48 tests against a stub standing where run.py stands",
+      "the_recorded_block_is_now_resolved": "The lock record's stated block was the judge: 'scoring MMBench with it needs a judge model, which is a dependency on another LLM that the platform has not decided to take'. That decision was taken on 2026-11-04 -- a reachable OpenAI-compatible judge, an LLM-judged MMBench number accepted, and the judge carried in the protocol fingerprint. The adapter implements exactly that. So the recorded reason no longer blocks the row.",
+      "the_real_block_is_infrastructure": "This is the only eval row with no pushed image: the 17 images pushed on 2026-10-31 (docs/evidence/2026-10-31-framework-images-pushed.json) do not include it. Beyond the image, nothing the lock run used survives on storage: no 73 locked wheels, no requirements.lock, no Qwen2.5-VL-3B-Instruct checkpoint, no MMBench TSV, and no saved predictions from job libgpu-vlmevalkit-20261101-172322 to re-judge. What does survive is the source tree at source/code/vlmevalkit-e6fcedaf and the two lock INPUT configs, examples/framework_images/srclock_vlmevalkit.json and resolve_vlmevalkit_extra.json. A real smoke therefore costs: re-resolve the lock through the egress proxy, build and push an image, refetch a ~7GB checkpoint over the mihomo relay (the platform proxy does not reach huggingface.co) and the benchmark TSV from a mirror, then one GPU lease. A day, not an hour, and the only GPU row among the eleven.",
+      "which_layer": "our platform's stored artifacts, not upstream packaging and not a user decision",
+      "why_predictions_could_not_be_reused": "run.py takes --mode eval and --reuse, so judging existing predictions needs no GPU at all and would have made this a cheap CPU row. The predictions are gone, so that shortcut is unavailable. It is the first thing to try if this row is picked up: --mode eval against a preserved prediction xlsx is a CPU lease.",
+      "what_the_adapter_encodes": [
+        "run.py is not an installed entry point: setup.py packages only vlmeval* and declares no console_scripts, so there is no vlmeval command and no -m runner. The configuration must say where run.py is, which is why script is required.",
+        "exact_matching is refused outright. On an MCQ benchmark the rule-based extractor writes an empty accuracy table by design -- the lock record measured an 18-byte acc.csv, header only, because only 3 of 300 predictions were a bare option letter -- and no fallback recovers a number from it. It is not a cheaper path to the same score; it is a path to no score.",
+        "A judge that does not answer degrades silently to that same empty table. evaluate_heuristic builds the judge, checks model.working(), and on false emits a warnings.warn and sets model = None. The run still exits 0, and because name_str is computed BEFORE the fallback the artifacts are still named after the judge that never ran. The bridge reads the library's own warning text out of the captured output and refuses, and refuses an accuracy table with no data rows as well. Both are tested.",
+        "The judge key never enters argv. run.py offers --judge-key and this bridge does not use it: run.py sets judge_kwargs['key'] only if args.judge_key, and OpenAIWrapper resolves key is None to os.environ.get('OPENAI_API_KEY'). Omitting the option is what hands the key over through the environment. judge_key in a target is refused. This is the same shape as the evalscope bridge and is a deliberate departure from the --judge-key the decision suggested.",
+        "--judge-base-url is the API ROOT, not the full path: run.py appends /chat/completions itself. A configured value that already ends in it is refused rather than silently doubled.",
+        "The data root is an environment variable, not an option: LMUDataRoot() reads LMUData and falls back to ~/LMUData, so a staged TSV is reached through lmudata.",
+        "The judge is in the protocol fingerprint, computed the way the deepeval bridge computes it. The library agrees: judge_util.warn_if_judge_model_changed exists to warn that a different judge model may change scores."
+      ],
+      "cost_to_finish": "one GPU lease plus an image build and three refetches; a day"
     },
     {
       "id": "promptfoo",

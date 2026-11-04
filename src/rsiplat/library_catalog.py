@@ -572,7 +572,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "Compute-backed isolation remain unverified"),
     LibraryEntry("eval", "vlmevalkit", "open-compass/VLMEvalKit",
                  "multimodal benchmark evaluation",
-                 status="library_locked",
+                 status="adapter_unverified",
+                 entrypoint="rsiplat.evaluators.vlmevalkit:VlmevalkitAdapter",
                  notes="Built from open-compass/VLMEvalKit at commit e6fcedaf inside the "
                        "digest-pinned base; its setup.py says 0.1.0 for every commit, so the "
                        "commit is the identity. 73 hashed wheels install offline in 17s, plus "
@@ -584,9 +585,20 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "accuracy number came out of it and none is claimed: its rule-based "
                        "exact_matching extractor wrote an empty table because only 3 of 300 "
                        "predictions are a bare letter, and left alone it goes to "
-                       "api.openai.com for an LLM judge and stalls. Scoring MMBench with it "
-                       "therefore needs a judge model, which is a decision not yet taken "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "api.openai.com for an LLM judge and stalls "
+                       "(docs/evidence/2026-10-31-library-locks.json)"
+                       ". The judge decision was taken on 2026-11-04 -- a reachable "
+                       "OpenAI-compatible judge, named through --judge with its root through "
+                       "--judge-base-url -- and the adapter here implements it with the judge "
+                       "inside the protocol fingerprint, because the judge model decides the "
+                       "number. 48 tests cover the contract against a stub standing where "
+                       "run.py stands. It is adapter_unverified rather than smoke_verified "
+                       "because it has never been driven: this is the one eval row with no "
+                       "pushed image, and its locked wheels, the subject checkpoint and the "
+                       "benchmark TSV are all absent from storage too, so a real run means "
+                       "re-resolving the lock, building and pushing an image, and one GPU "
+                       "lease - not the single cheap CPU lease the endpoint-scored rows need "
+                       "(docs/evidence/2026-11-04-adapters-eval.json)"),
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
                  "text, image, video and audio task evaluation",
                  status="smoke_verified",

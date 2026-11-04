@@ -15,8 +15,8 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **15** | 22 |
-| 合计 | **20** | 45 |
+| 评测 | **16** | 22 |
+| 合计 | **21** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
@@ -156,7 +156,37 @@ evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
 
-## 二、另外 11 个库：有锁、有真结果、还没有适配器
+`vlmevalkit` 是另一种结果，值得单独说：**适配器写完了、48 个测试过了，但它没有被驱动过，
+所以是 `adapter_unverified` 而不是 `smoke_verified`。** 这条行原来记的拦路虎是判分模型
+（"用它给 MMBench 判分需要一个判分模型，而这个依赖平台还没决定要不要接"），
+2026-11-04 这个决定做了：用一个能连上的 OpenAI 兼容判分模型，接受 LLM 判出来的 MMBench 数，
+判分模型进协议指纹（因为判分模型决定这个数——库自己的
+`judge_util.warn_if_judge_model_changed` 就是专门为这件事警告的）。适配器实现的正是这个，
+所以**记下来的那个理由已经不拦路了**。
+
+真正拦路的是另一回事：**基础设施，不是判分模型。** 这是评测里唯一一个没有推过镜像的库
+（10-31 推的 17 个里没有它），而且除了镜像，当初那次锁跑用到的东西在存储上一样都没留下——
+73 个锁好的 wheel、`requirements.lock`、Qwen2.5-VL-3B-Instruct 权重、MMBench 的 TSV，
+以及 job `libgpu-vlmevalkit-20261101-172322` 存下来的预测，全都没有。
+留下来的只有源码树 `source/code/vlmevalkit-e6fcedaf` 和两个锁的**输入**配置。
+所以真跑一次的代价是：过 egress 代理重新解锁、建并推一个镜像、
+经 mihomo 中继重新拉约 7GB 权重（平台代理到不了 huggingface.co）、再从镜像站拿 TSV，
+然后一次 GPU lease。是一天的量级，不是一小时，而且是这十一行里唯一要 GPU 的一行。
+
+适配器里还钉死了两件库自己的行为，都有测试守着。一是 `exact_matching` 直接拒绝：
+在 MCQ 上它按设计写一张空的准确率表（库锁量到的是 18 字节、只有表头的 `acc.csv`，
+因为 300 条预测里只有 3 条是光秃秃一个选项字母），没有任何回退能从里面救出一个数——
+它不是"同一个分数的便宜走法"，它是"没有分数"。二是**判分模型连不上会静默退化成同一张空表**：
+`evaluate_heuristic` 建好判分模型后查 `model.working()`，false 就 `warnings.warn` 一下、
+把 `model` 设成 `None`，然后这一跑照样 exit 0；更糟的是 `name_str` 是在回退**之前**算的，
+所以产物文件名还是那个压根没跑过的判分模型。桥是从库自己那句警告里读出来并拒绝的，
+同时也拒绝没有数据行的准确率表。
+
+顺带记一句可复用的：`run.py` 收 `--mode eval` 和 `--reuse`，所以**对已有预测重新判分根本不需要 GPU**。
+要是当初那次的预测还在，这一行就是一次便宜的 CPU lease。预测没留下，这条捷径就用不上了——
+如果以后有人接这一行，这是第一件该试的事。
+
+## 二、另外 10 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -166,8 +196,8 @@ evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接
 | --- | --- |
 | 训练 | 8（`dare`、`litgpt`、`megatron_lm`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
 | 推理 | 1（`ray_serve`） |
-| 评测 | 2（`promptfoo`、`vlmevalkit`） |
-| 合计 | **11** |
+| 评测 | 1（`promptfoo`） |
+| 合计 | **10** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。

@@ -64,6 +64,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.ragas import RagasAdapter
     from rsiplat.evaluators.lighteval import LightevalAdapter
     from rsiplat.evaluators.evalscope import EvalscopeAdapter
+    from rsiplat.evaluators.vlmevalkit import VlmevalkitAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -91,6 +92,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def evalscope_adapter(target,runtime_context=None):
         return configured_scoring_adapter(EvalscopeAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "evalscope", evalscope_adapter)
+    def vlmevalkit_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(VlmevalkitAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "vlmevalkit", vlmevalkit_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -143,6 +147,12 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="evalscope", modalities=frozenset({"llm", "vlm"}),
                 candidate_kinds=frozenset({"*"})))
     registry.register("evaluation_backend", "evalscope", evalscope_backend)
+    def vlmevalkit_backend(target,runtime_context=None):
+        vlmevalkit_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:vlmevalkit_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="vlmevalkit", modalities=frozenset({"vlm"}),
+                candidate_kinds=frozenset({"*"})))
+    registry.register("evaluation_backend", "vlmevalkit", vlmevalkit_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)
