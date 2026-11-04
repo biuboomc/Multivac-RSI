@@ -905,7 +905,8 @@ class Monitor:
         if not (current.rationale or "").strip():
             reasons.append("missing agent-authored change rationale")
         if not (current.changed_surface or "").strip():
-            reasons.append("missing changed_surface (prompt|train_script|skills|data|weights)")
+            reasons.append("missing changed_surface (weights|harness|train_script|data|"
+                           "solver|solution|prompt|skill|config)")
         if current.payload_sha256 == prev.payload_sha256:
             reasons.append("payload unchanged between submits")
         if reasons:

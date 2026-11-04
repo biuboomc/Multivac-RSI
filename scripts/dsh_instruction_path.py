@@ -259,7 +259,7 @@ def step_four(out: Path, breakdown: Breakdown, journal: Journal) -> tuple:
         object_id="dsh-instruction-harness", kind=ObjectKind.HARNESS,
         parts=(ObjectPart(name="skills", role=PartRole.SKILL, location="skills",
                           mutable=True),
-               ObjectPart(name="runtime", role=PartRole.RUNTIME,
+               ObjectPart(name="runtime", role=PartRole.CONFIG,
                           location="runtime.json")),
         declared_by="agent")
     ledger = VersionLedger(run / "objects")
@@ -429,7 +429,7 @@ def step_five(out: Path, ledger: VersionLedger, laps: list, breakdown: Breakdown
         "not weights; a declared part so the reference mode runs\n", encoding="utf-8")
     weights_declaration = ObjectDeclaration(
         object_id="dsh-instruction-weights", kind=ObjectKind.WEIGHTS,
-        parts=(ObjectPart(name="shards", role=PartRole.RUNTIME, location="shards",
+        parts=(ObjectPart(name="shards", role=PartRole.WEIGHTS, location="shards",
                           mutable=True),))
     weights_version = VersionLedger(run / "objects").commit_boundary(
         weights_declaration, weights_root, produced_by=winner["step"], author="agent")

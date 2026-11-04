@@ -1,10 +1,19 @@
 <div align="center">
 
-<h1>rsi-platform</h1>
+<h1>Multivac</h1>
 
 <p><b>配置驱动的递归自我改进（RSI）研究平台：一套代码，任意任务、任意算力、任意 Agent。</b></p>
 
+<p><sub>当前开发版本 <b>AC001</b></sub></p>
+
 </div>
+
+> **名字**：产品叫 **Multivac**，开发版本按 **AC001、AC002……** 编号。
+> Python 包仍然叫 `rsiplat`——`import rsiplat`、发行包名、`src/rsiplat/` 目录和
+> 十个 entry-point 组的前缀都不变。包名的改动是单独一遍（3568 处带 import 的出现），
+> 排在验证运行之后，不在这一版里做。一个 wheel 报的版本号是 `pyproject.toml` 里的
+> `version`（PEP 440，目前 `0.1.0`）；`AC001` 是发布名，不是 PEP 440 版本号，
+> 声明在 `src/rsiplat/__init__.py` 的 `RELEASE_NAME`。
 
 主 Agent 自己决定改什么、申请什么算力、何时评测、下一轮做什么、最终交哪个候选；
 Host 只提供资源执行、固定评测、权限、预算、审计和观测。
@@ -14,7 +23,7 @@ Host 只提供资源执行、固定评测、权限、预算、审计和观测。
 只在本机的站点配置里，平台代码里没有任何一个任务的专用路径。挑一个已注册插件的名字
 不是注册它，这一版的文档不再把配置叫作注册。
 
-> **发布前先读两页**：[r1 发布说明](docs/RELEASE_NOTES.md)（哪些是机制跑通但效果
+> **发布前先读两页**：[AC001 发布说明](docs/RELEASE_NOTES.md)（哪些是机制跑通但效果
 > 未被证明、哪些是接好了却从未被跑过）和[已知问题](docs/KNOWN_ISSUES.md)。
 
 ## 目录
@@ -34,11 +43,11 @@ Host 只提供资源执行、固定评测、权限、预算、审计和观测。
 
 ## 📢 News
 
-- **[2026/11/03]** **r1 发布线**：文档按"三类注册 + 其余都是配置"重写；分层从平台
+- **[2026/11/03]** **AC001 发布线**：文档按"三类注册 + 其余都是配置"重写；分层从平台
   组件变成 `rsiplat.loop_operations` 里的一个**注册算法对象**，`layers.py` 退役；
   评测变成完全可配置（零个、一个或多个 profile，一次运行里可以混用权限）；
   托管模型服务的契约与 serving 库无关；站点配置改成每台机器一份、放在所有 checkout
-  之外。每一项的真实状态和未被证明的部分写在 [r1 发布说明](docs/RELEASE_NOTES.md)。
+  之外。每一项的真实状态和未被证明的部分写在 [AC001 发布说明](docs/RELEASE_NOTES.md)。
 - **[2026/10/27]** Monitor 新增**改进阶梯图**：横轴是整个层栈累计消耗的 token，纵轴是到当时为止
   的最好分数，每一级台阶标注 Agent 自己写的改动说明，上层 Agent 的决定画在下方的分层泳道里。
   见 [Monitor 控制台](docs/MONITOR_CONSOLE.md)。
@@ -50,7 +59,7 @@ Host 只提供资源执行、固定评测、权限、预算、审计和观测。
   以及把所有站点相关的值移出仓库的**本地站点配置**。
 - **[2026/10/26]** 一次 EPFL LUT-6 三层栈运行（Claude Code + claude-opus-5-5）把 held-out
   平均 LUT 比从 1.9256 降到 1.4008。**这是 n=1，没有对照臂，不能读成分层有效的证据**；
-  后来做的配对比较和它说明不了什么，见 [r1 发布说明](docs/RELEASE_NOTES.md)第 1 条。
+  后来做的配对比较和它说明不了什么，见 [AC001 发布说明](docs/RELEASE_NOTES.md)第 1 条。
 - **[2026/10/23]** **运行节点**：一次运行可以记录启动节点（worker 就绪、参考评测完成、Agent 未开始），
   后续运行从该节点分叉，结果与直接运行一致；新增运行与站点的**存储上限和回收工具**。
 - **[2026/10/18]** **多层 RSI**：L 个常驻 Agent 叠在同一条 L0 轨迹上，只有 L0 被评测，
@@ -110,7 +119,7 @@ runner 走不进它的位置——那些位置正在另一个进程里由另一�
 边界、把 harness 装进下层 Agent 绑定的工作区、授予进它的租约的 ssh）。
 
 分层的**机制**是通的；分层**有没有收益**是另一个问题，没有被证明，见
-[r1 发布说明](docs/RELEASE_NOTES.md)第 1 条。
+[AC001 发布说明](docs/RELEASE_NOTES.md)第 1 条。
 
 ### 一套代码，按配置切换任务
 
@@ -155,7 +164,7 @@ worker 跑的是受保护的运行时包（成员必须全部在 `src/rsiplat/` 
 `unknown harness`。`python -m rsiplat.harness_engine` 打印整个注册表。
 
 `opencode` 和 `pi` 是**适配了、注册了、探针能起，零次运行、零个示例配置**，见
-[r1 发布说明](docs/RELEASE_NOTES.md)第 3 条和[harness 可用性矩阵](docs/HARNESS_AVAILABILITY.md)。
+[AC001 发布说明](docs/RELEASE_NOTES.md)第 3 条和[harness 可用性矩阵](docs/HARNESS_AVAILABILITY.md)。
 
 Driver 可以是任何说 Chat Completions、Responses 或 Anthropic Messages 协议的模型服务，
 也可以是由平台托管部署的一个本地模型。Driver 请求走控制端的计量代理，token 用量计入运行预算。
@@ -220,7 +229,7 @@ trace（凭据已脱敏）全部落盘；运行可以从检查点续跑，也可
 
 状态说明：✅ 当前版本有完成的真实运行；⏳ 当前版本的真实运行正在进行或排队；🟡 有历史真实运行，
 当前版本验收待做；⚪ 只做过配置检查与本地测试。**这一列说的是"跑过"，不是"有效"**：
-任何效果判断都要看种子数，见 [r1 发布说明](docs/RELEASE_NOTES.md)。
+任何效果判断都要看种子数，见 [AC001 发布说明](docs/RELEASE_NOTES.md)。
 
 ### 模型训练与后训练（Agent 改进 target model）
 
@@ -336,14 +345,23 @@ flowchart LR
 ### 安装与本地检查
 
 ```bash
-pip install -e .[dev]
-python -m pytest
-rsiplat-run examples/run_configs/library_arc_cpu.json --check
+pip install 'pytest>=8'          # 只装测试依赖，不要把 rsiplat 装进 site-packages
+python -m pytest                 # pyproject 的 pythonpath = ["src"]，所以不用装也能 import
+python -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check
 ```
 
+**不要 `pip install -e .` 或 `pip install .`**，哪怕只是为了拿到 `rsiplat-run` 这些命令。
+原因见下一节：一份装进 `site-packages` 的 rsiplat 会在 `import` 时盖住 checkout。
+测试不需要它——`pyproject.toml` 的 `[tool.pytest.ini_options]` 里 `pythonpath = ["src"]`，
+pytest 会把 checkout 的 `src/` 放到 `sys.path` 最前面。checkout 里直接跑脚本时用
+`PYTHONPATH=src python3 scripts/...`，那条路径上没有 pytest 替你做这件事。
+`console_scripts` 的入口可以用 `python -m` 代替：`rsiplat-run` 是
+`python -m rsiplat.run_config`，`rsiplat-monitor` 是 `python -m rsiplat.monitoring.server`。
+
 `--check` 只检查配置、任务包与插件名称，不申请算力也不调用模型；`--check-plugins` 还会导入所选插件
-并检查参数。跑 `pytest` 时**不要加 `-q`**：配置里的 `addopts` 已经不带它，自己再加一个会变成
-`-qq`，那样 pytest 连最后那行 `N passed in Xs` 都不打印。
+并检查参数。跑 `pytest` 时**不要加 `-q`**：`addopts = ""`，所以自己加的那一个 `-q` 就是
+`-q`（不是 `-qq`），最后那行 `N passed in Xs` 还在，但进度和失败详情会被压掉；
+真正会把总结行整个吞掉的是 `-qq`，`pyproject.toml` 里那段注释写了这件事的来历。
 
 ### 新 checkout 先会遇到的失败：缺 `src/rsiplat.egg-info`
 
@@ -360,8 +378,9 @@ entry point 一个都解析不出来。这件事已经把三次独立的排查�
   `rsiplat.driver_services` 必须注册了东西。
 - 加上 `--ignore=tests/test_model_service_contract.py` 让它跑下去 →
   **107 failed, 3971 passed, 23 skipped**。
-- 同一个 commit 在有 egg-info 的工作区上是 **1 failed, 4093 passed, 23 skipped**，
-  那 1 个是已知的计时抖动，单独重跑就过。
+- 有 egg-info 的工作区上，在发布线 tip `a4d591de` 实测是
+  **4097 passed, 22 skipped**，没有失败。这个总数跟机器有关，别拿去跨机器比：
+  见[已知问题](docs/KNOWN_ISSUES.md)第 3 条最后一段。
 
 生成一次就有了：
 
@@ -372,9 +391,15 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 
 两件事别做错：
 
-- **不要用 `pip install -e .`** 去生成它：它会把 rsiplat 装进 site-packages，装好的
-  那一份在 import 时会遮住 checkout 里的代码。上面第一个代码块里的
-  `pip install -e .[dev]` 是为了装依赖和命令行入口，它不是生成 egg-info 的办法。
+- **不要用 `pip install -e .` 去生成它**，也不要 `pip install .`。确切的理由不是
+  "editable 装的那一份会盖住 checkout"——editable 装出来的是一个指回 `src/` 的转发器，
+  它指向的就是这个 checkout。真正会盖住的是**非 editable 的那一份**：一次
+  `pip install .`（或装一个 wheel）会把源码复制进 `site-packages`，而那份副本属于
+  当时那个 checkout，之后在**任何**目录里 `import rsiplat` 都会先命中它。写这一条时
+  这台控制机的 `~/.local/lib/python3.10/site-packages/rsiplat/` 里就有这样一份，
+  日期是 2026-09-18；`python -m pytest` 不受影响（`pythonpath = ["src"]`），而
+  `python3 -c "import rsiplat"` 命中的是那份九月的副本。所以：egg-info 用
+  `pip wheel --no-deps .` 生成，rsiplat 本身一份都别装。
 - **不要加 `--no-build-isolation`**，除非这台机器的 `setuptools` 已经 ≥68。
   `pyproject.toml` 把元数据写在 `[project]` 里，老版本 `setuptools` 读不到，于是会**静默**
   构建出一个 `UNKNOWN-0.0.0` 的 wheel 并且**不生成 egg-info**，退出码还是 0。
@@ -481,7 +506,7 @@ tests/                 单元、协议一致性与端到端替身测试
 
 ## 📚 Documentation
 
-- [**r1 发布说明（未被证明的部分都写在这里）**](docs/RELEASE_NOTES.md)
+- [**AC001 发布说明（未被证明的部分都写在这里）**](docs/RELEASE_NOTES.md)
 - [**已知问题（发布前先读这一页）**](docs/KNOWN_ISSUES.md)
 - [三类注册，其余都是配置](docs/REGISTRATIONS.md)
 - [部署指南（私有环境、算力接口、设备注册）](docs/DEPLOYMENT_GUIDE.md)

@@ -29,7 +29,7 @@ from rsiplat.write_back import (
 
 
 def harness_version(root, *, text="read the AIG, map to LUT-6\n"):
-    """A harness object with a skill part and a runtime part nobody touches."""
+    """A harness object with a skill part and a config part nobody touches."""
     (root / "skills").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "lut6.md").write_text(text, encoding="utf-8")
     (root / "runtime.json").write_text('{"engine": "dsh"}', encoding="utf-8")
@@ -37,7 +37,7 @@ def harness_version(root, *, text="read the AIG, map to LUT-6\n"):
         object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS,
         parts=(ObjectPart(name="skills", role=PartRole.SKILL, location="skills",
                           mutable=True),
-               ObjectPart(name="runtime", role=PartRole.RUNTIME, location="runtime.json")))
+               ObjectPart(name="runtime", role=PartRole.CONFIG, location="runtime.json")))
     ledger = VersionLedger(root / "objects")
     return ledger, ledger.commit_boundary(declaration, root,
                                           produced_by="round/1/experiment->observe/0")
@@ -147,7 +147,7 @@ def test_weights_default_to_a_pointer_and_the_record_is_not_confirmed(tmp_path):
     (run / "shards" / "model.safetensors").write_text("x" * 64, encoding="utf-8")
     declaration = ObjectDeclaration(
         object_id="minicpm-gen1", kind=ObjectKind.WEIGHTS,
-        parts=(ObjectPart(name="shards", role=PartRole.RUNTIME, location="shards",
+        parts=(ObjectPart(name="shards", role=PartRole.WEIGHTS, location="shards",
                           mutable=True),))
     ledger = VersionLedger(run / "objects")
     version = ledger.commit_boundary(declaration, run, produced_by="round/3/change/0")
@@ -195,7 +195,7 @@ def test_a_part_too_large_to_copy_is_refused_and_pointed_at_reference_mode(tmp_p
         stream.truncate(MAX_COPY_BYTES)
     declaration = ObjectDeclaration(
         object_id="big-weights", kind=ObjectKind.WEIGHTS,
-        parts=(ObjectPart(name="shard", role=PartRole.RUNTIME,
+        parts=(ObjectPart(name="shard", role=PartRole.WEIGHTS,
                           location="shard.safetensors", digest_mode=DigestMode.STAT),))
     ledger = VersionLedger(run / "objects")
     version = ledger.commit_boundary(declaration, run, produced_by="round/1/change/0")
@@ -265,7 +265,7 @@ def test_the_log_is_append_only_and_names_what_nobody_can_confirm(tmp_path):
     (weights_run / "shards" / "m.safetensors").write_text("x", encoding="utf-8")
     declaration = ObjectDeclaration(
         object_id="minicpm-gen1", kind=ObjectKind.WEIGHTS,
-        parts=(ObjectPart(name="shards", role=PartRole.RUNTIME, location="shards"),))
+        parts=(ObjectPart(name="shards", role=PartRole.WEIGHTS, location="shards"),))
     weights = VersionLedger(weights_run / "objects").commit_boundary(
         declaration, weights_run, produced_by="round/1/change/0")
     log.append(write_back(weights, WriteBackTarget(object_id="minicpm-gen1",

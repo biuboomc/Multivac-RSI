@@ -28,6 +28,7 @@ ObjectDeclaration(
         ObjectPart(name="agents", role=PartRole.PROMPT, location="AGENTS.md", mutable=True),
         ObjectPart(name="skills", role=PartRole.SKILL, location="skills", mutable=True),
         ObjectPart(name="limits", role=PartRole.CONFIG, location="limits.json"),
+        ObjectPart(name="solver", role=PartRole.SOLVER, location="solver", mutable=True),
     ),
 )
 ```
@@ -38,14 +39,80 @@ is the cycle below it; a `loop` declaration must name that lower object
 (`inner_object_id`), so layering is a declaration rather than a separate
 mechanism. Three layers is two nestings.
 
-`PartRole` is FlashRSI's five — `prompt`, `skill`, `tool`, `runtime`, `config`
-— and not something invented here, because an algorithm declares its observe
-and edit scope by role and divergent role names make other people's algorithms
-unregisterable. They are **part** roles and are unrelated to
-`rsiplat.spec.Role`, which is an execution sandbox role (AGENT/TRAIN/INFER/
-ENV/WORKER). `role_of()` maps the loose `changed_surface` strings onto the five
-so an existing submission can be read as a role without migrating every task
-package at once.
+`PartRole` is **ours**, and the one thing it may not do is put the model's own
+weights and the harness around it in the same bucket. An earlier version of
+this module took FlashRSI's five — `prompt`, `skill`, `tool`, `runtime`,
+`config` — and folded our vocabulary into them, so `weights`, `harness` and
+`train_script` all became `runtime` and "the weights changed" and "the harness
+changed" stopped being different recorded facts. The damage was visible in
+this repository: the *same* object, the epfl6 solver program, was declared
+`runtime` by the task package, `tool` by RSIHub's two algorithm packages and
+`prompt` by FlashRSI's, because none of the five was for it.
+
+The nine values are derived from what submissions actually said — the 3283
+`changed_surface` strings (201 distinct) in the 121 run directories under this
+deployment's run root — plus the vocabulary the platform already advertises to
+every agent. Occurrences / distinct strings naming each:
+
+| role | measured | what it is |
+| --- | --- | --- |
+| `solver` | 2168 / 144 | the program the candidate runs to do the task, no model in it |
+| `data` | 979 / 19 | `training_data` alone is 903 in 17 runs: the most frequent value ever submitted |
+| `config` | 373 / 44 | settings a part reads without its own code changing |
+| `solution` | 366 / 45 | a stored answer served instead of recomputed (`certificates/*.json`, `answers.json`) |
+| `train_script` | 127 / 44 | `train.py`, `run.sh`, a loss, a schedule, a batch size |
+| `weights` | 121 / 37 | merged weights, low-rank deltas, a checkpoint |
+| `prompt` | 45 / 20 | instruction text and templates handed to a model |
+| `harness` | 43 / 17 | the scaffolding that runs the model rather than the model |
+| `skill` | 0 in run records | kept on other evidence: the Monitor advertises `skills`, and `rsiplat/runner/skills_data` ships real skill files into an agent harness |
+
+`runtime` is gone — it is the bucket this change exists to break up. `tool` is
+gone too: one occurrence in 3283 (`solver/tools/reduce.py`) and there it was
+part of a solver.
+
+They are **part** roles and are unrelated to `rsiplat.spec.Role`, which is an
+execution sandbox role (AGENT/TRAIN/INFER/ENV/WORKER).
+
+`role_of()` maps the loose `changed_surface` tokens onto these. It covers the
+tokens only: 93% of real submissions are a path (`solver/search/p006.py`) or a
+whole sentence, and `role_of()` returns `None` for those, as it always has.
+Guessing a role out of a path would be a classifier pretending to be a lookup.
+
+### Talking to FlashRSI's algorithm
+
+`flashrsi_role(role)` takes one of ours to one of their five, and there is no
+inverse. It is many-to-one where their scheme is coarser:
+
+| ours | theirs |
+| --- | --- |
+| `weights`, `harness`, `train_script` | `runtime` |
+| `data`, `config`, `solution` | `config` |
+| `solver` | `tool` |
+| `prompt` | `prompt` |
+| `skill` | `skill` |
+
+That is the point rather than a concession: the loss happens at the boundary,
+where their scheme has fewer words, and not inside our own records. Reading
+their `runtime` back would have to guess which of weights, harness and
+train_script it meant, which is exactly the conflation being removed, so the
+function has no reverse. `tests/test_improvement_object.py` fails if a role is
+added without deciding where it lands over there.
+
+`FLASHRSI_ROLES` is the table; `FLASHRSI_PART_ROLES` is their five, and that is
+the only place in `src/` their names appear.
+
+### A record written before this
+
+`RETIRED_PART_ROLES` names the two role strings that are no longer valid.
+Reading a stored declaration or manifest that uses one raises
+`ImprovementObjectError` rather than relabelling it: `tool` always meant a
+solver here, but `runtime` was used for a weights shard, for a harness
+`runtime.json` and for the epfl6 solver, so nothing can resolve it without
+making the same mistake again. Three version records under
+`artifacts/dsh-instruction-path/run/objects/versions.jsonl` are written that
+way and are no longer loadable; they are kept as the historical record of runs
+that happened, and `scripts/dsh_instruction_path.py` regenerates that path
+with the current roles.
 
 ### Identity is not a whole-tree byte hash
 

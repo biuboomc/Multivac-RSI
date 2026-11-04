@@ -51,7 +51,7 @@
       "parts": [
         {
           "name": "solver",
-          "role": "tool",
+          "role": "solver",
           "location": "solver",
           "mutable": true
         },

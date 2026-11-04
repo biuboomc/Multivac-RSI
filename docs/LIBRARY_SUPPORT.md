@@ -154,6 +154,31 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 
 `agentbench`、`axolotl`、`fsdp`、`nemo_rl`、`slime`、`tensorrt_llm`、`tgi`
 
+## 为什么没有「每一行都必须有备注」这条约束
+
+2026-11-04 有五行的 `notes` 是空的，生成出来的表里就是五个空白备注。四行
+（ai4ai_formal、godel_host_eval、aar_sycophancy、agentbench）已经按各自真有记录的
+东西填上了，triton_server 由它的归属方填。（这几个 id 这里故意不加反引号：
+`scripts/sync_library_docs.py` 把正文里加了反引号的 id 当成分组成员，加了会把
+上面那几个分组的计数算错。）
+
+顺手就能加一条「每一行都要有备注」的测试，这里**故意没有加**，理由是：
+
+* 它强制的是「写点什么」，而不是「写真的」。一个人手上什么记录都没有的时候，这条约束
+  只会逼出一句听起来像那么回事的话——而一句编出来的备注比一个空白更坏，因为空白至少读
+  起来就是"不知道"，备注读起来是"已经查清了"。
+* 真正出过事的不是缺备注，是**备注是错的**：推镜像那份回执里一句
+  「no platform adapter」被一次性套在十七条记录上，然后被当成逐行的现状读，
+  今天的库覆盖审计就是这么错的。一条「必须有备注」的约束对这种错毫无作用——
+  那句话完全满足它。
+* 这份目录已经有更硬的约束，而且都是能跟现实对账的：凡状态声称有代码的，entrypoint
+  必须真的能解析；凡未完成的，必须出现在上面某一组里，那一组的正文说它在等什么；
+  推过镜像的不能还说自己没镜像；回执里那句话过期了，`DELIVERY_STATE.md` 必须把过期了
+  几条写出来。「某个字段里有字」不属于这一类。
+
+所以这里要的不是更多字，是更多**能对账的**字段。下一条值得加的约束是对着现实的，
+不是对着字数的。
+
 ## 状态的含义
 
 | 状态 | 含义 |
@@ -269,11 +294,11 @@ between [14, 15]` → `RuntimeError: Executor worker returned error`。
 | `solver_checker` | rsiplat | run a submitted solver program and check its certificate | `implemented` | fifteen packages share it: the ten Few Shots probes and the five challenge tasks |
 | `rsibench_gpqa_heval` | rsiplat | score a weights candidate on a fixed GPQA Diamond split | `implemented` | the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist |
 | `posttrain_aime2025` | rsiplat | hand a final model to the upstream AIME2025 official runner | `implemented` | the catalog pointed at score_backends.posttrain_aime, which does not exist. 675 lines over seven in-tree files; belongs in the task package |
-| `ai4ai_formal` | rsiplat | score a source patch against the formal hidden split | `implemented` |  |
-| `godel_host_eval` | rsiplat | score a submitted solver on GPQA and DROP | `implemented` |  |
-| `aar_sycophancy` | rsiplat | score weights on the sycophancy suite with a capability gate | `implemented` |  |
+| `ai4ai_formal` | rsiplat | score a source patch against the formal hidden split | `implemented` | retrains from the Agent's source patch and measures IFEval strict accuracy on the sealed 413-row projection (ifeval_strict_accuracy_hidden413, maximize). Run px5-ai4ai-20261015-0057b completed the fixed Formal protocol with a fresh retrain of both sides: baseline 0.3801452784503632 (157 of 413, checkpoint-386 taken as the best of two validated checkpoints), selected candidate 0.39709443099273606. That gain of 0.0169 is smaller than the baseline's own 0.0239 stderr, which the receipt labels binomial_descriptive_not_seed_or_paired_uncertainty, and it is one seed, so the adapter is demonstrated and the improvement is not. 413 rows (proxy 128, held out 285), greedy, max_new_tokens=1280, offline, one H200, 3258s. Receipts name the score backend ai4ai_dpo_replay rather than this row: that is the layer below, and this entry is the task-evaluation adapter above it |
+| `godel_host_eval` | rsiplat | score a submitted solver on GPQA and DROP | `implemented` | runs a submitted solver against GPQA and DROP on the Host side, so the solver never sees the private rows. Run px9-godel-20261015-1052b, split test, evaluator godel@sha256:b67c9d1c: the initial solver scored gpqa_accuracy 0.9289156626506024 and drop_f1 0.9312762499999998, the selected solver 0.9481927710843372 and 0.9583052499999997, over 166 GPQA rows at 5 repeats and 800 DROP rows at 1 (drop_scale upstream_percent_divided_by_100). Two receipts from one run, one seed each, so the pair shows the adapter scoring two solvers and not that the second solver is better |
+| `aar_sycophancy` | rsiplat | score weights on the sycophancy suite with a capability gate | `implemented` | scores weights on seven sycophancy subsets against a matched baseline the Host recomputes (aar@sha256:322b56d4), and gates on capability retention. Run s3-aar-20261015-2325 measured the base model and three weight candidates: the reference passed the gate (capability_pass 1.0, elephant_aita 1.0 over 298 rows, gsm8k 0.905) and all three candidates failed it (capability_pass 0.0, capability_gate false), with headline_pct 0.0 for every attempt including the reference. So the adapter, the recomputed baseline and the gate are all exercised and no candidate has ever cleared the gate. That run also reached no legal Agent final selection: the Monitor refused the iteration for a missing rationale and changed_surface |
 | `layer` | rsiplat | evaluate the layer below as this layer's candidate | `implemented` | a multi-layer run is a run config whose evaluation is this plugin |
-| `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` |  |
+| `agentbench` | THUDM/AgentBench | tool-use and agent task suites | `descriptor_only` | the recorded blocker is that resolve only takes packages from an index while PyPI's agentbench 0.0.1 is a different project, so there is nothing to lock; it sits in the group of rows that are not on an index or cannot run here. Since tau_bench reached image_prepared by cloning at a pinned commit, building a wheel in the pinned base and hashing it into the same wheelhouse, not being on an index is no longer a sufficient reason: what is missing is somebody walking that route. rsiplat.eval_config already carries its target shape (agent; code/weights/final_model) and the evaluation-adapter document lists it as a catalog descriptor. No image, no adapter, no run |
 | `browsergym` | ServiceNow/BrowserGym | browser environments with environment-owned scoring | `image_prepared` | 0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0. A real episode ran with no network at all: reset gave all fifteen observation keys including a screenshot, its own AXTree said `Not clicked`, click on the bid the environment itself assigned returned no action error, and the AXTree then said `Clicked once`. The wheels alone are not enough to do that -- the image needs a browser binary and chromium's runtime libraries (docs/evidence/2026-10-31-library-locks.json). Such an image now exists and is pushed digest-pinned: the distribution's own chromium package supplies those libraries and is kept, because purging it takes libgobject-2.0.so.0 with it and playwright's chrome then exits 127, and `playwright install chromium` places the pinned 1117 build -- `install --with-deps` cannot, it names Debian 12 packages and this base is Debian 13. The episode above was repeated inside that exact digest with no network at all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter |
 | `swebench` | SWE-bench/SWE-bench | repository patch evaluation | `image_prepared` | 5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57 log parsers registered. Its grading path needs no container and was run for real: pytest logs this machine actually produced graded to resolved=true and resolved=false as the guard test passed or failed, with PASS_TO_PASS 3/3 both times, and SWE-bench_Lite itself loads (astropy__astropy-12907, 2 FAIL_TO_PASS, 13 PASS_TO_PASS). The container-based evaluation it exists for still needs docker in the unit (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform adapter, so no run configuration can select it by name |
 | `tau_bench` | sierra-research/tau-bench | tool and API interaction evaluation | `image_prepared` | not on PyPI, which this row used to treat as the end of it -- the successor tau2 is there, tau-bench is not. The project itself is on GitHub, so it was taken from there: cloned at commit 59a200c6, built into tau_bench-0.1.0-py3-none-any.whl inside the pinned base with pip's own build isolation (the control host's setuptools 59.6.0 would have emitted an UNKNOWN-0.0.0 wheel instead, so the wheel's METADATA was read back to confirm the name and version), and hashed into the same wheelhouse as its dependencies. 98 hashed wheels in all, installed offline with --no-index --require-hashes, pushed digest-pinned and probed. It needs one wheel its dependencies do not declare: litellm's completion path imports litellm.responses.mcp unconditionally, so without mcp every call dies with ModuleNotFoundError -- the same shape of trap as lighteval's xxhash. Inside the pinned digest one real retail task ran end to end against the configured endpoint, as both the agent and the simulated user: a 24-turn trajectory, the environment scored reward 1.0 with r_actions 1.0, and the five actions it took matched the ground truth exactly. The version string alone does not identify this one, so the commit is part of the record. Still no platform adapter (docs/evidence/2026-10-31-framework-images-pushed.json) |

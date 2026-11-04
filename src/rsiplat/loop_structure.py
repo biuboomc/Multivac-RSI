@@ -281,12 +281,25 @@ class Performer(str, enum.Enum):
 class Placement(str, enum.Enum):
     """Where an operation runs. A property of the step, not of the run.
 
-    ``PROCESS`` is **declarable and implemented nowhere**: ``Placement``
-    appears in no module under ``src/rsiplat/`` other than this one, so a
-    configuration that asks for it is stored, serialised and parsed, and then
-    runs inline like everything else. Recorded here rather than removed,
-    because removing it would silently change what an existing configuration
-    deserialises to; what it must not do is read as a capability.
+    ``PROCESS`` is **declarable and implemented nowhere**. A configuration that
+    asks for it is stored, serialised and parsed, and then
+    :meth:`rsiplat.loop_runner.LoopRunner.perform` **refuses it** when the lap
+    reaches that step -- it does *not* run inline like everything else, which is
+    what this docstring used to claim. Refusing is the correct behaviour, since
+    accepting it would claim a capability that exists nowhere; the cost is only
+    that the refusal lands at the step rather than at configuration load, which
+    is recorded in ``docs/KNOWN_ISSUES.md``.
+
+    The runner reaches the placement as ``operation.placement.value`` and
+    compares it to the string, so the name ``Placement`` still appears in no
+    other module under ``src/rsiplat/``. That is a fact about one import, not
+    about whether anything reads this enum, and
+    ``tests/test_loop_structure.py`` now asserts the refusal as well, because
+    the name count on its own gave a false assurance.
+
+    Recorded here rather than removed, because removing it would silently
+    change what an existing configuration deserialises to; what it must not do
+    is read as a capability.
     """
 
     INLINE = "inline"

@@ -14,10 +14,14 @@ from rsiplat.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
+    FLASHRSI_PART_ROLES,
+    FLASHRSI_ROLES,
+    RETIRED_PART_ROLES,
     PartRole,
     VersionLedger,
     changed_parts,
     execution_scope,
+    flashrsi_role,
     role_of,
     undeclared_changes,
 )
@@ -55,8 +59,24 @@ def test_a_declaration_states_kind_parts_and_what_may_change():
     assert declaration.parts_in_role("config")[0].name == "limits"
 
 
-def test_the_five_part_roles_are_flashrsis_five():
-    assert [r.value for r in PartRole] == ["prompt", "skill", "tool", "runtime", "config"]
+def test_the_part_roles_are_ours_and_keep_weights_harness_and_training_apart():
+    """The distinction the platform exists to record cannot be one bucket."""
+    assert [r.value for r in PartRole] == [
+        "weights", "harness", "train_script", "data", "solver", "solution",
+        "prompt", "skill", "config"]
+    assert len({PartRole.WEIGHTS, PartRole.HARNESS, PartRole.TRAIN_SCRIPT}) == 3
+    assert "runtime" not in {r.value for r in PartRole}
+
+
+def test_each_of_our_roles_maps_to_one_of_flashrsis_five_and_not_back():
+    """Lossy at the boundary, on purpose, and never in our own records."""
+    assert set(FLASHRSI_ROLES) == set(PartRole), "a new role needs a FlashRSI landing"
+    assert set(FLASHRSI_ROLES.values()) <= set(FLASHRSI_PART_ROLES)
+    assert flashrsi_role(PartRole.SOLVER) == "tool"
+    assert flashrsi_role("prompt") == "prompt"
+    # The three that must stay apart here all land on their one coarse bucket.
+    assert {flashrsi_role(r) for r in
+            (PartRole.WEIGHTS, PartRole.HARNESS, PartRole.TRAIN_SCRIPT)} == {"runtime"}
 
 
 def test_a_loop_is_a_kind_and_must_name_the_cycle_below_it():
@@ -88,10 +108,55 @@ def test_a_part_location_stays_under_the_root():
             ObjectPart(name="x", role=PartRole.CONFIG, location=bad)
 
 
-def test_the_loose_changed_surface_strings_map_onto_the_five_roles():
+def test_the_loose_changed_surface_strings_map_onto_our_roles():
     assert role_of("skills") is PartRole.SKILL
-    assert role_of("train_script") is PartRole.RUNTIME
+    assert role_of("train_script") is PartRole.TRAIN_SCRIPT
+    assert role_of("weights") is PartRole.WEIGHTS
+    assert role_of("harness") is PartRole.HARNESS
+    # The most and second-most frequent value real runs ever submitted; the
+    # borrowed map had no entry for either.
+    assert role_of("training_data") is PartRole.DATA
+    assert role_of("solver") is PartRole.SOLVER
     assert role_of("not a surface") is None
+    # A path or a sentence is still not a token, and is still not guessed at.
+    assert role_of("solver/search/p006.py") is None
+
+
+def test_a_record_written_under_a_retired_role_name_is_refused_not_relabelled():
+    """The three historical cases of "runtime" meant three different things."""
+    raw = {"name": "shards", "role": "runtime", "location": "shards", "mutable": True}
+    with pytest.raises(ImprovementObjectError, match="was retired"):
+        ObjectPart.from_dict(raw)
+    with pytest.raises(ImprovementObjectError, match="harness, train_script"):
+        ObjectPart.from_dict(raw)
+    # "tool" resolves, because every use of it in this deployment was a solver.
+    assert RETIRED_PART_ROLES["tool"] == "solver"
+
+
+def test_the_vocabulary_the_monitor_advertises_is_the_role_set():
+    """An agent is told which words name a role, so the two cannot drift."""
+    from rsiplat.monitor import Monitor, SubmitRecord
+    from rsiplat.runner import native_gate_tools
+
+    names = [r.value for r in PartRole]
+
+    def record(attempt_id, digest):
+        return SubmitRecord(attempt_id=attempt_id, kind="solver", payload_sha256=digest,
+                            saw_last_result=True, rationale="a reason", changed_surface="")
+
+    reported = " ".join(Monitor().audit_evidence(
+        (record("a1", "d1"), record("a2", "d2"))).reasons)
+    assert "missing changed_surface" in reported
+    for name in names:
+        assert name in reported, name
+
+    submit = next(op for op in native_gate_tools.evaluation_operations()
+                  if op["op"] == "eval.submit_attempt")
+    described = submit["parameters"]["properties"]["changed_surface"]["description"]
+    for name in names:
+        assert name in described, name
+    for retired in RETIRED_PART_ROLES:
+        assert f" {retired}," not in described and f" {retired}." not in described
 
 
 # ------------------------------------------------------------------ identity
@@ -128,7 +193,7 @@ def test_a_large_part_is_sampled_rather_than_read_whole(tmp_path):
         stream.truncate(LARGE_PART_BYTES + 8)
     declaration = ObjectDeclaration(
         object_id="base.weights", kind=ObjectKind.WEIGHTS,
-        parts=(ObjectPart(name="shard", role=PartRole.RUNTIME,
+        parts=(ObjectPart(name="shard", role=PartRole.WEIGHTS,
                           location="shard.safetensors"),))
     part = declaration.scan(root).part("shard")
     assert part.digest_mode is DigestMode.SAMPLED
@@ -288,7 +353,7 @@ def test_the_epfl6_package_declares_the_harness_and_the_data_it_is_scored_on():
 def test_declared_by_is_stamped_by_the_loader_and_never_read_from_the_file():
     from rsiplat.improvement_object import load_declarations
     row = {"object_id": "o", "kind": "harness",
-           "parts": [{"name": "p", "role": "runtime", "location": "p", "mutable": True}]}
+           "parts": [{"name": "p", "role": "solver", "location": "p", "mutable": True}]}
     assert load_declarations([row], declared_by="algorithm")[0].declared_by == "algorithm"
     assert load_declarations({"objects": [row]}, declared_by="task")[0].declared_by == "task"
     with pytest.raises(ImprovementObjectError, match="names its own declarer"):
@@ -301,12 +366,12 @@ def solver_objects(workroot, data_root, *, closed_data=False):
     """The epfl6 shape: a mutable harness in the workspace, fixed data beside it."""
     harness = ObjectDeclaration(
         object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS, declared_by="task",
-        parts=(ObjectPart(name="solver", role=PartRole.RUNTIME, location="solver", mutable=True),))
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER, location="solver", mutable=True),))
     data = ObjectDeclaration(
         object_id="epfl6-benchmark-data", kind=ObjectKind.DATA, declared_by="task",
         closed_root=closed_data,
-        parts=(ObjectPart(name="instances", role=PartRole.CONFIG, location="instances"),
-               ObjectPart(name="splits", role=PartRole.CONFIG, location="splits.json")))
+        parts=(ObjectPart(name="instances", role=PartRole.DATA, location="instances"),
+               ObjectPart(name="splits", role=PartRole.DATA, location="splits.json")))
     return ((harness, workroot), (data, data_root))
 
 
@@ -426,8 +491,8 @@ def fixed_data_declaration(*, closed_root):
     return ObjectDeclaration(
         object_id="epfl6-benchmark-data", kind=ObjectKind.DATA, declared_by="task",
         closed_root=closed_root,
-        parts=(ObjectPart(name="instances", role=PartRole.CONFIG, location="instances"),
-               ObjectPart(name="splits", role=PartRole.CONFIG, location="splits.json")))
+        parts=(ObjectPart(name="instances", role=PartRole.DATA, location="instances"),
+               ObjectPart(name="splits", role=PartRole.DATA, location="splits.json")))
 
 
 def data_root(tmp_path):

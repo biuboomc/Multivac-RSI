@@ -111,8 +111,9 @@
 ### 仍是缺口：三个表达力缺口（外部确认，本轮未动）
 
 - **`ObjectPart` 只有 `mutable: bool`，没有观察范围。** FlashRSI 的
-  `evolve_scope` / `observation_scope` 区分表达不出来。它的五个 `PartRole` 已经被
-  采用了，所以这是唯一缺的那一个轴。
+  `evolve_scope` / `observation_scope` 区分表达不出来。角色这一轴已经不缺了——
+  `PartRole` 现在是我们自己的九个（见[改进对象](IMPROVEMENT_OBJECT.md)），
+  `flashrsi_role()` 把它们映到 FlashRSI 的五个上——缺的是观察范围这一轴。
 - **`ObjectKind` 没有 program/solver 一项**，所以 epfl6 的 `solver_program` 只能被
   声明成 `harness`。第一节里被版本化的「harness」就是这么来的。
 - **`fanout` 没有步坐标**，所以 `fanout: 8` 会让八个版本共用同一个 `produced_by`。

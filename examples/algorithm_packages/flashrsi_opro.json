@@ -41,9 +41,9 @@
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
-      "note": "FlashRSI's evolve_scope is {prompt}: the one instruction file the target declares. ObjectPart has one mutable boolean and no observation scope, so 'may read' and 'may not see' are the same thing here (gap F1-3).",
+      "note": "FlashRSI's evolve_scope is {prompt} and OPRO rewrites this part as if it were instruction text, but what the part is is epfl6's solver program, so it is recorded as PartRole.SOLVER; flashrsi_role() reports it to them as 'tool'. Their scope naming it 'prompt' is their reading of the same bytes, kept above under scopes, and the disagreement is theirs rather than something our record should absorb. ObjectPart has one mutable boolean and no observation scope, so 'may read' and 'may not see' are the same thing here (gap F1-3).",
       "parts": [
-        {"name": "solver", "role": "prompt", "location": "solver", "mutable": true},
+        {"name": "solver", "role": "solver", "location": "solver", "mutable": true},
         {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
       ]
     }

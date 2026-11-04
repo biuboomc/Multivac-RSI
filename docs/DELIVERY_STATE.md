@@ -92,7 +92,19 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
   `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）核对，做法记在
   [库支持矩阵](LIBRARY_SUPPORT.md#自带非-pip-组件的镜像怎么做)。
   这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十二个硬一层。
-  但到了 `image_prepared` 都不等于能用：这 15 个都还没有适配器，运行配置还不能按名字选它们。
+  但到了 `image_prepared` 都不等于能用。那份回执里 17 条镜像记录，每一条的 `not_yet` 都带着
+  同一句「no platform adapter: no entry point, so a run configuration cannot select it by name」，
+  而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
+  成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**，而且它已经过期了
+  一条：`deepeval` 现在是 `adapter_unverified`，它有 entry point，运行配置能按名字选到它。
+  回执是证据，不改；当前状态只看 `rsiplat.library_catalog` 里那一行的 `status`。
+  到 AC001 为止，这 17 条里有 **1** 条已经拿到适配器代码、**16** 条还没有；
+  `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
+  会在这两个数字变了而这段话没改时失败。
+
+  一条回执的 `not_yet` 一般都这样：它写的是写它那天缺什么，不是今天缺什么。
+  今天缺什么由目录的 `status` 说，这也是 `test_a_pushed_image_is_not_still_listed_as_missing`
+  这类检查存在的理由——今天这份库覆盖审计之所以对七行给错了答案，就是把那一句话当成了逐行的现状。
 - 还剩 `triton_server` 要一个本来就带 Triton 的基座：PyPI 上的 `tritonserver` 只是
   in-process API 的绑定，`import tritonserver` 就 `ImportError: libtritonserver.so`，
   真正的服务端是 NVIDIA 容器里的 C++ 库，任何 index 上都没有。它比上面三项还差一层——

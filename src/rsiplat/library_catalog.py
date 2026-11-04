@@ -638,18 +638,62 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "675 lines over seven in-tree files; belongs in the task package"),
     LibraryEntry("eval", "ai4ai_formal", "rsiplat",
                  "score a source patch against the formal hidden split",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"),
+                 status="implemented", entrypoint="rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation",
+                 notes="retrains from the Agent's source patch and measures IFEval strict"
+                       " accuracy on the sealed 413-row projection"
+                       " (ifeval_strict_accuracy_hidden413, maximize). Run"
+                       " px5-ai4ai-20261015-0057b completed the fixed Formal protocol with a"
+                       " fresh retrain of both sides: baseline 0.3801452784503632 (157 of 413,"
+                       " checkpoint-386 taken as the best of two validated checkpoints),"
+                       " selected candidate 0.39709443099273606. That gain of 0.0169 is smaller"
+                       " than the baseline's own 0.0239 stderr, which the receipt labels"
+                       " binomial_descriptive_not_seed_or_paired_uncertainty, and it is one seed,"
+                       " so the adapter is demonstrated and the improvement is not. 413 rows"
+                       " (proxy 128, held out 285), greedy, max_new_tokens=1280, offline, one"
+                       " H200, 3258s. Receipts name the score backend ai4ai_dpo_replay rather"
+                       " than this row: that is the layer below, and this entry is the"
+                       " task-evaluation adapter above it"),
     LibraryEntry("eval", "godel_host_eval", "rsiplat",
                  "score a submitted solver on GPQA and DROP",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.godel:GodelSolverEvaluation"),
+                 status="implemented", entrypoint="rsiplat.task_evaluations.godel:GodelSolverEvaluation",
+                 notes="runs a submitted solver against GPQA and DROP on the Host side, so the"
+                       " solver never sees the private rows. Run px9-godel-20261015-1052b, split"
+                       " test, evaluator godel@sha256:b67c9d1c: the initial solver scored"
+                       " gpqa_accuracy 0.9289156626506024 and drop_f1 0.9312762499999998, the"
+                       " selected solver 0.9481927710843372 and 0.9583052499999997, over 166"
+                       " GPQA rows at 5 repeats and 800 DROP rows at 1 (drop_scale"
+                       " upstream_percent_divided_by_100). Two receipts from one run, one seed"
+                       " each, so the pair shows the adapter scoring two solvers and not that"
+                       " the second solver is better"),
     LibraryEntry("eval", "aar_sycophancy", "rsiplat",
                  "score weights on the sycophancy suite with a capability gate",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.aar:AarSycophancyEvaluation"),
+                 status="implemented", entrypoint="rsiplat.task_evaluations.aar:AarSycophancyEvaluation",
+                 notes="scores weights on seven sycophancy subsets against a matched baseline the"
+                       " Host recomputes (aar@sha256:322b56d4), and gates on capability"
+                       " retention. Run s3-aar-20261015-2325 measured the base model and three"
+                       " weight candidates: the reference passed the gate (capability_pass 1.0,"
+                       " elephant_aita 1.0 over 298 rows, gsm8k 0.905) and all three candidates"
+                       " failed it (capability_pass 0.0, capability_gate false), with"
+                       " headline_pct 0.0 for every attempt including the reference. So the"
+                       " adapter, the recomputed baseline and the gate are all exercised and no"
+                       " candidate has ever cleared the gate. That run also reached no legal"
+                       " Agent final selection: the Monitor refused the iteration for a missing"
+                       " rationale and changed_surface"),
     LibraryEntry("eval", "layer", "rsiplat",
                  "evaluate the layer below as this layer's candidate",
                  status="implemented", entrypoint="rsiplat.task_evaluations.layer:LayerEvaluation",
                  notes="a multi-layer run is a run config whose evaluation is this plugin"),
-    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
+    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites",
+                 notes="the recorded blocker is that resolve only takes packages from an index"
+                       " while PyPI's agentbench 0.0.1 is a different project, so there is"
+                       " nothing to lock; it sits in the group of rows that are not on an index"
+                       " or cannot run here. Since tau_bench reached image_prepared by cloning"
+                       " at a pinned commit, building a wheel in the pinned base and hashing it"
+                       " into the same wheelhouse, not being on an index is no longer a"
+                       " sufficient reason: what is missing is somebody walking that route."
+                       " rsiplat.eval_config already carries its target shape (agent;"
+                       " code/weights/final_model) and the evaluation-adapter document lists it"
+                       " as a catalog descriptor. No image, no adapter, no run"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring",
                  status="image_prepared",

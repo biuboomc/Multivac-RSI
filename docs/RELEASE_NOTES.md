@@ -1,4 +1,10 @@
-# r1 发布说明
+# Multivac AC001 发布说明
+
+产品叫 **Multivac**，开发版本按 **AC001、AC002……** 编号；这一版是 AC001。
+Python 包仍然叫 `rsiplat`（import 名、发行包名、`src/rsiplat/` 目录、entry-point
+前缀都不变），包名的改动排在验证运行之后的单独一遍里。一个 wheel 报的版本号是
+`pyproject.toml` 的 `version`（PEP 440，`0.1.0`）；`AC001` 是发布名，声明在
+`src/rsiplat/__init__.py` 的 `RELEASE_NAME`，不是 PEP 440 版本号。
 
 日期：2026-11-03。本页分两部分：**必须先读的披露**，然后是这一版有什么。
 
@@ -116,6 +122,13 @@ held-out（sealed，`test` 划分）分数：
 `run_config.json`）的 `agent.harness` 字段——121 个顶层目录里 118 个带运行配置
 （其余三个根本没有运行配置，不计入），`codex` 46、`claude-code` 37、`dsh` 35，
 `opencode` 和 `pi` 各 0。
+
+那三个不带运行配置的目录是 `adapter-smoke-20261102`、`nsprobe-20261102` 和
+`algorithm_packages`。**第三个不是一次运行，是一个容器**：外部算法的运行目录都在
+它下面（`r14-hillclimb-20261103a`、`r14-opro-20261103a`、`r14-hyperagents-20261103a`、
+`r14-smoke-20261102a` 和四次 `looprunner-*`）。所以上面这张 harness 统计里**没有**
+这八次运行——它们的循环里本来就没有 Agent（见第 2 条），数它们会把"哪个 harness 被用过"
+算错。它们各自的数字见 `artifacts/r14-external-algorithms-20261103/HANDOFF.md`。
 
 所以这两个引擎的状态是"适配了、注册了、探针能起"，仅此而已。同一张表的逐项状态由
 `scripts/harness_availability_probe.py` 生成，见
