@@ -20,6 +20,7 @@ from typing import Mapping
 from rsiplat.agent_process import AgentProcessSpec, run_agent_process
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.controller_stop import request_stop
+from rsiplat.plugin_reference import MODULE_PREFIX as PACKAGE_PLUGIN_PREFIX
 from rsiplat.plugin_reference import resolve as resolve_plugins
 
 
@@ -841,14 +842,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         return report
     except BaseException as error:
         failed=True;failure_type=type(error).__name__
-        cursor=error.__traceback__
-        while cursor is not None:
-            module=cursor.tb_frame.f_globals.get('__name__','')
-            if isinstance(module,str) and (module.startswith('rsiplat.') or module.startswith('_rsiplat_plugin_')):
-                failure_frames.append({'module':module,'function':cursor.tb_frame.f_code.co_name,
-                    'line':cursor.tb_lineno})
-            cursor=cursor.tb_next
-        failure_frames=failure_frames[-8:]
+        failure_frames=_failure_frames(error)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -926,6 +920,68 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     json.dump(outcome,output,indent=2);output.write('\n')
 
 
+#: This package's directory, for naming a frame that ``__name__`` cannot name.
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def _platform_module(frame):
+    """The rsiplat module a frame belongs to, or ``None`` if it is not one.
+
+    ``__name__`` alone is not enough, and the gap swallowed exactly the frames
+    worth having. The controller is started as ``python -m rsiplat.run_config``,
+    so every frame in this file -- ``main``, ``RunConfig.check``,
+    ``_selected_entries``, ``_run_from_config`` -- reports ``__main__``, and a
+    name-prefix test drops all of them. A measured launch failure came back
+    naming ``plugin_reference.resolve`` and the caller two levels below it
+    while the check that refused was invisible. So the file settles it, and the
+    module is reported under the name it would have if it had been imported.
+
+    A task package's own plugin modules count as platform frames: they are the
+    code a selection named, so a failure inside one is what an operator needs
+    told. Their prefix comes from :mod:`rsiplat.plugin_reference` rather than
+    being restated -- it had been restated, wrongly, as ``_rsiplat_plugin_``
+    against modules actually named ``rsiplat_task_package_``, so every frame
+    inside a package-carried plugin was dropped from every diagnostic ever
+    written.
+    """
+    module = frame.f_globals.get("__name__", "")
+    if isinstance(module, str) and (module == "rsiplat" or module.startswith("rsiplat.")
+                                    or module.startswith(PACKAGE_PLUGIN_PREFIX)):
+        return module
+    filename = frame.f_globals.get("__file__")
+    if not isinstance(filename, str):
+        return None
+    try:
+        relative = Path(filename).resolve().relative_to(PACKAGE_ROOT)
+    except (OSError, ValueError):
+        return None
+    parts = list(relative.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(["rsiplat"] + parts)
+
+
+def _failure_frames(error, limit=8):
+    """Where a failure came from, with nothing in it that could be a value.
+
+    A module name, a function name and a line number, for the platform's own
+    frames. Exception messages are withheld wherever a failure is reported,
+    because a configuration value or a provider credential can end up in one.
+    None of these three can, which is why they were already the content of
+    ``control/runtime_failure.json`` -- this is that same report, extracted so
+    the one place that had it is not the only place that can have it.
+    """
+    frames = []
+    cursor = error.__traceback__
+    while cursor is not None:
+        module = _platform_module(cursor.tb_frame)
+        if module is not None:
+            frames.append({"module": module, "function": cursor.tb_frame.f_code.co_name,
+                           "line": cursor.tb_lineno})
+        cursor = cursor.tb_next
+    return frames[-limit:]
+
+
 def _overlay_patches(path: Path) -> list:
     """One overlay file's patches, each kept whole."""
     from rsiplat.child_runs import overlay_list
@@ -968,8 +1024,20 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:
-        # Avoid reproducing user-supplied provider credentials or config values.
-        print(json.dumps({"ok": False, "error_type": type(error).__name__, "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))
+        # The message is still withheld: it can carry a provider credential or
+        # a configuration value. Nothing else about the failure can, so
+        # everything else is now reported. A configuration check fails before a
+        # run directory exists, so control/runtime_failure.json -- which has
+        # carried these same frames for runtime failures all along -- is never
+        # written, and a type plus a sentence that names neither a check nor a
+        # file was the whole of a launch's controller.log. Four launches were
+        # spent on one such failure (a snapshot with no entry-point metadata)
+        # and it was misdiagnosed three times; its frames name
+        # RunConfig.check, _selected_entries and plugin_reference.resolve, and
+        # that line is the diagnosis.
+        print(json.dumps({"ok": False, "error_type": type(error).__name__,
+                          "failure_frames": _failure_frames(error),
+                          "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))
         return 2
 
 

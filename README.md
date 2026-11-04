@@ -158,9 +158,10 @@ Harness 引擎声明在代码里，在 `src/rsiplat/harness_engine.py` 的 `BUIL
 `rsiplat.harness_engines` 是**纯粹叠加**的——给平台不带的引擎用。声明在代码而不是在
 发行版元数据里，不是风格选择，反过来做运行就起不来：**一个 entry point 组到不了
 worker。** 控制器跑的是
-`git archive HEAD` 的快照（里面没有 `src/rsiplat.egg-info`，它是 gitignore 的），
-worker 跑的是受保护的运行时包（成员必须全部在 `src/rsiplat/` 之内，这个范围装不下
-`egg-info`）。这件事错过一次，结果是每一次运行都在第一行就停下，报
+`git archive HEAD` 的快照（`src/rsiplat.egg-info` 是 gitignore 的，`git archive`
+不写它；现在由 `rsiplat.snapshot_metadata` 在 archive 之后生成进去，所以控制器这半
+边的理由已经不成立了），worker 跑的是受保护的运行时包（成员必须全部在
+`src/rsiplat/` 之内，这个范围装不下 `egg-info`——这半边治不了，而它一条就够）。这件事错过一次，结果是每一次运行都在第一行就停下，报
 `unknown harness`。`python -m rsiplat.harness_engine` 打印整个注册表。
 
 `opencode` 和 `pi` 是**适配了、注册了、探针能起，零次运行、零个示例配置**，见
@@ -382,10 +383,11 @@ entry point 一个都解析不出来。这件事已经把三次独立的排查�
   **4097 passed, 22 skipped**，没有失败。这个总数跟机器有关，别拿去跨机器比：
   见[已知问题](docs/KNOWN_ISSUES.md)第 3 条最后一段。
 
-生成一次就有了：
+生成一次就有了——只读 `pyproject.toml`，不经过 setuptools：
 
 ```bash
-TMPDIR=/some/large/tmp python3 -m pip wheel --no-deps . -w /tmp/rsiplat-wheel
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # 生成
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # 只报告差异，不写
 ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 ```
 
@@ -399,12 +401,20 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
   这台控制机的 `~/.local/lib/python3.10/site-packages/rsiplat/` 里就有这样一份，
   日期是 2026-09-18；`python -m pytest` 不受影响（`pythonpath = ["src"]`），而
   `python3 -c "import rsiplat"` 命中的是那份九月的副本。所以：egg-info 用
-  `pip wheel --no-deps .` 生成，rsiplat 本身一份都别装。
-- **不要加 `--no-build-isolation`**，除非这台机器的 `setuptools` 已经 ≥68。
-  `pyproject.toml` 把元数据写在 `[project]` 里，老版本 `setuptools` 读不到，于是会**静默**
-  构建出一个 `UNKNOWN-0.0.0` 的 wheel 并且**不生成 egg-info**，退出码还是 0。
+  `python -m rsiplat.snapshot_metadata` 生成，rsiplat 本身一份都别装。
+- **生成 egg-info 不要再走 `pip wheel`**（这里原来写的就是它）。加上
+  `--no-build-isolation` 会**静默**出错：这台机器的系统 `setuptools` 是 59.6.0，
+  读不到 `pyproject.toml` 的 `[project]` 段，于是构建出一个 `UNKNOWN-0.0.0` 的
+  wheel、**不生成 egg-info**，退出码还是 0。**不加**它则是能成功的——2026-11-05
+  实测产出 `rsiplat-0.1.0`，内网 index 提供了新版 setuptools——但那要联网、要几分钟、
+  还会落下 `build/`，而 `verify_snapshot` 需要的是在只读快照上不联网地重算同一份
+  字节，一次构建给不了这个。重建 `docker/agent-runner/wheels/` 下的 wheel 仍然用
+  `pip wheel`，而且仍然要从干净的 `git archive` 展开目录里构建。
 
-它在 `.gitignore` 里，所以永远不要提交它。
+它在 `.gitignore` 里，所以永远不要提交它。**控制器的快照需要同一份元数据**，那里是
+启动时从快照自己的 `pyproject.toml` 生成、并且被 `verify_snapshot` 重算比对的——
+在它存在之前，130 个快照里只有一个手工带着它，而最近每一次成功的运行都跑在那一棵树
+上。见[三类注册](docs/REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的)。
 
 ### 在你的站点上启动一个示例
 

@@ -161,7 +161,9 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 平台要在两个地方解析 `agent.harness`，这两个地方都没有发行版元数据。
 
 * 控制器跑的是 `git archive HEAD` 出来的快照，挂在 `PYTHONPATH` 上；
-  `src/rsiplat.egg-info` 是 gitignore 的，所以任何快照里都没有它。
+  `src/rsiplat.egg-info` 是 gitignore 的，所以 `git archive` 不会写它（它现在由
+  `rsiplat.snapshot_metadata` 在 archive 之后生成进快照，见上一节；worker 那边
+  的下一条不受影响，而那一条才是这个理由真正站住的地方）。
 * worker 跑的是受保护的运行时包，它的成员必须全部落在 `src/rsiplat/` 之内
   （`src/rsiplat/protected_runtime.py`、`src/rsiplat/compute/runtime_install.py`），
   这个范围按设计就装不下 `src/rsiplat.egg-info/`。
@@ -171,6 +173,76 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 `ValueError: unknown harness`。
 
 `python -m rsiplat.harness_engine` 打印整个注册表，以及每个引擎需要什么。
+
+### 快照里的发行版元数据是**生成的**，不是写进去的
+
+`src/rsiplat.egg-info` 是构建产物，在 `.gitignore` 里，所以 `git archive` 不会写它。
+控制器跑的是 `git archive HEAD` 展开出来的快照、挂在 `PYTHONPATH` 上，于是
+`importlib.metadata` 在控制器正在跑的那棵树里**找不到 rsiplat 这个发行版**，上面
+那张表里每一个"被读的组"都解析出 0 条，启动在第一道检查上就停：
+
+```
+ValueError: plugin selection requires exactly one rsiplat.task_setups:configured; found 0
+```
+
+这不是推演。本部署 snapshots 根下 130 个 `platform-snapshot-*` 目录里，**只有一个**
+带着 `src/rsiplat.egg-info`，是手工写进去的；最近每一次成功的运行都是跑在那一棵树上。
+（那个目录里一共 365 个条目，其余是别的东西；数快照要按 `platform-snapshot-*` 数，
+`ls | wc -l` 得到的 365 不是快照数。）
+`verify_snapshot` 后来学会了拒绝这种快照——拒得对，因为控制器当时跑的树不是它上报的
+那个 commit——但**没有东西接替它**，结果是新归档出来的快照一个运行都启动不了。
+
+现在由 `rsiplat.snapshot_metadata` 生成它：读快照自己的 `pyproject.toml`，写出
+`PKG-INFO`、`entry_points.txt`、`top_level.txt` 三个文件，在 `chmod -R a-w` 之前。
+本仓库上它生成的 `entry_points.txt` 与 setuptools 自己写的**逐字节相同**。
+
+**"生成的"和"手工写的"怎么分得开。** 分界线是：生成的字节是 commit 的函数，可以
+任何时候重算一遍再比；手工写的不行。所以 `verify_snapshot` 不再把这个目录当成
+"多出来的文件"，而是从快照自己的 `pyproject.toml` 重算期望字节并逐一比对：
+
+- 字节相同 → 这就是生成的那一份，通过。
+- 字节不同，或这个目录下出现了别的文件 → 和任何其他改动一样被报出来、拒绝启动。
+  手工掺进去的那一份正是这样被拒的（它还带着 `requires.txt` 和
+  `dependency_links.txt`，`PKG-INFO` 也不是生成的那一份）。顺带，这一条还能抓住
+  "元数据和它旁边的源码对不上"——以前没有任何检查能看见这件事。
+- 文件**缺失**不算错：早于这个机制归档的快照一个都没有，拒绝它们只是把阻塞挪个
+  位置而不是解除，所以那种快照是在原地补齐（`complete_metadata`），而且是在
+  `verify_snapshot` 已经逐字节证明了每一个归档路径之后才补。
+
+要说准的一点：这保证的是"这棵树 = 那个 commit ＋ 那个 commit 生成的元数据"，不是
+"没有人碰过它"。一个与生成字节完全相同的文件**就是**生成的那一份，谁写的都一样；
+对一份可以重算的产物，后者既不可得也不需要。
+
+### 那么这些表到底该在元数据里，还是该像 harness 引擎那样写进代码？
+
+**结论：代码表是终点，快照元数据是桥。** 现在走的是桥，因为五个验证运行卡在这上面。
+
+下一节那条"一个 entry point 组到不了 worker"的理由有两条腿，上面这个改动只拆掉了
+其中一条，而且只拆了一半：
+
+* **控制器那条腿没了。** 快照现在带着生成的元数据，控制器能解析 entry point 了。
+* **worker 那条腿还在，而且生成元数据永远治不了它。** 受保护的运行时包的成员必须
+  全部落在 `src/rsiplat/` 之内，这个范围按设计装不下 `src/rsiplat.egg-info/`。
+
+所以：凡是 **worker 必须自己解析**的组，元数据无论怎么生成都到不了，只能是代码表——
+`harness_engine.BUILTIN_ENGINES` 就是这么来的，它那段注释里的理由一个字都不用改。
+凡是**只有控制器解析**的组（`task_setups`、`task_evaluations`、`driver_services`、
+`driver_bounds`、`monitor_reviews`、`loop_operations`），生成的元数据现在够用。
+
+但"够用"不等于"对"。把这六个组也做成 `harness_engine` 的形状——**平台自己的条目声明在
+代码里，组仍然叠加读取**给别的发行版注册——能同时拿到两样东西：表跟着模块走，
+扩展点还在。那之后 `pyproject.toml` 在这些组里什么都不发，快照不需要为平台自己的
+插件生成任何元数据，`verify_snapshot` 可以回到"纯粹是一个 git archive"，上面那一整
+节的例外和它要维护的正确性也随之消失。只写在元数据里的表，是永远到不了需要它的代码
+的表；而一个例外，是一个要一直保持正确的面。
+
+**为什么这次没有直接做。** 它不难但很宽：六个组、二十三个条目，以及每一个读它们的
+地方（`task_evaluation.ENTRY_POINT_GROUP`、`monitor.MONITOR_REVIEW_GROUP`、
+`loop_runner.OPERATION_GROUP`、`driver_transport`、`run_config`）。其中
+`task_evaluations` 的 `[scorer]` / `[selection]` 角色现在是搭 entry point 文法的
+`EntryPoint.extras` 便车的，换成代码表就得先给角色找一个代码里的等价写法。这些都
+不是在一个发布阻塞上该顺手做的事——那样做出来的是第二个阻塞。要做它的时候，这一节
+就是它的理由。
 
 ### `rsiplat.layer_activations` 是层算法自己的组
 
