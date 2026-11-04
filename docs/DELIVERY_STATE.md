@@ -15,13 +15,14 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **14** | 22 |
-| 合计 | **19** | 45 |
+| 评测 | **15** | 22 |
+| 合计 | **20** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 5 个 `smoke_verified`（`deepeval`、`inspect_ai`、`lm_eval_harness`、`lmms_eval`、`ragas`）。
+加 7 个 `smoke_verified`（`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、
+`lm_eval_harness`、`lmms_eval`、`ragas`）。
 
 `ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
 同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
@@ -104,6 +105,49 @@ run 目录），以及 threshold 加判分模型的 `model`/`base_url`/`provider
 
 它不说明的事：一个指标、两条 case，而且没有跑任何需要 embedding 的指标，
 因为配置里那个端点还没有被要求提供 embedding 模型。
+
+`evalscope` 是 2026-11-04 的第八个，`smoke_verified`，但它是**到目前为止唯一一个改了库锁结论**的：
+库锁给这同一个 1.14.1 记的 `eval_type` 是 `server`，而 1.14.1 根本没有这个值。
+`evalscope.constants.EvalType` 的端点成员叫 `openai_api`，报错里会把十二个合法值全列出来——
+库锁说"1.14.1 会大声拒绝一个错值并且把对的那个说出来"这件事是对的，这次就是靠这个报错找回来的，
+错的是它记下的那个值。lease 的形状和 `deepeval` 一样（`gpu=0`、4 CPU、evalscope 1.14.1 镜像、
+Python 3.12.14，5.3 秒 exit 0，job `adpsmoke-evalscope-20261104-134027-9643da`），
+三条 `general_qa` 对配置里那个端点真跑了，拿到的是**库自己在 `primary_metric_identity` 里
+指名的那个指标**，Rouge-L recall，读数 0.3333。
+
+这一跑还抓出适配器自己的两个缺陷，都已经修掉，48 个测试里有专门的用例守着：
+
+一是**十三个指标塌成一个**。`schema_version: 2` 的报告是自己声明结构的
+（`metrics[].identity`、下面的 `categories[].subsets[]`、以及一个
+`primary_metric_identity`），而一份 `general_qa` 报告里有十三个指标的
+`identity.name` 只有 `bleu` 和 `rouge` 两种，差别全在 `identity.dimensions` 上。
+第一版适配器是泛泛地遍历报告、按它找到的 `name` 做 key，于是十三个全落到
+`general_qa.example` 这一个 key 上，谁最后被写进去谁就成了分数——它当时报的 0.4667
+是 Rouge-L F1，纯属巧合。改成按声明的结构读、用完整 identity 给每个指标命名之后，
+那一个 key 变成 18 个，headline 也变成库自己指名的那个指标。
+
+二是**一个干净的 0.0 其实是没算出来**。`general_qa` 的 BLEU 是走 NLTK 的，
+而 NLTK 的 `punkt_tab` 是第一次用的时候才去下载。在离线镜像里这个查找每条都抛异常；
+evalscope 把异常记在每条样本的 `metric_errors` 里、给这条样本判零，
+聚合出来就是一个干净的 `0.0`，报告里**没有任何东西**能把它和"模型真考了零分"区分开。
+现在适配器会去读逐样本的 reviews，把库记了错的指标从 metrics 里拿掉、
+连出错条数一起记到 `metadata.metric_errors`。辅助指标这样挂掉就记下来、这一跑照样算分；
+**主指标**这样挂掉就直接拒绝，因为那时候根本没有分数。所以这份回执里是 18 个指标、没有 bleu。
+
+key 也和 `deepeval` 那条路不一样，值得单记一句：evalscope 那个 openai 兼容 model 写的是
+`api_key or os.environ.get('EVALSCOPE_API_KEY')`，看着有环境变量这条路，
+但 `TaskConfig.api_key` 默认是 `SecretStr('EMPTY')`，`get_secret_value` 出来是真值字符串
+`"EMPTY"`，`or` 被它赢掉，环境变量那条路在默认情况下是死的。
+把 `--api-key` 传成**空值**才会把它重新打开。所以这个桥总是传一个空的 `--api-key`、
+再从配置指名的那个变量把 `EVALSCOPE_API_KEY` 导进子进程环境：
+key 从来不是一个 argv 元素、从来不在写到 run 目录里的 target 里，
+而 target 里出现 `api_key` 会被直接拒掉。回执在 `artifacts/adapter-smoke/evalscope.json`。
+
+它不说明的事：三条 case 是噪声不是测量——同一份配置早一次跑在同样三道题上读到的是 0.6667，
+因为那个端点是个推理模型在答开放题、而 Rouge 量的是它的用词。
+这一跑证明的是适配器能驱动这个库、能把库自己的指标取出来，不是这个数稳定。
+evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接拒绝的，
+`use_cache` 也是（它拿上一次的输出目录回放、不问模型，那样跑出来的数没有测任何东西）。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。

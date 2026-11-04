@@ -174,6 +174,10 @@ library under `{site:rsi_root}/adapter-smoke-runs/<library>/`.
 | `adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613` | GPU | default | the scoring run; `smoke_verified`, one H200 |
 | `adpsmoke-ragas-20261104-130455-5afef8-1354538` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified`, first try |
 | `adpsmoke-lighteval-20261104-131821-7c4484-2157774` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified`, first try |
+| `adpsmoke-evalscope-20261104-133008-0863d5-9622261` | CPU | `{site:cpu_namespace}` | failed: `-m evalscope` -- the distribution ships no `evalscope/__main__.py` |
+| `adpsmoke-evalscope-20261104-133138-7c157b-99080674` | CPU | `{site:cpu_namespace}` | failed: `--eval-type server`, which 1.14.1 does not define; its error named the twelve it does |
+| `adpsmoke-evalscope-20261104-133352-c38be8-32828750` | CPU | `{site:cpu_namespace}` | scored, and reading it is what found the metric collapse and the silent BLEU zero |
+| `adpsmoke-evalscope-20261104-134027-9643da-28598298` | CPU | `{site:cpu_namespace}` | the scoring run this receipt is from; `smoke_verified` |
 
 Two things about these names and how to see them again:
 
@@ -222,6 +226,7 @@ case: `Succeeded`, card released, `ok: false`.
 | `lmms_eval` | 1 CPU probe + 2 H200 | third try; `exact_match` 0.825, stderr 0.0608, which is the library lock's own number exactly, `smoke_verified` |
 | `ragas` | 1 CPU | first try; 1.0 / 0.0 grounded vs invented, the library lock's own pair, `smoke_verified` |
 | `lighteval` | 1 CPU | first try; `extractive_match` 0.75 over 4 gsm8k samples -- NOT the lock's 1.0, and see the receipt for why that is expected rather than wrong, `smoke_verified` |
+| `evalscope` | 4 CPU | four tries; Rouge-L recall 0.3333 over 3 `general_qa` rows, the metric the library itself names primary. Corrects the lock in one place (`eval_type` is `openai_api`, not `server`, which 1.14.1 does not define) and fixed two adapter defects it exposed: thirteen metrics collapsing onto one key, and BLEU's offline `0.0` being indistinguishable from a real zero. `smoke_verified` |
 
 Both rows were `library_locked` or `adapter_unverified` before this and are
 `smoke_verified` now. The `gpu=0` probe on the GPU base image is the part worth

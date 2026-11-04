@@ -65,13 +65,26 @@
           "avg_output_tokens": 31
         },
         "reading": "the scores say more about the fixture than about the model: one-word references against sentence-long answers. What is verified is that evalscope loaded a local set, drove the endpoint, computed BLEU and ROUGE and per-request latency, and wrote a report, offline but for the endpoint",
-        "wall_s": 9.3
+        "wall_s": 9.3,
+        "eval_type_correction": {
+          "date": "2026-11-04",
+          "the_recorded_value_is_false": "eval_type 'server' does not exist in 1.14.1. evalscope.constants.EvalType defines llm_ckpt, openai_api, systemone_api, autotrust_api, openai_responses_api, anthropic_api, litellm, mock_llm, text2image, text2speech, image_editing and custom. The endpoint member is openai_api, and that is what the adapter passes.",
+          "what_was_true_in_the_record": "the behaviour: 1.14.1 does refuse a wrong --eval-type loudly and does list every legal value in the error. That error is how this was found a second time, after a smoke submitted with 'server' failed.",
+          "why_it_is_recorded_rather_than_edited": "the measurement below was really taken and the note really said this; overwriting it would hide that a recorded reason in this file can be wrong. A sibling found the same class of error in axolotl's recorded block.",
+          "found_by": "docs/evidence/2026-11-04-adapters-eval.json"
+        }
       },
-      "status": "image_prepared",
+      "status": "smoke_verified",
       "not_yet": [
         "no platform evaluation adapter, so nothing a run config can select",
         "only the custom-dataset path is exercised; the 219 built-in benchmarks download from ModelScope and none was tried"
-      ]
+      ],
+      "settled_since": {
+        "date": "2026-11-04",
+        "what": "a platform adapter exists and was driven against a real served model from inside the pushed image. It did NOT reproduce the metrics recorded below and is not claimed to: it read Rouge-L recall 0.3333 on three general_qa rows, which is the same value this record happens to have, but an earlier run of the same configuration on the same three questions read 0.6667 -- at three open-ended items against a reasoning model, Rouge is scoring wording and the number is noise. The row is smoke_verified because the adapter drives the library and gets the library's own primary metric out of it.",
+        "job": "adpsmoke-evalscope-20261104-134027-9643da",
+        "evidence": "artifacts/adapter-smoke/evalscope.json"
+      }
     },
     {
       "id": "ragas",

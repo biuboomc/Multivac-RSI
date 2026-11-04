@@ -487,16 +487,25 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "evalscope", "modelscope/evalscope",
                  "LLM and VLM capability, custom evaluation and performance testing",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.evalscope:EvalscopeAdapter",
                  notes="1.14.1 locked to 112 hashed wheels against python@sha256:78387bc3 and"
-                       " installed offline from them; general_qa over the configured endpoint"
-                       " scored three rows and timed each request in 9.3s"
-                       " (docs/evidence/2026-10-31-library-locks.json)"
-                       ". Image built and pushed by digest to the operator's own repository on"
-                       " 2026-10-31, and prepare read every one of its package versions back out"
-                       " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " installed offline from them; image built and pushed by digest to the"
+                       " operator's own repository on 2026-10-31, and prepare read every one of"
+                       " its package versions back out of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"
+                       ". Adapter drives the library's own openai_api eval type inside that image"
+                       " and keeps the endpoint key out of argv by passing an empty --api-key and"
+                       " exporting EVALSCOPE_API_KEY; general_qa over the configured endpoint"
+                       " scored three rows on 2026-11-04 and the library's own primary metric,"
+                       " Rouge-L recall, read 0.3333"
+                       " (artifacts/adapter-smoke/evalscope.json)"
+                       ". Two corrections to the lock record came out of that smoke: the eval type"
+                       " is openai_api, not the server the lock names, which 1.14.1 does not"
+                       " define at all; and BLEU reports a clean 0.0 inside the offline image"
+                       " because NLTK cannot fetch punkt_tab, so the adapter moves a metric the"
+                       " library recorded an error for out of the metrics and into the receipt"
+                       " metadata rather than passing its zero off as a score"),
     LibraryEntry("eval", "lighteval", "huggingface/lighteval",
                  "LLM evaluation across several backends",
                  status="smoke_verified", entrypoint="rsiplat.evaluators.lighteval:LightevalAdapter",
