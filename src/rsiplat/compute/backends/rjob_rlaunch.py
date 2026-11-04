@@ -288,6 +288,7 @@ class RjobRlaunchBackend:
         worker_bootstrap_capabilities: Sequence[str] = (),
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
+        pseudo_terminal_devices: bool = False,
         charged_group: str | None = None,
         namespace: str = "",
         image: str | None = None,
@@ -367,6 +368,21 @@ class RjobRlaunchBackend:
             raise ValueError("proc_runtime_writes must be boolean")
         if proc_runtime_writes:
             self._process_boundary_policy['proc_runtime_writes'] = True
+        if not isinstance(pseudo_terminal_devices, bool):
+            raise ValueError('pseudo_terminal_devices must be boolean')
+        if pseudo_terminal_devices:
+            # A Harness that drives its CLI through a terminal opens
+            # /dev/ptmx read-write.  The read grant every public path
+            # already carries is not enough, and the denial surfaces as
+            # pty.openpty's fallback message 'out of pty devices', which
+            # names neither the device nor the boundary.  Granting the two
+            # devices is the whole permission: no new writable root, and
+            # the kernel -- not research code -- creates the slave node.
+            devices = list(self._process_boundary_policy.get('writable_devices', []))
+            for device in ('/dev/ptmx', '/dev/pts'):
+                if device not in devices:
+                    devices.append(device)
+            self._process_boundary_policy['writable_devices'] = devices
         if worker_python is not None and any(PurePosixPath(worker_python).is_relative_to(PurePosixPath(root))
                 for root in self._process_boundary_policy['writable_roots']):
             raise ValueError("worker_python must be outside research writable roots")

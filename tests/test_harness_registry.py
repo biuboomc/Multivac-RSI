@@ -549,6 +549,38 @@ def test_the_empty_registry_says_so_rather_than_naming_nothing(monkeypatch):
         load_harness("dsh")
 
 
+def test_a_configuration_selecting_a_terminal_driven_harness_grants_the_devices():
+    """``needs_pty`` is a Harness property; the grant lives in its run's compute.
+
+    Nothing derives one from the other at runtime -- Compute leases a worker
+    without being told what will run inside it -- so a configuration that
+    selects such a Harness and omits the grant launches, leases a node, and
+    only then fails on the first turn.  That is what this asserts away.
+
+    Scope: the top-level ``agent`` of a launchable run configuration, checked
+    against the top-level ``compute``.  A layer's own agent would need the
+    grant on the layer's own compute block, and no example selects a
+    terminal-driven Harness there, so that case is unasserted rather than
+    covered.  ``double`` is read as needing no terminal because it declares no
+    requirement of its own, which is a real gap and not a finding: it composes
+    two engines, so a double over a terminal-driven one would be missed here.
+    """
+    needs_terminal = {name for name, cls in harness_engine_classes().items()
+                      if getattr(cls, 'needs_pty', False)}
+    assert needs_terminal, "no engine declares needs_pty; this test would assert nothing"
+    checked = []
+    for path in sorted((ROOT / "examples/run_configs").glob("*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        harness = document.get("agent", {}).get("harness")
+        if harness not in needs_terminal:
+            continue
+        options = document.get("compute", {}).get("options", {})
+        relative = path.relative_to(ROOT).as_posix()
+        assert options.get("pseudo_terminal_devices") is True, (relative, harness)
+        checked.append((relative, harness))
+    assert checked, "no run configuration selects a terminal-driven harness"
+
+
 # ------------------------------------------------- the configurations keep working
 def agent_harness_names():
     """Every harness an example configuration or fragment selects, by name.
