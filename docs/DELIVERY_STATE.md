@@ -14,11 +14,11 @@
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
 | 训练 | **2** | 13 |
-| 推理 | **3** | 10 |
+| 推理 | **4** | 10 |
 | 评测 | **11** | 22 |
-| 合计 | **16** | 45 |
+| 合计 | **17** | 45 |
 
-训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
+训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang`、`lmdeploy` 和 `mlx_lm`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
 加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`deepeval`）。
@@ -43,6 +43,42 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 任务包自带的 trainer 和 inferencer 能被按名字选中并通过契约校验，
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
+
+## 一之二、`perf` 和 `base` 的 7 条：空 entrypoint 就是答案
+
+这一节是 2026-11-04 加的，因为上面那张表只数三个契约，而"为什么另外两个角色不在表里"
+以前只写在 `library_catalog.ROLES` 的一句注释里，于是一次发布审计把目录里 31 条空
+`entrypoint` 全部读成"缺适配器"——推送回执也是这么写的：
+`docs/evidence/2026-10-31-framework-images-pushed.json` 里每一条 `not_yet` 都带着同一句
+"no platform adapter: no entry point, so a run configuration cannot select it by name"，
+写一次、套在全部十五条上，没有逐条问过。其中 7 条问错了，而且错得不一样，所以
+`library_catalog.DRIVEN_ROLES` / `UNDRIVEN_ROLES` 现在把这件事写成代码，
+`tests/test_library_catalog.py` 把它钉住，每一条记录自己也带上
+`library_catalog.NO_ADAPTER_MARK` 这句话。
+
+**`base` 的 5 条（`pytorch`、`transformers`、`peft`、`accelerate`、`deepspeed`）是依赖，
+不是被驱动的部件。** 一条 `base` 记录**确实**会被运行配置点到——但是通过
+`framework_images` 段：那里钉住发行包的版本，`framework_images.prepare` 再把那个版本从
+推上去的镜像里读回来核对，版本不对就拒收。点一条 `base` 记录的全部含义就是这个，
+再给它一个 entrypoint 不会多出任何东西：`adapters.ADAPTER_METHODS` 列了十个适配器契约，
+没有 `base`；没有任何注册表持有 `base` 记录；`FrameworkImageSpec` 根本不接受 `base`
+作为 role（所以 peft / accelerate / deepspeed 的回执是归在 `train` 下的）。
+这条线本来就已经画在两处了：本文只数三个契约，`scripts/sync_library_docs.py` 的注释
+直说 perf 和 base 不是契约。这个角色里的第六条 `fsdp` 更早就从另一个方向到了同一个结论。
+会改变这件事的不是写一个适配器，而是**换角色**——deepspeed 自带 launcher、accelerate
+自带 CLI，两者都可以是一条 `train` 记录——而 `base` 的成员是平台拥有者选定的封闭表
+（`test_the_user_selected_libraries_are_all_present`），所以搬出去是拥有者的决定。
+
+**`perf` 的 2 条（`guidellm`、`genai_perf`）是有东西要驱动、但这里没有位置给它。**
+和 `base` 不同，它们真的有活干：都在压测一个 serving 部署，而这个平台确实会起一个
+（`driver_services.contract.ManagedModelService`，已注册两个实现）。缺的是**它们的答案
+能放到哪里**：`adapters.ADAPTER_METHODS` 没有 `perf` 契约；运行配置没有一个段能选它
+（`run_config` 给的是 `training`、`inference`、`task_setup`、`driver_service`、`loop`、
+`framework_images`）；`candidate.CandidateKind` 没有"serving 部署"这一类，所以没有哪个
+候选物的分数可以是每秒请求数；`FrameworkImageSpec` 也没有 `perf` role，这就是两个镜像
+都挂在 `heval` 下的原因。所以这两条缺的是**平台自己的契约**，不是打包——而且在写任何
+代码之前要先有两个决定，都在平台拥有者手上：serving 部署算不算一个改进对象，如果算，
+由哪个契约来量它。
 
 ## 二、另外 12 个库：有锁、有真结果、还没有适配器
 

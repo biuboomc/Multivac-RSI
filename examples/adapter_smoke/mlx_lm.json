@@ -1,0 +1,39 @@
+{
+  "inference": {
+    "adapter_config": {
+      "adapter": "mlx_lm",
+      "version": "0.32.2",
+      "required_input_types": [
+        "text"
+      ],
+      "python": "/usr/local/bin/python",
+      "lease": {
+        "image": "{site:user_images}@sha256:fbdf988fabe0d40ba0e5dc9ebd72eecc90cb10b04427f29878c3c16ea5ba99e0",
+        "timeout_s": 7200,
+        "gpu": 0,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "sampling": {
+        "temp": 0.0,
+        "max_tokens": 24
+      },
+      "chat": {
+        "template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "dependencies": {
+        "mlx": "0.32.4",
+        "mlx-cpu": "0.32.4",
+        "mlx-lm": "0.32.2"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1"
+      }
+    }
+  }
+}

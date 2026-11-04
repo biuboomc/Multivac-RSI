@@ -67,7 +67,26 @@ def arguments():
     parser.add_argument("--private-machine", default="",
                         help="scheduler private-machine selector; empty emits no flag, "
                              "which is what a shared pool group requires")
+    parser.add_argument("--namespace", default="",
+                        help="Kubernetes namespace to submit into; empty says nothing and "
+                             "lets the CLI use the workspace's own. A pool outside that "
+                             "namespace needs it, and observation needs the same value in "
+                             "KUBEBRAIN_NAMESPACE because rjob get/logs/stop/delete have no flag")
     parser.add_argument("--job-prefix", default="adapter-smoke")
+    parser.add_argument("--ssh-namespace",
+                        help="namespace the relay's ssh user is built from. The backend keeps this "
+                             "separate from --namespace and the site profile supplies it, so "
+                             "submitting into another namespace otherwise addresses the pod in the "
+                             "site's one and fails with Permission denied (publickey) a stage into "
+                             "the run. Defaults to --namespace when that is given")
+    parser.add_argument("--worker-python",
+                        help="interpreter inside the lease image for the controlled operations "
+                             "and the credential-boundary check. The backend otherwise falls back "
+                             "to `bash -lc 'command -v python3'` and refuses rather than guessing "
+                             "when that finds nothing, which is what an image whose login PATH "
+                             "does not surface python3 does (docs/CONFIGURED_WORKER_PYTHON.md). "
+                             "It is bound to the configured lease image, so it is keyed by that "
+                             "digest rather than applied to every image this backend may see")
     parser.add_argument("--control-python", default="/usr/bin/python3",
                         help="control-plane interpreter that can import the scheduler SDK")
     parser.add_argument("--wall-s", type=int, default=10800)
@@ -111,11 +130,21 @@ def main():
     options = rjob_options(site)
     if args.charged_group:
         options["charged_group"] = args.charged_group
+    # The ssh user is built from ssh_namespace, not from the submit
+    # namespace, so a pool in another namespace needs both moved.
+    ssh_namespace = args.ssh_namespace or args.namespace
+    if ssh_namespace:
+        options["ssh_namespace"] = ssh_namespace
     image = (config.get("lease") or {}).get("image")
     if not image:
         raise SystemExit("the adapter configuration must name the lease image")
     backend = RjobRlaunchBackend(
         **{**options, "image": image}, private_machine=args.private_machine,
+        namespace=args.namespace,
+        # Keyed by the one image this run leases rather than set as the
+        # backend default, so nothing else this backend might lease
+        # inherits an interpreter path chosen for that image.
+        **({"worker_python_by_image": {image: args.worker_python}} if args.worker_python else {}),
         rsi_host_root=args.rsi_host_root.resolve(), automount_service_account_token=False,
         control_python=args.control_python, workspace_mode=0o777,
         # CUDA writes thread names under /proc; the same compatibility the

@@ -152,3 +152,60 @@ the receipts are committed under `artifacts/adapter-smoke/`.
 One thing to know before reusing this: a `--run-root` that already holds a
 `run/` from a previous attempt was always cleared first, so resuming into one
 is untested.
+
+## The CPU variant (added 2026-11-04 by the `mlx_lm` run)
+
+`mlx_lm` is the first adapter here whose library has no GPU build on this
+platform: Linux gets `mlx-cpu`, the pinned digest's `mx.default_device()` is
+`Device(cpu, 0)`, and `MlxLmBatchAdapter.__post_init__` refuses a lease whose
+`gpu` is not 0 so that a card cannot be leased and held at idle. That changes
+three things about the command above, and two of them are flags this script did
+not have.
+
+* The pool. A `gpu=0` job goes to the CPU group, which needs all three of
+  `--charged-group <cpu group> --namespace <cpu namespace> --private-machine group`
+  — the opposite of the GPU pool, which refuses a private-machine selector and
+  refuses `gpu=0`. The two values are site values; they live in the site
+  profile's `values` as `cpu_charged_group` and `cpu_namespace`.
+* `--worker-python`. The backend resolves the unit's trusted interpreter with
+  `bash -lc 'command -v python3'` and, by design, refuses rather than guessing
+  when that fails. It fails in the library images built on the `python@sha256:…`
+  base, so pass `/usr/local/bin/python` (or `/usr/local/bin/python3.12`). This
+  is the same symptom `docs/CONFIGURED_WORKER_PYTHON.md` records for the ROLL
+  digest; the flag keys it to the one image the run leases.
+* `--ssh-namespace`, which defaults to `--namespace`. The backend keeps
+  `namespace` (the submit, and `KUBEBRAIN_NAMESPACE` for every observation) and
+  `ssh_namespace` (what the relay's ssh user is built from) as independent
+  options, and the site profile supplies the latter. Without this the run leases
+  a unit in the right namespace and then addresses the pod in the site's one,
+  and the only symptom is
+
+      <replica>.<user>.<site namespace>.pod@<gateway>: Permission denied (publickey)
+
+  one stage in, which reads as a key problem. That cost two leases here before
+  it was instrumented.
+
+Also worth knowing: `rjob get`/`logs`/`stop`/`delete` take no `--namespace` and
+read `KUBEBRAIN_NAMESPACE`, so a job submitted into the CPU namespace is
+invisible — and `rjob delete` will call it non-existent — unless that variable
+is exported with the same value. And `rjob` rewrites `_` to `-` in a job name
+and appends a suffix, so query by the name it prints rather than the one you
+asked for.
+
+The run itself: `adpsmoke-mlx-lm-20261104-130059-8787bb-60834699`, one CPU job
+at 4 CPU and 64 GB, exit 0, lease released and terminal, 554.5s. 8 items, 146
+prompt tokens — the same 146 the sglang and lmdeploy adapters measured on these
+same items — and 109 completion tokens; all eight answers right. The generation
+dominated the lease rather than the 8 GB transfer, which is the reverse of every
+GPU adapter here: four CPUs give about 0.4 output tokens/s.
+
+## Rows this work did not land, and what each is blocked on
+
+Measured on 2026-11-04 inside each row's own pinned digest, so that none of
+these is an opinion. The detail is in each catalog row.
+
+| row | job | blocked on |
+| --- | --- | --- |
+| `llama_cpp` | `adpsmoke-llama-cppprobe-20261104-124856-37404610` | an input asset. No `.gguf` exists anywhere on this deployment, and the image can neither load a safetensors checkpoint nor convert one |
+| `ollama` | `adpsmoke-ollamaprobe-20261104-124857-38787039` | the same missing GGUF, or an MLX runtime library the image lacks for its safetensors importer |
+| `ray_serve` | none | the image-push lane: there is no pushed image and no image descriptor, so no digest for a lease to name |

@@ -110,6 +110,45 @@ def test_every_built_in_adapter_has_a_catalog_row():
                 name + " is registered and selectable but the catalog says only " + rows[name].status
 
 
+def test_the_roles_split_into_the_driven_and_the_undriven():
+    """A release audit counted every row with an empty entrypoint as a missing
+    adapter. For the `perf` and `base` rows that is the wrong reading, and the
+    receipts had made the same one: every `not_yet` list in the pushed-image
+    record carries the same "no platform adapter" line, written once and
+    applied to all fifteen. So the catalog now says which roles it drives, and
+    this holds that split to the role list rather than to a comment."""
+    driven = set(library_catalog.DRIVEN_ROLES)
+    undriven = set(library_catalog.UNDRIVEN_ROLES)
+    assert driven | undriven == set(library_catalog.ROLES)
+    assert not driven & undriven
+    for role, reason in library_catalog.UNDRIVEN_ROLES.items():
+        # A one-line reason is what left this question open to be reopened.
+        assert len(reason.split()) >= 60, role
+
+
+def test_an_undriven_role_claims_no_code_at_all():
+    for role in library_catalog.UNDRIVEN_ROLES:
+        for item in library_catalog.catalog(role):
+            assert not item.entrypoint, item.id + " is " + role + " and names code"
+            assert item.status not in library_catalog.CLAIMS_CODE, item.id
+
+
+def test_an_entry_point_only_ever_appears_in_a_driven_role():
+    assert {item.role for item in library_catalog.CATALOG if item.entrypoint} \
+        <= set(library_catalog.DRIVEN_ROLES)
+
+
+def test_every_undriven_row_says_so_in_its_own_note():
+    """The reason lives once, in UNDRIVEN_ROLES. But a reader meets a row
+    before it meets the role, and the row is what the document prints, so each
+    one carries the mark that distinguishes "correctly none" from "nobody has
+    got to it yet"."""
+    for role in library_catalog.UNDRIVEN_ROLES:
+        for item in library_catalog.catalog(role):
+            assert library_catalog.NO_ADAPTER_MARK in item.notes, \
+                item.id + " has no adapter and does not say whether that is settled or pending"
+
+
 def test_nothing_unproven_pretends_to_have_an_entry_point():
     for item in library_catalog.CATALOG:
         if item.status not in library_catalog.CLAIMS_CODE:
@@ -175,7 +214,7 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 55
-    assert len(library_catalog.proven()) == 18
+    assert len(library_catalog.proven()) == 19
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
