@@ -1,0 +1,84 @@
+{
+ "started": "2026-11-04T05:19:43+0000",
+ "ok": true,
+ "image_python": "3.12.14",
+ "lighteval": "0.13.0",
+ "xxhash": "3.5.0",
+ "litellm": "1.106.6",
+ "torch": "2.9.1+cpu",
+ "registered_evaluations": [
+  "command",
+  "deepeval",
+  "evaluation_group",
+  "inspect_ai",
+  "lighteval",
+  "lm_eval_harness",
+  "lmms_eval",
+  "ragas"
+ ],
+ "adapter_class": "LightevalAdapter",
+ "argv": [
+  "/usr/local/bin/python",
+  "-m",
+  "lighteval",
+  "endpoint",
+  "litellm",
+  "{model_args}",
+  "gsm8k|0",
+  "--output-dir",
+  "{results_dir}",
+  "--max-samples",
+  "4"
+ ],
+ "wall_s": 118.8,
+ "metrics": {
+  "gsm8k|0.extractive_match": 0.75,
+  "gsm8k|0.extractive_match_stderr": 0.25,
+  "all.extractive_match": 0.75,
+  "all.extractive_match_stderr": 0.25
+ },
+ "metadata": {
+  "library": "lighteval",
+  "returncode": 0,
+  "served_model": {
+   "model_name": "openai/deepseek-v4.1-flash",
+   "base_url": "https://api.example.com/v1",
+   "provider": "openai"
+  },
+  "tasks_executed": [
+   "all",
+   "gsm8k|0"
+  ],
+  "model_name": "openai/deepseek-v4.1-flash",
+  "total_evaluation_time_secondes": "106.53209962300025",
+  "num_fewshot_seeds": 1,
+  "dependency_versions": {
+   "lighteval": "0.13.0",
+   "xxhash": "3.5.0"
+  }
+ },
+ "feedback": {
+  "metrics": {
+   "gsm8k|0.extractive_match": 0.75
+  }
+ },
+ "job": "adpsmoke-lighteval-20261104-131821-7c4484-2157774",
+ "lease": {
+  "gpu": 0,
+  "cpu": 4,
+  "memory_mb": 16384,
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "private_machine": "group"
+ },
+ "image": "{site:user_images}:rsiplat-lighteval-0130-20261031",
+ "what_this_is": "rsiplat's lighteval adapter driven against a real served model from inside the library's own pushed image, built by default_evaluation_registry()/evaluation_adapter_from_config. The score is lighteval's own extractive_match, read out of its own aggregated results file.",
+ "does_it_reproduce_the_lock": "NO, AND IT IS NOT CLAIMED TO. The library lock measured extractive_match 1.0 on the same task, the same 4 samples and the same endpoint; this run got 0.75. Nothing is wrong with either: 4 samples of gsm8k against a reasoning model is 3-of-4 versus 4-of-4, the stderr lighteval itself reports is 0.25, and two draws that far apart are indistinguishable at this sample count. What this smoke establishes is that the adapter drives the library and gets the library's real metric out of it -- not that the number is stable. A row that wanted a stable number would need orders of magnitude more samples, which is a run-configuration decision and not an adapter one.",
+ "the_pins_that_held": "xxhash reads back as 3.5.0. That pin is load-bearing and this run is what exercises it: lighteval 0.13.0's details logger calls xxhash.xxh64() on a str on the MAIN path, python-xxhash 4.x refuses a str, and the failure lands after the model has answered every sample -- so an image that drifted to 4.x would lose the evaluation at the very end. The run reaching a result at all is the evidence that 3.5.0 is still in the image.",
+ "metric_keys_are_the_librarys_own": "lighteval keys its results by the task string as given, so 'gsm8k|0' (task|fewshot) is the key, not 'gsm8k', and it adds an 'all' aggregate row of its own. The adapter passes both through rather than normalising them, because renaming a library's metric key is how a number stops being comparable to the library's own output.",
+ "not_covered": [
+  "4 samples of one task out of the 646 lighteval ships",
+  "save_details is refused outright: it needs a git binary through GitPython and the image has none, so it is refused at configuration time rather than after the model has answered",
+  "the task registry needs egress: constructing it imports all 646 default task modules and at least one downloads a file at import time, so this bridge is for a lease with the egress proxy and not an air-gapped one"
+ ]
+}

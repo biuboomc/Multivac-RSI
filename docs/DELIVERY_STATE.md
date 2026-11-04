@@ -15,8 +15,8 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **13** | 22 |
-| 合计 | **18** | 45 |
+| 评测 | **14** | 22 |
+| 合计 | **19** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、

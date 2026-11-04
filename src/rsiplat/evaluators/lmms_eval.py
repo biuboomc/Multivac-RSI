@@ -86,33 +86,44 @@ _FLAGS = ("apply_chat_template", "fewshot_as_multiturn", "log_samples",
 _PAIR_OPTIONS = ("model_args", "gen_kwargs")
 
 
-def _pair_string(value, label: str) -> str:
+def render_pair_option(value, label: str, *, error: type = None) -> str:
     """Render a mapping the way lmms-eval's own parser reads it.
 
     A comma or an equals sign inside a key or a value would change where the
     parser splits, so it is refused rather than escaped: there is no escape
     this command line supports.
+
+    This is public and shared because it is not particular to lmms-eval.
+    lighteval's ``--model-args`` is documented with the same grammar
+    (``model_name={},base_url={},provider={}``), and the escaping rule being
+    refused here is upstream's, not ours -- so one copy of it, not two that can
+    drift. The error messages name the option through *label*, so a refusal
+    still says which library and which option it came from -- and so does the
+    exception type, through *error*: a caller passes its own error class, so a
+    lighteval configuration mistake does not surface as an LmmsEvalRuntimeError
+    and send the reader to the wrong module.
     """
+    error = LmmsEvalRuntimeError if error is None else error
     if not isinstance(value, Mapping) or any(not isinstance(key, str) or not key for key in value):
-        raise LmmsEvalRuntimeError(label + " must be an object with nonempty string keys")
+        raise error(label + " must be an object with nonempty string keys")
     parts = []
     for key, item in thaw_json(freeze_json(value)).items():
         if isinstance(item, bool):
             rendered = "True" if item else "False"
         elif isinstance(item, (int, float)):
             if not math.isfinite(item):
-                raise LmmsEvalRuntimeError(label + " must contain finite values")
+                raise error(label + " must contain finite values")
             rendered = repr(item) if isinstance(item, float) else str(item)
         elif isinstance(item, str):
             rendered = item
         else:
-            raise LmmsEvalRuntimeError(
-                label + " values must be strings, numbers or booleans: lmms-eval parses this "
-                "option as comma-separated key=value, so a nested object cannot be expressed")
+            raise error(
+                label + " values must be strings, numbers or booleans: this option is parsed as "
+                "comma-separated key=value, so a nested object cannot be expressed")
         if any(character in key or character in rendered for character in (",", "=")):
-            raise LmmsEvalRuntimeError(
+            raise error(
                 label + " cannot contain a comma or an equals sign in " + key
-                + ": lmms-eval splits this option on both and there is no escape for them")
+                + ": this option is split on both and there is no escape for them")
         parts.append(key + "=" + rendered)
     return ",".join(parts)
 
@@ -174,7 +185,7 @@ def _native_options(runtime: Mapping) -> None:
             raise LmmsEvalRuntimeError("include_path requires its configured include_path_sha256")
     for name in _PAIR_OPTIONS:
         if name in runtime:
-            _pair_string(runtime[name], name)
+            render_pair_option(runtime[name], name)
 
 
 def _numeric_metrics(results: Mapping) -> dict[str, float]:
@@ -290,7 +301,7 @@ class LmmsEvalAdapter:
             raise ValueError(
                 "lmms-eval dependency versions must be explicit package/version strings")
         object.__setattr__(self, "native_model_args", freeze_json(self.native_model_args))
-        _pair_string(self.native_model_args, "model_args")
+        render_pair_option(self.native_model_args, "model_args")
         if "pretrained" in self.native_model_args:
             raise LmmsEvalRuntimeError("pretrained is bound to the submitted candidate")
 
@@ -328,7 +339,7 @@ class LmmsEvalAdapter:
                 if runtime.get(option) is not None:
                     command.extend(["--" + option, str(runtime[option])])
             if runtime.get("gen_kwargs") is not None:
-                command.extend(["--gen_kwargs", _pair_string(runtime["gen_kwargs"], "gen_kwargs")])
+                command.extend(["--gen_kwargs", render_pair_option(runtime["gen_kwargs"], "gen_kwargs")])
         elif not isinstance(command, (list, tuple)) or not command:
             raise LmmsEvalRuntimeError("evaluator_runtime.command must be a non-empty list")
         fingerprint = str(runtime.get("fingerprint") or runtime.get("image") or "").strip()
@@ -410,7 +421,7 @@ class LmmsEvalAdapter:
             "{run_dir}": str(run_dir),
             "{suite}": str(target.get("suite") or ""),
             "{split}": str(target.get("split") or ""),
-            "{model_args}": _pair_string(
+            "{model_args}": render_pair_option(
                 {"pretrained": str(candidate), **thaw_json(self.native_model_args)}, "model_args"),
         }
         official = self.native_cli and self.command[1:3] == ("-m", "lmms_eval")
@@ -567,4 +578,4 @@ class LmmsEvalAdapter:
 
 
 __all__ = ["LmmsEvalAdapter", "LmmsEvalRuntimeError", "DISTRIBUTION",
-           "task_source_digest"]
+           "render_pair_option", "task_source_digest"]

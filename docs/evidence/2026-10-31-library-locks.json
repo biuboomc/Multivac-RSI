@@ -394,12 +394,17 @@
         "evaluation_seconds": 54.68,
         "wall_s": 76
       },
-      "status": "image_prepared",
+      "status": "smoke_verified",
       "not_yet": [
-        "no platform evaluation adapter, so nothing a run config can select",
         "four samples of one task out of 646; nothing says anything about the rest",
         "--save-details still cannot be used, and the image has no git"
-      ]
+      ],
+      "settled_since": {
+        "date": "2026-11-04",
+        "what": "a platform adapter exists and was driven against a real served model from inside the pushed image. It did NOT reproduce this record's 1.0: it got extractive_match 0.75 on the same task and the same 4 samples, which at 4 samples is indistinguishable from it (lighteval's own stderr is 0.25). The row is smoke_verified because the adapter drives the library and gets its real metric, not because the number matched.",
+        "job": "adpsmoke-lighteval-20261104-131821-7c4484",
+        "evidence": "artifacts/adapter-smoke/lighteval.json"
+      }
     },
     {
       "id": "llama_cpp",

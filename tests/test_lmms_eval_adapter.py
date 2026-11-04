@@ -23,7 +23,7 @@ import textwrap
 import pytest
 
 from rsiplat.evaluators.lmms_eval import (DISTRIBUTION, LmmsEvalAdapter, LmmsEvalRuntimeError,
-                                          _pair_string, task_source_digest)
+                                          render_pair_option, task_source_digest)
 
 #: A pin the dependency probe can actually satisfy in this test run.
 PINNED = {"pytest": version("pytest")}
@@ -156,7 +156,7 @@ def make_target(stub=None, *, candidate_sha256=None, split="test", **extra):
 
 def test_model_args_render_as_comma_separated_pairs_not_json():
     # lmms-eval's own help: pretrained=EleutherAI/pythia-160m,dtype=float32.
-    rendered = _pair_string({"dtype": "bfloat16", "max_pixels": 1048576}, "model_args")
+    rendered = render_pair_option({"dtype": "bfloat16", "max_pixels": 1048576}, "model_args")
     assert rendered == "dtype=bfloat16,max_pixels=1048576"
     assert not rendered.startswith("{")
 
@@ -164,12 +164,12 @@ def test_model_args_render_as_comma_separated_pairs_not_json():
 def test_a_comma_or_equals_in_a_value_is_refused_rather_than_mis_split():
     for bad in ({"path": "a,b"}, {"path": "a=b"}, {"a,b": "c"}):
         with pytest.raises(LmmsEvalRuntimeError, match="comma or an equals sign"):
-            _pair_string(bad, "model_args")
+            render_pair_option(bad, "model_args")
 
 
 def test_a_nested_object_is_refused_because_the_option_cannot_express_one():
     with pytest.raises(LmmsEvalRuntimeError, match="nested object"):
-        _pair_string({"nested": {"a": 1}}, "model_args")
+        render_pair_option({"nested": {"a": 1}}, "model_args")
 
 
 def test_apply_chat_template_is_a_flag_and_a_template_name_is_refused():
