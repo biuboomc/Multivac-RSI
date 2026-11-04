@@ -90,11 +90,11 @@ driver与研究Agent driver分别配置，不能因改Agent模型而隐式替换
 ## 站点绑定与启动
 
 任务行为只来自本目录的运行配置；部署差异只来自站点配置
-`examples/sites/<site>.json`：控制端地址（worker回连Gate与Driver代理）、
+`$XDG_CONFIG_HOME/rsiplat/site.json`（每台机器一份，在所有 checkout 之外）：控制端地址（worker回连Gate与Driver代理）、
 run与记录目录、rjob计费组、凭据文件、控制器的`no_proxy`和临时目录。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json \
+python scripts/launch_example.py \
     godel_gpqa_drop_configured my-run-id
 ```
 
@@ -156,8 +156,10 @@ harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停�
 细节见 `docs/MULTILAYER_RSI.md`。
 
 站点相关的值（控制主机、存储根目录、模型网关、镜像仓库、Brainbox 项目等）只写在本地站点配置
-`examples/sites/<站点>.json` 里，不提交；示例配置用 `{site:名称}` 引用其中的 `values`，启动器绑定，缺一个就报错。
-新站点从 `examples/sites/example.json` 复制填写。
+本机的 `$XDG_CONFIG_HOME/rsiplat/site.json` 里（默认 `~/.config/rsiplat/site.json`），不提交；
+示例配置用 `{site:名称}` 引用其中的 `values`，启动器绑定，缺一个就报错。
+新站点把 `examples/sites/example.json` 复制到那个位置再填写；checkout 里遗留的
+`examples/sites/*.json` 仍会被读到，但那是迁移前的位置，不要再新建。
 
 `layered_aime26.json` 是 AIME 2026 的四层栈。单层对照用 `rsibench_aime26_configured` 加
 `--patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20`：与四层栈的 L0 同模型、同 harness、同停止条件和预算，只是没有上层修改 harness。

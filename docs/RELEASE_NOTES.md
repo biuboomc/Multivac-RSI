@@ -61,6 +61,24 @@ held-out（sealed，`test` 划分）分数：
 `epfl6-single-20261104k` 没有写出 held-out 结果。
 过程记录在 `artifacts/epfl6-layering-20261102/HANDOFF.md`。
 
+**"只有一个任务做过配对比较"也是数出来的，不是引用来的。** 把运行根目录下每一个
+写出了 held-out 结果（`control/monitor_result.json` 里有
+`task_finalization.metrics.selected`）的运行列出来，层栈的那一份在嵌套的子运行里，
+所以连 `children/` 一起扫。得到的全部结果是：
+
+| 任务族 | 单层臂 | 层栈臂 | 为什么它不能测分层 |
+| --- | --- | --- | --- |
+| EPFL LUT-6 | 3 | 1 | — 它就是上表那四个种子，是唯一的配对比较 |
+| IEA37 风电场布局 | 0 | 2（−0.0263、−0.0240） | **没有任何单层臂写出过 held-out 结果**，所以没有对照 |
+| ROADEF 2026 SR | 0 | 2（−0.5062、−0.6569） | 同上，没有对照 |
+| EPFL LUT-6（10-27 的 opus55 栈） | 0 | 1（1.4008） | 它的提交、模型和预算都和上面那四个种子不同，不能当它们的第四个层栈种子用 |
+| GPQA | 1（0.37） | 1（0.37） | 两臂得到同一个数 |
+| astra / framing 系列 | 9（都是 578.0） | 13（都是 578.0） | 两臂的每一次都落在同一个值上，这个任务没有可分的余量 |
+| fs008 / p008 系列 | 4（都是 103.0） | 6（都是 103.0） | 同上，没有可分的余量 |
+
+所以不是"别的任务还没来得及比"，而是**别的任务目前比不了**：要么缺对照臂，要么两臂
+落在同一个数上。一个所有臂都给出同一个值的任务，无论跑多少次都不能说明分层有没有用。
+
 ### 2. 外部算法的结果全部是 n=1
 
 把别人形状的改进算法接到平台的循环、改进对象、调用级别和声明上，这件事跑通了，
@@ -80,7 +98,8 @@ held-out（sealed，`test` 划分）分数：
 种子；2026-11-03 对同样三个算法做过一次重跑（`r14-hillclimb-20261103a`、
 `r14-opro-20261103a`、`r14-hyperagents-20261103a`），四项数字与 11-02 那三次
 **逐位相同**，所以那是确定性复现，不是第二个种子。换句话说：每个算法 n=1，而且
-重跑不会把 n 变成 2。
+重跑不会把 n 变成 2。同一批算法另有几次只验结构、没有写出 held-out 结果的短运行
+（`looprunner-*`，3 到 122 次评测调用），它们不构成种子，也没有进入上表。
 
 这三行也不能和上一节的分层数字放在一起比：预算不同，循环里没有 Agent。
 
@@ -89,8 +108,10 @@ held-out（sealed，`test` 划分）分数：
 两个 harness 引擎都注册在 `src/rsiplat/harness_engine.py` 的 `BUILTIN_ENGINES` 里，
 都能被探针启动起来，**零次运行、零个示例配置**。
 
-**怎么数的。** 示例配置：在 `examples/` 下按 `"harness": "<id>"` 这个键统计出现
-次数——`dsh` 47、`claude-code` 15、`codex` 8，`opencode` 和 `pi` 各 0。运行：读本
+**怎么数的。** 示例配置：在 `examples/` 下按 `"harness": "<id>"` 这个键统计**出现
+次数**——`dsh` 47、`claude-code` 15、`codex` 8，`opencode` 和 `pi` 各 0。合计 70 次，
+分布在 63 个文件里（有文件写了两次），所以
+[harness 可用性矩阵](HARNESS_AVAILABILITY.md)报的 63 是文件数，不是另一个结果。运行：读本
 部署运行根目录下每个顶层运行目录自己的 `control/run_config.json`（较老的运行是
 `run_config.json`）的 `agent.harness` 字段——121 个顶层目录里 118 个带运行配置
 （其余三个根本没有运行配置，不计入），`codex` 46、`claude-code` 37、`dsh` 35，
@@ -113,14 +134,20 @@ held-out（sealed，`test` 划分）分数：
 需要先构建并定版一个带 SGLang 的镜像才能填。
 
 **怎么核的。** 上面 118 份运行配置里 `driver_service.plugin` 字段的取值：没有一份
-选了任何托管模型服务，因此 `managed-sglang` 是 0 次；`examples/` 里只有那一个片段
+选了任何托管模型服务，所以 `managed-sglang` 是 0 次；`examples/` 里只有那一个片段
 提到它，片段的镜像摘要是占位符；SGLang 的锁定与镜像状态见
 [库支持矩阵](LIBRARY_SUPPORT.md) 的 `sglang` 一行。
+
+这一句**不要读成**"托管模型服务从没服务过"：`managed-vllm` 起过真实的服务，证据在
+`docs/evidence/2026-10-11-managed-serve-lifecycle-proof.json` 和
+`docs/evidence/2026-10-11-managed-serve-observer-refusal.json`，只是那几次的运行目录
+现在已经不在运行根目录里，所以上面那 118 份里数不到它。没有服务过的是
+`managed-sglang` 这一个实现。
 
 ### 5. 设备层只注册了一个设备类
 
 `src/rsiplat/compute/scp_profile.py` 的 `DEVICE_CLASS` 是 `compute_backend`，
-这是平台存在的**唯一一个**设备类。设备这一层能描述别的东西是设计上留的口子，
+这是平台存在的**唯一一个**设备类。设备这一层在设计上也能描述别的东西，但那是设计允许，
 不是验证过的事实：第二种设备从来没有接进来过。
 
 **怎么数的。** 在 `src/` 里搜设备类的声明，只有这一处；它也是设备描述里唯一会
@@ -216,9 +243,16 @@ Agent 给自己定的度量，或者来自平台之外的一次部署回报 → 
 几件事：运行中的完整原生消息没有持续传输，界面在会话收尾之前看不到还没归档的
 消息；真实的 N 层遥测、GPU 遥测采集和统计显著性推断都不在已完成项里。
 
-### 一个新 checkout 的第一个坑
+### 新 checkout 先会遇到的失败
 
 一个刚 clone 或刚 `git worktree add` 出来的工作区**没有** `src/rsiplat.egg-info`，
-而缺了它会有约 88 个测试因为找不到插件 entry point 而失败——失败的样子像是代码
-坏了。这件事已经把三次独立的排查带错了方向。做法和原因写在
-[已知问题](KNOWN_ISSUES.md)第 3 条和 README 的快速开始里。
+缺了它平台按组名读的 entry point 一个都解析不出来，整条测试套件**在收集阶段就中断，
+一个测试都跑不了**——中断的样子像是代码坏了。这件事已经把三次独立的排查带错了方向。
+
+本版把这个数字重新量过，连症状一起变了（commit `c00377ea`）：缺 egg-info 时
+`python -m pytest` 给出 `Interrupted: 1 error during collection`、0 个测试被执行；
+跳过中断那一个文件继续跑是 **107 failed, 3971 passed, 23 skipped**；同一个 commit 在
+有 egg-info 的工作区上是 **1 failed, 4093 passed, 23 skipped**（那 1 个是已知计时
+抖动）。早先文档里记的"约 88 个失败"已经不是现在的样子，不要再引用它。
+
+做法和原因写在[已知问题](KNOWN_ISSUES.md)第 3 条和 README 的快速开始里。

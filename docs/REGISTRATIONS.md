@@ -42,9 +42,9 @@ k8s Pod、某个沙箱服务，还是一次根本没有容器的训练 API 调�
 [SCP-Lab 设备 profile](SCP_LAB_COMPUTE_PROFILE.md)）。
 
 设备类写在 `src/rsiplat/compute/scp_profile.py` 的 `DEVICE_CLASS`，值是
-`compute_backend`。**这是平台存在的唯一一个设备类。** 设备这一层能描述别的东西——
-一台仪器、一个机械臂、一个仿真器——是设计上留的口子，而不是已经验证过的事实：
-第二种设备从来没有被接进来过，所以这条通用性没有被任何一次运行走过。读这一层的
+`compute_backend`。**这是平台存在的唯一一个设备类。** 设备这一层在设计上也能描述别的
+东西——一台仪器、一个机械臂、一个仿真器——但那是设计允许，不是已经验证过的事实：
+第二种设备从来没有被接进来过，所以这条通用性没有被任何一次运行执行过。读这一层的
 人应该按"今天它承载一个算力后端"来用它。
 
 ## 二、库注册
@@ -150,7 +150,7 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 组里出现一个内置引擎已经占用的名字会被拒绝，所以把内置的也声明到
 `pyproject.toml` 里，只会让 rsiplat 拒绝自己的元数据。
 
-这条理由是承重的，不是风格偏好：**一个 entry point 组到不了 worker。**
+这条理由不是风格偏好，反过来做运行就起不来：**一个 entry point 组到不了 worker。**
 平台要在两个地方解析 `agent.harness`，这两个地方都没有发行版元数据。
 
 * 控制器跑的是 `git archive HEAD` 出来的快照，挂在 `PYTHONPATH` 上；

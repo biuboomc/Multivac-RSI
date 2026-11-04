@@ -78,12 +78,26 @@ pod 既在、也回话，只是不干活。真正缺的是一个**无进展超�
 
 **影响。** 一个刚 `git clone` 或刚 `git worktree add` 出来的工作区里没有
 `src/rsiplat.egg-info`。它是构建 wheel 的副产物，并且在 `.gitignore` 里，所以不会
-跟着仓库来。没有它，平台按组名读的 entry point 一个都解析不出来，**约 88 个测试
-失败**，失败信息指向插件、注册和加载，**看起来像是这些代码坏了**。它们没坏。
+跟着仓库来。没有它，平台按组名读的 entry point 一个都解析不出来，整条测试套件
+**在收集阶段就中断，一个测试都跑不了**；把中断那一个文件跳过让它继续跑，则有
+**107 个测试失败**。失败信息指向插件、注册和加载，**看起来像是这些代码坏了**。
+它们没坏。
 
 **证据。** 这件事已经把**三次独立的排查**带错了方向：每一次都从"插件注册有
 回归"开始查，而真正的原因是工作区里缺一个目录。这一条不是靠读代码推出来的，是
 那三次排查留下的。
+
+这一版的数字是在 commit `c00377ea` 上重新量过的，和早先记下的"约 88 个"不一样，
+**症状本身也变了**——现在第一个症状是收集中断而不是一批失败：
+
+| 工作区 | 命令 | 结果 |
+| --- | --- | --- |
+| 缺 egg-info | `python -m pytest` | `Interrupted: 1 error during collection`；`2 skipped, 1 error in 18.95s`；**0 个测试被执行** |
+| 缺 egg-info | 同上 `--ignore=tests/test_model_service_contract.py` | **107 failed, 3971 passed, 23 skipped** |
+| 有 egg-info | `python -m pytest` | **1 failed, 4093 passed, 23 skipped**；那 1 个是已知计时抖动，单独重跑就过 |
+
+中断来自 `tests/test_model_service_contract.py`：它在模块导入时就断言
+`rsiplat.driver_services` 必须注册了东西，于是这一个断言把整次收集拦下来。
 
 **现在应该怎么做。** 在新工作区里生成一次：
 
@@ -92,9 +106,10 @@ TMPDIR=/some/large/tmp python3 -m pip wheel --no-deps . -w /tmp/rsiplat-wheel
 ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 ```
 
-两个坑别踩：
+两件事别做错：
 
-- **不要用 `pip install -e .`** 去生成它。
+- **不要用 `pip install -e .`** 去生成它：它会把 rsiplat 装进 site-packages，装好的
+  那一份在 import 时会遮住 checkout 里的代码。
 - **不要加 `--no-build-isolation`**，除非这台机器上的 `setuptools` 已经 ≥68。
   `pyproject.toml` 把元数据写在 `[project]` 段里，老版本 `setuptools` 读不到那一段，
   于是会**静默**构建出一个 `UNKNOWN-0.0.0` 的 wheel、**不生成 egg-info**，而且退出码

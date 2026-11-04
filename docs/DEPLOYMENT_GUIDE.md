@@ -57,9 +57,15 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 
 **那一行 `pip wheel` 不能省。** 一个刚 clone 出来的工作区没有 `src/rsiplat.egg-info`
 （它是构建 wheel 的副产物，而且在 `.gitignore` 里），缺了它平台一个 entry point 都解析
-不出来，约 88 个测试失败，失败的样子像是代码坏了。不要改用 `pip install -e .` 生成它，
-也不要加 `--no-build-isolation`——除非这台机器的 `setuptools` 已经 ≥68，否则会静默
-构建出一个 `UNKNOWN-0.0.0` 的 wheel、不生成 egg-info，退出码还是 0。
+不出来，整条测试套件在收集阶段就中断、一个测试都跑不了（跳过中断那一个文件继续跑是
+107 个失败），中断的样子像是代码坏了。两件事别做错：
+
+- 不要改用 `pip install -e .` 生成它。它会把 rsiplat 装进 site-packages，装好的那一份
+  在 import 时会遮住 checkout 里的代码。
+- 不要加 `--no-build-isolation`，除非这台机器的 `setuptools` 已经 ≥68。老版本读不到
+  `pyproject.toml` 的 `[project]` 段，会静默构建出一个 `UNKNOWN-0.0.0` 的 wheel、
+  不生成 egg-info，退出码还是 0。
+
 跑 `pytest` 时不要加 `-q`：配置里的 `addopts` 已经不带它，自己再加一个会变成 `-qq`，
 那样连最后那行 `N passed in Xs` 都不打印。详见[已知问题](KNOWN_ISSUES.md)第 3 条。
 

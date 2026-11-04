@@ -142,8 +142,8 @@ docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/rsiplat-agent-r
 }
 ```
 
-`examples/sites/example.json` 带这个字段的模板值（摘要是全 0 的假值），拷成
-`examples/sites/<name>.json`（已 gitignore）改掉即可。`load_site` 拒绝不含 `@sha256:` 的值，
+`examples/sites/example.json` 带这个字段的模板值（摘要是全 0 的假值），拷成本机的
+`~/.config/rsiplat/site.json`（每台机器一份，在所有 checkout 之外）改掉即可。`load_site` 拒绝不含 `@sha256:` 的值，
 所以 digest pin 仍然是唯一写法。
 
 另一条路是配置里**不写** image：`agent.worker.image` 现在可以缺省，缺省时从

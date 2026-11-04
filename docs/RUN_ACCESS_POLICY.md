@@ -46,7 +46,7 @@
 
 ```bash
 # 单层运行：启动时按顺序合并片段
-python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> \
+python scripts/launch_example.py layered_gpqa_base <run_id> \
   --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm --patch gpqa_access_infer_setup
 ```
 
@@ -66,7 +66,7 @@ mihomo）。`NO_PROXY` 含控制节点，driver 代理和 agent gate 的流量�
 片段里的 `REPLACE_WITH_*` 占位符只由 `launch_example.py --patch` 绑定，分层运行的 `base_patch` 不绑定，不要在那里用它。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26_configured <run_id> \
+python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access
 ```
 
@@ -89,7 +89,7 @@ WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经
 gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_GPT_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26_configured <run_id> \
+python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access --patch agent_driver_claude_opus
 ```
 
@@ -99,7 +99,7 @@ python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26
 vLLM 生成、直连 train 单元、Agent 自产 checkpoint 提交评测、反馈指标）：
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> \
+python scripts/launch_example.py layered_gpqa_base <run_id> \
     --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm \
     --patch gpqa_access_open_setup --patch agent_without_harness_profile --patch gpqa_access_smoke_setup
 ```

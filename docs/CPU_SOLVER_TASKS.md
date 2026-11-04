@@ -55,7 +55,7 @@
    写 `references.json` 与 `SHA256SUMS` 并打印 digest，填进 run config 的
    `sources.data.files.SHA256SUMS`。
 5. 构建 `docker/cpu_tasks/<short>.Dockerfile`，推送，替换 run config 中的镜像 digest。
-6. `python scripts/launch_example.py --site examples/sites/SITE.json <task>_configured <run_id> --check-only`，
+6. `python scripts/launch_example.py <task>_configured <run_id> --check-only`，
    通过后去掉 `--check-only` 启动。
 
 ## 与 SCP-Lab 设备的关系

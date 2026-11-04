@@ -65,7 +65,7 @@ Host 只提供资源执行、固定评测、权限、预算、审计和观测。
 
 | 注册 | 做什么 | 入口 | 今天的状态 |
 | --- | --- | --- | --- |
-| **设备注册** | 接入一种算力。**一个后端就是一台设备** | `rsiplat.compute.backend` 的协议；`rsiplat.backends` entry point，或进程内 `register()` | 平台自带 `local`、`docker`、`rjob`、`mock-rjob`、`mock-sandbox`。**设备类只有一个**（`compute_backend`）；设备这层能描述仪器、机械臂、仿真器是留的口子，第二种设备从未接入过，这条通用性没有被任何运行验证 |
+| **设备注册** | 接入一种算力。**一个后端就是一台设备** | `rsiplat.compute.backend` 的协议；`rsiplat.backends` entry point，或进程内 `register()` | 平台自带 `local`、`docker`、`rjob`、`mock-rjob`、`mock-sandbox`。**设备类只有一个**（`compute_backend`）；设备这层在设计上也能描述仪器、机械臂、仿真器，但第二种设备从未接入过，这条通用性没有被任何运行验证 |
 | **库注册** | 把一个**外部库**适配到平台的循环上。适配发生在库这一级——一个库适配好之后，库里的算法就都能用 | `rsiplat.library_catalog` 的六个契约（train / infer / eval / perf / base / algorithm）；托管模型服务是 `rsiplat.driver_services` | 逐库状态见[库支持矩阵](docs/LIBRARY_SUPPORT.md)，数量与卡点见[交付状态](docs/DELIVERY_STATE.md) |
 | **算法注册** | 注册一个放在循环某个位置上的算法对象 | `rsiplat.loop_operations` | 这个组本来故意空着（平台提供流水线，不提供方法）。现在有**一条**：分层 |
 
@@ -147,7 +147,8 @@ Agent 的模型（Driver）和 Agent 的运行时（Harness）独立配置，也
 Harness 引擎声明在代码里，在 `src/rsiplat/harness_engine.py` 的 `BUILTIN_ENGINES`：
 `claude-code`、`codex`、`dsh`、`opencode`、`pi`。entry point 组
 `rsiplat.harness_engines` 是**纯粹叠加**的——给平台不带的引擎用。声明在代码而不是在
-发行版元数据里，理由是承重的：**一个 entry point 组到不了 worker。** 控制器跑的是
+发行版元数据里，不是风格选择，反过来做运行就起不来：**一个 entry point 组到不了
+worker。** 控制器跑的是
 `git archive HEAD` 的快照（里面没有 `src/rsiplat.egg-info`，它是 gitignore 的），
 worker 跑的是受保护的运行时包（成员必须全部在 `src/rsiplat/` 之内，这个范围装不下
 `egg-info`）。这件事错过一次，结果是每一次运行都在第一行就停下，报
@@ -344,11 +345,25 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 并检查参数。跑 `pytest` 时**不要加 `-q`**：配置里的 `addopts` 已经不带它，自己再加一个会变成
 `-qq`，那样 pytest 连最后那行 `N passed in Xs` 都不打印。
 
-### 一个新 checkout 的第一个坑：`src/rsiplat.egg-info`
+### 新 checkout 先会遇到的失败：缺 `src/rsiplat.egg-info`
 
-**刚 clone 或刚 `git worktree add` 出来的工作区没有 `src/rsiplat.egg-info`，这时跑测试会有
-约 88 个失败，失败的样子像是代码坏了**——实际上是插件 entry point 找不到。这件事已经把三次
-独立的排查带错了方向。它是构建 wheel 的副产物，生成一次就有了：
+**刚 clone 或刚 `git worktree add` 出来的工作区没有 `src/rsiplat.egg-info`，这时整条
+测试套件在收集阶段就中断，一个测试都跑不了**——而中断的样子像是代码坏了。它是构建
+wheel 的副产物，而且在 `.gitignore` 里，所以不会跟着仓库来；缺了它，平台按组名读的
+entry point 一个都解析不出来。这件事已经把三次独立的排查带错了方向。
+
+在本发布线上实测（commit `c00377ea`，工作区缺 egg-info）：
+
+- `python -m pytest` → `Interrupted: 1 error during collection`，
+  `2 skipped, 1 error in 18.95s`，**0 个测试被执行**。中断发生在
+  `tests/test_model_service_contract.py`：它在导入时就断言
+  `rsiplat.driver_services` 必须注册了东西。
+- 加上 `--ignore=tests/test_model_service_contract.py` 让它跑下去 →
+  **107 failed, 3971 passed, 23 skipped**。
+- 同一个 commit 在有 egg-info 的工作区上是 **1 failed, 4093 passed, 23 skipped**，
+  那 1 个是已知的计时抖动，单独重跑就过。
+
+生成一次就有了：
 
 ```bash
 TMPDIR=/some/large/tmp python3 -m pip wheel --no-deps . -w /tmp/rsiplat-wheel
@@ -357,7 +372,9 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 
 两件事别做错：
 
-- **不要用 `pip install -e .`** 去生成它。
+- **不要用 `pip install -e .`** 去生成它：它会把 rsiplat 装进 site-packages，装好的
+  那一份在 import 时会遮住 checkout 里的代码。上面第一个代码块里的
+  `pip install -e .[dev]` 是为了装依赖和命令行入口，它不是生成 egg-info 的办法。
 - **不要加 `--no-build-isolation`**，除非这台机器的 `setuptools` 已经 ≥68。
   `pyproject.toml` 把元数据写在 `[project]` 里，老版本 `setuptools` 读不到，于是会**静默**
   构建出一个 `UNKNOWN-0.0.0` 的 wheel 并且**不生成 egg-info**，退出码还是 0。
@@ -505,7 +522,7 @@ docker build -f docker/agent-runner/Dockerfile --target full -t REGISTRY/rsiplat
 1. 从 `main` 建分支，提交前运行 `python -m pytest`（不要再加 `-q`：配置里的
    `addopts` 已经不带它，自己再加一个会变成 `-qq`，那样 pytest 连最后那行
    `N passed in Xs` 都不打印）。新 worktree 先生成 `src/rsiplat.egg-info`，
-   见上面的[快速开始](#一个新-checkout-的第一个坑srcrsiplategg-info)。
+   见上面的[快速开始](#新-checkout-先会遇到的失败缺-srcrsiplategg-info)。
 2. 改动 `src/rsiplat` 中 worker 会用到的代码时，同步重建 `docker/agent-runner/wheels/` 下的 wheel，
    单独提交。重建要从干净的 `git archive` 展开目录里构建，不要原地构建：原地构建会被
    gitignore 的 `build/lib/` 污染，已经把一个删掉的模块重新装进过 wheel。

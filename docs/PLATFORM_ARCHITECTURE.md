@@ -130,8 +130,8 @@ flowchart LR
 - **EvalBroker** 在 Host 侧持有私有评测数据，按任务声明的粒度把结果投影给 Agent：
   `aggregate`（整体一个数）、`per_task`（每个实例一行）、`none`
   （`rsiplat.eval_config.FEEDBACKS`）。
-- **Monitor 与轨迹**横切整个控制面，只读，不把 hidden gold 或逐题答案写进 Agent 的
-  工作区。
+- **Monitor 与轨迹**读整个控制面上发生的事，只读，不把 hidden gold 或逐题答案写进
+  Agent 的工作区。
 - **Budget / Ledger** 强制预算与截止时间，并支撑从检查点续跑和从记录节点分叉。
 
 ### 算力设备
@@ -139,7 +139,7 @@ flowchart LR
 一个算力后端就是一台设备，每个后端都被包成一台 SCP-Lab 设备（统一的设备描述、
 状态机、执行记录、错误码），执行记录落在 `<run_dir>/compute_device.jsonl`。
 **今天只有一个设备类**（`compute_backend`，`src/rsiplat/compute/scp_profile.py`）；
-设备这层能描述仪器、机械臂、仿真器是设计上留的口子，第二种设备从未接入过，
+设备这层在设计上也能描述仪器、机械臂、仿真器，但第二种设备从未接入过，
 这条通用性没有被任何运行验证。
 
 ### 循环
