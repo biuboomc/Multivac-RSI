@@ -1,0 +1,36 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "trl",
+      "version": "1.17.1",
+      "required_algorithms": [
+        "sft"
+      ],
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:e43cf7a17d99774f2f0b0987c333784cd1518fdf5ed80c47ee7c7bf563b7f0c5",
+        "timeout_s": 10800,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "dependencies": {
+        "accelerate": "1.15.0",
+        "datasets": "5.1.0",
+        "numpy": "2.5.4",
+        "peft": "0.21.2",
+        "torch": "2.10.0+cu130",
+        "transformers": "5.2.0",
+        "trl": "1.17.1"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "OMP_NUM_THREADS": "4"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}

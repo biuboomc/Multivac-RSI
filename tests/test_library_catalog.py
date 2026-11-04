@@ -176,7 +176,7 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 55
-    assert len(library_catalog.proven()) == 18
+    assert len(library_catalog.proven()) == 19
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
@@ -209,8 +209,7 @@ def test_a_pushed_image_is_not_still_listed_as_missing():
     the strength of it. Nothing read the two documents against each other, so
     the backlog looked one step further from done than it was."""
     record = json.loads(LOCKS.read_text(encoding="utf-8"))
-    pushed = {item["id"] for item in json.loads(IMAGES.read_text(encoding="utf-8"))["images"]
-              if item.get("image")}
+    pushed = {identifier for identifier, item in image_receipts().items() if item.get("image")}
     stale = sorted(entry["id"] for entry in record["libraries"]
                    if entry["id"] in pushed
                    and any("no image pushed" in line for line in entry["not_yet"]))
@@ -290,7 +289,24 @@ def test_a_settled_library_is_not_also_listed_as_waiting():
             assert item.id not in grouped, item.id + " is " + item.status + " and still listed as waiting"
 
 
-IMAGES = Path(__file__).parents[1] / "docs/evidence/2026-10-31-framework-images-pushed.json"
+#: Every framework-image receipt record. One file per push batch, because a
+#: record is written when a batch is pushed and is never rewritten after.
+IMAGE_RECORDS = tuple(Path(__file__).parents[1] / name for name in (
+    "docs/evidence/2026-10-31-framework-images-pushed.json",
+    "docs/evidence/2026-11-04-training-images-pushed.json"))
+#: The first of them, for the two tests that quote a path in their message.
+IMAGES = IMAGE_RECORDS[0]
+
+
+def image_receipts():
+    """Every receipt across the records, keyed by library id."""
+    receipts = {}
+    for path in IMAGE_RECORDS:
+        for item in json.loads(path.read_text(encoding="utf-8"))["images"]:
+            assert item["id"] not in receipts, \
+                item["id"] + " has a receipt in two records"
+            receipts[item["id"]] = item
+    return receipts
 
 #: The two base components the pinned ROLL base already carries, rather than a
 #: preparation of their own, so there is no receipt of this kind for them.
@@ -310,8 +326,7 @@ def test_an_image_prepared_library_has_the_receipt_it_claims():
     was still prepared, so the receipt stays and keeps saying `image_prepared`;
     what it may never do is claim a rung the entry has not reached, which is
     how a stale or invented receipt shows up."""
-    record = json.loads(IMAGES.read_text(encoding="utf-8"))
-    evidence = {item["id"]: item for item in record["images"]}
+    evidence = image_receipts()
     prepared = {item.id for item in library_catalog.CATALOG
                 if item.status == "image_prepared"} - set(FROM_THE_ROLL_BASE)
     assert prepared <= set(evidence), sorted(prepared - set(evidence))
@@ -333,7 +348,8 @@ def test_the_image_record_names_no_registry_of_its_own():
     """A real receipt's image is a digest in this deployment's own registry, and
     that repository is a site value, so only the sanitised form is committed --
     the digest itself is content and stays real."""
-    record = json.loads(IMAGES.read_text(encoding="utf-8"))
-    assert record["images"], "the record claims no images at all"
-    for item in record["images"]:
-        assert item["image"].startswith("registry.example/"), item["id"]
+    for path in IMAGE_RECORDS:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert record["images"], path.name + " claims no images at all"
+        for item in record["images"]:
+            assert item["image"].startswith("registry.example/"), item["id"]

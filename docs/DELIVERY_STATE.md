@@ -13,12 +13,12 @@
 
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
-| 训练 | **2** | 13 |
+| 训练 | **3** | 13 |
 | 推理 | **3** | 10 |
 | 评测 | **11** | 22 |
-| 合计 | **16** | 45 |
+| 合计 | **17** | 45 |
 
-训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
+训练是 `llamafactory`、`ms_swift` 和 `trl`（后者 `adapter_unverified`），推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
 加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`deepeval`）。
@@ -32,6 +32,23 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
 那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
 
+`trl` 是 2026-11-04 写的。到这一跑之前它量了三次，而第三次才是原因，前两次的结论都更大：
+先是 2026-10-31 那个从 python:3.12-slim 派生的镜像被拒在
+`cannot resolve physical worker interpreter`，而那个基座里 openssh 一个包都没有，看起来就是
+这个；然后同一个 CPU 池上一个**有** openssh 的、GPU 基座派生的镜像被拒在同一段解析的前一步；
+最后量出来的是：rjob 后端里 `namespace` 和 `ssh_namespace` 是独立的，而这个站点档案的
+`rjob_ssh_namespace` 不是 CPU 池的 namespace，所以往 CPU 池提 job、按站点 namespace 寻址
+pod，那条 ssh 连不上。换到 GPU 池之后同一个镜像走通了。记下来是因为前两个结论各自都像是答案，
+而其中一个（「`prepare` 建出来的镜像没法 lease」）会把十二个 CPU 镜像一起判错。
+
+同一天另外五个训练库拿到了镜像（`megatron_lm`、`litgpt`、`verl`、`openrlhf`、`unsloth`，
+digest 和探到的版本见
+[`evidence/2026-11-04-training-images-pushed.json`](evidence/2026-11-04-training-images-pushed.json)），
+所以它们从 `library_locked` 走到了 `image_prepared`，仍然都还差一个适配器。
+其中 `megatron_lm`、`litgpt`、`verl` 三项的重解析复现了 2026-10-31 那份锁自己的
+`requirements_sha256`，`openrlhf` 和 `unsloth` 没有：轮子数一样（16 和 17），哈希不同，
+说明有钉死的依赖在这两周里动过，而 2026-10-31 的 wheelhouse 没留下来，所以说不出是哪一个。
+
 `deepeval` 是同一天写的第四个，状态是 `adapter_unverified`——有代码、运行配置能按名字选它、
 契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
 那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10，
@@ -44,7 +61,7 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
 
-## 二、另外 12 个库：有锁、有真结果、还没有适配器
+## 二、另外 7 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -52,10 +69,10 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 8（`dare`、`litgpt`、`megatron_lm`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
+| 训练 | 3（`dare`、`roll`、`slime`） |
 | 推理 | 1（`ray_serve`） |
 | 评测 | 3（`lmms_eval`、`promptfoo`、`vlmevalkit`） |
-| 合计 | **12** |
+| 合计 | **7** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。

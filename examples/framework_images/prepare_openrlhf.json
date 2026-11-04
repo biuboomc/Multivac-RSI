@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "openrlhf",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:user_images}:rsiplat-openrlhf-0112-20261104",
+      "requirements": "resolved/openrlhf/requirements.lock",
+      "wheelhouse": "resolved/openrlhf/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "openrlhf",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import openrlhf; print(openrlhf.__name__)"
+      ],
+      "packages": {
+        "openrlhf": "0.11.2",
+        "deepspeed": "0.19.6",
+        "transformers": "5.15.0",
+        "ray": "2.55.0",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

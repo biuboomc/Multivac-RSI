@@ -144,17 +144,25 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "upstream's pins agree with each other"),
     LibraryEntry("train", "unsloth", "unslothai/unsloth",
                  "memory- and speed-oriented fine-tuning and post-training",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU "
                        "base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 "
                        "checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to "
                        "6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the "
                        "triton_kernels and xformers it expects do not match this base and it "
                        "declined to patch the MLP autograd, so no speed or memory claim "
-                       "follows from this run (docs/evidence/2026-10-31-library-locks.json)"),
+                       "follows from this run (docs/evidence/2026-10-31-library-locks.json)"
+                       " An image now carries it: 2026.10.11 built from the digest-pinned GPU base with the lock's 1"
+                       "7 wheels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04"
+                       "-training-images-pushed.json). As with openrlhf the re-resolution produced the same 17 wheel"
+                       "s and a different requirements_sha256 from the lock's, so a pinned dependency moved since 20"
+                       "26-10-31 and the 2026-10-31 wheelhouse was not kept to say which. Its probe reads the instal"
+                       "led version instead of importing unsloth, because unsloth's import refuses a machine with no"
+                       " NVIDIA GPU and prepare probes on the control host -- so this receipt says the image carries"
+                       " unsloth, not that unsloth runs in it. Still no platform training adapter."),
     LibraryEntry("train", "trl", "huggingface/trl",
                  "post-training components: SFT, DPO, GRPO",
-                 status="image_prepared",
+                 status="smoke_verified", entrypoint="rsiplat.trainers.trl:TrlSftAdapter",
                  notes="1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with"
                        " torch==2.9.1+cpu; an SFTTrainer run with no network at all took a"
                        " 134,515,008-parameter model through twelve supervised steps, loss"
@@ -164,17 +172,68 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " adapter, so no run configuration can select it by name"
+                       " An adapter now exists, rsiplat.trainers.trl:TrlSftAdapter, registered in default_training_r"
+                       "egistry beside llamafactory and ms-swift and built to the same contract, because TRL takes t"
+                       "he same kind of input: trl sft --config <file> is a real entry point, TrlParser reads the fi"
+                       "le with yaml.safe_load and spreads its keys over the four dataclasses the sft script takes, "
+                       "so the recipe is one flat document the adapter writes and binds. It binds model_name_or_path"
+                       ", dataset_name, output_dir and push_to_hub, pins HF_HUB_OFFLINE in the plan environment, and"
+                       " refuses three things that are TRL own: the DatasetMixtureConfig datasets field, because mai"
+                       "n prefers it over dataset_name and only warns, so a recipe that set it would train on a Hub "
+                       "mixture while the hash-verified dataset input went unread; a recipe env key, because TrlPars"
+                       "er pops env and exports every key in it; and a dataset_train_split other than train, because"
+                       " one data file loads as a single split. validate_result reads the output root rather than a "
+                       "checkpoint directory, because main ends with trainer.save_model(output_dir). tests/test_trl_"
+                       "training.py covers it, 24 tests on real CPU leases with the library stubbed."
+                       " On 2026-11-04 the adapter itself ran end to end on one H200 through the real platform path:"
+                       " scripts/adapter_smoke_platform.py built the rjob backend from the site profile, registered "
+                       "the checkpoint and the dataset directory as artifacts, called adapter.prepare and then adapt"
+                       "er.train with the training service out of host.agent_context(), so the lease, the confined t"
+                       "ransfer, the frozen training bootstrap, the output download and the release are all the plat"
+                       "form's own (artifacts/adapter-smoke/trl.json, job adpsmoke-trl-20261104-132919-dabd36-601522"
+                       "89). The checkpoint is Qwen3-4B-Instruct-2507, 8,060,896,487 bytes, sha256 2c2a34fc, the sam"
+                       "e one the ms-swift smoke used. exit 0, the lease released and terminal, 328.6s wall for the "
+                       "whole stage, and TRL's own report is six steps in a 2.824s train_runtime at 2.125 steps/s wi"
+                       "th train_loss 4.873. The collected output is at the ROOT of the output directory, not in a c"
+                       "heckpoint directory, because trl.scripts.sft.main ends with trainer.save_model(output_dir): "
+                       "adapter_config.json naming peft 0.21.2, lora_alpha 16, r 8 over q/k/v/o, beside a 23,631,240"
+                       "-byte adapter_model.safetensors of 288 tensors and 5,898,240 parameters -- a rank-8 LoRA ove"
+                       "r 36 layers, which is what the recipe asked for and what validate_result required. The loss "
+                       "over those six steps goes 4.741, 4.378, 4.775, 3.782, 5.544, 6.018: that is noise on 24 rows"
+                       ", not learning, exactly as ms-swift's own six steps were. Two defects had to be fixed first "
+                       "and neither could have been found without a real run, because the contract tests stub the li"
+                       "brary. The dataset was bound as one JSON Lines file, the way ms-swift has to have it, and da"
+                       "tasets 5.1.0 refuses a path to a single data file -- all four combinations were then measure"
+                       "d in the image: a file path fails and a directory holding that same file loads as one train "
+                       "split, under either name -- so the first attempt leased a card, transferred 8 GB of checkpoi"
+                       "nt and died in load_dataset before the model was touched. The second attempt got the model o"
+                       "nto the device and the progress bar to 0/6 and died in triton/runtime/cache.py with Invalid "
+                       "cross-device link, the Landlock ABI 1 rename behaviour this platform already carries a fix f"
+                       "or; the adapter now takes the same triton_cache_manager option pinned_program has. What one "
+                       "run does not show is most of why TRL would be chosen: DPO, GRPO, KTO, RLOO and the reward tr"
+                       "ainer are separate subcommands with their own configuration dataclasses and none was run, th"
+                       "ere is no multi-device or deepspeed path here, the 2026-10-31 CPU image and its torch 2.9.1+"
+                       "cpu were not what ran -- this is a new GPU-base image that also had to pull numpy to 2.5.4, "
+                       "because trl's pyarrow 26.0.1 checks for numpy>=2.0 at import and the base carries 1.26.4 -- "
+                       "and no inference adapter here consumes a PEFT adapter directory yet, so the candidate this p"
+                       "roduces cannot be fed to one."),
     LibraryEntry("train", "verl", "volcengine/verl",
                  "distributed RL post-training: rollout, reward, policy update",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; "
                        "on one H200 its own PPO clip objective drove 10 steps on the real 14B "
                        "Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from "
                        "1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really "
                        "moved. Only the algorithm core ran: ray, the FSDP and Megatron "
                        "workers and the rollout engine need more than one GPU "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "(docs/evidence/2026-10-31-library-locks.json)"
+                       " An image now carries it: 0.9.1 built from the digest-pinned GPU base with the lock's 9 whee"
+                       "ls, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-train"
+                       "ing-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exactl"
+                       "y. One thing the image makes explicit that the lock's note did not: verl's lock moves transf"
+                       "ormers from the base's 5.2.0 to 5.10.4, so this layer is not shareable with a library pinned"
+                       " to the base's own transformers. Still no platform training adapter."),
     LibraryEntry("train", "dare", "yjyddq/DARE",
                  "diffusion language model training and alignment",
                  status="library_locked",
@@ -196,14 +255,19 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("train", "openrlhf", "OpenRLHF/OpenRLHF",
                  "RLHF and agent RL organized over Ray",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; "
                        "on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a "
                        "rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 "
                        "at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes "
                        "a different signature in this version and the ray actor/critic/reward "
                        "topology it exists to orchestrate needs more than one GPU "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "(docs/evidence/2026-10-31-library-locks.json)"
+                       " An image now carries it: 0.11.2 built from the digest-pinned GPU base with the lock's 16 wh"
+                       "eels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-tra"
+                       "ining-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exac"
+                       "tly. As with verl the image makes a conflict explicit: openrlhf's lock moves transformers to"
+                       " 5.15.0 and adds deepspeed 0.19.6 and ray 2.55.0. Still no platform training adapter."),
     LibraryEntry("train", "roll", "alibaba/ROLL",
                  "reinforcement learning for large models across post-training flows",
                  status="library_locked",
@@ -248,23 +312,36 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "PYTHONPATH the way the dare row does it"),
     LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",
                  "large-scale pretraining with model and pipeline parallelism",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="megatron-core 0.20.0 locked to a single hashed wheel against the "
                        "digest-pinned GPU base, which needs nothing added; on one H200 a "
                        "GPTModel built from its transformer-engine-free local layer spec took "
                        "24 optimizer steps at tensor and pipeline parallel degree 1, loss 7.1 "
                        "to 0.033 at 19,073.8 train tokens/s. None of the parallelism it is "
                        "chosen for, and no transformer_engine path, was exercised "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "(docs/evidence/2026-10-31-library-locks.json)"
+                       " An image now carries it: 0.20.0 built from the digest-pinned GPU base with the lock's one w"
+                       "heel, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-tra"
+                       "ining-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exac"
+                       "tly, so what the image carries is what the H200 result was measured against. Still no platfo"
+                       "rm training adapter, so no run configuration can select it by name, and megatron-core ships "
+                       "no CLI: an adapter for it has to drive the library through a program rather than a configure"
+                       "d command line, which is what llamafactory and ms-swift both have and this does not."),
     LibraryEntry("train", "litgpt", "Lightning-AI/litgpt",
                  "pretraining, fine-tuning and deployment recipes",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.5.13 locked to 9 hashed wheels against the digest-pinned GPU base, "
                        "and the only GPU lock so far that changes nothing the base already "
                        "carries; on one H200 its own 162,322,944-parameter GPT took 24 "
                        "optimizer steps, loss 10.9252 to 0.006 and next-token accuracy to 1.0 "
                        "at 31,769.9 train tokens/s. No checkpoint was converted "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "(docs/evidence/2026-10-31-library-locks.json)"
+                       " An image now carries it: 0.5.13 built from the digest-pinned GPU base with the lock's 9 whe"
+                       "els, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-trai"
+                       "ning-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exact"
+                       "ly. The first push attempt failed on the probe rather than the build: litgpt exposes no __ve"
+                       "rsion__, so the smoke command had to read the installed version through importlib.metadata. "
+                       "Still no platform training adapter."),
     # -- inference ---------------------------------------------------------
     LibraryEntry("infer", "vllm_batch", "vllm-project/vllm",
                  "high-throughput batch generation on a frozen checkpoint",

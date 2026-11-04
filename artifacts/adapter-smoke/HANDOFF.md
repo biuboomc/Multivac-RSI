@@ -152,3 +152,121 @@ the receipts are committed under `artifacts/adapter-smoke/`.
 One thing to know before reusing this: a `--run-root` that already holds a
 `run/` from a previous attempt was always cleared first, so resuming into one
 is untested.
+
+## 2026-11-04: the training-contract adapters, and two things that blocked them
+
+Four agents were using the `adpsmoke-` prefix on this day, so **nothing here may
+be acted on by prefix** — only by the exact job names below. `rjob` also
+rewrites an underscore in a job name (`adpsmoke-megatron_lm-…` comes back as
+`adpsmoke-megatron-lm-…`), and `rjob list` / `get` / `delete` cannot see a job
+outside the current `KUBEBRAIN_NAMESPACE`: a CPU-pool job is invisible, and
+`rjob delete` answers "non-existent" for it, unless `KUBEBRAIN_NAMESPACE` is
+set to the CPU namespace first.
+
+### The jobs this work created
+
+| job | pool | what happened |
+| --- | --- | --- |
+| `adpsmoke-trl-20261104-123740-2ad4e9-61913656` | CPU | refused before the lease: `cannot resolve trusted worker interpreter`, because the driver had no `--worker-python` flag yet. Stopped, holds nothing. |
+| `adpsmoke-trl-20261104-124130-a0ccb2-93905590` | CPU | provisioned in 62s, worker printed `RSI_RJOB_WORKER_OK`, then the backend refused the lease with `cannot resolve physical worker interpreter`. This is the sshd finding below. Stopped, holds nothing. |
+
+Both are `Stopped`, so neither holds a device. They are kept rather than deleted
+because they are the evidence for the finding below; delete them with
+`KUBEBRAIN_NAMESPACE` set to the CPU namespace when that is no longer wanted.
+
+### The CPU pool refused the lease because `namespace` and `ssh_namespace` are two options
+
+Three measurements, in this order. The first two each looked like the answer and
+the first one would have condemned twelve images that are probably fine.
+
+**First.** The image `prepare` derives from `python:3.12-slim` carries no
+openssh at all — `dpkg -l | grep -c openssh` is 0, there is no `/etc/ssh` and
+no `sshd` user — while the GPU base has openssh's own package. The lease of
+that image was refused at `cannot resolve physical worker interpreter`
+(`adpsmoke-trl-20261104-124130-a0ccb2-93905590`: provisioned in 62s, the worker
+printed `RSI_RJOB_WORKER_OK`, then refused). That reads exactly like the
+missing openssh.
+
+**Second.** The same smoke, the same CPU pool, a GPU-base-derived trl image
+that *does* have openssh: refused at the step before,
+`cannot resolve trusted worker interpreter`. Those are the two consecutive
+steps of `rjob_rlaunch._channel_for` — `bash -lc 'command -v python3'` over the
+replica's ssh, then `readlink -f` on what it returns — and both failures are
+that ssh exec returning nothing. So openssh is a real difference between the
+bases and it is not the cause.
+
+**Third, and this is the cause.** In the rjob backend `namespace` (where the
+job is submitted) and `ssh_namespace` (where the pod is addressed) are
+independent options, and this site profile's `rjob_ssh_namespace` is **not**
+the CPU pool's namespace. Submitting into the CPU namespace while addressing
+the pod in the site's namespace cannot reach it; the two messages above are
+just the first two steps that need that ssh. Moving the same image and the same
+adapter to the GPU pool — whose namespace *is* the site profile's — leased,
+transferred, executed and released without touching anything else.
+
+So this was the caller configuring two namespaces inconsistently, not a
+property of the image. What a CPU-pool lease needs is a way to pass the ssh
+namespace as well as the submit namespace.
+
+What is still true and independent of all three: no `prepare`-built image had
+ever been leased before this. The three smokes that passed on 2026-11-02 leased
+the GPU base with the library in a mounted offline venv. After this one, a
+GPU-base-derived `prepare` image has been leased; the twelve CPU images built
+on `python:3.12-slim` still have not, and the openssh difference is a reason to
+expect trouble there rather than a measurement of it.
+
+### What trl needed instead
+
+trl 1.17.1 and peft 0.21.2 resolved against the GPU base, which also had to
+pull numpy forward: trl's `pyarrow` 26.0.1 checks `numpy >= 2.0` at import and
+the base carries 1.26.4. pip's resolver cannot see that, because pyarrow's
+metadata says only `numpy>=1.16.6`; the image build fails at the version probe
+with `ImportError: pyarrow requires NumPy 2.0 or newer, found 1.26.4`. The
+descriptor pair is `examples/framework_images/resolve_trl_gpu.json` and
+`prepare_trl_gpu.json`, and the smoke fragment is
+`examples/adapter_smoke/trl.json`.
+
+### Three flags the driver gained
+
+`scripts/adapter_smoke_platform.py` could not reach a CPU-only library image at
+all before this. `--namespace` passes the CPU pool's Kubernetes namespace, which
+the backend always took; `--train-gpu 0` lets the role table grant a TRAIN lease
+with no GPU; `--worker-python` names the interpreter for an image whose login
+shell PATH has no `python3`.
+
+### What happened (filled in afterwards, 2026-11-04)
+
+`trl` is `smoke_verified`. Four leases in all, one at a time, every one of them
+named below; nothing was deleted, because the first three are the evidence for
+the two adapter defects and the namespace finding.
+
+| job | pool | result |
+| --- | --- | --- |
+| `adpsmoke-trl-20261104-123740-2ad4e9-61913656` | CPU | refused before the lease: the driver had no `--worker-python` yet |
+| `adpsmoke-trl-20261104-124130-a0ccb2-93905590` | CPU | refused at `cannot resolve physical worker interpreter` — the namespace finding above |
+| `adpsmoke-trl-20261104-131142-a06c72-2970423` | GPU | leased, transferred, ran; died in `datasets.load_dataset` on a single-file dataset path |
+| `adpsmoke-trl-20261104-132319-74c81a-327742` | GPU | model on the device, progress bar at 0/6, died on the Triton cross-directory rename |
+| `adpsmoke-trl-20261104-132919-dabd36-60152289` | GPU | **exit 0**, 328.6s for the stage, lease released and terminal |
+
+The passing run's numbers, from TRL's own report and from the collected
+artifact rather than from the driver: six steps in a 2.824s `train_runtime` at
+2.125 steps/s, `train_loss` 4.873, and the loss over the six steps going
+4.741, 4.378, 4.775, 3.782, 5.544, 6.018 — noise on 24 rows, not learning,
+exactly as ms-swift's own six steps were. The output is at the **root** of the
+output directory and not in a `checkpoint-<step>` directory, because
+`trl.scripts.sft.main` ends with `trainer.save_model(output_dir)`:
+`adapter_config.json` naming peft 0.21.2, `lora_alpha` 16 and `r` 8 over
+q/k/v/o, beside a 23,631,240-byte `adapter_model.safetensors` of 288 tensors
+and 5,898,240 parameters — a rank-8 LoRA over 36 layers.
+
+That root-saved shape is also why this script's receipt reported
+`checkpoints: [], files: []` for a run that had saved a 288-tensor adapter: the
+summariser was written for ms-swift's `checkpoint-<step>` layout. It now
+reports whichever of the two the output has, and reads a PEFT adapter's tensor
+count and parameter total out of the safetensors header, because that is the
+number anyone reading the receipt wants.
+
+One more thing to know before reusing this: the driver writes the receipt
+itself, and its traceback and run paths name the deployment's own roots, so a
+receipt that is going to be committed has to be rewritten with `{site:NAME}`
+first — `scripts/site_leak_check.py` catches it, and it caught it twice here.

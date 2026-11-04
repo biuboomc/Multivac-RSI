@@ -26,6 +26,16 @@ def default_training_registry():
         kwargs={name:configuration[name] for name in ('dependencies','python','command','env') if name in configuration}
         return MsSwiftAdapter(LeaseSpec(role=Role.TRAIN,**lease),configuration['version'],**kwargs)
     registry.register('training','ms_swift',swift_factory)
+    def trl_factory(configuration):
+        from rsiplat.trainers.trl import TrlSftAdapter
+        allowed={'adapter','lease','version','dependencies','python','command','env','required_algorithms',
+            'triton_cache_manager'}
+        if set(configuration)-allowed:raise ValueError('unknown TRL configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or 'role' in lease:raise ValueError('training lease contains resource fields; role is fixed')
+        kwargs={name:configuration[name] for name in ('dependencies','python','command','env','triton_cache_manager') if name in configuration}
+        return TrlSftAdapter(LeaseSpec(role=Role.TRAIN,**lease),configuration['version'],**kwargs)
+    registry.register('training','trl',trl_factory)
     def method_factory(configuration):
         from rsiplat.trainers.python_method import PythonMethodAdapter
         allowed={'adapter','lease','algorithm','entrypoint','output_subdir','required_output_files',

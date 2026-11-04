@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "verl",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:user_images}:rsiplat-verl-091-20261104",
+      "requirements": "resolved/verl/requirements.lock",
+      "wheelhouse": "resolved/verl/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "verl",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m, verl as lib; print(lib.__name__, m.version('verl'))"
+      ],
+      "packages": {
+        "verl": "0.9.1",
+        "transformers": "5.10.4",
+        "tensordict": "0.10.0",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}
