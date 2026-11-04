@@ -50,9 +50,18 @@
 git clone <repo> && cd <repo>
 python -m venv .venv && . .venv/bin/activate
 pip install -e .[dev]
-python -m pytest -q
+TMPDIR=/some/large/tmp python3 -m pip wheel --no-deps . -w /tmp/rsiplat-wheel  # 生成 src/rsiplat.egg-info
+python -m pytest
 rsiplat-run examples/run_configs/library_arc_cpu.json --check
 ```
+
+**那一行 `pip wheel` 不能省。** 一个刚 clone 出来的工作区没有 `src/rsiplat.egg-info`
+（它是构建 wheel 的副产物，而且在 `.gitignore` 里），缺了它平台一个 entry point 都解析
+不出来，约 88 个测试失败，失败的样子像是代码坏了。不要改用 `pip install -e .` 生成它，
+也不要加 `--no-build-isolation`——除非这台机器的 `setuptools` 已经 ≥68，否则会静默
+构建出一个 `UNKNOWN-0.0.0` 的 wheel、不生成 egg-info，退出码还是 0。
+跑 `pytest` 时不要加 `-q`：配置里的 `addopts` 已经不带它，自己再加一个会变成 `-qq`，
+那样连最后那行 `N passed in Xs` 都不打印。详见[已知问题](KNOWN_ISSUES.md)第 3 条。
 
 测试只用本地替身和 mock 后端，不访问集群、不调用模型。测试规则见 [TEST_SAFETY.md](TEST_SAFETY.md)。
 
@@ -257,13 +266,13 @@ my-cluster = "my_package.compute:backend_factory"
 | `dsh` | 默认 | DeepSeek Harness SDK；Landlock ABI 1 的内核上设 `RSI_DSH_FILE_TOOLS=shell` |
 | `claude-code` | `agent_claude_code` | 需要含 Claude Code 的 worker 镜像（`docker/agent-runner/Dockerfile.claude-code`） |
 | `codex` | `agent_codex` | Responses 协议；托管 web search 默认关闭 |
-| `opencode` / `pi` | — | 开源 harness |
+| `opencode` / `pi` | — | 开源 harness。**适配了、注册了、探针能起，零次运行、零个示例配置**，见 [r1 发布说明](RELEASE_NOTES.md)第 3 条 |
 
 换 harness 或模型只叠加配置片段，不改任务：
 
 ```bash
-python scripts/launch_example.py --site examples/sites/my-site.json \
-    rsibench_aime26_configured my-run --patch agent_codex --check-only
+python scripts/launch_example.py rsibench_aime26_configured my-run \
+    --patch agent_codex --check-only
 ```
 
 ### 5.3 Worker 镜像
@@ -342,7 +351,7 @@ worker 与控制器之间应是受信网络，或由部署环境提供加密通�
 4. 数据准备脚本只在本地读写，不在任务包里写站点路径；生成的数据用 `SHA256SUMS` 固定，运行配置只 pin
    这份摘要。
 
-**完成标准**：`python -m pytest -q tests/test_launch_example.py` 通过（其中
+**完成标准**：`python -m pytest tests/test_launch_example.py` 通过（其中
 `test_committed_examples_carry_no_site_values` 检查提交的配置里没有站点值）；`--check-only` 通过。
 
 ## 8. 启动、观察、回收
@@ -358,8 +367,9 @@ python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
 启动：
 
 ```bash
-python scripts/launch_example.py --site examples/sites/my-site.json <example> <run_id> --check-only
-python scripts/launch_example.py --site examples/sites/my-site.json <example> <run_id> [--patch FRAGMENT ...]
+python scripts/launch_example.py <example> <run_id> --check-only
+python scripts/launch_example.py <example> <run_id> [--patch FRAGMENT ...]
+# 默认用本机 ~/.config/rsiplat/site.json；要指定别的才加 --site <路径>
 ```
 
 启动器把已提交的 HEAD 归档为只读快照（未提交的改动不会生效），绑定站点值，先做插件检查，再启动控制器。

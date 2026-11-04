@@ -20,6 +20,37 @@ L0 运行（Agent：GPQA 造数据 → 训练 MiniCPM → 提交评测）
   是否归因由 Agent 自己判断。
 * hold 期间 L0 的网关拒绝开始新一轮（错误码 `layer_review`）；`eval.wait` 等观察操作照常。
 
+## 分层不是平台组件
+
+分层是 `rsiplat.loop_operations` 里的**一个注册算法对象**
+（`src/rsiplat/loop_operations/layer.py`），和任务包自带的操作用同一种方式被选中、
+解析、调用、记账。`layers.py` 已经退役，它那套自己的协调器、自己的 entry point 组和
+一个什么都不评的评测条目，描述的不是平台的能力，而是改进一样东西的一种方法——
+那正是算法。`rsiplat.loop_structure` 早就说清了一个层是什么：**一个覆盖整圈循环、
+内部是另一圈循环（`newloop`）的操作**，所以它不需要自己的机制。`declare()` 就是把
+这句话渲染成 `LoopStructure`：上层 Lk 是 change 填充上的一个 `newloop`（它覆盖
+change 和 experiment——下层运行就是上一层眼里的「改」和「试」），加上
+experiment→observe 上的一个操作（轮次边界就是这处连接）。
+
+留在平台里的只有 `src/rsiplat/layer_link.py`，理由只有一个：
+**一个层栈每层是一个操作系统进程。** L(k−1) 是一个带自己 Agent、自己 Gate、自己
+评测会话的子运行，Lk 的 runner 走不进它的位置——那些位置正在另一个进程里由另一个
+Agent 走。所以**声明会递归，执行不会压扁成一次**：最内层那圈在 Lk 这边是空结构，
+对它跑一圈什么也不执行，这是对的而不是桩；Lk 真正拿到的是下层的轮次和结果
+（`lower_rounds`、`lower_result`），它们声明在结构的 `available` 里，因为那是「这一圈
+开始时就已经在手上的名字」。`layer_link` 就是这个跨越本身：在子控制 socket 上持有和
+放行边界、把 harness 装进下层 Agent 绑定的工作区、授予进它的租约的 ssh。这些是设备和
+租约的事，不是算法的事。
+
+## 机制是通的，收益没有被证明
+
+层栈按声明跑起来、层按轮次边界自上而下激活、上层真的改写了下层的 harness 并被下一轮
+读到——这些有运行为证。**分层有没有收益是另一个问题，它没有被证明**：全平台只有一个
+任务做过配对比较，那个任务上一共四个有效种子，分层相对它配对对照的优势大约是单臂
+种子间噪声的五分之一，而且在那个任务上 gate 上赢的那一臂在 held-out 上输了。
+数字、算法和核对方式见 [r1 发布说明](RELEASE_NOTES.md)第 1 条。本页其余部分描述机制，
+不要读成效果。
+
 ## 激活（每层可配置）
 
 `layers[k-1].activation` 决定 Lk 在哪些边界行动：
@@ -65,7 +96,13 @@ options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处�
 所有上层共用同一种 harness。L0 的任务 harness 从不向上传播。上层在下一次简报中
 看到自己的 harness 被谁、在哪一轮改动。关闭后各层 harness 互不影响。
 
-## 配置（`layer` 评测插件）
+## 配置（`layer` 这个名字登记在评测组里，但它什么都不评）
+
+每个层栈配置一直写 `evaluation.plugin = "layer"`，所以这个名字必须继续能解析。它在
+`rsiplat.task_evaluations` 里登记的角色是 `selection`——**它不打分**：它把层栈的声明交
+给注册的算法对象（`rsiplat.loop_operations.layer`），并注册一个对每个请求都拒绝的评测
+目标，因为基础任务的那些轮次就是整个栈唯一的评测。角色写在 entry point 自己身上，就是
+为了不让读到这个名字的人以为它是个评测器。
 
 ```json
 "evaluation": {"plugin": "layer", "options": {
@@ -114,7 +151,7 @@ Worker 读评测进度（`eval.status`）时若与 Host 的连接在回复前断
 `examples/multilayer/layer/harness`。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa <run_id>
+python scripts/launch_example.py layered_gpqa <run_id>   # 默认用本机的站点配置
 ```
 
 运行产物：每层 `control/layer/{history.json,activations.jsonl,versions/}`，工作区
