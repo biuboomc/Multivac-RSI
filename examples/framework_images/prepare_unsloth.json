@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "unsloth",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:user_images}:rsiplat-unsloth-20261011-20261104",
+      "requirements": "resolved/unsloth/requirements.lock",
+      "wheelhouse": "resolved/unsloth/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "unsloth",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m; print(m.version('unsloth'), m.version('unsloth_zoo'))"
+      ],
+      "packages": {
+        "unsloth": "2026.10.11",
+        "unsloth-zoo": "2026.11.1",
+        "peft": "0.21.2",
+        "trl": "1.15.0",
+        "xformers": "0.0.35",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

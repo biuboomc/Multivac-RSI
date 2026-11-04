@@ -67,6 +67,15 @@ def arguments():
     parser.add_argument("--private-machine", default="",
                         help="scheduler private-machine selector; empty emits no flag, "
                              "which is what a shared pool group requires")
+    parser.add_argument("--worker-python", default="",
+                        help="absolute interpreter the backend may trust inside this image; "
+                             "empty lets it probe, which fails on an image without a login "
+                             "shell PATH to python3")
+    parser.add_argument("--namespace", default="",
+                        help="Kubernetes namespace to submit into; empty leaves the flag off, "
+                             "which is what the GPU pool wants and what the CPU pool does not")
+    parser.add_argument("--train-gpu", type=int, default=1,
+                        help="GPUs the TRAIN role may hold; 0 for a CPU-only library image")
     parser.add_argument("--job-prefix", default="adapter-smoke")
     parser.add_argument("--control-python", default="/usr/bin/python3",
                         help="control-plane interpreter that can import the scheduler SDK")
@@ -105,8 +114,9 @@ def main():
         compute_mode=ComputeMode.INTERACTIVE_WORKER,
         budget=BudgetSpec(wall_s=args.wall_s, gpu_s=float(args.wall_s), llm_tokens=0,
                           lease_count=4, max_concurrent_leases=1,
-                          max_gpu_per_lease=1, max_concurrent_gpus=1),
-        roles=dev_open_role_table(train_gpu=1), isolation_label="dev-open")
+                          max_gpu_per_lease=max(args.train_gpu, 1),
+                          max_concurrent_gpus=max(args.train_gpu, 1)),
+        roles=dev_open_role_table(train_gpu=args.train_gpu), isolation_label="dev-open")
 
     options = rjob_options(site)
     if args.charged_group:
@@ -116,6 +126,9 @@ def main():
         raise SystemExit("the adapter configuration must name the lease image")
     backend = RjobRlaunchBackend(
         **{**options, "image": image}, private_machine=args.private_machine,
+        namespace=args.namespace,
+        **({"worker_python_by_image": {image: args.worker_python}}
+           if args.worker_python else {}),
         rsi_host_root=args.rsi_host_root.resolve(), automount_service_account_token=False,
         control_python=args.control_python, workspace_mode=0o777,
         # CUDA writes thread names under /proc; the same compatibility the

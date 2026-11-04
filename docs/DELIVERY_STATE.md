@@ -13,12 +13,12 @@
 
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
-| 训练 | **2** | 13 |
+| 训练 | **3** | 13 |
 | 推理 | **3** | 10 |
 | 评测 | **11** | 22 |
-| 合计 | **16** | 45 |
+| 合计 | **17** | 45 |
 
-训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
+训练是 `llamafactory`、`ms_swift` 和 `trl`（后者 `adapter_unverified`），推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
 加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`deepeval`）。
@@ -32,6 +32,25 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
 那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
 
+`trl` 是 2026-11-04 写的，`adapter_unverified`：契约测过了（24 个用例，真 CPU lease、
+库打桩），缺的是一次真跑，而缺口不在代码里。2026-10-31 推上去的那个 trl 镜像
+是从 `python:3.12-slim` 派生的，而那个基座里 openssh 一个包都没有，rjob 后端要 ssh 进
+replica 才能做受限传输，所以这个镜像**探得过版本、却 lease 不了**
+（job `adpsmoke-trl-20261104-124130-...`：provisioning 62 秒、worker 报了
+`RSI_RJOB_WORKER_OK`，然后后端在 `cannot resolve physical worker interpreter` 上拒掉）。
+这件事对 2026-10-31 那一批 CPU 镜像一样成立——它们没有一个被 lease 过，之前三次跑成的
+适配器 smoke 用的都是 GPU 基座加一个挂进来的离线 venv。改到 GPU 基座上重建也还差一步，
+而且是量出来的：trl 的依赖里 pyarrow 26.0.1 在 import 时要 numpy >= 2.0，这个基座带的是
+1.26.4，pip 的 resolver 看不出来，因为 pyarrow 的 metadata 只写 `numpy>=1.16.6`。
+
+同一天另外五个训练库拿到了镜像（`megatron_lm`、`litgpt`、`verl`、`openrlhf`、`unsloth`，
+digest 和探到的版本见
+[`evidence/2026-11-04-training-images-pushed.json`](evidence/2026-11-04-training-images-pushed.json)），
+所以它们从 `library_locked` 走到了 `image_prepared`，仍然都还差一个适配器。
+其中 `megatron_lm`、`litgpt`、`verl` 三项的重解析复现了 2026-10-31 那份锁自己的
+`requirements_sha256`，`openrlhf` 和 `unsloth` 没有：轮子数一样（16 和 17），哈希不同，
+说明有钉死的依赖在这两周里动过，而 2026-10-31 的 wheelhouse 没留下来，所以说不出是哪一个。
+
 `deepeval` 是同一天写的第四个，状态是 `adapter_unverified`——有代码、运行配置能按名字选它、
 契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
 那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10，
@@ -44,7 +63,7 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
 
-## 二、另外 12 个库：有锁、有真结果、还没有适配器
+## 二、另外 7 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -52,10 +71,10 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 8（`dare`、`litgpt`、`megatron_lm`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
+| 训练 | 3（`dare`、`roll`、`slime`） |
 | 推理 | 1（`ray_serve`） |
 | 评测 | 3（`lmms_eval`、`promptfoo`、`vlmevalkit`） |
-| 合计 | **12** |
+| 合计 | **7** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。

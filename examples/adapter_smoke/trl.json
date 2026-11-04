@@ -1,0 +1,33 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "trl",
+      "version": "1.17.1",
+      "required_algorithms": [
+        "sft"
+      ],
+      "python": "/usr/local/bin/python",
+      "lease": {
+        "image": "{site:user_images}@sha256:e5048e0f49d67739e115919e364c6956bc5cd2af2e6e27f7d0db4f08ff786902",
+        "timeout_s": 10800,
+        "gpu": 0,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "dependencies": {
+        "trl": "1.17.1",
+        "transformers": "5.22.1",
+        "torch": "2.9.1+cpu",
+        "accelerate": "1.15.0",
+        "peft": "0.21.2"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "OMP_NUM_THREADS": "4"
+      }
+    }
+  }
+}

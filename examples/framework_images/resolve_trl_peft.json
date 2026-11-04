@@ -1,0 +1,12 @@
+{
+  "base_image": "{site:user_images}@sha256:9fc08af867fa5a36b546ca49dbaa68554c920aceb5d5a19ba6694d17a05ee054",
+  "python": "/usr/local/bin/python",
+  "packages": {
+    "peft": "0.21.2"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "extra_index_urls": [
+    "https://download.pytorch.org/whl/cpu"
+  ],
+  "output_dir": "resolved/trl-peft"
+}

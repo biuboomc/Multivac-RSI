@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "litgpt",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:user_images}:rsiplat-litgpt-0513-20261104",
+      "requirements": "resolved/litgpt/requirements.lock",
+      "wheelhouse": "resolved/litgpt/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "litgpt",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m, litgpt as lib; print(lib.__name__, m.version('litgpt'))"
+      ],
+      "packages": {
+        "litgpt": "0.5.13",
+        "lightning": "2.6.6",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

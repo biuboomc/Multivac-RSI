@@ -1,0 +1,21 @@
+{
+  "adapter": "trl",
+  "kind": "training",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": false,
+  "timings_s": {
+    "model_artifact": 25.1,
+    "lease_and_run": 85.3
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "capability": "trl",
+  "plan_sha256": "bdc4fefd8ccf1145a0b8f3369f3e8dce774c802388d458e59fe0a831474033a7",
+  "plan_metadata": {
+    "recipe_sha256": "06d385500a8de34e819d580217a0ab43aeb54157ef71e82a4591fa800c58ee03",
+    "output_format": "peft-adapter"
+  },
+  "error": "BackendError: cannot resolve physical worker interpreter",
+  "traceback": "Traceback (most recent call last):\n  File \"{site:rsi_root}/source/code/adptrain-wt/scripts/adapter_smoke_platform.py\", line 190, in main\n    result = stage(\"lease_and_run\", lambda: adapter.train(\n  File \"{site:rsi_root}/source/code/adptrain-wt/scripts/adapter_smoke_platform.py\", line 105, in stage\n    return work()\n  File \"{site:rsi_root}/source/code/adptrain-wt/scripts/adapter_smoke_platform.py\", line 190, in <lambda>\n    result = stage(\"lease_and_run\", lambda: adapter.train(\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/trainers/trl.py\", line 270, in train\n    return self.validate_result(service.run_plan(plan,parent=parent),artifacts=artifacts)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/services.py\", line 153, in run_plan\n    for name,ref in plan.input_refs().items():self._compute.put(lease,ref,plan.input_path(name))\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/service_scope.py\", line 89, in call\n    with self._gateway.service_access_context(self._access):return target(*args,**kwargs)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/client.py\", line 89, in put\n    self._gw.put(lease, src, dst, requester=self._requester)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/gateway.py\", line 1171, in put\n    self.backend.copy_in(h, str(host_path), dst)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/device_runtime.py\", line 642, in copy_in\n    self._call(\"compute.copy_in\", {\"handle\": h, \"src\": str(src), \"dst\": str(dst)})\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/device_runtime.py\", line 621, in _call\n    return self.runtime.call(capability_id, arguments)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/device_runtime.py\", line 283, in call\n    raise failure\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/device_runtime.py\", line 365, in _execute\n    result, evidence = self._dispatch(run_id, capability[\"capability_id\"], arguments)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/device_runtime.py\", line 470, in _dispatch\n    method(Handle(handle), arguments[\"src\"], arguments[\"dst\"], **self._transfer(run_id, method))\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/backends/rjob_rlaunch.py\", line 1109, in copy_in\n    self._wait_running(job)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/backends/rjob_rlaunch.py\", line 754, in _wait_running\n    self._check_credential_boundary(job)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/backends/rjob_rlaunch.py\", line 769, in _check_credential_boundary\n    channel = self._channel_for(job)\n  File \"{site:rsi_root}/source/code/adptrain-wt/src/rsiplat/compute/backends/rjob_rlaunch.py\", line 883, in _channel_for\n    raise BackendError('cannot resolve physical worker interpreter')\nrsiplat.compute.backend.BackendError: cannot resolve physical worker interpreter\n"
+}

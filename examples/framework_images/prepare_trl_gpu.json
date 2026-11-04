@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "trl",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:user_images}:rsiplat-trl-1171-peft-gpubase-20261104",
+      "requirements": "resolved/trl-gpu/requirements.lock",
+      "wheelhouse": "resolved/trl-gpu/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "trl",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import trl, peft; print(trl.__version__, peft.__version__)"
+      ],
+      "packages": {
+        "trl": "1.17.1",
+        "peft": "0.21.2",
+        "accelerate": "1.15.0",
+        "datasets": "5.1.0",
+        "torch": "2.10.0+cu130",
+        "transformers": "5.2.0",
+        "numpy": "2.5.4"
+      }
+    }
+  ]
+}

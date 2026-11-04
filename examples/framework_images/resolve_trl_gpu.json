@@ -1,0 +1,11 @@
+{
+  "base_image": "{site:gpu_base}",
+  "python": "/usr/bin/python3",
+  "packages": {
+    "trl": "1.17.1",
+    "peft": "0.21.2",
+    "numpy": "2.5.4"
+  },
+  "index_url": "https://pypi.org/simple/",
+  "output_dir": "resolved/trl-gpu"
+}
