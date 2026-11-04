@@ -1,6 +1,6 @@
 # 交付状态：三个契约里有多少库，以及其余的卡在哪
 
-更新：2026-10-31。本文只写量过的数字，每个数字都指向它的证据。
+更新：2026-11-04。本文只写量过的数字，每个数字都指向它的证据。
 目标与验收标准见[平台总目标](PLATFORM_DELIVERY_GOAL.md)；
 逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)。
 
@@ -18,11 +18,12 @@
 | 评测 | **18** | 22 |
 | 合计 | **24** | 45 |
 
-训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
-（`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
-`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 7 个 `smoke_verified`（`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、
-`lm_eval_harness`、`lmms_eval`、`ragas`）。
+训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，
+评测是 8 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、
+`layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）、
+9 个 `smoke_verified`（`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、`lm_eval_harness`、
+`lmms_eval`、`opencompass`、`ragas`、`tau_bench`）
+加 1 个 `adapter_unverified`（`vlmevalkit`）。
 
 `ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
 同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
@@ -32,6 +33,23 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 所以三项现在都是 `smoke_verified`。（这段原来写的是「一次都没有对真模型跑过，因为 GPU job
 没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
 那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
+
+`trl` 是 2026-11-04 写的。到这一跑之前它量了三次，而第三次才是原因，前两次的结论都更大：
+先是 2026-10-31 那个从 python:3.12-slim 派生的镜像被拒在
+`cannot resolve physical worker interpreter`，而那个基座里 openssh 一个包都没有，看起来就是
+这个；然后同一个 CPU 池上一个**有** openssh 的、GPU 基座派生的镜像被拒在同一段解析的前一步；
+最后量出来的是：rjob 后端里 `namespace` 和 `ssh_namespace` 是独立的，而这个站点档案的
+`rjob_ssh_namespace` 不是 CPU 池的 namespace，所以往 CPU 池提 job、按站点 namespace 寻址
+pod，那条 ssh 连不上。换到 GPU 池之后同一个镜像走通了。记下来是因为前两个结论各自都像是答案，
+而其中一个（「`prepare` 建出来的镜像没法 lease」）会把十二个 CPU 镜像一起判错。
+
+同一天另外五个训练库拿到了镜像（`megatron_lm`、`litgpt`、`verl`、`openrlhf`、`unsloth`，
+digest 和探到的版本见
+[`evidence/2026-11-04-training-images-pushed.json`](evidence/2026-11-04-training-images-pushed.json)），
+所以它们从 `library_locked` 走到了 `image_prepared`，仍然都还差一个适配器。
+其中 `megatron_lm`、`litgpt`、`verl` 三项的重解析复现了 2026-10-31 那份锁自己的
+`requirements_sha256`，`openrlhf` 和 `unsloth` 没有：轮子数一样（16 和 17），哈希不同，
+说明有钉死的依赖在这两周里动过，而 2026-10-31 的 wheelhouse 没留下来，所以说不出是哪一个。
 
 `deepeval` 是同一天写的第四个，当时是 `adapter_unverified`：有代码、运行配置能按名字选它、
 契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
@@ -154,7 +172,7 @@ evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接
 `tests/test_packaged_adapters.py` 用三个契约各自的真实校验证明了这一点：
 任务包自带的 trainer 和 inferencer 能被按名字选中并通过契约校验，
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
-所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
+所以**三个契约接受的适配器数量没有上限**，上面的 24 是"已经写好的数量"——其中 23 个到了 implemented 或 smoke_verified，1 个还停在 adapter_unverified。
 
 `vlmevalkit` 是另一种结果，值得单独说：**适配器写完了、48 个测试过了，但它没有被驱动过，
 所以是 `adapter_unverified` 而不是 `smoke_verified`。** 这条行原来记的拦路虎是判分模型
@@ -266,17 +284,31 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 **要一次镜像推送**（`prepare` 会 build+push+probe 一步完成）：
 
-- 已经做完的那部分：2026-10-31 这 15 个库全部拿到了钉死镜像，到了 `image_prepared`。推进的是
+- 已经做完的那部分：2026-10-31 这 17 个库全部拿到了钉死镜像，到了 `image_prepared`。推进的是
   操作者自己的镜像仓库（和 worker 镜像同一个），不是共享的项目仓库。每个 digest、锁的
   sha256、以及从推上去的镜像里探回来的发行包版本，逐条记在
   [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
-  其中 12 个是 `prepare` 一步建+推+探出来的；另外 3 个（`deepspeed`、`browsergym`、`ollama`）
+  其中 14 个是 `prepare` 一步建+推+探出来的；另外 3 个（`deepspeed`、`browsergym`、`ollama`）
   的镜像要带 pip 装不出来的东西——`g++`+`libgomp1`、chromium 运行库加浏览器本体、1.5 GB 的
   服务端二进制——所以是先各自建好、按 digest 推上去，再用
   `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）核对，做法记在
   [库支持矩阵](LIBRARY_SUPPORT.md#自带非-pip-组件的镜像怎么做)。
-  这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十二个硬一层。
-  但到了 `image_prepared` 都不等于能用：这 15 个都还没有适配器，运行配置还不能按名字选它们。
+  这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十四个硬一层。
+  但到了 `image_prepared` 都不等于能用。那份回执里 17 条镜像记录，每一条的 `not_yet` 都带着
+  同一句「no platform adapter: no entry point, so a run configuration cannot select it by name」，
+  而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
+  成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
+  它已经过期了 **7** 条：`deepeval`、`evalscope`、`lighteval`、`opencompass`、`ragas`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
+  回执是证据，不改；当前状态只看 `rsiplat.library_catalog` 里那一行的 `status`。
+  这 17 条里有 **7** 条已经拿到适配器代码、**10** 条还没有；
+  `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
+  会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
+  上面这两句里的数字和那串 id 都由 `scripts/sync_library_docs.py` 从回执和目录里生成，
+  和两张表一样，所以不要手动改它们：改了 `--check` 会报出来。
+
+  一条回执的 `not_yet` 一般都这样：它写的是写它那天缺什么，不是今天缺什么。
+  今天缺什么由目录的 `status` 说，这也是 `test_a_pushed_image_is_not_still_listed_as_missing`
+  这类检查存在的理由——今天这份库覆盖审计之所以对七行给错了答案，就是把那一句话当成了逐行的现状。
 - 还剩 `triton_server` 要一个本来就带 Triton 的基座：PyPI 上的 `tritonserver` 只是
   in-process API 的绑定，`import tritonserver` 就 `ImportError: libtritonserver.so`，
   真正的服务端是 NVIDIA 容器里的 C++ 库，任何 index 上都没有。它比上面三项还差一层——

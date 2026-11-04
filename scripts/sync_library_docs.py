@@ -8,8 +8,18 @@ by a delta, which is how a count goes wrong while every id still looks right --
 and when two people touch the documents at once, two deltas land on one number.
 
 So nothing here is edited by hand: the tables, the per-role heading counts, the
-grouping counts and the per-contract totals are all recomputed from the catalog
-at the moment this runs. Group *membership* is not derivable from the catalog --
+grouping counts, the per-contract totals and the two numbers
+``DELIVERY_STATE.md`` has to state about the pushed-images receipt's blanket
+``no platform adapter`` line are all recomputed at the moment this runs.
+
+That last one was prose until 2026-11-04, guarded by a test that re-derives the
+numbers so the sentence "cannot go stale again" -- and it went stale inside one
+merge anyway. A re-deriving test makes a wrong number *detectable*; it does not
+make it *correct*, and it still leaves a human editing a sentence in one file
+every time a status changes in another. Worse, a number living in prose loses a
+conflict resolution silently, because prose is what a merge picks a side of.
+Generating it removes the hand-edit, and the test then does the job it is
+actually good at: catching a document that was edited without running this. Group *membership* is not derivable from the catalog --
 why a library waits is a judgement, not a status -- so the prose groups keep
 their own id lists; this only drops ids that have since settled, recomputes
 each group's count, and drops a group that has emptied. If an unfinished
@@ -22,6 +32,7 @@ thing the documents cannot say honestly on their own.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -33,6 +44,10 @@ from rsiplat import library_catalog  # noqa: E402
 ROOT = Path(__file__).parents[1]
 SUPPORT = ROOT / "docs/LIBRARY_SUPPORT.md"
 DELIVERY = ROOT / "docs/DELIVERY_STATE.md"
+#: The pushed-images receipt. Read, never written: a receipt is evidence, so
+#: the blanket line in it stays and the document states how far it has gone
+#: stale instead.
+IMAGES = ROOT / "docs/evidence/2026-10-31-framework-images-pushed.json"
 
 #: The heading each role's table lives under, in the order the document uses.
 ROLE_TITLES = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
@@ -204,12 +219,55 @@ def rewrite_locked_table(text: str) -> str:
     return text[:found.start()] + found.group(1) + rows + text[found.end():]
 
 
+def blanket_claim_ids() -> tuple[list[str], list[str]]:
+    """The receipt rows carrying the blanket line, split by whether they now
+    claim adapter code.
+
+    Mirrors
+    ``tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim``
+    on purpose: the test derives these from the receipt and the catalog, so the
+    document's sentence has to be derived from the same two places rather than
+    typed next to them.
+    """
+    record = json.loads(IMAGES.read_text(encoding="utf-8"))
+    blanket = [item["id"] for item in record["images"]
+               if any("no platform adapter" in line for line in item.get("not_yet", ()))]
+    if not blanket:
+        raise SystemExit(
+            "%s no longer carries a blanket 'no platform adapter' line, so the sentence in"
+            " %s has lost its subject -- remove it rather than generating a zero"
+            % (IMAGES.name, DELIVERY.name))
+    with_code = [name for name in blanket
+                 if library_catalog.entry(name).status in library_catalog.CLAIMS_CODE]
+    return sorted(blanket), sorted(with_code)
+
+
+def rewrite_blanket_claim(text: str) -> str:
+    """Section four: how far the receipt's blanket adapter line has gone stale."""
+    blanket, with_code = blanket_claim_ids()
+    stale_line = "  它已经过期了 **%d** 条：%s——这几条现在都有 entry point，运行配置能按名字选到它们。" % (
+        len(with_code), "、".join("`%s`" % name for name in with_code))
+    counts = "这 %d 条里有 **%d** 条已经拿到适配器代码、**%d** 条还没有" % (
+        len(blanket), len(with_code), len(blanket) - len(with_code))
+
+    pattern = re.compile(r"^  它已经过期了 \*\*\d+\*\* 条：.*$", re.MULTILINE)
+    if not pattern.search(text):
+        raise SystemExit("no stale-count sentence in %s" % DELIVERY.name)
+    text = pattern.sub(lambda _match: stale_line, text, count=1)
+
+    pattern = re.compile(r"这 \d+ 条里有 \*\*\d+\*\* 条已经拿到适配器代码、\*\*\d+\*\* 条还没有")
+    if not pattern.search(text):
+        raise SystemExit("no blanket-claim counts in %s" % DELIVERY.name)
+    return pattern.sub(lambda _match: counts, text, count=1)
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
     support = SUPPORT.read_text(encoding="utf-8")
     delivery = DELIVERY.read_text(encoding="utf-8")
     wanted_support = rewrite_waiting_groups(rewrite_role_tables(support))
-    wanted_delivery = rewrite_locked_table(rewrite_contract_table(delivery))
+    wanted_delivery = rewrite_blanket_claim(
+        rewrite_locked_table(rewrite_contract_table(delivery)))
 
     stale = []
     for path, before, after in ((SUPPORT, support, wanted_support),
