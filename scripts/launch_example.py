@@ -325,6 +325,25 @@ def controller_env(site: dict, snap: Path, run_id: str) -> dict:
     return env
 
 
+def resolve_site(explicit: Path | None, repo: Path | None = None) -> Path:
+    """The profile a launch acts on: the one named, else this machine's.
+
+    ``repo`` is the checkout whose leftover ``examples/sites`` is consulted last
+    (see ``rsiplat.site_profile.find_profiles``). It is an argument rather than
+    this file's own location so a caller can point the search at a root it
+    controls -- without that seam a test of "no profile anywhere" is really a
+    test of whether this particular checkout still carries a leftover copy.
+    """
+    if explicit is not None:
+        return explicit
+    from rsiplat.site_profile import find_profiles, where_to_put_one
+    profiles, _state, _searched = find_profiles(REPO if repo is None else repo)
+    if not profiles:
+        raise ValueError("no site profile for this machine, and --site names none. "
+                         + where_to_put_one())
+    return profiles[0]
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site", type=Path,
@@ -342,13 +361,10 @@ def main(argv=None) -> int:
                              "{config_dir} in a fragment is the example's folder")
     parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
     args = parser.parse_args(argv)
-    if args.site is None:
-        from rsiplat.site_profile import find_profiles, where_to_put_one
-        profiles, _state, _searched = find_profiles(REPO)
-        if not profiles:
-            parser.error("no site profile for this machine, and --site names none. "
-                         + where_to_put_one())
-        args.site = profiles[0]
+    try:
+        args.site = resolve_site(args.site)
+    except ValueError as reason:
+        parser.error(str(reason))
     site = load_site(args.site)
     storage = storage_check(site)
     snap, commit = snapshot(site)
