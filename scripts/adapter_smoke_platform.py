@@ -209,12 +209,33 @@ def main():
                         state = {"global_step": body.get("global_step"),
                                  "losses": [entry.get("loss") for entry in body.get("log_history", [])
                                             if "loss" in entry]}
+                saved = root / checkpoints[-1] if checkpoints else root
                 receipt["output"] = {
                     "candidate_sha256": result.candidate.artifacts[0].sha256,
                     "checkpoints": checkpoints,
-                    "files": sorted(path.name for path in (root / checkpoints[-1]).iterdir())[:25]
-                             if checkpoints else [],
+                    "saved_at": "checkpoint" if checkpoints else "output root",
+                    "files": sorted(path.name for path in saved.iterdir() if path.is_file())[:25],
                     "trainer_state": state}
+                # A PEFT adapter is the shape several of these libraries
+                # produce, and its tensor count and parameter total are the
+                # whole reason to look at it.
+                weights = saved / "adapter_model.safetensors"
+                if weights.is_file():
+                    with weights.open("rb") as stream:
+                        length = int.from_bytes(stream.read(8), "little")
+                        header = json.loads(stream.read(length))
+                    tensors = {name: spec for name, spec in header.items()
+                               if name != "__metadata__"}
+                    total = 0
+                    for spec in tensors.values():
+                        size = 1
+                        for dimension in spec.get("shape") or []:
+                            size *= dimension
+                        total += size
+                    receipt["output"]["adapter"] = {
+                        "bytes": weights.stat().st_size,
+                        "tensors": len(tensors),
+                        "parameters": total}
                 receipt["ok"] = True
     except Exception as error:
         receipt["error"] = "%s: %s" % (type(error).__name__, error)

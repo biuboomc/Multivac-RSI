@@ -233,3 +233,40 @@ all before this. `--namespace` passes the CPU pool's Kubernetes namespace, which
 the backend always took; `--train-gpu 0` lets the role table grant a TRAIN lease
 with no GPU; `--worker-python` names the interpreter for an image whose login
 shell PATH has no `python3`.
+
+### What happened (filled in afterwards, 2026-11-04)
+
+`trl` is `smoke_verified`. Four leases in all, one at a time, every one of them
+named below; nothing was deleted, because the first three are the evidence for
+the two adapter defects and the namespace finding.
+
+| job | pool | result |
+| --- | --- | --- |
+| `adpsmoke-trl-20261104-123740-2ad4e9-61913656` | CPU | refused before the lease: the driver had no `--worker-python` yet |
+| `adpsmoke-trl-20261104-124130-a0ccb2-93905590` | CPU | refused at `cannot resolve physical worker interpreter` — the namespace finding above |
+| `adpsmoke-trl-20261104-131142-a06c72-2970423` | GPU | leased, transferred, ran; died in `datasets.load_dataset` on a single-file dataset path |
+| `adpsmoke-trl-20261104-132319-74c81a-327742` | GPU | model on the device, progress bar at 0/6, died on the Triton cross-directory rename |
+| `adpsmoke-trl-20261104-132919-dabd36-60152289` | GPU | **exit 0**, 328.6s for the stage, lease released and terminal |
+
+The passing run's numbers, from TRL's own report and from the collected
+artifact rather than from the driver: six steps in a 2.824s `train_runtime` at
+2.125 steps/s, `train_loss` 4.873, and the loss over the six steps going
+4.741, 4.378, 4.775, 3.782, 5.544, 6.018 — noise on 24 rows, not learning,
+exactly as ms-swift's own six steps were. The output is at the **root** of the
+output directory and not in a `checkpoint-<step>` directory, because
+`trl.scripts.sft.main` ends with `trainer.save_model(output_dir)`:
+`adapter_config.json` naming peft 0.21.2, `lora_alpha` 16 and `r` 8 over
+q/k/v/o, beside a 23,631,240-byte `adapter_model.safetensors` of 288 tensors
+and 5,898,240 parameters — a rank-8 LoRA over 36 layers.
+
+That root-saved shape is also why this script's receipt reported
+`checkpoints: [], files: []` for a run that had saved a 288-tensor adapter: the
+summariser was written for ms-swift's `checkpoint-<step>` layout. It now
+reports whichever of the two the output has, and reads a PEFT adapter's tensor
+count and parameter total out of the safetensors header, because that is the
+number anyone reading the receipt wants.
+
+One more thing to know before reusing this: the driver writes the receipt
+itself, and its traceback and run paths name the deployment's own roots, so a
+receipt that is going to be committed has to be rewritten with `{site:NAME}`
+first — `scripts/site_leak_check.py` catches it, and it caught it twice here.

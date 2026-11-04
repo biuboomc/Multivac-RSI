@@ -178,7 +178,7 @@
     "transformers": "5.22.1",
     "torch": "2.9.1+cpu"
    },
-   "status": "adapter_unverified",
+   "status": "smoke_verified",
    "not_yet": [
     "only SFT: DPO and GRPO were imported but never run",
     "CPU only; no GPU, no multi-device, no real post-training dataset"

@@ -162,7 +162,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " unsloth, not that unsloth runs in it. Still no platform training adapter."),
     LibraryEntry("train", "trl", "huggingface/trl",
                  "post-training components: SFT, DPO, GRPO",
-                 status="adapter_unverified", entrypoint="rsiplat.trainers.trl:TrlSftAdapter",
+                 status="smoke_verified", entrypoint="rsiplat.trainers.trl:TrlSftAdapter",
                  notes="1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with"
                        " torch==2.9.1+cpu; an SFTTrainer run with no network at all took a"
                        " 134,515,008-parameter model through twelve supervised steps, loss"
@@ -185,7 +185,39 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "er pops env and exports every key in it; and a dataset_train_split other than train, because"
                        " one data file loads as a single split. validate_result reads the output root rather than a "
                        "checkpoint directory, because main ends with trainer.save_model(output_dir). tests/test_trl_"
-                       "training.py covers it, 24 tests on real CPU leases with the library stubbed."),
+                       "training.py covers it, 24 tests on real CPU leases with the library stubbed."
+                       " On 2026-11-04 the adapter itself ran end to end on one H200 through the real platform path:"
+                       " scripts/adapter_smoke_platform.py built the rjob backend from the site profile, registered "
+                       "the checkpoint and the dataset directory as artifacts, called adapter.prepare and then adapt"
+                       "er.train with the training service out of host.agent_context(), so the lease, the confined t"
+                       "ransfer, the frozen training bootstrap, the output download and the release are all the plat"
+                       "form's own (artifacts/adapter-smoke/trl.json, job adpsmoke-trl-20261104-132919-dabd36-601522"
+                       "89). The checkpoint is Qwen3-4B-Instruct-2507, 8,060,896,487 bytes, sha256 2c2a34fc, the sam"
+                       "e one the ms-swift smoke used. exit 0, the lease released and terminal, 328.6s wall for the "
+                       "whole stage, and TRL's own report is six steps in a 2.824s train_runtime at 2.125 steps/s wi"
+                       "th train_loss 4.873. The collected output is at the ROOT of the output directory, not in a c"
+                       "heckpoint directory, because trl.scripts.sft.main ends with trainer.save_model(output_dir): "
+                       "adapter_config.json naming peft 0.21.2, lora_alpha 16, r 8 over q/k/v/o, beside a 23,631,240"
+                       "-byte adapter_model.safetensors of 288 tensors and 5,898,240 parameters -- a rank-8 LoRA ove"
+                       "r 36 layers, which is what the recipe asked for and what validate_result required. The loss "
+                       "over those six steps goes 4.741, 4.378, 4.775, 3.782, 5.544, 6.018: that is noise on 24 rows"
+                       ", not learning, exactly as ms-swift's own six steps were. Two defects had to be fixed first "
+                       "and neither could have been found without a real run, because the contract tests stub the li"
+                       "brary. The dataset was bound as one JSON Lines file, the way ms-swift has to have it, and da"
+                       "tasets 5.1.0 refuses a path to a single data file -- all four combinations were then measure"
+                       "d in the image: a file path fails and a directory holding that same file loads as one train "
+                       "split, under either name -- so the first attempt leased a card, transferred 8 GB of checkpoi"
+                       "nt and died in load_dataset before the model was touched. The second attempt got the model o"
+                       "nto the device and the progress bar to 0/6 and died in triton/runtime/cache.py with Invalid "
+                       "cross-device link, the Landlock ABI 1 rename behaviour this platform already carries a fix f"
+                       "or; the adapter now takes the same triton_cache_manager option pinned_program has. What one "
+                       "run does not show is most of why TRL would be chosen: DPO, GRPO, KTO, RLOO and the reward tr"
+                       "ainer are separate subcommands with their own configuration dataclasses and none was run, th"
+                       "ere is no multi-device or deepspeed path here, the 2026-10-31 CPU image and its torch 2.9.1+"
+                       "cpu were not what ran -- this is a new GPU-base image that also had to pull numpy to 2.5.4, "
+                       "because trl's pyarrow 26.0.1 checks for numpy>=2.0 at import and the base carries 1.26.4 -- "
+                       "and no inference adapter here consumes a PEFT adapter directory yet, so the candidate this p"
+                       "roduces cannot be fed to one."),
     LibraryEntry("train", "verl", "volcengine/verl",
                  "distributed RL post-training: rollout, reward, policy update",
                  status="image_prepared",
