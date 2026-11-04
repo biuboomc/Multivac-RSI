@@ -13,7 +13,10 @@
       "rsi_host_root": "{run_dir}",
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "ready_timeout_s": 172800,
-      "job_prefix": "tasr26-double-dsh-agent"
+      "job_prefix": "tasr26-double-dsh-agent",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}"
     }
   },
   "agent": {
@@ -95,6 +98,30 @@
                   "RSI_GATE_STATUS_RETRIES": "20",
                   "RSI_DRIVER_RETRIES": "60",
                   "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+                }
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "charged_group": "{site:cpu_charged_group}",
+                  "namespace": "{site:cpu_namespace}",
+                  "ssh_namespace": "{site:cpu_namespace}"
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "evaluation": {
+                    "options": {
+                      "evaluator_compute": {
+                        "options": {
+                          "charged_group": "{site:cpu_charged_group}",
+                          "namespace": "{site:cpu_namespace}",
+                          "ssh_namespace": "{site:cpu_namespace}"
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

@@ -14,7 +14,11 @@
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "ready_timeout_s": 7200,
       "enforce_network_policy": true,
-      "job_prefix": "tasr26-single-opencode-agent"
+      "job_prefix": "tasr26-single-opencode-agent",
+      "pseudo_terminal_devices": true,
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}"
     }
   },
   "agent": {
@@ -82,7 +86,10 @@
               "transfer_temp_root": "{run_dir}/transfer_temp",
               "ready_timeout_s": 7200,
               "enforce_network_policy": true,
-              "job_prefix": "tasr26-eval"
+              "job_prefix": "tasr26-eval",
+              "charged_group": "{site:cpu_charged_group}",
+              "namespace": "{site:cpu_namespace}",
+              "ssh_namespace": "{site:cpu_namespace}"
             }
           },
           "image": "{site:user_images}@sha256:bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",
