@@ -60,6 +60,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
     from rsiplat.evaluators.inspect_ai import InspectAiAdapter
     from rsiplat.evaluators.deepeval import DeepEvalAdapter
+    from rsiplat.evaluators.lmms_eval import LmmsEvalAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -75,6 +76,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def deepeval_adapter(target,runtime_context=None):
         return configured_scoring_adapter(DeepEvalAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "deepeval", deepeval_adapter)
+    def lmms_eval_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(LmmsEvalAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "lmms_eval", lmms_eval_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -101,6 +105,14 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="deepeval", modalities=frozenset({"llm", "agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "deepeval", deepeval_backend)
+    def lmms_eval_backend(target,runtime_context=None):
+        # Validate the configuration before an executor exists, the way the
+        # other three do: a refusal has to arrive before a lease is taken.
+        lmms_eval_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:lmms_eval_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="lmms_eval", modalities=frozenset({"vlm", "llm"}),
+                candidate_kinds=frozenset({"weights", "final_model"})))
+    registry.register("evaluation_backend", "lmms_eval", lmms_eval_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)

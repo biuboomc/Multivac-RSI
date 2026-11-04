@@ -540,7 +540,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
                  "text, image, video and audio task evaluation",
-                 status="library_locked",
+                 status="adapter_unverified",
+                 entrypoint="rsiplat.evaluators.lmms_eval:LmmsEvalAdapter",
                  notes="0.7.4 locked to 48 hashed wheels that install offline in 12s. On one "
                        "H200 it scored Qwen2.5-VL-3B-Instruct on AI2D at exact_match 0.825 "
                        "(stderr 0.0608) over 40 of that split's 3088 questions, through its "
@@ -551,7 +552,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "shards on disk, because this base's datasets raises "
                        "OfflineModeIsEnabled instead of using its cache, so an unmodified "
                        "task will not run offline here "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "(docs/evidence/2026-10-31-library-locks.json). "
+                       "A platform evaluation adapter now exists (rsiplat.evaluators.lmms_eval:LmmsEvalAdapter), registered in default_evaluation_registry as both an evaluation and an evaluation_backend beside lm_eval_harness, inspect_ai and deepeval, so a run configuration can select it by name. It is a separate module and not a subclass of the lm-evaluation-harness bridge, because five differences in lmms-eval 0.7.4's command line are load-bearing and each was read out of the wheel rather than inherited: --model_args and --gen_kwargs are comma-separated key=value strings and not JSON, so a value holding a comma or an equals sign is refused outright because the parser splits on both and there is no escape; --apply_chat_template is store_true and takes no template name, which the text harness does accept, so a name there would be read as the next positional argument; there is no --samples at all, so a configuration naming document indices is refused with that said rather than having the option silently dropped (limit and offset are how a window is chosen); and the aggregated result lands at <output_path>/<model_name_sanitized>/<datetime>_results.json, both components chosen by the library, so the results*.json glob that finds the text harness's output matches nothing here. include_path plus include_path_sha256 is how a run names the copied offline task this base requires, and the digest is checked before the library starts and again after it finishes, so the task cannot drift mid-run. tests/test_lmms_eval_adapter.py covers the contract with a stub lmms_eval on the worker's PYTHONPATH -- a stub that writes the library's own nested clock-named output layout and scores from the checkpoint's real contents, so a mis-rendered --model_args shows up as the wrong number (35 tests). The adapter has NOT yet been run against the real library: that needs one GPU lease with the multimodal checkpoint, and the assets the lock used were collected afterwards, so they had to be refetched. "),
     LibraryEntry("eval", "harbor", "harbor",
                  "agent environment evaluation: task execution, trajectories, acceptance",
                  status="implemented", entrypoint="rsiplat.task_evaluations.harbor:HarborWeightsEvaluation",

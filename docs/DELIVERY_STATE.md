@@ -15,13 +15,13 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **11** | 22 |
-| 合计 | **16** | 45 |
+| 评测 | **12** | 22 |
+| 合计 | **17** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`deepeval`）。
+加 3 个 `smoke_verified`（`deepeval`、`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`lmms_eval`）。
 
 `ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
 同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
@@ -32,10 +32,33 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
 那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
 
-`deepeval` 是同一天写的第四个，状态是 `adapter_unverified`——有代码、运行配置能按名字选它、
+`deepeval` 是同一天写的第四个，当时是 `adapter_unverified`：有代码、运行配置能按名字选它、
 契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
-那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10，
-所以判分那一跑必须在带着这个库的镜像里发生（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
+那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10。2026-11-04 补上了这一跑，
+所以它现在是 `smoke_verified`。缺的那一步正是"在哪里跑"：
+`CommandEvaluationAdapter.score` 把评测器当本地子进程启动，所以**必须是适配器自己的进程**
+进到镜像里去，而不是把一个 worker 发出去——一次 CPU lease（`gpu=0`、4 CPU）、
+deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
+`adpsmoke-deepeval-20261104-115903-11aa49`。走的是运行配置自己那条路
+（`default_evaluation_registry()` 然后 `evaluation_adapter_from_config`），判分模型是配置里那个
+推理型端点、`max_tokens` 给到 8192。两条用例——一条答到点子上、一条没有——
+`AnswerRelevancyMetric` 给出 1.0 和 0.0，各带理由，和 10-31 那次库锁手跑出来的区分一致。
+它不说明的事：一个指标、两条用例，证明的是适配器能驱动这个库和这个判分模型，
+不是量过任何一个 benchmark。回执在 `artifacts/adapter-smoke/deepeval.json`。
+**这个形状是可复用的**：`evalscope`、`lighteval`、`opencompass`、`ragas`、`tau_bench`
+的真实结果同样是对着一个 OpenAI 兼容端点量出来的，所以它们要的也是同一种便宜的 CPU lease，
+不是 GPU（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
+
+`lmms_eval` 是 2026-11-04 写的第五个，状态是 `adapter_unverified`：
+代码在 `rsiplat.evaluators.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
+35 个测试用一个放在 worker `PYTHONPATH` 上的 stub 覆盖了它的契约。
+它**不是**文本 harness 那个桥的子类，因为 lmms-eval 0.7.4 的命令行有五处不一样是要命的，
+每一处都是从 wheel 里读出来的而不是继承来的：`--model_args`／`--gen_kwargs` 是逗号分隔的
+`key=value` 而不是 JSON；`--apply_chat_template` 是 `store_true`、不收模板名；
+没有 `--samples`；聚合结果落在 `<output_path>/<model_name_sanitized>/<datetime>_results.json`，
+两段都是库自己取的名，所以文本 harness 用的 `results*.json` 在这里一个都匹配不到。
+还没有对真库跑过：那需要一块 GPU 加上多模态 checkpoint，而库锁当时用的资产后来被回收了，
+得重新取回来。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。
@@ -44,7 +67,7 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
 所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
 
-## 二、另外 12 个库：有锁、有真结果、还没有适配器
+## 二、另外 11 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -54,8 +77,8 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 | --- | --- |
 | 训练 | 8（`dare`、`litgpt`、`megatron_lm`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
 | 推理 | 1（`ray_serve`） |
-| 评测 | 3（`lmms_eval`、`promptfoo`、`vlmevalkit`） |
-| 合计 | **12** |
+| 评测 | 2（`promptfoo`、`vlmevalkit`） |
+| 合计 | **11** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
