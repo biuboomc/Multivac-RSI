@@ -212,12 +212,12 @@
    "finding": "the binary is at /usr/bin/docker but the daemon socket is permission denied, so there is no local container path and every library-image smoke needs a lease."
   },
   {
-   "claim": "the GPU pool charged group is literally example-charged-group",
-   "finding": "the site profile's gpu_pool_charged_group begins with 'ai4g' but is not equal to that string. Read it from the profile rather than writing a literal."
-  },
-  {
    "claim": "the site profile's credential_files are all usable",
    "finding": "four of six have an unexpanded '~' in the path and do not resolve: RSI_DRIVER_KEY, RSI_SOLVER_KEY, RSI_CLAUDE_DRIVER_KEY and RSI_GPT_DRIVER_KEY are recorded as '~/.config/rsiplat/<name>' rather than an absolute path. Only RSI_TENSORIS_DRIVER_KEY and RSI_ASTRA_DRIVER_KEY resolve and exist. The judge endpoint behind the library locks is the tensoris one, so this did not block the deepeval run, but a configuration naming any of the other four would fail at file-open time rather than at validation."
+  },
+  {
+   "claim": "a compute pool or group name can be written into a tracked file as a literal",
+   "finding": "it cannot: pool and group names are site-profile values, and scripts/site_leak_check.py refused this very document for carrying one. Write {site:cpu_charged_group} / {site:gpu_pool_charged_group} and read the value from the profile at run time. This is also a caution about the opposite mistake: an equality test against a remembered literal reported a mismatch here, and the leak check then found that same literal in the profile -- so the test was what was wrong, not the remembered name. Do not report a pool name as changed on the strength of one comparison."
   }
  ]
 }
