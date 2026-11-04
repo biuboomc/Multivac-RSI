@@ -231,10 +231,11 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 55
-    assert len(library_catalog.proven()) == 19
+    assert len(library_catalog.proven()) == 20
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
+MIRRORED = Path(__file__).parents[1] / "docs/evidence/2026-11-04-mirrored-images.json"
 
 
 def test_a_locked_library_has_the_lock_it_claims():
@@ -253,6 +254,31 @@ def test_a_locked_library_has_the_lock_it_claims():
         assert "@sha256:" in entry["base_image"], item.id
         assert entry["locked_wheels"] > 0 and len(entry["requirements_sha256"]) == 64, item.id
         assert entry["not_yet"], item.id + " claims a lock without saying what is still missing"
+
+
+def test_a_mirrored_image_claims_a_mirror_and_not_a_lock():
+    """A mirror is somebody else's published image copied into a registry this
+    cluster can pull from. It establishes that the digest carries those exact
+    package versions, and nothing about whether the image could be rebuilt, so
+    the record must not carry the fields a lock earns."""
+    record = json.loads((MIRRORED).read_text(encoding="utf-8"))
+    assert record["schema_version"] == "rsiplat.mirrored_images.v1"
+    assert record["images"], "an evidence file with no evidence in it"
+    for entry in record["images"]:
+        item = library_catalog.entry(entry["library"])
+        assert entry["role"] == item.role and entry["project"] == item.project, item.id
+        # Both digests: the one a lease can use, and where it came from.
+        assert entry["image"].startswith("registry.example/"), item.id
+        assert "@sha256:" in entry["image"] and "@sha256:" in entry["mirrored_from"], item.id
+        assert entry["image"].split("@")[1] != entry["mirrored_from"].split("@")[1], (
+            item.id + ": a mirror that kept the source digest would be the source image")
+        assert entry["version_package"] in entry["packages"], item.id
+        assert entry["established"] and entry["not_yet"], item.id
+        for field in ("locked_wheels", "requirements_sha256", "wheel_sha256"):
+            assert field not in entry, item.id + " claims " + field + " from a mirror"
+        # The row has to name the digest a lease is handed, or a reader cannot
+        # tell which of the two the platform actually runs.
+        assert entry["image"].split("@sha256:")[1] in item.notes, item.id
 
 
 def test_a_pushed_image_is_not_still_listed_as_missing():

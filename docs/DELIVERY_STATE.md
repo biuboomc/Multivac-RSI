@@ -14,11 +14,11 @@
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
 | 训练 | **2** | 13 |
-| 推理 | **4** | 10 |
+| 推理 | **5** | 10 |
 | 评测 | **11** | 22 |
-| 合计 | **17** | 45 |
+| 合计 | **18** | 45 |
 
-训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang`、`lmdeploy` 和 `mlx_lm`，评测是 8 个 `implemented`
+训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、`mlx_lm` 和 `tgi`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
 加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`deepeval`）。

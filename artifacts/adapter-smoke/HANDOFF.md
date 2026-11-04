@@ -199,6 +199,58 @@ same items — and 109 completion tokens; all eight answers right. The generatio
 dominated the lease rather than the 8 GB transfer, which is the reverse of every
 GPU adapter here: four CPUs give about 0.4 output tokens/s.
 
+## Driving a prebuilt image somebody else built (added 2026-11-04 by `tgi`)
+
+Six GPU leases produced one passing TGI run. The five failures were all the
+same shape -- something the image declares about itself that does not survive
+the trip into a lease -- so they are listed in order, because the next prebuilt
+image will hit the same list rather than TGI's specifics.
+
+1. `text-generation-launcher: error while loading shared libraries:
+   libpython3.11.so.1.0`. **An ssh exec into the pod carries none of the
+   image's `ENV`.** The platform runs the worker's argv over ssh, and an ssh
+   session's environment comes from the host's login files, so every variable
+   in `docker image inspect --format '{{json .Config.Env}}'` is simply absent.
+   This is also why `worker_python` cannot be discovered in such an image:
+   `PATH` has no `/usr/src/.venv/bin` either.
+2. `ModuleNotFoundError: No module named 'punica_sgmv'` with a
+   `LocalEntryNotFoundError` under it, which reads as an offline problem and is
+   not one: `kernels.utils.load_kernel` passes `local_files_only=True`
+   unconditionally, and the image had pre-downloaded the kernel and declared
+   `HF_KERNELS_CACHE=/kernels` to find it. Three hand-picked variables were not
+   enough and two invented ones (`HF_HOME`, `HUGGINGFACE_HUB_CACHE` pointed at
+   empty `/tmp` paths) actively broke it. **Transcribe the whole declared
+   environment** into the adapter's `server_env`, and say which entries you
+   left out and why.
+3. `OSError: [Errno 18] Invalid cross-device link` from Triton, publishing
+   `cuda_utils.so` from `<key>/tmp.pid_<n>_<uuid>/` into `<key>/`. Moving the
+   cache to the pod's own disk did **not** help -- the location was never the
+   problem. Landlock ABI 1 has no `ACCESS_FS_REFER`, so a rename is allowed
+   only *within one directory*. Use the platform's own
+   `runtime_compat/triton_cache.py` through a `triton_cache_manager:
+   same_directory` field, as the sglang and vLLM adapters do. For a server
+   whose workers are started by something other than Python, export it into the
+   environment handed to that server rather than into `os.environ`.
+4. An empty `details.prefill` on a request the router answered in 150ms with
+   both `details` and `decoder_input_details` echoed back. The switch was a
+   launcher flag, `--enable-prefill-logprobs`. The lesson is not about TGI: the
+   claim that the request flag was sufficient came from a probe that had only
+   ever sent the *other* flag, so it was an inference wearing a measurement's
+   clothes.
+
+The adapter reported all five precisely -- each failure named its own cause in
+`stderr_tail` with the server's own output in `stdout_tail` -- which is the
+argument for a worker that refuses rather than one that carries on. A run that
+had skipped the prefill check would have returned eight plausible answers and
+no evidence that the prompts it measured were the prompts it sent.
+
+The run that passed: `adpsmoke-tgi-20261104-161003-b4ef5c-3868637`, one GPU,
+4 CPU, 64 GB, exit 0, lease released and terminal, 275.9s. 8 items, **146
+prompt and 109 completion tokens -- the same two numbers the MLX-LM run
+measured on the same checkpoint and the same items**, and the same answers,
+which is a cross-check between two unrelated engines rather than a coincidence
+worth ignoring.
+
 ## Rows this work did not land, and what each is blocked on
 
 Measured on 2026-11-04 inside each row's own pinned digest, so that none of

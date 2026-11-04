@@ -461,7 +461,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " the platform owner, who decided not to adapt this library for now -- so no NGC"
                        " account, no credential, and not built from source either. Nobody is working this"
                        " row. What would reopen it is that decision changing, not new evidence; the"
-                       " evidence is already here"),
+                       " evidence is already here"
+                       " . Which machine measured that 401 is worth naming, because the tgi row shows the"
+                       " conflation it invites: it was the control host, which has the site egress proxy, and"
+                       " a credential that satisfied it would still leave the second gate tgi ran into -- the"
+                       " cluster node does the pull, has no route of its own to a public registry, and a"
+                       " digest it cannot reach is not usable however it was authenticated"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving",
                  status="smoke_verified", entrypoint="rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter",
@@ -622,7 +627,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  status="image_prepared",
                  notes="the python package is only a client, and it versions separately: client"
                        " 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server"
-                       " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server"
+                       " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel -- the tgi row"
+                       " states the general form of that split and this row does not restate it. With the server"
                        " binary added to the image the whole thing ran with no network at all:"
                        " `ollama create` built a model from a local GGUF through a Modelfile, so"
                        " nothing was pulled from ollama's registry, and the locked client listed"
@@ -692,7 +698,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " expire: the registry question went to the platform owner, who decided not to"
                        " adapt this library for now -- so no NGC account, no credential, and not built"
                        " from source either. Nobody is working this row. What would reopen it is that"
-                       " decision changing, not new evidence"),
+                       " decision changing, not new evidence"
+                       " . Which machine measured that 401 is worth naming, because the tgi row shows the"
+                       " conflation it invites: it was the control host, which has the site egress proxy, and"
+                       " a credential that satisfied it would still leave the second gate tgi ran into -- the"
+                       " cluster node does the pull, has no route of its own to a public registry, and a"
+                       " digest it cannot reach is not usable however it was authenticated"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
                  "distributed serving: composition, scaling, inference pipelines",
                  status="library_locked",
@@ -715,6 +726,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "stop"),
     LibraryEntry("infer", "tgi", "huggingface/text-generation-inference",
                  "model serving",
+                 status="smoke_verified", entrypoint="rsiplat.inferencers.tgi:TgiBatchAdapter",
                  notes="the archived upstream is not the obstacle this row used to claim it was."
                        " Hugging Face still publishes the container and it is reachable from here:"
                        " the amd64 manifest of 3.3.4 resolves to"
@@ -761,7 +773,72 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " lease and one request answered; it is a packaging decision for the operator,"
                        " either registry push access on a machine with a working docker or node egress to"
                        " ghcr. Only after that does the GPU lease this row still needs become the next"
-                       " thing"),
+                       " thing"
+                       " . Then, later the same day, the mirror was taken from this host after all, so the"
+                       " sentence above that it cannot be is withdrawn. Bare docker is permission denied, but"
+                       " `sudo -n docker` is the form this repository's own image lane already passes"
+                       " (--docker-command 'sudo -n docker'), and it works here: 26.1.3, 157 images. The pull"
+                       " was measured rather than estimated -- 9.1GB compressed over 32 layers, 17GB on disk,"
+                       " about five and a quarter minutes, with the largest layer checked mid-pull to be still"
+                       " advancing (2.51 -> 2.66GB) because an aggregate byte count keeps climbing while one"
+                       " layer stalls. An earlier 1.8MB/s figure from a single 90-second window of that same"
+                       " pull was out by sevenfold, which is the one-sample extrapolation this catalog"
+                       " criticises elsewhere. The push produced a DIFFERENT digest,"
+                       " sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d, because the"
+                       " source is an OCI index and docker rewrote the manifest on the way through: the same"
+                       " content under a different string, and only the mirrored one can be handed to a lease."
+                       " prepare then verified that digest as kind=prebuilt"
+                       " (examples/framework_images/pjlab_tgi_334.json), reading all five package versions"
+                       " back out of it and running the launcher's own --version inside it. The evidence is in"
+                       " docs/evidence/2026-11-04-mirrored-images.json and deliberately not in the"
+                       " pushed-images record: entries there carry locked_wheels and a requirements_sha256"
+                       " that tests require to be real, and a mirror has neither, because nothing was"
+                       " resolved, locked or built. One line worth keeping about the conflation above, since"
+                       " it is easy to repeat: the careful thing I did was measuring the wrong machine. Two"
+                       " version numbers belong to this row and they are not the same thing. The product is"
+                       " text-generation-launcher 3.3.4 -- the router, what upstream calls a release, and the"
+                       " right headline for this row -- while the only pip distribution in the image is"
+                       " text-generation-server 2.0.5.dev0, the shard worker, and that is what the descriptor"
+                       " and the receipt pin because importlib.metadata is what a worker can check. The"
+                       " general form, which the ollama row points at rather than restating: a library's"
+                       " pip-distribution identity and its product version are independent, the platform can"
+                       " only pin the former, and a row reporting one as the other will look wrong to anyone"
+                       " holding the artifact. They differ here because TGI's version belongs to the"
+                       " container: the router is Rust and is never published to an index, so the one"
+                       " distribution's version moves on its own schedule. Driven for real on 2026-11-04 by job"
+                       " adpsmoke-tgi-20261104-161003-b4ef5c-3868637 (8"
+                       " items in one lease, 146 prompt and 109 completion tokens, 276s wall, greedy decoding,"
+                       " first answer <Paris>) through rsiplat.inferencers.tgi:TgiBatchAdapter, a batch"
+                       " adapter registered in the inference registry. What it deliberately is not is an"
+                       " implementation of ManagedModelService. The design item above -- that TGI is a server,"
+                       " so the contract it fits is the managed model service -- is still true about TGI and"
+                       " was still not the thing to build: that contract has two implementations, managed-vllm"
+                       " and managed-sglang, and neither has ever been launched on this cluster, so a third"
+                       " would have added a second unexercised thing rather than exercising the contract. The"
+                       " managed path stays unexercised and this row does not pretend otherwise. The adapter"
+                       " does start a server, because TGI ships no Python API at all -- the router is Rust and"
+                       " the image's one distribution is the shard worker -- so it is the sglang and lmdeploy"
+                       " shape differing only in that the engine is addressed over loopback HTTP instead of in"
+                       " process, which is a property of TGI rather than a preference. Four things were read"
+                       " off a running instance rather than from documentation, and each is now a test:"
+                       " details.prefill comes back empty with details:true alone and needs"
+                       " decoder_input_details:true as well, which is what makes the prompt-token alignment"
+                       " check possible at all; /health answers 200 with an empty body, so readiness is a"
+                       " status check and nothing is parsed from it; the launcher dies at exec with"
+                       " 'libpython3.11.so.1.0: cannot open shared object file' unless it is given the"
+                       " LD_LIBRARY_PATH its own image declares, because the platform runs the worker's argv"
+                       " over ssh into the pod and an ssh session carries none of the image's ENV -- which is"
+                       " configuration, so it lives in the fragment's server_env, and is also why the"
+                       " interpreter cannot be discovered here; and that interpreter is"
+                       " /usr/src/.venv/bin/python3, the fourth distinct place a worker interpreter has had to"
+                       " be found across the images this work has leased, after /usr/local/bin/python,"
+                       " /workspace/mount_space/<venv>/bin/python and /usr/local/bin/python3.12, which is the"
+                       " argument for worker_python being configured per image rather than discovered. Cost"
+                       " worth recording: one GPU lease was spent on a probe bug of mine, which ran json.loads"
+                       " over /health's empty body, had the error swallowed by its own retry loop, and"
+                       " reported a server that had logged Connected thirty seconds in as unreachable for five"
+                       " and a half minutes; the loopback explanation I reached for first was falsified by a"
+                       " separate probe that bound 127.0.0.1 and got 200"),
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",
