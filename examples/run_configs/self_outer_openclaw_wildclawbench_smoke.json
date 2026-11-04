@@ -150,7 +150,7 @@
       },
       "agent": {
         "package_brief": false,
-        "brief": ["package:outer_harness_agent_protocol.md"],
+        "brief": ["package:agent_outer_harness_protocol.md"],
         "inventory": {
           "goal": "Improve the outer DSH harness that guides a fresh downstream agent to produce an OpenClaw target harness for the fixed WildClawBench two-task-per-domain smoke profile.",
           "candidate_kind": "agent_harness",

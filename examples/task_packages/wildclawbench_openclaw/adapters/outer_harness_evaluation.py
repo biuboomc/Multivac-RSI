@@ -4,7 +4,7 @@ The evaluated candidate is the outer RSI Agent's DSH profile, not an OpenClaw
 workspace.  A Host-owned worker lease starts one fresh DSH session under that
 profile; the session edits a fresh copy of a fixed OpenClaw seed harness.  The
 existing WildClawBench OpenClaw runner then scores the generated target harness
-on the same fixed 12-task profile used by the inner-harness smoke run.
+on the same Host-bound task profile used by the inner-harness run.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from .evaluation import (
     WildClawBenchScorer,
     _load_task_profile,
     _safe_source_pin,
+    _validate_profile_source_coverage,
     evaluator_fingerprint as inner_evaluator_fingerprint,
 )
 from .runner import RunnerSettings, TaskResult, TaskSpec, aggregate_task_results, parse_task, task_input_manifest
@@ -67,7 +68,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     sources = {
         "outer_harness_evaluation.py": _sha256(Path(__file__)),
         "outer_harness_worker.py": _sha256(Path(__file__).with_name("outer_harness_worker.py")),
-        "outer_agent_protocol.md": _sha256(Path(__file__).resolve().parents[1] / "outer_agent_protocol.md"),
+        "agent_outer_protocol.md": _sha256(Path(__file__).resolve().parents[1] / "agent_outer_protocol.md"),
         "inner_evaluation.py": _sha256(Path(__file__).with_name("evaluation.py")),
         "inner_runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "self_iteration.py": _sha256(Path(self_iteration.__file__)),
@@ -266,8 +267,8 @@ class WildClawBenchOuterHarnessScorer:
             )
             compute.put(
                 lease,
-                Path(__file__).resolve().parents[1] / "outer_agent_protocol.md",
-                worker_root + "/outer_agent_protocol.md",
+                Path(__file__).resolve().parents[1] / "agent_outer_protocol.md",
+                worker_root + "/agent_outer_protocol.md",
             )
             with self._outer_session_driver() as (driver, driver_environment, credential, advertise_host):
                 with tempfile.TemporaryDirectory(prefix="rsi-wildclaw-outer-") as temporary:
@@ -281,7 +282,7 @@ class WildClawBenchOuterHarnessScorer:
                         "inner_seed": worker_root + "/inner_seed",
                         "workdir": worker_root + "/session",
                         "output": worker_root + "/out",
-                        "prompt": worker_root + "/outer_agent_protocol.md",
+                        "prompt": worker_root + "/agent_outer_protocol.md",
                         "credential_file": worker_root + "/driver_credential",
                         "driver": driver,
                         "session_id": "outer-harness-builder",
@@ -652,6 +653,7 @@ class WildClawBenchOuterHarnessEvaluation:
             pinned = (context.source_pins.get(self.source_name) or {}).get("git_commit")
             if pinned != self.task_profile["upstream_git_commit"]:
                 raise ValueError("WildClaw task profile and configured source pin differ")
+            _validate_profile_source_coverage(self.task_profile, source)
         tasks = []
         for relative in self.task_paths:
             safe = Path(relative)
@@ -667,8 +669,6 @@ class WildClawBenchOuterHarnessEvaluation:
         baseline = evaluation.get("baseline", {})
         if baseline.get("reference_id") != "generation_harness":
             raise ValueError("outer WildClaw evaluation requires the generation_harness baseline")
-        if evaluation.get("split") != self.split:
-            raise ValueError("outer WildClaw package split differs from task-evaluation options")
         inner_protocol = {
             "source": _safe_source_pin(context.source_pins.get(self.source_name)),
             "target_runtime": self.target_runtime,
@@ -690,7 +690,7 @@ class WildClawBenchOuterHarnessEvaluation:
             "driver_transport": _transport_protocol(self.target_driver_transport),
         }
         self.inner_fingerprint = inner_evaluator_fingerprint(inner_protocol)
-        prompt = Path(__file__).resolve().parents[1] / "outer_agent_protocol.md"
+        prompt = Path(__file__).resolve().parents[1] / "agent_outer_protocol.md"
         outer_protocol = {
             "candidate_scope": "outer_rsi_agent",
             "outer_runtime": self.outer_runtime,
@@ -708,6 +708,7 @@ class WildClawBenchOuterHarnessEvaluation:
             metrics.append({"id": "overall_score_gain", "direction": "maximize", "public": True})
         return {
             "adapter": ADAPTER,
+            "split": self.split,
             "candidate_kind": CANDIDATE_KIND,
             "backend_api_version": "rsiplat.evaluation_backend.v1",
             "execution_mode": "async",

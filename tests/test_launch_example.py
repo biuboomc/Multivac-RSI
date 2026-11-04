@@ -14,7 +14,8 @@ CPU_SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef
                     "miplib2017_primal", "iea37_wind_layout") + tuple(
     sorted(p.name for p in (ROOT / "examples/task_packages").glob("fewshots_p0*")))
 EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa",
-             "self_openclaw_wildclawbench_smoke", "self_outer_openclaw_wildclawbench_smoke"]
+             "self_openclaw_wildclawbench_smoke", "self_outer_openclaw_wildclawbench_smoke",
+             "self_openclaw_wildclawbench_full", "self_outer_openclaw_wildclawbench_full"]
             + [f"{task}_configured" for task in CPU_SOLVER_TASKS])
 
 
@@ -214,6 +215,12 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     assert options["inner_seed_source"] == "inner_seed_harness"
     parsed_options = parsed_outer.task_setup_options["evaluation"]["options"]
     assert parsed_options["outer_driver"]["model"] == "deepseek-v4.1-flash"
+    full = module.derive_launch(site(tmp_path), ROOT, "self_openclaw_wildclawbench_full", "openclaw-full")
+    full_options = full["task_setup"]["options"]["evaluation"]["options"]
+    assert full_options["task_profile"] == full_options["split"] == "all_tasks_v1"
+    full_outer = module.derive_launch(site(tmp_path), ROOT, "self_outer_openclaw_wildclawbench_full", "outer-full")
+    assert full_outer["task_setup"]["options"]["evaluation"]["options"]["task_profile"] == "all_tasks_v1"
+    assert full_outer["self_iteration"]["promotion"]["mode"] == "after_final"
     weights = module.derive_launch(site(tmp_path), ROOT, "self_weights_gpqa_chain", "w0")
     assert weights["driver_service"]["options"]["runtime_source_root"] == str(ROOT / "examples/run_configs/../..")
     assert weights["self_iteration"]["promotion"]["mode"] == "always"
