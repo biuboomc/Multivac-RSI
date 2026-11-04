@@ -1,0 +1,18 @@
+{
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "evaluation": {
+          "evaluator_env": {
+            "HTTP_PROXY": "REPLACE_WITH_EGRESS_PROXY",
+            "HTTPS_PROXY": "REPLACE_WITH_EGRESS_PROXY",
+            "http_proxy": "REPLACE_WITH_EGRESS_PROXY",
+            "https_proxy": "REPLACE_WITH_EGRESS_PROXY",
+            "NO_PROXY": "localhost,127.0.0.1,REPLACE_WITH_CONTROL_HOST",
+            "no_proxy": "localhost,127.0.0.1,REPLACE_WITH_CONTROL_HOST"
+          }
+        }
+      }
+    }
+  }
+}

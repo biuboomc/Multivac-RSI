@@ -68,6 +68,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.opencompass import OpencompassAdapter
     from rsiplat.evaluators.tau_bench import TauBenchAdapter
     from rsiplat.evaluators.guidellm import GuidellmPerfAdapter
+    from rsiplat.evaluators.genai_perf import GenaiPerfProfileAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -107,6 +108,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def guidellm_adapter(target,runtime_context=None):
         return configured_scoring_adapter(GuidellmPerfAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "guidellm", guidellm_adapter)
+    def genai_perf_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(GenaiPerfProfileAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "genai_perf", genai_perf_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -185,6 +189,14 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="guidellm", modalities=frozenset({"llm"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "guidellm", guidellm_backend)
+    def genai_perf_backend(target,runtime_context=None):
+        genai_perf_adapter(target,runtime_context)
+        # The candidate is the deployment under test, not a model on disk, so
+        # the candidate kind is code, the same way guidellm's is.
+        return ThreadedEvaluationBackend(lambda configured:genai_perf_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="genai_perf", modalities=frozenset({"llm"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "genai_perf", genai_perf_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)

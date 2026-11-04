@@ -279,18 +279,22 @@
     "found": "genai_perf 0.0.16 reads choices[0] of every streamed chunk (_extract_openai_chat_text_output), and this endpoint ends a stream with a usage-only chunk whose choices are empty",
     "symptom": "IndexError: list index out of range, after all requests have been sent",
     "evidence": "its own profile.json: 4 requests, 20 chunks in the first, exactly one with \"choices\": [] carrying the usage block",
-    "worked_around_by": "profiling without --streaming, which costs the TTFT and inter-token-latency metrics"
+    "worked_around_by": "profiling without --streaming, which costs the TTFT and inter-token-latency metrics",
+    "re_measured_2026_11_05": "confirmed in the pinned digest and sharper than recorded: the IndexError is conditional on the endpoint, not on streaming. llm_profile_data_parser.py:518 reads data.get('choices', [{}])[0], so a stream whose final chunk carries usage with choices empty exits 1 and writes no report -- while the same image streamed eight requests at exit 0 against a server that does not send that chunk, reporting a 154.1ms mean time to first token against a server configured for 150ms. So the workaround line below is the wrong shape: streaming is available against endpoints of the other shape, and the TTFT it then reports is a real one."
    },
    "measurement_caveat": {
     "found": "genai-perf counts only the content field, so a reasoning model's decode work is almost invisible to it",
     "measured": "73 reasoning tokens against 8 text tokens over the four requests: it reports 8 of the 85 tokens the endpoint actually generated",
-    "also": "synthetic prompts made it worse: with random tokens every request spent its whole output budget reasoning (text_tokens 0 at both 64 and 512) and the run measured zero, which is why the smoke feeds real prompts"
+    "also": "synthetic prompts made it worse: with random tokens every request spent its whole output budget reasoning (text_tokens 0 at both 64 and 512) and the run measured zero, which is why the smoke feeds real prompts",
+    "re_measured_2026_11_05": "confirmed in the pinned digest against a stub whose usage block was counted with the same tokenizer the profiler was given: output_sequence_length 7.0 against 87 completion tokens, 7 content and 80 reasoning. 7 of 87, the same shape as the recorded 8 of 85.",
+    "found_2026_11_05": "a second thing the lock run could not have seen: in non-streaming mode the reported time_to_first_token is request latency to the last digit -- 311.7153345 for both on a stub and 464.58457875 for both on a real server, p50 equal too -- while the streaming run on that same server reported 154.137257875 against a 467.776401625 latency. The adapter therefore refuses the streaming-only metrics outright when stream is false."
    },
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
-    "no platform perf adapter, so nothing a run config can select",
-    "streaming metrics (TTFT, inter-token latency) unmeasured against this endpoint",
-    "never pointed at a model we serve ourselves, which is what it is for"
+    "a real serving deployment: the measured object on 2026-11-05 was an OpenAI-compatible server this platform runs itself, not a checkpoint under load, so no number here describes a model's serving performance",
+    "a profile taken through the configured egress proxy: a leased unit was measured on 2026-11-05 to reach the control host and, through the proxy the site profile names, a public index and the model gateway, but the adapter's own smoke reached its endpoint directly, so the proxied path is proven for the unit and not yet for a profile",
+    "a keyed endpoint: genai_perf takes a credential only as --header, which puts it in the process list of whatever unit runs it, and it has no file or environment form",
+    "the dynamic case: a deployment the same run holds, one unit serving and another measuring, which needs a way to hand one lease's address to another that the evaluation contract does not have"
    ]
   },
   {

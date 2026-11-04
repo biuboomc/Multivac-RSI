@@ -1,0 +1,93 @@
+{
+  "evaluation": {
+    "target": {
+      "adapter": "genai_perf",
+      "suite": "chat-concurrency-1-synthetic-24-32-streaming",
+      "split": "all",
+      "metrics": [
+        {
+          "id": "request_count.avg"
+        },
+        {
+          "id": "request_throughput.avg"
+        },
+        {
+          "id": "request_latency.avg"
+        },
+        {
+          "id": "request_latency.p50"
+        },
+        {
+          "id": "time_to_first_token.avg"
+        },
+        {
+          "id": "time_to_first_token.p50"
+        },
+        {
+          "id": "time_to_second_token.avg"
+        },
+        {
+          "id": "inter_token_latency.avg"
+        },
+        {
+          "id": "output_token_throughput.avg"
+        },
+        {
+          "id": "output_token_throughput_per_user.avg"
+        },
+        {
+          "id": "output_sequence_length.avg"
+        },
+        {
+          "id": "input_sequence_length.avg"
+        }
+      ],
+      "evaluator_runtime": {
+        "version": "0.0.16",
+        "dependencies": {
+          "genai-perf": "0.0.16",
+          "transformers": "5.22.1",
+          "tokenizers": "0.23.3",
+          "numpy": "2.5.4",
+          "huggingface-hub": "2.4.0"
+        },
+        "python": "/usr/local/bin/python",
+        "genai_perf": "/usr/local/bin/genai-perf",
+        "endpoint_type": "chat",
+        "requests": 8,
+        "concurrency": 1,
+        "warmup_requests": 0,
+        "data": {
+          "prompt_tokens": 24,
+          "output_tokens": 32
+        },
+        "tokenizer": "/models/models--Qwen--Qwen3-4B-Instruct-2507",
+        "stream": true,
+        "output_token_counts": "content_only",
+        "timeout_s": 1200,
+        "reach_timeout_s": 120,
+        "env": {
+          "HF_HUB_OFFLINE": "1",
+          "TRANSFORMERS_OFFLINE": "1",
+          "HF_HUB_DISABLE_TELEMETRY": "1"
+        },
+        "fingerprint": "e232169e9b04bb678113471f35799e668f60e6d5cc1cd0de83aa8a7a5c1e321b"
+      },
+      "execution_context": {}
+    },
+    "candidate": {
+      "deployment": {
+        "kind": "static",
+        "model": "qwen3-4b-instruct-2507-mock",
+        "base_url": "http://openai-endpoint-under-test:8000/v1",
+        "served_by": "an OpenAI-compatible server reachable at that name from wherever this runs; the 2026-11-05 smoke used guidellm 0.8.1's own mock-server, from the guidellm image, on the same container network"
+      }
+    }
+  },
+  "lease": {
+    "image": "{site:user_images}@sha256:04e8d95ea820a08f3c8f06defcee061485fb082f7efd89234babe1c8cf725893",
+    "gpu": 0,
+    "cpu": 4,
+    "mem_gb": 32
+  }
+}
