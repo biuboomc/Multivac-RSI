@@ -20,7 +20,12 @@ from dataclasses import dataclass
 
 #: Which contract an entry serves. ``perf`` measures a serving deployment
 #: rather than scoring a candidate; ``base`` is a dependency that lives inside
-#: a prepared image, named here because a run config pins its version.
+#: a prepared image, named here because a run config pins its version. Those
+#: two sentences were already the answer to a question the catalog was later
+#: asked anyway -- whether the seven ``perf`` and ``base`` rows with no
+#: entrypoint are missing adapters -- so ``DRIVEN_ROLES`` and
+#: ``UNDRIVEN_ROLES`` below now say it where a reader cannot miss it, with what
+#: it rests on.
 #:
 #: ``algorithm`` is the contract the first five could not express. A framework
 #: that supplies *improvement algorithms* -- what to try next, how to judge it,
@@ -44,6 +49,87 @@ ROLES = ("train", "infer", "eval", "perf", "base", "algorithm")
 #: ``implemented``         wired, used by a run, covered by tests.
 STATUSES = ("descriptor_only", "library_locked", "image_prepared", "adapter_unverified",
             "smoke_verified", "implemented")
+
+#: Roles whose rows the platform *drives*: a run configuration names the row's
+#: ``entrypoint`` and the platform calls the code behind it, so on one of these
+#: an empty entrypoint is a gap. There is one selection point per role, and
+#: they are all four different: ``train`` and ``infer`` are created out of
+#: ``training_runtime.default_training_registry`` and
+#: ``inference_runtime.default_inference_registry`` by ``run_config``'s own
+#: ``training`` and ``inference`` sections, ``eval`` out of
+#: ``rsiplat.task_evaluations`` by a task package, and ``algorithm`` out of
+#: ``rsiplat.loop_operations`` by a position in the loop.
+DRIVEN_ROLES = ("train", "infer", "eval", "perf", "algorithm")
+#: ``perf`` joined on 2026-11-04. It is still not a contract in
+#: ``adapters.ADAPTER_METHODS`` and it still has no run-configuration section of
+#: its own -- what changed is that one of its rows is now selectable, through the
+#: evaluation contract, so reading an empty entrypoint on the other one as a
+#: finished answer stopped being true.
+
+#: The phrase a row in an undriven role carries, so that "this one correctly
+#: has none" is greppable and cannot be confused with "nobody has got to it".
+NO_ADAPTER_MARK = "No adapter by role:"
+
+#: The one remaining role whose rows correctly have no entry point, and why an
+#: empty ``entrypoint`` on one of them is a finished answer rather than a
+#: backlog item. It was two until 2026-11-04, when ``perf`` left: the mapping is
+#: keyed by role, so the moment one perf row became selectable the role was
+#: driven and the mark had to come off both of its rows. That is the mapping
+#: working rather than a hole in it -- a role is the right granularity for "this
+#: platform has nowhere to select one", and the wrong granularity for "this
+#: particular library has not been done yet", which is what genai_perf now says
+#: in its own words.
+#:
+#: This was a real question rather than a tidy-up. A release audit counted 31
+#: rows with an empty entrypoint and read all 31 as missing adapters, and the
+#: receipts agreed with it: every ``not_yet`` list in
+#: ``docs/evidence/2026-10-31-framework-images-pushed.json`` carries the same
+#: line, "no platform adapter: no entry point, so a run configuration cannot
+#: select it by name", applied to all fifteen images without being asked per
+#: row. For seven of those rows the line is wrong, and wrong in two different
+#: ways, which is why this is a mapping and not a tuple.
+#:
+#: Neither entry is a judgement about how useful the library is. Both are about
+#: whether this platform has a position for it to be selected into.
+#:
+#: This mapping is keyed by *role*, deliberately, and it is the wrong tool for a
+#: row in a driven role that correctly has no adapter. That shape has not come up
+#: yet. It was looked for: ``tensorrt_llm``, ``tgi`` and ``triton_server`` are
+#: ``infer`` rows at ``descriptor_only`` and all three were tested against the
+#: question fsdp answers. None of them matches. fsdp's finished state rests on it
+#: not being an obtainable artifact at all -- ``importlib.metadata.version`` on it
+#: raises, because it is a module inside torch -- while all three of these are
+#: published artifacts, one of them digest-pinnable from this host today and the
+#: other two behind a registry login. So they wait for something, which is what
+#: their notes and ``docs/LIBRARY_SUPPORT.md``'s groups say, and marking them
+#: would be a false claim.
+#:
+#: If such a row ever does appear, it needs a per-row field rather than this
+#: mapping, and fsdp shows why: it carries ``NO_ADAPTER_MARK`` for two
+#: independent reasons at once -- its role is undriven, and it is not a
+#: distribution -- and one mark cannot distinguish them.
+UNDRIVEN_ROLES = {
+    "base": (
+        "A dependency other libraries import, not a backend anybody drives. A base row IS named by "
+        "a run configuration -- but through the ``framework_images`` section, which pins the "
+        "distribution's version and makes ``framework_images.prepare`` read that version back out "
+        "of the pushed image and refuse the image if it differs. That is the whole of what naming "
+        "one means, and an entry point would add nothing to it: ``adapters.ADAPTER_METHODS`` "
+        "enumerates ten adapter contracts and none of them is ``base``, no registry holds base "
+        "rows, ``tests/test_library_catalog.py`` checks the registries only for ``train`` and "
+        "``infer``, and ``FrameworkImageSpec`` does not accept ``base`` as a role at all -- which "
+        "is why the peft, accelerate and deepspeed receipts are filed under ``train``. "
+        "``docs/DELIVERY_STATE.md`` and ``scripts/sync_library_docs.py`` had already drawn the "
+        "line, counting adapters for three contracts (train, infer, eval) and saying in a comment "
+        "that perf and base are not contracts. The sixth row in this role got here first from the "
+        "other direction: ``fsdp`` is not even a distribution, and its note already says "
+        "descriptor_only is its finished state rather than a backlog entry. What would change this "
+        "is not an adapter but a re-roling, and that is the owner's call rather than an adapter "
+        "author's: deepspeed ships its own launcher and accelerate its own CLI, so either could be "
+        "a ``train`` row with a trainer adapter behind it -- but the contents of ``base`` are a "
+        "closed table the platform owner chose, held by "
+        "``test_the_user_selected_libraries_are_all_present``, so a row cannot leave it quietly."),
+}
 
 #: Statuses that claim code, and must therefore name an entry point that resolves.
 CLAIMS_CODE = ("adapter_unverified", "smoke_verified", "implemented")
@@ -425,7 +511,36 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "is that its executor pins CPU 0 while the job's cpuset grants only "
                        "[14, 15]. So two gates remain: a base image built around its own "
                        "torch, which is the image-push lane, and either a cpuset that "
-                       "includes CPU 0 or an executor setting that does not pin"),
+                       "includes CPU 0 or an executor setting that does not pin. Both gates were"
+                       " looked at again on 2026-11-04 and both narrowed. The first one is not solvable by"
+                       " the prebuilt route that carried deepspeed, browsergym, ollama and tgi: NVIDIA's"
+                       " own containers would supply a base built around its torch, but nvcr.io refuses"
+                       " anonymous manifest reads from this host -- 401 Unauthorized on six of seven"
+                       " attempts across six tags, including nvidia/tensorrt-llm/release -- so there is no"
+                       " digest to pin without a registry credential the site profile does not hold. That"
+                       " makes gate one a choice between building the layer here and obtaining NGC access,"
+                       " rather than work someone has simply not done. The second gate held up: three CPU"
+                       " jobs on three different hosts were granted cpusets [14, 15], [92, 95, 188, 191]"
+                       " and [46, 47, 142, 143], none of which contains CPU 0. That is three observations"
+                       " and not a proof about every allocation, which is the reason to prefer the other"
+                       " half of the gate -- an executor setting that does not pin -- since it does not"
+                       " depend on what the scheduler happens to hand out. One thing this row understates:"
+                       " it is descriptor_only, yet it installed offline from a two-index lock, imported,"
+                       " and linked TensorRT 10.14.1.48 against a visible H200, which is further than that"
+                       " status suggests. It is not library_locked because that rung requires a real"
+                       " result out of the pinned base and no engine was ever built, so the status is"
+                       " right and the reason is worth stating rather than leaving a reader to wonder."
+                       " Deferred by decision on 2026-11-04, which is a different thing from blocked and"
+                       " the part of this row least likely to expire: the registry question above went to"
+                       " the platform owner, who decided not to adapt this library for now -- so no NGC"
+                       " account, no credential, and not built from source either. Nobody is working this"
+                       " row. What would reopen it is that decision changing, not new evidence; the"
+                       " evidence is already here"
+                       " . Which machine measured that 401 is worth naming, because the tgi row shows the"
+                       " conflation it invites: it was the control host, which has the site egress proxy, and"
+                       " a credential that satisfied it would still leave the second gate tgi ran into -- the"
+                       " cluster node does the pull, has no route of its own to a public registry, and a"
+                       " digest it cannot reach is not usable however it was authenticated"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving",
                  status="smoke_verified", entrypoint="rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter",
@@ -478,11 +593,25 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). On 2026-11-04 what"
+                       " stands between this row and an adapter was measured rather than assumed, and it"
+                       " is an input asset rather than anything in this platform: there is no .gguf file"
+                       " anywhere on this deployment, on either filesystem. An exhaustive find over the"
+                       " shared storage and the control host's own disk returned nothing -- the 491MB"
+                       " Qwen2.5-0.5B-Instruct Q4_K_M the lock loaded was job-local and is gone -- and the"
+                       " pinned image cannot make one from what the storage does hold. Inside that exact"
+                       " digest (adpsmoke-llama-cppprobe-20261104-124856-37404610, Succeeded) a real"
+                       " safetensors shard of the Qwen3 4B checkpoint handed to llama_cpp.Llama answered"
+                       " ValueError: Failed to load model from file, and gguf, torch, transformers,"
+                       " safetensors and sentencepiece are all ModuleNotFoundError there, with no"
+                       " convert_hf_to_gguf script anywhere in the image -- so it can neither load a"
+                       " checkpoint this deployment has nor convert one into what it wants. An adapter"
+                       " written now could be contract-tested and never driven, which is the one thing"
+                       " this catalog is meant to stop. The next step is one quantized GGUF placed on the"
+                       " shared storage, which is an operator action and not an adapter"),
     LibraryEntry("infer", "mlx_lm", "ml-explore/mlx-lm",
                  "local inference and fine-tuning, on Apple Silicon and now on Linux too",
-                 status="image_prepared",
+                 status="smoke_verified", entrypoint="rsiplat.inferencers.mlx_lm:MlxLmBatchAdapter",
                  notes="this row used to say no unit here could run it, because mlx was Apple"
                        " silicon only. That stopped being true: mlx 0.32.4 publishes"
                        " manylinux_2_35_x86_64 wheels and there is a Linux-only mlx-cpu build of"
@@ -494,15 +623,86 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " loaded a real 134,515,008-parameter checkpoint in 0.44s on"
                        " Device(cpu, 0) and generated 48 tokens over two prompts in 11.4s; the"
                        " first completion was correct and the second was arithmetically wrong,"
-                       " which is a 135M model being weak rather than mlx failing. Still no"
-                       " platform adapter"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"),
+                       " which is a 135M model being weak rather than mlx failing"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). A platform"
+                       " inference adapter now exists, registered in default_inference_registry beside"
+                       " vllm_batch, sglang and lmdeploy and built to the same contract: one INFER"
+                       " lease, a worker that checks the candidate and items identities and the"
+                       " dependency pins both before and after generating, and a predictions.json whose"
+                       " protocol_sha256 covers the worker source. Its API facts were read off this"
+                       " pinned digest by two probe jobs rather than from upstream documentation"
+                       " (adpsmoke-mlxprobe-20261104-122906-47016727 and"
+                       " adpsmoke-mlxprobe2-20261104-123215-35911914, both Succeeded): mlx_lm.load"
+                       " takes a path and a trust_remote_code, which the adapter pins off because the"
+                       " candidate is the thing under test; TokenizerWrapper really does expose encode"
+                       " and apply_chat_template; stream_generate accepts a list of ids and yields one"
+                       " GenerationResponse per step whose text is incremental and whose prompt_tokens"
+                       " and generation_tokens are cumulative, so the last response is the"
+                       " measurement; and make_sampler takes temp, top_p, min_p, min_tokens_to_keep,"
+                       " top_k and three xtc arguments and nothing else, which the adapter checks"
+                       " because stream_generate's **kwargs would swallow a misspelling. Four things"
+                       " are mlx-lm's rather than a preference. The lease must carry gpu 0 and"
+                       " __post_init__ refuses anything else: what Linux got is mlx-cpu, the digest's"
+                       " own mx.default_device() is Device(cpu, 0), and a card asked for would be"
+                       " leased, charged and held at idle for the whole run, so this is the one"
+                       " adapter here that cannot take a GPU. The worker tokenizes and sends ids so"
+                       " that the alignment check is exact, and requires the library's own"
+                       " prompt_tokens to equal the number it sent -- measured equal on both probe"
+                       " rows, 25 and 21. The counters being cumulative means no number in the output"
+                       " is derived by counting pieces. And sampling.n is the adapter's, because"
+                       " stream_generate has no sample count; n above 1 is refused unless temp is"
+                       " above 0, since n greedy samples of one prompt are the same string n times."
+                       " The second probe also measured what a run will cost: the real 4B Qwen3"
+                       " checkpoint (4,022,468,096 parameters) loaded in 4.46s on four CPUs and"
+                       " generated 32 tokens over two prompts in 78.02s at a peak of 8.09 GB, so"
+                       " roughly 0.4 output tokens/s -- 127x31 came back as 3937, and the second"
+                       " prompt came back as an echo of itself, which is a small instruct model on a"
+                       " terse instruction. Contract tests are"
+                       " tests/test_mlx_lm_batch_adapter.py, with the library stubbed, so they could"
+                       " never catch anything that needs mlx itself. On 2026-11-04 the adapter ran end"
+                       " to end through the real platform path rather than the worker script by hand:"
+                       " scripts/adapter_smoke_platform.py built the rjob backend from the site profile,"
+                       " registered the checkpoint and the items as artifacts, and called adapter.run with"
+                       " the inference service out of host.agent_context(), so the lease, the confined tar"
+                       " transfer, the exec and the release are all the platform's own"
+                       " (artifacts/adapter-smoke/mlx_lm.json). The unit was a CPU job, gpu=0, 4 CPU, 64"
+                       " GB, job adpsmoke-mlx-lm-20261104-130059-8787bb-60834699. The checkpoint is the"
+                       " same Qwen3-4B-Instruct-2507 the sglang, lmdeploy and ms_swift smokes used,"
+                       " 8,060,896,487 bytes, sha256 2c2a34fc. exit 0, the lease released and terminal,"
+                       " 554.5s of lease for a 575.4s stage; 8 items at one sample each, 146 prompt tokens"
+                       " -- the same 146 the sglang and lmdeploy adapters measured on these items, which"
+                       " is a cross-check on the chat template rather than a coincidence -- and 109"
+                       " completion tokens, every count a measured integer. All eight answers are right,"
+                       " 127x31=3937 among them, and predictions.json records Device(cpu, 0) with a 1.98s"
+                       " load. Two of the eight stopped on the 24-token limit rather than an end of text"
+                       " (finish_reason length), which is the configured limit and not a defect. Three"
+                       " things the run found, none of them in the adapter. The first two were the same"
+                       " defect twice over, and both are about leasing from a pool outside the site"
+                       " profile's namespace: the backend refuses to guess a worker interpreter when"
+                       " bash -lc command -v python3 fails and this image is one where it does"
+                       " (docs/CONFIGURED_WORKER_PYTHON.md records the same symptom for the ROLL digest),"
+                       " so the smoke driver gained a --worker-python it had never needed; and then,"
+                       " keyed interpreter in hand, the run still died one stage in because the backend"
+                       " builds the relay's ssh user from ssh_namespace while --namespace only moves the"
+                       " submit and the observations, so the pod was addressed in the site's namespace and"
+                       " answered Permission denied (publickey). That cost two leases before it was"
+                       " instrumented, and the message names a key rather than the namespace. The driver"
+                       " now defaults ssh_namespace to the submit namespace; whether the backend itself"
+                       " should derive or refuse that pair is left alone deliberately, because"
+                       " tests/test_rjob_rlaunch.py constructs the two as different on purpose. Third, 0.4"
+                       " output tokens/s on four CPUs is what this costs: the generation dominated the"
+                       " lease, not the 8 GB transfer, which is the opposite of every GPU adapter here."
+                       " What one run does not show: n>1 and therefore any sampler but greedy, a chat=None"
+                       " raw-prompt run, any model family but qwen3, mlx-lm's own batch_generate, and"
+                       " anything at all about mlx on Apple Silicon, which is the hardware this library"
+                       " exists for and which this deployment does not have"),
     LibraryEntry("infer", "ollama", "ollama/ollama",
                  "local model management and an API server",
                  status="image_prepared",
                  notes="the python package is only a client, and it versions separately: client"
                        " 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server"
-                       " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel. With the server"
+                       " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel -- the tgi row"
+                       " states the general form of that split and this row does not restate it. With the server"
                        " binary added to the image the whole thing ran with no network at all:"
                        " `ollama create` built a model from a local GGUF through a Modelfile, so"
                        " nothing was pulled from ollama's registry, and the locked client listed"
@@ -513,9 +713,71 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        ". An image carrying that server binary under /opt/ollama is now pushed"
                        " digest-pinned and checked through ExistingFrameworkImageSpec, and the"
                        " whole run above was repeated inside that exact digest with no network at"
-                       " all (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
+                       " all (docs/evidence/2026-10-31-framework-images-pushed.json). On 2026-11-04 both"
+                       " of its input routes were measured inside that digest"
+                       " (adpsmoke-ollamaprobe-20261104-124857-38787039, Succeeded) and both are closed"
+                       " here, while the server itself is not the problem at all: /opt/ollama/bin/ollama"
+                       " serve came up with no network, reported version 0.40.13, discovered a cpu"
+                       " inference device of 48.0 GiB and answered /api/version and /api/tags. The GGUF"
+                       " route the lock used is closed because no .gguf file exists anywhere on this"
+                       " deployment any more. The safetensors route, which would not have needed one, got"
+                       " further than expected and then stopped on something the image lacks rather than"
+                       " something ollama lacks: ollama create with FROM pointing at the real Qwen3 4B"
+                       " checkpoint printed importing safetensors model and then Error: MLX runtime is not"
+                       " available: failed to load MLX dynamic library, having searched"
+                       " /opt/ollama/lib/ollama and three build paths. So 0.40.13 ships a safetensors"
+                       " importer that needs an MLX runtime library this pushed image does not carry."
+                       " Either gate is one operator action away and neither is in this platform's"
+                       " contract: a GGUF on the shared storage, or that library added to the image. Worth"
+                       " knowing before either is done: ollama is a model manager plus an API server, so"
+                       " the contract it fits is the managed model service"
+                       " (driver_services.contract.ManagedModelService) rather than the batch inference"
+                       " one. What that would take is an open question rather than the blocker an earlier"
+                       " version of this note claimed: it said the contract reads max_model_len off the"
+                       " OpenAI model card and ollama does not carry one, which misreads the contract."
+                       " ManagedModelService.endpoint_serves is abstract, and its docstring says that"
+                       " OpenAI's /v1/models has no context field so confirming the bound is the"
+                       " library's own -- the vLLM and SGLang implementations happen to agree on"
+                       " max_model_len and the SGLang note already says that agreement is a fact about"
+                       " those two libraries rather than a guarantee. So the real item is that an ollama"
+                       " implementation would have to find its own way to prove the context bound it was"
+                       " given, which is a design question for whoever writes it"),
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
-                 "general serving layer hosting several execution backends"),
+                 "general serving layer hosting several execution backends",
+                 notes="this row carried no note at all until 2026-11-04, so the only statement of what it"
+                       " waits for lived in docs/LIBRARY_SUPPORT.md's prose and the generated table showed"
+                       " it blank. What it waits for is a server that is not on any Python index. The"
+                       " distribution called tritonserver is the in-process Python API's bindings and"
+                       " nothing else: checked from the control host on 2026-11-04 without installing"
+                       " anything, the current release is 2.74.0, its own summary is \"Triton Inference"
+                       " Server In-Process Python API\", it depends only on numpy with cupy as an extra,"
+                       " and its two wheels are 275,970 bytes for x86_64 and 245,288 for aarch64 -- which"
+                       " is a binding layer, not a server, and corroborates the recorded"
+                       " ImportError: libtritonserver.so from the 2.73.0 attempt without repeating it. The"
+                       " server itself is a C++ library inside NVIDIA's container, so the route that"
+                       " carried deepspeed, browsergym, ollama and tgi applies in principle --"
+                       " ExistingFrameworkImageSpec takes a digest someone else built. It does not apply"
+                       " in practice yet, and that was measured too: nvcr.io refuses anonymous manifest"
+                       " reads from here, 401 Unauthorized on six of seven attempts across six tags with"
+                       " one SSL EOF, and the single 200 the first attempt returned for"
+                       " nvidia/tritonserver:24.12-py3 did not reproduce in five further tries, so it is"
+                       " not evidence of anything. This row therefore needs a registry credential before"
+                       " it needs any code, and that is a decision rather than work: the site profile"
+                       " holds credential files and has no NGC entry. descriptor_only is not its finished"
+                       " state -- the artifact exists and is published, it is just behind a login this"
+                       " deployment has not been given. It is also one rung further back than every other"
+                       " row here: the three prebuilt ones had produced a real result before their images"
+                       " were pushed, and this one cannot yet import. Deferred by decision on 2026-11-04,"
+                       " which is a different thing from blocked and the part of this row least likely to"
+                       " expire: the registry question went to the platform owner, who decided not to"
+                       " adapt this library for now -- so no NGC account, no credential, and not built"
+                       " from source either. Nobody is working this row. What would reopen it is that"
+                       " decision changing, not new evidence"
+                       " . Which machine measured that 401 is worth naming, because the tgi row shows the"
+                       " conflation it invites: it was the control host, which has the site egress proxy, and"
+                       " a credential that satisfied it would still leave the second gate tgi ran into -- the"
+                       " cluster node does the pull, has no route of its own to a public registry, and a"
+                       " digest it cannot reach is not usable however it was authenticated"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
                  "distributed serving: composition, scaling, inference pipelines",
                  status="library_locked",
@@ -526,9 +788,19 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "and answered six sequential HTTP requests at 34.9 output tokens/s, "
                        "which is transformers' speed inside the actor rather than an engine "
                        "comparison. No autoscaling and no multi-node placement were exercised "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
+                       "(docs/evidence/2026-10-31-library-locks.json). Re-checked on 2026-11-04: the "
+                       "block is the image-push lane and nothing else. There is no ray_serve record in "
+                       "docs/evidence/2026-10-31-framework-images-pushed.json, and examples/framework_images "
+                       "carries resolve_ray_serve.json -- a resolve descriptor naming one package and an "
+                       "output directory -- with no image descriptor beside it, so there is no digest for a "
+                       "lease to name and nothing for an adapter configuration to point at. The result this "
+                       "row rests on was one H200, and the shared GPU pool refuses gpu=0, so there is no "
+                       "cheap probe of this one either. An adapter written before that image exists could "
+                       "be contract-tested and never driven, which is the one thing this catalog exists to "
+                       "stop"),
     LibraryEntry("infer", "tgi", "huggingface/text-generation-inference",
                  "model serving",
+                 status="smoke_verified", entrypoint="rsiplat.inferencers.tgi:TgiBatchAdapter",
                  notes="the archived upstream is not the obstacle this row used to claim it was."
                        " Hugging Face still publishes the container and it is reachable from here:"
                        " the amd64 manifest of 3.3.4 resolves to"
@@ -539,7 +811,108 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " image someone else built. What is missing is a real serving result. TGI"
                        " exists to serve on a GPU, no GPU unit was in this session's scope, and"
                        " its CPU path is unverified here, so the next step is one lease and one"
-                       " request answered rather than any packaging decision"),
+                       " request answered rather than any packaging decision. Re-verified on 2026-11-04"
+                       " from the control host through the site egress proxy, because a digest is a claim"
+                       " that expires: the OCI index for 3.3.4 still answers 200 and its one linux/amd64"
+                       " manifest is byte-identical to the digest above. So descriptor_only is not this"
+                       " row's finished state -- unlike fsdp it is a published artifact this machine can"
+                       " reach, and the only thing between it and image_prepared is a push. What comes"
+                       " after that is a GPU lease: TGI is written to serve on a GPU and nothing here has"
+                       " measured its CPU path. One design item to settle before an adapter rather than"
+                       " during: TGI is a server, so the contract it fits is the managed model service"
+                       " rather than batch inference, and ManagedModelService.endpoint_serves is abstract"
+                       " on purpose -- confirming the context bound is each library's own, so a TGI"
+                       " implementation has to supply a way of proving the bound it was given."
+                       " Then, later the same day, an attempt to prepare it found that two sentences above"
+                       " are wrong, including the one added that morning. \"Reachable from here\" is true"
+                       " of the control host and false of the unit that matters: the manifest resolves"
+                       " from the control host because that host has the site egress proxy, while the pull"
+                       " is done by the cluster node, which has no route to ghcr at all. Measured, gpu=0"
+                       " so no card was involved, job adpsmoke-tgipull-20261104-133128-89054414: the node"
+                       " answered ErrImagePull and then ImagePullBackOff, with failed to resolve reference"
+                       " ... dial tcp 20.205.243.164:443: i/o timeout, and it sat in that back-off for"
+                       " about eleven minutes until it was stopped. So the prebuilt route does NOT apply"
+                       " unchanged, and the reason is specific rather than general:"
+                       " ExistingFrameworkImageSpec takes a digest and probes it -- it never pushes or"
+                       " pulls anything on the platform's behalf -- so the digest it is given has to be"
+                       " one the cluster can already pull, and deepspeed, browsergym and ollama satisfied"
+                       " that because their images were put in the operator's own registry, which the"
+                       " node can reach. TGI's is on ghcr, which it cannot. The missing step is therefore"
+                       " a mirror of this digest into the operator's registry, and it cannot be taken from"
+                       " this host: docker is installed but its daemon socket is permission denied, and"
+                       " skopeo, crane, buildah, podman, nerdctl and img are all absent. The sentence"
+                       " added that morning -- that the only thing between this row and image_prepared is"
+                       " a push -- is wrong twice over: there is no push in this lane, and the mirror that"
+                       " stands in for one is exactly the part that is blocked. The next step is not one"
+                       " lease and one request answered; it is a packaging decision for the operator,"
+                       " either registry push access on a machine with a working docker or node egress to"
+                       " ghcr. Only after that does the GPU lease this row still needs become the next"
+                       " thing"
+                       " . Then, later the same day, the mirror was taken from this host after all, so the"
+                       " sentence above that it cannot be is withdrawn. Bare docker is permission denied, but"
+                       " `sudo -n docker` is the form this repository's own image lane already passes"
+                       " (--docker-command 'sudo -n docker'), and it works here: 26.1.3, 157 images. The pull"
+                       " was measured rather than estimated -- 9.1GB compressed over 32 layers, 17GB on disk,"
+                       " about five and a quarter minutes, with the largest layer checked mid-pull to be still"
+                       " advancing (2.51 -> 2.66GB) because an aggregate byte count keeps climbing while one"
+                       " layer stalls. An earlier 1.8MB/s figure from a single 90-second window of that same"
+                       " pull was out by sevenfold, which is the one-sample extrapolation this catalog"
+                       " criticises elsewhere. The push produced a DIFFERENT digest,"
+                       " sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d, because the"
+                       " source is an OCI index and docker rewrote the manifest on the way through: the same"
+                       " content under a different string, and only the mirrored one can be handed to a lease."
+                       " prepare then verified that digest as kind=prebuilt"
+                       " (examples/framework_images/pjlab_tgi_334.json), reading all five package versions"
+                       " back out of it and running the launcher's own --version inside it. The evidence is in"
+                       " docs/evidence/2026-11-04-mirrored-images.json and deliberately not in the"
+                       " pushed-images record: entries there carry locked_wheels and a requirements_sha256"
+                       " that tests require to be real, and a mirror has neither, because nothing was"
+                       " resolved, locked or built. One line worth keeping about the conflation above, since"
+                       " it is easy to repeat: the careful thing I did was measuring the wrong machine. Two"
+                       " version numbers belong to this row and they are not the same thing. The product is"
+                       " text-generation-launcher 3.3.4 -- the router, what upstream calls a release, and the"
+                       " right headline for this row -- while the only pip distribution in the image is"
+                       " text-generation-server 2.0.5.dev0, the shard worker, and that is what the descriptor"
+                       " and the receipt pin because importlib.metadata is what a worker can check. The"
+                       " general form, which the ollama row points at rather than restating: a library's"
+                       " pip-distribution identity and its product version are independent, the platform can"
+                       " only pin the former, and a row reporting one as the other will look wrong to anyone"
+                       " holding the artifact. They differ here because TGI's version belongs to the"
+                       " container: the router is Rust and is never published to an index, so the one"
+                       " distribution's version moves on its own schedule. Driven for real on 2026-11-04 by job"
+                       " adpsmoke-tgi-20261104-161003-b4ef5c-3868637 (8"
+                       " items in one lease, 146 prompt and 109 completion tokens, 276s wall, greedy decoding,"
+                       " first answer <Paris>) through rsiplat.inferencers.tgi:TgiBatchAdapter, a batch"
+                       " adapter registered in the inference registry. What it deliberately is not is an"
+                       " implementation of ManagedModelService. The design item above -- that TGI is a server,"
+                       " so the contract it fits is the managed model service -- is still true about TGI and"
+                       " was still not the thing to build: that contract has two implementations, managed-vllm"
+                       " and managed-sglang, and neither has ever been launched on this cluster, so a third"
+                       " would have added a second unexercised thing rather than exercising the contract. The"
+                       " managed path stays unexercised and this row does not pretend otherwise. The adapter"
+                       " does start a server, because TGI ships no Python API at all -- the router is Rust and"
+                       " the image's one distribution is the shard worker -- so it is the sglang and lmdeploy"
+                       " shape differing only in that the engine is addressed over loopback HTTP instead of in"
+                       " process, which is a property of TGI rather than a preference. Four things were read"
+                       " off a running instance rather than from documentation, and each is now a test:"
+                       " details.prefill comes back empty with details:true alone and needs"
+                       " decoder_input_details:true as well, which is what makes the prompt-token alignment"
+                       " check possible at all; /health answers 200 with an empty body, so readiness is a"
+                       " status check and nothing is parsed from it; the launcher dies at exec with"
+                       " 'libpython3.11.so.1.0: cannot open shared object file' unless it is given the"
+                       " LD_LIBRARY_PATH its own image declares, because the platform runs the worker's argv"
+                       " over ssh into the pod and an ssh session carries none of the image's ENV -- which is"
+                       " configuration, so it lives in the fragment's server_env, and is also why the"
+                       " interpreter cannot be discovered here; and that interpreter is"
+                       " /usr/src/.venv/bin/python3, the fourth distinct place a worker interpreter has had to"
+                       " be found across the images this work has leased, after /usr/local/bin/python,"
+                       " /workspace/mount_space/<venv>/bin/python and /usr/local/bin/python3.12, which is the"
+                       " argument for worker_python being configured per image rather than discovered. Cost"
+                       " worth recording: one GPU lease was spent on a probe bug of mine, which ran json.loads"
+                       " over /health's empty body, had the error swallowed by its own retry loop, and"
+                       " reported a server that had logged Connected thirty seconds in as unreachable for five"
+                       " and a half minutes; the loopback explanation I reached for first was falsified by a"
+                       " separate probe that bound 127.0.0.1 and got 200"),
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",
@@ -1029,13 +1402,60 @@ CATALOG: tuple[LibraryEntry, ...] = (
     # -- performance -------------------------------------------------------
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
                  "load-test a serving deployment for throughput, latency and saturation",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.guidellm:GuidellmPerfAdapter",
                  notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)."
+                       " Driven for real on 2026-11-04 through rsiplat.evaluators.guidellm:GuidellmPerfAdapter, and through the *evaluation* contract"
+                       " rather than a perf contract, because there is no perf contract: the owner's decision was"
+                       " that whether a perf number counts is a matter of configuration, and the evaluation"
+                       " contract already has the shape -- a candidate, a fingerprinted target and a receipt"
+                       " of float metrics. One thing here inverts every other evaluator: in deepeval the"
+                       " configured endpoint is the judge and the candidate is a frozen file of cases,"
+                       " while here the endpoint is the measured object, so the deployment under test is"
+                       " the candidate and the load profile is the target."
+                       " Measured: 8 requests at one concurrent stream, 2.115 req/s, 156.9ms mean TTFT,"
+                       " 10.09ms mean inter-token latency, 14.68ms mean time per output token, 67.7"
+                       " output tokens/s, 0.470s mean request latency, 0 errored, and prompt_token_count"
+                       " 40 counted by the served checkpoint's own tokenizer rather than the gpt2 stand-in"
+                       " the lock run had to use, which closes that lock's second not_yet instead of"
+                       " repeating it. The inherited torch==2.9.1+cpu claim holds, and it is now read by"
+                       " importlib.metadata inside the pinned digest rather than off the resolution that"
+                       " produced it; the smoke pins all six of guidellm 0.8.1, torch 2.9.1+cpu,"
+                       " transformers 5.22.1, tokenizers 0.23.3, numpy 2.5.4 and huggingface-hub 2.4.0,"
+                       " so the worker re-checks them every run."
+                       " Three things cost a probe each and are now stated rather than guessed. The CLI is"
+                       " `guidellm run` with kind=field options: `python -m guidellm` has no benchmark"
+                       " command and the console script is the entry point. The report leaves requests.total"
+                       " null while carrying successful, errored and incomplete as lists, so a requests_total"
+                       " metric would have been reported as 0.0 -- it is deliberately not offered, and the"
+                       " worker refuses a breakdown that is not a list rather than counting it. And the"
+                       " measured object is GuideLLM's own mock server, which it ships for exactly this,"
+                       " for a reason that is this deployment's rather than a shortcut: a leased unit here"
+                       " has no egress at all. Measured inside both perf images on 2026-11-04 (jobs"
+                       " adpsmoke-guidellmprobe-20261104-163205-26720689 and adpsmoke-genai-"
+                       " perfprobe-20261104-163217-38354018): no proxy variables are set, a direct request"
+                       " to the configured gateway raises URLError, and a bare TCP connect to it times"
+                       " out. So the static deployment kind exists and is tested, but the only endpoint"
+                       " this platform can measure today is one inside the same unit -- which is also the"
+                       " gap both perf rows already recorded, never having been pointed at a model we"
+                       " serve ourselves."
+                       " What the receipt does not claim: the evaluation contract executes Host-side, so"
+                       " unlike the mlx_lm and tgi smokes this did not go through the platform's own"
+                       " lease, confined transfer and exec path. The receipt records that in a driven_on"
+                       " block rather than leaving it to a sentence someone writes afterwards. The run was"
+                       " made inside the pinned digest with the checkpoint and the checkout mounted; a"
+                       " scheduler job doing the same, adpsmoke-guidellm-20261104-170336-17321253, was"
+                       " still queued on the CPU pool when this was written."
+                       " Deliberately not implemented: a keyed endpoint. guidellm takes the key as a"
+                       " backend field, so the only routes are a command line, which puts it in the"
+                       " process list, or a scenario file whose schema nothing here has verified -- and"
+                       " since a keyed endpoint is remote and a unit has no route to one, that writer"
+                       " could not have been driven, which is this project's own definition of written-"
+                       " but-never-driven."),
     LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
                  "per-request and generation performance analysis",
                  status="image_prepared",
@@ -1049,18 +1469,64 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)."
+                       " No platform adapter yet, and as of 2026-11-04 that is an ordinary backlog item rather"
+                       " than a settled answer: `perf` left library_catalog.UNDRIVEN_ROLES when guidellm's"
+                       " row got one, so this row waits for the same treatment rather than for a"
+                       " decision. What it needs is known rather than open. The console script is the"
+                       " entry point -- `python -m genai_perf` fails with 'genai_perf is a package and"
+                       " cannot be directly executed' -- the evaluation contract is the shape, and the"
+                       " two claims above are what to re-test, because a stub endpoint reproduces both"
+                       " deterministically and offline: a final streamed chunk carrying usage with"
+                       " choices empty for the IndexError, and a response with a long reasoning_content"
+                       " beside a short content for the counting. Neither claim has been re-measured"
+                       " here, so both still rest on the lock run. What was measured, inside its own"
+                       " pinned digest on 2026-11-04 (adpsmoke-genai-perfprobe-20261104-163217-38354018):"
+                       " genai-perf 0.0.16, transformers 5.22.1, tokenizers 0.23.3, numpy 2.5.4,"
+                       " huggingface-hub 2.4.0 and no torch at all -- and the same thing guidellm's row"
+                       " now records, that a leased unit has no egress, so the endpoint this row has"
+                       " never been pointed at has to be one inside the unit."
+                       " Both claims above were re-measured on 2026-11-04 in this digest against a stub"
+                       " built to show them, so neither rests on the gateway run alone, and both hold."
+                       " Streaming dies with IndexError at llm_profile_data_parser.py:518 --"
+                       " completions = data.get('choices', [{}])[0] -- on a final chunk carrying usage"
+                       " with choices empty, which is the recorded line and the recorded function. It"
+                       " exits 1 and writes no profile_export_genai_perf.json, so the failure is"
+                       " detectable by either signal; the first attempt to read that exit code read it"
+                       " through a pipe into tail and got tail's, which is why it was measured again"
+                       " without a pipeline. Non-streaming reported output_sequence_length 7.0 while"
+                       " the endpoint's own usage block said 67 completion tokens, 7 of them content"
+                       " and 60 reasoning: 7 of 67, the same shape as the recorded 8 of 85. And one"
+                       " thing this row did not say, which the stub made obvious: in non-streaming"
+                       " mode the time_to_first_token it reports is numerically identical to request"
+                       " latency (61.053209249999995 for both), so a non-streaming run reports a TTFT"
+                       " that is not a time to first token -- worth knowing before anyone quotes one."
+                       " What this row waits for is now one thing: an endpoint it can reach. The"
+                       " contract shape is settled, because guidellm's row has it. A leased unit has no"
+                       " egress, and unlike guidellm this image ships no server of its own -- guidellm"
+                       " carries `guidellm mock-server`, which is what made its smoke possible at all."
+                       " So there are three ways forward and they are not equivalent: node egress,"
+                       " which is an operator decision; one image carrying both a server and the"
+                       " generator, which is the image-push lane; or a cross-unit path -- one lease"
+                       " serving, which tgi can now do, and another measuring it. The last one's first"
+                       " unknown is whether pod-to-pod traffic works at all, which the egress finding"
+                       " does NOT answer: that measured the route to an external gateway. It also needs"
+                       " a way to hand one lease's address to another, which is the multi-unit shape"
+                       " the owner deferred when approving the static-endpoint version first. Writing"
+                       " the adapter before any of the three is settled would be an adapter that cannot"
+                       " be driven here, which this project does not count."),
     # -- base components ---------------------------------------------------
     LibraryEntry("base", "pytorch", "pytorch/pytorch",
                  "tensors, autograd, and the floor every trainer and engine stands on",
                  status="image_prepared",
-                 notes="Torch 2.10 with CUDA 13 in the pinned ROLL base"),
+                 notes="Torch 2.10 with CUDA 13 in the pinned ROLL base."
+                       " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
     LibraryEntry("base", "transformers", "huggingface/transformers",
                  "model implementations, tokenizers, Trainer, basic inference",
                  status="image_prepared",
                  notes="5.2 in the ROLL base; the LlamaFactory image pins 4.52 or earlier, which is why "
-                       "training and inference use separate images"),
+                       "training and inference use separate images."
+                       " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
     LibraryEntry("base", "peft", "huggingface/peft",
                  "LoRA and other parameter-efficient methods, and adapter handling",
                  status="image_prepared",
@@ -1072,8 +1538,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)."
+                       " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
     LibraryEntry("base", "accelerate", "huggingface/accelerate",
                  "multi-device execution, distribution and mixed precision",
                  status="image_prepared",
@@ -1084,8 +1550,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)."
+                       " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
     LibraryEntry("base", "deepspeed", "deepspeedai/DeepSpeed",
                  "ZeRO and memory optimization for distributed training and inference",
                  status="image_prepared",
@@ -1101,7 +1567,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " checked through ExistingFrameworkImageSpec rather than built by prepare,"
                        " because FrameworkImageSpec installs pip distributions only. The ZeRO run"
                        " above was then repeated inside that exact digest with no network at all"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)."
+                       " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
     # -- improvement algorithms -------------------------------------------
     LibraryEntry("algorithm", "rsihub", "simple-agent-lab/EvolveX",
                  "staged improvement recipes: pick, rollout, analyze, mutate, assess, reflect, decide",
@@ -1174,7 +1641,9 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " there is no lock, no image and no adapter to be had, and descriptor_only"
                        " is its finished state rather than a backlog entry. Whether a mechanism"
                        " belongs in a catalog of libraries at all is a taxonomy question this row"
-                       " cannot settle by itself"),
+                       " cannot settle by itself. No adapter by role: this row reached that conclusion"
+                       " first and from the other direction, and library_catalog.UNDRIVEN_ROLES now"
+                       " states it for the whole role"),
 )
 
 

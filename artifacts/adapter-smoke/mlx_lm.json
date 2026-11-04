@@ -1,0 +1,53 @@
+{
+  "adapter": "mlx_lm",
+  "kind": "inference",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": true,
+  "timings_s": {
+    "model_artifact": 23.4,
+    "lease_and_run": 575.4
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "protocol_sha256": "649f72b78f99f7790c33f56ed4193634f810b999bf45f08a52a995737b76e44d",
+  "capability": "mlx_lm",
+  "exit_code": 0,
+  "stdout_tail": "",
+  "stderr_tail": "",
+  "wall_s": 554.4643507469445,
+  "lease_terminal": true,
+  "output": {
+    "schema_version": "rsiplat.mlx_lm_batch.v1",
+    "identity_bound": true,
+    "protocol_bound": true,
+    "dependency_versions": {
+      "mlx": "0.32.4",
+      "mlx-cpu": "0.32.4",
+      "mlx-lm": "0.32.2"
+    },
+    "rows": 8,
+    "samples_per_row": [
+      1
+    ],
+    "prompt_tokens": 146,
+    "completion_tokens": 109,
+    "first_rows": [
+      {
+        "id": "q00",
+        "prompt_tokens": 20,
+        "text": "Paris"
+      },
+      {
+        "id": "q01",
+        "prompt_tokens": 15,
+        "text": "The largest ocean on Earth is the **Pacific Ocean**. It covers approximately 63 million square miles (16"
+      },
+      {
+        "id": "q02",
+        "prompt_tokens": 20,
+        "text": "Water boils at **100°C** (212°F) at sea level."
+      }
+    ]
+  }
+}

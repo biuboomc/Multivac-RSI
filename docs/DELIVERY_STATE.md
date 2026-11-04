@@ -1,10 +1,10 @@
-# 交付状态：三个契约里有多少库，以及其余的卡在哪
+# 交付状态：各契约里有多少库，以及其余的卡在哪
 
 更新：2026-11-04。本文只写量过的数字，每个数字都指向它的证据。
 目标与验收标准见[平台总目标](PLATFORM_DELIVERY_GOAL.md)；
 逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)。
 
-## 一、三个契约里适配的库的数量
+## 一、各契约里适配的库的数量
 
 "适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
 `adapter_unverified` / `smoke_verified` / `implemented` 三者之一
@@ -14,11 +14,14 @@
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
 | 训练 | **3** | 13 |
-| 推理 | **3** | 10 |
+| 推理 | **5** | 10 |
 | 评测 | **18** | 22 |
-| 合计 | **24** | 45 |
+| 性能（走评测契约） | **1** | 2 |
+| 合计 | **27** | 47 |
 
-训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，
+训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、
+`mlx_lm` 和 `tgi`，性能那一个是 `guidellm`（它走的是评测契约，被测对象是那次部署本身，
+不是判分端点），
 评测是 8 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、
 `layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）、
 9 个 `smoke_verified`（`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、`lm_eval_harness`、
@@ -298,9 +301,9 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   同一句「no platform adapter: no entry point, so a run configuration cannot select it by name」，
   而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
   成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
-  它已经过期了 **7** 条：`deepeval`、`evalscope`、`lighteval`、`opencompass`、`ragas`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
+  它已经过期了 **9** 条：`deepeval`、`evalscope`、`guidellm`、`lighteval`、`mlx_lm`、`opencompass`、`ragas`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
   回执是证据，不改；当前状态只看 `rsiplat.library_catalog` 里那一行的 `status`。
-  这 17 条里有 **7** 条已经拿到适配器代码、**10** 条还没有；
+  这 17 条里有 **9** 条已经拿到适配器代码、**8** 条还没有；
   `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
   会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
   上面这两句里的数字和那串 id 都由 `scripts/sync_library_docs.py` 从回执和目录里生成，

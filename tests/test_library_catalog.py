@@ -111,6 +111,62 @@ def test_every_built_in_adapter_has_a_catalog_row():
                 name + " is registered and selectable but the catalog says only " + rows[name].status
 
 
+def test_the_roles_split_into_the_driven_and_the_undriven():
+    """A release audit counted every row with an empty entrypoint as a missing
+    adapter. For the `perf` and `base` rows that is the wrong reading, and the
+    receipts had made the same one: every `not_yet` list in the pushed-image
+    record carries the same "no platform adapter" line, written once and
+    applied to all fifteen. So the catalog now says which roles it drives, and
+    this holds that split to the role list rather than to a comment."""
+    driven = set(library_catalog.DRIVEN_ROLES)
+    undriven = set(library_catalog.UNDRIVEN_ROLES)
+    assert driven | undriven == set(library_catalog.ROLES)
+    assert not driven & undriven
+    for role, reason in library_catalog.UNDRIVEN_ROLES.items():
+        # A one-line reason is what left this question open to be reopened.
+        assert len(reason.split()) >= 60, role
+
+
+def test_an_undriven_role_claims_no_code_at_all():
+    for role in library_catalog.UNDRIVEN_ROLES:
+        for item in library_catalog.catalog(role):
+            assert not item.entrypoint, item.id + " is " + role + " and names code"
+            assert item.status not in library_catalog.CLAIMS_CODE, item.id
+
+
+def test_an_entry_point_only_ever_appears_in_a_driven_role():
+    assert {item.role for item in library_catalog.CATALOG if item.entrypoint} \
+        <= set(library_catalog.DRIVEN_ROLES)
+
+
+def test_the_mark_is_not_stretched_over_a_row_in_a_driven_role():
+    """UNDRIVEN_ROLES is keyed by role, so the mark can only mean "this role is
+    not driven". A row in a driven role that correctly had no adapter would be a
+    different shape and would need a per-row field; marking one with this would
+    claim something the mapping cannot support.
+
+    The shape was looked for rather than assumed absent. `tensorrt_llm`, `tgi`
+    and `triton_server` are `infer` rows at `descriptor_only`, and each was
+    tested against the question `fsdp` answers -- is this an obtainable artifact
+    at all. All three are published artifacts, so all three wait for something
+    and none of them is marked."""
+    for item in library_catalog.CATALOG:
+        if item.role in library_catalog.DRIVEN_ROLES:
+            assert library_catalog.NO_ADAPTER_MARK not in item.notes, \
+                item.id + " is in the driven role " + item.role + " and carries the undriven mark"
+
+
+def test_every_undriven_row_says_so_in_its_own_note():
+    """The reason lives once, in UNDRIVEN_ROLES. But a reader meets a row
+    before it meets the role, and the row is what the document prints, so each
+    one carries the mark that distinguishes "correctly none" from "nobody has
+    got to it yet"."""
+    for role in library_catalog.UNDRIVEN_ROLES:
+        for item in library_catalog.catalog(role):
+            assert library_catalog.NO_ADAPTER_MARK in item.notes, \
+                item.id + " has no adapter and does not say whether that is settled or pending"
+
+
 def test_nothing_unproven_pretends_to_have_an_entry_point():
     for item in library_catalog.CATALOG:
         if item.status not in library_catalog.CLAIMS_CODE:
@@ -197,10 +253,11 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 55
-    assert len(library_catalog.proven()) == 26
+    assert len(library_catalog.proven()) == 29
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
+MIRRORED = Path(__file__).parents[1] / "docs/evidence/2026-11-04-mirrored-images.json"
 
 
 def test_a_locked_library_has_the_lock_it_claims():
@@ -219,6 +276,31 @@ def test_a_locked_library_has_the_lock_it_claims():
         assert "@sha256:" in entry["base_image"], item.id
         assert entry["locked_wheels"] > 0 and len(entry["requirements_sha256"]) == 64, item.id
         assert entry["not_yet"], item.id + " claims a lock without saying what is still missing"
+
+
+def test_a_mirrored_image_claims_a_mirror_and_not_a_lock():
+    """A mirror is somebody else's published image copied into a registry this
+    cluster can pull from. It establishes that the digest carries those exact
+    package versions, and nothing about whether the image could be rebuilt, so
+    the record must not carry the fields a lock earns."""
+    record = json.loads((MIRRORED).read_text(encoding="utf-8"))
+    assert record["schema_version"] == "rsiplat.mirrored_images.v1"
+    assert record["images"], "an evidence file with no evidence in it"
+    for entry in record["images"]:
+        item = library_catalog.entry(entry["library"])
+        assert entry["role"] == item.role and entry["project"] == item.project, item.id
+        # Both digests: the one a lease can use, and where it came from.
+        assert entry["image"].startswith("registry.example/"), item.id
+        assert "@sha256:" in entry["image"] and "@sha256:" in entry["mirrored_from"], item.id
+        assert entry["image"].split("@")[1] != entry["mirrored_from"].split("@")[1], (
+            item.id + ": a mirror that kept the source digest would be the source image")
+        assert entry["version_package"] in entry["packages"], item.id
+        assert entry["established"] and entry["not_yet"], item.id
+        for field in ("locked_wheels", "requirements_sha256", "wheel_sha256"):
+            assert field not in entry, item.id + " claims " + field + " from a mirror"
+        # The row has to name the digest a lease is handed, or a reader cannot
+        # tell which of the two the platform actually runs.
+        assert entry["image"].split("@sha256:")[1] in item.notes, item.id
 
 
 def test_a_pushed_image_is_not_still_listed_as_missing():

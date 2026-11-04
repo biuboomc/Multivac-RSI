@@ -53,9 +53,14 @@ IMAGES = ROOT / "docs/evidence/2026-10-31-framework-images-pushed.json"
 ROLE_TITLES = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
                ("perf", "性能测试"), ("base", "基础组件"),
                ("algorithm", "改进算法"))
-#: The three contracts ``DELIVERY_STATE.md`` counts; ``perf`` and ``base`` are
-#: not contracts.
-CONTRACTS = (("train", "训练"), ("infer", "推理"), ("eval", "评测"))
+#: What ``DELIVERY_STATE.md`` counts. ``base`` is not a contract and has no
+#: adapters. ``perf`` is not a contract either -- there is no perf entry in
+#: ``adapters.ADAPTER_METHODS`` -- but since 2026-11-04 one perf row is driven
+#: through the evaluation contract, so leaving it out would make the total
+#: smaller than the number of adapters that exist. Its label says how it is
+#: driven rather than pretending it is a contract of its own.
+CONTRACTS = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
+             ("perf", "性能（走评测契约）"))
 #: The labels the locked table in ``DELIVERY_STATE.md`` uses, which covers all
 #: five roles. ``perf`` is "性能" there and "性能测试" in the support document's
 #: own heading, so the two cannot share one map.

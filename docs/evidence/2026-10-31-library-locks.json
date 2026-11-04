@@ -169,10 +169,10 @@
     "a tokenizer. synthetic_text builds prompts of a token length, so it calls AutoTokenizer.from_pretrained(model) -- and deepseek-v4.1-flash is not a Hugging Face repository, so it fails with 'not a local folder and is not a valid model identifier'. An explicit public tokenizer (gpt2 here) makes it run, at the cost that prompt and output token counts are that tokenizer's, not the served model's",
     "the API key as a backend field, which the environment does not supply: GUIDELLM__OPENAI__API_KEY is reported as set but not recognized, and without a key the run completes with 3 of 3 requests 401. A backend field on the command line would be in the process list, so the scenario file is written inside the container from the environment and deleted before the run ends"
    ],
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
-    "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
-    "token counts come from a stand-in tokenizer, so they measure the harness and the endpoint's timing rather than the served model's tokenisation"
+    "a real serving deployment: the measured object so far is guidellm's own mock server, because a leased unit on this cluster has no egress and the only endpoint it can reach is one inside the same unit",
+    "a keyed endpoint: guidellm takes the api key as a backend field, so supplying one needs either a command line, which puts it in the process list, or a scenario file whose schema is unverified here"
    ]
   },
   {

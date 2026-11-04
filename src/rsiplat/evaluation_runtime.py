@@ -67,6 +67,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.vlmevalkit import VlmevalkitAdapter
     from rsiplat.evaluators.opencompass import OpencompassAdapter
     from rsiplat.evaluators.tau_bench import TauBenchAdapter
+    from rsiplat.evaluators.guidellm import GuidellmPerfAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -103,6 +104,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def tau_bench_adapter(target,runtime_context=None):
         return configured_scoring_adapter(TauBenchAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "tau_bench", tau_bench_adapter)
+    def guidellm_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(GuidellmPerfAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "guidellm", guidellm_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -173,6 +177,14 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="tau_bench", modalities=frozenset({"agent"}),
                 candidate_kinds=frozenset({"*"})))
     registry.register("evaluation_backend", "tau_bench", tau_bench_backend)
+    def guidellm_backend(target,runtime_context=None):
+        guidellm_adapter(target,runtime_context)
+        # The candidate is the deployment under test, not a model on disk, so
+        # the candidate kind is code the same way the Inspect bridge's is.
+        return ThreadedEvaluationBackend(lambda configured:guidellm_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="guidellm", modalities=frozenset({"llm"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "guidellm", guidellm_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)

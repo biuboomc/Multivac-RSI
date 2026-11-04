@@ -1,0 +1,72 @@
+{
+  "adapter": "guidellm",
+  "driven_on": {
+    "image_interpreter": "/usr/local/bin/python",
+    "platform_lease_id_present": false,
+    "scheduler_pod": false,
+    "through_platform_lease_path": false
+  },
+  "evaluator_fingerprint": "ee033cd652c537c3b36b2c247a62b1f1bb7ca960b02ccf4b615d6e9b55dc0b7c",
+  "fingerprint": "ee033cd652c537c3b36b2c247a62b1f1bb7ca960b02ccf4b615d6e9b55dc0b7c",
+  "kind": "evaluation",
+  "metrics": {
+    "inter_token_latency_ms.successful.mean": 10.108442075790897,
+    "output_token_count.successful.mean": 32.0,
+    "output_tokens_per_second.successful.mean": 67.68031853956893,
+    "prompt_token_count.successful.mean": 40.0,
+    "request_concurrency.successful.mean": 0.9950094248909779,
+    "request_latency.successful.mean": 0.4704514145851135,
+    "request_latency.successful.median": 0.4674811363220215,
+    "requests_errored": 0.0,
+    "requests_per_second.successful.mean": 2.1150099543615295,
+    "requests_successful": 8.0,
+    "time_per_output_token_ms.successful.mean": 14.689121395349503,
+    "time_to_first_token_ms.successful.mean": 156.69018030166626,
+    "total_token_count.successful.mean": 72.0
+  },
+  "model_fingerprint": null,
+  "ok": true,
+  "receipt_body": {
+    "dependency_versions": {
+      "guidellm": "0.8.1",
+      "huggingface-hub": "2.4.0",
+      "numpy": "2.5.4",
+      "tokenizers": "0.23.3",
+      "torch": "2.9.1+cpu",
+      "transformers": "5.22.1"
+    },
+    "deployment": {
+      "kind": "guidellm_mock_server",
+      "measured": "http://127.0.0.1:32891",
+      "model": "qwen3-4b-instruct-2507-mock"
+    },
+    "evaluator_fingerprint": "ee033cd652c537c3b36b2c247a62b1f1bb7ca960b02ccf4b615d6e9b55dc0b7c",
+    "guidellm_version": "0.8.1",
+    "load": {
+      "output_tokens": 32,
+      "profile": "concurrent",
+      "prompt_tokens": 24,
+      "requests": 8,
+      "stream": true,
+      "streams": 1,
+      "tokenizer": "/models/models--Qwen--Qwen3-4B-Instruct-2507"
+    },
+    "metrics": {
+      "inter_token_latency_ms.successful.mean": 10.108442075790897,
+      "output_token_count.successful.mean": 32.0,
+      "output_tokens_per_second.successful.mean": 67.68031853956893,
+      "prompt_token_count.successful.mean": 40.0,
+      "request_concurrency.successful.mean": 0.9950094248909779,
+      "request_latency.successful.mean": 0.4704514145851135,
+      "request_latency.successful.median": 0.4674811363220215,
+      "requests_errored": 0.0,
+      "requests_per_second.successful.mean": 2.1150099543615295,
+      "requests_successful": 8.0,
+      "time_per_output_token_ms.successful.mean": 14.689121395349503,
+      "time_to_first_token_ms.successful.mean": 156.69018030166626,
+      "total_token_count.successful.mean": 72.0
+    },
+    "model_fingerprint": null
+  },
+  "wall_s": 17.816
+}

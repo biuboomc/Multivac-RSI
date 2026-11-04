@@ -1,0 +1,55 @@
+{
+  "adapter": "tgi",
+  "kind": "inference",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": true,
+  "timings_s": {
+    "model_artifact": 24.8,
+    "lease_and_run": 297.0
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "protocol_sha256": "0a9551c6cba5bbe090a1c4499716e512df7404b8a002993ccd27c85cf7edb356",
+  "capability": "tgi",
+  "exit_code": 0,
+  "stdout_tail": "0m \u001b[32m INFO\u001b[0m \u001b[1mgenerate\u001b[0m\u001b[1m{\u001b[0m\u001b[3mparameters\u001b[0m\u001b[2m=\u001b[0mGenerateParameters { best_of: None, temperature: None, repetition_penalty: None, frequency_penalty: None, top_k: None, top_p: None, typical_p: None, do_sample: false, max_new_tokens: Some(24), return_full_text: None, stop: [], truncate: None, watermark: false, details: true, decoder_input_details: true, seed: None, top_n_tokens: None, grammar: None, adapter_id: None } \u001b[3mtotal_time\u001b[0m\u001b[2m=\u001b[0m\"242.076558ms\" \u001b[3mvalidation_time\u001b[0m\u001b[2m=\u001b[0m\"368.744µs\" \u001b[3mqueue_time\u001b[0m\u001b[2m=\u001b[0m\"32.773µs\" \u001b[3minference_time\u001b[0m\u001b[2m=\u001b[0m\"241.675154ms\" \u001b[3mtime_per_token\u001b[0m\u001b[2m=\u001b[0m\"48.33503ms\" \u001b[3mseed\u001b[0m\u001b[2m=\u001b[0m\"None\"\u001b[1m}\u001b[0m\u001b[2m:\u001b[0m \u001b[2mtext_generation_router::server\u001b[0m\u001b[2m:\u001b[0m \u001b[2mrouter/src/server.rs\u001b[0m\u001b[2m:\u001b[0m\u001b[2m432:\u001b[0m Success\n\u001b[2m2026-11-04T08:14:18.345460Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m Terminating webserver\n\u001b[2m2026-11-04T08:14:18.345481Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m Waiting for webserver to gracefully shutdown\n\u001b[2m2026-11-04T08:14:18.345741Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mtext_generation_router::server\u001b[0m\u001b[2m:\u001b[0m \u001b[2mrouter/src/server.rs\u001b[0m\u001b[2m:\u001b[0m\u001b[2m2395:\u001b[0m signal received, starting graceful shutdown\n\u001b[2m2026-11-04T08:14:28.553366Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m webserver terminated\n\u001b[2m2026-11-04T08:14:28.553385Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m Shutting down shards\n\u001b[2m2026-11-04T08:14:28.597467Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mshard-manager\u001b[0m: \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m Terminating shard \u001b[2m\u001b[3mrank\u001b[0m\u001b[2m=\u001b[0m0\u001b[0m\n\u001b[2m2026-11-04T08:14:28.597489Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mshard-manager\u001b[0m: \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m Waiting for shard to gracefully shutdown \u001b[2m\u001b[3mrank\u001b[0m\u001b[2m=\u001b[0m0\u001b[0m\n\u001b[2m2026-11-04T08:14:30.198714Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[1mshard-manager\u001b[0m: \u001b[2mtext_generation_launcher\u001b[0m\u001b[2m:\u001b[0m shard terminated \u001b[2m\u001b[3mrank\u001b[0m\u001b[2m=\u001b[0m0\u001b[0m\n\n",
+  "stderr_tail": "",
+  "wall_s": 275.8993304959731,
+  "lease_terminal": true,
+  "output": {
+    "schema_version": "rsiplat.tgi_batch.v1",
+    "identity_bound": true,
+    "protocol_bound": true,
+    "dependency_versions": {
+      "text-generation-server": "2.0.5.dev0",
+      "torch": "2.7.0+cu128",
+      "transformers": "4.51.0",
+      "tokenizers": "0.21.0",
+      "safetensors": "0.5.2"
+    },
+    "rows": 8,
+    "samples_per_row": [
+      1
+    ],
+    "prompt_tokens": 146,
+    "completion_tokens": 109,
+    "first_rows": [
+      {
+        "id": "q00",
+        "prompt_tokens": 20,
+        "text": "Paris"
+      },
+      {
+        "id": "q01",
+        "prompt_tokens": 15,
+        "text": "The largest ocean on Earth is the **Pacific Ocean**. It covers approximately 63 million square miles (16"
+      },
+      {
+        "id": "q02",
+        "prompt_tokens": 20,
+        "text": "Water boils at **100°C** (212°F) at sea level."
+      }
+    ]
+  }
+}

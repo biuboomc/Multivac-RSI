@@ -1,0 +1,74 @@
+{
+  "inference": {
+    "adapter_config": {
+      "adapter": "tgi",
+      "version": "2.0.5.dev0",
+      "required_input_types": [
+        "text"
+      ],
+      "python": "/usr/src/.venv/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "launcher": "/usr/local/bin/text-generation-launcher",
+      "launcher_args": [
+        "--max-input-tokens",
+        "1024",
+        "--max-total-tokens",
+        "1152",
+        "--max-batch-prefill-tokens",
+        "1024",
+        "--cuda-graphs",
+        "0",
+        "--enable-prefill-logprobs"
+      ],
+      "ready_timeout_s": 1800,
+      "request_timeout_s": 600,
+      "sampling": {
+        "max_new_tokens": 24
+      },
+      "chat": {
+        "template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "dependencies": {
+        "text-generation-server": "2.0.5.dev0",
+        "torch": "2.7.0+cu128",
+        "transformers": "4.51.0",
+        "tokenizers": "0.21.0",
+        "safetensors": "0.5.2"
+      },
+      "server_env": {
+        "PATH": "/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/src/.venv/bin/",
+        "NVARCH": "x86_64",
+        "NV_CUDA_CUDART_VERSION": "12.4.99-1",
+        "NV_CUDA_COMPAT_PACKAGE": "cuda-compat-12-4",
+        "CUDA_VERSION": "12.4.0",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/root/.local/share/uv/python/cpython-3.11.11-linux-x86_64-gnu/lib/",
+        "NVIDIA_VISIBLE_DEVICES": "all",
+        "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+        "HF_HOME": "/data",
+        "HF_HUB_ENABLE_HF_TRANSFER": "1",
+        "PYTHON_VERSION": "3.11",
+        "VIRTUAL_ENV": "/usr/src/.venv/",
+        "HF_KERNELS_CACHE": "/kernels",
+        "EXLLAMA_NO_FLASH_ATTN": "1",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}
