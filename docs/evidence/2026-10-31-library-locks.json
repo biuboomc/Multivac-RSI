@@ -235,12 +235,18 @@
         "items": 5,
         "wall_s": 25
       },
-      "status": "image_prepared",
+      "status": "smoke_verified",
       "not_yet": [
         "no platform evaluation adapter, so nothing a run config can select",
         "none of the built-in benchmarks was run: they fetch from ModelScope or HuggingFace",
         "a five-item arithmetic set proves the pipeline, not the library's real coverage"
-      ]
+      ],
+      "settled_since": {
+        "date": "2026-11-04",
+        "what": "a platform adapter exists and was driven against a real served model from inside the pushed image, reproducing this record's own score 100.00 over the same five-item dataset, so the row is smoke_verified",
+        "job": "adpsmoke-opencompass-20261104-142344-92f08e",
+        "evidence": "artifacts/adapter-smoke/opencompass.json"
+      }
     },
     {
       "id": "genai_perf",

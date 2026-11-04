@@ -232,12 +232,23 @@
     },
     {
       "id": "opencompass",
-      "status": "image_prepared",
-      "outcome": "ASSESSED",
-      "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
-      "real_result_it_already_has": "`opencompass <config> -w /out --debug`, exit 0, with opencompass.models.OpenAISDK over a five-item CustomDataset jsonl",
-      "cost_to_land": "one CPU lease, no GPU",
-      "note": "it needs the think_pred postprocessor with re_pattern '</think>\\s*(.*)' because the configured model is a reasoning model -- an adapter must carry that or the answers do not parse"
+      "status": "smoke_verified",
+      "outcome": "LANDED",
+      "adapter": "rsiplat.evaluators.opencompass:OpencompassAdapter",
+      "tests": "tests/test_opencompass_adapter.py, 56 tests",
+      "smoke": {
+        "job": "adpsmoke-opencompass-20261104-142344-92f08e-35707",
+        "lease": "gpu=0, 4 CPU, opencompass 0.5.4 image, Python 3.12.14, 31.9s, exit 0",
+        "benchmark": "a five-item arithmetic jsonl through CustomDataset over the configured endpoint",
+        "score": "100.00, which reproduces the lock record's own score 100.0 / 5 correct of 5",
+        "receipt": "artifacts/adapter-smoke/opencompass.json",
+        "tries": 2
+      },
+      "the_config_is_python_and_mmengine_parses_it": "OpenCompass takes a config MODULE as its positional argument and its only command-line model shortcuts are the Hugging Face ones, which build a local model -- nothing points it at an OpenAI-compatible endpoint. So an endpoint evaluation needs a Python config. Generating one by interpolating configured strings into source would turn configuration into code, so the first version had the config read a JSON sidecar with `with open(...)`. mmengine refused it: Config.fromfile parses the module's AST in lazy-import mode and Config._get_base_modules raises ConfigParsingError saying only the read_base context manager may be used in a config. A config here cannot open a file. The fix is that configured values go in as a single JSON literal: a JSON document of str/int/float/list/dict is also a valid Python literal expression, JSON escaping means no string can close its own quote, and the bridge verifies the embedding on every render by parsing the rendered text and reading the literal back with ast.literal_eval to compare against the spec. A test feeds it a prompt that tries to close the quote and call os.system, and it stays data. bool and None are refused in a spec because JSON writes them true/false/null, which are not Python.",
+      "the_results_are_not_under_the_work_dir": "main.py always does cfg['work_dir'] = osp.join(cfg.work_dir, dir_time_str) with a %Y%m%d_%H%M%S stamp, and DefaultSummarizer then writes summary/summary_<time>.csv inside it, so the path carries two clock-named components and no option suppresses either. This run's summary landed at opencompass_work/20261104_062508/summary/summary_20261104_062508.csv. The summary is therefore found by searching, and two of them is reported rather than one being picked. Same class of hazard as lmms-eval's nested clock-named results file.",
+      "why_debug_is_always_passed": "Without --debug OpenCompass hands each task to a partitioner that spawns it as a separate process and logs the failure to a file instead of failing, so a run whose inference never happened still exits 0.",
+      "the_key_stays_out_of_argv_spec_and_config": "All three are false in the receipt. OpenAISDK's key defaults to the sentinel 'ENV' and this run read the resolution out of the image to confirm it rather than assuming: OpenAI.__init__ does `if key == 'ENV'`, checks OPENAI_API_KEY is in os.environ, and sets self.keys = os.getenv('OPENAI_API_KEY').split(','). The template always passes key='ENV', so the key is in no argv element, no generated config and no spec on disk.",
+      "not_covered": "five arithmetic items and one evaluator; none of OpenCompass's shipped benchmarks was run because they fetch from ModelScope or HuggingFace. The Hugging Face local-model path is refused outright and --reuse is refused because it replays a previous work directory instead of asking the model."
     },
     {
       "id": "ragas",

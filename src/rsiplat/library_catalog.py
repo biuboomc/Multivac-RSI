@@ -472,19 +472,28 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "The adapter never imports lm_eval: the image supplies it"),
     LibraryEntry("eval", "opencompass", "open-compass/OpenCompass",
                  "many-model, many-dataset capability evaluation",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.opencompass:OpencompassAdapter",
                  notes="0.5.4 locked to 123 hashed wheels against python@sha256:78387bc3; it needs"
                        " pyarrow<18, because it caps numpy below 2.0 while pyarrow 18 and later need"
-                       " numpy 2 at run time without declaring it. Inference, think-tag"
-                       " post-processing, exact-match scoring and the summary table ran end to end"
-                       " over the configured endpoint for a five-item dataset carried beside the"
-                       " config: score 100.00, exit 0, 25s. Also the evaluation side DARE depends on"
-                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       " numpy 2 at run time without declaring it. Also the evaluation side DARE"
+                       " depends on (docs/evidence/2026-10-31-library-locks.json)"
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"
+                       ". Adapter drives the library inside that image and reproduced the lock's"
+                       " own number on 2026-11-04: score 100.00 over the same five-item dataset,"
+                       " 31.9s, through inference, think-tag post-processing, exact-match scoring"
+                       " and the summary table (artifacts/adapter-smoke/opencompass.json)"
+                       ". Two things about it are unlike the other eval bridges. Its config is"
+                       " Python, loaded by mmengine, which parses the module rather than running"
+                       " it and refuses any with block whose context manager is not read_base --"
+                       " so the config cannot read a sidecar and the configured values go in as a"
+                       " single JSON literal, checked by parsing the rendered file back and"
+                       " comparing. And its work directory is not where the results are: the"
+                       " library appends a clock-named component of its own and the summarizer"
+                       " adds a second, so the summary is found by searching"),
     LibraryEntry("eval", "evalscope", "modelscope/evalscope",
                  "LLM and VLM capability, custom evaluation and performance testing",
                  status="smoke_verified",
